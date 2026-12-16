@@ -749,7 +749,80 @@ fn the_panel_dials_follow_their_control_positions() {
     assert!(!band.iter().any(|id| id == "peak"), "a toggle is not a dial: {band:?}");
 }
 
-/// The FM Synth opens on Env; the device's Env model chooses the page's dials. The ADSR/time
+/// Subtractive puts its compact panel dials first, then its remaining continuous and integer
+/// controls in the expanded panel's row-major order across the whole canvas (including numeric
+/// fields).
+#[test]
+fn the_subtractives_dials_follow_compact_order_then_expanded_row_major_order() {
+    let dials = dials("subtractive");
+    assert_eq!(
+        &dials[..20],
+        [
+            "osc1_oct",
+            "osc1_shape",
+            "osc2_oct",
+            "osc2_detune",
+            "osc1_gain",
+            "osc2_gain",
+            "noise_gain",
+            "filter_freq",
+            "filter_res",
+            "filter_key",
+            "filter_hp",
+            "env1_attack",
+            "env1_decay",
+            "env1_sustain",
+            "env1_release",
+            "lfo_rate",
+            "lfo_amount",
+            "variation",
+            "glide",
+            "volume",
+        ],
+        "{dials:?}"
+    );
+    assert_eq!(
+        &dials[20..],
+        [
+            "osc1_shape_mod_amount",
+            "pitch_mod1_amount",
+            "pitch_mod2_amount",
+            "filter_mod1_amount",
+            "filter_mod2_amount",
+            "env2_attack",
+            "env2_decay",
+            "env2_sustain",
+            "env2_release",
+            "lfo_ratio",
+            "lfo_time",
+            "mod1_amount",
+            "mod2_amount",
+            "mono_thickness",
+            "stereo_spread",
+            "unison_strength",
+            "env2_tilt",
+            "env2_hold",
+            "lfo_amount_mod_amount",
+            "mod3_amount",
+            "vel_to_vol",
+            "env2_rate",
+            "env2_ratio",
+            "env2_time",
+            "transpose",
+            "pitch_bend_range",
+            "variation_seed",
+        ],
+        "{dials:?}"
+    );
+    assert_eq!(dials.len(), 47, "every continuous and integer parameter is reachable once: {dials:?}");
+    assert_eq!(
+        dials_with("subtractive", &[("env2_rate_mode".to_string(), 3.0), ("lfo_rate_mode".to_string(), 3.0)]),
+        dials,
+        "the fixed order does not change with the rate modes"
+    );
+}
+
+/// The FM Synth opens on Env; the device's Env model chooses the page's dials./// The FM Synth opens on Env; the device's Env model chooses the page's dials. The ADSR/time
 /// model gives the eight envelope dials first, then the always-visible dials; the Rates model
 /// gives its four rates and four levels first. The operator table's fields are not dials.
 #[test]

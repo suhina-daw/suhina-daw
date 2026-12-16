@@ -107,7 +107,12 @@ agent attached to the app may run them (the selection is project state, not sett
   parameter the panel does not place except its own page and operator, in parameter order — so a
   controller's knobs follow the device's layout, not its parameter order, and Bank pages through
   them. Every continuous parameter is reachable, including a panel that mixes native dials with
-  number fields or envelopes. A built-in's dial also carries
+  number fields or envelopes. Subtractive uses one fixed order for its 47 continuous and
+  whole-number parameters: the compact panel's dials first, then every remaining dial or numeric
+  field in the expanded panel, scanned row-major across the whole canvas (top to bottom, then left
+  to right within a row; a short field beside a tall dial shares its row when their bounds
+  overlap), independent of the rate-mode fields shown. Other built-ins keep the compact-panel and
+  parameter-order rule for now. A built-in's dial also carries
   `normalized`: the position its panel's dial shows, 0 to 1, beside `value`. A running plug-in's parameters
   are the ones its generated panel draws, in the panel's order: `name`, `group`, `min`, `max`,
   `default`, `value`, `text`, `steps`, `list` and `automatable`, with `kind` `continuous` for a
@@ -144,7 +149,9 @@ sustain, release, initial, peak, by vel and by key) come first, then the always-
 and amount, filter frequency and resonance, Spread, Volume and Random amount dials; banks page
 through the rest. The LFO's Rate dial computes its hertz from the stored position, and a
 controller's ring uses the same normalized position either way
-([FM Synth](fm-synth.md#panel), #1718).
+([FM Synth](fm-synth.md#panel), #1718). Subtractive is the first with an expanded panel to take
+its leftover dials from that expanded panel's row-major order across the whole canvas, numeric
+fields included; its order does not change with the window's mode fields.
 
 ## The window follows
 

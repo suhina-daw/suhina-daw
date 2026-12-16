@@ -265,10 +265,6 @@ struct DialPlan {
 /// A page dial's place in its panel: its top, height and left, with its index in the plan.
 type PlacedDial = (f32, f32, f32, usize);
 
-/// One row of page dials: its top, its first control's height, and each control's left with its
-/// index in the plan.
-type DialRow = (f32, f32, Vec<(f32, usize)>);
-
 /// One native dial control, with what a reading needs from it.
 struct DialControl {
     id: &'static str,
@@ -362,13 +358,15 @@ pub fn layout(id: &str) -> Option<&'static Result<Layout, DeviceSdkError>> {
     LAYOUTS.get(id)
 }
 
-/// A built-in device's dials as parameter ids, in its compact panel's reading order: the
-/// `Knob` and `Dial` controls bound to a continuous or whole-number parameter, left to right
-/// and top to bottom, then every continuous or whole-number parameter the panel does not place,
-/// in parameter order (the panel's own `panel.page` and `panel.op` are not dials). A device with
-/// no custom panel follows its parameter order alone. The
-/// selection reading gives this to a controller, so its knobs follow the panel's layout, not the
-/// parameter order. Worked out once per id while Suhina runs, beside the cached layout.
+/// A built-in device's dials as parameter ids, in its panel's reading order: the compact panel's
+/// `Knob` and `Dial` controls bound to a continuous or whole-number parameter, left to right and
+/// top to bottom, then every continuous or whole-number parameter the panel does not place, in
+/// parameter order (the panel's own `panel.page` and `panel.op` are not dials). For Subtractive
+/// the unplaced parameters are instead taken from its expanded panel: the remaining dial and
+/// numeric controls in row-major order across that whole canvas, in one fixed order. A device
+/// with no custom panel follows its parameter order alone. The selection reading gives this to a
+/// controller, so its knobs follow the panel's layout, not the parameter order. Worked out once
+/// per id while Suhina runs, beside the cached layout.
 pub fn dials(id: &str) -> Vec<String> {
     dials_with(id, &[])
 }
@@ -439,8 +437,43 @@ fn dials_in(cache: &LayoutCache, id: &str, values: &[(String, f64)]) -> Vec<Stri
     dials
 }
 
-/// The plan `entry`'s panel gives a reading: its native dials, the page's in reading order, and
-/// the continuous parameters it does not place, in parameter order ([`dials`]).
+/// Whether `entry` takes its controller dials beyond the compact panel from the expanded panel's
+/// leftover controls in row-major order. Subtractive is the first device to use this order; the
+/// other built-ins keep their compact dials followed by unplaced parameters in parameter order.
+fn expanded_dial_order(entry: &'static Entry) -> bool {
+    entry.info.id == "subtractive"
+}
+
+/// Orders `placed` controls row-major across one canvas: top to bottom, then left to right within
+/// a row. A row is the controls whose tops lie within the height of its first, so a short field
+/// beside a tall dial is read with it.
+fn row_major<T>(mut placed: Vec<(f32, f32, f32, T)>) -> Vec<T> {
+    struct Row<T> {
+        top: f32,
+        height: f32,
+        cells: Vec<(f32, T)>,
+    }
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.total_cmp(&b.2)));
+    let mut rows: Vec<Row<T>> = Vec::new();
+    for (top, height, left, item) in placed {
+        match rows.last_mut() {
+            Some(row) if top - row.top <= row.height => row.cells.push((left, item)),
+            _ => rows.push(Row { top, height, cells: vec![(left, item)] }),
+        }
+    }
+    let mut out = Vec::new();
+    for mut row in rows {
+        row.cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, item) in row.cells {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// The plan `entry`'s panel gives a reading: its native dials, the page's in reading order, then
+/// Subtractive's expanded leftover controls in row-major order, and any continuous parameters not
+/// placed, in parameter order ([`dials`]).
 fn dial_plan(cache: &LayoutCache, entry: &'static Entry) -> DialPlan {
     let info = entry.info;
     let params = info.params.iter().map(|param| (param.id.as_ref(), param)).collect();
@@ -475,24 +508,40 @@ fn dial_plan(cache: &LayoutCache, entry: &'static Entry) -> DialPlan {
             });
         }
     }
-    // The page's dials read left to right and top to bottom; a row is the controls whose tops lie
-    // within the height of its first, so a small dial beside a tall one is read with it.
-    page.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.total_cmp(&b.2)));
-    let mut rows: Vec<DialRow> = Vec::new();
-    for (top, height, x, index) in page {
-        match rows.last_mut() {
-            Some((row_top, row_height, row)) if top - *row_top <= *row_height => row.push((x, index)),
-            _ => rows.push((top, height, vec![(x, index)])),
+    // The page's dials read left to right and top to bottom.
+    for (rank, index) in row_major(page).into_iter().enumerate() {
+        if let Some(control) = controls.get_mut(index) {
+            control.page_rank = Some(rank);
         }
     }
-    let mut rank = 0;
-    for (_, _, mut row) in rows {
-        row.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, index) in row {
-            if let Some(control) = controls.get_mut(index) {
-                control.page_rank = Some(rank);
-                rank += 1;
+    if expanded_dial_order(entry)
+        && let Some(Ok(layout)) = cache.get(&info.id)
+        && let Some(expanded) = &layout.expanded
+    {
+        let mut seen: HashSet<&str> = controls.iter().map(|control| control.id).collect();
+        let mut leftover = Vec::new();
+        for control in &expanded.controls {
+            if !matches!(
+                control.widget,
+                Some(Widget::Knob { .. } | Widget::Dial { .. } | Widget::Number { .. } | Widget::Stepper { .. })
+            ) {
+                continue;
             }
+            let Some(id) = control.x.as_ref().or(control.y.as_ref()).map(|binding| binding.parameter.as_str()) else {
+                continue;
+            };
+            let Some(param) = info.params.iter().find(|p| p.id == id) else { continue };
+            if !matches!(param.kind, ParamKind::Continuous(_) | ParamKind::Integer) {
+                continue;
+            }
+            if !seen.insert(param.id.as_ref()) {
+                continue;
+            }
+            leftover.push((control.bounds[1], control.bounds[3], control.bounds[0], param.id.as_ref()));
+        }
+        // The expanded leftovers keep one fixed order regardless of the mode fields they show.
+        for id in row_major(leftover) {
+            controls.push(DialControl { id, visible_when: None, page_rank: None });
         }
     }
     let unplaced = info

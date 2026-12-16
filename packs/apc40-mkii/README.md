@@ -82,7 +82,9 @@ clears the outline (`surface.clearWindow`); plugging it back in reports the wind
 The device control section follows the selection the window, commands and agents share
 (`project.selection`, #1679): the eight knobs turn the selected device's dials — the page its
 panel shows, left to right and top to bottom, then the dials that stay on every page, then the
-other pages', then the continuous parameters the panel leaves unplaced — in banks of eight
+other pages' (for Subtractive, the remaining dial and numeric controls of its expanded panel
+in row-major order across the whole canvas), then the continuous parameters the panel leaves
+unplaced — in banks of eight
 (`device.setParam`, one gesture each), Device left/right step
 along the chain (`device.selectPrevious`, `device.selectNext`), Bank left/right take the next or
 previous eight dials, and Device On/Off switches the device (`device.setEnabled`). A knob sends
