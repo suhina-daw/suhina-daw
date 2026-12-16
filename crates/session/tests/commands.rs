@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use suhina_model::*;
-use suhina_session::{CommandKind, ControlSurfaceWindow, Projects, Session, commands};
+use suhina_session::{CommandKind, ControlSurfaceWindow, Projects, Session, ViewState, commands};
 
 use crate::support::run;
 use suhina_test_support::ProjectBuilder;
@@ -141,15 +141,32 @@ fn reads_project_tracks_and_clips() {
     assert_eq!(info["tracks"], 2);
     assert_eq!(info["arrangement_clips"], 2);
     assert_eq!(info["can_undo"], false);
+    assert_eq!(info["view"], "session");
+    session.set_arrangement_shown(true);
+    session.set_arrangement_zoom(100.0, 72.0);
+    let arranged = run(&mut session, "project.info", json!({})).unwrap();
+    assert_eq!(arranged["view"], "arrangement");
+    assert_eq!((arranged["zoom_h"].clone(), arranged["zoom_v"].clone()), (json!(100.0), json!(72.0)));
 
     let tracks = run(&mut session, "project.tracks", json!({})).unwrap();
     assert_eq!(tracks[0]["name"], "Bass");
     assert_eq!(tracks[0]["volume_db"], 0.0);
+    assert_eq!(tracks[0]["color"], "#FF9A3C", "a track saved without a color shows its legacy one");
 
     let clips = run(&mut session, "project.clips", json!({ "track": "bass" })).unwrap();
     assert_eq!(clips.as_array().unwrap().len(), 2);
     assert_eq!(clips[1]["start"], 8.0);
     assert_eq!(clips[1]["notes"], 1);
+}
+
+#[test]
+fn project_info_names_each_open_project_apart() {
+    let mut first = Session::new(project());
+    let mut second = Session::new(project());
+    let id = |session: &mut Session| run(session, "project.info", json!({})).unwrap()["project_id"].as_u64().unwrap();
+    let (a, b) = (id(&mut first), id(&mut second));
+    assert!(a > 0 && b > 0);
+    assert_ne!(a, b, "a surface's cached report tells the tabs apart");
 }
 
 #[test]
@@ -2009,6 +2026,33 @@ fn view_commands_queue_the_windows_actions() {
     assert_eq!(session.take_view_actions().len(), 8);
 }
 
+/// The window publishes its detail area for controllers, and `view.state` reads it back.
+#[test]
+fn view_state_reads_the_windows_detail_area() {
+    let mut session = Session::new(project());
+    let closed = run(&mut session, "view.state", json!({})).unwrap();
+    assert_eq!(closed, json!({ "detail_open": false, "detail_devices": false }));
+    session.set_view_state(ViewState { detail_open: true, detail_devices: true });
+    let devices = run(&mut session, "view.state", json!({})).unwrap();
+    assert_eq!(devices, json!({ "detail_open": true, "detail_devices": true }));
+    session.set_view_state(ViewState { detail_open: true, detail_devices: false });
+    let clip = run(&mut session, "view.state", json!({})).unwrap();
+    assert_eq!(clip, json!({ "detail_open": true, "detail_devices": false }));
+}
+
+#[test]
+fn the_arrangement_zoom_commands_queue_their_window_actions() {
+    let mut session = Session::new(project());
+    for id in ["view.zoomHorizontalIn", "view.zoomHorizontalOut", "view.zoomVerticalIn", "view.zoomVerticalOut"] {
+        assert_eq!(run(&mut session, id, json!({})).unwrap()["queued"], true, "{id}");
+    }
+    let queued: Vec<String> = session.take_view_actions().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(
+        queued,
+        ["view.zoomHorizontalIn", "view.zoomHorizontalOut", "view.zoomVerticalIn", "view.zoomVerticalOut"]
+    );
+}
+
 /// A control surface reports the Launcher window it shows, and the window reads it back.
 #[test]
 fn a_control_surface_reports_its_launcher_window() {
@@ -2064,4 +2108,18 @@ fn a_control_surface_clears_its_window_in_every_open_project() {
     assert!(first.control_surface_windows().iter().any(|window| window.id == "another-surface"));
     let again = run(&mut projects, "surface.clearWindow", json!({ "id": "apc40-mkii" })).unwrap();
     assert_eq!(again["cleared"], false, "clearing an absent window is harmless: {again}");
+}
+
+/// `view.clip` opens the selected clip's editor and is refused with nothing selected; its window
+/// action is the same queue the other View commands use.
+#[test]
+fn view_clip_queues_the_clip_editor_only_with_a_clip_selected() {
+    let mut session = Session::new(project());
+    let clip = session.project().arrangement.lanes[0].clips[0].id;
+    let missing = run(&mut session, "view.clip", json!({})).unwrap_err();
+    assert!(missing.to_string().contains("no clip is selected"), "{missing}");
+    run(&mut session, "clip.select", json!({ "clip": clip.0 })).unwrap();
+    let queued = run(&mut session, "view.clip", json!({})).unwrap();
+    assert_eq!(queued["queued"], true, "{queued}");
+    assert_eq!(session.take_view_actions(), vec![("view.clip".to_string(), json!({}))]);
 }

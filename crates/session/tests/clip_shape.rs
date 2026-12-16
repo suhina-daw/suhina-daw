@@ -209,6 +209,71 @@ fn the_length_changes_in_one_undo_step_and_never_runs_into_the_next_clip() {
 }
 
 #[test]
+fn doubling_a_slot_clip_doubles_its_length_loop_and_notes_in_one_undo_step() {
+    let mut session = Session::new(project());
+    run(&mut session, "clip.setLoop", json!({ "track": 1, "scene": 0, "start": 0.0, "end": 4.0 })).unwrap();
+    // A muted note stays muted in the repeated half.
+    let notes = run(&mut session, "note.list", json!({ "track": 1, "scene": 0 })).unwrap();
+    let id = notes[0]["id"].clone();
+    run(&mut session, "note.setMuted", json!({ "track": 1, "scene": 0, "notes": [{ "id": id }], "muted": true }))
+        .unwrap();
+    let before = session.project().clone();
+    let out = run(&mut session, "clip.double", json!({ "track": 1, "scene": 0 })).unwrap();
+    assert_eq!(out["length"], 8.0, "{out}");
+    assert_eq!(out["copied"], 1, "{out}");
+    assert_eq!(out["notes"], 2, "{out}");
+    assert_eq!(out["loop"], true, "{out}");
+    assert_eq!((out["start"].clone(), out["end"].clone()), (json!(0.0), json!(8.0)), "{out}");
+    let clip = slot(&session);
+    assert_eq!(clip.length, 8.0);
+    assert_eq!(clip.loop_range, Some(LoopRange { start: 0.0, end: 8.0 }));
+    let notes = run(&mut session, "note.list", json!({ "track": 1, "scene": 0 })).unwrap();
+    let notes = notes.as_array().unwrap();
+    assert_eq!(notes.len(), 2);
+    assert_eq!((notes[0]["time"].as_f64(), notes[1]["time"].as_f64()), (Some(0.0), Some(4.0)));
+    assert!(notes.iter().all(|note| note["muted"] == true), "the copy keeps the mute: {notes:?}");
+    undo(&mut session);
+    assert_eq!(session.project(), &before, "one undo puts the length, loop and notes back");
+}
+
+#[test]
+fn doubling_a_clip_with_a_partial_loop_is_refused() {
+    let mut session = Session::new(project());
+    run(&mut session, "clip.setLoop", json!({ "track": 1, "scene": 0, "start": 0.0, "end": 2.0 })).unwrap();
+    let before = session.project().clone();
+    let error = run(&mut session, "clip.double", json!({ "track": 1, "scene": 0 })).unwrap_err();
+    assert!(error.contains("loop"), "{error}");
+    assert_eq!(session.project(), &before, "a partial loop changes nothing");
+    // The same for a loop that runs past the content: setLoop permits it, doubling does not.
+    run(&mut session, "clip.setLoop", json!({ "track": 1, "scene": 0, "start": 0.0, "end": 6.0 })).unwrap();
+    let before = session.project().clone();
+    let error = run(&mut session, "clip.double", json!({ "track": 1, "scene": 0 })).unwrap_err();
+    assert!(error.contains("loop"), "{error}");
+    assert_eq!(session.project(), &before, "an overlong loop changes nothing");
+}
+
+#[test]
+fn doubling_an_arrangement_clip_refuses_to_run_into_the_next() {
+    let mut session = Session::new(project());
+    run(&mut session, "clip.setLength", json!({ "track": 1, "index": 0, "length": 8.0 })).unwrap();
+    let before = session.project().clone();
+    let error = run(&mut session, "clip.double", json!({ "track": 1, "index": 0 })).unwrap_err();
+    assert!(error.contains("next clip"), "{error}");
+    assert_eq!(session.project(), &before, "a refused double changes nothing");
+}
+
+#[test]
+fn doubling_an_audio_clip_is_refused() {
+    let mut p = project();
+    p.contents[2].lanes = vec![ContentLane { target: None, data: LaneData::Audio(AudioRegion::new("a.wav")) }].into();
+    let mut session = Session::new(p);
+    let before = session.project().clone();
+    let error = run(&mut session, "clip.double", json!({ "track": 1, "scene": 0 })).unwrap_err();
+    assert!(error.contains("audio clip"), "{error}");
+    assert_eq!(session.project(), &before);
+}
+
+#[test]
 fn a_shorter_clip_shortens_its_fades() {
     let mut p = project();
     p.arrangement.lanes[0].clips[0].fade_in = 2.0;
@@ -295,7 +360,7 @@ fn an_earlier_start_marker_may_not_make_the_clip_run_into_the_next() {
 
 #[test]
 fn the_commands_are_listed() {
-    for id in ["clip.setLoop", "clip.setLength", "clip.setStart"] {
+    for id in ["clip.setLoop", "clip.setLength", "clip.double", "clip.setStart"] {
         assert!(suhina_session::commands().iter().any(|c| c.id == id), "{id}");
     }
 }

@@ -23,6 +23,77 @@ fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
     }
 }
 
+/// The detail area publishes its state for a controller's Detail View and Clip/Device View LEDs,
+/// including when the window changes it without the controller.
+#[test]
+fn the_window_publishes_its_detail_state() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.detail_open = false;
+    app.detail_showing = detail_view::Showing::Devices;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: false, detail_devices: false }
+    );
+    harness.state_mut().detail_open = true;
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: true }
+    );
+    harness.state_mut().detail_showing = detail_view::Showing::Clip;
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: false }
+    );
+    harness.state_mut().detail_open = false;
+    harness.state_mut().detail_showing = detail_view::Showing::Devices;
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: false, detail_devices: false }
+    );
+}
+
+/// The detail state still reaches controllers on a frame whose main view does not render: the
+/// large sample map (or the detail area's height guard) skips the views' devices_asked call.
+#[test]
+fn the_window_publishes_its_detail_state_while_the_large_sample_map_hides_the_view() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.detail_open = false;
+    app.detail_showing = detail_view::Showing::Devices;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.state_mut().do_action("view.sampleMap", &mut Vec::new());
+    harness.run_steps(3);
+    assert!(harness.state().sample_map.view.large, "the large sample map takes the main area");
+    harness.state_mut().queue_action("view.detail");
+    harness.run();
+    assert!(harness.state().detail_open, "the queued window action opened the detail area");
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: true },
+        "the state reaches controllers without the main view rendering"
+    );
+    harness.state_mut().queue_action("view.detail");
+    harness.run();
+    assert!(!harness.state().detail_open);
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: false, detail_devices: false }
+    );
+}
+
 /// A Faust device is no plug-in: the `view.plugin` key passes over it to a plug-in further in the
 /// chain, and a chain of only Faust devices has no editor for the key to toggle.
 #[test]
@@ -112,6 +183,27 @@ fn a_cut_waits_for_consent_before_changing_any_clipboard() {
     assert_eq!(harness.state().2, ["Suhina: tracks copied"]);
     harness.state_mut().0.run(&Action::new("edit.undo", json!({})));
     assert_eq!(harness.state().0.session().unwrap().project(), &before);
+}
+
+/// A surface program's window action waits while a dialog holds the window's actions instead of
+/// being drained and lost; it runs on the frame after the dialog closes.
+#[test]
+fn a_dialogs_frame_keeps_a_view_request_until_it_closes() {
+    let mut session = Session::new(crate::demo::demo_project());
+    session.execute("view.detail", &json!({})).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let before = app.detail_open;
+    app.about_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    assert_eq!(harness.state().detail_open, before, "the dialog holds the request");
+    harness.state_mut().about_open = false;
+    harness.run();
+    assert_eq!(harness.state().detail_open, !before, "the request runs once the dialog closes");
 }
 
 #[test]

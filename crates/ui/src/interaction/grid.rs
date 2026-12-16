@@ -266,6 +266,7 @@ impl TrackGrid {
     /// The grid for `project`; with a monitor, slots show what the engine plays and has queued.
     pub fn build(project: &Project, monitor: Option<&LauncherMonitor>) -> Self {
         let scene_count = project.launcher.scenes.len();
+        let statuses = monitor.and_then(LauncherMonitor::snapshot);
 
         let mut columns = Vec::new();
         let mut returns = Vec::new();
@@ -301,7 +302,10 @@ impl TrackGrid {
                 number += 1;
             }
             let launcher = project.launcher.columns.iter().position(|c| c.track == track.id);
-            let status = launcher.zip(monitor).and_then(|(i, m)| m.column(i));
+            let status = statuses
+                .as_ref()
+                .and_then(|columns| columns.iter().find(|column| column.track == track.id))
+                .map(|column| column.status);
             let playing = status.and_then(|s| s.playing);
             let queued = status.and_then(|s| s.queued);
             let slots = match (kind, launcher.and_then(|i| project.launcher.columns.get(i))) {

@@ -663,6 +663,18 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         let values: Vec<(String, f64)> = device.params.iter().map(|p| (p.id.clone(), p.value)).collect();
         suhina_device_registry::dials_with(&info.id, &values)
     });
+    // The panel's switches and lists, which a controller's encoders can turn too: a dial's own
+    // panel draws a knob, but a switch is still a control the Launchkey's Plugin mode reaches.
+    let switches = info.map(|info| {
+        info.params
+            .iter()
+            .filter(|p| matches!(p.kind, ParamKind::Toggle | ParamKind::Choice(_)))
+            // The EQ's audition controls belong to `device.audition`; the encoder would report
+            // an error rather than turn one.
+            .filter(|p| !(info.id == "eq" && suhina_model::EQ_PASSING.contains(&p.id.as_ref())))
+            .map(|p| json!(p.id))
+            .collect::<Vec<Value>>()
+    });
     let mut value = json!({
         "index": path.last().copied().unwrap_or(0),
         "path": path_value(path),
@@ -684,6 +696,7 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         "enabled": device.enabled,
         "known": kind != "builtin" || info.is_some(),
         "params": params,
+        "switches": switches,
         "nodes": graph.as_ref().map(|graph| graph.ordered_nodes().iter().filter(|node| node.visible).map(|node| {
             let kind = node.kind.info().name;
             json!({ "id": node.id, "kind": kind })
@@ -723,20 +736,24 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
 /// to a device reads it with `device.read`, so the device section keeps its live values while
 /// the selection moves elsewhere.
 pub(crate) fn device_entry(session: &mut Session, track: suhina_model::TrackId, path: &[usize]) -> Option<Value> {
-    let device = session
-        .project
-        .channel_of_track(track)
-        .and_then(|channel| suhina_model::device_at(&channel.devices, path))
-        .cloned()?;
+    let (device, previous, next) = {
+        let channel = session.project.channel_of_track(track)?;
+        let device = suhina_model::device_at(&channel.devices, path).cloned()?;
+        let (previous, next) = crate::selection::device_neighbors(&channel.devices, path);
+        (device, previous, next)
+    };
     let mut entry = device_json(path, &device);
+    entry["previous"] = json!(previous);
+    entry["next"] = json!(next);
     if is_plugin(&device.kind) {
         session.list_plugin_params_at(track, path);
         if let Some(report) = session.plugin_report_at(track, path)
             && let Some(list) = report.params.as_deref()
         {
-            let (params, dials) = plugin_panel_params(&device, list);
+            let (params, dials, switches) = plugin_panel_params(&device, list);
             entry["params"] = params;
             entry["dials"] = dials;
+            entry["switches"] = switches;
         }
     }
     Some(entry)
@@ -812,7 +829,7 @@ pub(crate) fn read_device(session: &mut Session, params: &Value) -> Result<Value
 /// project keeps for it or the one the plug-in listed. A switch is left out of `dials`, as a
 /// built-in's is; a slider — stepped or a list too — is a dial, because that is what the panel
 /// draws (#1679). The panel's cap of [`suhina_device_sdk::MAX_PARAMETERS`] holds here too.
-pub(crate) fn plugin_panel_params(device: &Device, list: &[suhina_plugins::ParamInfo]) -> (Value, Value) {
+pub(crate) fn plugin_panel_params(device: &Device, list: &[suhina_plugins::ParamInfo]) -> (Value, Value, Value) {
     let shown: Vec<&suhina_plugins::ParamInfo> = list
         .iter()
         .filter(|p| !p.hidden && !p.read_only && p.min < p.max && !device.hides_plugin_parameter(p.id))
@@ -820,13 +837,16 @@ pub(crate) fn plugin_panel_params(device: &Device, list: &[suhina_plugins::Param
         .collect();
     let mut params = Vec::with_capacity(shown.len());
     let mut dials = Vec::new();
+    let mut switches = Vec::new();
     for p in shown {
         // The engine keeps the last value a duplicate parameter id carries, so the reading
         // shows that one too.
         let stored = device.params.iter().rev().find(|stored| param_id(&stored.id) == Some(p.id));
         let value = stored.map_or(p.value, |stored| stored.value).clamp(p.min, p.max);
         let toggle = p.steps == 1 && p.min == 0.0 && p.max == 1.0;
-        if !toggle {
+        if toggle {
+            switches.push(json!(p.id));
+        } else {
             dials.push(json!(p.id));
         }
         params.push(json!({
@@ -847,7 +867,7 @@ pub(crate) fn plugin_panel_params(device: &Device, list: &[suhina_plugins::Param
             "kind": if toggle { "toggle" } else { "continuous" },
         }));
     }
-    (Value::Array(params), Value::Array(dials))
+    (Value::Array(params), Value::Array(dials), Value::Array(switches))
 }
 
 /// A linear gain in dB, silence as -150.
@@ -2418,7 +2438,9 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
     let mut off = false;
     let mut all_live = true;
     for (param_index, id, value) in edits {
-        match device.params.iter_mut().find(|p| p.id == id) {
+        // A project may hold duplicate ids; the reading and engine keep the last, so the edit
+        // must reach that one.
+        match device.params.iter_mut().rev().find(|p| p.id == id) {
             Some(stored) => stored.value = value,
             None => device.params.push(DeviceParam::new(id.clone(), value)),
         }

@@ -341,6 +341,14 @@ impl Project {
             track.color.get_or_insert(LEGACY_TRACK_COLORS[place % LEGACY_TRACK_COLORS.len()]);
         }
     }
+
+    /// Keeps the Launcher's columns in the project's track order, as the Launcher view shows
+    /// them. Columns for tracks the project does not list stay at the end in their old order.
+    pub fn order_launcher_columns(&mut self) {
+        let places: std::collections::HashMap<TrackId, usize> =
+            self.tracks.iter().enumerate().map(|(index, track)| (track.id, index)).collect();
+        self.launcher.columns.sort_by_key(|column| places.get(&column.track).copied().unwrap_or(usize::MAX));
+    }
 }
 
 /// Which side of the mixer's crossfader a track is assigned to.

@@ -60,7 +60,8 @@ fn a_plugins_generated_panel_gives_its_sliders_to_the_knobs() {
         param(6, "Flat", 0.5, 0.5, 0.5, 0, false),
         param(7, "", 0.0, 1.0, 0.0, 0, false),
     ];
-    let (params, dials) = plugin_panel_params(&project.channels[0].devices[0], &list);
+    let (params, dials, switches) = plugin_panel_params(&project.channels[0].devices[0], &list);
+    assert_eq!(switches, json!([1]), "a toggle is a switch the encoders reach");
     // The panel's order, at most its parameters, with the hidden and read-only ones and an
     // empty range left out.
     let params = params.as_array().unwrap();
@@ -99,10 +100,11 @@ fn a_project_hidden_plugin_parameter_leaves_the_readings_panel() {
         hidden: false,
     };
     let list = vec![param(1, "Bypass", 1), param(2, "Cutoff", 0), param(3, "Drive", 0)];
-    let (params, dials) = plugin_panel_params(&project.channels[0].devices[0], &list);
+    let (params, dials, switches) = plugin_panel_params(&project.channels[0].devices[0], &list);
     let ids: Vec<u64> = params.as_array().unwrap().iter().filter_map(|p| p["id"].as_u64()).collect();
     assert_eq!(ids, [1, 3], "Cutoff is left out");
     assert_eq!(dials, json!([3]), "and is no dial either");
+    assert_eq!(switches, json!([1]), "the toggle stays a switch");
 }
 
 #[test]

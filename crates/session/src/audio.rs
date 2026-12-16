@@ -809,37 +809,40 @@ pub(crate) struct Transport {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ColumnState {
-    column: usize,
+    track: suhina_model::TrackId,
     status: suhina_engine::ColumnStatus,
     elapsed_beats: f64,
 }
 
 impl Transport {
-    pub(crate) fn of(player: &Player) -> Self {
+    pub(crate) fn of(player: &Player, metronome: bool) -> Result<Self, CommandError> {
         let monitor = player.monitor();
         let running = monitor.running();
         let columns = if running {
-            (0..monitor.columns())
-                .filter_map(|column| {
-                    let status = monitor.column(column)?;
-                    let elapsed_beats = monitor.elapsed_beats(column).unwrap_or(0.0);
-                    (status.overrides_arrangement || status.playing.is_some() || status.queued.is_some())
-                        .then_some(ColumnState { column, status, elapsed_beats })
+            let snapshot = monitor.snapshot().ok_or("the Launcher state is being published; try again")?;
+            snapshot
+                .into_iter()
+                .filter_map(|entry| {
+                    let status = entry.status;
+                    if !(status.overrides_arrangement || status.playing.is_some() || status.queued.is_some()) {
+                        return None;
+                    }
+                    Some(ColumnState { track: entry.track, status, elapsed_beats: entry.elapsed_beats.unwrap_or(0.0) })
                 })
                 .collect()
         } else {
             Vec::new()
         };
-        Self {
+        Ok(Self {
             running,
             beat: monitor.beat(),
             marker: monitor.start_beat(),
-            metronome: monitor.metronome(),
+            metronome,
             tempo_bpm: monitor.tempo_bpm(),
             follows_map: monitor.meter().follows_map,
             quantization: player.quantization(),
             columns,
-        }
+        })
     }
 
     /// Sends `player` the commands that bring it to this state, all applied before its first
@@ -852,9 +855,7 @@ impl Transport {
         if let Some(quantization) = self.quantization {
             player.send(LaunchCommand::SetQuantization(quantization))?;
         }
-        if self.metronome {
-            player.send(LaunchCommand::SetMetronome { on: true, gain: None })?;
-        }
+        player.send(LaunchCommand::SetMetronome { on: self.metronome, gain: None })?;
         if self.marker.is_finite() && self.marker > 0.0 {
             player.send(LaunchCommand::SetPosition { beat: self.marker })?;
         }
@@ -871,14 +872,14 @@ impl Transport {
             player.send(LaunchCommand::SetLaunchTempo { bpm: self.tempo_bpm })?;
         }
         for state in &self.columns {
-            let column = state.column;
+            let track = state.track;
             if state.status.overrides_arrangement {
                 let slot = state.status.playing;
-                player.send(LaunchCommand::ResumeColumn { column, slot, elapsed_beats: state.elapsed_beats })?;
+                player.send(LaunchCommand::ResumeTrack { track, slot, elapsed_beats: state.elapsed_beats })?;
             }
             match state.status.queued {
-                Some(Queued::Launch(slot)) => player.send(LaunchCommand::LaunchClip { column, slot })?,
-                Some(Queued::Stop) => player.send(LaunchCommand::StopColumn { column })?,
+                Some(Queued::Launch(slot)) => player.send(LaunchCommand::LaunchClipOnTrack { track, slot })?,
+                Some(Queued::Stop) => player.send(LaunchCommand::StopTrack { track })?,
                 None => {}
             }
         }

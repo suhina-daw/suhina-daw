@@ -18,6 +18,51 @@ fn drained(queue: &OutputQueue) -> Vec<Vec<u8>> {
 }
 
 #[test]
+fn midi_play_checks_its_event_and_says_when_no_engine_takes_it() {
+    let mut projects = Projects::default();
+    let played = play(
+        &mut projects,
+        &serde_json::json!({
+            "kind": "noteOn", "key": 36, "velocity": 100, "channel": 9,
+        }),
+    )
+    .unwrap();
+    assert_eq!(played["played"], false, "no engine is playing in this test");
+    assert_eq!(played["kind"], "noteOn");
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "noteOn", "key": 128 })).is_err());
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "noteOn" })).is_err());
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "noteOff", "key": -1 })).is_err());
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "allNotesOff", "channel": 16 })).is_err());
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "nope" })).is_err());
+    // JSON's two spellings of a whole number both work; a fraction does not.
+    play(
+        &mut projects,
+        &serde_json::json!({
+            "kind": "noteOn", "key": 36.0, "velocity": 100.0, "channel": 9.0,
+        }),
+    )
+    .unwrap();
+    assert!(play(&mut projects, &serde_json::json!({ "kind": "noteOn", "key": 36.5 })).is_err());
+}
+
+#[test]
+fn changing_the_capture_sink_finishes_the_old_projects_pedal() {
+    let input = LiveInput::default();
+    let old = std::sync::Arc::new(crate::capture::Capture::default());
+    let new = std::sync::Arc::new(crate::capture::Capture::default());
+    let source = LiveSource { port: 7, channel: 0 };
+    input.set_capture(Some(old.clone()));
+    input.send_at(source, LiveEvent::Sustain { on: true }, 1_000);
+    input.set_capture(Some(new));
+    let now = suhina_engine::live_now();
+    old.record(source, LiveEvent::NoteOn { key: 60, velocity: 0.5 }, now);
+    old.record(source, LiveEvent::NoteOff { key: 60 }, now + 100);
+    let notes = old.take(now + 200);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].end, now + 100, "the old pedal was cleared at the switch");
+}
+
+#[test]
 fn a_burst_that_fits_is_kept_whole_in_order() {
     let queue = OutputQueue::default();
     for n in 0..OUTPUT_QUEUE {
