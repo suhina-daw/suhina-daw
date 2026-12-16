@@ -3,7 +3,7 @@ description: How the metronome sounds and where its click is heard - its sounds 
 read_when: metronome, click, click track, click sound, click route, pre-fader click, post-fader click, click on the cue, click through Main, transport.setMetronome, transport.metronomeSounds, ClickSet, ClickRoute, own click sounds, Sounds/Metronome, bar sound, assets/metronome
 type: spec
 status: current
-last_verified: 2026-11-19
+last_verified: 2026-12-16
 covers:
   - crates/engine/src/metronome.rs
   - crates/engine/src/metronome_tests.rs
