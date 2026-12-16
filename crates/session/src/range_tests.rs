@@ -41,3 +41,24 @@ fn a_kept_edit_gets_a_clip_host_beside_an_insert() {
     add_editor_like(&mut p, TrackId(1), 0, TrackId(2)).unwrap();
     assert_eq!(chain(&p, 2).len(), 2, "the host is there already");
 }
+
+#[test]
+fn a_split_of_transposed_audio_keeps_the_content_rate() {
+    let p = ProjectBuilder::new()
+        .audio_track(1, "Audio")
+        .audio(1, "Loop", 16.0, suhina_model::AudioRegion::new("loop.wav"))
+        .clip(
+            1,
+            suhina_model::Clip {
+                audio: suhina_model::ClipAudio { warped: false, transpose: 12.0, ..Default::default() },
+                ..suhina_model::Clip::new(suhina_model::ContentId(1), 0.0, 8.0)
+            },
+        )
+        .build();
+    let mut clips = p.arrangement.lanes[0].clips.clone();
+    crate::commands::make_room(&p, &mut clips, 4.0, 4.0);
+    assert_eq!(clips.len(), 2);
+    // At +12 semitones the clip reads content at twice the song's rate: the second half starts
+    // at content beat 8, not 4.
+    assert_eq!(clips[1].offset, 8.0);
+}

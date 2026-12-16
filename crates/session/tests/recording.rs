@@ -307,6 +307,86 @@ fn the_arrangement_records_after_the_count_in() {
     assert!(rig.session.project().arrangement.lanes.iter().all(|l| l.clips.is_empty()));
 }
 
+/// A scene tempo takes the launcher clock off the project's tempo map, but the arrangement's
+/// playhead keeps its beat: the take's start, end, preview and notes all use arrangement beats.
+#[test]
+fn a_scene_tempo_records_the_arrangement_take_at_arrangement_beats() {
+    let mut p = project();
+    p.launcher.scenes[1].tempo_bpm = Some(60.0);
+    let mut rig = rig(p);
+    rig.run("track.setArm", json!({ "track": 1, "armed": true })).unwrap();
+    rig.run("transport.play", json!({})).unwrap();
+    rig.run("scene.launch", json!({ "scene": 1 })).unwrap();
+    // Two beats at the arrangement's 120 bpm are one beat on the 60 bpm scene clock.
+    rig.render_to(BEAT * 2, 0.0);
+    let started = rig.run("transport.record", json!({ "on": true })).unwrap();
+    let start = started["start_beat"].as_f64().unwrap();
+    assert!((start - 2.0).abs() < 0.02, "the take starts at the arrangement beat: {start}");
+    rig.render_to(BEAT * 3, 0.0);
+    rig.live.send(LiveEvent::NoteOn { key: 60, velocity: 1.0 });
+    rig.render_to(BEAT * 3 + BEAT / 2, 0.0);
+    rig.live.send(LiveEvent::NoteOff { key: 60 });
+    rig.render_to(BEAT * 4, 0.0);
+    rig.session.sync_recording(false);
+    let spans = rig.session.arrangement_recording_spans();
+    assert_eq!(spans.len(), 1);
+    assert!((spans[0].2 - 4.0).abs() < 0.02, "the live span ends at arrangement beat 4: {spans:?}");
+    let live = rig.session.live_takes();
+    assert_eq!(live.len(), 1);
+    assert!((live[0].end - 4.0).abs() < 0.02, "the drawn take ends at arrangement beat 4: {live:?}");
+    rig.run("transport.record", json!({ "on": false })).unwrap();
+    rig.render_to(BEAT * 4 + BLOCK * 4, 0.0);
+    let notices = rig.settle();
+    assert!(notices.is_empty(), "{notices:?}");
+    let clips = lane_clips(&rig.session, 1);
+    assert_eq!(clips.len(), 1, "one pass: the scene tempo is not a jump: {clips:?}");
+    let clip = &clips[0];
+    assert!((clip.start - start).abs() < 1e-6, "the clip starts at the take's arrangement beat: {clip:?}");
+    assert!((clip.length - (4.0 - start)).abs() < 0.03, "the clip lasts in arrangement beats: {clip:?}");
+    let got = notes(rig.session.project().content(clip.content).unwrap());
+    assert_eq!(got.len(), 1, "the note after the launcher beat is kept: {got:?}");
+    assert!((got[0].0 - (3.0 - start)).abs() < 0.03, "the note sits at arrangement beat 3: {got:?}");
+}
+
+/// The same for an audio take: its file and clip span the arrangement beats recorded, not the
+/// slower or faster scene clock.
+#[test]
+fn a_scene_tempo_records_audio_into_the_arrangement_at_arrangement_beats() {
+    let dir = std::env::temp_dir().join(format!("suhina-recording-scene-tempo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = project();
+    p.launcher.scenes[1].tempo_bpm = Some(60.0);
+    let mut rig = rig(p);
+    rig.session.save(&dir.join("song.suhina"), false).unwrap();
+    rig.run("track.setArm", json!({ "track": 2, "armed": true })).unwrap();
+    rig.run("transport.play", json!({})).unwrap();
+    rig.run("scene.launch", json!({ "scene": 1 })).unwrap();
+    rig.render_to(BEAT * 2, 0.25);
+    let started = rig.run("transport.record", json!({ "on": true })).unwrap();
+    let start = started["start_beat"].as_f64().unwrap();
+    assert!((start - 2.0).abs() < 0.02, "the audio take starts at the arrangement beat: {start}");
+    rig.render_to(BEAT * 4, 0.25);
+    let state = rig.run("record.state", json!({})).unwrap();
+    let file = std::path::PathBuf::from(state["takes"][0]["file"].as_str().unwrap());
+    rig.run("transport.record", json!({ "on": false })).unwrap();
+    rig.render_to(BEAT * 4 + BLOCK * 4, 0.25);
+    let notices = rig.settle();
+    assert!(notices.is_empty(), "{notices:?}");
+    let clips = lane_clips(&rig.session, 2);
+    assert_eq!(clips.len(), 1, "one pass: {clips:?}");
+    let clip = &clips[0];
+    assert!((clip.start - start).abs() < 1e-6, "the clip starts at the take's arrangement beat: {clip:?}");
+    assert!((clip.length - (4.0 - start)).abs() < 0.05, "the clip lasts in arrangement beats: {clip:?}");
+    let reader = hound::WavReader::open(&file).unwrap();
+    let samples: Vec<f32> = reader.into_samples::<f32>().map(Result::unwrap).collect();
+    let beats = samples.len() as f64 / BEAT as f64;
+    assert!((beats - (4.0 - start)).abs() < 0.05, "the file holds the arrangement span: {beats} beats");
+    assert!(samples.iter().all(|s| *s == 0.25));
+    assert!(close(rig.session.project().content(clip.content).unwrap().length, clip.length));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A recording into the arrangement whose end cannot reach the engine at once, its command queue
 /// full, still ends there: the session sends the recorder off again until it gets through, and
 /// the track plays its arrangement again without a Stop.

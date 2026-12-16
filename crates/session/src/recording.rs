@@ -49,6 +49,37 @@ enum Target {
     Arrangement,
 }
 
+/// Where the transport is at the player's last published block: the launcher clock's beat and
+/// tempo, the arrangement playhead's beat and tempo, the next launch boundary, and the play
+/// start marker. A scene tempo can take the launcher off the project's tempo map, so a slot take
+/// uses the launcher and the arrangement and Sampler takes use the arrangement.
+#[derive(Debug, Clone, Copy)]
+struct TransportClock {
+    running: bool,
+    launcher_beat: f64,
+    arrangement_beat: f64,
+    launch_beat: f64,
+    start_marker: f64,
+    launcher_tempo_bpm: f64,
+    arrangement_tempo_bpm: f64,
+}
+
+impl TransportClock {
+    fn beat_for(self, target: Target) -> f64 {
+        match target {
+            Target::Slot { .. } => self.launcher_beat,
+            Target::Arrangement | Target::Sampler { .. } => self.arrangement_beat,
+        }
+    }
+
+    fn tempo_bpm_for(self, target: Target) -> f64 {
+        match target {
+            Target::Slot { .. } => self.launcher_tempo_bpm,
+            Target::Arrangement | Target::Sampler { .. } => self.arrangement_tempo_bpm,
+        }
+    }
+}
+
 /// One track's take.
 struct Take {
     track: TrackId,
@@ -221,7 +252,7 @@ impl Session {
     /// Live arrangement take spans, read on the UI thread without editing the project.
     /// A stopped take remains visible until its writer commits it.
     pub fn arrangement_recording_spans(&self) -> Vec<(TrackId, f64, f64)> {
-        let beat = self.player().map_or(0.0, |player| player.monitor().beat());
+        let beat = self.player().map_or(0.0, |player| player.monitor().arrangement_beat());
         self.live
             .recording
             .takes
@@ -243,11 +274,18 @@ impl Session {
         })
     }
 
-    /// Where the transport is: running, the launcher clock's beat, the arrangement's beat, the
-    /// next launch boundary, the play start marker and the tempo. `None` without a player.
-    fn clock(&self) -> Option<(bool, f64, f64, f64, f64)> {
+    /// Where the transport is, from the player's monitor. `None` without a player.
+    fn clock(&self) -> Option<TransportClock> {
         let monitor = self.player()?.monitor();
-        Some((monitor.running(), monitor.beat(), monitor.launch_beat(), monitor.start_beat(), monitor.tempo_bpm()))
+        Some(TransportClock {
+            running: monitor.running(),
+            launcher_beat: monitor.beat(),
+            arrangement_beat: monitor.arrangement_beat(),
+            launch_beat: monitor.launch_beat(),
+            start_marker: monitor.start_beat(),
+            launcher_tempo_bpm: monitor.tempo_bpm(),
+            arrangement_tempo_bpm: monitor.arrangement_tempo_bpm(),
+        })
     }
 
     /// The file an audio take of `track` starting at `start` goes to: one no take writes to,
@@ -355,7 +393,7 @@ impl Session {
     /// Ends every take where the transport is now, none of them played: the transport stops or
     /// the engine is replaced.
     pub(crate) fn end_takes_now(&mut self) {
-        let Some((_, clock, _, _, _)) = self.clock() else {
+        let Some(clock) = self.clock() else {
             for take in &mut self.live.recording.takes {
                 take.end.get_or_insert(take.start);
                 take.asked.get_or_insert_with(Instant::now);
@@ -365,7 +403,8 @@ impl Session {
             return;
         };
         for take in &mut self.live.recording.takes {
-            let now = if take.end.is_some_and(|end| end < clock) { take.end } else { Some(clock) };
+            let beat = clock.beat_for(take.target);
+            let now = if take.end.is_some_and(|end| end < beat) { take.end } else { Some(beat) };
             take.end = now;
             take.asked = Some(Instant::now());
             take.play = false;
@@ -378,7 +417,7 @@ impl Session {
     /// new clip plays from there. Returns the answer, or `None` when the slot does not record.
     pub(crate) fn end_slot_take(&mut self, column: usize, scene: usize) -> Option<Value> {
         let track = self.project.launcher.columns.get(column)?.track;
-        let boundary = self.clock().map(|(_, _, launch, _, _)| launch);
+        let boundary = self.clock().map(|clock| clock.launch_beat);
         let take = self
             .live
             .recording
@@ -495,8 +534,8 @@ impl Session {
         }
         self.send_ends();
         let clock = self.clock();
-        let running = clock.is_some_and(|c| c.0);
-        let now_clock = clock.map_or(0.0, |c| c.1);
+        let running = clock.is_some_and(|clock| clock.running);
+        let now_clock = clock.map_or(0.0, |clock| clock.launcher_beat);
         // A slot take is past its end once the clock is; an arrangement take ends where the
         // transport is when asked. Either then waits a moment for notes on their way.
         let mut done = Vec::new();
@@ -598,7 +637,7 @@ impl Session {
             return self.commit_arrangement_take(&take);
         }
         let end = take.end.unwrap_or(take.start);
-        let tempo = self.clock().map_or(self.project.transport.tempo_bpm, |c| c.4);
+        let tempo = self.clock().map_or(self.project.transport.tempo_bpm, |clock| clock.tempo_bpm_for(take.target));
         let (lane, length) = match &take.file {
             None => {
                 let mut length = end - take.start;
@@ -752,7 +791,9 @@ fn in_pass(note: &RecordedNote, pass: &Pass, take_start: f64) -> Option<f64> {
 impl Session {
     /// The takes recording into the arrangement now, as the window draws them (#909).
     pub fn live_takes(&self) -> Vec<LiveTake> {
-        let Some((_, beat, _, _, tempo)) = self.clock() else { return Vec::new() };
+        let Some(clock) = self.clock() else { return Vec::new() };
+        let beat = clock.arrangement_beat;
+        let tempo = clock.arrangement_tempo_bpm;
         let rate = f64::from(self.live.recording.sample_rate.max(1));
         self.live
             .recording
@@ -802,7 +843,7 @@ impl Session {
     /// the track (comping, #909). One undo step.
     fn commit_arrangement_take(&mut self, take: &Take) -> Result<(), CommandError> {
         let end = take.end.unwrap_or(take.start);
-        let tempo = self.clock().map_or(self.project.transport.tempo_bpm, |c| c.4);
+        let tempo = self.clock().map_or(self.project.transport.tempo_bpm, |clock| clock.tempo_bpm_for(take.target));
         let mut passes = passes_of(take.start, end, &take.jumps);
         suhina_plugins::trace!(
             "take on track {}: beats {:.3} to {end:.3}, {} jumps, {} passes {:?}",
@@ -993,10 +1034,11 @@ fn put_clip(
             p.arrangement.lanes.len() - 1
         }
     };
-    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
-    crate::commands::make_room(&mut lane.clips, start, start + length);
-    lane.clips.push(clip.clone());
-    lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut clips = std::mem::take(&mut p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips);
+    crate::commands::make_room(p, &mut clips, start, start + length);
+    clips.push(clip.clone());
+    clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips = clips;
     Ok(clip)
 }
 
@@ -1071,16 +1113,15 @@ pub(crate) fn record_clip(session: &mut Session, params: &Value) -> Result<Value
     if session.live.recording.take_on(track).is_some() {
         return Err(format!("track {:?} is recording already", track_name(p, track)).into());
     }
-    let (running, _, launch, start_marker, _) =
-        session.clock().ok_or("no audio engine is attached; open the project in the app or with --audio")?;
-    let start = if running { launch } else { start_marker };
-    session.begin_takes(&[track], Target::Slot { scene }, start, running)?;
+    let clock = session.clock().ok_or("no audio engine is attached; open the project in the app or with --audio")?;
+    let start = if clock.running { clock.launch_beat } else { clock.start_marker };
+    session.begin_takes(&[track], Target::Slot { scene }, start, clock.running)?;
     Ok(json!({
         "track": track.0,
         "scene": scene,
         "scene_id": scene_id(session.project(), scene),
         "start_beat": start,
-        "count_in_bars": if running { 0 } else { session.live.recording.count_in_bars },
+        "count_in_bars": if clock.running { 0 } else { session.live.recording.count_in_bars },
     }))
 }
 
@@ -1094,8 +1135,7 @@ pub(crate) fn record_sample(session: &mut Session, params: &Value) -> Result<Val
         .and_then(|v| usize::try_from(v).ok())
         .ok_or("device must be an index")?;
     let on = Args::new(params).value("on").and_then(Value::as_bool).ok_or("on must be a boolean")?;
-    let (running, clock, launch, start_marker, _) =
-        session.clock().ok_or("open an audio output before recording a sample")?;
+    let clock = session.clock().ok_or("open an audio output before recording a sample")?;
     if !on {
         let take = session
             .live
@@ -1104,7 +1144,7 @@ pub(crate) fn record_sample(session: &mut Session, params: &Value) -> Result<Val
             .iter_mut()
             .find(|t| t.track == track && t.target == Target::Sampler { device } && t.end.is_none())
             .ok_or("this sampler is not recording")?;
-        take.end = Some(clock.max(take.start));
+        take.end = Some(clock.arrangement_beat.max(take.start));
         take.asked = Some(Instant::now());
         session.send_ends();
         return Ok(json!({"recording": false}));
@@ -1127,8 +1167,8 @@ pub(crate) fn record_sample(session: &mut Session, params: &Value) -> Result<Val
     if session.live.recording.take_on(track).is_some() {
         return Err("this track already has a recording in progress".into());
     }
-    let _ = launch;
-    session.begin_takes(&[track], Target::Sampler { device }, if running { clock } else { start_marker }, running)?;
+    let start = if clock.running { clock.arrangement_beat } else { clock.start_marker };
+    session.begin_takes(&[track], Target::Sampler { device }, start, clock.running)?;
     Ok(json!({"recording": true}))
 }
 
@@ -1136,19 +1176,18 @@ pub(crate) fn record_sample(session: &mut Session, params: &Value) -> Result<Val
 pub(crate) fn record_arrangement(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.player_mut()?;
     let on = Args::new(params).bool("on")?;
-    let (running, clock, launch, start_marker, _) =
-        session.clock().ok_or("no audio engine is attached; open the project in the app or with --audio")?;
+    let clock = session.clock().ok_or("no audio engine is attached; open the project in the app or with --audio")?;
     if !on {
         let mut ended = 0;
         for take in session.live.recording.takes.iter_mut().filter(|t| t.end.is_none()) {
             take.end = Some(match take.target {
-                Target::Arrangement => clock,
-                Target::Sampler { .. } => clock.max(take.start),
-                Target::Slot { .. } if running => launch.max(take.start),
+                Target::Arrangement => clock.arrangement_beat,
+                Target::Sampler { .. } => clock.arrangement_beat.max(take.start),
+                Target::Slot { .. } if clock.running => clock.launch_beat.max(take.start),
                 Target::Slot { .. } => take.start,
             });
             take.asked = Some(Instant::now());
-            take.play = matches!(take.target, Target::Slot { .. }) && running;
+            take.play = matches!(take.target, Target::Slot { .. }) && clock.running;
             ended += 1;
         }
         session.live.recording.arrangement = false;
@@ -1188,14 +1227,14 @@ pub(crate) fn record_arrangement(session: &mut Session, params: &Value) -> Resul
     if let Some(busy) = tracks.iter().find(|t| session.live.recording.take_on(**t).is_some()) {
         return Err(format!("track {:?} is recording into a slot already", track_name(session.project(), *busy)).into());
     }
-    let start = if running { clock } else { start_marker };
-    session.begin_takes(&tracks, Target::Arrangement, start, running)?;
+    let start = if clock.running { clock.arrangement_beat } else { clock.start_marker };
+    session.begin_takes(&tracks, Target::Arrangement, start, clock.running)?;
     session.live.recording.arrangement = true;
     Ok(json!({
         "recording": true,
         "start_beat": start,
         "tracks": tracks.iter().map(|t| t.0).collect::<Vec<_>>(),
-        "count_in_bars": if running { 0 } else { session.live.recording.count_in_bars },
+        "count_in_bars": if clock.running { 0 } else { session.live.recording.count_in_bars },
     }))
 }
 

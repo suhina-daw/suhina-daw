@@ -130,6 +130,16 @@ fn channel(lanes: Vec<AutomationLane>) -> Channel {
 }
 
 #[test]
+fn the_mute_lane_ramps_over_the_same_grid_as_the_other_lanes() {
+    let c = channel(vec![lane("mute", &[(0.0, 1.0), (2.0, 0.0)])]);
+    let mut mix = MixLanes::new(&c, 8.0, true, 0.0).unwrap();
+    mix.plan_at(0, 64, true);
+    assert_eq!(mix.mute_gains(0), 0.0);
+    assert_eq!(mix.mute_gains(16), 1.0);
+    assert!(mix.mute_gains(8) > 0.0 && mix.mute_gains(8) < 1.0, "the mute moves through the ramp");
+}
+
+#[test]
 fn mixer_gains_are_a_line_between_grid_values_in_any_block() {
     // The volume moves evenly along the fader, from its bottom (silence) to 0 dB (0.85).
     let c = channel(vec![lane("volume", &[(0.0, 0.0), (10.0, 1.0)]), lane("pan", &[(0.0, 0.0)])]);

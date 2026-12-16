@@ -35,9 +35,9 @@ impl Only {
 
     /// Clears `from..to` of `clips` as `make_room` does, for the clips held alone: the others
     /// (another row of a stack) stay as they are.
-    fn make_room(&self, clips: &mut Vec<Clip>, from: f64, to: f64) {
+    fn make_room(&self, p: &Project, clips: &mut Vec<Clip>, from: f64, to: f64) {
         let (mut held, others): (Vec<Clip>, Vec<Clip>) = clips.drain(..).partition(|c| self.holds(c));
-        make_room(&mut held, from, to);
+        make_room(p, &mut held, from, to);
         *clips = others;
         clips.append(&mut held);
         clips.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -150,15 +150,16 @@ fn place(
         copy.fit_fades();
         let over_takes = p.takes_cover(track, at, at + copy.length);
         let lane = lane_of(p, track)?;
-        let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+        let mut clips = std::mem::take(&mut p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips);
         if over_takes {
-            make_room(&mut lane.clips, at, at + copy.length);
+            make_room(p, &mut clips, at, at + copy.length);
         } else if !stack {
-            row.make_room(&mut lane.clips, at, at + copy.length);
+            row.make_room(p, &mut clips, at, at + copy.length);
         }
-        lane.clips.push(copy.clone());
-        lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let index = lane.clips.iter().position(|c| c.id == copy.id).unwrap_or_default();
+        clips.push(copy.clone());
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let index = clips.iter().position(|c| c.id == copy.id).unwrap_or_default();
+        p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips = clips;
         placed.push(json!({ "clip": copy.id.0, "track": track.0, "index": index, "start": at }));
     }
     crate::take_carry::carry(p, &spans, true);
@@ -303,10 +304,12 @@ pub(crate) fn delete_range(session: &mut Session, params: &Value) -> Result<Valu
     let mut removed = 0usize;
     for &track in &tracks {
         let p = &mut session.project;
-        if let Some(lane) = p.arrangement.lanes.iter_mut().find(|l| l.track == Some(track)) {
-            let before = lane.clips.len();
-            only.make_room(&mut lane.clips, start, end);
-            removed += before.saturating_sub(lane.clips.len());
+        if let Some(lane) = p.arrangement.lanes.iter().position(|l| l.track == Some(track)) {
+            let mut clips = std::mem::take(&mut p.arrangement.lanes[lane].clips);
+            let before = clips.len();
+            only.make_room(p, &mut clips, start, end);
+            removed += before.saturating_sub(clips.len());
+            p.arrangement.lanes[lane].clips = clips;
         }
         // The track's automation inside the span goes too, clips or none; the values at its
         // edges stay, so the envelope outside it does not change (#1205). A selection of one row
@@ -655,12 +658,13 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
         clip.start = (clip.start + beats).max(0.0);
         let stack = stack && !p.takes_cover(track, clip.start, clip.start + clip.length);
         let lane = lane_of(p, track)?;
-        let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+        let mut clips = std::mem::take(&mut p.arrangement.lanes[lane].clips);
         if !stack {
-            make_room(&mut lane.clips, clip.start, clip.start + clip.length);
+            make_room(p, &mut clips, clip.start, clip.start + clip.length);
         }
-        lane.clips.push(clip.clone());
-        lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        clips.push(clip.clone());
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        p.arrangement.lanes[lane].clips = clips;
         placed.push((track, clip));
     }
     crate::take_carry::carry(p, &take_spans, copy);

@@ -381,8 +381,10 @@ pub struct BrowserState {
     /// Open nodes: folders by path, headings and vendors by name.
     pub open: HashSet<String>,
     pub selected: Vec<BrowserItem>,
-    /// The row last clicked, for Shift+click.
-    pub anchor: Option<usize>,
+    /// The node of the row last clicked, for Shift+click. A node, not an index: opening a folder
+    /// rebuilds the rows and keeps the folder's place as the anchor, and a nested copy of the
+    /// same item keeps its own place (`Row::node`).
+    pub anchor: Option<String>,
     /// Only items carrying any of these tags' ids ([#1254]: items and filters carry ids).
     pub tag_filter: Vec<u32>,
     /// The tag whose Remove is armed in the tag's right-click menus: the second click removes
@@ -484,6 +486,9 @@ pub struct BrowserState {
     pub scroll: f32,
     rows: Vec<Row>,
     rows_key: Option<String>,
+    /// The query and filters `rows` were built for: when these change, a rebuilt list forgets
+    /// the Shift anchor; opening a folder keeps it.
+    rows_scope: Option<String>,
     /// The search whose rows are still to come; the rows before it stay until they do.
     search_job: Option<SearchJob>,
     /// How many files a search looks through on the window's thread.
@@ -549,6 +554,7 @@ impl Default for BrowserState {
             scroll: 0.0,
             rows: Vec::new(),
             rows_key: None,
+            rows_scope: None,
             search_job: None,
             search_inline_files: SEARCH_ON_THE_WINDOW_THREAD,
             listings: HashMap::new(),
@@ -748,19 +754,26 @@ impl BrowserState {
         // elsewhere, as the sample map's, [#1196]) rebuilds them with the revision.
         let tag_revision = projects.file_library_mut().tag_revision();
         let plugins_view = projects.file_library_mut().plugins_view();
-        let key = format!(
-            "{}\u{1}{:?}\u{1}{:?}\u{1}{:?}\u{1}{revision}\u{1}{tag_revision}\u{1}{}\u{1}{}\u{1}{:?}",
+        let scope = format!(
+            "{}\u{1}{:?}\u{1}{:?}\u{1}{:?}\u{1}{}\u{1}{:?}",
             self.search,
             self.category,
             self.place,
             self.tag_filter,
-            self.generation,
             plugins_view.name(),
             self.plugin_sort
         );
+        let key = format!("{scope}\u{1}{revision}\u{1}{tag_revision}\u{1}{}", self.generation);
         if self.rows_key.as_deref() == Some(key.as_str()) {
             self.take_search_answer(false);
             return Ok(());
+        }
+        // A search, category, place, tag filter or view change is a rebuilt list: it starts a
+        // new Shift range, even when the old anchor's row is still among its rows. Opening a
+        // folder changes nothing here, so its anchor stays.
+        if self.rows_scope.as_deref() != Some(scope.as_str()) {
+            self.rows_scope = Some(scope);
+            self.anchor = None;
         }
         self.rows_key = Some(key);
         if let Some(stale) = self.search_job.take() {
@@ -838,6 +851,12 @@ impl BrowserState {
         self.rows = rows;
         // What is no longer listed is no longer selected.
         let listed: HashSet<&str> = self.rows.iter().map(|r| r.item.key.as_str()).collect();
+        // A rebuilt list may still hold the anchor's row (opening a folder keeps it); one that
+        // does not must not stretch a Shift-click into an unrelated row. Match the row's node,
+        // so one copy of an item listed twice never stands in for the other.
+        if self.anchor.as_deref().is_some_and(|node| !self.rows.iter().any(|row| row.node() == node)) {
+            self.anchor = None;
+        }
         let before = self.selected.len();
         self.selected.retain(|s| listed.contains(s.key.as_str()));
         if before != self.selected.len() {

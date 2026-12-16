@@ -1049,6 +1049,15 @@ fn turning_stacked_notes_on_drops_the_room_waiting_to_be_made() {
     assert!(state.settle_on_hide().is_none());
 }
 
+/// Hiding the piano roll forgets the clip but keeps the window's tools tab and quantise controls.
+#[test]
+fn hiding_the_piano_roll_keeps_the_window_quantise_tab() {
+    let mut state = PianoRollState::default();
+    state.set_quantize_open(true);
+    state.hide();
+    assert!(state.quantize_open(), "the hidden clip does not close the window's Quantise tab");
+}
+
 /// Notes let go on the first frame after their edit still make room, and so do notes whose clip
 /// is no longer shown (another clip picked): by id, in their own clip.
 #[test]

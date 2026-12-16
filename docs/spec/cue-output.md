@@ -32,6 +32,7 @@ outputs (1 and 2, the speakers) go on unchanged.
   the mix has it after its own devices, volume and pan, before any group and the main channel.
   Turning the main volume down does not change it. A muted track, or one a solo leaves out, is
   silent on the cue too: the cue listens to what the track plays, it does not override the mix.
+  The channel's volume, pan and mute lanes apply to the cue as they do to the main output.
 - A MIDI file previewed through a track's instrument plays where that track plays: in the main
   mix, and on the cue when the track's cue is on.
 
