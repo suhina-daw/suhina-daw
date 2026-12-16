@@ -1176,6 +1176,15 @@ pub(crate) fn make_room_for_menus(ctx: &egui::Context, places: &mut [EditorPlace
             }
         }
     });
+    for place in places {
+        settle_menus(&mut place.placement);
+    }
+}
+
+/// The menus in one order, whatever order egui lists its layers in: a frame that lists them
+/// the other way round is then the same placement, and the host is not told it again.
+fn settle_menus(p: &mut Placement) {
+    p.menus.sort_by_key(|r| (*r == [0; 4], *r));
 }
 
 fn clip_for_menu(p: &mut Placement, menu: Rect) {

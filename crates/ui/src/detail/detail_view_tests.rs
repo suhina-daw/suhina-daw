@@ -3149,6 +3149,25 @@ fn ara_menu_and_submenu_only_cover_their_own_pixels() {
     assert_eq!(p, Placement { menus: [[30, 0, 190, 41], [190, 15, 330, 600], [0; 4], [0; 4]], ..original });
 }
 
+/// egui lists its open menus in either order from frame to frame: the placement is the same
+/// either way, so the host is not sent it again every frame while a menu and its submenu are open.
+#[test]
+fn open_menus_give_one_placement_whatever_order_they_are_listed_in() {
+    use super::settle_menus;
+    let (menu, submenu) = ([697, 0, 926, 399], [927, 172, 1073, 398]);
+    let base =
+        Placement { x: 25, y: 456, clip_x: 25, clip_y: 456, clip_width: 1889, clip_height: 549, menus: [[0; 4]; 4] };
+    let mut one = Placement { menus: [menu, submenu, [0; 4], [0; 4]], ..base };
+    let mut other = Placement { menus: [submenu, menu, [0; 4], [0; 4]], ..base };
+    settle_menus(&mut one);
+    settle_menus(&mut other);
+    assert_eq!(one, other);
+    assert_eq!(one.menus[2..], [[0; 4], [0; 4]], "the empty slots stay last");
+    let mut none = base;
+    settle_menus(&mut none);
+    assert_eq!(none, base, "no menu open: nothing changes");
+}
+
 #[test]
 fn ara_stage_announces_the_destination_before_its_tab_exists() {
     use egui_kittest::kittest::Queryable;
