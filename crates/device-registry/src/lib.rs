@@ -363,10 +363,11 @@ pub fn layout(id: &str) -> Option<&'static Result<Layout, DeviceSdkError>> {
 /// top to bottom, then every continuous or whole-number parameter the panel does not place, in
 /// parameter order (the panel's own `panel.page` and `panel.op` are not dials). For Subtractive
 /// the unplaced parameters are instead taken from its expanded panel: the remaining dial and
-/// numeric controls in row-major order across that whole canvas, in one fixed order. A device
-/// with no custom panel follows its parameter order alone. The selection reading gives this to a
-/// controller, so its knobs follow the panel's layout, not the parameter order. Worked out once
-/// per id while Suhina runs, beside the cached layout.
+/// numeric controls in its eight quadrants, top row left to right then bottom row left to right,
+/// row-major inside each quadrant, in one fixed order. A device with no layout follows its
+/// parameter order alone. The selection reading gives this to a controller, so its knobs follow
+/// the panel's layout, not the parameter order. Worked out once per id while Suhina runs, beside
+/// the cached layout.
 pub fn dials(id: &str) -> Vec<String> {
     dials_with(id, &[])
 }
@@ -438,8 +439,9 @@ fn dials_in(cache: &LayoutCache, id: &str, values: &[(String, f64)]) -> Vec<Stri
 }
 
 /// Whether `entry` takes its controller dials beyond the compact panel from the expanded panel's
-/// leftover controls in row-major order. Subtractive is the first device to use this order; the
-/// other built-ins keep their compact dials followed by unplaced parameters in parameter order.
+/// leftover controls, quadrant by quadrant (row-major inside each). Subtractive is the first
+/// device to use this order; the other built-ins keep their compact dials followed by unplaced
+/// parameters in parameter order.
 fn expanded_dial_order(entry: &'static Entry) -> bool {
     entry.info.id == "subtractive"
 }
@@ -519,7 +521,11 @@ fn dial_plan(cache: &LayoutCache, entry: &'static Entry) -> DialPlan {
         && let Some(expanded) = &layout.expanded
     {
         let mut seen: HashSet<&str> = controls.iter().map(|control| control.id).collect();
-        let mut leftover = Vec::new();
+        // Subtractive's expanded panel is eight quadrants: four sections across the top row and
+        // four across the bottom row. Keep every quadrant together before moving to the next.
+        let cell_width = (expanded.size[0] / 4.0).max(1.0);
+        let cell_height = (expanded.size[1] / 2.0).max(1.0);
+        let mut quadrants: [Vec<(f32, f32, f32, &'static str)>; 8] = std::array::from_fn(|_| Vec::new());
         for control in &expanded.controls {
             if !matches!(
                 control.widget,
@@ -537,11 +543,18 @@ fn dial_plan(cache: &LayoutCache, entry: &'static Entry) -> DialPlan {
             if !seen.insert(param.id.as_ref()) {
                 continue;
             }
-            leftover.push((control.bounds[1], control.bounds[3], control.bounds[0], param.id.as_ref()));
+            let [x, y, w, h] = control.bounds;
+            let column = ((x + w * 0.5) / cell_width).floor().clamp(0.0, 3.0) as usize;
+            let row = ((y + h * 0.5) / cell_height).floor().clamp(0.0, 1.0) as usize;
+            if let Some(quadrant) = quadrants.get_mut(row * 4 + column) {
+                quadrant.push((y, h, x, param.id.as_ref()));
+            }
         }
         // The expanded leftovers keep one fixed order regardless of the mode fields they show.
-        for id in row_major(leftover) {
-            controls.push(DialControl { id, visible_when: None, page_rank: None });
+        for quadrant in quadrants {
+            for id in row_major(quadrant) {
+                controls.push(DialControl { id, visible_when: None, page_rank: None });
+            }
         }
     }
     let unplaced = info

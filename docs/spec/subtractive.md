@@ -224,8 +224,9 @@ column and the LFO display use the reusable host-drawn `Widget::OscillatorMixSco
 diagram and live peak readouts are drawn with theme tokens. Toggles fill with the theme accent
 when on and show Off when off. A controller's knobs page through one fixed order: the compact
 panel's dials first, then the remaining continuous and whole-number controls of the expanded
-panel in row-major order across the whole canvas (the expanded panel's numeric fields included,
-and independent of its rate-mode fields). `Device::readouts`
+panel quadrant by quadrant (top row left to right, then bottom row left to right), row-major
+inside each quadrant (the expanded panel's numeric fields included, and independent of its
+rate-mode fields). `Device::readouts`
 publishes output peaks, linear meter values and active voice count for the compact panel's peak
 meter.
 

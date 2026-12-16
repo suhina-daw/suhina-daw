@@ -750,10 +750,10 @@ fn the_panel_dials_follow_their_control_positions() {
 }
 
 /// Subtractive puts its compact panel dials first, then its remaining continuous and integer
-/// controls in the expanded panel's row-major order across the whole canvas (including numeric
-/// fields).
+/// controls quadrant by quadrant in the expanded panel, row-major inside each quadrant (including
+/// numeric fields).
 #[test]
-fn the_subtractives_dials_follow_compact_order_then_expanded_row_major_order() {
+fn the_subtractives_dials_follow_compact_order_then_expanded_quadrants() {
     let dials = dials("subtractive");
     assert_eq!(
         &dials[..20],
@@ -785,29 +785,29 @@ fn the_subtractives_dials_follow_compact_order_then_expanded_row_major_order() {
         &dials[20..],
         [
             "osc1_shape_mod_amount",
-            "pitch_mod1_amount",
-            "pitch_mod2_amount",
             "filter_mod1_amount",
             "filter_mod2_amount",
+            "pitch_mod1_amount",
+            "pitch_mod2_amount",
             "env2_attack",
             "env2_decay",
             "env2_sustain",
             "env2_release",
-            "lfo_ratio",
-            "lfo_time",
-            "mod1_amount",
-            "mod2_amount",
-            "mono_thickness",
-            "stereo_spread",
-            "unison_strength",
             "env2_tilt",
             "env2_hold",
-            "lfo_amount_mod_amount",
-            "mod3_amount",
-            "vel_to_vol",
             "env2_rate",
             "env2_ratio",
             "env2_time",
+            "lfo_ratio",
+            "lfo_time",
+            "lfo_amount_mod_amount",
+            "mod1_amount",
+            "mod2_amount",
+            "mod3_amount",
+            "mono_thickness",
+            "stereo_spread",
+            "unison_strength",
+            "vel_to_vol",
             "transpose",
             "pitch_bend_range",
             "variation_seed",
