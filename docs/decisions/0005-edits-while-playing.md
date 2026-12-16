@@ -189,7 +189,11 @@ column with it (#1871). At a graph swap the launcher matches columns by their tr
 index, both for runtime state (playing, fading, queued, held, arrangement override and recording)
 and for prepared stretch voices; slots still follow their scene rows through a `SceneShift`. A
 playing clip, queued launch or stop and prepared voice therefore stay with their track when its
-column moves, and a column removed with its track is still dropped.
+column moves, and a column removed with its track is still dropped. The monitor publishes each
+column with its track's stable id in one coherent snapshot, so readers and output restoration
+attribute the old graph's playback to its own track before the swap, and a held gate or repeat
+slot follows its scene row through a `SceneShift`. Sounding implicit-tone voices follow their
+track to its new column too, so Stop releases the track that moved.
 
 ## Consequences
 

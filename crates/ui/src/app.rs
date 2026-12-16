@@ -4889,6 +4889,9 @@ impl App {
         // A click that selected a track or picked a device sets the same selection the CLI, MCP
         // and surface programs read (docs/spec/selection.md › The window follows).
         self.publish_session_selection(selection_before);
+        // The detail area's state reaches controllers from every frame, also when the large
+        // sample map or a too-short view skips the views that ask about devices.
+        self.publish_view_state();
         self.end_gesture_on_release(ui.ctx());
         self.frame_trace.mark("commands");
         self.frame_trace.note(|| format!("{ran} commands"));

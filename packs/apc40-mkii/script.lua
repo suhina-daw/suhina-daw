@@ -39,17 +39,18 @@ local function pad_of(note)
 end
 
 -- The pads' colours, by note-on velocity (the protocol document's RGB table): off, the two
--- greys, white, red, yellow and green; the dark green (#005900) is the primary colour the
--- playing pulse alternates against, far enough from the bright green for an obvious pulse while
--- still green rather than black.
+-- greys, white, red, yellow and green; the bright green is the primary colour the playing blink
+-- rests on and the green (#005900) is the colour it blinks to, so the pad stays bright instead
+-- of looking faded while the change stays obvious.
 local OFF, DIM, WHITE, RED, YELLOW, GREEN = 0, 2, 3, 5, 13, 21
 local GREEN_DARK = 22
 -- Session Overview's current matrix: the palette's amber, distinct from the queued clip's yellow.
 local AMBER = 8
--- The RGB LED type is the note's MIDI channel: solid, pulsing 1/4 or blinking 1/24. An
--- animated pad gets its animation channel and a primary colour to animate against, so it pulses
--- or blinks between its colour and that primary.
-local PRIMARY, PULSE, BLINK = 0, 9, 11
+-- The RGB LED type is the note's MIDI channel: solid or blinking. Playing and recording pads
+-- blink at 1/24 for a fast, clear pulse (the hardware's smooth "pulsing" types look faint on
+-- the pads), and queued clips blink yellow at 1/24 too. An animated pad gets its channel and a
+-- primary colour to animate against, so it blinks between its colour and that primary.
+local PRIMARY, PULSE, BLINK = 0, 11, 11
 -- The single-colour buttons (the per-track activator, solo and arm, play, metronome): the
 -- chart's own values — 0 is off, 1 to 127 on. The track's stop button has its own table: 0
 -- off, 1 lit, 2 triggered.
@@ -125,8 +126,10 @@ local device_locked = false
 local locked_track, locked_path, locked_reading, locked_token, locked_id = nil, nil, nil, nil, nil
 -- Shift is held while its button is down, for Session Overview and the other combinations.
 local shift_down = false
--- The gate and repeat pad presses whose releases owe clip.release.
+-- The gate and repeat pad presses whose releases owe clip.release. Releases the engine refused
+-- wait here and are tried again on the next look or tick.
 local held_pad_launches = {}
+local pending_releases = {}
 
 -- What each LED last had, so a refresh writes only what changed; and the output port.
 local leds = {}
@@ -335,6 +338,74 @@ end
 
 local function window_scene(scene)
     return scene_offset + scene
+end
+
+-- The scene a window position shows, by its stable id when the grid has one, so a held pad
+-- still releases its clip after another scene is inserted above it.
+local function scene_stable_id(scene)
+    if is_nil(grid) then
+        return nil
+    end
+    local row = grid.scenes[scene + 1]
+    if row ~= nil and not is_nil(row.scene_id) then
+        return row.scene_id
+    end
+    return nil
+end
+
+local function release_params(held)
+    local scene = held.scene
+    if held.scene_id ~= nil then
+        scene = { id = held.scene_id }
+    end
+    return { track = held.track, scene = scene }
+end
+
+-- Whether a refused release still has a scene and track to target, so a deleted slot is not
+-- retried forever.
+local function release_target_exists(held)
+    if is_nil(grid) then
+        return true
+    end
+    local found_track = false
+    for _, column in ipairs(grid.tracks) do
+        if column.track == held.track then
+            found_track = true
+            break
+        end
+    end
+    if not found_track then
+        return false
+    end
+    if held.scene_id ~= nil then
+        for _, row in ipairs(grid.scenes) do
+            if not is_nil(row.scene_id) and row.scene_id == held.scene_id then
+                return true
+            end
+        end
+        return false
+    end
+    return held.scene ~= nil and held.scene >= 0 and held.scene < #grid.scenes
+end
+
+local function release_held(held)
+    if suhina.command("clip.release", release_params(held)) then
+        return
+    end
+    pending_releases[#pending_releases + 1] = held
+end
+
+local function flush_pending_releases()
+    if #pending_releases == 0 then
+        return
+    end
+    local remaining = {}
+    for _, held in ipairs(pending_releases) do
+        if release_target_exists(held) and not suhina.command("clip.release", release_params(held)) then
+            remaining[#remaining + 1] = held
+        end
+    end
+    pending_releases = remaining
 end
 
 local surface_ids, launcher_count = {}, 0
@@ -727,8 +798,8 @@ local function pad_color(text, dim)
     return velocity
 end
 
--- A pad's colour, LED type and the primary colour an animation shows against: red pulsing while
--- its take records, green pulsing between dark and bright greens while its clip plays, yellow
+-- A pad's colour, LED type and the primary colour an animation shows against: red blinking
+-- while its take records, green blinking from bright to softer green while its clip plays, yellow
 -- blinking against off while it is queued, otherwise its clip's colour (or off).
 local function pad_state(track, scene)
     local project_scene = window_scene(scene)
@@ -739,7 +810,7 @@ local function pad_state(track, scene)
     local column = column_state(track)
     if column ~= nil then
         if not is_nil(column.playing) and column.playing.scene == project_scene then
-            return GREEN, PULSE, GREEN_DARK
+            return GREEN_DARK, PULSE, GREEN
         end
         if type(column.queued) == "table" and column.queued.scene == project_scene then
             return YELLOW, BLINK, OFF
@@ -947,10 +1018,10 @@ local function pad_send(channel, note, velocity)
 end
 
 -- One RGB pad: a solid colour on the primary channel, or an animation on its own channel against
--- `primary` (off for a blink, a mid tone for a bright pulse). The pad's MIDI channel on its last
--- message picks the LED type, and the secondary colour is shared by the pulsing and blinking
--- channels, so never write off on a channel the pad is leaving: that would select that animation
--- with a dark secondary colour.
+-- `primary` (off for a queued blink, bright green for a playing blink). The pad's MIDI channel
+-- on its last message picks the LED type, and the secondary colour is shared by the pulsing and
+-- blinking channels, so never write off on a channel the pad is leaving: that would select that
+-- animation with a dark secondary colour.
 local function pad_led(note, velocity, kind, primary)
     primary = primary or OFF
     local shown = (kind * 128 + velocity) * 128 + primary
@@ -1087,8 +1158,14 @@ local function refresh_device()
             knob_turn[controller] = nil
         end
     end
-    local previous = device ~= nil and (is_nil(device.previous) or device.previous == true)
-    local next_device = device ~= nil and (is_nil(device.next) or device.next == true)
+    -- The arrows step the session selection, even while Device Lock holds the knobs and
+    -- buttons on another device, so their lights read the selected device's neighbors.
+    local selected = nil
+    if not is_nil(selection) and not is_nil(selection.device) then
+        selected = selection.device
+    end
+    local previous = selected ~= nil and (is_nil(selected.previous) or selected.previous == true)
+    local next_device = selected ~= nil and (is_nil(selected.next) or selected.next == true)
     led(0, DEVICE_LEFT, previous and ON or OFF_BUTTON)
     led(0, DEVICE_RIGHT, next_device and ON or OFF_BUTTON)
     led(0, BANK_LEFT, bank > 0 and ON or OFF_BUTTON)
@@ -1243,6 +1320,7 @@ local function refresh()
     led(0, MASTER_SELECT, (not is_nil(selection) and selection.main == true) and ON or OFF_BUTTON)
     refresh_device()
     report_window()
+    flush_pending_releases()
 end
 
 local function scroll(track_delta, scene_delta)
@@ -1325,7 +1403,11 @@ local function press(channel, note, timestamp)
         end
         suhina.command("clip.launch", { track = id, scene = project_scene })
         if launch_mode == "gate" or launch_mode == "repeat" then
-            held_pad_launches[note] = { track = id, scene = project_scene }
+            held_pad_launches[note] = {
+                track = id,
+                scene = project_scene,
+                scene_id = scene_stable_id(project_scene),
+            }
         end
     elseif channel == 0 and note >= 82 and note <= 86 then
         local scene = note - 82
@@ -1644,7 +1726,7 @@ local function release(channel, note)
         local held = held_pad_launches[note]
         if held ~= nil then
             held_pad_launches[note] = nil
-            suhina.command("clip.release", { track = held.track, scene = held.scene })
+            release_held(held)
         end
     elseif channel == 0 and note == SHIFT and shift_down then
         shift_down = false
@@ -1717,7 +1799,7 @@ suhina.on_ports(function(inputs, outputs)
     -- or repeat clips whose pad was down so none keeps playing or repeating.
     shift_down, sends_down = false, false
     for _, held in pairs(held_pad_launches) do
-        suhina.command("clip.release", { track = held.track, scene = held.scene })
+        release_held(held)
     end
     held_pad_launches = {}
     sends_page_on_release, sends_used = false, false
@@ -1737,6 +1819,10 @@ suhina.on_ports(function(inputs, outputs)
     pad_primary = {}
     reported_window = nil
     refresh()
+end)
+
+suhina.on_tick(function()
+    flush_pending_releases()
 end)
 
 kinds[suhina.subscribe("project.launcher")] = "grid"

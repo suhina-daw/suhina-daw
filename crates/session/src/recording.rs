@@ -568,12 +568,9 @@ impl Session {
             return;
         }
         for (track, slot, at, until) in resumes {
-            let Some(column) = self.project.launcher.columns.iter().position(|c| c.track == track) else {
-                continue;
-            };
             let Some(player) = self.sync.player.as_mut() else { return };
             let monitor = player.monitor();
-            let playing = monitor.column(column).and_then(|c| c.playing) == Some(slot);
+            let playing = monitor.track_status(track).and_then(|column| column.status.playing) == Some(slot);
             if playing || !monitor.running() || Instant::now() > until {
                 continue;
             }

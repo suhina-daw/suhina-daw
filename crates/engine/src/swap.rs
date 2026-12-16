@@ -526,6 +526,13 @@ impl Renderer {
                     };
                     voice.gain_left = left * voice.velocity;
                     voice.gain_right = right * voice.velocity;
+                    // A track move changes the column Stop releases the voice through.
+                    voice.column = self
+                        .graph
+                        .launcher
+                        .column_of_track(TrackId(voice.track))
+                        .and_then(|i| u32::try_from(i).ok())
+                        .unwrap_or(crate::NO_COLUMN);
                 }
                 None => voice.active = false,
             }

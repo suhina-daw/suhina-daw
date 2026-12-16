@@ -27,10 +27,13 @@ struct Command {
     normalized: Option<f64>,
     assign: Option<String>,
     scene: Option<u64>,
+    scene_by_id: bool,
     bpm: Option<f64>,
     db: Option<f64>,
+    db_text: Option<String>,
     on: Option<bool>,
     level: Option<f64>,
+    level_text: Option<String>,
     pan: Option<f64>,
     return_track: Option<u32>,
     gesture: Option<String>,
@@ -48,6 +51,8 @@ type Sends = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
 struct Engine {
     tempo: f64,
     cue_db: Option<f64>,
+    /// Commands the stand-in refuses this many times, as a full engine command queue does.
+    refusals: Vec<(String, u32)>,
 }
 
 /// A stand-in Suhina: records commands and send-backs, and answers the script's subscriptions.
@@ -64,7 +69,7 @@ impl Fake {
         let lua = Lua::new();
         let commands = Rc::new(RefCell::new(Vec::new()));
         let sends = Rc::new(RefCell::new(Vec::new()));
-        let engine = Rc::new(RefCell::new(Engine { tempo: 120.0, cue_db: None }));
+        let engine = Rc::new(RefCell::new(Engine { tempo: 120.0, cue_db: None, refusals: Vec::new() }));
         let suhina = lua.create_table().unwrap();
         // JSON null: a value that is neither nil nor false, as the runner's `suhina.null`.
         suhina.set("null", lua.create_table().unwrap()).unwrap();
@@ -159,10 +164,11 @@ impl Fake {
                             _ => None,
                         })
                         .unwrap_or_default();
-                    let scene = field("scene").and_then(|v| match v {
-                        Value::Table(table) => table.get::<Value>("id").ok().and_then(|id| number(&id)),
-                        _ => number(&v),
-                    });
+                    let (scene, scene_by_id) = match field("scene") {
+                        Some(Value::Table(table)) => (table.get::<Value>("id").ok().and_then(|id| number(&id)), true),
+                        Some(v) => (number(&v), false),
+                        None => (None, false),
+                    };
                     let device = field("device").and_then(|v| match v {
                         Value::Integer(n) => Some(n.to_string()),
                         Value::Number(n) => Some(format!("{n:?}")),
@@ -182,28 +188,42 @@ impl Fake {
                         normalized: field("normalized").and_then(|v| number(&v)),
                         assign: text_field("assign"),
                         scene: scene.map(|n| n as u64),
+                        scene_by_id,
                         bpm: field("bpm").and_then(|v| number(&v)),
                         db: field("db").and_then(|v| number(&v)),
+                        db_text: text_field("db"),
                         on: field("on").and_then(|v| match v {
                             Value::Boolean(on) => Some(on),
                             _ => None,
                         }),
                         level: field("level").and_then(|v| number(&v)),
+                        level_text: text_field("level"),
                         pan: field("pan").and_then(|v| number(&v)),
                         return_track: count("return"),
                         gesture: args.get(2).and_then(text),
                     };
                     let mut current = current.borrow_mut();
-                    if command.id == "transport.setTempo"
-                        && let Some(bpm) = command.bpm
-                    {
-                        current.tempo = bpm;
-                    } else if command.id == "output.setCueVolume" {
-                        current.cue_db = command.db;
+                    let refused = current.refusals.iter_mut().find(|(id, left)| *id == command.id && *left > 0).map(
+                        |(_, left)| {
+                            *left -= 1;
+                            "the audio engine is not taking commands (queue full)".to_string()
+                        },
+                    );
+                    if refused.is_none() {
+                        if command.id == "transport.setTempo"
+                            && let Some(bpm) = command.bpm
+                        {
+                            current.tempo = bpm;
+                        } else if command.id == "output.setCueVolume" {
+                            current.cue_db = command.db;
+                        }
                     }
                     drop(current);
                     recorded.borrow_mut().push(command);
-                    Ok(true)
+                    Ok(match refused {
+                        Some(error) => (false, Some(error)),
+                        None => (true, None),
+                    })
                 })
                 .unwrap(),
             )
@@ -261,7 +281,7 @@ impl Fake {
                 .unwrap(),
             )
             .unwrap();
-        for name in ["on_port_message", "on_state", "on_ports"] {
+        for name in ["on_port_message", "on_state", "on_ports", "on_tick"] {
             suhina
                 .set(
                     name,
@@ -814,6 +834,51 @@ impl Fake {
         self.commands.borrow().iter().map(|c| c.id.clone()).collect()
     }
 
+    /// Makes the stand-in refuse `id` the next `times` times, as a full command queue does.
+    fn refuse_command(&self, id: &str, times: u32) {
+        self.engine.borrow_mut().refusals.push((id.to_string(), times));
+    }
+
+    /// Calls the script's tick handler, as the host's heartbeat does.
+    fn tick(&self) {
+        let handler: mlua::Function = self.lua.named_registry_value("on_tick").unwrap();
+        handler.call::<()>(()).unwrap();
+    }
+
+    fn send_value(&self, status: u8, control: u8) -> Option<u8> {
+        self.sends.borrow().iter().rev().find_map(|(_, bytes)| match bytes.as_slice() {
+            [s, c, v] if *s == status && *c == control => Some(*v),
+            _ => None,
+        })
+    }
+
+    /// The latest LED value written to a note on `channel` (0 is the primary channel).
+    fn last_note(&self, channel: u8, note: u8) -> Option<u8> {
+        self.send_value(0x90 | (channel & 0x0F), note)
+    }
+
+    /// The latest ring value written to `controller` on channel 0.
+    fn last_cc(&self, controller: u8) -> Option<u8> {
+        self.send_value(0xB0, controller)
+    }
+
+    /// The latest note LED value written after `before` messages.
+    fn note_since(&self, before: usize, channel: u8, note: u8) -> Option<u8> {
+        let status = 0x90 | (channel & 0x0F);
+        self.sends.borrow()[before..].iter().rev().find_map(|(_, bytes)| match bytes.as_slice() {
+            [s, n, v] if *s == status && *n == note => Some(*v),
+            _ => None,
+        })
+    }
+
+    /// The latest ring value written after `before` messages.
+    fn cc_since(&self, before: usize, controller: u8) -> Option<u8> {
+        self.sends.borrow()[before..].iter().rev().find_map(|(_, bytes)| match bytes.as_slice() {
+            [0xB0, c, v] if *c == controller => Some(*v),
+            _ => None,
+        })
+    }
+
     fn knob(&self, knob: u8, value: u8) {
         self.message(&[0xB0, 16 + knob, value]);
     }
@@ -1006,41 +1071,21 @@ fn master_and_device_arrow_leds_follow_the_selection_flags() {
 fn the_view_leds_follow_the_window() {
     let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
     fake.ports();
+    let before = fake.sends.borrow().len();
     fake.view_state(true, true);
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 65, 127].as_slice()),
-        "Detail View lights while the area is open: {:?}",
-        fake.sends.borrow()
-    );
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 64, 127].as_slice()),
-        "Clip/Device View lights while devices show: {:?}",
-        fake.sends.borrow()
-    );
+    assert_eq!(fake.note_since(before, 0, 65), Some(127), "Detail View lights while the area is open");
+    assert_eq!(fake.note_since(before, 0, 64), Some(127), "Clip/Device View lights while devices show");
     // A clip view: the Detail LED stays on, the Clip/Device LED goes dark.
+    let before = fake.sends.borrow().len();
     fake.view_state(true, false);
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 64, 0].as_slice()),
-        "Clip view clears Clip/Device: {:?}",
-        fake.sends.borrow()
-    );
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 65, 127].as_slice()),
-        "Detail View stays lit: {:?}",
-        fake.sends.borrow()
-    );
-    // Closed: both go dark.
+    assert_eq!(fake.note_since(before, 0, 64), Some(0), "Clip view clears Clip/Device in a new write");
+    assert_eq!(fake.last_note(0, 65), Some(127), "Detail View stays lit");
+    // Closed: both go dark, each written after the close.
+    let before = fake.sends.borrow().len();
     fake.view_state(false, false);
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 65, 0].as_slice()),
-        "closing clears Detail View: {:?}",
-        fake.sends.borrow()
-    );
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 64, 0].as_slice()),
-        "closing clears Clip/Device View: {:?}",
-        fake.sends.borrow()
-    );
+    assert_eq!(fake.note_since(before, 0, 65), Some(0), "closing clears Detail View in a new write");
+    assert_eq!(fake.last_note(0, 64), Some(0), "Clip/Device stays dark after closing");
+    assert_eq!(fake.note_since(before, 0, 64), None, "Clip/Device is not rewritten while already dark");
 }
 
 #[test]
@@ -1244,7 +1289,8 @@ fn the_encoder_modes_take_pan_sends_and_user() {
     let command = fake.last_command();
     assert_eq!(command.id, "track.setSend", "{command:?}");
     assert_eq!(command.return_track, Some(101), "{command:?}");
-    assert_eq!(command.level, None, "silence is -inf: {command:?}");
+    assert_eq!(command.level, None, "silence has no numeric level: {command:?}");
+    assert_eq!(command.level_text.as_deref(), Some("-inf"), "silence is the '-inf' text: {command:?}");
     // Pan again, and the knob is a pan once more.
     fake.press(87);
     fake.encoder(0, 127);
@@ -1553,6 +1599,31 @@ fn the_device_buttons_follow_the_device_lock() {
     assert_eq!(fake.last_command().id, "view.detail", "{:?}", fake.commands());
 }
 
+/// The device-arrow LEDs follow the selected device even while Device Lock holds the knobs and
+/// buttons on another device, because the arrows step the session selection.
+#[test]
+fn device_arrow_leds_follow_the_selection_while_the_device_is_locked() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    // Lock a device that stands alone: both arrows are dark for it.
+    fake.selection_with_neighbors(4, 1, 0, false, false);
+    fake.press(63);
+    assert_eq!(fake.last_note(0, 58), Some(0), "the locked device has no previous device");
+    assert_eq!(fake.last_note(0, 59), Some(0), "the locked device has no next device");
+    let before = fake.sends.borrow().len();
+    // The selection moves to the first of two devices on another track.
+    fake.selection_with_neighbors(4, 2, 1, false, true);
+    assert_eq!(fake.note_since(before, 0, 59), Some(127), "Device Right lights for the selected device's next");
+    assert_eq!(fake.last_note(0, 58), Some(0), "Device Left stays dark for the selected device's start");
+    let before = fake.sends.borrow().len();
+    fake.selection_with_neighbors(4, 2, 1, true, false);
+    assert_eq!(fake.note_since(before, 0, 58), Some(127), "Device Left lights for the selected device's previous");
+    assert_eq!(fake.note_since(before, 0, 59), Some(0), "Device Right goes dark for the selected device's end");
+    // The device buttons still act on the locked device.
+    fake.press(62);
+    assert_eq!(fake.last_command().track, Some(1), "the locked device took the button: {:?}", fake.last_command());
+}
+
 /// A locked device that is removed or replaced reports no device; the lock releases and the
 /// section follows the current selection again.
 #[test]
@@ -1683,31 +1754,19 @@ fn bank_makes_the_bank_select_arrows_jump() {
 fn the_bank_led_shows_the_jump_or_the_shift_bank_lock() {
     let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
     fake.ports();
+    let before = fake.sends.borrow().len();
     fake.press(103);
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 103, 127].as_slice()),
-        "Bank lights the 8/5 jump: {:?}",
-        fake.sends.borrow()
-    );
+    assert_eq!(fake.note_since(before, 0, 103), Some(127), "Bank lights the 8/5 jump");
+    let before = fake.sends.borrow().len();
     fake.press(103);
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 103, 0].as_slice()),
-        "Bank dark when the jump is off: {:?}",
-        fake.sends.borrow()
-    );
+    assert_eq!(fake.note_since(before, 0, 103), Some(0), "Bank goes dark when the jump is off");
+    let before = fake.sends.borrow().len();
     fake.press(98);
     fake.press(103);
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 103, 127].as_slice()),
-        "Shift+Bank shows the parameter lock: {:?}",
-        fake.sends.borrow()
-    );
+    assert_eq!(fake.note_since(before, 0, 103), Some(127), "Shift+Bank shows the parameter lock");
+    let before = fake.sends.borrow().len();
     fake.release(98);
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 103, 0].as_slice()),
-        "the Bank LED returns to the jump state: {:?}",
-        fake.sends.borrow()
-    );
+    assert_eq!(fake.note_since(before, 0, 103), Some(0), "the Bank LED returns to the jump state");
 }
 
 /// Shift and a Track Select button set the global launch quantisation, and the track is not
@@ -2240,7 +2299,7 @@ fn each_return_has_its_own_send_gesture() {
     assert_ne!(sends[0].gesture, sends[1].gesture, "each return is its own undo step: {sends:?}");
 }
 
-/// Playing clips pulse green, queued clips blink yellow and a take's pad pulses red, using the
+/// Playing clips blink green, queued clips blink yellow and a take's pad blinks red, using the
 /// protocol's RGB type on the note's channel; a static pad keeps the primary channel.
 #[test]
 fn playing_queued_and_recording_pads_use_their_led_types() {
@@ -2248,16 +2307,16 @@ fn playing_queued_and_recording_pads_use_their_led_types() {
     fake.ports();
     fake.strips(&[1, 2]);
     fake.launcher_grid(&[(10, "Intro")]);
-    // Track 1's clip plays: its pad pulses green on the 1/4-note pulsing channel (channel 9).
+    // Track 1's clip plays: its pad blinks green on the 1/24-note blinking channel (channel 11).
     fake.launcher_state(&[(0, 0)]);
     assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x99, 32, 21].as_slice()),
-        "the playing pad pulses green: {:?}",
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x9B, 32, 22].as_slice()),
+        "the playing pad blinks from bright to green: {:?}",
         fake.sends.borrow()
     );
     assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 22].as_slice()),
-        "the playing pulse keeps the dark green primary for clear contrast: {:?}",
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 21].as_slice()),
+        "the playing blink rests on the bright green primary: {:?}",
         fake.sends.borrow()
     );
     // Track 2's clip is queued: its pad blinks yellow.
@@ -2267,11 +2326,11 @@ fn playing_queued_and_recording_pads_use_their_led_types() {
         "the queued pad blinks yellow: {:?}",
         fake.sends.borrow()
     );
-    // A take into the first slot pulses that pad red.
+    // A take into the first slot blinks that pad red.
     fake.record_slot_take(1, 0);
     assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x99, 32, 5].as_slice()),
-        "the recording pad pulses red: {:?}",
+        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0x9B, 32, 5].as_slice()),
+        "the recording pad blinks red: {:?}",
         fake.sends.borrow()
     );
 }
@@ -2292,16 +2351,12 @@ fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
     assert_eq!(sent.last().map(Vec::as_slice), Some([0x90, 32, 96].as_slice()), "orange solid: {sent:?}");
 
-    // Playing: a dark-green primary goes down first, then the pulsing channel takes the bright
-    // green as the last message, so the pulse has clear contrast while staying green.
+    // Playing: a bright-green primary goes down first, then the blinking channel takes the dark
+    // green as the last message, so the pad stays bright while it blinks.
     let before = fake.sends.borrow().len();
     fake.launcher_state(&[(0, 0)]);
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
-    assert_eq!(
-        sent,
-        vec![vec![0x90, 32, 22], vec![0x99, 32, 21]],
-        "playing pulses between dark and bright greens: {sent:?}"
-    );
+    assert_eq!(sent, vec![vec![0x90, 32, 21], vec![0x9B, 32, 22]], "playing blinks from bright to green: {sent:?}");
 
     // Stopped again: the clip colour returns on the primary channel, with no off after it.
     let before = fake.sends.borrow().len();
@@ -2309,7 +2364,7 @@ fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
     assert_eq!(sent, vec![vec![0x90, 32, 96]], "orange solid again, without a stale animation write: {sent:?}");
 
-    // Queued blinks yellow against off, then playing switches to pulsing green without clearing
+    // Queued blinks yellow against off, then playing switches to green blinking without clearing
     // the yellow blink off.
     let before = fake.sends.borrow().len();
     fake.launcher_state_queued(&[], &[(0, 0)]);
@@ -2320,8 +2375,8 @@ fn animated_pads_leave_no_stale_animation_and_return_to_their_clip_colour() {
     let sent: Vec<Vec<u8>> = fake.sends.borrow()[before..].iter().filter(|s| pad(s)).map(|s| s.1.clone()).collect();
     assert_eq!(
         sent,
-        vec![vec![0x90, 32, 22], vec![0x99, 32, 21]],
-        "playing pulses between dark and bright greens without clearing the blink: {sent:?}"
+        vec![vec![0x90, 32, 21], vec![0x9B, 32, 22]],
+        "playing blinks from bright to green without clearing the queued blink: {sent:?}"
     );
 }
 
@@ -2369,7 +2424,73 @@ fn clip_pad_presses_stop_trigger_clips_and_release_gate_and_repeat_clips() {
         fake.release(32);
         let command = fake.last_command();
         assert_eq!(command.id, "clip.release", "{mode}: {command:?}");
-        assert_eq!((command.track, command.scene), (Some(1), Some(0)), "{mode}: {command:?}");
+        assert_eq!(command.track, Some(1), "{mode}: {command:?}");
+        assert_eq!(command.scene, Some(10), "{mode}: the release names the scene by its id: {command:?}");
+        assert!(command.scene_by_id, "{mode}: the scene reference is an id: {command:?}");
+    }
+}
+
+/// A held gate or repeat pad still releases its clip after a scene is inserted above it: the
+/// release follows the scene's stable id rather than its old row number.
+#[test]
+fn held_gate_and_repeat_releases_follow_their_scene_after_an_insert() {
+    let script = include_str!("../../../packs/apc40-mkii/script.lua");
+    for mode in ["gate", "repeat"] {
+        let fake = Fake::new(script);
+        fake.ports();
+        fake.strips(&[1]);
+        fake.launcher_grid_launch_mode(&[(10, "Intro")], Some("#ff9939"), mode);
+        fake.press(32);
+        // A new scene is inserted above the held clip, moving it from row 0 to row 1.
+        fake.launcher_grid_launch_mode(&[(12, "Inserted"), (10, "Intro")], Some("#ff9939"), mode);
+        fake.release(32);
+        let command = fake.last_command();
+        assert_eq!(command.id, "clip.release", "{mode}: {command:?}");
+        assert_eq!((command.track, command.scene), (Some(1), Some(10)), "{mode}: {command:?}");
+        assert!(command.scene_by_id, "{mode}: the moved scene is named by its id: {command:?}");
+    }
+}
+
+/// A refused `clip.release` is remembered and retried until the engine's command queue accepts
+/// it, from a pad release and from a port change.
+#[test]
+fn refused_clip_releases_are_retried() {
+    let script = include_str!("../../../packs/apc40-mkii/script.lua");
+    for mode in ["gate", "repeat"] {
+        let fake = Fake::new(script);
+        fake.ports();
+        fake.strips(&[1]);
+        fake.launcher_grid_launch_mode(&[(10, "Intro")], Some("#ff9939"), mode);
+        fake.press(32);
+        fake.refuse_command("clip.release", 1);
+        let before = fake.commands.borrow().len();
+        fake.release(32);
+        assert_eq!(
+            fake.commands.borrow()[before..].iter().filter(|c| c.id == "clip.release").count(),
+            1,
+            "{mode}: the first release was refused: {:?}",
+            fake.commands()
+        );
+        fake.tick();
+        let releases: Vec<Command> =
+            fake.commands.borrow()[before..].iter().filter(|c| c.id == "clip.release").cloned().collect();
+        assert_eq!(releases.len(), 2, "{mode}: the tick retried the refused release: {:?}", fake.commands());
+        assert!(releases.iter().all(|c| c.track == Some(1) && c.scene == Some(10) && c.scene_by_id));
+    }
+
+    for mode in ["gate", "repeat"] {
+        let fake = Fake::new(script);
+        fake.ports();
+        fake.strips(&[1]);
+        fake.launcher_grid_launch_mode(&[(10, "Intro")], Some("#ff9939"), mode);
+        fake.press(32);
+        fake.refuse_command("clip.release", 1);
+        let before = fake.commands.borrow().len();
+        fake.unplugged();
+        let releases: Vec<Command> =
+            fake.commands.borrow()[before..].iter().filter(|c| c.id == "clip.release").cloned().collect();
+        assert_eq!(releases.len(), 2, "{mode}: the port change retried the refused release: {:?}", fake.commands());
+        assert!(releases.iter().all(|c| c.track == Some(1) && c.scene == Some(10) && c.scene_by_id));
     }
 }
 
@@ -2386,9 +2507,9 @@ fn port_changes_release_held_gate_and_repeat_clips() {
         fake.press(32);
         let before = fake.commands.borrow().len();
         fake.unplugged();
-        let released = fake.commands.borrow()[before..]
-            .iter()
-            .any(|command| command.id == "clip.release" && command.track == Some(1) && command.scene == Some(0));
+        let released = fake.commands.borrow()[before..].iter().any(|command| {
+            command.id == "clip.release" && command.track == Some(1) && command.scene == Some(10) && command.scene_by_id
+        });
         assert!(released, "{mode}: a port change releases the held clip: {:?}", fake.commands());
     }
 }
@@ -2424,9 +2545,11 @@ fn the_faders_follow_the_volume_fader_law() {
     // Half travel is -13.8 dB on the law, not the -26.8 of a straight -60…+6 line.
     fake.message(&[0xB0, 7, 64]);
     assert_eq!(fake.last_command().db, Some(-13.8), "{:?}", fake.last_command());
-    // The bottom is silence, which the command takes as text.
+    // The bottom is silence, which the command takes as the text "-inf".
     fake.message(&[0xB0, 7, 0]);
-    assert_eq!(fake.last_command().db, None, "{:?}", fake.last_command());
+    let command = fake.last_command();
+    assert_eq!(command.db, None, "{command:?}");
+    assert_eq!(command.db_text.as_deref(), Some("-inf"), "{command:?}");
     // The master fader is the same law.
     fake.message(&[0xB0, 14, 108]);
     let command = fake.last_command();
@@ -2434,6 +2557,10 @@ fn the_faders_follow_the_volume_fader_law() {
     assert_eq!(command.db, Some(0.0), "{command:?}");
     fake.message(&[0xB0, 14, 127]);
     assert_eq!(fake.last_command().db, Some(6.0), "{:?}", fake.last_command());
+    fake.message(&[0xB0, 14, 0]);
+    let command = fake.last_command();
+    assert_eq!(command.db, None, "{command:?}");
+    assert_eq!(command.db_text.as_deref(), Some("-inf"), "{command:?}");
 }
 
 /// The send knob covers the send's own -70…0 dB range, and its ring uses the same range.
@@ -2441,13 +2568,11 @@ fn the_faders_follow_the_volume_fader_law() {
 fn the_send_knob_uses_the_send_range() {
     let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
     fake.ports();
-    fake.strips_mixer(&[(7, false, &[-35.0])]);
+    fake.strips_mixer_with_pan(&[(7, 0.5, false, &[-35.0])]);
+    let before = fake.sends.borrow().len();
     fake.press(88);
-    assert!(
-        fake.sends.borrow().iter().any(|(_, bytes)| bytes.as_slice() == [0xB0, 48, 64].as_slice()),
-        "a send at -35 dB sits halfway on the -70…0 ring: {:?}",
-        fake.sends.borrow()
-    );
+    assert_eq!(fake.cc_since(before, 48), Some(64), "a send at -35 dB writes its own half-way ring after Sends opens");
+    assert_eq!(fake.last_cc(48), Some(64), "the latest ring write is the send's");
     // One click up is about -69.4 dB, not -59.5.
     fake.encoder(0, 1);
     let command = fake.last_command();

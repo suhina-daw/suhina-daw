@@ -134,8 +134,8 @@ pub use group::{GROUP_PARAMS, SILENT_DB, group_param_index, group_param_values};
 pub use input::{InputDiagnostics, InputSnapshot, MAX_INPUT_CHANNELS};
 use launcher::ClipLauncher;
 pub use launcher::{
-    ColumnStatus, Controller, LaunchCommand, LauncherMonitor, MAX_START_BEAT, PlayingMeter, Quantization, Queued,
-    SceneShift,
+    ColumnSnapshot, ColumnStatus, Controller, LaunchCommand, LauncherMonitor, MAX_START_BEAT, PlayingMeter,
+    Quantization, Queued, SceneShift,
 };
 pub use live::{
     LIVE_QUEUE, LiveEvent, LiveFilter, LivePorts, LiveSender, LiveSource, MAX_ARMED, MAX_SOURCES, StampClock, live_now,

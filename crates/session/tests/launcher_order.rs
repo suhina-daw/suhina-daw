@@ -81,6 +81,18 @@ fn move_to_group_folder_and_ungroup_keep_columns_in_track_order() {
 }
 
 #[test]
+fn inserting_a_scene_after_a_presentation_folder_gives_the_folder_no_column() {
+    let mut session = Session::new(blank_project());
+    let made = run(&mut session, "track.folder", json!({ "tracks": [1, 3], "name": "Gather" })).unwrap();
+    let folder = u32::try_from(made["track"].as_u64().unwrap()).unwrap();
+    assert_eq!(column_tracks(&session), [1, 3, 2, 4]);
+    run(&mut session, "scene.insert", json!({ "scene": 0 })).unwrap();
+    assert_eq!(column_tracks(&session), [1, 3, 2, 4], "a presentation folder takes no Launcher column");
+    assert!(session.project().launcher.columns.iter().all(|column| column.track.0 != folder));
+    assert_eq!(session.project().validate(), Ok(()));
+}
+
+#[test]
 fn added_duplicated_and_pasted_tracks_place_their_columns_with_their_track() {
     let mut session = Session::new(blank_project());
     let added = run(&mut session, "track.add", json!({ "kind": "midi", "name": "After 2", "after": 2 })).unwrap();

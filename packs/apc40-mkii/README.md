@@ -42,14 +42,13 @@ script is for — no endorsement.
 
 Wired: the clip grid (`clip.launch`; a playing trigger clip's pad press stops its track with
 `track.stop`, a toggle pad sends `clip.launch`, and a gate or repeat pad's release sends
-`clip.release`; a slot's stop button for an empty slot; each pad shows its clip's own or its
+`clip.release` for its scene's stable id, retrying a refused release until accepted; a slot's
+stop button for an empty slot; each pad shows its clip's own or its
 track's colour, matched to the protocol's palette in linear light with a hue term that keeps a
-vivid colour on its vivid entry and a dark purple off the blue beside it, pulses between dark and
-bright green at the 1/4-note pulse rate while it plays, blinks yellow while it is queued, pulses
-red while its
-take records and dims when it is disabled; its LED type writes only the channel its new state
-needs,
-so returning to the clip colour stops an animation cleanly), the scene buttons (`scene.launch`,
+vivid colour on its vivid entry and a dark purple off the blue beside it, blinks between bright
+and dark green at the 1/24-note rate while it plays, blinks yellow while it is queued, blinks
+red while its take records and dims when it is disabled; its LED type writes only the channel its
+new state needs, so returning to the clip colour stops an animation cleanly), the scene buttons (`scene.launch`,
 and `scene.stop` on a lit one — a button lights green while every clip in its row plays and goes
 blank when stopped), and Stop All Clips (`launcher.stopAll`). The track stop, the activator
 (`track.setMute`), solo
@@ -94,8 +93,10 @@ resets the encoder's own value, and the next report would jump. The ring goes to
 position when the bank or device changes, or when a value comes from elsewhere. Switches and
 choices stay on the device's panel; a plug-in's generated panel gives its sliders to the knobs the
 same way, in the panel's order, and a stepped or listed slider snaps to the step its panel draws.
-The bank arrows light where there is another page, each device arrow while a device exists in
-that direction, the track select buttons for the selected track and Master for the main channel.
+The bank arrows light where there is another page, each device arrow while the selected device
+has a neighbor in that direction (also while Device Lock holds the knobs and buttons on another
+device, since the arrows step the selection), the track select buttons for the selected track and
+Master for the main channel.
 Device Lock (`device.read`) holds the device section on its device while the selection moves
 elsewhere, and lets go when the device is removed or replaced, or its reading is gone; Shift+Bank
 holds the parameter bank across devices (Suhina's own). With Shift+Bank off, a replacement at the
@@ -112,5 +113,5 @@ Suhina turns every LED off before the MIDI output closes, so the controller is d
 is gone.
 
 Not yet: User mode's MIDI mappings, which wait for MIDI mapping and for a running program to share
-or release its claimed ports. A pad's state takes over its colour: pulsing green while it plays,
-blinking yellow while it is queued and pulsing red while it records.
+or release its claimed ports. A pad's state takes over its colour: blinking green while it plays,
+blinking yellow while it is queued and blinking red while it records.

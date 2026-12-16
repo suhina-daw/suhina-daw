@@ -57,12 +57,11 @@ impl App {
         if (self.track_devices, self.detail_showing, self.detail_open) != before {
             self.detail_redraw = true;
         }
-        self.publish_view_state();
     }
 
     /// Publishes the detail area's state for a controller's Detail View and Clip/Device View
-    /// LEDs, after the frame's detail area was drawn and what it changed has settled.
-    fn publish_view_state(&mut self) {
+    /// LEDs, at the end of the frame after its actions and detail changes have settled.
+    pub(super) fn publish_view_state(&mut self) {
         let state = suhina_session::ViewState {
             detail_open: self.detail_open,
             detail_devices: self.detail_open && self.detail_showing == detail_view::Showing::Devices,
@@ -1585,11 +1584,11 @@ impl App {
     /// piano roll's playhead for a launcher clip, whose placement starts at the launch.
     pub(super) fn slot_playhead(&self, track: TrackId, scene: usize) -> Option<f64> {
         let monitor = self.session()?.player()?.monitor();
-        let column = self.session()?.project().launcher.columns.iter().position(|c| c.track == track)?;
-        if !monitor.running() || monitor.column(column)?.playing != Some(scene) {
+        let column = monitor.track_status(track)?;
+        if !monitor.running() || column.status.playing != Some(scene) {
             return None;
         }
-        monitor.elapsed_beats(column)
+        column.elapsed_beats
     }
 
     /// The piano roll's state: its zoom, scroll and selected notes.

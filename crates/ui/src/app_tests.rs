@@ -29,24 +29,67 @@ fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
 fn the_window_publishes_its_detail_state() {
     let mut app = App::new();
     app.set_session(Session::new(crate::demo::demo_project()), &[]);
-    app.detail_open = true;
-    app.detail_showing = detail_view::Showing::Devices;
-    app.devices_asked();
-    assert_eq!(
-        app.session().unwrap().view_state(),
-        suhina_session::ViewState { detail_open: true, detail_devices: true }
-    );
-    app.detail_showing = detail_view::Showing::Clip;
-    app.devices_asked();
-    assert_eq!(
-        app.session().unwrap().view_state(),
-        suhina_session::ViewState { detail_open: true, detail_devices: false }
-    );
     app.detail_open = false;
     app.detail_showing = detail_view::Showing::Devices;
-    app.devices_asked();
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
     assert_eq!(
-        app.session().unwrap().view_state(),
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: false, detail_devices: false }
+    );
+    harness.state_mut().detail_open = true;
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: true }
+    );
+    harness.state_mut().detail_showing = detail_view::Showing::Clip;
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: false }
+    );
+    harness.state_mut().detail_open = false;
+    harness.state_mut().detail_showing = detail_view::Showing::Devices;
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: false, detail_devices: false }
+    );
+}
+
+/// The detail state still reaches controllers on a frame whose main view does not render: the
+/// large sample map (or the detail area's height guard) skips the views' devices_asked call.
+#[test]
+fn the_window_publishes_its_detail_state_while_the_large_sample_map_hides_the_view() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.detail_open = false;
+    app.detail_showing = detail_view::Showing::Devices;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.state_mut().do_action("view.sampleMap", &mut Vec::new());
+    harness.run_steps(3);
+    assert!(harness.state().sample_map.view.large, "the large sample map takes the main area");
+    harness.state_mut().queue_action("view.detail");
+    harness.run();
+    assert!(harness.state().detail_open, "the queued window action opened the detail area");
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: true },
+        "the state reaches controllers without the main view rendering"
+    );
+    harness.state_mut().queue_action("view.detail");
+    harness.run();
+    assert!(!harness.state().detail_open);
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
         suhina_session::ViewState { detail_open: false, detail_devices: false }
     );
 }

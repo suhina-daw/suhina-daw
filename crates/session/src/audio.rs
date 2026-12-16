@@ -815,19 +815,19 @@ struct ColumnState {
 }
 
 impl Transport {
-    pub(crate) fn of(player: &Player, project: &suhina_model::Project) -> Self {
+    pub(crate) fn of(player: &Player, metronome: bool) -> Self {
         let monitor = player.monitor();
         let running = monitor.running();
         let columns = if running {
-            (0..monitor.columns())
-                .filter_map(|column| {
-                    let status = monitor.column(column)?;
-                    let elapsed_beats = monitor.elapsed_beats(column).unwrap_or(0.0);
+            monitor
+                .snapshot()
+                .into_iter()
+                .filter_map(|entry| {
+                    let status = entry.status;
                     if !(status.overrides_arrangement || status.playing.is_some() || status.queued.is_some()) {
                         return None;
                     }
-                    let track = project.launcher.columns.get(column)?.track;
-                    Some(ColumnState { track, status, elapsed_beats })
+                    Some(ColumnState { track: entry.track, status, elapsed_beats: entry.elapsed_beats.unwrap_or(0.0) })
                 })
                 .collect()
         } else {
@@ -837,7 +837,7 @@ impl Transport {
             running,
             beat: monitor.beat(),
             marker: monitor.start_beat(),
-            metronome: monitor.metronome(),
+            metronome,
             tempo_bpm: monitor.tempo_bpm(),
             follows_map: monitor.meter().follows_map,
             quantization: player.quantization(),
@@ -855,9 +855,7 @@ impl Transport {
         if let Some(quantization) = self.quantization {
             player.send(LaunchCommand::SetQuantization(quantization))?;
         }
-        if self.metronome {
-            player.send(LaunchCommand::SetMetronome { on: true, gain: None })?;
-        }
+        player.send(LaunchCommand::SetMetronome { on: self.metronome, gain: None })?;
         if self.marker.is_finite() && self.marker > 0.0 {
             player.send(LaunchCommand::SetPosition { beat: self.marker })?;
         }

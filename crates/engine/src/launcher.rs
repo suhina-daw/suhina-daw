@@ -376,14 +376,28 @@ pub struct ColumnStatus {
     pub overrides_arrangement: bool,
 }
 
+/// One column of a coherent launcher monitor snapshot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColumnSnapshot {
+    /// The track the column belongs to in the graph that published the snapshot.
+    pub track: TrackId,
+    pub status: ColumnStatus,
+    /// Beats its playing clip has played since launch, while one plays.
+    pub elapsed_beats: Option<f64>,
+}
+
 /// The launcher's state, written by the audio thread and readable from any thread.
 #[derive(Debug)]
 pub struct LauncherMonitor {
     pub(crate) running: AtomicBool,
     beat: AtomicU64,
     tempo: AtomicU64,
-    /// Columns the playing graph has (at most the room below), written after their states.
+    /// Columns the playing graph has (at most the room below).
     columns: AtomicUsize,
+    /// Counts the audio thread's publications of the columns: odd while their tracks, states
+    /// and elapsed beats are being written, so readers get one graph's columns together.
+    columns_published: AtomicU64,
+    tracks: Vec<AtomicU32>,
     playing: Vec<AtomicU32>,
     queued: Vec<AtomicU32>,
     overrides: Vec<AtomicBool>,
@@ -468,13 +482,16 @@ impl LauncherMonitor {
         read
     }
 
-    fn new(columns: usize, tempo: f64, signature: TimeSignature) -> Self {
-        let room = columns.max(MONITOR_COLUMNS);
+    fn new(columns: &[TrackId], tempo: f64, signature: TimeSignature) -> Self {
+        let count = columns.len();
+        let room = count.max(MONITOR_COLUMNS);
         Self {
             running: AtomicBool::new(false),
             beat: AtomicU64::new(0f64.to_bits()),
             tempo: AtomicU64::new(tempo.to_bits()),
-            columns: AtomicUsize::new(columns),
+            columns: AtomicUsize::new(count),
+            columns_published: AtomicU64::new(0),
+            tracks: (0..room).map(|i| AtomicU32::new(columns.get(i).map_or(0, |track| track.0))).collect(),
             playing: (0..room).map(|_| AtomicU32::new(NONE)).collect(),
             queued: (0..room).map(|_| AtomicU32::new(NONE)).collect(),
             overrides: (0..room).map(|_| AtomicBool::new(false)).collect(),
@@ -570,6 +587,10 @@ impl LauncherMonitor {
         if column >= self.columns() {
             return None;
         }
+        self.status_at(column)
+    }
+
+    fn status_at(&self, column: usize) -> Option<ColumnStatus> {
         let slot = |v: u32| (v < STOP).then_some(v as usize);
         let playing = slot(self.playing.get(column)?.load(Ordering::Relaxed));
         let queued = match self.queued.get(column)?.load(Ordering::Relaxed) {
@@ -579,6 +600,62 @@ impl LauncherMonitor {
         };
         let overrides_arrangement = self.overrides.get(column)?.load(Ordering::Relaxed);
         Some(ColumnStatus { playing, queued, overrides_arrangement })
+    }
+
+    fn snapshot_at(&self, column: usize) -> Option<ColumnSnapshot> {
+        let track = TrackId(self.tracks.get(column)?.load(Ordering::Relaxed));
+        let status = self.status_at(column)?;
+        let elapsed_beats =
+            status.playing.and_then(|_| self.elapsed.get(column)).map(|v| f64::from_bits(v.load(Ordering::Relaxed)));
+        Some(ColumnSnapshot { track, status, elapsed_beats })
+    }
+
+    /// Every column of the playing graph as one publication: each state carries its track's
+    /// identity, so a session edit reordering or adding tracks before the swap cannot attach a
+    /// column's playing clip or queued action to another track. Reads again while the audio
+    /// thread is writing the columns, and after a few tries takes what it read.
+    pub fn snapshot(&self) -> Vec<ColumnSnapshot> {
+        let mut read = Vec::new();
+        for _ in 0..64 {
+            let before = self.columns_published.load(Ordering::Acquire);
+            if before & 1 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let count = self.columns.load(Ordering::Relaxed).min(self.playing.len());
+            read.clear();
+            for column in 0..count {
+                if let Some(entry) = self.snapshot_at(column) {
+                    read.push(entry);
+                }
+            }
+            if self.columns_published.load(Ordering::Acquire) == before {
+                break;
+            }
+            std::hint::spin_loop();
+        }
+        read
+    }
+
+    /// One track's column in a coherent monitor snapshot, or `None` when the playing graph has
+    /// no column for it. Reads again while the audio thread is writing the columns.
+    pub fn track_status(&self, track: TrackId) -> Option<ColumnSnapshot> {
+        for _ in 0..64 {
+            let before = self.columns_published.load(Ordering::Acquire);
+            if before & 1 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let count = self.columns.load(Ordering::Relaxed).min(self.playing.len());
+            let found =
+                self.tracks.iter().take(count).position(|candidate| candidate.load(Ordering::Relaxed) == track.0);
+            let read = found.and_then(|column| self.snapshot_at(column));
+            if self.columns_published.load(Ordering::Acquire) == before {
+                return read;
+            }
+            std::hint::spin_loop();
+        }
+        None
     }
 
     /// Beats `column`'s playing clip has played since it was launched, as of the start of the
@@ -898,8 +975,9 @@ impl ClipLauncher {
                 }
             }
         }
+        let tracks: Vec<TrackId> = columns.iter().map(|column| column.track).collect();
         Self {
-            monitor: Arc::new(LauncherMonitor::new(columns.len(), tempo, project.transport.time_signature)),
+            monitor: Arc::new(LauncherMonitor::new(&tracks, tempo, project.transport.time_signature)),
             columns,
             scene_tempos: project
                 .launcher
@@ -963,7 +1041,7 @@ impl ClipLauncher {
                 continue;
             }
             new.overrides_since = old.overrides_since;
-            new.held = old.held;
+            new.held = old.held.and_then(&map).filter(|&slot| new.slots.get(slot).is_some());
             new.pending = old.pending.and_then(|p| match p.action {
                 Queued::Launch(slot) => map(slot)
                     .filter(|&slot| new.slots.get(slot).is_some_and(|s| s.clip.is_some()))
@@ -1014,6 +1092,11 @@ impl ClipLauncher {
         for column in &mut self.columns {
             column.recording_since = None;
         }
+    }
+
+    /// The column a track plays in this graph, or `None` when the track is gone.
+    pub(crate) fn column_of_track(&self, track: TrackId) -> Option<usize> {
+        self.columns.iter().position(|column| column.track == track)
     }
 
     /// The tempo playing now.
@@ -1133,6 +1216,8 @@ impl ClipLauncher {
         m.beat.store(self.beat.to_bits(), Ordering::Relaxed);
         m.tempo.store(self.tempo_bpm.to_bits(), Ordering::Relaxed);
         self.publish_meter();
+        let sequence = m.columns_published.load(Ordering::Relaxed);
+        m.columns_published.store(sequence.wrapping_add(1), Ordering::Release);
         for (i, column) in self.columns.iter().enumerate() {
             let playing = column.playing.map_or(NONE, |p| u32::try_from(p.slot).unwrap_or(NONE));
             let queued = match column.pending.map(|p| p.action) {
@@ -1140,6 +1225,9 @@ impl ClipLauncher {
                 Some(Queued::Stop) => STOP,
                 Some(Queued::Launch(slot)) => u32::try_from(slot).unwrap_or(NONE).min(STOP - 1),
             };
+            if let Some(a) = m.tracks.get(i) {
+                a.store(column.track.0, Ordering::Relaxed);
+            }
             if let Some(a) = m.playing.get(i) {
                 a.store(playing, Ordering::Relaxed);
             }
@@ -1149,8 +1237,12 @@ impl ClipLauncher {
             if let Some(a) = m.overrides.get(i) {
                 a.store(column.overrides_since.is_some(), Ordering::Relaxed);
             }
+            if let Some(a) = m.elapsed.get(i) {
+                a.store(column.playing.map_or(0.0, |p| p.elapsed_beats).to_bits(), Ordering::Relaxed);
+            }
         }
         m.columns.store(self.columns.len().min(m.playing.len()), Ordering::Release);
+        m.columns_published.store(sequence.wrapping_add(2), Ordering::Release);
     }
 }
 
@@ -1672,17 +1764,12 @@ impl Renderer {
         self.graph.launcher.service_voices();
         let launcher = &self.graph.launcher;
         let monitor = &launcher.monitor;
-        monitor.beat.store(launcher.beat.to_bits(), Ordering::Relaxed);
         monitor.launch_beat.store(launcher.launch_beat().to_bits(), Ordering::Relaxed);
         let pending = self.pending_jump.map_or(f64::NAN, |(beat, _)| beat);
         monitor.pending_jump.store(pending.to_bits(), Ordering::Relaxed);
-        monitor.tempo.store(launcher.tempo_bpm.to_bits(), Ordering::Relaxed);
-        for (column, elapsed) in launcher.columns.iter().zip(&monitor.elapsed) {
-            if let Some(playing) = column.playing {
-                elapsed.store(playing.elapsed_beats.to_bits(), Ordering::Relaxed);
-            }
-        }
-        self.graph.launcher.publish_meter();
+        // One coherent publication of the columns (with the elapsed beats of each playing clip
+        // as of this block's start), beat, tempo and meter.
+        self.graph.launcher.publish();
     }
 
     /// Advances the launcher by one frame: applies launches that are due, starts notes, mixes
