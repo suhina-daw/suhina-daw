@@ -133,9 +133,9 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "transport.setMetronome",
-        label: "Turn the metronome on or off: a click on every beat while playing, higher on the bar",
+        label: "Turn the metronome on or off (toggles when on is left out): a click on every beat while playing, higher on the bar",
         params: &[
-            param("on", ParamType::Bool, "true turns the click on"),
+            optional("on", ParamType::Bool, "true turns the click on, false off (default: the other way)"),
             optional(
                 "db",
                 ParamType::Decibels,
@@ -223,7 +223,7 @@ fn set_loop_enabled(session: &mut Session, params: &Value) -> Result<Value, Comm
 }
 
 fn set_metronome(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    let on = Args::new(params).bool("on")?;
+    let on = Args::new(params).opt_bool("on")?.unwrap_or(!session.live.metronome.0);
     // Without a level the metronome keeps the one it has (-6 dB to begin with).
     let gain = match Args::new(params).value("db") {
         None => None,

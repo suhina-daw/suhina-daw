@@ -86,7 +86,8 @@ agent attached to the app may run them (the selection is project state, not sett
 
 `project.selection` answers what is selected, for a window, a script or an agent to follow:
 
-- `track` — the selected track's id and name, or nothing.
+- `track` — the selected track's id and name, or nothing; `main` is true only for the main
+  channel, so a controller can light its Master button without matching a track's name.
 - `slot` — the selected Launcher slot's track and `scene`, and its `clip` id (nothing while it
   is empty); nothing when an arrangement clip is selected or no slot is. A surface's 16-step
   sequencer creates a clip in an empty selected slot.
@@ -94,7 +95,8 @@ agent attached to the app may run them (the selection is project state, not sett
   its Launcher `scene` or Arrangement `index`; nothing without a clip. A surface's 16-step
   sequencer reads it and opens its piano roll with `view.clip`.
 - `device` — the selected device's entry as [`track.devices`](midi-mapping.md) lists it: its
-  path, kind, id and name, and its parameters. A built-in's parameters carry `name`, `group`,
+  path, kind, id and name, and its parameters. `previous` and `next` say whether a sibling device
+  exists before or after it in its branch, for a controller's Device arrow LEDs. A built-in's parameters carry `name`, `group`,
   `min`, `max`, `unit` and `kind` beside `id` and `value` (`continuous`, `integer`, `toggle` or
   `choice`) — the registry held them, and the `.sd` devices' branch of the reading already
   emitted its own `control` — so a controller's knob can take the continuous dials and leave the
@@ -177,7 +179,8 @@ controller's ring uses the same normalized position either way
   built-in parameters carrying `name`, `min`, `max`, `unit`, `kind` and `normalized`, with the
   dials in panel order and a page change moving them; a plug-in's generated panel listing its
   sliders as dials, with a switch between them left out and its project's value winning over
-  the plug-in's.
+  the plug-in's; the reading's `main` flag and its device's `previous`/`next` siblings, in a
+  chain and inside a group's branch.
 - A removal clearing the selection before a later read, and undo not restoring it, including a
   deleted Launcher clip while its slot stays selected. Stepping through a folder into its child
   and back; Main staying selected.

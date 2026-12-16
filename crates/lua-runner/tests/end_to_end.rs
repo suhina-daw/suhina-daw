@@ -461,7 +461,7 @@ fn a_control_storm_drops_messages_instead_of_dying() {
     let mut runner = Harness::new(
         r#"
         suhina.on_port_message(function(bytes, port, timestamp)
-            suhina.command("transport.setTempo", { bpm = 110 })
+            suhina.command("transport.setTempo", { bpm = 110 }, "storm")
         end)
         "#,
     )
@@ -499,6 +499,49 @@ fn a_control_storm_drops_messages_instead_of_dying() {
     runner.send(
         json!({ "op": "command_result", "token": last.expect("the last command")["token"], "ok": true, "error": null }),
     );
+    runner.quit();
+}
+
+/// A command without a gesture waits for its real answer even while the wait queue holds a
+/// storm: its refusal reaches the script instead of a fast accepted answer.
+#[test]
+fn a_non_gesture_command_in_a_storm_waits_for_its_real_answer() {
+    let mut runner = Harness::new(
+        r#"
+        suhina.on_port_message(function(bytes, port, timestamp)
+            local ok, why = suhina.command("transport.stop", {})
+            suhina.send("Pad", tostring(ok) .. ":" .. tostring(why))
+        end)
+        "#,
+    )
+    .expect_ready();
+    runner.send(json!({ "op": "port_message", "port": "Pad in", "timestamp": 1, "bytes": "903c7f" }));
+    let first = runner.line();
+    assert_eq!(first["op"], "command", "{first}");
+    let first_token = first["token"].as_u64().expect("the first token");
+    // Two more messages arrive while the first handler waits, so the first queued handler
+    // runs with another message still in the queue: the storm condition.
+    runner.send(json!({ "op": "port_message", "port": "Pad in", "timestamp": 2, "bytes": "903c7f" }));
+    runner.send(json!({ "op": "port_message", "port": "Pad in", "timestamp": 3, "bytes": "903c7f" }));
+    runner.send(json!({ "op": "command_result", "token": first_token, "ok": true, "error": null }));
+    // The first handler's send-back leaves, then the second queued handler's command waits.
+    let sent = runner.line();
+    assert_eq!(sent["op"], "send", "{sent}");
+    assert_eq!(sent["bytes"], hex(b"true:nil"), "{sent}");
+    let second = runner.line();
+    assert_eq!(second["op"], "command", "the queued handler waits instead of bursting: {second}");
+    let second_token = second["token"].as_u64().expect("the second token");
+    let refusal = "the audio engine is not taking commands (queue full)";
+    runner.send(json!({ "op": "command_result", "token": second_token, "ok": false, "error": refusal }));
+    let sent = runner.line();
+    assert_eq!(sent["op"], "send", "{sent}");
+    assert_eq!(sent["bytes"], hex(format!("false:{refusal}").as_bytes()), "{sent}");
+    // The third queued message runs after the refused handler returned, and waits too.
+    let third = runner.line();
+    assert_eq!(third["op"], "command", "{third}");
+    let third_token = third["token"].as_u64().expect("the third token");
+    runner.send(json!({ "op": "command_result", "token": third_token, "ok": true, "error": null }));
+    assert_eq!(runner.line()["bytes"], hex(b"true:nil"));
     runner.quit();
 }
 

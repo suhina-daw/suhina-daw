@@ -1008,12 +1008,6 @@ pub(crate) fn error_ink() -> Color32 {
     LABEL.attribute("kind", "error").look().color()
 }
 
-/// The second control surface's Launcher window: `label[kind="surface-outline-second"]`'s
-/// `color`, the surface orange beside the first one's recording red.
-pub(crate) fn surface_outline_second_ink() -> Color32 {
-    LABEL.attribute("kind", "surface-outline-second").look().color()
-}
-
 /// Words or a mark that ask for care (a level near its top, an EQ's range): `label[kind="warning"]`'s
 /// `color`.
 pub(crate) fn warning_ink() -> Color32 {
@@ -1090,6 +1084,7 @@ names! {
     SCENE_COLUMN = "scene-column";
     SCENE = "scene";
     SLOT = "slot";
+    CONTROL_SURFACE = "control-surface";
     MAPPING_OVERLAY = "mapping-overlay";
     FROZEN = "frozen";
     SLOT_RECORD = "slot-record";

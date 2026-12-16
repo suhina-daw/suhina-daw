@@ -5,6 +5,27 @@
 
 use super::*;
 
+/// The expanded panel's device the detail area is showing this frame, if one is. Both the
+/// expanded panel and the compact panel of its device read this snapshot: a click on the header's
+/// expand button closes the panel while the detail area draws, and the compact EQ panel must not
+/// start drawing its display in the background in the same frame the snapshotted strip draws it
+/// in the foreground (one widget id in two layers, #1745).
+const SHOWN_THIS_FRAME: &str = "device-expanded-shown-this-frame";
+
+/// The expanded panel being drawn this frame, as recorded by [`note_expanded_shown`].
+pub fn expanded_shown(ctx: &egui::Context) -> Option<(TrackId, DeviceAt)> {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<(u64, Option<(TrackId, DeviceAt)>)>(Id::unique(SHOWN_THIS_FRAME)))
+        .filter(|(at, _)| *at == frame)
+        .and_then(|(_, open)| open)
+}
+
+/// Records the expanded panel being drawn this frame, as [`expanded_device`] returned it.
+pub(crate) fn note_expanded_shown(ctx: &egui::Context, open: Option<(TrackId, DeviceAt)>) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::unique(SHOWN_THIS_FRAME), (frame, open)));
+}
+
 /// Where the open expanded panel's device is, kept in the window's memory while the app runs.
 pub(super) fn expanded_id() -> Id {
     Id::unique("device-expanded")

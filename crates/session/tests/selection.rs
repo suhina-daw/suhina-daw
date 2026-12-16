@@ -30,7 +30,10 @@ fn selecting_a_track_selects_its_first_device_with_its_parameters() {
     let (mut session, track) = with_devices();
     let picked = run(&mut session, "track.select", json!({ "track": track.0 })).unwrap();
     assert_eq!(picked["track"], track.0);
+    assert_eq!(picked["main"], false);
     assert_eq!(picked["device"]["index"], 0, "{picked}");
+    assert_eq!(picked["device"]["previous"], false, "the first device has no predecessor: {picked}");
+    assert_eq!(picked["device"]["next"], true, "the first device has a successor: {picked}");
     let params = picked["device"]["params"].as_array().unwrap();
     assert!(!params.is_empty(), "{picked}");
     for param in params {
@@ -90,6 +93,8 @@ fn stepping_follows_the_project_order_and_the_chain() {
     // The chain: next, then its end holds, then back.
     let second = run(&mut session, "device.selectNext", json!({})).unwrap();
     assert_eq!(second["device"]["index"], 1, "{second}");
+    assert_eq!(second["device"]["previous"], true, "{second}");
+    assert_eq!(second["device"]["next"], false, "{second}");
     let end = run(&mut session, "device.selectNext", json!({})).unwrap();
     assert_eq!(end["device"]["index"], 1, "the end does nothing");
     let back = run(&mut session, "device.selectPrevious", json!({})).unwrap();
@@ -108,6 +113,20 @@ fn stepping_follows_the_project_order_and_the_chain() {
     run(&mut session, "device.selectNext", json!({})).unwrap();
     let kept = run(&mut session, "track.select", json!({ "track": one.0 })).unwrap();
     assert_eq!(kept["device"]["index"], 1, "{kept}");
+}
+
+/// A device inside a group reports the neighbors of its own branch, not the track's top-level
+/// chain.
+#[test]
+fn a_device_inside_a_group_reports_its_branch_neighbors() {
+    let (mut session, track) = with_devices();
+    run(&mut session, "device.group", json!({ "track": track.0, "device": 0, "count": 2 })).unwrap();
+    let first = run(&mut session, "device.select", json!({ "track": track.0, "device": "0/0/0" })).unwrap();
+    assert_eq!(first["device"]["previous"], false, "{first}");
+    assert_eq!(first["device"]["next"], true, "{first}");
+    let second = run(&mut session, "device.select", json!({ "track": track.0, "device": "0/0/1" })).unwrap();
+    assert_eq!(second["device"]["previous"], true, "{second}");
+    assert_eq!(second["device"]["next"], false, "{second}");
 }
 
 /// A removed device or track leaves nothing selected, and undo never restores the selection —
@@ -190,8 +209,10 @@ fn the_main_channel_is_selectable() {
     let picked = run(&mut session, "track.select", json!({ "track": "main" })).unwrap();
     assert_eq!(picked["track"], suhina_model::TrackId::MAIN.0);
     assert_eq!(picked["track_name"], "Main");
+    assert_eq!(picked["main"], true);
     let moved = run(&mut session, "track.selectNext", json!({})).unwrap();
     assert_eq!(moved["track"], session.project().tracks[0].id.0, "{moved}");
+    assert_eq!(moved["main"], false);
 }
 
 /// A clip is part of the selection: selecting one selects its track, reading it names where it

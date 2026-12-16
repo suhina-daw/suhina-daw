@@ -316,7 +316,6 @@ fn a_fold_inside_a_fold_hides_exactly_what_it_covers() {
         sends: Vec::new(),
         output: None,
         output_name: None,
-        column: None,
         overrides: false,
         clips: Vec::new(),
     };

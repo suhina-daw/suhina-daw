@@ -45,7 +45,6 @@
 @property --browser-icon-sample { syntax: "<color>"; initial-value: #4FC3F7; }
 @property --browser-icon-instrument { syntax: "<color>"; initial-value: #B38BFF; }
 @property --browser-icon-effect { syntax: "<color>"; initial-value: #FF9A3C; }
-@property --surface-outline-second { syntax: "<color>"; initial-value: #FF9A3C; }
 @property --sample-kick { syntax: "<color>"; initial-value: #D06E5E; }
 @property --sample-snare { syntax: "<color>"; initial-value: #73AAC0; }
 @property --sample-clap { syntax: "<color>"; initial-value: #5EC0B0; }
@@ -68,3 +67,9 @@
 @property --eq-right { syntax: "<color>"; initial-value: #FF7A9A; }
 @property --eq-mid { syntax: "<color>"; initial-value: #F2C94C; }
 @property --eq-side { syntax: "<color>"; initial-value: #B58CFF; }
+@property --control-surface-1 { syntax: "<color>"; initial-value: #E5484D; }
+@property --control-surface-2 { syntax: "<color>"; initial-value: #F2C94C; }
+@property --control-surface-3 { syntax: "<color>"; initial-value: #6FA8FF; }
+@property --control-surface-4 { syntax: "<color>"; initial-value: #8BC48A; }
+@property --control-surface-5 { syntax: "<color>"; initial-value: #FF7A9A; }
+@property --control-surface-6 { syntax: "<color>"; initial-value: #FF9A3C; }

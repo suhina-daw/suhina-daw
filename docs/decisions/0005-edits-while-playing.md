@@ -4,7 +4,7 @@ read_when: edit while playing, graph swap, renderer rebuild, Controller::update,
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-11-07
+last_verified: 2026-12-16
 covers:
   - crates/engine/src/lib.rs
   - crates/engine/src/swap.rs
@@ -62,8 +62,9 @@ clip; devices (ADR 0004) will add many more parameters.
    chain keeps its running devices when the new graph has the same devices on the same track,
    with the new parameter values, so instrument notes and effect tails carry on (ADR 0004
    decision 9), and its sends keep the sound in their delay lines when they go to the same
-   returns with the same latency (decision 12). The launcher's runtime is copied column by column (a
-   column or slot that no longer exists is dropped). Slots carry over by index, except when the
+   returns with the same latency (decision 12). The launcher's runtime is copied by track (a
+   column or slot that no longer exists is dropped). *Amended 2026-12-14, see Amendment: launcher
+   state follows its track.* Slots carry over by index, except when the
    edit (or its undo) inserted or removed one scene: the session finds that with
    `SceneShift::between` and sends it with the graph (`Controller::update_with_scenes`), so a
    playing or queued clip moves with its row and a removed row's clips stop. A time signature a
@@ -179,6 +180,20 @@ thing (the same built-in with the same file or sample, the same graph, the same 
 wherever it now is, and settles it with the new parameter values; the others start fresh. A
 device group whose devices changed or traded places still starts again as a whole. The match runs on the audio
 thread without allocating (a scan of at most 64 slots).
+
+## Amendment: launcher state follows its track (2026-12-14)
+
+The session keeps a project's Launcher columns in its tracks' order after every edit and when an
+older project opens, so moving, grouping, folding, adding, copying or pasting a track reorders its
+column with it (#1871). At a graph swap the launcher matches columns by their track instead of by
+index, both for runtime state (playing, fading, queued, held, arrangement override and recording)
+and for prepared stretch voices; slots still follow their scene rows through a `SceneShift`. A
+playing clip, queued launch or stop and prepared voice therefore stay with their track when its
+column moves, and a column removed with its track is still dropped. The monitor publishes each
+column with its track's stable id in one coherent snapshot, so readers and output restoration
+attribute the old graph's playback to its own track before the swap, and a held gate or repeat
+slot follows its scene row through a `SceneShift`. Sounding implicit-tone voices follow their
+track to its new column too, so Stop releases the track that moved.
 
 ## Consequences
 

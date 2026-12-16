@@ -691,6 +691,16 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   `suhina.subscribe` calls run Suhina's commands on the open project, undo included. The
   Settings › Extensions panel and permission enforcement wait.
 
+- The shipped APC40 MkII surface program: its clip pads blink between bright and dark green
+  while playing, blink yellow while queued and blink red while recording; Stop All Clips, the
+  scene buttons and the track
+  Stop/Activator/Solo/Arm/Select buttons work; the faders follow the window's volume fader law;
+  return tracks take the rightmost strips and the strips follow moved tracks; Bank makes the Bank
+  Select arrows jump eight tracks
+  or five scenes, Shift+Bank holds the parameter bank, and Shift gives the pad overview, global
+  quantisation, the eight device banks and a return to 1.1.1; the Detail View and Clip/Device
+  View LEDs follow the window.
+
 ### M5 Audio (done)
 - Audio files (WAV, AIFF, FLAC, MP3, Ogg Vorbis) are decoded in parallel when a set opens.
 - Audio clips play with clip gain, transpose, loops and, on the arrangement, fades (launched

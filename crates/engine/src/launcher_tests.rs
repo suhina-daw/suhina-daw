@@ -612,6 +612,89 @@ fn an_arrangement_recording_follows_its_track_through_a_graph_swap() {
     assert_eq!(onsets(&out), Vec::<usize>::new(), "track 2 still records");
 }
 
+/// Moving a track keeps its column's playing clip and queued stop with its track, not with its
+/// old column index.
+#[test]
+fn a_playing_clip_and_queued_stop_follow_their_track_through_a_reordered_swap() {
+    let p = two_loops_in_the_arrangement();
+    let mut moved = p.clone();
+    moved.tracks.swap(0, 1);
+    moved.channels.swap(0, 1);
+    moved.launcher.columns.swap(0, 1);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    controller.send(LaunchCommand::LaunchClip { column: 0, slot: 0 }).unwrap();
+    let mut block = vec![0.0f32; 2 * 512];
+    renderer.process(&mut block);
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.playing), Some(0));
+    controller.send(LaunchCommand::StopColumn { column: 0 }).unwrap();
+    renderer.process(&mut block);
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.queued), Some(Queued::Stop));
+    // Before the swap the monitor still reports the old graph's order, with each column's
+    // track identity and status together.
+    let before = controller.monitor().snapshot().expect("a completed snapshot");
+    assert_eq!(before.iter().map(|column| column.track).collect::<Vec<_>>(), [TrackId(1), TrackId(2)]);
+    let track1 = controller.monitor().track_status(TrackId(1)).unwrap();
+    assert_eq!((track1.status.playing, track1.status.queued), (Some(0), Some(Queued::Stop)));
+    assert_eq!(controller.monitor().track_status(TrackId(2)).unwrap().status.playing, None);
+    controller.update(&moved).unwrap();
+    for _ in 0..16 {
+        renderer.process(&mut block);
+    }
+    let status = controller.monitor().column(1).expect("track 1's new column");
+    assert_eq!((status.playing, status.queued), (Some(0), Some(Queued::Stop)));
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.playing), None, "track 2's column stays empty");
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.queued), None, "track 2 has no queued stop");
+    let after = controller.monitor().snapshot().expect("a completed snapshot");
+    assert_eq!(after.iter().map(|column| column.track).collect::<Vec<_>>(), [TrackId(2), TrackId(1)]);
+    let track1 = controller.monitor().track_status(TrackId(1)).unwrap();
+    assert_eq!((track1.status.playing, track1.status.queued), (Some(0), Some(Queued::Stop)));
+    assert_eq!(controller.monitor().track_status(TrackId(2)).unwrap().status.playing, None);
+}
+
+/// A launch queued before a track move reaches the engine is still for its track, not the
+/// column that held it before the move: the graph swap takes over before the queued command
+/// runs on the next block.
+#[test]
+fn a_queued_launch_follows_its_track_across_a_reordered_swap() {
+    let p = two_loops_in_the_arrangement();
+    let mut moved = p.clone();
+    moved.tracks.swap(0, 1);
+    moved.channels.swap(0, 1);
+    moved.launcher.columns.swap(0, 1);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    controller.send(LaunchCommand::LaunchClipOnTrack { track: TrackId(1), slot: 0 }).unwrap();
+    controller.update(&moved).unwrap();
+    let mut block = vec![0.0f32; 2 * 512];
+    renderer.process(&mut block);
+    assert_eq!(controller.monitor().column(1).and_then(|c| c.playing), Some(0), "track 1 plays from its new column");
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.playing), None, "track 2's column stays empty");
+}
+
+/// A stop queued by track before a swap that moves the track reaches that track after the swap.
+#[test]
+fn a_queued_stop_follows_its_track_across_a_reordered_swap() {
+    let p = two_loops_in_the_arrangement();
+    let mut moved = p.clone();
+    moved.tracks.swap(0, 1);
+    moved.channels.swap(0, 1);
+    moved.launcher.columns.swap(0, 1);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    controller.send(LaunchCommand::LaunchClipOnTrack { track: TrackId(1), slot: 0 }).unwrap();
+    let mut block = vec![0.0f32; 2 * 512];
+    renderer.process(&mut block);
+    controller.send(LaunchCommand::StopTrack { track: TrackId(1) }).unwrap();
+    controller.update(&moved).unwrap();
+    for _ in 0..64 {
+        renderer.process(&mut block);
+    }
+    let status = controller.monitor().column(1).expect("track 1's new column");
+    assert_eq!(status.queued, Some(Queued::Stop), "track 1's stop is queued on its new column");
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.queued), None, "track 2 has no queued stop");
+}
+
 /// A track that plays a launched clip when its recording into the arrangement starts keeps that
 /// clip's sounding notes: only the arrangement's are released.
 #[test]
@@ -1196,6 +1279,89 @@ fn a_scene_shift_is_found_between_two_launchers() {
     assert_eq!(SceneShift::Removed(1).map(2), Some(1));
     assert_eq!(SceneShift::Inserted(1).map(0), Some(0));
     assert_eq!(SceneShift::Inserted(1).map(usize::MAX), None);
+}
+
+/// A monitor whose column publication stays unfinished reports failure instead of returning a
+/// partial or torn snapshot that output restoration could act on.
+#[test]
+fn a_monitor_snapshot_reports_failure_when_publication_stays_unfinished() {
+    let monitor =
+        LauncherMonitor::new(&[TrackId(1), TrackId(2)], 120.0, TimeSignature { numerator: 4, denominator: 4 });
+    let stable = monitor.snapshot().expect("a completed publication");
+    assert_eq!(stable.iter().map(|column| column.track).collect::<Vec<_>>(), [TrackId(1), TrackId(2)]);
+    assert!(
+        stable.iter().all(|column| {
+            column.status == ColumnStatus { playing: None, queued: None, overrides_arrangement: false }
+        })
+    );
+    // Hold the writer mid-publication (odd sequence) through every retry.
+    monitor.columns_published.store(1, std::sync::atomic::Ordering::Release);
+    assert_eq!(monitor.snapshot(), None, "an unfinished publication is reported as failure");
+    assert_eq!(monitor.track_status(TrackId(1)), None, "a track lookup never reads a torn column");
+    monitor.columns_published.store(2, std::sync::atomic::Ordering::Release);
+    assert!(monitor.snapshot().is_some(), "a completed publication reads again");
+}
+
+/// A held gate clip follows its scene through an inserted scene: after the swap its release
+/// names the new row and stops the clip that moved down.
+#[test]
+fn a_held_gate_clip_follows_its_scene_across_an_inserted_scene() {
+    let mut p = two_loops();
+    p.launcher.columns[0].slots[0].clip.as_mut().unwrap().launch.mode = LaunchMode::Gate;
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    controller.send(LaunchCommand::SetQuantization(Quantization::None)).unwrap();
+    controller.send(LaunchCommand::LaunchClip { column: 0, slot: 0 }).unwrap();
+    let mut block = vec![0.0f32; 2 * 512];
+    renderer.process(&mut block);
+    assert_eq!(controller.monitor().column(0).and_then(|c| c.playing), Some(0));
+
+    let mut inserted = p.clone();
+    inserted.launcher.scenes.insert(0, Scene { name: "New".into(), ..Scene::default() });
+    for column in &mut inserted.launcher.columns {
+        column.slots.insert(0, Slot { clip: None, has_stop: true });
+    }
+    let shift = SceneShift::between(&p.launcher, &inserted.launcher);
+    assert_eq!(shift, Some(SceneShift::Inserted(0)));
+    controller.update_with_scenes(&inserted, shift).unwrap();
+    for _ in 0..16 {
+        renderer.process(&mut block);
+    }
+    assert_eq!(controller.monitor().column(0).unwrap().playing, Some(1), "the held clip moved to row 1");
+    controller.send(LaunchCommand::ReleaseClipOnTrack { track: TrackId(1), slot: 1 }).unwrap();
+    renderer.process(&mut block);
+    assert_eq!(controller.monitor().column(0).unwrap().playing, None, "release stops the moved clip");
+}
+
+/// A sounding implicit-tone voice follows its track's move, so Stop releases the moved track's
+/// note instead of missing it because the voice kept its old column.
+#[test]
+fn stopping_a_moved_track_releases_its_sounding_sine_voice() {
+    let long = notes(1, vec![Note { duration: 8.0, ..note(0.0, 60) }]);
+    let p = project(vec![long], vec![vec![with(clip(1, 8.0, false))], vec![Slot { clip: None, has_stop: true }]]);
+    let mut moved = p.clone();
+    moved.tracks.swap(0, 1);
+    moved.channels.swap(0, 1);
+    moved.launcher.columns.swap(0, 1);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    controller.send(LaunchCommand::SetQuantization(Quantization::None)).unwrap();
+    controller.send(LaunchCommand::LaunchClip { column: 0, slot: 0 }).unwrap();
+    let mut block = vec![0.0f32; 2 * 512];
+    renderer.process(&mut block);
+    controller.update(&moved).unwrap();
+    for _ in 0..4 {
+        renderer.process(&mut block);
+    }
+    controller.send(LaunchCommand::StopTrack { track: TrackId(1) }).unwrap();
+    let mut tail = vec![0.0f32; 2 * BEAT];
+    renderer.process(&mut tail);
+    let after_release = 2 * (BEAT / 2);
+    assert!(
+        tail[after_release..].iter().all(|s| s.abs() < 1e-6),
+        "the moved track's voice was released: {:?}",
+        tail[after_release..].iter().fold(0.0f32, |peak, s| peak.max(s.abs()))
+    );
 }
 
 /// A click in the track area while playing moves the play start marker and leaves playback

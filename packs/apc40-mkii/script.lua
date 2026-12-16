@@ -39,8 +39,18 @@ local function pad_of(note)
 end
 
 -- The pads' colours, by note-on velocity (the protocol document's RGB table): off, the two
--- greys, white, red, yellow and green.
+-- greys, white, red, yellow and green; the bright green is the primary colour the playing blink
+-- rests on and the green (#005900) is the colour it blinks to, so the pad stays bright instead
+-- of looking faded while the change stays obvious.
 local OFF, DIM, WHITE, RED, YELLOW, GREEN = 0, 2, 3, 5, 13, 21
+local GREEN_DARK = 22
+-- Session Overview's current matrix: the palette's amber, distinct from the queued clip's yellow.
+local AMBER = 8
+-- The RGB LED type is the note's MIDI channel: solid or blinking. Playing and recording pads
+-- blink at 1/24 for a fast, clear pulse (the hardware's smooth "pulsing" types look faint on
+-- the pads), and queued clips blink yellow at 1/24 too. An animated pad gets its channel and a
+-- primary colour to animate against, so it blinks between its colour and that primary.
+local PRIMARY, PULSE, BLINK = 0, 11, 11
 -- The single-colour buttons (the per-track activator, solo and arm, play, metronome): the
 -- chart's own values — 0 is off, 1 to 127 on. The track's stop button has its own table: 0
 -- off, 1 lit, 2 triggered.
@@ -65,14 +75,20 @@ local ARROW_UP, ARROW_DOWN, ARROW_RIGHT, ARROW_LEFT = 94, 95, 96, 97
 local KNOB_SETTLE = 12
 local DEVICE_LEFT, DEVICE_RIGHT, BANK_LEFT, BANK_RIGHT, DEVICE_ON_OFF = 58, 59, 60, 61, 62
 local DEVICE_LOCK, CLIP_DEVICE_VIEW, DETAIL_VIEW = 63, 64, 65
-local SHIFT, BANK_LOCK = 98, 103
-local TRACK_SELECT, MASTER_SELECT = 51, 80
+local SHIFT, BANK = 98, 103
+local TRACK_SELECT, MASTER_SELECT, STOP_ALL_CLIPS = 51, 80, 81
+
+-- The eight global launch quantisation settings the hardware's Shift+Track Select 1-8 choose,
+-- in the user guide's order.
+local QUANTIZE_VALUES = { "none", "8 bars", "4 bars", "2 bars", "1 bar", "1/4", "1/8", "1/16" }
 
 -- What the subscriptions last reported: the grid (which slots hold clips, which have stop
 -- buttons), the launcher's state (what plays and what is queued, the transport), the tracks
 -- (mute, solo, armed, pan, sends), the selection (the selected track and device, #1679), the
--- record state (whether the arrangement records), and the audio output (the cue's level).
-local grid, state, strips, selection, record_state, audio_state = nil, nil, nil, nil, nil, nil
+-- record state (whether the arrangement records), the audio output (the cue's level), and the
+-- window's detail area (its view LEDs).
+local grid, state, strips, selection, record_state, audio_state, view_state =
+    nil, nil, nil, nil, nil, nil, nil
 
 -- The first track and scene the 5x8 window shows, moved by the Bank Select arrows.
 local track_offset, scene_offset = 0, 0
@@ -82,15 +98,24 @@ local reported_window = nil
 local ports_open = false
 
 -- The encoders' mode: pan, a return track's sends, or the user's own. In sends mode the sends
--- are paged: pressing Sends again takes the next one.
+-- are paged: pressing Sends again takes the next one, or holding Sends and pressing a Track
+-- Select chooses that page.
 local encoder_mode = "pan"
 local send_index = 0
+-- Sends is held while its button is down: a Track Select then chooses a send page, and a plain
+-- press and release pages (or switches to Sends mode).
+local sends_down = false
+local sends_page_on_release = false
+local sends_used = false
 -- Whether the Session Record button arms empty slots to record on the pads.
 local session_record = false
--- The taps whose spacing makes the tap tempo, in microseconds, at most the last four.
+-- The tap tempo taps, in microseconds, at most the last four.
 local tap_times = {}
+-- The Bank button toggles the 8/5 jump for the Bank Select arrows; Shift+Bank holds the device
+-- parameter bank across devices (Suhina's own).
+local bank_jump = false
 -- The bank of eight parameters the device knobs show: 0 for the first eight, 1 for the next,
--- and back to 0 when another device is selected unless Bank Lock holds the bank.
+-- and back to 0 when another device is selected unless Shift+Bank holds the bank.
 local bank = 0
 local bank_device = nil
 local bank_locked = false
@@ -99,11 +124,18 @@ local bank_locked = false
 -- device.read while the selection moves elsewhere.
 local device_locked = false
 local locked_track, locked_path, locked_reading, locked_token, locked_id = nil, nil, nil, nil, nil
--- Shift is held while its button is down, for the arrow jumps and other combinations.
+-- Shift is held while its button is down, for Session Overview and the other combinations.
 local shift_down = false
+-- The gate and repeat pad presses whose releases owe clip.release. Releases the engine refused
+-- wait here and are tried again on the next look or tick.
+local held_pad_launches = {}
+local pending_releases = {}
 
 -- What each LED last had, so a refresh writes only what changed; and the output port.
 local leds = {}
+-- What each RGB pad last showed, and the primary colour last written to it.
+local pad_shown = {}
+local pad_primary = {}
 local out = nil
 
 -- The subscriptions, by the token each returned.
@@ -261,18 +293,21 @@ local function last_bank(dials)
 end
 
 -- Reconciles the bank with the device the section now controls: a new device starts at its
--- first bank unless Bank Lock holds it, and a held bank past the device's end moves to its last.
+-- first bank unless Shift+Bank holds it, and a held bank past the device's end moves to its last.
+-- The dial list can also shrink under one identity — a page or operator change in the window, or
+-- a live plug-in's panel — so the clamp runs on every look, not only when the device changes.
 local function sync_bank()
     local key = device_key()
+    local dials = device_dials()
     if key ~= bank_device then
         bank_device = key
         if not bank_locked then
             bank = 0
         end
-        local last = last_bank(device_dials())
-        if bank > last then
-            bank = last
-        end
+    end
+    local last = last_bank(dials)
+    if bank > last then
+        bank = last
     end
 end
 
@@ -305,49 +340,148 @@ local function window_scene(scene)
     return scene_offset + scene
 end
 
+-- The scene a window position shows, by its stable id when the grid has one, so a held pad
+-- still releases its clip after another scene is inserted above it.
+local function scene_stable_id(scene)
+    if is_nil(grid) then
+        return nil
+    end
+    local row = grid.scenes[scene + 1]
+    if row ~= nil and not is_nil(row.scene_id) then
+        return row.scene_id
+    end
+    return nil
+end
+
+local function release_params(held)
+    local scene = held.scene
+    if held.scene_id ~= nil then
+        scene = { id = held.scene_id }
+    end
+    return { track = held.track, scene = scene }
+end
+
+-- Whether a refused release still has a scene and track to target, so a deleted slot is not
+-- retried forever.
+local function release_target_exists(held)
+    if is_nil(grid) then
+        return true
+    end
+    local found_track = false
+    for _, column in ipairs(grid.tracks) do
+        if column.track == held.track then
+            found_track = true
+            break
+        end
+    end
+    if not found_track then
+        return false
+    end
+    if held.scene_id ~= nil then
+        for _, row in ipairs(grid.scenes) do
+            if not is_nil(row.scene_id) and row.scene_id == held.scene_id then
+                return true
+            end
+        end
+        return false
+    end
+    return held.scene ~= nil and held.scene >= 0 and held.scene < #grid.scenes
+end
+
+local function release_held(held)
+    if suhina.command("clip.release", release_params(held)) then
+        return
+    end
+    pending_releases[#pending_releases + 1] = held
+end
+
+local function flush_pending_releases()
+    if #pending_releases == 0 then
+        return
+    end
+    local remaining = {}
+    for _, held in ipairs(pending_releases) do
+        if release_target_exists(held) and not suhina.command("clip.release", release_params(held)) then
+            remaining[#remaining + 1] = held
+        end
+    end
+    pending_releases = remaining
+end
+
+local surface_ids, launcher_count = {}, 0
+
+-- The surface's track order: every Launcher column first, then the project's remaining mixer
+-- tracks (groups and returns) in project order. The hardware shows returns as the rightmost
+-- tracks, so the eight strips reach them and their pads stay empty. Presentation folders have
+-- no mixer channel (role null) and take no strip.
+local function sync_surface_tracks()
+    local ids, seen = {}, {}
+    if not is_nil(grid) then
+        for _, column in ipairs(grid.tracks) do
+            ids[#ids + 1] = column.track
+            seen[column.track] = true
+        end
+    end
+    launcher_count = #ids
+    if not is_nil(strips) then
+        for _, strip in ipairs(strips) do
+            if not seen[strip.id] and strip.role ~= suhina.null then
+                ids[#ids + 1] = strip.id
+                seen[strip.id] = true
+            end
+        end
+    end
+    surface_ids = ids
+end
+
+local function surface_track(track)
+    return surface_ids[window_track(track) + 1]
+end
+
+-- The Launcher column under a surface index, or nil for a return.
+local function launcher_index(track)
+    local index = window_track(track) + 1
+    if index <= launcher_count then
+        return index
+    end
+    return nil
+end
+
+local function grid_column(track)
+    local index = launcher_index(track)
+    if index == nil or is_nil(grid) then
+        return nil
+    end
+    return grid.tracks[index]
+end
+
 local function strip_of(track)
     if is_nil(strips) then
         return nil
     end
-    if not is_nil(grid) then
-        local column = grid.tracks[window_track(track) + 1]
-        if column == nil then
-            -- The Launcher columns end here: the project's track list has groups and other
-            -- columns the surface does not show, so its index cannot stand in for this one.
-            return nil
-        end
-        for index = 1, #strips do
-            if strips[index].id == column.track then
-                return strips[index]
-            end
-        end
+    local id = surface_track(track)
+    if id == nil then
         return nil
     end
-    return strips[window_track(track) + 1]
+    for index = 1, #strips do
+        if strips[index].id == id then
+            return strips[index]
+        end
+    end
+    return nil
 end
 
 local function column_state(track)
-    if is_nil(state) then
+    local index = launcher_index(track)
+    if index == nil or is_nil(state) or index > #state.tracks then
         return nil
     end
-    return state.tracks[window_track(track) + 1]
+    return state.tracks[index]
 end
 
--- The mixer's track under a surface index: the window's track, from its strip, or from the
--- grid's track list until the strips have arrived.
+-- The mixer's track under a surface index: the Launcher column's track or a return.
 local function mixer_track(track)
-    local strip = strip_of(track)
-    if not is_nil(strip) then
-        return strip.id
-    end
-    if is_nil(grid) then
-        return nil
-    end
-    local column = grid.tracks[window_track(track) + 1]
-    if is_nil(column) then
-        return nil
-    end
-    return column.track
+    return surface_track(track)
 end
 
 -- The most sends any strip has, which Sends pages through.
@@ -373,12 +507,37 @@ local function send_of(track)
     return sends[send_index + 1]
 end
 
--- A send level in dB as its ring position, 0 at silence and 127 at 0 dB.
+-- A send level in dB as its ring position, 0 at silence and 127 at 0 dB. The send knob covers
+-- -70 dB to 0 dB (crates/model/src/automation.rs › SEND_RANGE), so its ring uses that range too.
+local SEND_MIN_DB = -70
 local function send_position(level_db)
-    if is_nil(level_db) or level_db <= -60 then
+    if is_nil(level_db) or level_db <= SEND_MIN_DB then
         return 0
     end
-    return math.floor((math.min(0, level_db) + 60) / 60 * 127 + 0.5)
+    return math.floor((math.min(0, level_db) - SEND_MIN_DB) / -SEND_MIN_DB * 127 + 0.5)
+end
+
+-- The volume fader's law (docs/spec/automation.md › The volume fader): 40 dB a travel from
+-- -18 dB at 40 % to +6 dB at the top, 0 dB at 85 %, and 207 times the square of the travel
+-- below 40 %. A fader's 0 is silence, so it has no finite dB.
+local function volume_db(value)
+    if value <= 0 then
+        return "-inf"
+    end
+    local position = value / 127
+    local db = 40 * position - 34
+    if position < 0.4 then
+        db = db - 207 * (0.4 - position) * (0.4 - position)
+    end
+    return math.floor(db * 10 + 0.5) / 10
+end
+
+-- A send's value on the encoder as dB, from the same -70…0 dB range.
+local function send_db(value)
+    if value <= 0 then
+        return "-inf"
+    end
+    return math.floor((SEND_MIN_DB + (value / 127) * -SEND_MIN_DB) * 10 + 0.5) / 10
 end
 
 -- The tempo the engine reports, or nil before its first reading.
@@ -526,13 +685,51 @@ local APC_RGB_HEX = ""
     .. "3f00ff 7a00ff b21a7d 402100 ff4a00 88e106 72ff15 00ff00 3bff26 59ff71 38ffcc 5b8aff 3151c6 877fe9 d31dff ff005d "
     .. "ff7f00 b9b000 90ff00 835d07 392b00 144c10 0d5038 15152a 16205a 693c1c a8000a de513d d86a1c ffe126 9ee12f 67b50f "
     .. "1e1e30 dcff6b 80ffbd 9a99ff 8e66ff 404040 757575 e0ffff a00000 350000 1ad000 074200 b9b000 3f3100 b35f00 4b1502 "
-local APC_RGB = {}
+
+-- A channel's 0 to 255 sRGB value as its linear-light weight. The palette's hex values are
+-- sRGB, and a raw sRGB distance underweights the darker channels: a vivid color's pale sibling
+-- comes out nearer than the vivid palette entry, so the pad looks washed out. In linear light
+-- the vivid entry wins, and the pad reads as strong as the window's color.
+local function linear(channel)
+    local value = channel / 255
+    if value <= 0.04045 then
+        return value / 12.92
+    end
+    return ((value + 0.055) / 1.055) ^ 2.4
+end
+
+-- A color's hue and saturation, each from 0 to 1. Dimming scales every channel together, so a
+-- disabled clip keeps the hue and saturation of its full color.
+local function hue_sat(r, g, b)
+    local high = math.max(r, g, b)
+    local low = math.min(r, g, b)
+    if high == low or high == 0 then
+        return 0, 0
+    end
+    local saturation = (high - low) / high
+    local hue
+    if high == r then
+        hue = (g - b) / (high - low)
+        if hue < 0 then
+            hue = hue + 6
+        end
+    elseif high == g then
+        hue = (b - r) / (high - low) + 2
+    else
+        hue = (r - g) / (high - low) + 4
+    end
+    return hue / 6, saturation
+end
+
+local APC_RGB, APC_HUE, APC_LUMA = {}, {}, {}
 for hex in APC_RGB_HEX:gmatch("%x+") do
-    APC_RGB[#APC_RGB + 1] = {
-        tonumber(hex:sub(1, 2), 16),
-        tonumber(hex:sub(3, 4), 16),
-        tonumber(hex:sub(5, 6), 16),
-    }
+    local r = tonumber(hex:sub(1, 2), 16)
+    local g = tonumber(hex:sub(3, 4), 16)
+    local b = tonumber(hex:sub(5, 6), 16)
+    local red, green, blue = linear(r), linear(g), linear(b)
+    APC_RGB[#APC_RGB + 1] = { red, green, blue }
+    APC_HUE[#APC_HUE + 1] = hue_sat(r, g, b)
+    APC_LUMA[#APC_LUMA + 1] = 0.2126 * red + 0.7152 * green + 0.0722 * blue
 end
 
 local color_cache = {}
@@ -551,21 +748,38 @@ local function hex_rgb(text)
     return r, g, b
 end
 
--- The palette velocity nearest a colour, by its squared distance.
-local function nearest_color(r, g, b)
-    local best, best_distance = WHITE, math.huge
+-- How strongly a hue difference counts beside the linear-light distance: enough that a dark
+-- purple keeps a purple entry instead of the blue beside it, without pulling a bright color
+-- away from its nearest lightness.
+local HUE_WEIGHT = 16
+
+-- The palette velocity nearest a color, by its squared distance in linear light and its hue.
+-- With `darker_than`, only entries dimmer than that relative luminance are considered; a
+-- disabled clip uses it so it always takes a darker entry than the same clip enabled.
+local function nearest_color(r, g, b, darker_than)
+    local best, best_distance = darker_than ~= nil and OFF or WHITE, math.huge
+    local hue, saturation = hue_sat(r, g, b)
+    r, g, b = linear(r), linear(g), linear(b)
     for velocity = 0, #APC_RGB - 1 do
-        local color = APC_RGB[velocity + 1]
-        local dr, dg, db = r - color[1], g - color[2], b - color[3]
-        local distance = dr * dr + dg * dg + db * db
-        if distance < best_distance then
-            best, best_distance = velocity, distance
+        if darker_than == nil or APC_LUMA[velocity + 1] < darker_than then
+            local color = APC_RGB[velocity + 1]
+            local dr, dg, db = r - color[1], g - color[2], b - color[3]
+            local distance = dr * dr + dg * dg + db * db
+            local hue_difference = math.abs(hue - APC_HUE[velocity + 1])
+            if hue_difference > 0.5 then
+                hue_difference = 1 - hue_difference
+            end
+            distance = distance + HUE_WEIGHT * (hue_difference * saturation) ^ 2
+            if distance < best_distance then
+                best, best_distance = velocity, distance
+            end
         end
     end
     return best
 end
 
--- A clip's colour as a pad velocity: the nearest palette colour, dimmed when the clip is off.
+-- A clip's color as a pad velocity: the nearest palette color in linear light and hue, and a
+-- disabled clip a darker entry than its enabled color, so the pad visibly dims.
 local function pad_color(text, dim)
     local key = text .. (dim and " dim" or "")
     local known = color_cache[key]
@@ -575,43 +789,50 @@ local function pad_color(text, dim)
     local r, g, b = hex_rgb(text)
     local velocity = WHITE
     if r ~= nil then
-        if dim then
-            r, g, b = r * 0.25, g * 0.25, b * 0.25
-        end
         velocity = nearest_color(r, g, b)
+        if dim then
+            velocity = nearest_color(r * 0.25, g * 0.25, b * 0.25, APC_LUMA[velocity + 1])
+        end
     end
     color_cache[key] = velocity
     return velocity
 end
 
-local function pad_velocity(track, scene)
+-- A pad's colour, LED type and the primary colour an animation shows against: red blinking
+-- while its take records, green blinking from bright to softer green while its clip plays, yellow
+-- blinking against off while it is queued, otherwise its clip's colour (or off).
+local function pad_state(track, scene)
     local project_scene = window_scene(scene)
+    local id = mixer_track(track)
+    if id ~= nil and slot_recording(id, project_scene) then
+        return RED, PULSE, OFF
+    end
     local column = column_state(track)
     if column ~= nil then
         if not is_nil(column.playing) and column.playing.scene == project_scene then
-            return GREEN
+            return GREEN_DARK, PULSE, GREEN
         end
         if type(column.queued) == "table" and column.queued.scene == project_scene then
-            return YELLOW
+            return YELLOW, BLINK, OFF
         end
     end
     if not is_nil(grid) then
-        local column_grid = grid.tracks[window_track(track) + 1]
+        local column_grid = grid_column(track)
         if column_grid ~= nil then
             local slot = column_grid.slots and column_grid.slots[project_scene + 1] or nil
             if slot ~= nil and not is_nil(slot.clip) then
                 local color = slot.color
                 if not is_nil(color) and type(color) == "string" then
-                    return pad_color(color, slot.enabled == false)
+                    return pad_color(color, slot.enabled == false), PRIMARY, OFF
                 end
                 if slot.enabled == false then
-                    return DIM
+                    return DIM, PRIMARY, OFF
                 end
-                return WHITE
+                return WHITE, PRIMARY, OFF
             end
         end
     end
-    return OFF
+    return OFF, PRIMARY, OFF
 end
 
 local function stop_velocity(track)
@@ -619,10 +840,58 @@ local function stop_velocity(track)
     if column == nil then
         return OFF
     end
+    if column.queued == "stop" then
+        return STOP_TRIGGERED
+    end
     if not is_nil(column.playing) or type(column.queued) == "table" then
         return STOP_LIT
     end
     return OFF
+end
+
+-- Session Overview: each pad is an 8-track by 5-scene matrix. Off when it holds no clips, green
+-- when one of them plays, amber while it is one of the matrices the window covers, otherwise
+-- red. A window between two matrices marks both.
+local function overview_velocity(block_track, block_scene)
+    if is_nil(grid) then
+        return OFF
+    end
+    local first_track, first_scene = block_track * 8, block_scene * SCENES
+    local last_track = first_track + 7
+    local last_scene = first_scene + SCENES - 1
+    local clips, playing = 0, 0
+    for index = 1, #grid.tracks do
+        local track = index - 1
+        if track >= first_track and track <= last_track then
+            local column_grid = grid.tracks[index]
+            for scene = first_scene, math.min(last_scene, #grid.scenes - 1) do
+                local slot = column_grid.slots and column_grid.slots[scene + 1] or nil
+                if slot ~= nil and not is_nil(slot.clip) then
+                    clips = clips + 1
+                end
+            end
+            local column = not is_nil(state) and state.tracks[index] or nil
+            local playing_scene = (column ~= nil and not is_nil(column.playing)) and column.playing.scene or nil
+            if playing_scene ~= nil and playing_scene >= first_scene and playing_scene <= last_scene then
+                playing = playing + 1
+            end
+        end
+    end
+    if clips == 0 then
+        return OFF
+    end
+    if playing > 0 then
+        return GREEN
+    end
+    local first_visible = math.min(track_offset, launcher_count)
+    local last_visible = math.min(track_offset + TRACKS, launcher_count) - 1
+    local covers_track = first_visible <= last_visible
+        and first_visible <= last_track and last_visible >= first_track
+    local covers_scene = scene_offset <= last_scene and scene_offset + SCENES - 1 >= first_scene
+    if covers_track and covers_scene then
+        return AMBER
+    end
+    return RED
 end
 
 -- Whether every clip in the scene's row plays, and there is one: the scene the window's
@@ -657,7 +926,7 @@ local function scene_velocity(scene)
     end
     local project_scene = window_scene(scene)
     for track = 0, TRACKS - 1 do
-        local column = state.tracks[window_track(track) + 1]
+        local column = column_state(track)
         if column ~= nil and type(column.queued) == "table" and column.queued.scene == project_scene then
             return YELLOW
         end
@@ -738,6 +1007,37 @@ local function led(channel, note, velocity)
     leds[key] = velocity
     if out ~= nil then
         suhina.send(out, suhina.midi.note_on(channel, note, velocity))
+    end
+end
+
+-- Writes one pad LED on its RGB type channel.
+local function pad_send(channel, note, velocity)
+    if out ~= nil then
+        suhina.send(out, suhina.midi.note_on(channel, note, velocity))
+    end
+end
+
+-- One RGB pad: a solid colour on the primary channel, or an animation on its own channel against
+-- `primary` (off for a queued blink, bright green for a playing blink). The pad's MIDI channel
+-- on its last message picks the LED type, and the secondary colour is shared by the pulsing and
+-- blinking channels, so never write off on a channel the pad is leaving: that would select that
+-- animation with a dark secondary colour.
+local function pad_led(note, velocity, kind, primary)
+    primary = primary or OFF
+    local shown = (kind * 128 + velocity) * 128 + primary
+    if pad_shown[note] == shown then
+        return
+    end
+    pad_shown[note] = shown
+    if kind == PRIMARY then
+        pad_primary[note] = velocity
+        pad_send(PRIMARY, note, velocity)
+    else
+        if pad_primary[note] ~= primary then
+            pad_primary[note] = primary
+            pad_send(PRIMARY, note, primary)
+        end
+        pad_send(kind, note, velocity)
     end
 end
 
@@ -858,40 +1158,67 @@ local function refresh_device()
             knob_turn[controller] = nil
         end
     end
-    led(0, DEVICE_LEFT, device ~= nil and ON or OFF_BUTTON)
-    led(0, DEVICE_RIGHT, device ~= nil and ON or OFF_BUTTON)
+    -- The arrows step the session selection, even while Device Lock holds the knobs and
+    -- buttons on another device, so their lights read the selected device's neighbors.
+    local selected = nil
+    if not is_nil(selection) and not is_nil(selection.device) then
+        selected = selection.device
+    end
+    local previous = selected ~= nil and (is_nil(selected.previous) or selected.previous == true)
+    local next_device = selected ~= nil and (is_nil(selected.next) or selected.next == true)
+    led(0, DEVICE_LEFT, previous and ON or OFF_BUTTON)
+    led(0, DEVICE_RIGHT, next_device and ON or OFF_BUTTON)
     led(0, BANK_LEFT, bank > 0 and ON or OFF_BUTTON)
     led(0, BANK_RIGHT, bank < last_bank(dials) and ON or OFF_BUTTON)
     led(0, DEVICE_ON_OFF, (device ~= nil and device.enabled == true) and ON or OFF_BUTTON)
     led(0, DEVICE_LOCK, device_locked and ON or OFF_BUTTON)
-    led(0, BANK_LOCK, bank_locked and ON or OFF_BUTTON)
+    -- Shift shows the parameter bank lock on the Bank LED; otherwise it shows the 8/5 jump.
+    local bank_on = bank_jump
+    if shift_down then
+        bank_on = bank_locked
+    end
+    led(0, BANK, bank_on and ON or OFF_BUTTON)
+    -- The window publishes whether the detail area is open and shows devices; the buttons' LEDs
+    -- follow it, including changes made by the keyboard or the View menu.
+    local detail_open = not is_nil(view_state) and view_state.detail_open == true
+    local devices_view = detail_open and view_state.detail_devices == true
+    led(0, DETAIL_VIEW, detail_open and ON or OFF_BUTTON)
+    led(0, CLIP_DEVICE_VIEW, devices_view and ON or OFF_BUTTON)
 end
 
--- Tells the window which slots this surface sees, for its outline in the Launcher.
+-- Tells the window which slots this surface sees, for its outline in the Launcher. The window
+-- covers Launcher columns first and then returns; the outline only covers the Launcher columns
+-- in view, and is cleared when the window is on returns alone.
 local function report_window()
     if not ports_open or is_nil(grid) then
         return
     end
-    local key = tostring(grid) .. ":" .. tostring(track_offset) .. ":" .. tostring(scene_offset)
+    local first = math.min(track_offset, launcher_count)
+    local count = math.max(0, math.min(track_offset + TRACKS, launcher_count) - first)
+    local key = tostring(grid) .. ":" .. tostring(track_offset) .. ":" .. tostring(scene_offset) .. ":" .. tostring(count)
     if key == reported_window then
         return
     end
     reported_window = key
-    suhina.command("surface.setWindow", {
-        id = "apc40-mkii",
-        name = "APC40 MkII",
-        track = track_offset,
-        scene = scene_offset,
-        tracks = 8,
-        scenes = 5,
-    })
+    if count == 0 then
+        suhina.command("surface.clearWindow", { id = "apc40-mkii" })
+    else
+        suhina.command("surface.setWindow", {
+            id = "apc40-mkii",
+            name = "APC40 MkII",
+            track = first,
+            scene = scene_offset,
+            tracks = count,
+            scenes = SCENES,
+        })
+    end
 end
 
 local function max_track_offset()
-    if is_nil(grid) then
+    if #surface_ids == 0 then
         return 0
     end
-    return math.max(0, #grid.tracks - TRACKS)
+    return math.max(0, #surface_ids - TRACKS)
 end
 
 local function max_scene_offset()
@@ -907,11 +1234,17 @@ local function clamp_window()
 end
 
 local function refresh()
+    sync_surface_tracks()
     clamp_window()
     sync_encoder_rings()
     for track = 0, TRACKS - 1 do
         for scene = 0, SCENES - 1 do
-            led(0, pad_note(track, scene), pad_velocity(track, scene))
+            if shift_down then
+                pad_led(pad_note(track, scene), overview_velocity(track, scene), PRIMARY)
+            else
+                local velocity, kind, primary = pad_state(track, scene)
+                pad_led(pad_note(track, scene), velocity, kind, primary)
+            end
         end
         led(track, 52, stop_velocity(track))
         led(track, 50, activator_velocity(track))
@@ -984,9 +1317,10 @@ local function refresh()
     end
     led(0, 91, play_velocity())
     led(0, 90, metronome_velocity())
-    led(0, MASTER_SELECT, (not is_nil(selection) and selection.track_name == "Main") and ON or OFF_BUTTON)
+    led(0, MASTER_SELECT, (not is_nil(selection) and selection.main == true) and ON or OFF_BUTTON)
     refresh_device()
     report_window()
+    flush_pending_releases()
 end
 
 local function scroll(track_delta, scene_delta)
@@ -995,16 +1329,47 @@ local function scroll(track_delta, scene_delta)
     refresh()
 end
 
+-- Shift and a device button jumps to that bank of the hardware's eight (1-8), clamped to the
+-- last bank the device has; the button's normal action does not run.
+local function jump_bank(index)
+    local last = last_bank(device_dials())
+    if index > last then
+        index = last
+    end
+    if bank ~= index then
+        bank = index
+        refresh()
+    end
+end
+
+-- The launch mode of a slot's clip, as project.launcher names it; older readings without the
+-- field are trigger clips.
+local function slot_launch_mode(slot)
+    local mode = slot ~= nil and slot.launch_mode or nil
+    if type(mode) == "string" then
+        return mode
+    end
+    return "trigger"
+end
+
 -- A press: pads and scenes launch, the track buttons act, the transport runs.
 local function press(channel, note, timestamp)
     if channel == 0 and note >= 0 and note <= 39 then
         local track, scene = pad_of(note)
+        held_pad_launches[note] = nil
+        if shift_down then
+            -- Session Overview: the pad chooses that 8-track by 5-scene matrix.
+            track_offset = track * 8
+            scene_offset = scene * SCENES
+            refresh()
+            return
+        end
         local id = mixer_track(track)
         if id == nil or is_nil(grid) then
             return
         end
         local project_scene = window_scene(scene)
-        local column = grid.tracks[window_track(track) + 1]
+        local column = grid_column(track)
         local slot = (column ~= nil) and (column.slots and column.slots[project_scene + 1] or nil) or nil
         if slot == nil then
             return
@@ -1026,7 +1391,24 @@ local function press(channel, note, timestamp)
                 return
             end
         end
+        local launch_mode = slot_launch_mode(slot)
+        local column_state_now = column_state(track)
+        local playing = not is_nil(slot.clip) and column_state_now ~= nil
+            and not is_nil(column_state_now.playing)
+            and column_state_now.playing.scene == project_scene
+        -- A playing trigger clip's press stops its track, as the window's launch control does.
+        if playing and launch_mode == "trigger" then
+            suhina.command("track.stop", { track = id })
+            return
+        end
         suhina.command("clip.launch", { track = id, scene = project_scene })
+        if launch_mode == "gate" or launch_mode == "repeat" then
+            held_pad_launches[note] = {
+                track = id,
+                scene = project_scene,
+                scene_id = scene_stable_id(project_scene),
+            }
+        end
     elseif channel == 0 and note >= 82 and note <= 86 then
         local scene = note - 82
         local row = (not is_nil(grid)) and grid.scenes[window_scene(scene) + 1] or nil
@@ -1039,14 +1421,24 @@ local function press(channel, note, timestamp)
         else
             suhina.command("scene.launch", { scene = { id = row.scene_id } })
         end
+    elseif channel == 0 and note == STOP_ALL_CLIPS then
+        suhina.command("launcher.stopAll")
     elseif channel == 0 and note == 91 then
-        if state ~= nil and state.running == true then
+        if shift_down then
+            -- Shift+Play: return to the start without playing. Stop unconditionally, not by the
+            -- stale subscribed running flag, which can trail a just-started transport; stopping
+            -- while stopped resets the start too. Then move the marker and playhead to beat 0.
+            suhina.command("transport.stop")
+            suhina.command("transport.setPosition", { beats = 0 })
+        elseif state ~= nil and state.running == true then
             suhina.command("transport.stop")
         else
             suhina.command("transport.play")
         end
     elseif channel == 0 and note == 90 then
-        suhina.command("transport.setMetronome", { on = not (state ~= nil and state.metronome == true) })
+        -- Toggle in the session, so a fast second press before the subscribed state returns
+        -- still toggles instead of sending the same value again.
+        suhina.command("transport.setMetronome", {})
     elseif channel == 0 and note == PAN_MODE then
         if encoder_mode ~= "pan" then
             forget_encoder_rings()
@@ -1054,20 +1446,17 @@ local function press(channel, note, timestamp)
         encoder_mode = "pan"
         refresh()
     elseif channel == 0 and note == SENDS_MODE then
-        local before_mode, before_index = encoder_mode, send_index
-        if encoder_mode == "sends" then
-            local count = send_count()
-            if count > 0 then
-                send_index = (send_index + 1) % count
+        if not sends_down then
+            sends_down = true
+            sends_used = false
+            sends_page_on_release = encoder_mode == "sends"
+            if encoder_mode ~= "sends" then
+                encoder_mode = "sends"
+                send_index = 0
+                forget_encoder_rings()
+                refresh()
             end
-        else
-            encoder_mode = "sends"
-            send_index = 0
         end
-        if before_mode ~= "sends" or send_index ~= before_index then
-            forget_encoder_rings()
-        end
-        refresh()
     elseif channel == 0 and note == USER_MODE then
         if encoder_mode ~= "user" then
             forget_encoder_rings()
@@ -1086,39 +1475,58 @@ local function press(channel, note, timestamp)
     elseif channel == 0 and note == NUDGE_UP then
         nudge_tempo(1)
     elseif channel == 0 and note == ARROW_UP then
-        scroll(0, shift_down and -5 or -1)
+        scroll(0, bank_jump and -5 or -1)
     elseif channel == 0 and note == ARROW_DOWN then
-        scroll(0, shift_down and 5 or 1)
+        scroll(0, bank_jump and 5 or 1)
     elseif channel == 0 and note == ARROW_LEFT then
-        scroll(shift_down and -8 or -1, 0)
+        scroll(bank_jump and -8 or -1, 0)
     elseif channel == 0 and note == ARROW_RIGHT then
-        scroll(shift_down and 8 or 1, 0)
+        scroll(bank_jump and 8 or 1, 0)
     elseif channel == 0 and note == DEVICE_LEFT then
-        suhina.command("device.selectPrevious")
+        if shift_down then
+            jump_bank(0)
+        else
+            suhina.command("device.selectPrevious")
+        end
     elseif channel == 0 and note == DEVICE_RIGHT then
-        suhina.command("device.selectNext")
+        if shift_down then
+            jump_bank(1)
+        else
+            suhina.command("device.selectNext")
+        end
     elseif channel == 0 and note == BANK_LEFT then
-        if bank > 0 then
+        if shift_down then
+            jump_bank(2)
+        elseif bank > 0 then
             bank = bank - 1
             refresh()
         end
     elseif channel == 0 and note == BANK_RIGHT then
-        if bank < last_bank(device_dials()) then
+        if shift_down then
+            jump_bank(3)
+        elseif bank < last_bank(device_dials()) then
             bank = bank + 1
             refresh()
         end
     elseif channel == 0 and note == DEVICE_ON_OFF then
-        local device = selected_device()
-        if device ~= nil then
-            suhina.command("device.setEnabled", {
-                track = device_track(),
-                device = device.path,
-                enabled = device.enabled ~= true,
-            })
+        if shift_down then
+            jump_bank(4)
+        else
+            local device = selected_device()
+            if device ~= nil then
+                suhina.command("device.setEnabled", {
+                    track = device_track(),
+                    device = device.path,
+                    enabled = device.enabled ~= true,
+                })
+            end
         end
     elseif channel == 0 and note == DEVICE_LOCK then
-        if device_locked then
+        if shift_down then
+            jump_bank(5)
+        elseif device_locked then
             unlock_device()
+            refresh()
         else
             local device = selected_device()
             if device ~= nil and not is_nil(selection) then
@@ -1134,25 +1542,59 @@ local function press(channel, note, timestamp)
                 locked_token = suhina.subscribe("device.read", { track = locked_track, device = locked_path })
                 kinds[locked_token] = "locked_device"
             end
+            refresh()
+        end
+    elseif channel == 0 and note == BANK then
+        if shift_down then
+            bank_locked = not bank_locked
+        else
+            bank_jump = not bank_jump
         end
         refresh()
-    elseif channel == 0 and note == BANK_LOCK then
-        bank_locked = not bank_locked
-        refresh()
     elseif channel == 0 and note == CLIP_DEVICE_VIEW then
-        suhina.command("view.devices", {})
+        if shift_down then
+            jump_bank(6)
+        else
+            suhina.command("view.devices", {})
+        end
     elseif channel == 0 and note == DETAIL_VIEW then
-        suhina.command("view.detail", {})
+        if shift_down then
+            jump_bank(7)
+        else
+            suhina.command("view.detail", {})
+        end
     elseif channel == 0 and note == SHIFT then
         shift_down = true
+        refresh()
     elseif channel == 0 and note == MASTER_SELECT then
         suhina.command("track.select", { track = "main" })
     elseif channel >= 0 and channel < TRACKS then
+        -- Held Sends with a Track Select chooses that send page; Shift+Track Select chooses the
+        -- global quantisation. Neither selects the track.
+        if note == TRACK_SELECT and sends_down then
+            sends_used = true
+            local count = send_count()
+            if count > 0 then
+                send_index = math.min(channel, count - 1)
+                encoder_mode = "sends"
+                forget_encoder_rings()
+                refresh()
+            end
+            return
+        end
+        if note == TRACK_SELECT and shift_down then
+            suhina.command("launcher.setQuantization", { value = QUANTIZE_VALUES[channel + 1] })
+            return
+        end
         local id = mixer_track(channel)
         if id == nil then
             return
         end
         local strip = strip_of(channel)
+        -- A return has no clip Stop and cannot be armed; its mixer and select buttons still work.
+        if (note == 52 or note == 48) and launcher_index(channel) == nil then
+            return
+        end
         if note == 52 then
             suhina.command("track.stop", { track = id })
         elseif note == 50 then
@@ -1183,19 +1625,20 @@ local function press(channel, note, timestamp)
     end
 end
 
--- A fader or an encoder: the mixer. The fader's bottom is silence, its top +6 dB; the pan
--- encoder's centre is centre. One gesture per control, so a move is one undo step.
+-- A fader or an encoder: the mixer. The fader follows the window's volume law, its bottom
+-- silence and its top +6 dB; the pan encoder's centre is centre. One gesture per control, so a
+-- move is one undo step.
 local function cc_received(channel, controller, value)
     if controller == 7 and channel >= 0 and channel < TRACKS then
         local id = mixer_track(channel)
         if id == nil then
             return
         end
-        local db = "-inf"
-        if value > 0 then
-            db = math.floor((-60 + (value / 127) * 66) * 10) / 10
-        end
-        suhina.command("track.setVolume", { tracks = { id }, db = db }, "apc40-mkii volume " .. id)
+        suhina.command(
+            "track.setVolume",
+            { tracks = { id }, db = volume_db(value) },
+            "apc40-mkii volume " .. id
+        )
     elseif controller >= 16 and controller <= 23 and channel == 0 then
         -- The device knobs: the bank's dials, the knob's 0-127. A dial with a normalized
         -- position (a built-in's, from its panel) sends that position, so a logarithmic time
@@ -1244,14 +1687,11 @@ local function cc_received(channel, controller, value)
             if send == nil or is_nil(target) then
                 return
             end
-            local db = "-inf"
-            if value > 0 then
-                db = math.floor((-60 + (value / 127) * 60) * 10) / 10
-            end
+            local db = send_db(value)
             suhina.command(
                 "track.setSend",
                 { track = id, ["return"] = target, level = db },
-                "apc40-mkii send " .. id
+                "apc40-mkii send " .. id .. ":" .. tostring(target)
             )
             knob_reported(controller, value)
             knob_turn[controller] = KNOB_SETTLE
@@ -1275,19 +1715,34 @@ local function cc_received(channel, controller, value)
             cue_step(delta)
         end
     elseif controller == 14 then
-        -- The master fader (CC 14): the main output's volume, the same curve.
-        local db = "-inf"
-        if value > 0 then
-            db = math.floor((-60 + (value / 127) * 66) * 10) / 10
-        end
-        suhina.command("mixer.setMainVolume", { db = db }, "apc40-mkii main volume")
+        -- The master fader (CC 14): the main output's volume, the same law as a track fader.
+        suhina.command("mixer.setMainVolume", { db = volume_db(value) }, "apc40-mkii main volume")
     end
 end
 
--- A button letting go; Shift is the one whose held state matters.
+-- A button letting go: a gate or repeat clip's pad release, then Shift and Sends.
 local function release(channel, note)
-    if channel == 0 and note == SHIFT then
+    if channel == 0 and note >= 0 and note <= 39 then
+        local held = held_pad_launches[note]
+        if held ~= nil then
+            held_pad_launches[note] = nil
+            release_held(held)
+        end
+    elseif channel == 0 and note == SHIFT and shift_down then
         shift_down = false
+        refresh()
+    elseif channel == 0 and note == SENDS_MODE and sends_down then
+        sends_down = false
+        if sends_page_on_release and not sends_used and encoder_mode == "sends" then
+            local count = send_count()
+            if count > 0 then
+                send_index = (send_index + 1) % count
+                forget_encoder_rings()
+                refresh()
+            end
+        end
+        sends_page_on_release = false
+        sends_used = false
     end
 end
 
@@ -1331,6 +1786,8 @@ suhina.on_state(function(token, value)
         record_state = value
     elseif kind == "audio" then
         audio_state = value
+    elseif kind == "view" then
+        view_state = value
     end
     refresh()
 end)
@@ -1338,6 +1795,15 @@ end)
 suhina.on_ports(function(inputs, outputs)
     out = outputs[1]
     ports_open = #inputs + #outputs > 0
+    -- A port set change can lose the button-up note; no held mode survives it. Release any gate
+    -- or repeat clips whose pad was down so none keeps playing or repeating.
+    shift_down, sends_down = false, false
+    for _, held in pairs(held_pad_launches) do
+        release_held(held)
+    end
+    held_pad_launches = {}
+    sends_page_on_release, sends_used = false, false
+    bank_jump = false
     if not ports_open then
         -- The device left: no outline stays behind. A replug reports the window again.
         reported_window = nil
@@ -1349,8 +1815,14 @@ suhina.on_ports(function(inputs, outputs)
     -- The device may hold LEDs from before: send every control again, whatever changed. A
     -- port set change can also be a replug, so report the window again.
     leds = {}
+    pad_shown = {}
+    pad_primary = {}
     reported_window = nil
     refresh()
+end)
+
+suhina.on_tick(function()
+    flush_pending_releases()
 end)
 
 kinds[suhina.subscribe("project.launcher")] = "grid"
@@ -1359,6 +1831,7 @@ kinds[suhina.subscribe("project.tracks")] = "strips"
 kinds[suhina.subscribe("project.selection")] = "selection"
 kinds[suhina.subscribe("record.state")] = "record"
 kinds[suhina.subscribe("audio.info")] = "audio"
+kinds[suhina.subscribe("view.state")] = "view"
 
 -- The controller's own quit reset: the host writes it when the app quits, so the session does
 -- not have to know this device's LED map (docs/spec/surface-programs.md › Quitting). Every

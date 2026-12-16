@@ -480,6 +480,51 @@ fn the_shipped_apc40_script_puts_each_strip_button_on_its_command() {
     assert_eq!(tracks[0]["armed"], json!(true), "{tracks}");
 }
 
+/// Moving a track moves its strip on the hardware: the moved track's activator LED moves from
+/// the second strip to the first, and the first strip's select and fader control the moved
+/// track.
+#[test]
+fn the_shipped_apc40_script_follows_a_moved_track() {
+    let mut fixture = Fixture::claiming("apc40-mkii", include_str!("../../../packs/apc40-mkii/script.lua"));
+    let tracks = fixture.projects.execute("project.tracks", &json!({})).expect("tracks read");
+    let second = tracks[1]["id"].as_u64().expect("the second track's id");
+    fixture
+        .projects
+        .execute("track.setMute", &json!({ "tracks": [second], "mute": true }))
+        .expect("the second track mutes");
+    fixture.start();
+    fixture.expect(|e| *e == programs::Event::Running, "running");
+    let mode = [0xF0, 0x47, 0x7F, 0x29, 0x60, 0x00, 0x04, 0x41];
+    fixture.pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.starts_with(&mode)), "the mode message");
+    fixture.pump_until(
+        |f| {
+            let written = f.midi.written_for("APC out");
+            written.iter().any(|m| m.as_slice() == [0x91, 50, 0])
+                && written.iter().any(|m| m.as_slice() == [0x90, 50, 127])
+        },
+        "the muted second strip's activator LED",
+    );
+    fixture.projects.execute("track.move", &json!({ "track": second, "to": 0 })).expect("the track moves");
+    fixture.pump_until(
+        |f| {
+            let written = f.midi.written_for("APC out");
+            written.iter().any(|m| m.as_slice() == [0x90, 50, 0])
+                && written.iter().any(|m| m.as_slice() == [0x91, 50, 127])
+        },
+        "the moved track's strip LEDs",
+    );
+    fixture.midi.play("APC in", 1, &[0x90, 51, 127]);
+    fixture.peek(
+        |e| matches!(e, programs::Event::Command { id, params, .. } if id == "track.select" && params["track"] == json!(second)),
+    );
+    fixture.projects.poll_plugins();
+    fixture.midi.play("APC in", 1, &[0xB0, 7, 127]);
+    fixture.peek(
+        |e| matches!(e, programs::Event::Command { id, params, .. } if id == "track.setVolume" && params["tracks"][0] == json!(second)),
+    );
+    fixture.projects.poll_plugins();
+}
+
 /// Quitting turns a controller dark: the host sends every note and controller off before the
 /// claimed output closes, so the APC40's last LEDs do not stay lit after Suhina is gone.
 #[test]
@@ -1104,7 +1149,7 @@ fn a_fader_storm_through_the_pipeline_lands_at_its_last_value() {
     }
     // The pipeline is done when the last CC's value marker comes out on the output port: the
     // script sends it after its command came back, so the newest value has landed. What
-    // landed is the oracle: CC 99 is -60 + 99/127 of the fader's range, -8.6 dB — a queue
+    // landed is the oracle: CC 99 is the volume law at 99/127 of the travel, -2.8 dB — a queue
     // check could not be waited on, being drained by the very look that writes it out. The
     // storm's byte 99 plays twice (values 35 and 99), so the marker is waited for twice:
     // the second is the last handler's, and the handlers run in the messages' order, so
@@ -1115,7 +1160,7 @@ fn a_fader_storm_through_the_pipeline_lands_at_its_last_value() {
     fixture.pump_until(|f| markers(f) >= 1, "the last CC's marker");
     fixture.pump_until(|f| markers(f) >= 2, "the last CC's marker again");
     let tracks = fixture.projects.execute("project.tracks", &json!({})).expect("read");
-    assert_eq!(tracks[0]["volume_db"], json!(-8.6), "{tracks}");
+    assert_eq!(tracks[0]["volume_db"], json!(-2.8), "{tracks}");
 }
 
 /// A controller's command wakes the window when it queues, the way the plug-in host wakes it
@@ -1138,13 +1183,13 @@ fn a_programs_command_wakes_the_window() {
     let before = woken.load(std::sync::atomic::Ordering::Relaxed);
     fixture.midi.play("APC in", 1, &[0xB0, 0x07, 64]);
     // The pipeline is done when the value marker comes out on the output port: the script
-    // sends it after its command came back, so the volume has landed. CC 64 is -60 + 64/127
-    // of the fader's range, -26.8 dB. The landed volume is the oracle: the runner's marker
+    // sends it after its command came back, so the volume has landed. CC 64 is the volume law
+    // at 64/127 of the travel, -13.8 dB. The landed volume is the oracle: the runner's marker
     // for the command is drained by the very look that writes it out, so a queue check would
     // depend on the order the threads ran in; the wait itself is on the supervisor's signal.
     fixture.pump_until(|f| written_contains(f, [0xB1, 64, 1]), "the CC's marker");
     let tracks = fixture.projects.execute("project.tracks", &json!({})).expect("read");
-    assert_eq!(tracks[0]["volume_db"], json!(-26.8), "{tracks}");
+    assert_eq!(tracks[0]["volume_db"], json!(-13.8), "{tracks}");
     let after = woken.load(std::sync::atomic::Ordering::Relaxed);
     assert!(after > before, "the command's queueing woke no frame");
 }
@@ -1152,6 +1197,13 @@ fn a_programs_command_wakes_the_window() {
 /// The fader through the pipeline: each CC of one gesture runs the volume command and marks
 /// its value back, so a test can wait for the storm's last one.
 const SCRIPT_FADER_PIPELINE: &str = r#"
+local function volume_db(value)
+    if value <= 0 then return "-inf" end
+    local position = value / 127
+    local db = 40 * position - 34
+    if position < 0.4 then db = db - 207 * (0.4 - position) * (0.4 - position) end
+    return math.floor(db * 10 + 0.5) / 10
+end
 suhina.on_port_message(function(bytes, port, timestamp)
     local message = suhina.midi.parse(bytes)
     if message ~= nil and message.kind == "cc" and message.controller == 7 then
@@ -1159,8 +1211,7 @@ suhina.on_port_message(function(bytes, port, timestamp)
         -- The entry marker (controller 0) says the handler ran; the value marker (after the
         -- command) says the command came back.
         suhina.send("APC out", suhina.midi.cc(1, 0, 1))
-        local db = "-inf"
-        if value > 0 then db = math.floor((-60 + (value / 127) * 66) * 10) / 10 end
+        local db = volume_db(value)
         local ok, err = suhina.command("track.setVolume", { tracks = { 1 }, db = db }, "apc40-mkii volume")
         suhina.send("APC out", suhina.midi.cc(1, value, ok and 1 or 0))
     end

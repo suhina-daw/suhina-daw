@@ -1410,6 +1410,13 @@ fn unfreeze(session: &mut Session, params: &Value) -> Result<Value, CommandError
 
 fn stop_track(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let column = column_index(session.project(), params)?;
-    send(session, LaunchCommand::StopColumn { column })?;
+    let track = session
+        .project()
+        .launcher
+        .columns
+        .get(column)
+        .map(|column| column.track)
+        .ok_or("the track has no clip slots")?;
+    send(session, LaunchCommand::StopTrack { track })?;
     Ok(json!({ "queued": "stop" }))
 }
