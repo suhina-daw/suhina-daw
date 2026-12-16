@@ -735,7 +735,12 @@ impl App {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(if moved { 33 } else { 100 }));
             }
         }
-        self.expanded_panel = detail_view::expanded_device(ui.ctx(), &shown);
+        let expanded = detail_view::expanded_device(ui.ctx(), &shown);
+        detail_view::note_expanded_shown(
+            ui.ctx(),
+            expanded.as_ref().map(|(track, device)| (*track, device.at.clone())),
+        );
+        self.expanded_panel = expanded;
         if let Some(session) = self.session() {
             for channel in session.project().channels.iter().filter(|channel| {
                 session
