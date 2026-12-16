@@ -927,31 +927,34 @@ pub(crate) fn place(id: WindowId, placement: Placement) {
 /// The editor is an owned window above the engine. Cut the menu shapes out of
 /// its borderless viewport so both paint and mouse input reach the engine there.
 fn menu_region(clip: HWND, placement: Placement) {
-    // SAFETY: clip is live on this thread. The system takes ownership only on
-    // successful SetWindowRgn. Temporary rectangles are always ours to delete.
-    unsafe {
-        if placement.menus == [[0; 4]; 4] {
-            SetWindowRgn(clip, std::ptr::null_mut(), 1);
-            return;
+    if placement.menus == [[0; 4]; 4] {
+        // SAFETY: clip is live on this thread; a null region shows the whole window.
+        unsafe { SetWindowRgn(clip, std::ptr::null_mut(), 1) };
+        return;
+    }
+    let span = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+    // SAFETY: plain values; the region returned is ours until the system takes it below.
+    let region = unsafe { CreateRectRgn(0, 0, span(placement.clip_width), span(placement.clip_height)) };
+    if region.is_null() {
+        return;
+    }
+    for [left, top, right, bottom] in placement.menus {
+        if left >= right || top >= bottom {
+            continue;
         }
-        let span = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
-        let region = CreateRectRgn(0, 0, span(placement.clip_width), span(placement.clip_height));
-        if region.is_null() {
-            return;
+        // SAFETY: plain values; the rectangle returned is ours to delete.
+        let menu = unsafe { CreateRectRgn(left.into(), top.into(), right.into(), bottom.into()) };
+        if !menu.is_null() {
+            // SAFETY: both regions are live and ours; the result goes into `region`.
+            unsafe { CombineRgn(region, region, menu, RGN_DIFF) };
+            // SAFETY: the temporary rectangle, ours, deleted once and not used after.
+            unsafe { DeleteObject(menu) };
         }
-        for [left, top, right, bottom] in placement.menus {
-            if left >= right || top >= bottom {
-                continue;
-            }
-            let menu = CreateRectRgn(left.into(), top.into(), right.into(), bottom.into());
-            if !menu.is_null() {
-                CombineRgn(region, region, menu, RGN_DIFF);
-                DeleteObject(menu);
-            }
-        }
-        if SetWindowRgn(clip, region, 1) == 0 {
-            DeleteObject(region);
-        }
+    }
+    // SAFETY: clip is live on this thread; the system takes the region only when this succeeds.
+    if unsafe { SetWindowRgn(clip, region, 1) } == 0 {
+        // SAFETY: the system did not take it, so it is still ours, deleted once.
+        unsafe { DeleteObject(region) };
     }
 }
 

@@ -495,16 +495,18 @@ impl Shared {
             unsafe { enable(dc.reference, reference, 0) };
             *source.audio.write().unwrap_or_else(std::sync::PoisonError::into_inner) = replacement;
             // SAFETY: unchanged sample layout, with all samples replaced. A null range covers
-            // the entire source. Its readers see the new mapping when access resumes.
+            // the entire source.
             unsafe {
                 update(
                     dc.reference,
                     reference,
                     std::ptr::null(),
                     kARAContentUpdateEverythingChanged as ARAContentUpdateFlags,
-                );
-                enable(dc.reference, reference, 1);
-            }
+                )
+            };
+            // SAFETY: the same live source, access suspended above; its readers see the new
+            // mapping when access resumes.
+            unsafe { enable(dc.reference, reference, 1) };
         }
         if self.host.set_context(document)
             && !self.context.is_null()
