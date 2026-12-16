@@ -613,9 +613,10 @@ impl LauncherMonitor {
     /// Every column of the playing graph as one publication: each state carries its track's
     /// identity, so a session edit reordering or adding tracks before the swap cannot attach a
     /// column's playing clip or queued action to another track. Reads again while the audio
-    /// thread is writing the columns, and after a few tries takes what it read.
-    pub fn snapshot(&self) -> Vec<ColumnSnapshot> {
-        let mut read = Vec::new();
+    /// thread is writing the columns; returns `None` when no complete publication was read
+    /// within its tries, so callers that restore state can retry instead of acting on mixed or
+    /// missing columns.
+    pub fn snapshot(&self) -> Option<Vec<ColumnSnapshot>> {
         for _ in 0..64 {
             let before = self.columns_published.load(Ordering::Acquire);
             if before & 1 == 1 {
@@ -623,18 +624,18 @@ impl LauncherMonitor {
                 continue;
             }
             let count = self.columns.load(Ordering::Relaxed).min(self.playing.len());
-            read.clear();
+            let mut read = Vec::with_capacity(count);
             for column in 0..count {
                 if let Some(entry) = self.snapshot_at(column) {
                     read.push(entry);
                 }
             }
             if self.columns_published.load(Ordering::Acquire) == before {
-                break;
+                return Some(read);
             }
             std::hint::spin_loop();
         }
-        read
+        None
     }
 
     /// One track's column in a coherent monitor snapshot, or `None` when the playing graph has

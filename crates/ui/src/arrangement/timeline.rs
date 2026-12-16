@@ -649,16 +649,19 @@ impl Timeline {
         self.beat = beats(beat);
         self.start_beat = beats(start);
         self.pending_jump = monitor.and_then(LauncherMonitor::pending_jump).filter(|_| running);
-        let statuses = monitor.map(LauncherMonitor::snapshot);
+        let statuses = monitor.and_then(LauncherMonitor::snapshot);
         // Which tracks play launched clips instead of their arrangement clips: their lanes
-        // dim, and the arrangement shows Back to arrangement while any does.
-        for lane in &mut self.lanes {
-            lane.overrides = statuses
-                .as_ref()
-                .and_then(|columns| columns.iter().find(|column| column.track == lane.track))
-                .is_some_and(|column| column.status.overrides_arrangement);
+        // dim, and the arrangement shows Back to arrangement while any does. A frame whose
+        // publication was incomplete keeps the last complete state.
+        if let Some(columns) = statuses {
+            for lane in &mut self.lanes {
+                lane.overrides = columns
+                    .iter()
+                    .find(|column| column.track == lane.track)
+                    .is_some_and(|column| column.status.overrides_arrangement);
+            }
+            self.overrides = self.lanes.iter().any(|l| l.overrides);
         }
-        self.overrides = self.lanes.iter().any(|l| l.overrides);
     }
 }
 

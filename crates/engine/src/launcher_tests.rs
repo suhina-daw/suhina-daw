@@ -632,7 +632,7 @@ fn a_playing_clip_and_queued_stop_follow_their_track_through_a_reordered_swap() 
     assert_eq!(controller.monitor().column(0).and_then(|c| c.queued), Some(Queued::Stop));
     // Before the swap the monitor still reports the old graph's order, with each column's
     // track identity and status together.
-    let before = controller.monitor().snapshot();
+    let before = controller.monitor().snapshot().expect("a completed snapshot");
     assert_eq!(before.iter().map(|column| column.track).collect::<Vec<_>>(), [TrackId(1), TrackId(2)]);
     let track1 = controller.monitor().track_status(TrackId(1)).unwrap();
     assert_eq!((track1.status.playing, track1.status.queued), (Some(0), Some(Queued::Stop)));
@@ -645,7 +645,7 @@ fn a_playing_clip_and_queued_stop_follow_their_track_through_a_reordered_swap() 
     assert_eq!((status.playing, status.queued), (Some(0), Some(Queued::Stop)));
     assert_eq!(controller.monitor().column(0).and_then(|c| c.playing), None, "track 2's column stays empty");
     assert_eq!(controller.monitor().column(0).and_then(|c| c.queued), None, "track 2 has no queued stop");
-    let after = controller.monitor().snapshot();
+    let after = controller.monitor().snapshot().expect("a completed snapshot");
     assert_eq!(after.iter().map(|column| column.track).collect::<Vec<_>>(), [TrackId(2), TrackId(1)]);
     let track1 = controller.monitor().track_status(TrackId(1)).unwrap();
     assert_eq!((track1.status.playing, track1.status.queued), (Some(0), Some(Queued::Stop)));
@@ -1279,6 +1279,27 @@ fn a_scene_shift_is_found_between_two_launchers() {
     assert_eq!(SceneShift::Removed(1).map(2), Some(1));
     assert_eq!(SceneShift::Inserted(1).map(0), Some(0));
     assert_eq!(SceneShift::Inserted(1).map(usize::MAX), None);
+}
+
+/// A monitor whose column publication stays unfinished reports failure instead of returning a
+/// partial or torn snapshot that output restoration could act on.
+#[test]
+fn a_monitor_snapshot_reports_failure_when_publication_stays_unfinished() {
+    let monitor =
+        LauncherMonitor::new(&[TrackId(1), TrackId(2)], 120.0, TimeSignature { numerator: 4, denominator: 4 });
+    let stable = monitor.snapshot().expect("a completed publication");
+    assert_eq!(stable.iter().map(|column| column.track).collect::<Vec<_>>(), [TrackId(1), TrackId(2)]);
+    assert!(
+        stable.iter().all(|column| {
+            column.status == ColumnStatus { playing: None, queued: None, overrides_arrangement: false }
+        })
+    );
+    // Hold the writer mid-publication (odd sequence) through every retry.
+    monitor.columns_published.store(1, std::sync::atomic::Ordering::Release);
+    assert_eq!(monitor.snapshot(), None, "an unfinished publication is reported as failure");
+    assert_eq!(monitor.track_status(TrackId(1)), None, "a track lookup never reads a torn column");
+    monitor.columns_published.store(2, std::sync::atomic::Ordering::Release);
+    assert!(monitor.snapshot().is_some(), "a completed publication reads again");
 }
 
 /// A held gate clip follows its scene through an inserted scene: after the swap its release

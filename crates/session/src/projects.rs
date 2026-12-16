@@ -733,7 +733,9 @@ impl Projects {
         let choice = self.devices.output_choice.clone();
         let Ok(session) = self.session_mut(None) else { return Ok(None) };
         let metronome = session.live.metronome.0;
-        let Some(transport) = session.player().map(|player| crate::audio::Transport::of(player, metronome)) else {
+        let Some(transport) =
+            session.player().map(|player| crate::audio::Transport::of(player, metronome)).transpose()?
+        else {
             return if session.sync.output_open_failed { self.open_output(None) } else { Ok(None) };
         };
         let began = std::time::Instant::now();

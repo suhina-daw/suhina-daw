@@ -266,7 +266,7 @@ impl TrackGrid {
     /// The grid for `project`; with a monitor, slots show what the engine plays and has queued.
     pub fn build(project: &Project, monitor: Option<&LauncherMonitor>) -> Self {
         let scene_count = project.launcher.scenes.len();
-        let statuses = monitor.map(LauncherMonitor::snapshot);
+        let statuses = monitor.and_then(LauncherMonitor::snapshot);
 
         let mut columns = Vec::new();
         let mut returns = Vec::new();

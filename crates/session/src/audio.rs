@@ -815,12 +815,12 @@ struct ColumnState {
 }
 
 impl Transport {
-    pub(crate) fn of(player: &Player, metronome: bool) -> Self {
+    pub(crate) fn of(player: &Player, metronome: bool) -> Result<Self, CommandError> {
         let monitor = player.monitor();
         let running = monitor.running();
         let columns = if running {
-            monitor
-                .snapshot()
+            let snapshot = monitor.snapshot().ok_or("the Launcher state is being published; try again")?;
+            snapshot
                 .into_iter()
                 .filter_map(|entry| {
                     let status = entry.status;
@@ -833,7 +833,7 @@ impl Transport {
         } else {
             Vec::new()
         };
-        Self {
+        Ok(Self {
             running,
             beat: monitor.beat(),
             marker: monitor.start_beat(),
@@ -842,7 +842,7 @@ impl Transport {
             follows_map: monitor.meter().follows_map,
             quantization: player.quantization(),
             columns,
-        }
+        })
     }
 
     /// Sends `player` the commands that bring it to this state, all applied before its first

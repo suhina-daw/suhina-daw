@@ -59,7 +59,7 @@ fn launcher_state(session: &mut Session, _: &Value) -> Result<Value, CommandErro
     let (running, beat, tempo) = (monitor.running(), monitor.beat(), monitor.tempo_bpm());
     let start_beat = monitor.start_beat();
     let meter = monitor.meter();
-    let statuses = monitor.snapshot();
+    let statuses = monitor.snapshot().ok_or("the Launcher state is being published; try again")?;
     let p = session.project();
     let project_meter = p.transport.meter();
     let tracks: Vec<Value> = p
