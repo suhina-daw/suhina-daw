@@ -25,7 +25,9 @@ if [ ! -d "$package/Suhina.app" ]; then
   exit 1
 fi
 
-stage=$(mktemp -d)/Suhina
+work=$(mktemp -d "$(dirname "$image")/.image.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+stage="$work/Suhina"
 mkdir -p "$stage"
 ditto "$package/Suhina.app" "$stage/Suhina.app"
 codesign --verify --strict --verbose=2 "$stage/Suhina.app"
@@ -36,7 +38,6 @@ for file in LICENSE NOTICE README.md ATTRIBUTION.md LICENSE-APACHE LICENSE-signa
   fi
 done
 
-rm -f "$image"
-hdiutil create -volname Suhina -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$image"
-hdiutil verify "$image"
-rm -rf "$(dirname "$stage")"
+hdiutil create -volname Suhina -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$work/new.dmg"
+hdiutil verify "$work/new.dmg"
+mv -f "$work/new.dmg" "$image"

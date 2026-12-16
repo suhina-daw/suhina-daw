@@ -175,12 +175,13 @@ class Publish(unittest.TestCase):
 
     def send(self, method, url, label, body=None, headers=None):
         self.sent.append((method, url, body))
-        return {}
+        return {"id": "9001"}
 
     def test_publishes_on_both_releases_and_posts_once(self):
         gh = FakeGitHub()
         done = nn.publish("nightly-20261115", NOTES, REPO, "https://discord.test/hook", gh, self.send)
         self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][1], "https://discord.test/hook?wait=true")
         payload = self.sent[0][2]
         self.assertEqual(payload["allowed_mentions"], {"parse": []})
         embed = payload["embeds"][0]
@@ -211,6 +212,43 @@ class Publish(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn(nn.POSTED, gh.releases["nightly-20261115"]["body"])
 
+    def test_uncertain_confirmation_cannot_repeat_a_post(self):
+        gh = FakeGitHub()
+        tag = "nightly-20261115"
+
+        def lose_confirmation(args, stdin=None):
+            if stdin and nn.POSTED in stdin:
+                raise RuntimeError("could not save confirmation")
+            return gh(args, stdin)
+
+        with self.assertRaisesRegex(RuntimeError, "save confirmation"):
+            nn.publish(tag, NOTES, REPO, "https://discord.test/hook", lose_confirmation, self.send)
+        self.assertIn(nn.PENDING, gh.releases[tag]["body"])
+        with self.assertRaisesRegex(RuntimeError, "Check Discord"):
+            nn.publish(tag, NOTES, REPO, "https://discord.test/hook", gh, self.send)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_no_receipt_leaves_the_attempt_pending(self):
+        gh = FakeGitHub()
+        tag = "nightly-20261115"
+        with self.assertRaisesRegex(RuntimeError, "No Discord receipt"):
+            nn.publish(tag, NOTES, REPO, "https://discord.test/hook", gh, lambda *args: {})
+        self.assertIn(nn.PENDING, gh.releases[tag]["body"])
+        self.assertNotIn(nn.POSTED, gh.releases[tag]["body"])
+
+    def test_a_definite_refusal_allows_retry(self):
+        gh = FakeGitHub()
+        tag = "nightly-20261115"
+
+        def refused(*args):
+            raise nn.discord_api.DiscordError("bad request", 400)
+
+        with self.assertRaises(nn.discord_api.DiscordError):
+            nn.publish(tag, NOTES, REPO, "https://discord.test/hook", gh, refused)
+        self.assertNotIn(nn.PENDING, gh.releases[tag]["body"])
+        nn.publish(tag, NOTES, REPO, "https://discord.test/hook", gh, self.send)
+        self.assertEqual(len(self.sent), 1)
+
     def test_a_failed_post_leaves_no_posted_marker(self):
         gh = FakeGitHub()
 
@@ -221,6 +259,7 @@ class Publish(unittest.TestCase):
             nn.publish("nightly-20261115", NOTES, REPO, "https://discord.test/hook", gh, failing)
         self.assertIn(nn.COMPOSED, gh.releases["nightly-20261115"]["body"])
         self.assertNotIn(nn.POSTED, gh.releases["nightly-20261115"]["body"])
+        self.assertIn(nn.PENDING, gh.releases["nightly-20261115"]["body"])
 
 
 if __name__ == "__main__":

@@ -15,8 +15,8 @@ reference-style link definitions, and link only to this repository. Then:
      `nightly-range` line) is replaced and `<!-- notes: composed -->` added; the rolling `nightly`
      gets the same when it is the same build.
   2. Unless the dated release already says `<!-- discord: posted -->`, the notes go to the
-     releases channel as one embed, and only after Discord took it is that marker added, so a
-     failed post is retried by the next run and a successful one is never repeated.
+     releases channel as one embed. Record the attempt first. An uncertain delivery
+     needs a maintainer to reconcile the pending marker before another attempt.
 
 Environment: TAG, NOTES, GITHUB_REPOSITORY, GH_TOKEN (for gh) and DISCORD_WEBHOOK (optional:
 without it nothing is posted). Standard library and gh only; the webhook URL is never printed.
@@ -29,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from typing import Callable
 
 import discord_api
@@ -36,6 +37,7 @@ import discord_api
 HEADING = "### New since the previous nightly"
 COMPOSED = "<!-- notes: composed -->"
 POSTED = "<!-- discord: posted -->"
+PENDING = "<!-- discord: pending -->"
 TAG = re.compile(r"^nightly-[0-9]{8}(-[0-9]+)?$")
 RANGE = re.compile(r"^<!-- nightly-range: [0-9a-f]*\.\.[0-9a-f]+ -->$", re.MULTILINE)
 URL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s)\]]+|www\.[^\s)\]]+")
@@ -96,7 +98,7 @@ def compose(body: str, notes: str) -> str:
     if not found:
         raise ValueError("the release has no nightly-range line")
     head = body.split(HEADING, 1)[0] if HEADING in body else body[: found.start()]
-    markers = [COMPOSED] + ([POSTED] if POSTED in body else [])
+    markers = [COMPOSED] + [marker for marker in (POSTED, PENDING) if marker in body]
     return "\n\n".join([head.rstrip(), notes.strip(), "\n".join([found.group(0)] + markers)]) + "\n"
 
 
@@ -150,7 +152,11 @@ def publish(tag: str, notes: str, repo: str, webhook: str, gh: Gh = run_gh, send
     """Publishes and posts as the module docstring says; returns what was done, one line each."""
     done = []
     dated = release(gh, repo, tag)
-    body = compose(dated.get("body") or "", notes)
+    original = dated.get("body") or ""
+    if PENDING in original:
+        raise RuntimeError(f"Check Discord for {tag} before retrying. On the dated release, replace "
+                           f"{PENDING} with {POSTED} if delivered, or remove it if not delivered.")
+    body = compose(original, notes)
     set_body(gh, repo, dated["id"], body)
     done.append(f"notes published on {tag}")
     # The rolling nightly is a copy: a failure there is reported and does not hold up the post.
@@ -177,7 +183,20 @@ def publish(tag: str, notes: str, repo: str, webhook: str, gh: Gh = run_gh, send
             "description": description(notes),
             "color": EMBED_COLOR,
         }
-        send("POST", webhook, "the releases webhook", {"embeds": [embed], "allowed_mentions": {"parse": []}})
+        # A lost response from either service must not cause another post on rerun.
+        set_body(gh, repo, dated["id"], body.rstrip() + "\n" + PENDING + "\n")
+        try:
+            url = urllib.parse.urlsplit(webhook)
+            query = dict(urllib.parse.parse_qsl(url.query))
+            query["wait"] = "true"
+            receipt = send("POST", url._replace(query=urllib.parse.urlencode(query)).geturl(),
+                           "the releases webhook", {"embeds": [embed], "allowed_mentions": {"parse": []}})
+            if not isinstance(receipt, dict) or not receipt.get("id"):
+                raise RuntimeError("No Discord receipt. Check the releases channel before retrying.")
+        except discord_api.DiscordError as error:
+            if 400 <= error.status < 500 and error.status != 408:
+                set_body(gh, repo, dated["id"], body)
+            raise
         set_body(gh, repo, dated["id"], mark_posted(body))
         done.append("posted to Discord")
     return done
@@ -195,6 +214,9 @@ def main() -> int:
     try:
         for line in publish(tag, notes, repo, os.environ.get("DISCORD_WEBHOOK", "")):
             print(line)
+    except OSError:
+        print("::error::Network or command failure. Check the dated release and Discord before retrying.")
+        return 1
     except (RuntimeError, ValueError, KeyError, discord_api.DiscordError) as error:
         print(f"::error::{error}")
         return 1

@@ -16,7 +16,7 @@ run-name: "Comment on PR #${{ inputs.pr }}"
 # in its summary; re-running a failed run does not comment twice.
 #
 # Only an account with write access can start it; GitHub answers anyone else's dispatch with
-# `HTTP 403: Must have admin rights to Repository`. Without write access an agent posts the comment
+# `HTTP 403: Must have admin rights to Repository`. With explicit permission an agent can post the comment
 # under the person's own account instead: scripts/agent_post.py checks the access and takes the
 # right path (docs/workflow.md › Tasks).
 #

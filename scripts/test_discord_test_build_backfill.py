@@ -80,6 +80,13 @@ class Reading(unittest.TestCase):
     def test_contributor(self):
         self.assertTrue(bf.parse_comment(CONTRIBUTOR)["contributor"])
 
+    def test_base_branch_does_not_change_the_build_or_its_expiration(self):
+        for base in ("next", "main", "release/1.0", "its base branch"):
+            with self.subTest(base=base):
+                body = COMMENT.replace("merged with main", f"merged with {base}")
+                self.assertEqual(bf.parse_comment(body), bf.parse_comment(COMMENT))
+                self.assertIsNone(bf.parse_comment(body.replace(", kept until 2026-10-22", ""))["expires"])
+
     def test_no_expiry(self):
         body = COMMENT.replace(", kept until 2026-10-22", "")
         self.assertIsNone(bf.parse_comment(body)["expires"])

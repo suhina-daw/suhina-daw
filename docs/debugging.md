@@ -339,7 +339,8 @@ reading with its parts. It is the report to ask a tester's log for when the RAM 
 ## 2. Frame by frame from a screen recording
 
 A flicker of one frame, or which of two lines moved first, cannot be seen by watching. Record the
-screen (OBS, ShareX or the like) while you reproduce the bug, then:
+screen (OBS, ShareX or the like) while you reproduce the bug. Use a fresh folder for each
+extraction so later frames from an earlier recording cannot enter the analysis.
 
 ```bash
 # Frames at 6 per second for an overview, at the video's own rate for timing.
