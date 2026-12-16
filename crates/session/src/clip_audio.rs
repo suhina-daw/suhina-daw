@@ -106,7 +106,7 @@ pub(crate) fn set_envelope(session: &mut Session, params: &Value) -> Result<Valu
     // Only the envelope changed: an arrangement clip's goes to the playing engine as a message.
     // An ARA clip's is applied by its host's chain, which only a new graph reaches.
     session.sync.envelope_edit = match at {
-        ClipAt::Arrangement(lane, index) if !clip.ara => Some((lane, index)),
+        ClipAt::Arrangement(lane, index) if clip.ara.is_none() => Some((lane, index)),
         _ => None,
     };
     let listed: Vec<f64> = clip.audio.gain_envelope.iter().flat_map(|p| [p.beat, p.db]).collect();

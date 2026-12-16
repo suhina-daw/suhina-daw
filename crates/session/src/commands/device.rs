@@ -257,6 +257,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.setAra",
+        label: "Make a plug-in device one of its track's clip hosts, which edit the track's audio clips over ARA (on), or an ordinary insert again (off), its ARA edits kept",
+        params: &[DEVICE_TRACK, DEVICE, param("on", ParamType::Bool, "true makes it a clip host, false an insert")],
+        kind: CommandKind::EDIT,
+        run: devices::set_ara,
+        policy: Policy::CRITICAL,
+    },
+    CommandSpec {
         id: "device.read",
         label: "Read one device on a track: the entry project.selection gives the selected device — its parameters, dials and a running plug-in's generated panel — for a controller locked to it; null when the track or device is gone",
         params: &[DEVICE_TRACK, DEVICE],

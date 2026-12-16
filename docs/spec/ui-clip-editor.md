@@ -103,7 +103,9 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   its own), asked to take the room there as the piano roll does (`fit_editor`; a plug-in that
   lets its editor be resized takes it within its limits, one of a fixed size is cut off at the
   edges), and the detail area does not grow for it. **Float** above it takes it out to a window of its own; the area then says so, with
-  **Dock**, which brings it back, and **Close editor**. Its keys are its own while it has the
+  **Dock**, which brings it back, and **Close editor**. On the track's **ARA** tab, drag
+  the top divider to resize the bottom panel, even with no editor embedded. Each host's
+  header has its own **Float** or **Dock** button. Its keys are its own while it has the
   keyboard: a click in it gives it the keyboard, so Ctrl+Z there undoes the plug-in's edit, not
   Suhina's last step. The plug-in is told which clip is selected, so its editor shows that
   clip, and selecting another clip on the track shows that one. The editor opens on its own the

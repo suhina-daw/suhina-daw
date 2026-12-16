@@ -990,7 +990,15 @@ fn settings_over_an_embedded_editor_hides_it_until_settings_closes() {
         .with_size(Vec2::new(1280.0, 800.0))
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
     harness.run();
-    let placement = suhina_plugins::Placement { x: 10, y: 20, clip_x: 0, clip_y: 0, clip_width: 300, clip_height: 200 };
+    let placement = suhina_plugins::Placement {
+        x: 10,
+        y: 20,
+        clip_x: 0,
+        clip_y: 0,
+        clip_width: 300,
+        clip_height: 200,
+        menus: [[0; 4]; 4],
+    };
     let places = [detail_view::EditorPlace { track: TrackId(1), device: 0, placement, fit: None }];
     assert_eq!(harness.state().editors_shown(&places), &places[..], "nothing over the window");
 
@@ -2760,4 +2768,50 @@ fn the_faust_source_editor_opens_a_devices_source() {
     app.follow_active(&egui::Context::default());
     assert!(app.source_editor.is_none(), "the editor goes with its project");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_clip_editor_and_move_prompt_follow_the_assigned_hosts() {
+    use suhina_engine::model::*;
+    let track = TrackId(1);
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio_track(2, "Lead")
+        .audio(1, "Take", 12.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 8.0, 4.0))
+        .build();
+    for name in ["Tune", "Pitch"] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: name.into() });
+        host.clip_host = true;
+        project.channels[0].devices.push(host);
+    }
+    project.assign_ids().unwrap();
+    let devices = &project.channels[0].devices;
+    let clips = &mut project.arrangement.lanes[0].clips;
+    clips[0].ara = Some(devices[0].id);
+    clips[1].ara = Some(devices[1].id);
+    let (a, b, dry) = (clips[0].id, clips[1].id, clips[2].id);
+    let session = Session::new(project.clone());
+    let editor = |reports: &[(usize, bool)]| detail_area::ara_editor(&session, track, b, reports.iter().copied());
+    assert_eq!(editor(&[(0, true)]), None, "wait for Pitch");
+    for reports in [[(0, true), (1, false)], [(1, false), (0, true)]] {
+        assert_eq!(editor(&reports), Some((track, b, 1, false)));
+    }
+    project.arrangement.lanes[0].clips[1].ara = Some(project.channels[0].devices[0].id);
+    let changed = Session::new(project);
+    assert_eq!(
+        detail_area::ara_editor(&changed, track, b, [(1, false), (0, true)].into_iter()),
+        Some((track, b, 0, true))
+    );
+
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let ask = |id: ClipId| app.ara_clips_leaving(&Action::new("clip.move", json!({"clip": id.0, "toTrack": 2})));
+    assert_eq!(ask(b).as_deref(), Some("Pitch"));
+    assert_eq!(ask(dry), None);
+    let mixed =
+        Action::new("clip.moveMany", json!({"clips": [{"clip": a.0}, {"clip": dry.0}, {"clip": b.0}], "toTrack": 2}));
+    assert_eq!(app.ara_clips_leaving(&mixed).as_deref(), Some("Tune, Pitch"));
 }

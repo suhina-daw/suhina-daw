@@ -33,6 +33,9 @@ enum Behavior {
     /// Plays 1.0 on both sides for its first this many frames, then silence, whatever comes in:
     /// an ARA renderer playing its regions (#990).
     Render(usize),
+    /// Plays 1.0 on both sides from the first frame to before the second, silence elsewhere: an
+    /// ARA renderer whose region is there.
+    RenderSpan(usize, usize),
 }
 
 struct Stand {
@@ -117,6 +120,12 @@ impl PluginProcessor for Stand {
             Behavior::Render(until) => {
                 for (frame, pair) in buffer.chunks_mut(2).enumerate() {
                     let value = if self.frames + frame < until { 1.0 } else { 0.0 };
+                    pair.iter_mut().for_each(|s| *s = value);
+                }
+            }
+            Behavior::RenderSpan(from, until) => {
+                for (frame, pair) in buffer.chunks_mut(2).enumerate() {
+                    let value = if (from..until).contains(&(self.frames + frame)) { 1.0 } else { 0.0 };
                     pair.iter_mut().for_each(|s| *s = value);
                 }
             }
@@ -1484,7 +1493,8 @@ fn hosted_project(level: f32, devices: Vec<Device>, first_ara: bool, second: boo
     p.tracks[0].content = ContentKinds { notes: false, audio: true };
     p.launcher.columns.clear();
     p.contents[0].lanes = vec![ContentLane { target: None, data: LaneData::Audio(AudioRegion::new("dc.wav")) }].into();
-    let clip = |start: f64, ara: bool| Clip { ara, ..Clip::new(ContentId(1), start, 1.0) };
+    let clip =
+        |start: f64, ara: bool| Clip { ara: ara.then_some(DeviceId::NONE), ..Clip::new(ContentId(1), start, 1.0) };
     p.arrangement.lanes[0].clips =
         if second { vec![clip(0.0, first_ara), clip(1.0, false)] } else { vec![clip(0.0, first_ara)] };
     let mut pool = AudioPool::new();
@@ -1500,7 +1510,7 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
     let mut host = plug(vst3());
     host.clip_host = true;
     let (p, pool) = hosted_project(0.5, vec![host.clone()], true, true);
-    let stand = Stand::new(Behavior::Render(BEAT));
+    let stand = Stand::new(Behavior::Render(2 * BEAT));
     let out = render_offline_from(
         &p,
         RenderInputs::from_audio(&pool, suhina_device_registry::factory())
@@ -1528,7 +1538,7 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
     assert!((out[middle] - full[middle]).abs() < 1e-5, "{} vs {}", out[middle], full[middle]);
     // The click guard at the clip's start scales the host's output too.
     assert!(out[0].abs() < 1e-6, "{}", out[0]);
-    // The second beat: the plain clip, past the host (which is silent there).
+    // The second beat: the plain clip, past the host even if it keeps rendering.
     let (plain, plain_pool) = hosted_project(0.5, Vec::new(), false, true);
     let raw = left(
         &render_offline_from(
@@ -1559,6 +1569,83 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
         .unwrap(),
     );
     assert!((off[middle] - raw[middle]).abs() < 1e-5, "{} vs {}", off[middle], raw[middle]);
+}
+
+/// The default export range includes the last edited clip, even when the ordinary audio
+/// ends earlier. Check the duration separately from the device tail (#1732).
+#[test]
+fn the_last_hosted_clip_sets_the_render_length() {
+    let mut host = plug(vst3());
+    host.clip_host = true;
+    let (mut p, pool) = hosted_project(0.5, vec![host], false, true);
+    p.arrangement.lanes[0].clips[1].ara = Some(DeviceId::NONE);
+    let stand = Stand::new(Behavior::RenderSpan(BEAT, BEAT * 2));
+    let out = render_offline_from(
+        &p,
+        RenderInputs::from_audio(&pool, suhina_device_registry::factory())
+            .with_plugins(plugins(&p, vec![(stand, EFFECT)])),
+        SR,
+        512,
+        None,
+    )
+    .unwrap();
+    let samples = left(&out);
+    let tail = (crate::CHAIN_TAIL_SECONDS * f64::from(SR)) as usize;
+    assert_eq!(samples.len(), 2 * BEAT + tail);
+    let first = samples[BEAT / 2];
+    let last = samples[BEAT + BEAT / 2];
+    assert!(first > 0.0 && (last - 2.0 * first).abs() < 1e-5, "{first}, {last}");
+}
+
+/// Two clip hosts lead the chain, each with the clips that name it (ADR 0033 › Amendment: several
+/// ARA plug-ins on a track): two clips of one track play through two hosts, the first beat's
+/// through the first and the second beat's through the second, each at its own clip's gains. Each
+/// erroneously renders both beats, as a plug-in can after a region is reassigned. Only the
+/// renderer assigned to each clip may reach the mix.
+#[test]
+fn two_clips_play_through_two_clip_hosts() {
+    let mut first = plug(vst3());
+    first.clip_host = true;
+    let second = first.clone();
+    let (mut p, pool) = hosted_project(0.5, vec![first, second], true, true);
+    p.assign_ids().unwrap();
+    let (a, b) = (p.channels[0].devices[0].id, p.channels[0].devices[1].id);
+    assert!(a.is_some() && b.is_some() && a != b);
+    p.arrangement.lanes[0].clips[0].ara = Some(a);
+    p.arrangement.lanes[0].clips[1].ara = Some(b);
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                ],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    // Both clips played as they are from a file of 1.0: what each host's 1.0 is scaled to.
+    let (reference, ref_pool) = hosted_project(1.0, Vec::new(), false, true);
+    let full = left(
+        &render_offline_from(
+            &reference,
+            RenderInputs::from_audio(&ref_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    assert_eq!(out.len(), 2 * BEAT + (crate::CHAIN_TAIL_SECONDS * f64::from(SR)) as usize);
+    for at in [BEAT / 2, BEAT + BEAT / 2] {
+        assert!(full[at] > 0.0);
+        assert!((out[at] - full[at]).abs() < 1e-5, "frame {at}: {} vs {}", out[at], full[at]);
+    }
 }
 
 #[test]

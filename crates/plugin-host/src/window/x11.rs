@@ -291,7 +291,7 @@ pub(crate) fn resize(id: WindowId, size: Size) {
 pub(crate) fn place(id: WindowId, placement: Placement) {
     with_open(id, |open| {
         let Some(clip) = open.clip else { return };
-        let Placement { x, y, clip_x, clip_y, clip_width, clip_height } = placement;
+        let Placement { x, y, clip_x, clip_y, clip_width, clip_height, .. } = placement;
         if clip_width == 0 || clip_height == 0 {
             let _ = open.connection.unmap_window(clip);
             let _ = open.connection.flush();

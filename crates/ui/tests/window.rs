@@ -250,7 +250,7 @@ pub(super) fn project_with_audio() -> (suhina_engine::model::Project, suhina_ui:
         follow_action: Default::default(),
         launch: Default::default(),
         color: None,
-        ara: false,
+        ara: None,
         audio: region_audio,
         swing: Default::default(),
         extensions: Extensions::default(),

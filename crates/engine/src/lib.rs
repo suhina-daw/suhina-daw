@@ -479,6 +479,8 @@ struct HostedClip {
     column: u32,
     /// 1 + the index of the track's chain.
     bus: u32,
+    /// The slot of the clip host that plays it, among the chain's leading clip hosts.
+    host: usize,
 }
 
 /// A note with its position resolved to sample frames and its mix resolved from the channel.
@@ -1637,6 +1639,7 @@ impl Renderer {
         };
         self.songs.record(song, frames);
         for chain in &mut self.graph.chains {
+            chain.prepare_host_gains(frames, self.transport.running);
             chain.transport(&self.songs);
             chain.automate(&self.songs, frames);
             chain.automate_mix(&self.songs, frames);
@@ -1912,7 +1915,7 @@ impl Renderer {
                     let fade = clip.fades.gain((frame - clip.start) as f64, (clip.end - frame) as f64);
                     (clip.gain_left * fade, clip.gain_right * fade)
                 };
-                chain.set_host_gain(at, left, right);
+                chain.set_host_gain(clip.host, at, left, right);
             }
         }
     }

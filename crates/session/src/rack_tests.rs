@@ -628,3 +628,17 @@ fn a_device_s_plug_in_is_described_for_the_trace() {
     let missing = rack.loaded(8).unwrap();
     assert_eq!((missing.name.as_str(), missing.found, missing.status), ("", "", "missing"));
 }
+
+#[test]
+fn clip_host_only_takes_over_playback_while_running() {
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Loading, None, 0);
+    instance.ara_layout =
+        Some(crate::ara::Layout::of(&Project::default(), &AudioPool::new(), suhina_model::TrackId(1), 0));
+    rack.instances.insert(1, instance);
+    assert!(!rack.slot_info().contains_key(&1));
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Running;
+    assert!(rack.slot_info().contains_key(&1));
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Crashed("exited".into());
+    assert!(!rack.slot_info().contains_key(&1));
+}

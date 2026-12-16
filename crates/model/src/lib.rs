@@ -32,7 +32,7 @@ pub use tempo::{
 
 pub use audio_data::{AudioData, AudioPool};
 pub use clip_audio::{
-    CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, ENVELOPE_RANGE, GAIN_POINT_RANGE, GRAIN_RANGE, GainPoint,
+    AraStage, CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, ENVELOPE_RANGE, GAIN_POINT_RANGE, GRAIN_RANGE, GainPoint,
     MAX_GAIN_POINTS, SCATTER_RANGE, SliceAt, SliceTail, TRANSPOSE_RANGE, TempoSource, WarpSettings, db_to_gain,
     envelope_db_at, gain_to_db, max_clip_gain,
 };
@@ -676,6 +676,17 @@ impl Device {
     /// The extension key (format `"suhina"`) that keeps a renamed plug-in's own name.
     pub const PLUGIN_NAME: &'static str = "pluginName";
 
+    /// The extension key (format `"suhina"`, no data) of a plug-in switched from clip host to
+    /// insert (`device.setAra` off, ADR 0033 › Amendment: several ARA plug-ins on a track): its
+    /// state keeps its ARA edits for when it is switched on again, but they do not bind it.
+    pub const ARA_INSERT: &'static str = "araInsert";
+
+    /// Whether the device was switched from clip host to insert and keeps its ARA edits unbound
+    /// ([`Device::ARA_INSERT`]).
+    pub fn is_ara_insert(&self) -> bool {
+        self.extensions.0.iter().any(|e| e.format == "suhina" && e.key == Self::ARA_INSERT)
+    }
+
     /// The name the plug-in itself has, which finding it among the installed plug-ins goes by:
     /// the name it had before it was first renamed (`device.rename`), else its name.
     pub fn plugin_name(&self) -> &str {
@@ -951,9 +962,13 @@ pub struct Clip {
     /// The clip's own color; `None` shows its track's, so a new clip takes the track's color
     /// and follows it. A clip moved to another track keeps the color it had.
     pub color: Option<Rgb>,
-    /// The clip plays through its channel's ARA plug-in, the clip host (ADR 0033 › 2, #990): its
-    /// raw audio is edited there, then its gain and fades follow. Arrangement audio clips only.
-    pub ara: bool,
+    /// The ARA plug-in the clip plays through: its channel's clip host with this device id (ADR
+    /// 0033 › 2, #990, amendment: several ARA plug-ins on a track). Its raw audio is edited there,
+    /// then its gain and fades follow. [`DeviceId::NONE`] is a clip saved before clips named their
+    /// plug-in: it plays through the channel's first clip host. `None`, or a device that is no clip
+    /// host of its channel, plays the clip as it is. Arrangement audio clips only
+    /// ([`Project::clip_host_of`]).
+    pub ara: Option<DeviceId>,
     /// What the clip does with the audio it plays: gain, envelope, transpose, warp. Its own, never
     /// shared with another clip of the same content; a clip without audio ignores it.
     pub audio: ClipAudio,
@@ -1824,6 +1839,9 @@ impl Project {
             }
             for clip in &lane.clips {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
                 if !clip.fades_valid() {
                     errors.push(ValidationError::BadFades { lane: lane.id, clip: clip.id });
                 }
@@ -1833,6 +1851,9 @@ impl Project {
             track_ref(take.track, &mut errors);
             for clip in &take.clips {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
             }
         }
         for (index, marker) in self.arrangement.markers.iter().enumerate() {
@@ -1847,6 +1868,9 @@ impl Project {
             track_ref(column.track, &mut errors);
             for clip in column.slots.iter().filter_map(|s| s.clip.as_ref()) {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
             }
         }
 

@@ -27,6 +27,7 @@
 //! after a crash reads, `project.autosave`; spec (`docs/spec/backups.md`)).
 
 mod ara;
+mod ara_render;
 pub mod audio;
 mod audio_timing;
 mod automation;
@@ -36,6 +37,7 @@ pub mod backup;
 mod blank;
 mod capture;
 mod clip_ara;
+pub use ara_render::{AraCache, AraRender, AraRenderJob};
 mod clip_audio;
 mod clip_color;
 mod clip_edges;
@@ -407,6 +409,7 @@ pub struct Session {
     pub(crate) sync: player_sync::PlayerSync,
     /// The project's plug-ins, running while it plays (ADR 0006).
     pub(crate) plugins: rack::Rack,
+    pending_ara_render: Option<AraRender>,
     audio: project_audio::ProjectAudio,
     device_files: device_files::DeviceFiles,
     /// The frozen tracks' renders (`freeze.rs`).
@@ -499,6 +502,7 @@ impl Session {
             one_new_track_color: false,
             new_clips_take_track_color: true,
             plugins: rack::Rack::default(),
+            pending_ara_render: None,
             audio: project_audio::ProjectAudio::default(),
             device_files: device_files::DeviceFiles::default(),
             freezes: freeze::Freezes::default(),
@@ -1388,12 +1392,22 @@ impl Session {
     /// Tells the plug-ins on `track` that edit clips (ARA, ADR 0033) which of its arrangement
     /// clips is selected, so their editors show it; `None` selects none. Never waits for a host.
     pub fn select_ara_clip(&mut self, track: suhina_model::TrackId, clip: Option<suhina_model::ClipId>) {
-        let Some(channel) = self.project.track(track).and_then(|t| t.channel) else {
-            return;
-        };
+        let owner = clip.and_then(|id| self.clip_ara_device(track, id));
+        self.select_ara_stage(track, clip, owner);
+    }
+
+    /// Focus a retained editor without changing which stage plays.
+    pub fn select_ara_stage(
+        &mut self,
+        track: suhina_model::TrackId,
+        clip: Option<suhina_model::ClipId>,
+        owner: Option<usize>,
+    ) {
+        let Some(channel) = self.project.track(track).and_then(|t| t.channel) else { return };
         let region = clip.map(|c| format!("clip-{}", c.0));
         for device in suhina_engine::plugin_devices(&self.project).into_iter().filter(|d| d.channel == channel) {
-            self.plugins.select_ara(device.key, region.clone());
+            let selected = if device.path.len() == 1 && owner == Some(device.position) { region.clone() } else { None };
+            self.plugins.select_ara(device.key, selected);
         }
     }
 
@@ -1430,8 +1444,58 @@ impl Session {
             .filter(|p| p.ara)
             .find(melodyne)
             .or_else(|| catalog.plugins().find(|p| p.ara))
-            .or_else(|| catalog.plugins().filter(|p| p.spec().starts_with("vst3:")).find(melodyne))?;
+            .or_else(|| {
+            catalog.plugins().filter(|p| p.spec().starts_with("vst3:") && catalog.ara_enabled(&p.spec())).find(melodyne)
+        })?;
         Some((chosen.name.clone(), chosen.spec()))
+    }
+
+    /// The installed plug-ins that edit clips (ARA), by name and spec, as a clip's menu lists them
+    /// (ADR 0033 › Amendment: several ARA plug-ins on a track): the ones the scan marked and the
+    /// ones a host found to, by name; when there are none, [`Session::ara_plugin`]'s Melodyne.
+    pub fn ara_plugins(&self) -> Vec<(String, String)> {
+        let Some(env) = self.plugins.env() else { return Vec::new() };
+        let mut found: Vec<(String, String)> = env
+            .catalog
+            .plugins()
+            .filter(|p| p.ara || self.plugins.found_to_edit_clips(&p.spec()))
+            .map(|p| (p.name.clone(), p.spec()))
+            .collect();
+        if found.is_empty() {
+            found.extend(self.ara_plugin());
+        }
+        found.sort_by_key(|(name, spec)| (name.to_lowercase(), spec.clone()));
+        found.dedup_by(|a, b| a.1 == b.1);
+        found
+    }
+
+    /// The index in `track`'s chain of the plug-in that edits `clip` (ARA): the clip host it names,
+    /// or on a track with no clip host, the plug-in from before clips named theirs that edits all
+    /// of its clips ([`Session::ara_device`]).
+    pub fn clip_ara_device(&self, track: suhina_model::TrackId, clip: suhina_model::ClipId) -> Option<usize> {
+        let p = &self.project;
+        if p.clip_hosts(track).is_empty() {
+            return self.ara_device(track);
+        }
+        let clip = p
+            .arrangement
+            .lanes
+            .iter()
+            .filter(|l| l.track == Some(track))
+            .flat_map(|l| &l.clips)
+            .find(|c| c.id == clip)?;
+        p.clip_host_of(track, clip).or_else(|| {
+            let last = clip.audio.ara_stages.last()?;
+            p.channel_of_track(track)?.devices.iter().position(|d| d.clip_host && d.id == last.host)
+        })
+    }
+
+    /// The spec of the installed plug-in of the device at `device` in `track`'s chain, as
+    /// `device.addPlugin` and `clip.setAra` take it.
+    pub fn device_spec(&self, track: suhina_model::TrackId, device: usize) -> Option<String> {
+        let env = self.plugins.env()?;
+        let device = self.project.channel_of_track(track)?.devices.get(device)?;
+        crate::plugins::device_plugin(&env.catalog, device).map(|(found, _)| found.plugin.spec())
     }
 
     /// The project's plug-in devices that the rack has an instance for, in the project's order,

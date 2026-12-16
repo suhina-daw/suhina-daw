@@ -670,8 +670,8 @@ fn draw_ara_edits(
     let painter = ui.painter_at(area);
     let (first, rest) = (name_ink(), caption_ink());
     for (i, line) in [
-        format!("Keep the {plugin} edits on the track the clips go to?"),
-        format!("Keep edits puts {plugin} on that track when it has none."),
+        "Keep ARA edits on the destination track?".to_string(),
+        format!("Add missing clip editors as needed: {plugin}"),
     ]
     .iter()
     .enumerate()
@@ -680,6 +680,11 @@ fn draw_ara_edits(
             Rect::from_min_size(Pos2::new(panel.left(), panel.top() + i as f32 * LINE), Vec2::new(panel.width(), LINE));
         let color = if i == 0 { first } else { rest };
         widgets::text_in(&painter, at, Align2::LEFT_CENTER, line, theme::ui_font(theme::TEXT), color);
+        if i == 1 {
+            let label = ui.interact(at, Id::unique("ara-move-plugins"), Sense::hover());
+            label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, line));
+            label.on_hover_text(plugin);
+        }
     }
     let clicked = dialog::actions(
         ui,

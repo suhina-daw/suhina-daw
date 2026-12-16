@@ -349,6 +349,21 @@ fn an_ara_plug_in_is_listed_as_such_and_never_hosted_alone() {
     // The other choices stay open.
     run(&mut p, "plugin.setHosting", json!({ "plugin": "Tune", "hosting": "vendor" })).unwrap();
     assert_eq!((p.plugin_env().group)(&tune), Some("vendor:Vendor".into()));
+    run(&mut p, "plugin.setAraEnabled", json!({"plugin": tune.spec(), "enabled": false})).unwrap();
+    let mut p = Projects::with_library(Library::new(Some(dir.join("settings")), dir.join("no-such-host")));
+    let row = &run(&mut p, "plugin.list", json!({})).unwrap()["plugins"][0];
+    assert_eq!(row["enabled"], true);
+    assert_eq!(row["ara"], false);
+    assert_eq!(row["ara_disabled"], true);
+    assert!(!p.plugin_env().catalog.find("Tune").unwrap().ara);
+    let mut session = Session::new(Project::default());
+    session.rack_mut().set_env(p.plugin_env());
+    assert!(session.ara_plugins().is_empty());
+    assert!(!p.library_mut().mark_ara(&tune.spec()).unwrap());
+    run(&mut p, "plugin.setAraEnabled", json!({"plugin": tune.spec(), "enabled": true})).unwrap();
+    assert!(p.plugin_env().catalog.find("Tune").unwrap().ara);
+    session.rack_mut().set_env(p.plugin_env());
+    assert_eq!(session.ara_plugins(), [("Tune".to_owned(), tune.spec())]);
 }
 
 #[test]
@@ -447,4 +462,40 @@ fn an_audio_unit_lists_its_bundle_and_spec() {
         run(&mut p, "plugin.setEnabled", json!({ "plugin": unit["spec"], "enabled": false })).unwrap()["enabled"],
         false
     );
+}
+
+#[test]
+fn disabling_one_shell_editor_keeps_its_insert_and_the_other_editor() {
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+    let (mut p, dir) = projects("ara-shell");
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let editor = PluginInfo {
+        path: "Shell.vst3".into(),
+        id: "00112233445566778899AABBCCDDEEFF".into(),
+        name: "Melodyne".into(),
+        vendor: "Vendor".into(),
+        version: "1".into(),
+        features: vec!["Fx".into()],
+        replaces: Vec::new(),
+        ara: true,
+    };
+    let other = PluginInfo { name: "Pitch".into(), id: "FFEEDDCCBBAA99887766554433221100".into(), ..editor.clone() };
+    let mut catalog = Catalog::new();
+    catalog.insert(editor.path.clone(), vec![editor.clone(), other.clone()]);
+    std::fs::write(settings.join("plugin-catalog.json"), catalog.to_json()).unwrap();
+    let mut s = Session::new(suhina_test_support::ProjectBuilder::new().audio_track(1, "Vox").build());
+    s.rack_mut().set_env(p.plugin_env());
+    assert_eq!(s.ara_plugin(), Some((editor.name.clone(), editor.spec())));
+    run(&mut p, "plugin.setAraEnabled", json!({"plugin": editor.spec(), "enabled": false})).unwrap();
+    s.rack_mut().set_env(p.plugin_env());
+    assert_eq!(s.ara_plugins(), [(other.name.clone(), other.spec())]);
+    let insert = run(&mut s, "device.addPlugin", json!({"plugin": editor.spec(), "track": 1})).unwrap();
+    assert_eq!(insert["clip_host"], false);
+    let on = json!({"track": 1, "device": 0, "on": true});
+    let error = run(&mut s, "device.setAra", on).unwrap_err();
+    assert!(error.contains("ARA"), "{error}");
+    run(&mut p, "plugin.setAraEnabled", json!({"plugin": other.spec(), "enabled": false})).unwrap();
+    s.rack_mut().set_env(p.plugin_env());
+    assert!(s.ara_plugins().is_empty(), "the Melodyne fallback also respects the switch");
 }
