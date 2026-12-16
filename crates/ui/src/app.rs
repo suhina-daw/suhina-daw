@@ -140,7 +140,17 @@ pub enum NewProject {
 
 enum AraWork {
     // Let the window present the destination before reading the native editor's archive.
-    Opening { spec: String, announced: bool },
+    Opening {
+        spec: String,
+        announced: bool,
+    },
+    // The editor's edit is read on a thread of the rack's; `answer` is `None` until the
+    // editor was free to be asked. The window thread never waits for its host.
+    Reading {
+        spec: String,
+        selected: Option<usize>,
+        answer: Option<std::sync::mpsc::Receiver<Option<suhina_session::AraCapture>>>,
+    },
     Rendering(std::sync::mpsc::Receiver<Result<suhina_session::AraRender, String>>),
 }
 

@@ -181,11 +181,82 @@ impl App {
         }
     }
 
+    /// Asks the editor for its edit first; the render starts on the frame its answer comes
+    /// ([`App::poll_ara_read`]). The window thread never waits for the editor's host: a host
+    /// placing an embedded editor waits for this thread, so both would stand still.
     fn begin_ara_render(&mut self, mut request: RenderingAra, selected: Option<usize>, spec: &str) {
+        request.work = AraWork::Reading { spec: spec.to_owned(), selected, answer: None };
+        if request.destination.is_none() {
+            self.status = Status::Hint("Rendering this ARA stage…".into());
+        }
+        self.rendering_ara = Some(request);
+        self.detail_redraw = true;
+    }
+
+    /// One frame of waiting for the editor's edit: asks when the editor is free, and renders
+    /// once it answered. Never blocks.
+    fn poll_ara_read(&mut self, mut job: RenderingAra, ctx: &egui::Context) {
+        let AraWork::Reading { spec, selected, answer } = &mut job.work else { return };
+        let selected = *selected;
+        if answer.is_none() {
+            match self
+                .projects
+                .session_mut(Some(job.project))
+                .and_then(|s| s.read_ara_editor(job.track, job.clip, selected))
+            {
+                Ok(read) => *answer = read,
+                Err(e) => {
+                    self.status = Status::Error(e.message().to_owned());
+                    return;
+                }
+            }
+        }
+        let read = match answer.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
+            None | Some(Err(std::sync::mpsc::TryRecvError::Empty)) => None,
+            Some(Ok(capture)) => Some(capture),
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(None),
+        };
+        match read {
+            None => {
+                self.show_ara_progress(&job);
+                self.rendering_ara = Some(job);
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Some(Some(capture)) => {
+                let spec = std::mem::take(spec);
+                self.render_ara_capture(job, selected, &spec, capture);
+                ctx.request_repaint();
+            }
+            Some(None) => {
+                self.status = Status::Error(format!("{} did not give its edit; try again", job.source));
+            }
+        }
+    }
+
+    fn show_ara_progress(&mut self, job: &RenderingAra) {
+        if self.projects.active() != Some(job.project) {
+            return;
+        }
+        let target = job.destination.as_ref().map(|n| format!(" → {n}")).unwrap_or_default();
+        let stage = match job.progress.load(std::sync::atomic::Ordering::Relaxed) {
+            u8::MAX => "Preparing".to_owned(),
+            100 => "Saving WAV".to_owned(),
+            n => format!("Rendering {n}%"),
+        };
+        self.status = Status::Hint(format!("{stage} · {}{target}", job.source));
+    }
+
+    fn render_ara_capture(
+        &mut self,
+        mut request: RenderingAra,
+        selected: Option<usize>,
+        spec: &str,
+        capture: suhina_session::AraCapture,
+    ) {
         let job = self
             .projects
             .session_mut(Some(request.project))
-            .and_then(|s| s.prepare_ara_render(request.track, request.clip, selected, spec.to_owned()));
+            .and_then(|s| s.prepare_ara_render(request.track, request.clip, selected, spec.to_owned(), capture));
         let job = match job {
             Ok(job) => job,
             Err(e) => {
@@ -231,20 +302,16 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
+            AraWork::Reading { .. } => {
+                self.poll_ara_read(job, ctx);
+                return;
+            }
             AraWork::Rendering(receive) => receive,
         };
         let result = match receive.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                if self.projects.active() == Some(job.project) {
-                    let target = job.destination.as_ref().map(|n| format!(" → {n}")).unwrap_or_default();
-                    let stage = match job.progress.load(std::sync::atomic::Ordering::Relaxed) {
-                        u8::MAX => "Preparing".to_owned(),
-                        100 => "Saving WAV".to_owned(),
-                        n => format!("Rendering {n}%"),
-                    };
-                    self.status = Status::Hint(format!("{stage} · {}{target}", job.source));
-                }
+                self.show_ara_progress(&job);
                 self.rendering_ara = Some(job);
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 return;

@@ -73,6 +73,10 @@ track's, so the plug-in is no longer one of the track's effects:
   ARA archive, controller state, exposed and hidden settings and edit revisions instead
   of the unstable component bytes. Other components must match byte for byte.
   Only explicit commands publish a WAV and change the downstream input.
+  An explicit render reads the editor's state and settings on a thread of the rack's own
+  while the window keeps drawing (**Preparing**): an embedded editor's host that is being
+  placed waits for the window's thread, so a window that waited for the host would stand
+  still until the request's time limit.
   ARA modification and playback-region notifications invalidate the whole candidate. A time
   range alone does not establish a safe restart point for a stateful pitch processor.
   See [ARA model updates](https://github.com/Celemony/ARA_API/blob/main/ARAInterface.h#L1914-L1942).

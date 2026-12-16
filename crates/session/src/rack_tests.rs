@@ -129,6 +129,28 @@ fn a_backup_keeps_the_last_completed_state_while_a_worker_has_the_control_half()
     assert_eq!(rack.known_states().get(&1), Some(&state));
 }
 
+/// An ARA render reads its editor's edit on the rack's own thread: while the control half is out
+/// for other work, the window thread is told to ask again rather than wait for the host, whose
+/// embedded editor may be waiting for the window thread.
+#[test]
+fn reading_an_ara_editor_whose_control_is_out_never_waits() {
+    let mut rack = Rack::default();
+    rack.instances.insert(1, Instance::new(PluginStatus::Running, None, 0));
+    assert!(matches!(rack.read_capture(1), Ok(None)), "asked again on a later frame");
+}
+
+#[test]
+fn reading_an_ara_editor_that_does_not_run_says_why() {
+    let mut rack = Rack::default();
+    assert!(rack.read_capture(7).is_err(), "no such plug-in");
+    rack.instances.insert(1, Instance::new(PluginStatus::Loading, None, 0));
+    let Err(e) = rack.read_capture(1) else { panic!("a starting plug-in has no edit to give") };
+    assert!(e.message.contains("still starting"), "{}", e.message);
+    rack.instances.insert(2, Instance::new(PluginStatus::Crashed("gone".into()), None, 0));
+    let Err(e) = rack.read_capture(2) else { panic!("a crashed plug-in has no edit to give") };
+    assert!(e.message.contains("crashed"), "{}", e.message);
+}
+
 #[test]
 fn polling_a_busy_host_returns_without_waiting_and_finishes_at_the_deadline() {
     let mut rack = Rack::default();

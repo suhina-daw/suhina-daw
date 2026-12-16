@@ -2492,6 +2492,31 @@ impl Rack {
         Ok(self.running(key)?.render_reader())
     }
 
+    /// Reads the state and parameters of the plug-in device `key` on a thread of its own and
+    /// sends them on the channel returned (`None` there when it did not answer). The window
+    /// thread never waits for it: a host placing an embedded editor waits for the window's
+    /// thread, which must not be waiting for the host meanwhile. `Ok(None)` while the control
+    /// half is out for other work; ask again on a later frame.
+    pub(crate) fn read_capture(
+        &mut self,
+        key: u64,
+    ) -> Result<Option<Receiver<Option<crate::AraCapture>>>, CommandError> {
+        let instance = self.instances.get(&key).ok_or("the device's plug-in is not running")?;
+        if instance.status == PluginStatus::Running && instance.control.is_none() {
+            return Ok(None);
+        }
+        self.running(key)?;
+        let (send, answer) = mpsc::channel();
+        self.lend(key, move |control| {
+            let state = control.save_state().ok();
+            let params = control.params().ok();
+            let capture = state.clone().zip(params).map(|(state, params)| crate::AraCapture { state, params });
+            let _unheard = send.send(capture);
+            Done::Saved(state)
+        })?;
+        Ok(Some(answer))
+    }
+
     /// The state of the plug-in device `key` as its plug-in gives it now, waiting for its
     /// answer. Unlike the states read for saving a project, never one read earlier: an error
     /// when the plug-in is not running or does not answer.
