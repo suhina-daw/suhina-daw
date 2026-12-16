@@ -1271,6 +1271,7 @@ pub(crate) fn pump() {
 }
 
 #[test]
+#[allow(clippy::multiple_unsafe_ops_per_block)] // one hidden window made, read back and destroyed as one setup
 fn ara_menu_region_preserves_pixels_beside_and_below_each_popup() {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Graphics::Gdi::{GetWindowRgn, PtInRegion};
