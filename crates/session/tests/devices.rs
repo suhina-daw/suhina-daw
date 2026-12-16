@@ -858,7 +858,7 @@ fn xy_gesture_groups_axes_and_ends_on_unchanged_value() {
 }
 
 #[path = "../../device-sdk/examples/delay.rs"]
-mod delay_panel_example;
+pub(crate) mod delay_panel_example;
 
 #[test]
 fn sdk_linked_delay_values_update_both_directions_and_undo_together() {
