@@ -8,6 +8,22 @@
 
 use suhina_model::{ClipId, ClipPlace, DeviceId, Project, TrackId, device_at, walk_devices};
 
+/// Whether the device at `path` has a sibling before or after it in its own branch: what a
+/// controller's Device Left/Right LEDs show.
+pub(crate) fn device_neighbors(devices: &[suhina_model::Device], path: &[usize]) -> (bool, bool) {
+    let Some((&at, parent)) = path.split_last() else { return (false, false) };
+    let siblings = if parent.is_empty() {
+        devices
+    } else {
+        let Some((branch, group_path)) = parent.split_last() else { return (false, false) };
+        let Some(group) = device_at(devices, group_path) else { return (false, false) };
+        let Some(group) = group.as_group() else { return (false, false) };
+        let Some(branch) = group.branches.get(*branch) else { return (false, false) };
+        &branch.devices
+    };
+    (at > 0, at + 1 < siblings.len())
+}
+
 /// What is selected: a track (the main channel among them, which the device commands address
 /// as `"main"`), when one is, a device of that track's chain — the device held by its stable id,
 /// so editing the chain around it keeps the selection on the device itself — and, when one is,

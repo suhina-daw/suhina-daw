@@ -350,6 +350,15 @@ pub struct ControlSurfaceWindow {
     pub scenes: usize,
 }
 
+/// The window's detail area, for a controller's Detail View and Clip/Device View LEDs: whether it
+/// is open and whether it shows the track's devices rather than the clip. Window state, not saved
+/// and not an undo step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ViewState {
+    pub detail_open: bool,
+    pub detail_devices: bool,
+}
+
 /// An edit that is only a device parameter's new value, which a playing engine can take
 /// without a new graph.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -437,6 +446,9 @@ pub struct Session {
     /// window to run at its next frame: a surface program's buttons reach the detail area this
     /// way. Not saved, not an undo step.
     pub(crate) view_actions: Vec<(String, serde_json::Value)>,
+    /// What the window's detail area shows (`view.state`), for a controller's Detail View and
+    /// Clip/Device View LEDs. The window publishes it each frame; not saved, not an undo step.
+    pub(crate) view_state: ViewState,
     /// The Launcher windows control surfaces show (`surface.setWindow`), for the window to draw
     /// their outlines. Not saved, not an undo step.
     pub(crate) control_surfaces: Vec<ControlSurfaceWindow>,
@@ -488,6 +500,9 @@ impl Session {
         // A track saved without a color of its own (before tracks stored one) is given the
         // color it shows, once. Not an edit: nothing to undo.
         project.fill_track_colors();
+        // A file saved before tracks and their Launcher columns shared an order opens with the
+        // columns in track order, as the view and surface programs show them.
+        project.order_launcher_columns();
         Self {
             project,
             identity: NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -512,6 +527,7 @@ impl Session {
             arrangement_zoom: (0.0, 0.0),
             capture: Arc::new(capture::Capture::default()),
             view_actions: Vec::new(),
+            view_state: ViewState::default(),
             control_surfaces: Vec::new(),
             default_input: suhina_model::InputChannels::None,
             defaulted: Vec::new(),
@@ -550,6 +566,16 @@ impl Session {
     /// Takes the window actions a command asked for, for the window to run this frame.
     pub fn take_view_actions(&mut self) -> Vec<(String, serde_json::Value)> {
         std::mem::take(&mut self.view_actions)
+    }
+
+    /// What the window's detail area shows, for a controller's view LEDs.
+    pub fn view_state(&self) -> ViewState {
+        self.view_state
+    }
+
+    /// Publishes the window's detail area for a controller's view LEDs. Not an edit.
+    pub fn set_view_state(&mut self, state: ViewState) {
+        self.view_state = state;
     }
 
     /// Sets or moves the Launcher window a control surface shows, by its id. At most

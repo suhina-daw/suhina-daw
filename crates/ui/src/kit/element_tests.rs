@@ -139,6 +139,28 @@ fn a_part_entered_with_its_controls_response_takes_its_hover_rule() {
     assert_eq!(colors.last(), Some(&(egui::Color32::from_rgb(0, 0xFF, 0), egui::Color32::BLACK)), "{colors:?}");
 }
 
+/// A control surface's outline takes its place's color from the base sheet: red, yellow, blue,
+/// green, pink and orange, which a theme may change through the variables or the element's rule.
+#[test]
+fn a_control_surface_takes_its_places_color() {
+    let rgb = egui::Color32::from_rgb;
+    let css = ":root { --control-surface-2: #00FF00; }";
+    let colors = frames(css, || {
+        ["1", "2", "3", "4", "5", "6"].map(|kind| CONTROL_SURFACE.attribute("kind", kind).look().color())
+    });
+    assert_eq!(
+        colors,
+        [
+            rgb(0xE5, 0x48, 0x4D),
+            rgb(0x00, 0xFF, 0x00),
+            rgb(0x6F, 0xA8, 0xFF),
+            rgb(0x8B, 0xC4, 0x8A),
+            rgb(0xFF, 0x7A, 0x9A),
+            rgb(0xFF, 0x9A, 0x3C),
+        ]
+    );
+}
+
 /// A sound on the sample map takes the user-agent sheet's color for its kind, not a color a
 /// theme gives the map around it, and a theme's rule for a kind replaces it.
 #[test]

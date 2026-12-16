@@ -107,12 +107,14 @@ fn selected_json(session: &mut Session) -> Value {
     let mut value = json!({
         "track": Value::Null,
         "track_name": Value::Null,
+        "main": false,
         "clip": selected_clip_json(session),
         "slot": selected_slot_json(session),
         "device": Value::Null,
     });
     let Some(track) = session.selection.track() else { return value };
     value["track"] = json!(track.0);
+    value["main"] = json!(track == suhina_model::TrackId::MAIN);
     let name = session
         .project
         .track(track)

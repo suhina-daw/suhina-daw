@@ -210,6 +210,9 @@ impl Session {
             mended = Some(self.project.clone());
         }
         let mut value = (prepared.spec.run)(self, params)?;
+        // The Launcher's columns follow the tracks' order, so a moved track takes its strip and
+        // clip slots with it in surface programs and the window alike.
+        self.project.order_launcher_columns();
         if prepared.spec.id.starts_with("device.") {
             crate::devices::follow_instruments(self, before);
             if prepared.spec.id == "device.add" {

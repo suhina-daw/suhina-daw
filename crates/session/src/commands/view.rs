@@ -25,6 +25,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "view.state",
+        label: "Read the window's detail area: whether it is open and whether it shows the track's devices, for a controller's Detail View and Clip/Device View LEDs",
+        params: &[],
+        kind: CommandKind::READ,
+        run: view_state,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "view.clip",
         label: "Show the selected clip in its editor, in the Launcher or the Arrangement as the clip is placed, opening the detail area",
         params: &[],
@@ -86,6 +94,11 @@ fn toggle_detail(session: &mut Session, _: &Value) -> Result<Value, CommandError
 
 fn toggle_devices(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     queue(session, "view.devices", json!({}))
+}
+
+fn view_state(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
+    let state = session.view_state();
+    Ok(json!({ "detail_open": state.detail_open, "detail_devices": state.detail_devices }))
 }
 
 fn show_clip(session: &mut Session, _: &Value) -> Result<Value, CommandError> {

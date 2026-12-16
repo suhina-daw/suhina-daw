@@ -380,25 +380,16 @@ fn surface_track_runs(
     runs
 }
 
-/// The outline color of a control surface's Launcher window: the APC40 MkII's window in the
-/// recording red and the Launchkey 61 MK4's in the surface orange, whatever order the two
-/// arrive in; a further surface takes the accent and then the selection color, counted among
-/// the other surfaces alone so the two named ones do not shift the alternation.
-fn surface_outline_color(surface: &suhina_session::ControlSurfaceWindow, other: usize) -> egui::Color32 {
-    match surface.id.as_str() {
-        "apc40-mkii" => crate::kit::element::error_ink(),
-        "launchkey-61-mk4" => crate::kit::element::surface_outline_second_ink(),
-        _ => match other % 2 {
-            0 => crate::kit::element::accent_ink(),
-            _ => crate::kit::selection::fill(&crate::kit::element::SESSION.enter())
-                .unwrap_or_else(crate::kit::element::accent_ink),
-        },
-    }
+/// The `control-surface` kind of the surface at `index`: the six base-sheet palette entries in
+/// order, repeating after the sixth.
+fn surface_outline_kind(index: usize) -> &'static str {
+    const KINDS: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
+    KINDS[index % KINDS.len()]
 }
 
-/// Whether a surface has an outline color of its own rather than one of the alternating pair.
-fn named_surface(surface: &suhina_session::ControlSurfaceWindow) -> bool {
-    matches!(surface.id.as_str(), "apc40-mkii" | "launchkey-61-mk4")
+/// A control surface window's outline color: `control-surface[kind]`'s `color`.
+fn surface_outline_color(index: usize) -> Color32 {
+    crate::kit::element::CONTROL_SURFACE.attribute("kind", surface_outline_kind(index)).look().color()
 }
 
 /// Draws the Launcher view in the space left in `ui` and adds what the user asked for to
@@ -608,12 +599,12 @@ pub fn show(
         let below_headers = Rect::from_min_max(Pos2::new(empty.left(), header.bottom() + 1.0), empty.max);
         empty_space(ui, &painter, below_headers, actions);
     }
-    // Each control surface's window: the slots it shows, outlined in a theme color. The
-    // APC40 MkII stays the recording red, the Launchkey 61 MK4 is the surface orange, and more
-    // take the accent and the selection color in turn.
+    // Each control surface's window: the slots it shows, outlined by its place among the
+    // surfaces in a six-color palette — red, yellow, blue, green, pink, orange — repeating after
+    // the sixth. The colors are the base sheet's `control-surface[kind]` colors, which themes
+    // may change.
     let slot_painter = painter.with_clip_rect(body.intersect(tracks_clip));
-    let mut other = 0;
-    for surface in &grid.control_surfaces {
+    for (index, surface) in grid.control_surfaces.iter().enumerate() {
         let visible = spans.iter().map(|(column, span)| (column.launcher, *span));
         let runs = surface_track_runs(surface, visible);
         let scene_end = (surface.scene + surface.scenes).min(grid.scenes.len());
@@ -622,10 +613,7 @@ pub fn show(
         }
         let top = bands.top + surface.scene as f32 * slot_pitch();
         let bottom = top + (scene_end - surface.scene) as f32 * slot_pitch() - 1.0;
-        let color = surface_outline_color(surface, other);
-        if !named_surface(surface) {
-            other += 1;
-        }
+        let color = surface_outline_color(index);
         for x in runs {
             let outline = Rect::from_min_max(Pos2::new(x.min, top), Pos2::new(x.max, bottom));
             slot_painter.rect_stroke(outline.shrink(0.5), 0.0, egui::Stroke::new(2.0, color), StrokeKind::Inside);

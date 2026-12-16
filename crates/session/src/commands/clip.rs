@@ -2256,6 +2256,13 @@ fn launch_clip(session: &mut Session, params: &Value) -> Result<Value, CommandEr
         Some(slot) if slot.has_stop => "stop",
         _ => return Err("that slot is empty and has no stop button".into()),
     };
-    send(session, LaunchCommand::LaunchClip { column, slot: scene })?;
+    let track = session
+        .project()
+        .launcher
+        .columns
+        .get(column)
+        .map(|column| column.track)
+        .ok_or("the track has no clip slots")?;
+    send(session, LaunchCommand::LaunchClipOnTrack { track, slot: scene })?;
     Ok(json!({ "scene": scene, "scene_id": scene_id(session.project(), scene), "queued": queued }))
 }

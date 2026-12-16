@@ -43,29 +43,12 @@ fn a_surface_outline_follows_launcher_columns_not_visible_column_numbers() {
     assert_eq!(surface_track_runs(&surface, folded), [span(10.0, 30.0)], "folded launcher 1 leaves no gap");
 }
 
-/// The two named surfaces keep their own colors, and further surfaces alternate the accent
-/// and the selection color among themselves whatever their positions in the list.
+/// A surface's outline takes the base sheet's six colors in order — red, yellow, blue, green,
+/// pink, orange — and starts again at red for a seventh surface.
 #[test]
-fn further_surface_outlines_alternate_apart_from_the_named_ones() {
-    let window = |id: &str| suhina_session::ControlSurfaceWindow {
-        id: id.into(),
-        name: id.into(),
-        track: 0,
-        scene: 0,
-        tracks: 1,
-        scenes: 1,
-    };
-    assert_eq!(surface_outline_color(&window("apc40-mkii"), 0), surface_outline_color(&window("apc40-mkii"), 1));
-    assert_eq!(
-        surface_outline_color(&window("launchkey-61-mk4"), 0),
-        surface_outline_color(&window("launchkey-61-mk4"), 1)
-    );
-    let first = surface_outline_color(&window("first"), 0);
-    let second = surface_outline_color(&window("second"), 1);
-    assert_ne!(first, second, "the other surfaces take different colors");
-    assert_eq!(surface_outline_color(&window("third"), 0), first, "the pair repeats");
-    assert!(named_surface(&window("apc40-mkii")) && named_surface(&window("launchkey-61-mk4")));
-    assert!(!named_surface(&window("first")));
+fn surface_outlines_cycle_through_the_six_colors_in_order() {
+    let kinds: Vec<_> = (0..8).map(surface_outline_kind).collect();
+    assert_eq!(kinds, ["1", "2", "3", "4", "5", "6", "1", "2"]);
 }
 
 /// The most the mixer grows leaves the body the slot rows and the room a track column's border and

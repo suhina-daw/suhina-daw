@@ -508,10 +508,11 @@ specific selector to win over Suhina's.
   and track header (`--clip-mutedBackground`, `--clip-mutedSelectedBackground`,
   `--track-headerMutedBackground`, `--track-headerMutedSelectedBackground`), the browser's icons by kind
   (`--browser-icon-midi`, `--browser-icon-sample`, `--browser-icon-instrument`,
-  `--browser-icon-effect`), the second control surface's Launcher outline
-  (`--surface-outline-second`), the sample map's sounds (`--sample-kick`, `--sample-snare`, …
-  `--sample-other`) and an EQ's band hues (`--eq-band`, where the bands' hues start, and each
-  placement's: `--eq-left`, `--eq-right`, `--eq-mid`, `--eq-side`).
+  `--browser-icon-effect`), the sample map's sounds (`--sample-kick`, `--sample-snare`, …
+  `--sample-other`), an EQ's band hues (`--eq-band`, where the bands' hues start, and each
+  placement's: `--eq-left`, `--eq-right`, `--eq-mid`, `--eq-side`) and the control surface
+  outlines' six colors in order (`--control-surface-1` to `--control-surface-6`, red, yellow,
+  blue, green, pink and orange).
 - **Opting out.** `"base": "none"` in `theme.json` leaves the base sheet out: your theme stands on
   the user-agent sheet, whose window has plain light text on an opaque dark background (the
   menus, pop-ups, tooltips and dialogs over it the same background) and no other colors, and
@@ -748,6 +749,7 @@ Elements, by name:
 | `separator[kind]` | the views' lines: the Launcher's between its bands (`band`), its columns (`column`) and its slots (`slot`); the Arrangement's under its rows (`row`), between its bands (`band`) and under each lane (`lane`), in their `color` |
 | `frozen` | a frozen track: the mark in its header (`kind="mark"`), the veil over its clips (`kind="clip"`) and over its devices (`kind="devices"`) |
 | `slot-mark`, `slot-record`, `mapping-overlay`, `drop-target` | the mark in an empty slot with a stop button; an armed slot's record button (`[recording]`); the tint over a control while keys are mapped (`[selected]` on the picked one); where a drop lands (`kind="area"`, `kind="insert"`, and `kind="append"`, the slot with a + after a chain's last device) |
+| `control-surface[kind]` | the 2 px outline around the slots a control surface shows in the Launcher, its `color` by the surface's place among the surfaces: `kind="1"` to `"6"` in red, yellow, blue, green, pink and orange (the base sheet's `--control-surface-1` to `--control-surface-6`), repeating after the sixth |
 | `grid-line`, `tempo-mark`, `start-marker`, `marker` | the Arrangement's grid lines (`kind="bar"`, `kind="beat"`), a tempo or time-signature change, the play start marker, a marker's tag |
 | `time-selection`, `marquee` | selected time (`background-color` over the lanes, `color` at its edges; `kind="ruler"`, `"draw"`, `"editor"`, `"take"`, `"automation"`), and the rectangle that picks clips, notes (piano roll) or sample-map points |
 | `clip-fade`, `clip-envelope`, `take-header` | a fade's line (`kind="crossfade"` between takes), a clip's gain envelope while it is edited, a take lane's header |

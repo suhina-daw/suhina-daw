@@ -94,7 +94,9 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   editor and switches to the Launcher or the Arrangement as the clip sits. An audio clip has no
   switch: its track's devices already
   show beside its properties, and the key leaves it as it is, unless its track has a plug-in that
-  edits clips (below).
+  edits clips (below). The window publishes the area's state as the reading `view.state`
+  (`detail_open`, `detail_devices`), so a controller's Detail View and Clip/Device View LEDs follow
+  it, including changes made by the keyboard or the View menu.
 - **Built ([#594](https://github.com/suhina-daw/suhina-daw/issues/594)):** an **audio clip on a
   track whose plug-in edits clips** (ARA, such as a pitch editor; [ADR
   0028](../decisions/0033-ara-hosting.md)) has that plug-in's editor where a MIDI clip has its piano

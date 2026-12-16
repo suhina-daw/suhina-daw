@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use suhina_model::*;
-use suhina_session::{CommandKind, ControlSurfaceWindow, Projects, Session, commands};
+use suhina_session::{CommandKind, ControlSurfaceWindow, Projects, Session, ViewState, commands};
 
 use crate::support::run;
 use suhina_test_support::ProjectBuilder;
@@ -2024,6 +2024,20 @@ fn view_commands_queue_the_windows_actions() {
     let full = run(&mut session, "view.detail", json!({})).unwrap_err();
     assert!(full.to_string().contains("waiting"), "{full}");
     assert_eq!(session.take_view_actions().len(), 8);
+}
+
+/// The window publishes its detail area for controllers, and `view.state` reads it back.
+#[test]
+fn view_state_reads_the_windows_detail_area() {
+    let mut session = Session::new(project());
+    let closed = run(&mut session, "view.state", json!({})).unwrap();
+    assert_eq!(closed, json!({ "detail_open": false, "detail_devices": false }));
+    session.set_view_state(ViewState { detail_open: true, detail_devices: true });
+    let devices = run(&mut session, "view.state", json!({})).unwrap();
+    assert_eq!(devices, json!({ "detail_open": true, "detail_devices": true }));
+    session.set_view_state(ViewState { detail_open: true, detail_devices: false });
+    let clip = run(&mut session, "view.state", json!({})).unwrap();
+    assert_eq!(clip, json!({ "detail_open": true, "detail_devices": false }));
 }
 
 #[test]

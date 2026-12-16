@@ -736,12 +736,15 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
 /// to a device reads it with `device.read`, so the device section keeps its live values while
 /// the selection moves elsewhere.
 pub(crate) fn device_entry(session: &mut Session, track: suhina_model::TrackId, path: &[usize]) -> Option<Value> {
-    let device = session
-        .project
-        .channel_of_track(track)
-        .and_then(|channel| suhina_model::device_at(&channel.devices, path))
-        .cloned()?;
+    let (device, previous, next) = {
+        let channel = session.project.channel_of_track(track)?;
+        let device = suhina_model::device_at(&channel.devices, path).cloned()?;
+        let (previous, next) = crate::selection::device_neighbors(&channel.devices, path);
+        (device, previous, next)
+    };
     let mut entry = device_json(path, &device);
+    entry["previous"] = json!(previous);
+    entry["next"] = json!(next);
     if is_plugin(&device.kind) {
         session.list_plugin_params_at(track, path);
         if let Some(report) = session.plugin_report_at(track, path)
