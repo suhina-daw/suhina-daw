@@ -3,7 +3,7 @@ description: The surface-program protocol - how Suhina talks to a surface progra
 read_when: surface program, surface-program protocol, Lua runner, lua-runner, mlua, Lua 5.4, sandbox, script error, error boundary, send-back, subscribe, port message, system exclusive, control surface script
 type: spec
 status: current
-last_verified: 2026-12-01
+last_verified: 2026-12-16
 covers:
   - crates/plugins/src/surface.rs
   - crates/lua-runner/**
@@ -247,7 +247,9 @@ Each part lands with tests, by what it is:
 - end to end: the runner binary as a child process over a real socket — handshake, `ready`, a
   port message in and its send-back out, a command and its answer, a subscription's first
   `state`, the ports handler's first call and its next one when the ports change, the error
-  boundary, `quit`.
+  boundary, `quit`. The shipped scripts' own runs in `crates/lua-runner/tests/programs.rs`
+  cover the APC40 MkII's strip commands and the Launchkey 61 MK4's DAW mode, transport and
+  reset.
 
 No test depends on timing (AGENTS.md rule 7): the harness reads answers by blocking on the
 socket, and nothing waits a wall-clock while. The supervisor's end-to-end tests start their

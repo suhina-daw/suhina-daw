@@ -138,10 +138,10 @@ fn armed(projects: &mut Projects) -> Vec<bool> {
 #[test]
 fn midi_commands_are_listed_with_their_kind() {
     let ids: Vec<&str> = midi_commands().iter().map(|c| c.id).collect();
-    assert_eq!(ids, ["midi.setMpe", "midi.inputs", "midi.setInput"]);
+    assert_eq!(ids, ["midi.setMpe", "midi.inputs", "midi.setInput", "midi.play"]);
     assert!(midi_commands().iter().all(|c| c.kind.target == suhina_session::Target::Audio));
     let listed = suhina_session::all_commands();
-    for id in ["midi.inputs", "midi.setInput", "midi.setMpe", "track.setArm"] {
+    for id in ["midi.inputs", "midi.setInput", "midi.setMpe", "midi.play", "track.setArm"] {
         assert!(listed.as_array().unwrap().iter().any(|c| c["id"] == id), "{id}");
     }
 }
