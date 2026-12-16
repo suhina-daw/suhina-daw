@@ -586,6 +586,11 @@ impl Fake {
 
     /// A Launcher grid with explicit track ids, in Launcher-column order.
     fn launcher_grid_ids(&self, track_ids: &[u32]) {
+        self.launcher_grid_ids_clips(track_ids, false);
+    }
+
+    /// The same grid, each column holding a clip when `with_clips` is true, for Session Overview.
+    fn launcher_grid_ids_clips(&self, track_ids: &[u32], with_clips: bool) {
         let grid = self.lua.create_table().unwrap();
         let scenes = self.lua.create_table().unwrap();
         let scene = self.lua.create_table().unwrap();
@@ -599,7 +604,14 @@ impl Fake {
             column.set("track", *track).unwrap();
             let slots = self.lua.create_table().unwrap();
             let slot = self.lua.create_table().unwrap();
-            slot.set("stop_button", true).unwrap();
+            if with_clips {
+                slot.set("clip", "Clip").unwrap();
+                slot.set("enabled", true).unwrap();
+                slot.set("color", "#ffffff").unwrap();
+                slot.set("launch_mode", "trigger").unwrap();
+            } else {
+                slot.set("stop_button", true).unwrap();
+            }
             slots.set(1, slot).unwrap();
             column.set("slots", slots).unwrap();
             tracks.set(index + 1, column).unwrap();
@@ -607,6 +619,27 @@ impl Fake {
         grid.set("tracks", tracks).unwrap();
         let handler: mlua::Function = self.lua.named_registry_value("on_state").unwrap();
         handler.call::<()>((1u64, grid)).unwrap();
+    }
+
+    /// Strips where `folder` is a presentation folder (role null) and the others are mixer tracks.
+    fn strips_with_folder(&self, ids: &[u32], folder: u32) {
+        let strips = self.lua.create_table().unwrap();
+        let suhina: mlua::Table = self.lua.globals().get("suhina").unwrap();
+        let null: Value = suhina.get("null").unwrap();
+        for (index, id) in ids.iter().enumerate() {
+            let strip = self.lua.create_table().unwrap();
+            strip.set("id", *id).unwrap();
+            strip.set("pan", 0.0).unwrap();
+            strip.set("crossfade_assign", "off").unwrap();
+            if *id == folder {
+                strip.set("role", null.clone()).unwrap();
+            } else {
+                strip.set("role", "return").unwrap();
+            }
+            strips.set(index + 1, strip).unwrap();
+        }
+        let handler: mlua::Function = self.lua.named_registry_value("on_state").unwrap();
+        handler.call::<()>((3u64, strips)).unwrap();
     }
 
     /// The launcher's state: which track (0 to 7) plays which scene (0 to 4), the rest idle.
@@ -635,9 +668,25 @@ impl Fake {
         self.report_launcher_state(playing, &[], Some(track), 120.0);
     }
 
+    /// A stopped transport reading, as after starting and stopping or before the first start.
+    fn launcher_state_stopped(&self, playing: &[(u32, u32)]) {
+        self.report_launcher_state_running(playing, &[], None, 120.0, false);
+    }
+
     fn report_launcher_state(&self, playing: &[(u32, u32)], queued: &[(u32, u32)], stop: Option<u32>, tempo_bpm: f64) {
+        self.report_launcher_state_running(playing, queued, stop, tempo_bpm, true);
+    }
+
+    fn report_launcher_state_running(
+        &self,
+        playing: &[(u32, u32)],
+        queued: &[(u32, u32)],
+        stop: Option<u32>,
+        tempo_bpm: f64,
+        running: bool,
+    ) {
         let state = self.lua.create_table().unwrap();
-        state.set("running", true).unwrap();
+        state.set("running", running).unwrap();
         state.set("tempo_bpm", tempo_bpm).unwrap();
         let tracks = self.lua.create_table().unwrap();
         for track in 0..8u32 {
@@ -1726,19 +1775,26 @@ fn shift_device_buttons_jump_the_banks() {
     );
 }
 
-/// Shift+Play stops a running transport and returns to the start without playing.
+/// Shift+Play stops a running transport and returns to the start without playing, even when the
+/// subscribed running flag is stale or absent.
 #[test]
 fn shift_play_returns_to_the_start_without_playing() {
-    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
-    fake.ports();
-    fake.launcher_state(&[]);
-    fake.press(98);
-    fake.press(91);
-    let commands = fake.commands();
-    assert!(commands.iter().any(|id| id == "transport.stop"), "{commands:?}");
-    assert!(commands.iter().any(|id| id == "transport.setPosition"), "{commands:?}");
-    assert_eq!(fake.last_command().id, "transport.setPosition", "{commands:?}");
-    assert!(!commands.iter().any(|id| id == "transport.play"), "Shift+Play does not start: {commands:?}");
+    for state in ["running", "stopped", "absent"] {
+        let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+        fake.ports();
+        match state {
+            "running" => fake.launcher_state(&[]),
+            "stopped" => fake.launcher_state_stopped(&[]),
+            _ => {}
+        }
+        fake.press(98);
+        fake.press(91);
+        let commands = fake.commands();
+        assert!(commands.iter().any(|id| id == "transport.stop"), "{state}: {commands:?}");
+        assert!(commands.iter().any(|id| id == "transport.setPosition"), "{state}: {commands:?}");
+        assert_eq!(fake.last_command().id, "transport.setPosition", "{state}: {commands:?}");
+        assert!(!commands.iter().any(|id| id == "transport.play"), "Shift+Play does not start: {commands:?}");
+    }
 }
 
 /// Shift turns the pads into Session Overview: a pad is an 8x5 matrix, colored off, green for
@@ -2050,6 +2106,25 @@ fn return_tracks_take_the_strips_after_the_launcher_columns() {
     assert_eq!(command.track, Some(10), "{command:?}");
 }
 
+/// A presentation folder has no mixer channel and takes no surface strip: the returns still
+/// follow the Launcher columns, not the folder.
+#[test]
+fn presentation_folders_take_no_strip() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.strips_with_folder(&[50, 10, 11, 20, 21], 50);
+    fake.launcher_grid_ids(&[10, 11]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "surface.setWindow", "{command:?}");
+    assert_eq!(command.tracks_count, Some(2), "only the launcher columns are outlined: {command:?}");
+    // The third strip is the first return, not the folder that comes before the columns in the
+    // project's track list.
+    fake.message(&[0x92, 51, 127]);
+    let command = fake.last_command();
+    assert_eq!(command.id, "track.select", "{command:?}");
+    assert_eq!(command.track, Some(20), "{command:?}");
+}
+
 /// Moving a track reorders the Launcher columns: the strips' controls and LEDs follow the new
 /// order, and the returns stay after them.
 #[test]
@@ -2076,6 +2151,31 @@ fn moving_a_track_updates_which_strip_controls_it() {
     fake.message(&[0x92, 51, 127]);
     assert_eq!(fake.last_command().id, "track.select");
     assert_eq!(fake.last_command().track, Some(20));
+}
+
+/// A window that shows only returns has no launcher columns to outline, so the outline clears
+/// and comes back when the window returns to the Launcher columns; Session Overview marks no
+/// matrix as the current one while the window covers no Launcher column.
+#[test]
+fn overview_marks_no_matrix_current_on_a_returns_only_window() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    let ids: Vec<u32> = [10, 20, 21, 22, 23, 24, 25, 26, 27].to_vec();
+    fake.strips(&ids);
+    fake.launcher_grid_ids_clips(&[10], true);
+    fake.press(96);
+    assert_eq!(fake.last_command().id, "surface.clearWindow", "{:?}", fake.commands());
+    let before = fake.sends.borrow().len();
+    fake.press(98);
+    let sent = &fake.sends.borrow()[before..];
+    assert!(
+        sent.iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 5].as_slice()),
+        "a matrix with clips is red when the window is elsewhere: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|(_, bytes)| bytes.as_slice() == [0x90, 32, 8].as_slice()),
+        "the matrix is not amber without a visible Launcher column: {sent:?}"
+    );
 }
 
 /// A window that shows only returns has no launcher columns to outline, so the outline clears
@@ -2270,6 +2370,26 @@ fn clip_pad_presses_stop_trigger_clips_and_release_gate_and_repeat_clips() {
         let command = fake.last_command();
         assert_eq!(command.id, "clip.release", "{mode}: {command:?}");
         assert_eq!((command.track, command.scene), (Some(1), Some(0)), "{mode}: {command:?}");
+    }
+}
+
+/// A port change while a gate or repeat pad is held releases its clip instead of leaving it
+/// playing or repeating forever.
+#[test]
+fn port_changes_release_held_gate_and_repeat_clips() {
+    let script = include_str!("../../../packs/apc40-mkii/script.lua");
+    for mode in ["gate", "repeat"] {
+        let fake = Fake::new(script);
+        fake.ports();
+        fake.strips(&[1]);
+        fake.launcher_grid_launch_mode(&[(10, "Intro")], Some("#ff9939"), mode);
+        fake.press(32);
+        let before = fake.commands.borrow().len();
+        fake.unplugged();
+        let released = fake.commands.borrow()[before..]
+            .iter()
+            .any(|command| command.id == "clip.release" && command.track == Some(1) && command.scene == Some(0));
+        assert!(released, "{mode}: a port change releases the held clip: {:?}", fake.commands());
     }
 }
 

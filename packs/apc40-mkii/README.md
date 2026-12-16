@@ -62,8 +62,9 @@ volume fader law (`track.setVolume`, `mixer.setMainVolume`, one gesture each), a
 encoders with their rings take Pan (the track's pan), Sends (a return's send, paged with another
 Sends press or by holding Sends and pressing a Track Select) and User (left alone; Suhina's MIDI
 mapping is not built yet, so the mode has no effect yet), each button lighting its mode. The
-return tracks take the rightmost strips after the Launcher columns, so their faders, pan, mute,
-solo, crossfade, track select and device section work; their clip pads stay dark, and their Stop
+project's remaining mixer tracks (groups and returns, not presentation folders) follow the
+Launcher columns, with the return tracks as the rightmost strips, so their faders, pan, mute,
+solo, crossfade, track select and device section work; return clip pads stay dark, and their Stop
 and Arm buttons do nothing. The strips follow the Launcher's track order, so moving a track in
 Suhina moves its strip, pads, buttons, fader and encoder with it; the return tracks stay on the
 rightmost strips. Record records the arrangement (`transport.record`) and lights while
@@ -74,8 +75,9 @@ cue's volume (`output.setCueVolume`, one dB a click), and the four Bank Select a
 5x8 window one scene up or down and one track left or right; Bank makes them jump five scenes or
 eight tracks, and its LED shows that mode. Shift+Bank holds the parameter bank across devices
 (Suhina's own; while Shift is held, the Bank LED shows that lock). The Launcher outlines the
-slots the APC40 sees in the theme's recording color, and the outline follows the arrows
-(`surface.setWindow`), covering only the Launcher columns still in view. Unplugging the controller
+slots the APC40 sees with its `control-surface[kind]` color (red for the first surface), and the
+outline follows the arrows (`surface.setWindow`), covering only the Launcher columns still in
+view. Unplugging the controller
 clears the outline (`surface.clearWindow`); plugging it back in reports the window again.
 
 The device control section follows the selection the window, commands and agents share

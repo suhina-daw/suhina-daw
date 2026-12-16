@@ -16,7 +16,7 @@
   "programs": [
     {
       "path": "script.lua",
-      "sha256": "c998f3f346516e11526c4f995fb1f667c095f5a6f2312875af783460d4b88f47"
+      "sha256": "336fa8e3ada3d74e0026cc74c17545bb4d2ddabb43fde2dfb6e2faf390834768"
     }
   ],
   "ports": [

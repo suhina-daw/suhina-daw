@@ -338,9 +338,10 @@ end
 
 local surface_ids, launcher_count = {}, 0
 
--- The surface's track order: every Launcher column first, then the project's remaining tracks
--- (the returns) in project order. The hardware shows returns as the rightmost tracks, so the
--- eight strips reach them and their pads stay empty.
+-- The surface's track order: every Launcher column first, then the project's remaining mixer
+-- tracks (groups and returns) in project order. The hardware shows returns as the rightmost
+-- tracks, so the eight strips reach them and their pads stay empty. Presentation folders have
+-- no mixer channel (role null) and take no strip.
 local function sync_surface_tracks()
     local ids, seen = {}, {}
     if not is_nil(grid) then
@@ -352,7 +353,7 @@ local function sync_surface_tracks()
     launcher_count = #ids
     if not is_nil(strips) then
         for _, strip in ipairs(strips) do
-            if not seen[strip.id] then
+            if not seen[strip.id] and strip.role ~= suhina.null then
                 ids[#ids + 1] = strip.id
                 seen[strip.id] = true
             end
@@ -812,7 +813,8 @@ local function overview_velocity(block_track, block_scene)
     end
     local first_visible = math.min(track_offset, launcher_count)
     local last_visible = math.min(track_offset + TRACKS, launcher_count) - 1
-    local covers_track = first_visible <= last_track and last_visible >= first_track
+    local covers_track = first_visible <= last_visible
+        and first_visible <= last_track and last_visible >= first_track
     local covers_scene = scene_offset <= last_scene and scene_offset + SCENES - 1 >= first_scene
     if covers_track and covers_scene then
         return AMBER
@@ -1340,11 +1342,10 @@ local function press(channel, note, timestamp)
         suhina.command("launcher.stopAll")
     elseif channel == 0 and note == 91 then
         if shift_down then
-            -- Shift+Play: return to the start without starting. Stop first if it runs, then move
-            -- the play start marker and the playhead to beat 0.
-            if state ~= nil and state.running == true then
-                suhina.command("transport.stop")
-            end
+            -- Shift+Play: return to the start without playing. Stop unconditionally, not by the
+            -- stale subscribed running flag, which can trail a just-started transport; stopping
+            -- while stopped resets the start too. Then move the marker and playhead to beat 0.
+            suhina.command("transport.stop")
             suhina.command("transport.setPosition", { beats = 0 })
         elseif state ~= nil and state.running == true then
             suhina.command("transport.stop")
@@ -1711,8 +1712,12 @@ end)
 suhina.on_ports(function(inputs, outputs)
     out = outputs[1]
     ports_open = #inputs + #outputs > 0
-    -- A port set change can lose the button-up note; no held mode survives it.
+    -- A port set change can lose the button-up note; no held mode survives it. Release any gate
+    -- or repeat clips whose pad was down so none keeps playing or repeating.
     shift_down, sends_down = false, false
+    for _, held in pairs(held_pad_launches) do
+        suhina.command("clip.release", { track = held.track, scene = held.scene })
+    end
     held_pad_launches = {}
     sends_page_on_release, sends_used = false, false
     bank_jump = false
