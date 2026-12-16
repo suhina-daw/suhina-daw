@@ -1091,21 +1091,21 @@ fn expanded() -> DeviceUi {
         (3, "Sync", "env2_sync", TextFormat::Number, true),
     ] {
         let _ = is_menu;
-        label(&mut ui, caption, [x + 14.0, y + 176.0, 140.0, 14.0]);
+        label(&mut ui, caption, [x + 14.0, y + 212.0, 140.0, 14.0]);
         show_last(&mut ui, equals("env2_rate_mode", index as f32));
         if index == 3 {
-            menu(&mut ui, "env2_sync", [x + 14.0, y + 192.0, 140.0, 24.0], "Tempo-synced Cycling Envelope division");
+            menu(&mut ui, "env2_sync", [x + 14.0, y + 228.0, 140.0, 24.0], "Tempo-synced Cycling Envelope division");
             show_last(&mut ui, equals("env2_rate_mode", 3.0));
         } else {
             number(
                 &mut ui,
                 id,
                 caption,
-                [x + 14.0, y + 192.0, 140.0, 24.0],
+                [x + 14.0, y + 228.0, 140.0, 24.0],
                 2,
                 format,
                 false,
-                index == 0 || index == 2,
+                true,
                 "Cycling Envelope rate",
             );
             show_last(&mut ui, equals("env2_rate_mode", index as f32));
@@ -1133,7 +1133,7 @@ fn expanded() -> DeviceUi {
         "Cycling Envelope shape: horizontal Tilt, vertical Hold",
     );
     show_last(&mut ui, equals("env2_cycling", 1.0));
-    label(&mut ui, "Tilt shapes the loop; Hold adds a plateau.", [x + 14.0, y + 236.0, 280.0, 14.0]);
+    label(&mut ui, "Tilt shapes the loop; Hold adds a plateau.", [x + 14.0, y + 268.0, 280.0, 14.0]);
 
     // LFO.
     let x = cols[1];
@@ -1170,17 +1170,7 @@ fn expanded() -> DeviceUi {
             menu(&mut ui, "lfo_sync", [x + 98.0, y + 90.0, 150.0, 24.0], "Tempo-synced LFO division");
             show_last(&mut ui, equals("lfo_rate_mode", 3.0));
         } else {
-            number(
-                &mut ui,
-                id,
-                caption,
-                [x + 98.0, y + 90.0, 150.0, 24.0],
-                2,
-                format,
-                false,
-                index == 0 || index == 2,
-                "LFO rate",
-            );
+            number(&mut ui, id, caption, [x + 98.0, y + 90.0, 150.0, 24.0], 2, format, false, true, "LFO rate");
             show_last(&mut ui, equals("lfo_rate_mode", index as f32));
         }
     }
@@ -1200,7 +1190,7 @@ fn expanded() -> DeviceUi {
         &mut ui,
         "lfo_scope",
         "LFO waveform",
-        [x + 10.0, y + 212.0, 296.0, 54.0],
+        [x + 10.0, y + 228.0, 296.0, 54.0],
         "lfo_wave",
         Some("lfo_amount"),
         "LFO wave shape and amount",
@@ -1355,7 +1345,7 @@ fn expanded() -> DeviceUi {
         &mut ui,
         "legato",
         "Legato",
-        [x + 234.0, y + 222.0, 72.0, 22.0],
+        [x + 234.0, y + 278.0, 72.0, 22.0],
         "Mono legato: overlapping notes retune without retriggering",
     );
     toggle(
@@ -1494,6 +1484,29 @@ mod tests {
                 .abs()
                 < 1e-6)
         );
+        for id in ["env2_ratio_number", "lfo_ratio_number"] {
+            let field = expanded.controls.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(field.y.as_ref().is_some_and(|b| b.logarithmic), "{id} is not logarithmic");
+        }
+        // Regression guard for the expanded layout: these controls used to overlap.
+        for (a, b) in [
+            ("env2_tilt_dial", "env2_rate_number"),
+            ("env2_hold_dial", "env2_rate_number"),
+            ("lfo_amount_mod_amount_dial", "lfo_scope"),
+            ("vel_to_vol_dial", "legato_toggle"),
+        ] {
+            let find = |id: &str| {
+                let c = expanded.controls.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
+                let [x, y, w, h] = c.bounds;
+                (x, y, x + w, y + h)
+            };
+            let (ax, ay, ar, ab) = find(a);
+            let (bx, by, br, bb) = find(b);
+            assert!(
+                ar <= bx || br <= ax || ab <= by || bb <= ay,
+                "{a} {ax},{ay}..{ar},{ab} overlaps {b} {bx},{by}..{br},{bb}"
+            );
+        }
     }
 
     #[test]

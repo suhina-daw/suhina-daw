@@ -4,9 +4,9 @@
 //! Band-limited oscillator primitives for subtractive synthesis.
 //!
 //! A phase runs from 0 to 1 and advances by the instantaneous frequency divided by the sample
-//! rate. Saw and pulse edges use PolyBLEP; the other waves are continuous. [`Waveform::shape`]
-//! maps a 0..1 Shape control to a waveform-specific timbre change. Everything is plain `f64`
-//! state, allocation-free and panic-free for any input.
+//! rate. Saw and pulse edges use PolyBLEP; the other waves are continuous. The `shape` argument
+//! of [`sample`] maps a 0..1 Shape control to a waveform-specific timbre change. Everything is
+//! plain `f64` state, allocation-free and panic-free for any input.
 
 use std::f64::consts::TAU;
 
@@ -123,12 +123,26 @@ pub fn sample(wave: Waveform, phase: f64, shape: f64, dt: f64) -> f64 {
             } else {
                 let ratio = 1.0 + 4.0 * shape;
                 let inner = (phase * ratio).fract();
-                let inner_dt = (dt * ratio).min(0.49);
                 let jump = ratio.fract();
-                let base = saw(inner, inner_dt);
-                // The outer cycle resets the inner phase from `jump` back to zero: a downward
-                // step of `2 * jump`, smoothed by a PolyBLEP at the outer discontinuity.
-                base - jump * poly_blep(phase, dt)
+                let whole = ratio.floor() as usize;
+                let mut value = 2.0 * inner - 1.0;
+                if jump <= 1e-12 {
+                    // Integer ratio: interior wraps are full saw edges and so is the outer wrap.
+                    for k in 1..whole {
+                        let boundary = k as f64 / ratio;
+                        value -= poly_blep((phase - boundary).rem_euclid(1.0), dt);
+                    }
+                    value -= poly_blep(phase, dt);
+                } else {
+                    // Non-integer ratio: interior wraps are full saw edges; the outer wrap resets
+                    // the inner phase from `jump` to zero, a downward step of `2 * jump`.
+                    for k in 1..=whole {
+                        let boundary = k as f64 / ratio;
+                        value -= poly_blep((phase - boundary).rem_euclid(1.0), dt);
+                    }
+                    value -= jump * poly_blep(phase, dt);
+                }
+                value
             }
         }
         Waveform::Pulse => pulse(phase, 0.25 + 0.25 * shape, dt),
@@ -213,6 +227,24 @@ mod tests {
             assert!((sample(Waveform::SharkTooth, p, 0.0, 0.01) - triangle(p)).abs() < 1e-12);
             assert!((sample(Waveform::Rectangle, p, 0.0, 0.01) - pulse(p, 0.5, 0.01)).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn shaped_saw_smooths_every_edge_without_a_wrap_spike() {
+        let dt = 0.002;
+        for shape in [0.05f64, 0.35, 0.6, 0.999] {
+            let ratio = 1.0 + 4.0 * shape;
+            let jump = ratio.fract();
+            let expected = if jump <= 1e-12 { 0.0 } else { jump - 1.0 };
+            assert!((sample(Waveform::Saw, 0.0, shape, dt) - expected).abs() < 1e-9, "{shape}");
+            assert!((sample(Waveform::Saw, 1.0 - 1e-9, shape, dt) - expected).abs() < 1e-3, "{shape}");
+            // No sample in a rendered saw may jump to a positive wrap spike.
+            let samples = render(Waveform::Saw, shape, 220.0, 4_800);
+            assert!(samples.iter().all(|v| v.is_finite() && v.abs() <= 1.2), "{shape}: {samples:?}");
+        }
+        // The near-integer ratio has an inner wrap close to the outer wrap too.
+        let near_integer = 1.0f64 + 4.0 * 0.251;
+        assert!((sample(Waveform::Saw, 0.0, 0.251, dt) - (near_integer.fract() - 1.0)).abs() < 0.01);
     }
 
     #[test]

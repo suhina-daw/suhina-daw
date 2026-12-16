@@ -58,10 +58,10 @@ Osc 1 has seven waves and one Shape control (0 to 100%):
 | Pulse | band-limited pulse | duty cycle `25% + 25% * shape` |
 | Rectangle | band-limited pulse | duty cycle `50% - 40% * shape`, from square to a narrow pulse |
 
-Osc 2 has five waves - Sine, Triangle, Saturated, Saw and Rectangle - with the same transforms,
-an Octave control and a Detune control in semitones from -7 to +7. Both oscillators have an Octave
-control from -2 to +3 octaves. Noise is white, deterministic per voice slot and reset, and has
-only enable, gain and filter routing.
+Osc 2 has five base waves - Sine, Triangle, Saturated, Saw and Rectangle - with the same
+waveform definitions at fixed zero Shape, an Octave control and a Detune control in semitones from
+-7 to +7. Both oscillators have an Octave control from -2 to +3 octaves. Noise is white,
+deterministic per voice slot and reset, and has only enable, gain and filter routing.
 
 A single Retrigger switch resets both oscillators together at note-on. Each source's gain runs
 from -70.6 dB (silence) to +6 dB. The first saturation point works in normalized drive: a
@@ -156,8 +156,8 @@ Up to 32 voices are allocated in fixed slots. The Voices selector sets a total b
 
 - **Poly**: one voice per note.
 - **Mono**: one note at a time rendered with up to four voices; Thickness sets the relative level
-  of the three extra voices (0 uses one voice only) and they are slightly detuned and phase
-  offset to thicken the sound. A new note chokes the previous note unless it is a legato overlap.
+  of the three extra voices (0 leaves only the primary voice audible) and they are slightly
+  detuned and phase offset to thicken the sound. A new note chokes the previous note unless it is a legato overlap.
   Legato retunes the held voice or voices without restarting envelopes or phases. Glide, 0 to 2 s,
   slides pitch only between overlapping legato notes in Mono.
 - **Stereo**: two voices per note panned left and right. Stereo Spread sets the pan separation;
@@ -212,8 +212,8 @@ caption, while silent toggles show Off.
 
 The expanded editor (1264 by 560 px) continues the same single-surface style with accent headings
 and theme-border dividers, holding all 80 parameters in eight sections: Osc 1, Osc 2/Noise, Filter,
-Pitch/Env 1, Env 2/Cycling, LFO, Mod Matrix and Voice. Mode-specific fields are shown only in their
-mode; every parameter is bound on the expanded canvas. Envelope 1 and non-cycling Envelope 2 each
+Pitch/Env 1, Env 2/Cycling, LFO, Mod Matrix and Voice. Rate-mode fields (Rate, Ratio, Time and Sync)
+are shown only for the chosen mode; every parameter is bound on the expanded canvas. Envelope 1 and non-cycling Envelope 2 each
 pair their A/D/S/R knobs with the reusable host-drawn interactive `Widget::Envelope` graph; when
 Envelope 2 is switched to Cycling, its graph is replaced by the reusable `Widget::CyclingScope`,
 which draws the live Tilt/Hold curve and can be dragged horizontally for Tilt and vertically for

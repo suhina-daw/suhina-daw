@@ -618,6 +618,179 @@ fn identified_choke_silences_and_retires_at_once() {
 }
 
 #[test]
+fn identified_mono_notes_leave_no_stale_mono_stack() {
+    for legato in [0.0, 1.0] {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "voice_mode", 1.0);
+        set(&mut device, "legato", legato);
+        set(&mut device, "mono_thickness", 0.5);
+        set(&mut device, "env1_release", 0.01);
+        device.reset();
+        let mut ids = NoteIdAllocator::new(30 + legato as u64).expect("allocator");
+        let id = ids.allocate().expect("id");
+        device
+            .note_instances()
+            .expect("instances")
+            .event(id, NoteInstanceEvent::On { key: 60, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+            .expect("identified on");
+        let _ = render(&mut device, 2_400);
+        device
+            .note_instances()
+            .expect("instances")
+            .event(id, NoteInstanceEvent::Off { key: 60, velocity: 0.0 })
+            .expect("identified off");
+        let _ = render(&mut device, 4_800);
+        assert_eq!(voice_count(&device), 0, "legato {legato}: identified tail did not finish");
+        device.event(NoteEvent::On { key: 64, velocity: 0.8 });
+        let out = render(&mut device, 2_400);
+        assert!(rms(&left(&out)[200..]) > 0.001, "legato {legato}: ordinary note after an identified note was silent");
+        device.event(NoteEvent::Off { key: 64, velocity: 0.0 });
+        let tail = render(&mut device, 4_800);
+        assert!(rms(&left(&tail)[4_000..]) < 1e-4, "legato {legato}: ordinary note after an identified note stuck");
+    }
+}
+
+#[test]
+fn ordinary_note_off_does_not_release_identified_voices() {
+    for (mode, label) in [(0.0, "Poly"), (1.0, "Mono")] {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "voice_mode", mode);
+        set(&mut device, "env1_release", 0.01);
+        device.reset();
+        let mut ids = NoteIdAllocator::new(40 + mode as u64).expect("allocator");
+        let id = ids.allocate().expect("id");
+        device
+            .note_instances()
+            .expect("instances")
+            .event(id, NoteInstanceEvent::On { key: 60, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+            .expect("identified on");
+        let _ = render(&mut device, 2_400);
+        device.event(NoteEvent::Off { key: 60, velocity: 0.0 });
+        let held = render(&mut device, 4_800);
+        assert!(
+            device.voices.iter().any(|v| v.instance == Some(id) && v.is_playing()),
+            "{label}: ordinary note-off released an identified voice"
+        );
+        assert!(rms(&left(&held)[2_000..]) > 0.001, "{label}: identified voice went silent");
+        device
+            .note_instances()
+            .expect("instances")
+            .event(id, NoteInstanceEvent::Off { key: 60, velocity: 0.0 })
+            .expect("identified off");
+        let tail = render(&mut device, 4_800);
+        assert!(rms(&left(&tail)[4_000..]) < 1e-4, "{label}: identified note did not release");
+        let mut drained = [None; 4];
+        assert!(
+            device.note_instances().expect("instances").drain_finished(&mut drained) >= 1,
+            "{label}: identified note did not retire"
+        );
+    }
+}
+
+#[test]
+fn mono_thickness_zero_counts_only_the_audible_voice() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "voice_mode", 1.0);
+    set(&mut device, "mono_thickness", 0.0);
+    device.reset();
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut device, 2_400);
+    let readouts = device.readouts().expect("readouts");
+    assert_eq!(readouts[2], 1.0, "active voice count with zero thickness");
+}
+
+#[test]
+fn voice_mode_shaping_controls_apply_while_sounding() {
+    // Mono Thickness changes the levels and detunes of held voices.
+    let mut mono = Subtractive::new();
+    clean(&mut mono);
+    set(&mut mono, "voice_mode", 1.0);
+    set(&mut mono, "mono_thickness", 0.0);
+    mono.reset();
+    mono.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut mono, 1_024);
+    let before: Vec<f32> = mono.voices.iter().take(4).map(|v| v.level).collect();
+    assert!((before[0] - 1.0).abs() < 1e-6 && before[1..].iter().all(|&l| l == 0.0), "{before:?}");
+    set(&mut mono, "mono_thickness", 1.0);
+    let _ = render(&mut mono, 1_024);
+    let after: Vec<f32> = mono.voices.iter().take(4).map(|v| v.level).collect();
+    assert!(after[1] > 0.1 && after[1] < after[0], "mono levels did not follow Thickness: {after:?}");
+    assert!(mono.voices[1].detune_cents.abs() > 1.0, "mono detune did not follow Thickness");
+
+    // Stereo Spread changes pan and detune of a held pair.
+    let mut stereo = Subtractive::new();
+    clean(&mut stereo);
+    set(&mut stereo, "voice_mode", 2.0);
+    set(&mut stereo, "stereo_spread", 0.0);
+    stereo.reset();
+    stereo.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut stereo, 1_024);
+    let mut pairs: Vec<(f32, f64)> =
+        stereo.voices.iter().filter(|v| v.active).map(|v| (v.pan, v.detune_cents)).collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(pairs.len(), 2);
+    assert!((pairs[0].0 + 0.25).abs() < 1e-3 && (pairs[1].0 - 0.25).abs() < 1e-3, "{pairs:?}");
+    assert!(pairs[0].1.abs() < 1e-9 && pairs[1].1.abs() < 1e-9);
+    set(&mut stereo, "stereo_spread", 1.0);
+    let _ = render(&mut stereo, 1_024);
+    let mut pairs: Vec<(f32, f64)> =
+        stereo.voices.iter().filter(|v| v.active).map(|v| (v.pan, v.detune_cents)).collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!((pairs[0].0 + 1.0).abs() < 0.01 && (pairs[1].0 - 1.0).abs() < 0.01, "{pairs:?}");
+    assert!((pairs[0].1 + 2.5).abs() < 0.01 && (pairs[1].1 - 2.5).abs() < 0.01, "{pairs:?}");
+
+    // Unison Strength changes the detune of held voices.
+    let mut unison = Subtractive::new();
+    clean(&mut unison);
+    set(&mut unison, "voice_mode", 3.0);
+    set(&mut unison, "unison_strength", 0.0);
+    unison.reset();
+    unison.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut unison, 1_024);
+    assert!(unison.voices.iter().filter(|v| v.active).all(|v| v.detune_cents == 0.0));
+    set(&mut unison, "unison_strength", 1.0);
+    let _ = render(&mut unison, 1_024);
+    let mut detunes: Vec<f64> = unison.voices.iter().filter(|v| v.active).map(|v| v.detune_cents).collect();
+    detunes.sort_by(|a, b| a.total_cmp(b));
+    assert_eq!(detunes.len(), 4);
+    assert!((detunes[0] + 30.0).abs() < 0.01 && (detunes[3] - 30.0).abs() < 0.01, "{detunes:?}");
+}
+
+#[test]
+fn ratio_mode_lfo_and_cycling_follow_pitch_modulation() {
+    let measure = |env2: bool, amount: f64| {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "lfo_rate_mode", 1.0);
+        set(&mut device, "lfo_ratio", 0.25);
+        set(&mut device, "lfo_wave", 0.0);
+        set(&mut device, "env1_sustain", 1.0);
+        if env2 {
+            set(&mut device, "env2_cycling", 1.0);
+            set(&mut device, "env2_rate_mode", 1.0);
+            set(&mut device, "env2_ratio", 0.25);
+        }
+        set(&mut device, "pitch_mod1_src", 6.0); // Mod Wheel
+        set(&mut device, "pitch_mod1_amount", amount);
+        device.reset();
+        device.event(NoteEvent::Controller { number: controller::MODULATION, value: 1.0 });
+        device.event(NoteEvent::On { key: 48, velocity: 0.8 });
+        let _ = render(&mut device, 480);
+        let voice = device.voices.iter().find(|v| v.is_playing()).expect("playing voice");
+        if env2 { voice.cyc_phase } else { voice.lfo_phase }
+    };
+    for env2 in [false, true] {
+        let plain = measure(env2, 0.0);
+        let shifted = measure(env2, 0.25); // +12 semitones doubles the ratio frequency
+        assert!(plain > 0.05, "env2 {env2}: plain phase {plain}");
+        assert!(shifted > plain * 1.5 && shifted < plain * 2.5, "env2 {env2}: {plain} -> {shifted}");
+    }
+}
+
+#[test]
 fn aliasing_of_the_bypassed_saw_is_low() {
     let mut device = Subtractive::new();
     clean(&mut device);

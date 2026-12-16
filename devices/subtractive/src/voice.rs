@@ -18,6 +18,50 @@ const REFERENCE_GAIN: f64 = 0.501_187_233_627_272_2;
 /// Most a source is allowed to reach after modulation, so hostile settings stay bounded.
 const MAX_SOURCE_GAIN: f64 = 16.0;
 
+/// Which slot of a note group a voice is, so the live voice-mode controls can shape it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VoiceRole {
+    Single,
+    Mono(u8),
+    Stereo(u8),
+    Unison(u8),
+}
+
+/// Pan, linear level and detune in cents for `role`, from the current voice-mode controls.
+pub(crate) fn voice_layout(
+    role: VoiceRole,
+    mono_thickness: f64,
+    stereo_spread: f64,
+    unison_strength: f64,
+) -> (f32, f32, f64) {
+    let clamp = |value: f64| if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+    match role {
+        VoiceRole::Single => (0.0, 1.0, 0.0),
+        VoiceRole::Mono(index) => {
+            let thickness = clamp(mono_thickness);
+            let extra = thickness * 0.75;
+            let norm = 1.0 + 3.0 * extra;
+            let index = index.min(3) as usize;
+            let level = if index == 0 { 1.0 / norm } else { extra / norm };
+            let detunes = [0.0, -5.0 * thickness, 4.0 * thickness, 8.0 * thickness];
+            (0.0, level as f32, detunes[index])
+        }
+        VoiceRole::Stereo(side) => {
+            let spread = clamp(stereo_spread);
+            let separation = 0.25 + 0.75 * spread;
+            let sign = if side == 0 { -1.0 } else { 1.0 };
+            ((sign * separation) as f32, std::f64::consts::FRAC_1_SQRT_2 as f32, sign * 2.5 * spread)
+        }
+        VoiceRole::Unison(index) => {
+            let strength = clamp(unison_strength);
+            let index = index.min(3) as usize;
+            let offsets = [-1.0, -0.35, 0.35, 1.0];
+            let pans = [-0.75, -0.25, 0.25, 0.75];
+            (pans[index], 0.5, offsets[index] * strength * 30.0)
+        }
+    }
+}
+
 /// Everything a voice reads from the device for one sample.
 #[derive(Debug, Clone)]
 pub(crate) struct FrameParams {
@@ -75,6 +119,9 @@ pub(crate) struct FrameParams {
     pub volume_db: f64,
     pub vel_to_vol: f64,
     pub glide_seconds: f64,
+    pub mono_thickness: f64,
+    pub stereo_spread: f64,
+    pub unison_strength: f64,
     pub mod_wheel: f64,
     pub pressure: f64,
     pub pitch_bend: f64,
@@ -93,6 +140,7 @@ pub(crate) struct Voice {
     pub pan: f32,
     pub level: f32,
     pub detune_cents: f64,
+    pub role: VoiceRole,
     /// Pitch in semitones relative to MIDI key zero, without transpose, including glide.
     pub pitch_now: f64,
     pub pitch_from: f64,
@@ -133,6 +181,7 @@ impl Voice {
             pan: 0.0,
             level: 1.0,
             detune_cents: 0.0,
+            role: VoiceRole::Single,
             pitch_now: 60.0,
             pitch_from: 60.0,
             pitch_target: 60.0,
@@ -160,7 +209,7 @@ impl Voice {
 
     /// Whether the voice still produces sound.
     pub fn is_playing(&self) -> bool {
-        self.active && (!self.env1.is_idle() || self.down || self.sustained)
+        self.active && self.level > 0.0 && (!self.env1.is_idle() || self.down || self.sustained)
     }
 
     /// Whether this voice is held or sustained by the pedal.
@@ -230,6 +279,10 @@ impl Voice {
         if !self.active {
             return [0.0, 0.0];
         }
+        let layout = voice_layout(self.role, f.mono_thickness, f.stereo_spread, f.unison_strength);
+        self.pan = layout.0;
+        self.level = layout.1;
+        self.detune_cents = layout.2;
         // Glide toward the target pitch.
         if self.glide_pos < 1.0 {
             if f.glide_seconds.is_finite() && f.glide_seconds > 0.0 && f.sample_rate > 0.0 {
@@ -274,7 +327,13 @@ impl Voice {
         let expr_pitch =
             if self.instance.is_some() && f.note_pb { self.expression.value(NoteExpressionKind::Pitch) } else { 0.0 };
         let bend_semitones = f.pitch_bend * f.pitch_bend_range;
-        let note_semitones = key_semitones + bend_semitones + expr_pitch;
+        // The ratio-mode LFO and cycling envelope follow the note's pitch-modulated frequency;
+        // using the previous sample's sources keeps the LFO's own pitch modulation loop-free.
+        let mut pitch_mod_for_rate = 0.0;
+        for &(src, amount) in &f.pitch_mods {
+            pitch_mod_for_rate += source_value(src, &previous) * amount * 48.0;
+        }
+        let note_semitones = key_semitones + bend_semitones + expr_pitch + pitch_mod_for_rate;
         let needs_note_hz = f.lfo_rate_mode == 1 || (f.env2_cycling && f.env2_rate_mode == 1);
         let note_frequency = if needs_note_hz {
             if note_semitones == self.last_note_semitones {

@@ -29,7 +29,9 @@ use suhina_dsp::oscillator::Waveform;
 use suhina_dsp::synth_filter::FilterKind;
 
 use crate::params::{COUNT, PARAMS, p};
-use crate::voice::{FrameParams, Rate, Voice, frequency_from_semitones, noise_seed, rate_frequency, sync_beats};
+use crate::voice::{
+    FrameParams, Rate, Voice, VoiceRole, frequency_from_semitones, noise_seed, rate_frequency, sync_beats, voice_layout,
+};
 
 pub use crate::panel::layout;
 
@@ -57,6 +59,9 @@ struct Smoothed {
     variation: Smoother,
     volume_db: Smoother,
     vel_to_vol: Smoother,
+    mono_thickness: Smoother,
+    stereo_spread: Smoother,
+    unison_strength: Smoother,
 }
 
 impl Smoothed {
@@ -77,6 +82,9 @@ impl Smoothed {
             variation: Smoother::new(at(p::VARIATION), ramp),
             volume_db: Smoother::new(at(p::VOLUME), ramp),
             vel_to_vol: Smoother::new(at(p::VEL_TO_VOL), ramp),
+            mono_thickness: Smoother::new(at(p::MONO_THICKNESS), ramp),
+            stereo_spread: Smoother::new(at(p::STEREO_SPREAD), ramp),
+            unison_strength: Smoother::new(at(p::UNISON_STRENGTH), ramp),
         }
     }
 
@@ -93,6 +101,9 @@ impl Smoothed {
         self.variation.set_ramp(frames);
         self.volume_db.set_ramp(frames);
         self.vel_to_vol.set_ramp(frames);
+        self.mono_thickness.set_ramp(frames);
+        self.stereo_spread.set_ramp(frames);
+        self.unison_strength.set_ramp(frames);
     }
 
     fn snap(&mut self, params: &ParamBank<COUNT>) {
@@ -110,6 +121,9 @@ impl Smoothed {
         self.variation.reset(at(p::VARIATION));
         self.volume_db.reset(at(p::VOLUME));
         self.vel_to_vol.reset(at(p::VEL_TO_VOL));
+        self.mono_thickness.reset(at(p::MONO_THICKNESS));
+        self.stereo_spread.reset(at(p::STEREO_SPREAD));
+        self.unison_strength.reset(at(p::UNISON_STRENGTH));
     }
 
     fn target(&mut self, index: usize, value: f64) {
@@ -127,6 +141,9 @@ impl Smoothed {
             p::VARIATION => self.variation.set_target(value),
             p::VOLUME => self.volume_db.set_target(value),
             p::VEL_TO_VOL => self.vel_to_vol.set_target(value),
+            p::MONO_THICKNESS => self.mono_thickness.set_target(value),
+            p::STEREO_SPREAD => self.stereo_spread.set_target(value),
+            p::UNISON_STRENGTH => self.unison_strength.set_target(value),
             _ => {}
         }
     }
@@ -143,6 +160,7 @@ struct VoiceStart {
     level: f32,
     detune_cents: f64,
     phase_offset: f64,
+    role: VoiceRole,
     instance: Option<(NoteInstanceId, NoteExpressionState)>,
 }
 
@@ -258,6 +276,9 @@ impl Subtractive {
         let variation = f64::from(self.smooth.variation.next_value());
         let volume_db = f64::from(self.smooth.volume_db.next_value());
         let vel_to_vol = f64::from(self.smooth.vel_to_vol.next_value());
+        let mono_thickness = f64::from(self.smooth.mono_thickness.next_value());
+        let stereo_spread = f64::from(self.smooth.stereo_spread.next_value());
+        let unison_strength = f64::from(self.smooth.unison_strength.next_value());
         let filter_kind = if choice(p::FILTER_TYPE) == 1 { FilterKind::Deep24 } else { FilterKind::Warm12 };
         let lfo_wave =
             ModShape::from_index(choice(p::LFO_WAVE).min(params::LFO_WAVES.len() - 1)).unwrap_or(ModShape::Sine);
@@ -351,6 +372,9 @@ impl Subtractive {
             volume_db,
             vel_to_vol,
             glide_seconds: value(p::GLIDE),
+            mono_thickness,
+            stereo_spread,
+            unison_strength,
             mod_wheel: self.mod_wheel,
             pressure: self.pressure,
             pitch_bend: self.pitch_bend,
@@ -425,6 +449,7 @@ impl Subtractive {
         voice.expression = start.instance.map_or(NoteExpressionState::NEUTRAL, |(_, expression)| expression);
         voice.noise_state = noise_seed(seed, slot_index);
         voice.pitch_target = f64::from(start.key);
+        voice.role = start.role;
         voice.trigger(retrigger, lfo_phase, start.phase_offset, start.pan, start.level, start.detune_cents);
         if excite_filter {
             let slot = voice.slot;
@@ -450,11 +475,14 @@ impl Subtractive {
         let identified = instance.is_some();
 
         if mode == 1 {
-            // Mono: keep a last-note-priority stack of held keys.
-            self.mono_push(key);
-            let overlapping = self.mono_count > 1;
+            // Mono: keep a last-note-priority stack of held ordinary keys. Identified notes are
+            // released by their own Off/Choke events and never enter the stack.
+            if !identified {
+                self.mono_push(key);
+            }
+            let overlapping = !identified && self.mono_count > 1;
             let legato = self.on(p::LEGATO);
-            if overlapping && legato && !identified {
+            if overlapping && legato {
                 // Retune the held group, optionally gliding.
                 let glide = self.value(p::GLIDE) > 0.0;
                 for voice in &mut self.voices {
@@ -464,15 +492,17 @@ impl Subtractive {
                 }
                 return;
             }
-            // A new mono note chokes whatever was sounding.
+            // A new mono note chokes whatever was sounding. An identified note leaves no stale
+            // ordinary key stack behind.
+            if identified {
+                self.mono_count = 0;
+            }
             if self.voices.iter().any(|v| v.active) {
                 self.choke_all();
             }
             let thickness = self.value(p::MONO_THICKNESS);
-            let extra = thickness * 0.75;
-            let norm = 1.0 + 3.0 * extra;
-            let levels = [1.0 / norm, extra / norm, extra / norm, extra / norm];
-            let detunes = [0.0, -5.0 * thickness, 4.0 * thickness, 8.0 * thickness];
+            let spread = self.value(p::STEREO_SPREAD);
+            let strength = self.value(p::UNISON_STRENGTH);
             let mut taken = [usize::MAX; 4];
             for i in 0..4 {
                 let slot = self.choose_slot(budget, &taken[..i]);
@@ -480,15 +510,18 @@ impl Subtractive {
                     *t = slot;
                 }
                 let phase_offset = if i == 0 { 0.0 } else { i as f64 * 0.23 };
+                let role = VoiceRole::Mono(i as u8);
+                let (pan, level, detune_cents) = voice_layout(role, thickness, spread, strength);
                 self.start_voice(VoiceStart {
                     slot,
                     key,
                     velocity,
                     seq,
-                    pan: 0.0,
-                    level: levels[i] as f32,
-                    detune_cents: detunes[i],
+                    pan,
+                    level,
+                    detune_cents,
                     phase_offset,
+                    role,
                     instance,
                 });
             }
@@ -512,52 +545,62 @@ impl Subtractive {
         }
         match mode {
             2 => {
+                let thickness = self.value(p::MONO_THICKNESS);
                 let spread = self.value(p::STEREO_SPREAD);
-                let separation = 0.25 + 0.75 * spread;
-                let level = std::f64::consts::FRAC_1_SQRT_2;
+                let strength = self.value(p::UNISON_STRENGTH);
                 for (i, &slot) in taken.iter().take(2).enumerate() {
-                    let sign = if i == 0 { -1.0 } else { 1.0 };
+                    let role = VoiceRole::Stereo(i as u8);
+                    let (pan, level, detune_cents) = voice_layout(role, thickness, spread, strength);
                     self.start_voice(VoiceStart {
                         slot,
                         key,
                         velocity,
                         seq,
-                        pan: (sign * separation) as f32,
-                        level: level as f32,
-                        detune_cents: sign * 2.5 * spread,
+                        pan,
+                        level,
+                        detune_cents,
                         phase_offset: if i == 0 { 0.0 } else { 0.25 },
+                        role,
                         instance,
                     });
                 }
             }
             3 => {
+                let thickness = self.value(p::MONO_THICKNESS);
+                let spread = self.value(p::STEREO_SPREAD);
                 let strength = self.value(p::UNISON_STRENGTH);
-                let offsets = [-1.0, -0.35, 0.35, 1.0];
-                let pans = [-0.75, -0.25, 0.25, 0.75];
                 for (i, &slot) in taken.iter().take(4).enumerate() {
+                    let role = VoiceRole::Unison(i as u8);
+                    let (pan, level, detune_cents) = voice_layout(role, thickness, spread, strength);
                     self.start_voice(VoiceStart {
                         slot,
                         key,
                         velocity,
                         seq,
-                        pan: pans[i],
-                        level: 0.5,
-                        detune_cents: offsets[i] * strength * 30.0,
+                        pan,
+                        level,
+                        detune_cents,
                         phase_offset: i as f64 * 0.25,
+                        role,
                         instance,
                     });
                 }
             }
             _ => {
+                let thickness = self.value(p::MONO_THICKNESS);
+                let spread = self.value(p::STEREO_SPREAD);
+                let strength = self.value(p::UNISON_STRENGTH);
+                let (pan, level, detune_cents) = voice_layout(VoiceRole::Single, thickness, spread, strength);
                 self.start_voice(VoiceStart {
                     slot: taken[0],
                     key,
                     velocity,
                     seq,
-                    pan: 0.0,
-                    level: 1.0,
-                    detune_cents: 0.0,
+                    pan,
+                    level,
+                    detune_cents,
                     phase_offset: 0.0,
+                    role: VoiceRole::Single,
                     instance,
                 });
             }
@@ -593,20 +636,20 @@ impl Subtractive {
                 let next = self.mono_order[..self.mono_count].last().copied().unwrap_or(key);
                 let glide = self.on(p::LEGATO) && self.value(p::GLIDE) > 0.0;
                 for voice in &mut self.voices {
-                    if voice.is_held() {
+                    if voice.is_held() && voice.instance.is_none() {
                         voice.retune(next, glide);
                     }
                 }
             } else if self.sustain {
                 for voice in &mut self.voices {
-                    if voice.down {
+                    if voice.down && voice.instance.is_none() {
                         voice.down = false;
                         voice.sustained = true;
                     }
                 }
             } else {
                 for voice in &mut self.voices {
-                    if voice.is_held() {
+                    if voice.is_held() && voice.instance.is_none() {
                         voice.down = false;
                         voice.sustained = false;
                         voice.release();
@@ -616,7 +659,7 @@ impl Subtractive {
             return;
         }
         for voice in &mut self.voices {
-            if voice.active && voice.key == key && voice.down {
+            if voice.active && voice.key == key && voice.down && voice.instance.is_none() {
                 voice.down = false;
                 if self.sustain {
                     voice.sustained = true;
@@ -649,7 +692,7 @@ impl Subtractive {
         self.sustain = false;
         if was {
             for voice in &mut self.voices {
-                if voice.sustained && !voice.down {
+                if voice.sustained && !voice.down && voice.instance.is_none() {
                     voice.sustained = false;
                     voice.release();
                 }
