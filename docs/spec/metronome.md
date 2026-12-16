@@ -120,9 +120,10 @@ empty: a click still on its way along the old one is dropped there, never heard 
 
 ## Commands
 
-`transport.setMetronome {on, db?, sound?, accent?, route?}` answers with `metronome`, `db`,
-`sound`, `accent` and `route`. It makes no undo step and is not saved in the project: the
-session keeps it while the app runs.
+`transport.setMetronome {on?, db?, sound?, accent?, route?}` answers with `metronome`, `db`,
+`sound`, `accent` and `route`. Leaving `on` out toggles the current state, so a controller
+button toggles in the session without needing a fresh reading first. It makes no undo step and
+is not saved in the project: the session keeps it while the app runs.
 
 `transport.metronomeSounds {}` answers with `families` (each with its `name`, its library
 `folder` or `null` for a built-in one, and its `sounds`, each an `id` and a `name`) and

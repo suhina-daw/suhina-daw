@@ -1382,6 +1382,22 @@ fn relative_tempo_steps_follow_the_engine_not_an_echo() {
     assert!((fake.last_command().bpm.unwrap_or_default() - 121.0).abs() < 1e-6, "{:?}", fake.last_command());
 }
 
+/// The metronome button asks the session to toggle, so a fast second press before the
+/// subscribed state returns still toggles instead of sending the same value again.
+#[test]
+fn rapid_metronome_presses_ask_to_toggle_each_time() {
+    let fake = Fake::new(include_str!("../../../packs/apc40-mkii/script.lua"));
+    fake.ports();
+    fake.press(90);
+    fake.press(90);
+    let commands = fake.commands.borrow();
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert!(
+        commands.iter().all(|command| command.id == "transport.setMetronome" && command.on.is_none()),
+        "{commands:?}"
+    );
+}
+
 /// The cue level is a relative knob: a dB a click, silence at its bottom and +12 at its top.
 #[test]
 fn the_cue_knob_steps_the_cue_volume() {

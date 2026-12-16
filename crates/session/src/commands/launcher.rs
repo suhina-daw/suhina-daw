@@ -52,10 +52,12 @@ fn launcher_state(session: &mut Session, _: &Value) -> Result<Value, CommandErro
         json!({ "playing": preview.playing(), "seconds": (preview.seconds() * 1000.0).round() / 1000.0 })
     });
     let cpu = session.player().map(|player| player.cpu_monitor().load_percent());
+    // The session's accepted metronome state, not the audio thread's monitor: a controller's
+    // button sees the change at once, before the next block publishes it.
+    let monitor_metronome = session.live.metronome.0;
     let monitor = session.player_mut()?.monitor();
     let (running, beat, tempo) = (monitor.running(), monitor.beat(), monitor.tempo_bpm());
     let start_beat = monitor.start_beat();
-    let monitor_metronome = monitor.metronome();
     let meter = monitor.meter();
     let statuses: Vec<Option<ColumnStatus>> = (0..monitor.columns()).map(|i| monitor.column(i)).collect();
     let p = session.project();

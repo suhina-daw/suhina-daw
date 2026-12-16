@@ -1352,7 +1352,9 @@ local function press(channel, note, timestamp)
             suhina.command("transport.play")
         end
     elseif channel == 0 and note == 90 then
-        suhina.command("transport.setMetronome", { on = not (state ~= nil and state.metronome == true) })
+        -- Toggle in the session, so a fast second press before the subscribed state returns
+        -- still toggles instead of sending the same value again.
+        suhina.command("transport.setMetronome", {})
     elseif channel == 0 and note == PAN_MODE then
         if encoder_mode ~= "pan" then
             forget_encoder_rings()

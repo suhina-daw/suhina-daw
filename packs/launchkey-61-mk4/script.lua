@@ -2567,8 +2567,9 @@ local function transport_button(controller, timestamp)
         local enabled = not (not is_nil(info) and not is_nil(info.loop) and info.loop.enabled == true)
         suhina.command("transport.setLoopEnabled", { enabled = enabled })
     elseif controller == METRONOME then
-        local on = not (state ~= nil and state.metronome == true)
-        suhina.command("transport.setMetronome", { on = on })
+        -- Toggle in the session, so a fast second press before the subscribed state returns
+        -- still toggles instead of sending the same value again.
+        suhina.command("transport.setMetronome", {})
     elseif controller == UNDO then
         if shift_down then
             suhina.command("edit.redo")
