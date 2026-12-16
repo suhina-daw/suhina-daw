@@ -571,6 +571,29 @@ fn a_plug_in_s_parameters_are_listed_like_a_device_s() {
     assert_eq!(again, params);
 }
 
+/// A Faust device's parameters, the ones its host lists, are automation lanes as a plug-in's are
+/// (finding: the Arrangement offered none for a Faust parameter).
+#[test]
+fn a_faust_device_s_parameters_are_listed_like_a_plug_in_s() {
+    let (mut project, track) = plugin_project();
+    let channel = project.tracks[0].channel.unwrap();
+    project.channel_mut(channel).unwrap().devices[0].kind =
+        suhina_engine::model::DeviceKind::Faust { path: "/tmp/gain.dsp".into() };
+    let mut lists = PluginLists::default();
+    lists.lists.insert((track, 0), plugin_list());
+    let params = Params::build_with(&project, lists);
+    let rows: Vec<(String, Option<&str>)> =
+        params.of(track).iter().filter(|p| p.key.device == Some(0)).map(|p| (p.label(), p.group.as_deref())).collect();
+    assert_eq!(
+        rows,
+        [
+            ("Synth: Gain".to_string(), None),
+            ("Synth: Osc Shape".to_string(), Some("Osc")),
+            ("Synth: Parameter 9 (not available)".to_string(), None),
+        ]
+    );
+}
+
 /// A plug-in lane's scale: evenly over the plug-in's range, on its steps for a stepped one, and
 /// the plug-in's own text for a value it named; a value it did not name shows the number and is
 /// asked about (#1205).

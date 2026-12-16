@@ -5,13 +5,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{ClassType, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFloatingWindowLevel, NSNormalWindowLevel, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 
@@ -27,6 +30,12 @@ struct State {
     close_requested: bool,
     /// The window's inside size as the system last reported it.
     size: Size,
+    /// When the window last received a mouse, wheel or key event: a plug-in's parameter change
+    /// right after one is the user's; its own modulation is not.
+    last_input: Option<Instant>,
+    /// The watch a parameter change right after this window's input sets, when the window is a
+    /// plug-in's editor.
+    input_watch: Option<Arc<AtomicBool>>,
 }
 
 /// A window of this host's own, with a content view for the plug-in's editor to attach to.
@@ -83,7 +92,15 @@ impl Window {
             return Err("could not open the editor's window".into());
         };
         let id = WindowId(Retained::as_ptr(&view) as usize);
-        let state = State { id, view: view.clone(), close_requested: false, size, window: window.clone() };
+        let state = State {
+            id,
+            view: view.clone(),
+            close_requested: false,
+            size,
+            window: window.clone(),
+            last_input: None,
+            input_watch: None,
+        };
         if !OPEN.with(|open| open.try_borrow_mut().map(|mut open| open.push(state)).is_ok()) {
             return Err("could not keep the editor's window".into());
         }
@@ -157,6 +174,51 @@ pub(crate) fn resize(id: WindowId, size: Size) {
     });
 }
 
+/// Whether window `id` received a mouse, wheel or key event within `within`.
+pub(crate) fn input_recent(id: WindowId, within: Duration) -> bool {
+    with_state(id, |s| s.last_input.is_some_and(|at| at.elapsed() < within)).unwrap_or(false)
+}
+
+/// Has window `id`'s input set `watch`, so a parameter change made while handling an event in
+/// the window is known to be the user's even before the main loop next looks.
+pub(crate) fn watch_input(id: WindowId, watch: Arc<AtomicBool>) {
+    with_state(id, |s| s.input_watch = Some(watch));
+}
+
+fn is_editor_input(kind: NSEventType) -> bool {
+    matches!(
+        kind,
+        NSEventType::LeftMouseDown
+            | NSEventType::LeftMouseUp
+            | NSEventType::LeftMouseDragged
+            | NSEventType::RightMouseDown
+            | NSEventType::RightMouseUp
+            | NSEventType::RightMouseDragged
+            | NSEventType::OtherMouseDown
+            | NSEventType::OtherMouseUp
+            | NSEventType::OtherMouseDragged
+            | NSEventType::ScrollWheel
+            | NSEventType::KeyDown
+    )
+}
+
+/// Notes that an editor window received an event, so a parameter change right after it can be
+/// told from the unit's own modulation.
+fn note_input(event: &NSEvent, app: &NSApplication) {
+    let window = event.window(app.mtm()).or_else(|| app.keyWindow());
+    let Some(window) = window else { return };
+    OPEN.with(|open| {
+        let Ok(mut open) = open.try_borrow_mut() else { return };
+        if let Some(state) = open.iter_mut().find(|state| Retained::as_ptr(&state.window) == Retained::as_ptr(&window))
+        {
+            state.last_input = Some(Instant::now());
+            if let Some(watch) = &state.input_watch {
+                watch.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+}
+
 /// Whether the user asked window `id` to close since the last call: its close button made
 /// it leave the screen.
 pub(crate) fn take_close_request(id: WindowId) -> bool {
@@ -198,6 +260,9 @@ pub(crate) fn pump() {
                 // unless the plug-in is typing in a system text field (its window's first
                 // responder is a text view, the field editor AppKit text fields use).
                 let kind = event.r#type();
+                if is_editor_input(kind) {
+                    note_input(&event, &app);
+                }
                 let typing = event
                     .window(app.mtm())
                     .and_then(|w| w.firstResponder())

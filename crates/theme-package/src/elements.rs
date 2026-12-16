@@ -332,6 +332,8 @@ pub const ELEMENTS: &[Element] = &[
         .parts(&["clip", "slot-mark", "slot-record"])
         .attributes(&["selected", "queued", "kind"])
         .settings(&["track-artwork"]),
+    element("control-surface", Drawn, "The outline around the slots a control surface shows in the Launcher, in its `color`, by its place among the surfaces: `kind=\"1\"` to `kind=\"6\"`, repeating after the sixth.")
+        .attributes(&["kind"]),
     element("mapping-overlay", Drawn, "The tint over a control while keys are mapped to the Launcher, `[selected]` on the one picked; its `color` is the keys' text.")
         .attributes(&["selected"]),
     element("frozen", Drawn, "What shows a frozen track: the mark in its header (`kind=\"mark\"`, in its `color` where a theme gives one), the veil over each of its clips (`kind=\"clip\"`) and over its devices (`kind=\"devices\"`, its `color` for the words on it), each in its `background-color`.")
@@ -471,6 +473,7 @@ pub const ELEMENTS: &[Element] = &[
     element("piano-key-black-hover", Drawn, "A black key under the pointer."),
     element("piano-key-line", Drawn, "The line between white keys."),
     element("piano-scale-mark", Drawn, "The mark on a key in the clip's scale."),
+    element("piano-pitch-center", Drawn, "Its `color` the middle a note's pitch LFO swings around, dashed over the wave, and the mark on the key column where a selected note's bend ends; its `background-color` the edge around both that keeps them seen over a note."),
     element("piano-scale-strip", Drawn, "The strip left of the keys naming the octaves; the name of the row under the pointer is `piano-scale-strip[kind=\"pointer\"]`.")
         .attributes(&["kind"]),
     element("piano-range", Drawn, "The range a drag on the keys selects, in its `accent-color` where it gives no colors of its own."),

@@ -24,6 +24,7 @@ pub mod folder_drop_dialog;
 mod group_removal_dialog;
 mod keys;
 pub mod loading_dialog;
+mod memory_trace;
 mod menu_bar;
 pub mod menus;
 pub mod missing_files;
@@ -32,6 +33,7 @@ mod plugin_host;
 pub mod project_dialog;
 mod quick_add;
 mod running_copies;
+mod source_editor;
 pub mod splash;
 pub mod start_panel;
 mod tabs;
@@ -84,7 +86,6 @@ use crate::settings::{
 
 use self::actions::*;
 use self::browser_panel::*;
-#[cfg(test)]
 use self::control_bar::ram_text;
 use self::drops::*;
 use self::keys::*;
@@ -513,6 +514,9 @@ pub struct App {
     quit_now: bool,
     /// Projects whose state checks are still on control workers before the save prompt.
     quit_checks: Option<Vec<ProjectId>>,
+    /// A close request waited for the source editor's unsaved-text question: once the editor
+    /// closes, the close goes on.
+    quit_after_source_editor: bool,
     /// Until when frames keep coming after the last transport command ran.
     actions_settle: Option<std::time::Instant>,
     /// The window is closing: the projects being let go of and since when; it closes once they
@@ -735,6 +739,10 @@ pub struct App {
     save_prompt: Option<SavePrompt>,
     /// The export dialog (File › Export…) while it shows.
     export_dialog: Option<ExportDialog>,
+    /// A Faust device's source editor while it shows.
+    source_editor: Option<source_editor::SourceEditor>,
+    /// The track a Faust device is being added to while the file picker is open.
+    faust_pick_track: Option<TrackId>,
     /// The export running on its worker (ADR 0011's previews, the scan's thread): the result
     /// lands here, and the dialog stays up showing Exporting… until it does.
     export: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
@@ -829,6 +837,11 @@ pub struct App {
     /// bar shows it and once a second is often enough for a number that moves that slowly.
     ram: Option<u64>,
     next_ram: Option<f64>,
+    /// The memory last written to the trace and when ([`memory_trace::worth_tracing`]).
+    traced_ram: Option<(u64, f64)>,
+    /// The list of loaded plug-ins last written to the trace, without its memory
+    /// ([`memory_trace::loaded_lines`]).
+    traced_plugins: Option<String>,
     /// The CPU load the control bar shows instead of the engine's, in per mille: a fixed figure
     /// for renders (`hold_cpu`).
     held_cpu: Option<u32>,
@@ -905,6 +918,7 @@ impl App {
             quit_confirmed: false,
             quit_now: false,
             quit_checks: None,
+            quit_after_source_editor: false,
             actions_settle: None,
             quitting: None,
             missing: crate::app::missing_files::MissingFiles::default(),
@@ -1004,6 +1018,8 @@ impl App {
             pick_request: None,
             save_prompt: None,
             export_dialog: None,
+            source_editor: None,
+            faust_pick_track: None,
             export: None,
             export_project: None,
             export_gather: None,
@@ -1044,6 +1060,8 @@ impl App {
             ram: None,
             held_cpu: None,
             next_ram: None,
+            traced_ram: None,
+            traced_plugins: None,
             effects_when_still: false,
             audio_traced: (0, 0, 0, 0, 0, 0),
             render_threads_applied: None,
@@ -1417,6 +1435,16 @@ impl App {
         if !requested && self.quit_checks.is_none() {
             return;
         }
+        // The source editor's unsaved text holds the window open too: the next close asks the
+        // editor, which closes (or keeps editing) before the quit goes on.
+        if self.source_editor.as_ref().is_some_and(|editor| editor.text != editor.original) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_after_source_editor = true;
+            if let Some(editor) = &mut self.source_editor {
+                editor.confirm_close = true;
+            }
+            return;
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         if !self.unsaved_prompt_open() {
             let mut pending = self.quit_checks.take().unwrap_or_else(|| self.projects.ids());
@@ -1445,6 +1473,7 @@ impl App {
             let _ = worker.handle.join();
         }
         let _finished_in_time = self.finish_backups();
+        self.quit_after_source_editor = false;
         // Embedded plug-in editors are windows of their own and would cover the dialog.
         self.place_editors(&[]);
         self.quitting = Some((std::time::Instant::now(), self.projects.let_go_all()));
@@ -1602,6 +1631,33 @@ impl App {
     /// shows.
     pub fn selected_tracks(&self) -> &[TrackId] {
         &self.arrangement.selected_tracks
+    }
+
+    /// Writes the memory to the trace when it is due ([`memory_trace::worth_tracing`]): the
+    /// total with the window's own share and the hosts', what the window can count of its own,
+    /// and the list of loaded plug-ins by host process. The list is also written whenever it
+    /// changes (a plug-in started, stopped, or in another process).
+    fn trace_memory(&mut self, ctx: &egui::Context, own: Option<u64>, hosts: &[(u32, u64)]) {
+        let now = ctx.time();
+        let due = self.ram.is_some_and(|total| memory_trace::worth_tracing(self.traced_ram, total, now));
+        if let Some(total) = self.ram.filter(|_| due) {
+            self.traced_ram = Some((total, now));
+            suhina_plugins::trace!(
+                "app memory: {} in all, the app {}, {} {}",
+                ram_text(total),
+                own.map_or_else(|| "unknown".to_string(), ram_text),
+                memory_trace::counted(hosts.len(), "host", "hosts"),
+                ram_text(hosts.iter().fold(0u64, |sum, (_, bytes)| sum.saturating_add(*bytes))),
+            );
+            suhina_plugins::trace!("app memory parts: {}", memory_trace::Parts::gather(&self.projects, ctx).text());
+        }
+        let (lines, shape) = memory_trace::loaded_lines(&memory_trace::loaded_plugins(&self.projects), hosts);
+        if due || self.traced_plugins.as_deref() != Some(shape.as_str()) {
+            self.traced_plugins = Some(shape);
+            for line in lines {
+                suhina_plugins::trace!("loaded plug-ins: {line}");
+            }
+        }
     }
 
     /// Shows `bytes` as the program's RAM from now on and never measures it, so that renders of
@@ -2241,6 +2297,7 @@ impl App {
                 folder => PathBuf::from(folder),
             }),
             PickField::IrFolder => Some(self.ir_folder()),
+            PickField::FaustFile => Some(self.projects_folder()),
             PickField::TemplatesFolder | PickField::StartTemplate => Some(self.templates_folder()),
             PickField::SaveFolder => self.save_prompt.as_ref().and_then(|p| folder_of(&p.folder)),
             // The export dialog's file, opening in the folder its text names.
@@ -2270,6 +2327,16 @@ impl App {
 
     /// Puts a path chosen in the system's dialog where it was asked for: a setting, the save
     /// prompt's folder, a project to open, a folder for the browser, or a plug-in folder.
+    /// Asks for the `.dsp` of a Faust device for `track`, or the selected track.
+    pub(super) fn ask_faust_device(&mut self, track: Option<TrackId>) {
+        let Some(track) = track.or_else(|| self.selected_track()) else {
+            self.status = Status::Hint("Select a track before adding a Faust device".into());
+            return;
+        };
+        self.faust_pick_track = Some(track);
+        self.ask_pick(PickField::FaustFile);
+    }
+
     pub fn set_picked(&mut self, field: PickField, path: PathBuf) {
         let text = path.display().to_string();
         match field {
@@ -2317,6 +2384,25 @@ impl App {
             PickField::ExportFile => {
                 if let Some(dialog) = self.export_dialog.as_mut() {
                     dialog.accept_pick(&path);
+                }
+                return;
+            }
+            PickField::FaustFile => {
+                let Some(track) = self.faust_pick_track.take().or_else(|| self.selected_track()) else {
+                    self.status = Status::Hint("Select a track before adding a Faust device".into());
+                    return;
+                };
+                match self.projects.execute("device.addFaust", &json!({ "track": track.0, "path": text })) {
+                    Ok(result) => {
+                        self.show_devices_of(track);
+                        let name = result["name"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                            .unwrap_or_else(|| text.clone());
+                        self.status = Status::Done(format!("Added the Faust device {name}"));
+                    }
+                    Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
                 return;
             }
@@ -2596,6 +2682,71 @@ impl App {
                 None => self.save_prompt = Some(prompt),
             }
         }
+        if let Some(mut editor) = self.source_editor.take() {
+            if let Some((track, device)) = editor.reload.clone() {
+                let report = source_editor::device_path(&device).and_then(|path| {
+                    self.projects.session_mut(Some(editor.project)).ok().and_then(|s| s.plugin_report_at(track, &path))
+                });
+                match report.map(|report| report.status) {
+                    Some(PluginStatus::Running) => {
+                        editor.reload = None;
+                        editor.notice = Some("Saved; the device reloaded.".to_owned());
+                        editor.error = None;
+                    }
+                    Some(PluginStatus::Crashed(why)) | Some(PluginStatus::Failed(why)) => {
+                        editor.reload = None;
+                        editor.error = Some(format!("The device did not start: {why}"));
+                    }
+                    Some(PluginStatus::Missing) => {
+                        editor.reload = None;
+                        editor.error = Some("The device's plug-in is missing.".to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            match source_editor::show(ui, window, &mut editor) {
+                Some(source_editor::SourceChoice::Save) => {
+                    self.quit_after_source_editor = false;
+                    let params = json!({
+                        "track": editor.track.0,
+                        "device": editor.device,
+                        "id": editor.id,
+                        "source": editor.text,
+                    });
+                    match self.projects.execute_in(Some(editor.project), "device.setFaustSource", &params) {
+                        Ok(result) => {
+                            let unchanged = result["unchanged"].as_bool() == Some(true);
+                            let restarted = result["restarted"].as_bool() == Some(true);
+                            editor.notice = Some(if unchanged {
+                                "No change to save.".to_owned()
+                            } else if restarted {
+                                "Saved; the device is reloading…".to_owned()
+                            } else {
+                                "Saved; the device reloads when the project opens.".to_owned()
+                            });
+                            editor.metadata = result["metadata"].clone();
+                            editor.reload = restarted.then(|| (editor.track, editor.device.clone()));
+                            editor.original.clone_from(&editor.text);
+                            editor.error = None;
+                            editor.confirm_close = false;
+                        }
+                        Err(e) => editor.error = Some(e.message().to_owned()),
+                    }
+                    self.source_editor = Some(editor);
+                }
+                Some(source_editor::SourceChoice::Close) => {
+                    if self.quit_after_source_editor {
+                        self.quit_after_source_editor = false;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                Some(source_editor::SourceChoice::KeepEditing) => {
+                    self.quit_after_source_editor = false;
+                    self.source_editor = Some(editor);
+                }
+                None => self.source_editor = Some(editor),
+            }
+        }
         if let Some(mut state) = self.export_dialog.take() {
             match export_dialog::show_export(ui, window, &mut state) {
                 // The dialog stays up while the export runs on its worker (Exporting…), and a
@@ -2619,6 +2770,7 @@ impl App {
         let other_dialog = self.unsaved_prompt.is_some()
             || self.save_prompt.is_some()
             || self.project_dialog.is_some()
+            || self.source_editor.is_some()
             || self.ara_prompt.is_some()
             || self.folder_drop.is_some()
             || self.group_removal.is_some()
@@ -3035,13 +3187,21 @@ impl App {
     }
 
     /// For tests and renders: waits for the work the window has on other threads, the background
-    /// image being loaded ([`App::wait_for_background`]) and the sample map's layout, so the next
-    /// frame takes in their results. Returns at once when nothing is on the way.
+    /// image being loaded ([`App::wait_for_background`]), the sample map's layout and a
+    /// DAWproject copy being packaged, so the next frame takes in their results. Returns at once
+    /// when nothing is on the way.
     pub fn wait_for_workers(&mut self) {
         self.background.wait();
         self.sample_map.wait_for_workers();
-        if let Some(worker) = self.save_worker.take() {
-            let _ = worker.handle.join();
+        // The copy's answer is put back where the next frame's `try_recv` takes it in
+        // (`poll_save_worker`), so that frame sets the status as it does in the app; a worker
+        // gone without answering leaves its receiver disconnected, as it was.
+        if let Some(worker) = self.save_worker.as_mut() {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            if let Ok(result) = worker.result.recv() {
+                let _ = sender.send(result);
+            }
+            worker.result = receiver;
         }
     }
 
@@ -3247,6 +3407,48 @@ impl App {
         if matches!(action.id, "edit.undo" | "edit.redo") {
             self.carry = None;
             self.color_history_changed();
+        }
+        if action.id == "ui.addFaust" {
+            let track =
+                action.params.get("track").and_then(serde_json::Value::as_u64).map(|track| TrackId(track as u32));
+            self.ask_faust_device(track);
+            return;
+        }
+        if action.id == "ui.editFaustSource" {
+            match self.projects.execute("device.faustSource", &action.params) {
+                Ok(read) => {
+                    let Some(track) = action.params.get("track").and_then(serde_json::Value::as_u64) else {
+                        self.status = Status::Error("the source editor has no track".into());
+                        return;
+                    };
+                    let Some(project) = self.projects.active() else {
+                        self.status = Status::Error("the source editor needs an open project".into());
+                        return;
+                    };
+                    let device = action.params.get("device").cloned().unwrap_or(serde_json::Value::Null);
+                    let name = read["name"].as_str().unwrap_or("Faust").to_owned();
+                    let path = read["path"].as_str().unwrap_or_default().to_owned();
+                    let source = read["source"].as_str().unwrap_or_default().to_owned();
+                    let id = read["id"].as_u64().and_then(|id| u32::try_from(id).ok()).unwrap_or(0);
+                    self.source_editor = Some(source_editor::SourceEditor {
+                        project,
+                        track: TrackId(track as u32),
+                        device,
+                        id,
+                        name,
+                        path,
+                        metadata: read["metadata"].clone(),
+                        text: source.clone(),
+                        original: source,
+                        notice: None,
+                        error: None,
+                        reload: None,
+                        confirm_close: false,
+                    });
+                }
+                Err(e) => self.status = Status::Error(e.message().to_owned()),
+            }
+            return;
         }
         if action.id == "ui.renameClip" {
             let mut target = action.params.clone();
@@ -3602,6 +3804,15 @@ impl App {
             self.arrangement.headers_left = headers_left(None);
         }
         self.ui_content(ui);
+        // The surface programs read this from `project.info`: the Arrangement keeps the
+        // transport's Play/Stop even while the pads show the sequencer.
+        // The row as it is drawn: Main and returns have heights of their own, which
+        // `lane_height` does not describe.
+        let vertical_zoom = self.selected_track().map(|track| self.arrangement.row_height(track)).unwrap_or(0.0);
+        if let Ok(session) = self.projects.session_mut(None) {
+            session.set_arrangement_shown(self.shown == View::Arrangement);
+            session.set_arrangement_zoom(self.arrangement.beat_width, vertical_zoom);
+        }
         crate::kit::widgets::hide_pointer_during_value_drag(ui.ctx());
     }
 
@@ -3781,9 +3992,10 @@ impl App {
         self.frame_trace.mark("plug-ins");
         // A surface program's View buttons reach the window as commands; run their window
         // actions now (the commands only queue them). A dialog holds the window's actions, as
-        // it holds the menu's and the keys': the queued view actions are passed over.
-        let view_actions = self.projects.take_view_actions();
+        // it holds the menu's and the keys': the queued view actions wait for the next frame
+        // after it closes rather than being lost, so a program's request is not dropped.
         if !self.dialog_holds_actions() {
+            let view_actions = self.projects.take_view_actions();
             let mut actions = Vec::new();
             for (id, _) in view_actions {
                 self.do_action(&id, &mut actions);
@@ -3863,12 +4075,14 @@ impl App {
         // and their share is added: the number is what Suhina and its hosts use together.
         if self.next_ram.is_none_or(|at| ui.ctx().time() >= at) {
             let own = memory_stats::memory_stats().map(|s| s.physical_mem as u64);
-            let mut hosts: Option<u64> = None;
-            for bytes in suhina_plugins::host_memory() {
-                hosts = Some(hosts.unwrap_or(0).saturating_add(bytes));
-            }
-            self.ram = own.map_or(hosts, |own| Some(own.saturating_add(hosts.unwrap_or(0)))).or(hosts);
+            let hosts = suhina_plugins::host_processes();
+            let theirs =
+                (!hosts.is_empty()).then(|| hosts.iter().fold(0u64, |sum, (_, bytes)| sum.saturating_add(*bytes)));
+            self.ram = own.map_or(theirs, |own| Some(own.saturating_add(theirs.unwrap_or(0))));
             self.next_ram = Some(ui.ctx().time() + 1.0);
+            if suhina_plugins::trace::on() {
+                self.trace_memory(ui.ctx(), own, &hosts);
+            }
             self.trace_audio();
         }
         let ram = self.ram;
@@ -4707,6 +4921,9 @@ impl App {
         // A click that selected a track or picked a device sets the same selection the CLI, MCP
         // and surface programs read (docs/spec/selection.md › The window follows).
         self.publish_session_selection(selection_before);
+        // The detail area's state reaches controllers from every frame, also when the large
+        // sample map or a too-short view skips the views that ask about devices.
+        self.publish_view_state();
         self.end_gesture_on_release(ui.ctx());
         self.frame_trace.mark("commands");
         self.frame_trace.note(|| format!("{ran} commands"));

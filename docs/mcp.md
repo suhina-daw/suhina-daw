@@ -3,7 +3,7 @@ description: The MCP server for agents: tools, file roots, errors and how to run
 read_when: MCP, agents, attach, mcp --attach, agents in the app, live agent edits, allow agent, audio output, MIDI input, arm, record, recording, count-in, audio device, buffer size, ASIO, project_open, command_run, file roots, rmcp, suhina-cli mcp, several projects, project id, plug-in commands, device commands, library commands, add samples, track.add, clip.addFiles, preview, preview.noteOn, preview.noteOff, note.split, mute a note, note.setMuted, note.humanize, note.fitToScale, note.invert, note.reverse, note.legato, note.stretch, note.randomizeVelocity, note.rampVelocity, MIDI tools, note.setVelocityRange, velocity range, note.join, note.fitToTime, clip.crop, clip.setOrigin
 type: system
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-08
 covers:
   - crates/automation/src/server.rs
   - crates/automation/src/workspace.rs
@@ -391,13 +391,16 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   ([spec](spec/level-meters.md)). An agent can play a project and check its levels this way.
 
 - **The browser's library.** The server opens the user's browser library (`browser.json` and the
-  folder indexes in Suhina's settings folder) and keeps it up to date while it runs
+  folder indexes in Suhina's data folder, the one the app uses) and keeps it up to date while it runs
   ([ADR 0012](decisions/0012-file-library.md)). `library.search` finds samples, MIDI files,
   presets and projects in it, the built-in effects and instruments, and installed plug-ins; `library.list`,
   `library.info`, `library.folders`, `library.refresh`, `library.recent`, `library.pinned`,
   `library.tags` read it; `library.pin`, `library.unpin`, `library.tag`, `library.setTag` and
   `library.removeTag` change pins and color tags. `library.addFolder` and
-  `library.removeFolder` are refused for agents: the user chooses the browser's folders.
+  `library.removeFolder` are refused for agents: the user chooses the browser's folders. The
+  server reads `browser.json` once and writes it whole at each change, as the app does, so while
+  the app is open an agent reaches the library through it with `--attach`: a standalone server
+  and the app would each write over the pins, tags, recent items and trusted files the other saved.
 
 - **The sample map.** The server also analyses the library's samples in the background, as the
   desktop app does ([sample map spec](spec/sample-map.md), [ADR 0013](decisions/0013-sample-map-analysis.md)).

@@ -606,6 +606,13 @@ fn show_lanes(
     let lanes_area =
         Rect::from_min_max(Pos2::new(area.left(), marker_row.bottom() + 1.0), Pos2::new(area.right(), fixed_top - 1.0));
     let bar_beats = if timeline.bar_beats > 0.0 { timeline.bar_beats } else { 4.0 };
+    // What a surface's Transport zoom needs: the view's real width and the width that shows the
+    // project whole, neither of which the scroll and the last zoom can stand in for.
+    state.viewport_width = time.width();
+    let whole = (timeline.end + TAIL_BARS * bar_beats).max(1.0);
+    state.fit_beat_width = (time.width() / whole as f32).max(0.001);
+    state.return_tracks =
+        timeline.lanes.iter().filter(|lane| lane.kind == ColumnKind::Return).map(|lane| lane.track).collect();
 
     // Zoom around the pointer with Ctrl and the wheel, lane heights with Alt and the wheel; the
     // wheel alone scrolls, over a value field too. Ctrl and the wheel over a value field are the
@@ -1930,14 +1937,20 @@ fn show_lanes(
         let main_lanes = state.automation.height(TrackId::MAIN, &timeline.automation);
         let y = fixed.bottom() - main_lanes - state.main_height;
         let header = Rect::from_x_y_ranges(headers, egui::Rangef::new(y, y + state.main_height));
-        // A click on Main's header selects it, so the detail area shows its devices (#687).
+        // A click on Main's header selects it, so the detail area shows its devices (#687); a
+        // double-click also opens a hidden detail area on them, as a track's header does (#1800).
         let selected = state.selected_tracks.first() == Some(&TrackId::MAIN);
-        if ui.interact(header.intersect(fixed), Id::unique("arrangement-main-header"), Sense::click()).clicked() {
+        let response = ui.interact(header.intersect(fixed), Id::unique("arrangement-main-header"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Select Main"));
+        if response.clicked() {
             state.selected_tracks = vec![TrackId::MAIN];
             state.focus = None;
             state.track_focus = false;
             // A selected clip would keep its track's devices in the detail area.
             state.clear_selected_clip();
+        }
+        if response.double_clicked() {
+            state.open_devices = Some(TrackId::MAIN);
         }
         // Main's header is `track-header[kind="main"]`.
         let main_header = crate::kit::element::TRACK_HEADER

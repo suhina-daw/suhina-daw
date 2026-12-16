@@ -145,8 +145,8 @@ fn plugins(project: &Project, stands: Vec<(Stand, PluginSlotInfo)>) -> Plugins {
     plugins
 }
 
-const EFFECT: PluginSlotInfo = PluginSlotInfo { instrument: false, latency: 0 };
-const INSTRUMENT: PluginSlotInfo = PluginSlotInfo { instrument: true, latency: 0 };
+const EFFECT: PluginSlotInfo = PluginSlotInfo { instrument: false, note_instances: false, latency: 0 };
+const INSTRUMENT: PluginSlotInfo = PluginSlotInfo { instrument: true, note_instances: false, latency: 0 };
 
 #[test]
 fn disabled_hosted_instrument_silences_upstream_sound_and_retains_state() {
@@ -1044,7 +1044,7 @@ fn a_plug_in_that_arrived_while_playing_is_handed_over_with_its_slot() {
     .unwrap();
     let mut controller = renderer.controller();
     let mut info = std::collections::HashMap::new();
-    let latency = PluginSlotInfo { instrument: false, latency: 32 };
+    let latency = PluginSlotInfo { instrument: false, note_instances: false, latency: 32 };
     info.insert(key, latency);
     controller.set_plugin_info(info);
     let stand = Stand::new(Behavior::Gain(0.0));
@@ -1365,7 +1365,7 @@ fn a_plug_in_runs_in_a_group_branch_beside_a_dry_one() {
 #[test]
 fn a_plug_ins_latency_is_compensated_inside_its_group() {
     let notes = vec![note(0.0, 2.0, 69)];
-    let delayed = PluginSlotInfo { instrument: false, latency: 64 };
+    let delayed = PluginSlotInfo { instrument: false, note_instances: false, latency: 64 };
     let single = project(notes.clone(), 2.0, vec![device("utility", &[]), plug(vst3())]);
     let reference = render_offline_from(
         &single,
@@ -1710,6 +1710,68 @@ fn stopping_a_plugin_note_joins_the_delayed_release_without_a_step() {
     }
 }
 
+/// A hosted instrument takes identified notes only when its slot says it does: one with
+/// `note_instances` gets the occurrence id, its expression and its off; one without gets
+/// ordinary-note compatibility and no expression.
+#[test]
+fn identified_notes_reach_a_hosted_instrument_that_takes_them() {
+    use crate::{LaunchCommand, LiveEvent, LiveSource};
+    use suhina_device_api::{NoteExpressionKind, NoteExpressionState, NoteInstanceEvent, NoteInstanceId};
+
+    let id = NoteInstanceId::from_parts(99, 1).unwrap();
+    let on =
+        NoteInstanceEvent::On { key: 60, velocity: 0.5, expression: NoteExpressionState::new(12.0, 0.4, 0.2).unwrap() };
+    let pressure = NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pressure, value: 0.6 };
+    let off = NoteInstanceEvent::Off { key: 60, velocity: 0.5 };
+
+    for note_instances in [false, true] {
+        let mut p = project(Vec::new(), 1., vec![plug(vst3())]);
+        p.assign_ids().unwrap();
+        let stand = Stand::new(Behavior::Instrument);
+        let seen = Arc::clone(&stand.seen);
+        let info = PluginSlotInfo { instrument: true, note_instances, latency: 0 };
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
+                .with_plugins(plugins(&p, vec![(stand, info)])),
+            SR,
+            RenderOptions::STOPPED,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        let mut live = controller.take_live_input().unwrap();
+        controller.send(LaunchCommand::SetArmed { track: TrackId(1), armed: true, input: Default::default() }).unwrap();
+        for event in [on, pressure, off] {
+            assert!(live.send_from(LiveSource { port: 1, channel: 1 }, LiveEvent::Instance { id, event }));
+            blocks(&mut renderer, 2, 64);
+        }
+        let seen = seen.lock().unwrap();
+        let instances: Vec<_> = seen
+            .iter()
+            .filter_map(|(_, event)| matches!(event, NoteEvent::Instance { .. }).then_some(*event))
+            .collect();
+        if note_instances {
+            assert!(
+                matches!(
+                    instances.as_slice(),
+                    [
+                        NoteEvent::Instance { event: NoteInstanceEvent::On { key: 60, .. }, .. },
+                        NoteEvent::Instance {
+                            event: NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pressure, .. },
+                            ..
+                        },
+                        NoteEvent::Instance { event: NoteInstanceEvent::Off { key: 60, .. }, .. }
+                    ]
+                ),
+                "{instances:?}"
+            );
+        } else {
+            assert!(instances.is_empty(), "{instances:?}");
+            assert!(seen.iter().any(|(_, event)| matches!(event, NoteEvent::On { key: 60, .. })));
+        }
+    }
+}
+
 fn diagnostic_slot(processor: Box<dyn PluginProcessor>) -> crate::plugin::PluginSlot {
     crate::plugin::PluginSlot {
         song_delay: 0,
@@ -1717,6 +1779,7 @@ fn diagnostic_slot(processor: Box<dyn PluginProcessor>) -> crate::plugin::Plugin
         key: 1,
         processor: Some(processor),
         instrument: false,
+        note_instances: false,
         latency: 0,
         enabled: true,
         missed: 0,
@@ -2112,4 +2175,67 @@ fn a_latency_reported_later_moves_the_song_the_next_plug_in_is_told() {
     controller.update(&p).unwrap();
     blocks(&mut renderer, 4, 480);
     assert_eq!(gap(&heard_first, &heard_second), u64::from(LATENCY));
+}
+
+/// More plug-ins can finish starting between two blocks than the queue to the audio thread
+/// holds (a big project opening, #1831). The ones it has no room for come back, are sent again
+/// once the audio thread has taken the first, and every one of them plays.
+#[test]
+fn a_full_plug_in_queue_hands_a_processor_back_and_takes_it_after_a_block() {
+    // Five tracks of thirty: a channel holds at most 64 devices.
+    const COUNT: usize = 150;
+    let mut p = project(vec![note(0.0, 8.0, 69)], 8.0, (0..30).map(|_| plug(vst3())).collect());
+    for id in 2..=5 {
+        let (mut track, mut channel) = (p.tracks[0].clone(), p.channels[0].clone());
+        (track.id, track.channel, channel.id) = (TrackId(id), Some(ChannelId(id)), ChannelId(id));
+        let mut lane = p.arrangement.lanes[0].clone();
+        lane.track = Some(TrackId(id));
+        p.tracks.push(track);
+        p.channels.push(channel);
+        p.arrangement.lanes.push(lane);
+    }
+    p.launcher.columns.clear();
+    let keys: Vec<u64> = plugin_devices(&p).iter().map(|d| d.key).collect();
+    assert_eq!(keys.len(), COUNT);
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    controller.set_plugin_info(keys.iter().map(|key| (*key, EFFECT)).collect());
+    controller.update(&p).unwrap();
+    blocks(&mut renderer, 4, 480);
+
+    let mut heard = Vec::new();
+    let mut waiting = Vec::new();
+    for key in &keys {
+        let stand = Stand::new(Behavior::Gain(1.0));
+        heard.push(Arc::clone(&stand.songs));
+        if let Err(crate::PluginNotTaken(back)) = controller.send_plugin(*key, Box::new(stand)) {
+            waiting.push((*key, back));
+        }
+    }
+    assert!(!waiting.is_empty() && waiting.len() < COUNT, "{} of {COUNT} came back", waiting.len());
+    // Each block the audio thread takes what the queue holds, so the rest fit after it.
+    let mut rounds = 0;
+    while !waiting.is_empty() {
+        blocks(&mut renderer, 1, 480);
+        let before = waiting.len();
+        let mut still = Vec::new();
+        for (key, processor) in waiting {
+            if let Err(crate::PluginNotTaken(back)) = controller.send_plugin(key, processor) {
+                still.push((key, back));
+            }
+        }
+        waiting = still;
+        assert!(waiting.len() < before, "a block made no room in the queue");
+        rounds += 1;
+        assert!(rounds <= COUNT, "the queue never emptied");
+    }
+    blocks(&mut renderer, 2, 480);
+    let silent = heard.iter().filter(|songs| songs.lock().unwrap().is_empty()).count();
+    assert_eq!(silent, 0, "{silent} of {COUNT} plug-ins were never run");
 }

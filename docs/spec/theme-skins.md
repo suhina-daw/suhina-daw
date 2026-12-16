@@ -3,7 +3,7 @@ description: Portable theme skins with SVG controls, level meter styles and mova
 read_when: theme skin, SVG controls, theme package, movable toolbar, meter style
 type: spec
 status: draft
-last_verified: 2026-12-07
+last_verified: 2026-12-16
 covers:
   - crates/ui/src/kit/platform.rs
   - crates/ui/src/kit/session_geometry.rs
@@ -494,7 +494,9 @@ page's (ADR 0031, amendment of 2026-11-15).
   `drop-target[kind="area"]`) and the slot after a chain's last device (`drop-target[kind="append"]`,
   a + on a control's fill); the browser's icons by kind (`--browser-icon-midi`,
   `--browser-icon-sample`, `--browser-icon-instrument`, `--browser-icon-effect`); the sample
-  map's kinds; the grey of a muted Arrangement clip and track header (#1393),
+  map's kinds; the control surface outlines by place (`control-surface[kind="1"]` to
+  `control-surface[kind="6"]`, `--control-surface-1` to `--control-surface-6`, red, yellow, blue,
+  green, pink and orange); the grey of a muted Arrangement clip and track header (#1393),
   `arrangement clip[muted] { background-color: var(--clip-mutedBackground); }` (`#A9A6A0`, and
   `--clip-mutedSelectedBackground`, `#BDBAB4`, with `[selected]`) and `arrangement
   track-header[muted]` (`--track-headerMutedBackground`, `#A9A6A0`, and

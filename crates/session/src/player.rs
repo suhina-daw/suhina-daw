@@ -444,13 +444,14 @@ impl Player {
         self.controller.take_recorder()
     }
 
-    /// Hands a running plug-in's audio half to the engine for the plug-in device `key`.
+    /// Hands a running plug-in's audio half to the engine for the plug-in device `key`. It
+    /// comes back when the engine's queue has no room for it yet, to be handed over again.
     pub fn send_plugin(
         &mut self,
         key: u64,
         processor: Box<dyn suhina_engine::PluginProcessor>,
-    ) -> Result<(), CommandError> {
-        self.controller.send_plugin(key, processor).map_err(CommandError::from)
+    ) -> Result<(), suhina_engine::PluginNotTaken> {
+        self.controller.send_plugin(key, processor)
     }
 }
 

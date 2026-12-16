@@ -8,11 +8,11 @@ browser suhina-studio@light aca0d05d537d3d5c
 browser-plug-ins suhina-studio@light 262333ac989edc59
 browser-search suhina-studio@light 3daffe70e7544c95
 clip-audio suhina-studio@light a3646d22fe91f624
-clip-midi suhina-studio@light 3e58805692d07227
-color-menu-saved suhina-studio@light b1d2e5b15aafa7d5
+clip-midi suhina-studio@light 050f5f6a412057a3
+color-menu-saved suhina-studio@light bd6a57919da3eb94
 color-picker suhina-studio@light 7a95abba0ea6f226
 color-picker-field suhina-studio@light 65c348c6dcd05797
-context-menu suhina-studio@light 88868e46325ff007
+context-menu suhina-studio@light 09e49127082c75ac
 control-bar-toggles suhina-studio@light ff4799511d766c4c
 count-in-menu suhina-studio@light 700f394e4c668e07
 cpu suhina-studio@light 4c3016d4095d5777
@@ -30,7 +30,7 @@ expanded-multiband suhina-studio@light 5f36a659276541b8
 expanded-reverb suhina-studio@light 0ed9df917fad89ac
 expanded-vinyl-distortion suhina-studio@light 590d9b660e68cbeb
 export-dialog suhina-studio@light a77c7b3891ce0231
-grid-menu suhina-studio@light 0a65ce73f05b84fe
+grid-menu suhina-studio@light 52b129fb8de36616
 instrument-instrument suhina-studio@light f79dc56de634ffd7
 instrument-sampler suhina-studio@light 069af48fcad01fab
 launcher suhina-studio@light e03e631f5feb26df
@@ -38,10 +38,10 @@ launcher-hover suhina-studio@light 2aa15ad23fe7922e
 launcher-scrolled suhina-studio@light 2df4d475045ea647
 launcher-selected suhina-studio@light 9e8b49477b596355
 launcher-toggles suhina-studio@light 560b75b31b79850b
-menu suhina-studio@light 24872a2139ebaf16
+menu suhina-studio@light dd5a70f30237c7ba
 missing-files suhina-studio@light e948d8c2efcc5b90
 new-theme-dialog suhina-studio@light 0e27440cbb8cb77c
-piano-roll suhina-studio@light 88e969c94ab28eaf
+piano-roll suhina-studio@light dca71969cd2c05a7
 project-dialog suhina-studio@light c43b94f2d33defd5
 quantize-menu suhina-studio@light ef342457a2135e3c
 quick-add suhina-studio@light f09955b4ec5f0b26
@@ -53,7 +53,7 @@ settings-appearance suhina-studio@light ca7b8bfd64f427bc
 settings-audio suhina-studio@light 10d85a65fd491b09
 settings-browser suhina-studio@light fd32069c663aeac3
 settings-devices suhina-studio@light e3d558199141ede0
-settings-keys suhina-studio@light c60ca9ca764f10d9
+settings-keys suhina-studio@light 7472bd3493afb7ca
 settings-launcher suhina-studio@light 5b9507d95bf7a68b
 settings-menu suhina-studio@light 17ff51365d05f4e2
 settings-midi suhina-studio@light cd1651feeecd9434

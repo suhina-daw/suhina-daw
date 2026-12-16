@@ -34,6 +34,7 @@ mod automation_fit;
 mod automation_range;
 pub mod backup;
 mod blank;
+mod capture;
 mod clip_ara;
 mod clip_audio;
 mod clip_color;
@@ -68,6 +69,7 @@ mod metronome_sounds;
 mod midi;
 mod mpe_config;
 mod named;
+mod note_expression;
 mod note_tools;
 mod notes;
 mod player;
@@ -98,6 +100,7 @@ mod zipped;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use suhina_engine::Quantization;
 use suhina_model::{Project, TrackId};
@@ -125,6 +128,7 @@ pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};
 pub use midi::{LiveInput, MidiOut, MidiSystem, RawSink, midi_commands};
 pub use mpe_config::{MpeConfig, MpeMode};
+pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
 pub use player::{OutputHandle, Player};
 pub use plugins::{device_plugin, plugin_commands};
@@ -134,8 +138,9 @@ pub use projects::{
     policy, project_commands,
 };
 pub use rack::{
-    BlockCounts, Hosted, OfflineDevice, OfflinePlugins, ParamTexts, PluginEnv, PluginProgress, PluginReport,
-    PluginStatus, ProcessGroup, Rack, START_TIMEOUT, is_instrument, plugin_group, start_offline, start_offline_device,
+    BlockCounts, Hosted, LoadedPlugin, OfflineDevice, OfflinePlugins, ParamTexts, PluginEnv, PluginProgress,
+    PluginReport, PluginStatus, ProcessGroup, Rack, START_TIMEOUT, is_instrument, plugin_group, start_offline,
+    start_offline_device,
 };
 pub use recording::{COUNT_IN_BARS, LiveTake, RECORDED_FOLDER};
 pub use relink::COLLECTED;
@@ -345,6 +350,15 @@ pub struct ControlSurfaceWindow {
     pub scenes: usize,
 }
 
+/// The window's detail area, for a controller's Detail View and Clip/Device View LEDs: whether it
+/// is open and whether it shows the track's devices rather than the clip. Window state, not saved
+/// and not an undo step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ViewState {
+    pub detail_open: bool,
+    pub detail_devices: bool,
+}
+
 /// An edit that is only a device parameter's new value, which a playing engine can take
 /// without a new graph.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -379,6 +393,9 @@ impl PreparedDawproject {
 
 pub struct Session {
     project: Project,
+    /// This open project's identity, counted from the process's first session: a reading that
+    /// must be told apart from another tab's (`project.info`), never saved.
+    identity: u64,
     source: Option<PathBuf>,
     /// Media extracted from an imported DAWproject package, which this session vouches for
     /// reading (`docs/spec/missing-files.md` › Project file boundaries).
@@ -416,10 +433,22 @@ pub struct Session {
     /// device of its chain — what controllers, mappings and agents point at. Not saved, not an
     /// undo step.
     pub(crate) selection: selection::Selection,
-    /// Window actions a command asked for (`view.detail`, `view.devices`), for the window to
-    /// run at its next frame: a surface program's buttons reach the detail area this way. Not
-    /// saved, not an undo step.
+    /// Whether the window shows the Arrangement: a surface's sequencer Play/Stop then follows
+    /// the transport, not the selected Launcher clip. Not saved, not an undo step.
+    pub(crate) arrangement_shown: bool,
+    /// The Arrangement's zoom as the window shows it: points per beat, and the selected track's
+    /// lane height in points (0 until the first frame). Not saved, not an undo step.
+    pub(crate) arrangement_zoom: (f32, f32),
+    /// The notes the MIDI inputs played since the last `clip.capture`, shared with the MIDI
+    /// layer's live input (not saved, not an undo step).
+    pub(crate) capture: Arc<capture::Capture>,
+    /// Window actions a command asked for (`view.detail`, `view.devices`, `view.clip`), for the
+    /// window to run at its next frame: a surface program's buttons reach the detail area this
+    /// way. Not saved, not an undo step.
     pub(crate) view_actions: Vec<(String, serde_json::Value)>,
+    /// What the window's detail area shows (`view.state`), for a controller's Detail View and
+    /// Clip/Device View LEDs. The window publishes it each frame; not saved, not an undo step.
+    pub(crate) view_state: ViewState,
     /// The Launcher windows control surfaces show (`surface.setWindow`), for the window to draw
     /// their outlines. Not saved, not an undo step.
     pub(crate) control_surfaces: Vec<ControlSurfaceWindow>,
@@ -458,6 +487,10 @@ const MAX_CONTROL_SURFACES: usize = 16;
 const DEVICE_FILE_OUTSIDE: &str =
     "the file is outside the project's folder and what Suhina trusts: choose it again to load it";
 
+/// The next open project's identity: starting at 1 so a missing reading is never mistaken for
+/// a real one.
+static NEXT_IDENTITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Session {
     /// A session on `project`. Its lanes, clips and scenes without an id get one, so commands can
     /// name them (ADR 0025).
@@ -467,8 +500,12 @@ impl Session {
         // A track saved without a color of its own (before tracks stored one) is given the
         // color it shows, once. Not an edit: nothing to undo.
         project.fill_track_colors();
+        // A file saved before tracks and their Launcher columns shared an order opens with the
+        // columns in track order, as the view and surface programs show them.
+        project.order_launcher_columns();
         Self {
             project,
+            identity: NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             source: None,
             imported_media: Vec::new(),
             history: history::History::default(),
@@ -486,7 +523,11 @@ impl Session {
             live: live_input::LiveInput::default(),
             take_solo: None,
             selection: selection::Selection::default(),
+            arrangement_shown: false,
+            arrangement_zoom: (0.0, 0.0),
+            capture: Arc::new(capture::Capture::default()),
             view_actions: Vec::new(),
+            view_state: ViewState::default(),
             control_surfaces: Vec::new(),
             default_input: suhina_model::InputChannels::None,
             defaulted: Vec::new(),
@@ -525,6 +566,16 @@ impl Session {
     /// Takes the window actions a command asked for, for the window to run this frame.
     pub fn take_view_actions(&mut self) -> Vec<(String, serde_json::Value)> {
         std::mem::take(&mut self.view_actions)
+    }
+
+    /// What the window's detail area shows, for a controller's view LEDs.
+    pub fn view_state(&self) -> ViewState {
+        self.view_state
+    }
+
+    /// Publishes the window's detail area for a controller's view LEDs. Not an edit.
+    pub fn set_view_state(&mut self, state: ViewState) {
+        self.view_state = state;
     }
 
     /// Sets or moves the Launcher window a control surface shows, by its id. At most
@@ -1086,6 +1137,19 @@ impl Session {
         self.selection.device_path(&self.project)
     }
 
+    /// The selected clip and its track, when one is: what the piano roll and a surface's
+    /// sequencer edit. `None` when nothing is selected, the clip is gone, or it moved to
+    /// another track.
+    pub fn selected_clip(&self) -> Option<(suhina_model::TrackId, suhina_model::ClipId)> {
+        self.selection.clip(&self.project)
+    }
+
+    /// The selected Launcher slot and its track, filled or empty: where a surface's sequencer
+    /// creates a clip when the slot has none.
+    pub fn selected_slot(&self) -> Option<(suhina_model::TrackId, usize)> {
+        self.selection.slot(&self.project).map(|(track, scene, _)| (track, scene))
+    }
+
     /// Arms `track` or disarms it; `exclusive` also disarms every other track. The playing
     /// engine hears it from its next block.
     pub(crate) fn set_armed(&mut self, track: suhina_model::TrackId, armed: bool, exclusive: bool) {
@@ -1101,6 +1165,22 @@ impl Session {
     /// The sending end of the playing engine's live-note queue, the first time it is asked for.
     pub(crate) fn take_live_input(&mut self) -> Option<suhina_engine::LiveSender> {
         self.sync.player.as_mut().and_then(Player::take_live_input)
+    }
+
+    /// The notes the MIDI inputs played since the last `clip.capture`, for the MIDI layer to fill.
+    pub(crate) fn capture_sink(&self) -> Arc<capture::Capture> {
+        Arc::clone(&self.capture)
+    }
+
+    /// Tells the session whether the window shows the Arrangement, so a surface program's
+    /// sequencer Play/Stop can follow the transport there instead of the selected clip.
+    pub fn set_arrangement_shown(&mut self, shown: bool) {
+        self.arrangement_shown = shown;
+    }
+
+    /// Tells the session the Arrangement's zoom, for a surface's Transport screens.
+    pub fn set_arrangement_zoom(&mut self, horizontal: f32, vertical: f32) {
+        self.arrangement_zoom = (horizontal, vertical);
     }
 
     /// The reading end of the playing engine's MIDI output queue, the first time it is asked
@@ -1380,6 +1460,22 @@ impl Session {
         Some((chosen.name.clone(), chosen.spec()))
     }
 
+    /// The project's plug-in devices that the rack has an instance for, in the project's order,
+    /// each with the track or channel it is on: what the trace lists as loaded plug-ins. Never
+    /// waits for a host.
+    pub fn loaded_plugins(&self) -> Vec<LoadedPlugin> {
+        suhina_engine::plugin_devices(&self.project)
+            .into_iter()
+            .filter_map(|device| {
+                let mut loaded = self.plugins.loaded(device.key)?;
+                let track = device.track.and_then(|id| self.project.track(id)).map(|track| track.name.clone());
+                let channel = || self.project.channel(device.channel).map(|channel| channel.name.clone());
+                loaded.place = track.or_else(channel).unwrap_or_default();
+                Some(loaded)
+            })
+            .collect()
+    }
+
     /// The tracks whose chain runs a plug-in bound to their audio clips (ARA), each with the
     /// first such device's index in its chain.
     pub fn ara_tracks(&self) -> Vec<(suhina_model::TrackId, usize)> {
@@ -1407,10 +1503,11 @@ impl Session {
         self.plugins.fit_editors(&keyed);
     }
 
-    /// Waits up to `timeout` until none of the project's plug-ins is still starting.
-    pub fn wait_for_plugins(&mut self, timeout: std::time::Duration) -> Vec<String> {
+    /// Waits until none of the project's plug-ins is still starting: each start answers within
+    /// its launch's timeout, and this waits for those answers rather than a clock of its own.
+    pub fn wait_for_plugins(&mut self) -> Vec<String> {
         match self.sync.player.as_mut() {
-            Some(player) => self.plugins.wait_started(&self.project, &self.audio.pool, player, timeout),
+            Some(player) => self.plugins.wait_started(&self.project, &self.audio.pool, player),
             None => Vec::new(),
         }
     }
@@ -1447,6 +1544,9 @@ impl Session {
                 suhina_model::DeviceKind::Clap { .. }
                     | suhina_model::DeviceKind::Vst3 { .. }
                     | suhina_model::DeviceKind::Vst2 { .. }
+                    | suhina_model::DeviceKind::Au { .. }
+                    | suhina_model::DeviceKind::Au3 { .. }
+                    | suhina_model::DeviceKind::Faust { .. }
             )
         });
         let Ok(param) = usize::try_from(id) else { return false };
@@ -1600,7 +1700,8 @@ impl Session {
     ) -> Result<(Self, Vec<String>), CommandError> {
         let mut imported_media = Vec::new();
         let (project, warnings) = if suhina_project_file::is_project_file(path) {
-            let project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut project = suhina_project_file::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            suhina_project_file::resolve_faust(&mut project, path.parent().unwrap_or(Path::new(".")));
             (project, Vec::new())
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) {
             let mut import = suhina_flp::import_file_with_samples(path, trusted, resolve)
@@ -1729,6 +1830,7 @@ impl Session {
         }
         let (mut project, states) = self.heard();
         suhina_project_file::rebase_audio(&mut project, &self.audio_from(), &to, &|f, a| self.loaded_path(f, a));
+        suhina_project_file::rebase_faust(&mut project, &to);
         suhina_project_file::write_file(&path, &project).map_err(|e| CommandError::new(e.0))?;
         if !copy {
             self.source = Some(path.clone());
@@ -1746,6 +1848,8 @@ impl Session {
         let states = self.plugins.known_states();
         let mut project = self.with_states(&states);
         suhina_project_file::rebase_audio(&mut project, &self.audio_from(), folder, &|f, a| self.loaded_path(f, a));
+        // Faust sources stay absolute in a backup: it lives in another folder, so a relative
+        // source would resolve against the wrong one. Saving the project makes it relative.
         project
     }
 

@@ -252,7 +252,7 @@ pub(crate) fn plugins(args: &[String]) -> Result<(), String> {
 /// How the host is asked to load the plug-in `name`: a `clap:`, `vst3:` or `test:` name as it
 /// is, else a name or id from the catalog.
 pub(crate) fn plugin_spec(library: &mut suhina_plugins::library::Library, name: &str) -> Result<String, String> {
-    if ["clap:", "vst3:", "vst2:", "test:"].iter().any(|p| name.starts_with(p)) {
+    if ["clap:", "vst3:", "vst2:", "au:", "au3:", "test:"].iter().any(|p| name.starts_with(p)) {
         return Ok(name.to_string());
     }
     let found = library.catalog().find(name).ok_or_else(|| {
@@ -295,8 +295,7 @@ pub(crate) fn project_device(
     project: &str,
     device: &str,
 ) -> Result<ProjectDevice, String> {
-    let mut projects = suhina_session::Projects::new();
-    projects.set_file_library(suhina_library::Library::new(suhina_plugins::library::settings_folder()));
+    let mut projects = crate::person_projects(suhina_plugins::library::data_folder());
     let options = suhina_session::OpenOptions { audio: false };
     let (mut session, warnings) =
         projects.open_path(Path::new(project), options).map_err(|e| e.message().to_owned())?;

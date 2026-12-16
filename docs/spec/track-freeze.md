@@ -3,7 +3,7 @@ description: Freezing a track - its device chain before the fader rendered offli
 read_when: freeze, frozen track, unfreeze, track.freeze, track.unfreeze, freeze cache, CPU load, plug-in load, unload plug-ins, render a track, frozen
 type: spec
 status: planned
-last_verified: 2026-12-06
+last_verified: 2026-12-08
 covers:
   - crates/session/tests/freeze.rs
   - crates/engine/src/freeze.rs
@@ -144,7 +144,9 @@ is derived data and never lives in the project or beside its samples
 
 ## The cache
 
-- The file is `<settings>/freeze/<key>.wav`, beside the other derived caches.
+- The file is `<settings>/freeze/<key>.wav`, beside the other derived caches. `<settings>` is the
+  folder the file library (`browser.json`) is kept in, Suhina's data folder, so a project the
+  window, the CLI or the MCP server opens finds the files any of them rendered.
 - `<key>` is a SHA-256 hash of the cache's version,
   the sample rate, whether a track with no instrument plays tones, the project the freeze renders
   as it is saved (above: the track and its channel with their

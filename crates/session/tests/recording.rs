@@ -194,6 +194,63 @@ fn a_slot_records_from_the_next_bar_and_plays_its_take_looped() {
     assert!(rig.slot_clip(0, 0).is_none());
 }
 
+/// A take committed on track 1 after it moved ahead of track 2 is not mistaken for track 2's
+/// playback at the same row: the pending resume stays with track 1 and its new clip plays on
+/// track 1's moved column, even while the old renderer still reports the old column order.
+#[test]
+fn a_committed_take_on_a_moved_track_is_not_taken_for_another_tracks_playback() {
+    let mut built = project_built();
+    built.tracks[1].content = ContentKinds { notes: true, audio: false };
+    built.tracks[1].audio_input = Default::default();
+    built.contents.push(ClipContent {
+        linked: false,
+        id: ContentId(1),
+        name: "loop".into(),
+        length: 1.0,
+        lanes: vec![ContentLane { target: None, data: LaneData::Notes(vec![Note::new(0.0, 0.25, 60, 1.0)].into()) }]
+            .into(),
+        extensions: Extensions::default(),
+        scale: None,
+    });
+    built.launcher.columns[1].slots[0].clip = Some(Clip {
+        content: ContentId(1),
+        length: 1.0,
+        loop_range: Some(LoopRange { start: 0.0, end: 1.0 }),
+        ..Clip::new(ContentId(1), 0.0, 1.0)
+    });
+    let mut rig = rig(suhina_test_support::with_ids(built));
+    rig.session.set_implicit_tones(true);
+    rig.run("track.setArm", json!({ "track": 1, "armed": true })).unwrap();
+    rig.run("launcher.setQuantization", json!({ "value": "none" })).unwrap();
+    // Track 2 plays slot 0 from old column 1, the column track 1 will occupy after moving.
+    rig.run("clip.launch", json!({ "track": 2, "scene": 0 })).unwrap();
+    rig.run("clip.record", json!({ "track": 1, "scene": 0 })).unwrap();
+    rig.render_to(BLOCK * 4, 0.0);
+    rig.live.send(LiveEvent::NoteOn { key: 64, velocity: 1.0 });
+    rig.render_to(BLOCK * 8, 0.0);
+    rig.live.send(LiveEvent::NoteOff { key: 64 });
+    rig.render_to(BLOCK * 12, 0.0);
+    rig.run("clip.launch", json!({ "track": 1, "scene": 0 })).unwrap();
+    // Move track 1 after track 2 while the old renderer has not processed the graph.
+    rig.run("track.move", json!({ "track": 1, "to": 1 })).unwrap();
+    assert_eq!(
+        rig.session.project().launcher.columns.iter().map(|column| column.track).collect::<Vec<_>>(),
+        [TrackId(2), TrackId(1)]
+    );
+    rig.settle();
+    assert!(!rig.session.is_recording(), "the take committed");
+    // Take the queued graph swaps and resume command; poll again so a resume sent before the
+    // graph with the new clip was swapped reaches it.
+    rig.render_to(rig.position + BLOCK * 32, 0.0);
+    rig.session.poll_recording();
+    rig.render_to(rig.position + BLOCK * 32, 0.0);
+    let state = rig.run("launcher.state", json!({})).unwrap();
+    let tracks = state["tracks"].as_array().unwrap();
+    assert_eq!(tracks[0]["track"], json!(2));
+    assert_eq!(tracks[1]["track"], json!(1));
+    assert_eq!(tracks[1]["playing"]["scene"], json!(0), "track 1's new take plays on its moved column");
+}
+
 #[test]
 fn the_arrangement_records_after_the_count_in() {
     let mut rig = rig(project());
@@ -345,6 +402,7 @@ fn a_full_command_queue_does_not_leave_the_arrangement_silent() {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     };
     built.contents.push(ClipContent {
         linked: false,

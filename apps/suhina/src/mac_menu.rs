@@ -44,12 +44,12 @@ enum Line {
 pub fn install(menus: &[menus::Menu], ctx: eframe::egui::Context) -> Option<MacMenu> {
     let picked = Arc::new(Mutex::new(Vec::new()));
     let queue = Arc::clone(&picked);
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if let Ok(mut queue) = queue.lock() {
             queue.push(event.id);
         }
         ctx.request_repaint();
-    }));
+    })));
     build(menus, picked)
 }
 

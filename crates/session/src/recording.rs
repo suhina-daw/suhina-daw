@@ -152,8 +152,8 @@ pub(crate) struct Recording {
     /// A copy for `record.state` readings, cleared once the window's frame has let every
     /// surface program read it; a notice made after that look stays for the next one.
     surface_notices: Vec<String>,
-    /// Slots whose new clip should play: column, slot, the clock beat it started at, until when.
-    resumes: Vec<(usize, usize, f64, Instant)>,
+    /// Slots whose new clip should play: track, slot, the clock beat it started at, until when.
+    resumes: Vec<(TrackId, usize, f64, Instant)>,
 }
 
 impl Recording {
@@ -361,9 +361,7 @@ impl Session {
         // take replaces what it covers, so an old clip there is not heard under it.
         if matches!(target, Target::Arrangement) {
             for &track in tracks {
-                if let Some(column) = self.project.launcher.columns.iter().position(|c| c.track == track) {
-                    player.send(LaunchCommand::RecordArrangement { column, on: true })?;
-                }
+                player.send(LaunchCommand::RecordArrangementOnTrack { track, on: true })?;
             }
         }
         if !running {
@@ -605,16 +603,19 @@ impl Session {
     /// beat, until it does.
     fn resume_slots(&mut self, now_clock: f64) {
         let resumes = std::mem::take(&mut self.live.recording.resumes);
-        let Some(player) = self.sync.player.as_mut() else { return };
-        for (column, slot, at, until) in resumes {
+        if self.sync.player.is_none() {
+            return;
+        }
+        for (track, slot, at, until) in resumes {
+            let Some(player) = self.sync.player.as_mut() else { return };
             let monitor = player.monitor();
-            let playing = monitor.column(column).and_then(|c| c.playing) == Some(slot);
+            let playing = monitor.track_status(track).and_then(|column| column.status.playing) == Some(slot);
             if playing || !monitor.running() || Instant::now() > until {
                 continue;
             }
             let elapsed = (now_clock - at).max(0.0);
-            if player.send(LaunchCommand::ResumeColumn { column, slot: Some(slot), elapsed_beats: elapsed }).is_ok() {
-                self.live.recording.resumes.push((column, slot, at, until));
+            if player.send(LaunchCommand::ResumeTrack { track, slot: Some(slot), elapsed_beats: elapsed }).is_ok() {
+                self.live.recording.resumes.push((track, slot, at, until));
             }
         }
     }
@@ -711,7 +712,7 @@ impl Session {
                     {
                         clip.loop_range = Some(LoopRange { start: 0.0, end: length });
                     }
-                    placed_slot = Some((column, row));
+                    placed_slot = Some((take.track, row));
                 }
                 Target::Sampler { .. } => return Err("sampler take must be committed as a source".into()),
                 Target::Arrangement => {
@@ -732,10 +733,10 @@ impl Session {
         self.push_undo(before);
         self.update_player(None)?;
         self.send_armed();
-        if let (Some((column, row)), true) = (placed_slot, take.play) {
+        if let (Some((track, row)), true) = (placed_slot, take.play) {
             let at = end;
             if now_clock >= at - 1e-6 {
-                self.live.recording.resumes.push((column, row, at, Instant::now() + RESUME_FOR));
+                self.live.recording.resumes.push((track, row, at, Instant::now() + RESUME_FOR));
             }
         }
         Ok(())
@@ -1064,6 +1065,7 @@ fn notes_in<'a>(played: impl IntoIterator<Item = (&'a RecordedNote, f64)>, lengt
                 channel: 0,
                 muted: false,
                 velocity_range: 0,
+                expression: None,
             });
         }
     };
@@ -1191,17 +1193,17 @@ pub(crate) fn record_arrangement(session: &mut Session, params: &Value) -> Resul
         session.live.recording.arrangement = false;
         session.send_ends();
         // The tracks that recorded into the arrangement play it again.
-        let columns: Vec<usize> = session
+        let tracks: Vec<TrackId> = session
             .live
             .recording
             .takes
             .iter()
             .filter(|t| matches!(t.target, Target::Arrangement))
-            .filter_map(|t| session.project.launcher.columns.iter().position(|c| c.track == t.track))
+            .map(|t| t.track)
             .collect();
         if let Some(player) = session.sync.player.as_mut() {
-            for column in columns {
-                let _ = player.send(LaunchCommand::RecordArrangement { column, on: false });
+            for track in tracks {
+                let _ = player.send(LaunchCommand::RecordArrangementOnTrack { track, on: false });
             }
         }
         return Ok(json!({ "recording": false, "ended": ended }));

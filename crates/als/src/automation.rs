@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 
 use roxmltree::Node;
 use suhina_model::automation::{self, Curve, MAX_VOLUME, MUTE, PAN, VOLUME};
-use suhina_model::{AutomationLane, AutomationPoint, Channel, Device, DeviceParam, MACROS};
+use suhina_model::{AutomationLane, AutomationPoint, Channel, Device, DeviceKind, DeviceParam, Extension, MACROS};
 
 use crate::devices::{self, Stored};
-use crate::{MAX_ENVELOPE_EVENTS, Reader, SEND_OFF, child, parse_number, path, value};
+use crate::{MAX_ENVELOPE_EVENTS, Reader, SEND_OFF, child, number, parse_number, path, value};
 
 /// The time of an envelope's default event, before everything.
 const BEFORE_EVERYTHING: f64 = -63_072_000.0;
@@ -21,6 +21,11 @@ const BEFORE_EVERYTHING: f64 = -63_072_000.0;
 /// [`MAX_ENVELOPE_EVENTS`]): a million is about 64 MB while they wait to become lanes, and far more
 /// than a song holds.
 pub(crate) const MAX_TRACK_EVENTS: usize = 1_000_000;
+
+/// The extension that marks a plug-in device whose lanes name parameters by the ids the file
+/// gave, with a line of id, tab and the plug-in's name for each: on another plug-in that stands in
+/// for it the session plays only the lanes of parameters it has too.
+const PARAMETER_IDS: &str = "ParameterIds";
 
 /// One point of an envelope.
 #[derive(Clone, Copy)]
@@ -166,6 +171,11 @@ impl Reader {
         }
     }
 
+    /// Whether the current track has an envelope on the parameter `element`.
+    pub(crate) fn is_automated(&self, element: Node) -> bool {
+        target_id(element).is_some_and(|id| self.envelopes.contains_key(id))
+    }
+
     /// The lanes of a built-in device's parameters, from the envelopes on the Live device `node`
     /// it was read from, each point converted as the device's value is. An envelope that drives
     /// none of the device's parameters (its on/off switch, one that is not mapped) is left for
@@ -176,12 +186,23 @@ impl Reader {
             .filter(|n| n.has_tag_name("AutomationTarget"))
             .filter_map(|t| Some((t.attribute("Id")?.to_string(), t.parent_element()?)))
             .filter(|(id, _)| self.envelopes.contains_key(id))
+            .filter(|(_, element)| !(element.parent() == Some(node) && element.has_tag_name("On")))
             .collect();
+        // A sampler's lanes that act on each other stay in the warning.
+        let interacting = if devices::plays_in_sampler(node) {
+            let automated: Vec<(Node, Stored)> = targets
+                .iter()
+                .filter_map(|(id, element)| Some((child(*element, "Manual")?, self.envelopes.get(id)?.first()?.value)))
+                .collect();
+            devices::interacting(node, &automated)
+        } else {
+            HashSet::new()
+        };
         for (id, element) in targets {
-            if element.parent() == Some(node) && element.has_tag_name("On") {
+            let Some(manual) = child(element, "Manual") else { continue };
+            if interacting.contains(&manual.id()) {
                 continue;
             }
-            let Some(manual) = child(element, "Manual") else { continue };
             let Some(events) = self.envelopes.remove(&id) else { continue };
             let stored: Vec<Stored> = events.iter().map(|e| e.value).collect();
             match devices::automated(node, manual, &stored) {
@@ -240,6 +261,50 @@ impl Reader {
         }
     }
 
+    /// The lanes of a hosted plug-in's parameters, by the plug-in's own parameter ids, from the
+    /// envelopes on the `PluginDevice` `node`'s `ParameterList` (`docs/spec/als-format.md` ›
+    /// Automation › Plug-in parameters). A lane holds the normalized value, 0 to 1. A VST2
+    /// parameter's points are that; a VST3 parameter's are its plain value, which is the same
+    /// only when its range is 0 to 1: only the plug-in can convert another range, so such an
+    /// envelope is left for the track's warning, as is one of a parameter without an id.
+    pub(crate) fn plugin_lanes(&mut self, node: Node, device: &mut Device, who: &str) {
+        let Some(list) = child(node, "ParameterList") else { return };
+        let mut ids = String::new();
+        for slot in list.children().filter(|n| n.has_tag_name("PluginFloatParameter")) {
+            let Some(parameter) = child(slot, "ParameterValue") else { continue };
+            let Some(target) = target_id(parameter).filter(|id| self.envelopes.contains_key(*id)) else { continue };
+            let Some(id) = value(slot, &["ParameterId"]).and_then(|v| v.trim().parse::<u32>().ok()) else { continue };
+            let normalized = match device.kind {
+                DeviceKind::Vst2 { .. } => true,
+                _ => range(parameter) == Some((0.0, 1.0)),
+            };
+            let param = id.to_string();
+            if !normalized || device.automation.iter().any(|lane| lane.param == param) {
+                continue;
+            }
+            let Some(events) = self.envelopes.remove(target) else { continue };
+            let values: Vec<Option<f64>> = events
+                .iter()
+                .map(|e| match e.value {
+                    Stored::Number(value) => Some(value.clamp(0.0, 1.0)),
+                    Stored::Flag(_) => None,
+                })
+                .collect();
+            if let Some(lane) = self.lane(who, &param, &events, &values) {
+                device.automation.push(lane);
+                let name = value(slot, &["ParameterName"]).unwrap_or_default().replace(char::is_control, " ");
+                ids.push_str(&format!("{param}\t{name}\n"));
+            }
+        }
+        if !ids.is_empty() {
+            device.extensions.0.push(Extension {
+                format: "als".into(),
+                key: PARAMETER_IDS.into(),
+                data: ids.into_bytes(),
+            });
+        }
+    }
+
     /// The device group's `macro.1` … `macro.8` lanes, from the envelopes on the rack's first
     /// eight `MacroControls`, as their values: position / 127.
     pub(crate) fn macro_lanes(&mut self, rack: Node, device: &mut Device, who: &str) {
@@ -288,12 +353,42 @@ impl Reader {
     }
 }
 
+/// The range a plug-in's parameter (`ParameterValue`) is stored in.
+fn range(parameter: Node) -> Option<(f64, f64)> {
+    let limit = |name| number(parameter, &["MidiControllerRange", name]);
+    Some((limit("Min")?, limit("Max")?))
+}
+
+/// What the parameter `element` of the `PluginDevice` `device` is, for a warning: by the names
+/// the file has, and with its range when that is why it has no lane.
+fn describe_plugin(device: Node, element: Node) -> String {
+    let info = path(device, &["PluginDesc"]).and_then(|d| d.children().find(Node::is_element));
+    let plugin = info
+        .and_then(|i| value(i, &["Name"]).or_else(|| value(i, &["PlugName"])))
+        .filter(|n| !n.is_empty())
+        .unwrap_or("a plug-in");
+    if element.has_tag_name("On") {
+        return format!("{plugin}'s on/off switch");
+    }
+    let name = element
+        .parent()
+        .and_then(|slot| value(slot, &["ParameterName"]))
+        .filter(|n| !n.is_empty())
+        .unwrap_or("parameter");
+    match range(element) {
+        Some((min, max)) if (min, max) != (0.0, 1.0) => {
+            format!("{plugin}'s {name} (in the plug-in's own range, {min} to {max})")
+        }
+        _ => format!("{plugin}'s {name}"),
+    }
+}
+
 /// What the parameter `element` is, for a warning.
 fn describe(element: Node) -> String {
     let device = element.ancestors().skip(1).find(|n| n.parent().is_some_and(|p| p.has_tag_name("Devices")));
     match (element.tag_name().name(), device) {
         ("Send", _) => "a send".to_string(),
-        (_, Some(d)) if d.has_tag_name("PluginDevice") => "a plug-in's parameter".to_string(),
+        (_, Some(d)) if d.has_tag_name("PluginDevice") => describe_plugin(d, element),
         ("On", Some(d)) => format!("{}'s on/off switch", d.tag_name().name()),
         (name, Some(d)) => format!("{} {name}", d.tag_name().name()),
         (name, None) => name.to_string(),

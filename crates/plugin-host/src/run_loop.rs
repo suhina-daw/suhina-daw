@@ -9,6 +9,16 @@
 
 use std::time::{Duration, Instant};
 
+/// Serves one short turn of the main run loop while a plug-in's asynchronous answer is waited
+/// for. macOS delivers AUv3 instantiation and view-controller completions through it.
+#[cfg(target_os = "macos")]
+pub(crate) fn pump_main() {
+    let date = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.001);
+    // SAFETY: the default mode is one of Foundation's static run-loop modes.
+    let mode = unsafe { objc2_foundation::NSDefaultRunLoopMode };
+    objc2_foundation::NSRunLoop::mainRunLoop().runMode_beforeDate(mode, &date);
+}
+
 /// Timers registered by a plug-in, each with its period and when it is next due.
 pub(crate) struct Timers<K> {
     list: Vec<(K, Duration, Instant)>,

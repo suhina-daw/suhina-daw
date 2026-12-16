@@ -386,9 +386,23 @@ impl Renderer {
                 .map(|e| position + (e.end - time))
                 .max()
         };
+        let (curves, map) = (graph.curves.as_slice(), &*graph.tempo);
         for (index, chain) in graph.chains.iter_mut().enumerate() {
             let bus = u32::try_from(index + 1).unwrap_or(u32::MAX);
             chain.follow_arranged(0, |key| wanted(bus, key));
+            // A note sounding on an MPE member channel follows its curves in the new graph, from
+            // where they are now (an edit to the points is heard at once).
+            for key in 0..=127u8 {
+                if !chain.mpe.sounds(key) {
+                    continue;
+                }
+                let note = started
+                    .iter()
+                    .rfind(|e| e.bus == bus && e.key == key && e.end > time && !launcher.overrides(e.column));
+                if let Some(curve) = note.and_then(|e| e.curve_at(time, position)) {
+                    chain.rebind_curve(0, position, key, crate::chain::mpe::StartCurve { curve, list: curves, map });
+                }
+            }
         }
         for voice in voices.iter_mut().filter(|v| v.active && v.arranged) {
             match wanted(voice.bus, voice.key) {
@@ -512,6 +526,13 @@ impl Renderer {
                     };
                     voice.gain_left = left * voice.velocity;
                     voice.gain_right = right * voice.velocity;
+                    // A track move changes the column Stop releases the voice through.
+                    voice.column = self
+                        .graph
+                        .launcher
+                        .column_of_track(TrackId(voice.track))
+                        .and_then(|i| u32::try_from(i).ok())
+                        .unwrap_or(crate::NO_COLUMN);
                 }
                 None => voice.active = false,
             }
@@ -710,7 +731,14 @@ impl Taken {
     fn take_graph(&mut self, graph: &mut Graph) {
         for chain in &mut graph.chains {
             for slot in chain.plugin_slots() {
-                self.info.insert(slot.key, PluginSlotInfo { instrument: slot.instrument, latency: slot.latency });
+                self.info.insert(
+                    slot.key,
+                    PluginSlotInfo {
+                        instrument: slot.instrument,
+                        note_instances: slot.note_instances,
+                        latency: slot.latency,
+                    },
+                );
                 if let Some(processor) = slot.processor.take() {
                     self.processors.insert(slot.key, processor);
                 }
@@ -989,11 +1017,16 @@ impl Controller {
 
     /// Sends the running plug-in `processor` for the plug-in device `key` to the audio thread:
     /// it plays from the next block in which a graph has its slot, replacing any processor
-    /// there (a restarted plug-in replaces its crashed one). Fails if the queue is full.
-    pub fn send_plugin(&mut self, key: u64, processor: Box<dyn PluginProcessor>) -> Result<(), crate::ControlError> {
+    /// there (a restarted plug-in replaces its crashed one). When the queue is full (it holds
+    /// `PLUGIN_QUEUE`, and the audio thread empties it block by block) the processor comes
+    /// back, to be sent again later: a full queue passes, and the plug-in runs meanwhile.
+    pub fn send_plugin(&mut self, key: u64, processor: Box<dyn PluginProcessor>) -> Result<(), crate::PluginNotTaken> {
         let updater = &mut self.updater;
         updater.collect();
-        updater.plugins.push((key, processor)).map_err(|_| crate::ControlError::Full("plug-ins"))
+        updater
+            .plugins
+            .push((key, processor))
+            .map_err(|rtrb::PushError::Full((_, processor))| crate::PluginNotTaken(processor))
     }
 
     /// Drops processors the audio thread has given back (replaced, or of removed devices), and

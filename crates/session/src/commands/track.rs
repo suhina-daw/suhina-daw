@@ -421,6 +421,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 ParamType::Path(PathKind::File),
                 "a data-only .sd AudioEffect graph to add to the new audio track",
             ),
+            optional(
+                "faust",
+                ParamType::Path(PathKind::File),
+                "a Faust .dsp effect or instrument for the new track; an instrument makes it a MIDI track",
+            ),
             optional("sample", ParamType::Path(PathKind::File), "audio file for the SDK graph resource named sample"),
             optional("voice", ParamType::Integer, "which voice of a preset bank, from 1"),
         ],
@@ -1405,6 +1410,13 @@ fn unfreeze(session: &mut Session, params: &Value) -> Result<Value, CommandError
 
 fn stop_track(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let column = column_index(session.project(), params)?;
-    send(session, LaunchCommand::StopColumn { column })?;
+    let track = session
+        .project()
+        .launcher
+        .columns
+        .get(column)
+        .map(|column| column.track)
+        .ok_or("the track has no clip slots")?;
+    send(session, LaunchCommand::StopTrack { track })?;
     Ok(json!({ "queued": "stop" }))
 }

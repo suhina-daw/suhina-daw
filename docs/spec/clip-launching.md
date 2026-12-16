@@ -3,7 +3,7 @@ description: How launching clips and scenes behaves: quantisation, stop buttons,
 read_when: clip launching, scenes, launch quantisation, stop, launcher view, launcher commands, fades on launched clips, follow actions, launch modes, gate, toggle, repeat, legato, per-clip quantisation, launch keys, MIDI notes, mappings, mapping.add
 type: spec
 status: current
-last_verified: 2026-11-29
+last_verified: 2026-12-16
 covers:
   - crates/engine/src/launcher.rs
   - crates/engine/src/follow.rs
@@ -101,6 +101,20 @@ decides something the sources do not settle, the text says so (**Suhina:**).
    the Arrangement view dims a lane whose track plays launched clips, and its ruler shows a
    **Back to arrangement** icon at its right end while any lane is dimmed; clicking it runs
    `launcher.backToArrangement`.
+
+## Tracks and columns
+
+Launcher columns follow the project's track order. Moving, grouping, folding, ungrouping, adding,
+duplicating or pasting tracks keeps each column with its track, a new column takes its track's
+place, and undo and redo restore both orders together. Return tracks have no columns. A project
+file whose columns were saved in another order opens with them in track order.
+
+While playing, a track's launched clip, queued launch or stop, fade, override of the arrangement,
+arrangement recording and prepared stretched voice stay with the track when its column moves.
+Slots still follow their scene rows when scenes are inserted or deleted. The engine's monitor
+publishes every column with its track's stable id, so feedback and output restoration keep a
+column's playback and queued work on its track even before a move's graph swap reaches the audio
+thread.
 
 ## Editing scenes
 
@@ -219,7 +233,8 @@ an accessibility tool) is a press.
    scene has no release, and launching it again relaunches its row. Legato and the clip's
    quantisation apply. **(hypothesis)**
 5. **Another launch in the column.** A held gate or repeat clip that another launch replaces
-   (another slot, or a scene) no longer listens for its release.
+   (another slot, or a scene) no longer listens for its release. A held slot follows its scene
+   row when a scene is inserted or deleted above it while it is held.
 
 **Commands.** `clip.setLaunchMode {track, scene, mode}` (trigger, gate, toggle, repeat),
 `clip.setLegato {track, scene, on}` and `clip.setQuantization {track, scene, value}` (global,

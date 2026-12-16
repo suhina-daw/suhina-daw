@@ -357,8 +357,9 @@ impl SuhinaMcp {
         let output = self.audio_output;
         let result = self
             .with_projects(move |projects| {
-                // Opened as the window and the CLI open it; its audio is decoded, trusted as they
-                // trust it, when the server plays it (#764 › 3).
+                // Opened as the window and the CLI open it (#764 › 3); its audio is decoded when
+                // the server plays it, and outside the project's folder only what the person
+                // chose is read (`docs/spec/missing-files.md` › Project file boundaries).
                 let options = suhina_session::OpenOptions { audio: output };
                 let (opened, mut warnings) = projects.open_path(&path, options).map_err(String::from)?;
                 let id = projects.add(opened, None).map_err(String::from)?;
