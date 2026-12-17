@@ -29,9 +29,12 @@ impl Curve {
     /// An asymmetric version: the negative half limits earlier, at `-1 / (1 + bias)`, which
     /// adds even harmonics (and a DC offset the caller removes). Both halves start with slope
     /// 1 and the curve always rises. `bias` from 0 (symmetric) to 1; other values are limited
-    /// to that range.
+    /// to that range. Non-finite input gives 0.
     #[inline]
     pub fn asymmetric(self, v: f64, bias: f64) -> f64 {
+        if !v.is_finite() {
+            return 0.0;
+        }
         let k = 1.0 + if bias.is_finite() { bias.clamp(0.0, 1.0) } else { 0.0 };
         if v >= 0.0 {
             self.apply(v)

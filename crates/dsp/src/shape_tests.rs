@@ -30,7 +30,9 @@ fn small_values_pass_and_large_ones_are_limited() {
         assert!((curve.apply(0.001) - 0.001).abs() < 1e-9);
         assert!(curve.apply(100.0) <= 1.0 && curve.apply(-100.0) >= -1.0);
         assert_eq!(curve.apply(f64::NAN), 0.0);
+        assert_eq!(curve.asymmetric(f64::NAN, 1.0), 0.0);
         assert_eq!(curve.asymmetric(f64::INFINITY, 1.0), 0.0);
+        assert_eq!(curve.asymmetric(f64::NEG_INFINITY, 1.0), 0.0);
         // The asymmetric curve always rises, and its negative half stops at -1 / (1 + bias).
         let values: Vec<f64> = (-400..=400).map(|i| curve.asymmetric(f64::from(i) * 0.05, 0.5)).collect();
         assert!(values.windows(2).all(|w| w[1] >= w[0]), "{curve:?}");

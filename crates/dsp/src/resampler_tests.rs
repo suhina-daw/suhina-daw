@@ -91,6 +91,7 @@ fn a_flushed_stream_stops_at_the_inputs_end() {
     for (from, to, frames) in [
         (8_000.0, 384_000.0, 0),
         (8_000.0, 384_000.0, 1_000),
+        (8_000.0, 196_000.0, 2),
         (48_000.0, 192_000.0, 1_024),
         (44_100.0, 48_000.0, 1_000),
         (96_000.0, 44_100.0, 1),
@@ -346,6 +347,23 @@ fn extreme_finite_rates_still_convert_and_stay_audible() {
     assert_eq!(done.consumed, input.len());
     assert_eq!(done.written, 1);
     assert!(out[0] > 0.1 && out[0].is_finite(), "{}", out[0]);
+}
+
+#[test]
+fn a_non_finite_derived_ratio_never_makes_a_nan_timestamp() {
+    let mut empty = Resampler::new(1e308, 1e-9);
+    let mut out = [0.0f64; 8];
+    assert_eq!(empty.process_partial(&[], &mut out), Processed { consumed: 0, written: 0 });
+    assert_eq!(empty.process(&[], &mut out), 0);
+    assert_eq!(empty.flush(&mut out), 0);
+
+    let mut line = Resampler::new(1e308, 1e-9);
+    let input = [0.25f64; 30];
+    let done = line.process_partial(&input, &mut out);
+    assert_eq!(done.consumed, input.len());
+    assert_eq!(done.written, 1);
+    assert!(out[0].is_finite());
+    assert_eq!(line.flush(&mut out), 0);
 }
 
 #[test]

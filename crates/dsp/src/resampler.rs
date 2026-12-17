@@ -35,8 +35,7 @@ pub struct Processed {
 pub struct Resampler {
     from: f64,
     to: f64,
-    /// `from / to`: input frames per output frame, worked out once so a huge rate pair does
-    /// not overflow the product `produced * from` before dividing.
+    /// `from / to`: fallback input frames per output frame when `produced * from` overflows.
     ratio: f64,
     /// `PHASES` rows of `TAPS` taps: `table[phase * TAPS + tap]`.
     table: Box<[f64]>,
@@ -44,8 +43,8 @@ pub struct Resampler {
     history: Box<[f64]>,
     /// How many input frames were fed in total.
     fed: usize,
-    /// How many output frames were produced in total; the next output's input time is
-    /// `produced * ratio` input frames from the stream's start.
+    /// How many output frames were produced in total; the next output's input time is given by
+    /// [`Self::input_time`].
     produced: f64,
     /// Whether [`Resampler::flush`] has begun feeding the silence after the stream's end.
     flushing: bool,
@@ -195,10 +194,18 @@ impl Resampler {
         written
     }
 
+    /// Input time of output frame `produced`. Multiplying before dividing keeps an exact
+    /// endpoint exact; when that product overflows, the precomputed ratio avoids overflow.
+    #[inline]
+    fn input_time(&self, produced: f64) -> f64 {
+        let scaled = produced * self.from;
+        if scaled.is_finite() { scaled / self.to } else { produced * self.ratio }
+    }
+
     /// Whether the next output frame's time is at or past the end of the input stream.
     #[inline]
     fn at_stream_end(&self) -> bool {
-        self.flushing && self.produced * self.ratio >= self.flush_end as f64
+        self.flushing && self.input_time(self.produced) >= self.flush_end as f64
     }
 
     /// Writes the outputs whose input window is complete, from `produced` on, into `output`
@@ -214,7 +221,7 @@ impl Resampler {
             if self.at_stream_end() {
                 break;
             }
-            let t = self.produced * self.ratio;
+            let t = self.input_time(self.produced);
             let center = (t + 0.5).floor();
             if center > bound {
                 break;
@@ -247,7 +254,7 @@ impl Resampler {
         let mut frames = 0usize;
         loop {
             loop {
-                let t = produced * self.ratio;
+                let t = self.input_time(produced);
                 let center = (t + 0.5).floor();
                 let bound = fed as f64 - (HALF_TAPS + 1) as f64;
                 if center > bound {
