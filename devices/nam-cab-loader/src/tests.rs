@@ -318,6 +318,10 @@ fn an_ir_with_an_unsupported_rate_or_channel_count_is_refused() {
         let error = super::ir::read_bytes(&wav, 48_000).expect_err("a bad rate is refused");
         assert!(error.contains("sample rate"), "rate {rate}: {error}");
     }
+    // A supported boundary rate passes Hound and the loader's rate guard, then fails on
+    // the fixture's 8-bit format rather than on its rate.
+    let boundary = super::ir::read_bytes(&pcm8_wav(8_000), 48_000).expect_err("8-bit is unsupported");
+    assert!(boundary.contains("wav format"), "{boundary}");
     // A tiny header declaring many channels and frames must be refused before it allocates
     // samples from those header fields.
     const CHANNELS: u16 = 4_096;
