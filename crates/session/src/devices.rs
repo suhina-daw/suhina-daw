@@ -5,6 +5,8 @@
 //! switching them, and setting their parameters. Each edit is one undo step, and a playing
 //! engine hears it at once: a chain that keeps its devices keeps playing (held notes, tails).
 
+use std::path::{Path, PathBuf};
+
 use serde_json::{Value, json};
 use suhina_device_api::{DeviceInfo, ParamKind, Role, Unit};
 use suhina_engine::param_id;
@@ -658,10 +660,13 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
     });
     // The dials a controller's knobs take, in the device's compact panel, with the page and
     // operator the panel shows (the hidden parameters) and the current model; a generated panel
-    // follows its parameter order.
+    // follows its parameter order. A device with a persisted parameter map uses its enabled
+    // parameters in their mapped order instead.
+    let map_state = device.parameter_map_state();
+    let parameter_map = map_state.as_ref().map(|state| state.current.clone());
     let dials = info.map(|info| {
         let values: Vec<(String, f64)> = device.params.iter().map(|p| (p.id.clone(), p.value)).collect();
-        suhina_device_registry::dials_with(&info.id, &values)
+        suhina_device_registry::dials_with_map(&info.id, &values, parameter_map.as_deref())
     });
     // The panel's switches and lists, which a controller's encoders can turn too: a dial's own
     // panel draws a knob, but a switch is still a control the Launchkey's Plugin mode reaches.
@@ -704,6 +709,21 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
     });
     if let Some(points) = device.sample_slices() {
         value["sample_slices"] = json!(points);
+    }
+    if let Some(state) = &map_state {
+        value["parameter_map"] = json!(state.current);
+        if let Some(active) = &state.active {
+            value["parameter_map_active"] = json!(active);
+        }
+        if !state.configs.is_empty() {
+            value["parameter_map_configs"] = json!(
+                state
+                    .configs
+                    .iter()
+                    .map(|(name, parameters)| json!({ "name": name, "parameters": parameters }))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
     if let Some(edits) = device.sample_edit_data().and_then(suhina_device_api::sample_edits::SampleEdits::decode) {
         value["sample_edits"] = json!({"version":1,"pins":edits.pins(),"suppressed":edits.suppressed()});
@@ -1078,11 +1098,14 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
             Some(state_text)
         }
     };
-    let device = Device {
+    let mut device = Device {
         params: params_of_preset,
         state: state.as_deref().map(|state| state.as_bytes().into()),
         ..Device::new(&*info.name, DeviceKind::Builtin(info.id.to_string()))
     };
+    if let Some(base) = session.library_base().map(Path::to_path_buf) {
+        load_parameter_maps_from_disk(&base, &mut device);
+    }
     let with_file_result = |mut out: Value| {
         if let Some(missing) = &file_missing {
             out["file_missing"] = json!(missing);
@@ -2407,6 +2430,186 @@ pub(crate) fn set_params(session: &mut Session, params: &Value) -> Result<Value,
     }
     session.sync.param_edits = if new_graph { Vec::new() } else { messages };
     Ok(json!({ "params": set }))
+}
+
+const PARAMETER_MAPS_FOLDER: &str = "Parameter Maps";
+const PARAMETER_MAPS_VERSION: u64 = 1;
+const MAX_PARAMETER_MAPS_BYTES: usize = 512 * 1024;
+
+fn parameter_maps_path(base: &Path, id: &str) -> PathBuf {
+    base.join(PARAMETER_MAPS_FOLDER).join(format!("{id}.json"))
+}
+
+/// Reads a device's named parameter-map configurations from its JSON file. `None` when the file
+/// is missing or not a valid version-1 parameter-map file for this device.
+fn read_parameter_maps_file(path: &Path, id: &str, candidates: &[String]) -> Option<Vec<(String, Vec<String>)>> {
+    let bytes = suhina_fs::read_plain(path, MAX_PARAMETER_MAPS_BYTES).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    if value.get("version")?.as_u64()? != PARAMETER_MAPS_VERSION || value.get("device")?.as_str()? != id {
+        return None;
+    }
+    let maps = value.get("maps")?.as_array()?;
+    let mut configs: Vec<(String, Vec<String>)> = Vec::new();
+    for map in maps {
+        if configs.len() >= suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+            break;
+        }
+        let Some(name) = map.get("name").and_then(Value::as_str) else { continue };
+        if suhina_model::validate_parameter_map_name(name).is_err() || configs.iter().any(|(saved, _)| saved == name) {
+            continue;
+        }
+        let Some(parameters) = map.get("parameters").and_then(Value::as_array) else { continue };
+        let Some(ids) =
+            parameters.iter().map(|parameter| parameter.as_str().map(str::to_owned)).collect::<Option<Vec<String>>>()
+        else {
+            continue;
+        };
+        configs.push((name.to_owned(), suhina_device_registry::mapped_dials(candidates, &ids)));
+    }
+    Some(configs)
+}
+
+fn write_parameter_maps_file(base: &Path, id: &str, configs: &[(String, Vec<String>)]) -> Result<(), CommandError> {
+    let folder = base.join(PARAMETER_MAPS_FOLDER);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let maps: Vec<Value> =
+        configs.iter().map(|(name, parameters)| json!({ "name": name, "parameters": parameters })).collect();
+    let mut text = serde_json::to_string_pretty(&json!({
+        "version": PARAMETER_MAPS_VERSION,
+        "device": id,
+        "maps": maps,
+    }))
+    .map_err(|e| CommandError::new(e.to_string()))?;
+    text.push('\n');
+    let path = parameter_maps_path(base, id);
+    suhina_fs::write_atomic(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(())
+}
+
+fn load_parameter_maps_from_disk(base: &Path, device: &mut Device) {
+    let DeviceKind::Builtin(id) = &device.kind else { return };
+    if !suhina_device_registry::parameter_map_supported(id) {
+        return;
+    }
+    let id = id.clone();
+    let candidates = suhina_device_registry::dial_candidates(&id);
+    let path = parameter_maps_path(base, &id);
+    let Some(configs) = read_parameter_maps_file(&path, &id, &candidates) else { return };
+    let _ = device.replace_parameter_map_configs(configs, &candidates);
+}
+
+/// Loads every device's named custom-dial map configurations from the library's JSON files,
+/// replacing the named configuration list while keeping each device's current map.
+pub(crate) fn sync_parameter_maps(session: &mut Session) {
+    let Some(base) = session.library_base().map(Path::to_path_buf) else { return };
+    for channel in &mut session.project.channels {
+        suhina_model::visit_devices_mut(&mut channel.devices, &mut |device| {
+            load_parameter_maps_from_disk(&base, device)
+        });
+    }
+}
+
+/// `device.setParameterMap`: replaces a built-in device's controller-dial map with the enabled
+/// parameter ids in `parameters`, in that order. A parameter left out is disabled; ids are
+/// validated against that device's dial candidates and duplicates are refused.
+pub(crate) fn set_parameter_map(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let requested = Args::new(params).texts("parameters", suhina_model::MAX_PARAMETER_MAP)?;
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
+    let id = id.clone();
+    if !suhina_device_registry::parameter_map_supported(&id) {
+        return Err(format!("{} has no parameter map yet", device.name).into());
+    }
+    let candidates = suhina_device_registry::dial_candidates(&id);
+    let mut mapped: Vec<String> = Vec::with_capacity(requested.len());
+    for parameter in requested {
+        if !candidates.iter().any(|candidate| candidate == parameter) {
+            return Err(format!("{parameter:?} is not a controller dial of {}", device.name).into());
+        }
+        if mapped.iter().any(|seen| seen == parameter) {
+            return Err(format!("{parameter:?} appears twice in the parameter map").into());
+        }
+        mapped.push(parameter.to_owned());
+    }
+    device.set_parameter_map(&mapped)?;
+    let dials = suhina_device_registry::mapped_dials(&candidates, &mapped);
+    Ok(json!({ "device": path_value(&path), "parameters": mapped, "dials": dials }))
+}
+
+/// `device.saveParameterMap`: saves the device's current controller-dial map (or the default panel
+/// order when it has not been mapped yet) under `name`, overwriting any saved configuration with
+/// that name, and makes that named configuration active.
+pub(crate) fn save_parameter_map_config(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let name = Args::new(params).text("name")?;
+    if name.eq_ignore_ascii_case("default") || name.eq_ignore_ascii_case("custom") {
+        return Err("Default and Custom are reserved parameter map configuration names".into());
+    }
+    if name.len() > suhina_model::MAX_PARAMETER_MAP_NAME_BYTES {
+        return Err("a parameter map configuration name is at most 64 bytes".into());
+    }
+    let base = session.library_base().ok_or("the library's folder is not set")?.to_path_buf();
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
+    let id = id.clone();
+    if !suhina_device_registry::parameter_map_supported(&id) {
+        return Err(format!("{} has no parameter map yet", device.name).into());
+    }
+    let candidates = suhina_device_registry::dial_candidates(&id);
+    let current = device.parameter_map_state().map_or_else(|| candidates.clone(), |state| state.current);
+    let path_on_disk = parameter_maps_path(&base, &id);
+    let mut configs = read_parameter_maps_file(&path_on_disk, &id, &candidates).unwrap_or_default();
+    if let Some((_, saved)) = configs.iter_mut().find(|(saved, _)| saved == name) {
+        saved.clone_from(&current);
+    } else {
+        if configs.len() >= suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+            return Err(format!("{} holds 32 parameter map configurations already", path_on_disk.display()).into());
+        }
+        configs.push((name.to_owned(), current.clone()));
+    }
+    write_parameter_maps_file(&base, &id, &configs)?;
+    device.replace_parameter_map_configs(configs, &candidates)?;
+    device.save_parameter_map_config(name, &current)?;
+    let dials = suhina_device_registry::mapped_dials(&candidates, &current);
+    Ok(json!({
+        "device": path_value(&path),
+        "name": name,
+        "parameters": current,
+        "dials": dials,
+        "file": path_on_disk.display().to_string(),
+    }))
+}
+
+/// `device.selectParameterMap`: chooses a saved controller-dial configuration, or restores the
+/// default panel order when `name` is omitted. Saved configurations stay saved.
+pub(crate) fn select_parameter_map_config(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let name = Args::new(params).opt_text("name")?;
+    sync_parameter_maps(session);
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
+    let id = id.clone();
+    if !suhina_device_registry::parameter_map_supported(&id) {
+        return Err(format!("{} has no parameter map yet", device.name).into());
+    }
+    let candidates = suhina_device_registry::dial_candidates(&id);
+    device.activate_parameter_map_config(name, &candidates)?;
+    let state = device.parameter_map_state();
+    let current = state.as_ref().map_or_else(|| candidates.clone(), |state| state.current.clone());
+    let dials = suhina_device_registry::mapped_dials(&candidates, &current);
+    let mut result = json!({
+        "device": path_value(&path),
+        "parameters": current,
+        "dials": dials,
+    });
+    if let Some(active) = state.and_then(|state| state.active) {
+        result["parameter_map_active"] = json!(active);
+    }
+    Ok(result)
 }
 
 /// Where a playing engine takes a device's parameter as a message: by its index on the chain's top

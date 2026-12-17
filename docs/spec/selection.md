@@ -112,8 +112,21 @@ agent attached to the app may run them (the selection is project state, not sett
   field in the expanded panel, visited quadrant by quadrant (top row left to right, then bottom
   row left to right), with each quadrant scanned row-major (top to bottom, then left to right
   within a row; a short field beside a tall dial shares its row when their bounds overlap),
-  independent of the rate-mode fields shown. Other built-ins keep the compact-panel and
-  parameter-order rule for now. A built-in's dial also carries
+  independent of the rate-mode fields shown. Subtractive can also store a per-device parameter map
+  on the device: `device.setParameterMap` takes the enabled parameter ids in controller order
+  (omitting a parameter disables it) and changes only the current map, `device.saveParameterMap`
+  saves the current map under a chosen name as a configuration, overwriting one with that name,
+  and `device.selectParameterMap` chooses a saved configuration or restores the default panel
+  order when its name is omitted. Named configurations are saved as
+  JSON in the library at `Parameter Maps/subtractive.json` and loaded into devices on session
+  start; the device also keeps the current map and its configurations in the
+  `suhina/parameter_map` extension with the project. A mapped device's `dials` lists exactly the
+  current enabled parameters in order, and its reading carries `parameter_map`,
+  `parameter_map_active` and `parameter_map_configs` (named configurations with their enabled
+  parameter lists). The device header's Parameter Map button opens its fully expanded panel to
+  edit this map and its configurations, and the compact panel below mirrors the numbered overlay
+  in a darker accent. Other built-ins keep the compact-panel and parameter-order rule for now. A
+  built-in's dial also carries
   `normalized`: the position its panel's dial shows, 0 to 1, beside `value`. A running plug-in's parameters
   are the ones its generated panel draws, in the panel's order: `name`, `group`, `min`, `max`,
   `default`, `value`, `text`, `steps`, `list` and `automatable`, with `kind` `continuous` for a
@@ -152,7 +165,8 @@ through the rest. The LFO's Rate dial computes its hertz from the stored positio
 controller's ring uses the same normalized position either way
 ([FM Synth](fm-synth.md#panel), #1718). Subtractive is the first with an expanded panel to take
 its leftover dials quadrant by quadrant from that expanded panel, row-major inside each quadrant,
-numeric fields included; its order does not change with the window's mode fields.
+numeric fields included; its order does not change with the window's mode fields, and its
+parameter mapping mode can reorder or disable those dials per device.
 
 ## The window follows
 
@@ -185,7 +199,9 @@ numeric fields included; its order does not change with the window's mode fields
   the already-selected track changing nothing; the ends, the empty chain and no selected track
   doing nothing and not erroring; a named bad device or track refused with its reason; the
   built-in parameters carrying `name`, `min`, `max`, `unit`, `kind` and `normalized`, with the
-  dials in panel order and a page change moving them; a plug-in's generated panel listing its
+  dials in panel order and a page change moving them; a Subtractive parameter map reordering and
+  disabling its dials, saving and selecting named configurations, with undo restoring the panel
+  order, and malformed/unknown/duplicate maps refused; a plug-in's generated panel listing its
   sliders as dials, with a switch between them left out and its project's value winning over
   the plug-in's; the reading's `main` flag and its device's `previous`/`next` siblings, in a
   chain and inside a group's branch.

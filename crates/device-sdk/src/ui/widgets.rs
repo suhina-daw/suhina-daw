@@ -197,6 +197,16 @@ pub enum Widget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape: Option<String>,
     },
+    /// Host-drawn response graph of a state-variable filter. `mode` names the choice parameter
+    /// whose four options are low-pass, high-pass, band-pass and notch (in that order); `cutoff`
+    /// names its positive frequency parameter and `resonance` optionally names its 0..1.3
+    /// resonance parameter. The host draws the selected mode's slope over 20 Hz to 20 kHz.
+    FilterScope {
+        mode: String,
+        cutoff: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resonance: Option<String>,
+    },
     /// Host-drawn live preview of a summed oscillator mix. Each source's wave, shape, level and
     /// optional enabled, octave and detune follow existing parameters; the host draws two cycles
     /// of the first source and clamps the sum to the scope's amplitude.
@@ -637,6 +647,7 @@ impl Widget {
             | Self::OscillatorMixScope { .. }
             | Self::ModulationScope { .. }
             | Self::CyclingScope { .. }
+            | Self::FilterScope { .. }
             | Self::EqCurve
             | Self::CompressorDisplay => {}
             // Host-rendered: the host draws them from its own state.

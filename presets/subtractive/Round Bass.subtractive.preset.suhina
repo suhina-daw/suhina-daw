@@ -33,7 +33,7 @@
 "pitch_mod1_amount": 0.0,
 "pitch_mod2_src": 0.0,
 "pitch_mod2_amount": 0.0,
-"filter_type": 1.0,
+"filter_type": 0.0,
 "filter_freq": 520.0,
 "filter_res": 0.28,
 "filter_key": 0.35,

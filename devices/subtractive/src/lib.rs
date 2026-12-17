@@ -3,10 +3,11 @@
 
 //! Subtractive: Suhina's native subtractive synthesizer (docs/spec/subtractive.md).
 //!
-//! Two band-limited oscillators and white noise run into a switchable 12 or 24 dB/octave
-//! low-pass filter and a high-pass filter with gain-staged saturation, amplitude and modulation
-//! envelopes, a cycling envelope, one LFO, local modulation slots and a three-row matrix, four
-//! voice modes, per-voice variation, loudness compensation and identified per-note expression.
+//! Two band-limited oscillators and white noise run into a switchable 12 dB/octave low-pass,
+//! high-pass, band-pass or notch filter and a non-resonant high-pass filter with gain-staged
+//! saturation, amplitude and modulation envelopes, a cycling envelope, one LFO, local modulation
+//! slots and a three-row matrix, four voice modes, per-voice variation, loudness compensation and
+//! identified per-note expression.
 //! Everything is per-sample and allocation-free in the real-time path.
 
 mod panel;
@@ -279,7 +280,7 @@ impl Subtractive {
         let mono_thickness = f64::from(self.smooth.mono_thickness.next_value());
         let stereo_spread = f64::from(self.smooth.stereo_spread.next_value());
         let unison_strength = f64::from(self.smooth.unison_strength.next_value());
-        let filter_kind = if choice(p::FILTER_TYPE) == 1 { FilterKind::Deep24 } else { FilterKind::Warm12 };
+        let filter_kind = FilterKind::from_index(choice(p::FILTER_TYPE)).unwrap_or(FilterKind::LowPass);
         let lfo_wave =
             ModShape::from_index(choice(p::LFO_WAVE).min(params::LFO_WAVES.len() - 1)).unwrap_or(ModShape::Sine);
         let lfo_rate = value(p::LFO_RATE);

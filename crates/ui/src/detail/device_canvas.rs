@@ -1489,6 +1489,54 @@ fn modulation_scope(
     painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 3, 240]))));
 }
 
+#[allow(clippy::too_many_arguments)]
+fn filter_scope(
+    painter: &egui::Painter,
+    bounds: Rect,
+    mode: &str,
+    cutoff: &str,
+    resonance: Option<&str>,
+    parameters: &[GraphParameter],
+    tokens: &Tokens,
+    style: Option<&crate::kit::element::Computed>,
+) {
+    let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
+    let Some(mode) = scope_parameter(parameters, mode) else { return };
+    let Some(cutoff) = scope_parameter(parameters, cutoff) else { return };
+    let kind = suhina_dsp::synth_filter::FilterKind::from_index(mode.value.round().max(0.0) as usize)
+        .unwrap_or(suhina_dsp::synth_filter::FilterKind::LowPass);
+    let cutoff_hz = cutoff.value.clamp(20.0, 20_000.0);
+    let resonance = resonance.and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value);
+    let grid = color([3, 1, 4, 60]);
+    for hz in [50.0f64, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0] {
+        let t = ((hz / 20.0).ln() / (20_000.0f64 / 20.0).ln()) as f32;
+        let x = field.left() + t * field.width();
+        painter.vline(x, field.y_range(), Stroke::new(0.7, grid));
+    }
+    let (max_db, min_db) = (18.0f64, -48.0f64);
+    let y_for = |db: f64| {
+        let share = ((max_db - db.clamp(min_db, max_db)) / (max_db - min_db)) as f32;
+        field.top() + share * field.height()
+    };
+    let zero_db = y_for(0.0);
+    painter.hline(field.x_range(), zero_db, Stroke::new(0.8, grid));
+    let cutoff_share = ((cutoff_hz.max(20.0).ln() - 20.0f64.ln()) / (20_000.0f64.ln() - 20.0f64.ln())) as f32;
+    let cutoff_x = field.left() + cutoff_share.clamp(0.0, 1.0) * field.width();
+    painter.vline(cutoff_x, field.y_range(), Stroke::new(0.8, color([3, 1, 4, 110])));
+    let samples = 128usize;
+    let points: Vec<Pos2> = (0..=samples)
+        .map(|i| {
+            let t = i as f64 / samples as f64;
+            let hz = 20.0 * (20_000.0f64 / 20.0).powf(t);
+            let magnitude =
+                suhina_dsp::synth_filter::response_magnitude(kind, cutoff_hz, resonance, 48_000.0, hz).max(1e-6);
+            let db = 20.0 * magnitude.log10();
+            Pos2::new(field.left() + (t as f32) * field.width(), y_for(db))
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 5, 240]))));
+}
+
 /// The Tilt and Hold values for a pointer position over a cycling-envelope scope.
 fn cycling_values(tilt: &GraphParameter, hold: &GraphParameter, bounds: Rect, pointer: Pos2) -> (f64, f64) {
     let nx = f64::from(((pointer.x - bounds.left()) / bounds.width().max(1.0)).clamp(0.0, 1.0));
@@ -2343,7 +2391,8 @@ fn control_class(control: &suhina_device_sdk::ui::CustomControl) -> &'static str
             | Widget::WaveformPreview { .. }
             | Widget::OscillatorScope { .. }
             | Widget::OscillatorMixScope { .. }
-            | Widget::ModulationScope { .. },
+            | Widget::ModulationScope { .. }
+            | Widget::FilterScope { .. },
         ) => "waveform",
         Some(Widget::FilterBand { .. }) => "xy-control",
         _ => "device-control",
@@ -2843,6 +2892,39 @@ pub(crate) fn show(
         {
             continue;
         }
+        if let Some(mapping) = &state.mapping
+            && let Some(parameter) = control.x.as_ref().or(control.y.as_ref()).map(|binding| binding.parameter.as_str())
+            && mapping.candidates.iter().any(|id| id == parameter)
+        {
+            let position = mapping.mapped.iter().position(|id| id == parameter);
+            let selected = super::device_mapping::selected(ui.ctx(), track, at).as_deref() == Some(parameter);
+            let display =
+                parameters.iter().find(|p| p.id == parameter).map_or(control.name.as_str(), |p| p.name.as_str());
+            paint_control(
+                &painter.with_clip_rect(bounds.intersect(painter.clip_rect())),
+                &painter,
+                control,
+                drawings,
+                bounds,
+                &values,
+                &loaded,
+                &tokens,
+                None,
+                canvas.accent_on,
+            );
+            let status =
+                position.map_or_else(|| "not mapped".to_owned(), |index| format!("controller dial {}", index + 1));
+            let hit = ui
+                .interact(bounds, ui.scope_id().with(("sd-map", track.0, &at.0, &control.id)), egui::Sense::click())
+                .on_hover_text(format!("{display}: {status} — click to edit the parameter map"));
+            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Map parameter {display}")));
+            let overlay_painter = painter.with_clip_rect(bounds.intersect(painter.clip_rect()));
+            super::device_mapping::paint_overlay(&overlay_painter, bounds, position, selected, mapping.compact);
+            if hit.clicked() {
+                super::device_mapping::select(ui.ctx(), track, at, parameter);
+            }
+            continue;
+        }
         if matches!(control.widget, Some(Widget::Envelope { .. })) {
             let role = crate::kit::element::ENVELOPE.enter();
             let style = role.style();
@@ -2894,6 +2976,21 @@ pub(crate) fn show(
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
             let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
             modulation_scope(&painter, bounds, shape, amount.as_deref(), parameters, &tokens, style.as_ref());
+            continue;
+        }
+        if let Some(Widget::FilterScope { mode, cutoff, resonance }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-filter-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            filter_scope(&painter, bounds, mode, cutoff, resonance.as_deref(), parameters, &tokens, style.as_ref());
             continue;
         }
         if let Some(Widget::CyclingScope { tilt, hold }) = &control.widget {

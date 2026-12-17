@@ -762,6 +762,22 @@ impl DeviceUi {
                             && c.bounds[2] >= 40.
                             && c.bounds[3] >= 24.
                     }
+                    Widget::FilterScope { mode, cutoff, resonance } => {
+                        let find = |id: &str| parameters.iter().find(|p| p.id == id);
+                        let mode_ok = find(mode).is_some_and(|p| p.min == 0. && p.max == 3. && p.ui.options.len() == 4);
+                        let cutoff_ok = find(cutoff).is_some_and(|p| p.min > 0. && p.max > p.min);
+                        let resonance_ok =
+                            resonance.as_ref().is_none_or(|id| find(id).is_some_and(|p| p.min >= 0. && p.max > p.min));
+                        c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && mode != cutoff
+                            && mode_ok
+                            && cutoff_ok
+                            && resonance_ok
+                            && c.bounds[2] >= 40.
+                            && c.bounds[3] >= 24.
+                    }
                     Widget::OscillatorMixScope { sources, noise } => {
                         let find = |id: &str| parameters.iter().find(|p| p.id == id);
                         let mut seen = HashSet::new();
@@ -995,6 +1011,7 @@ impl DeviceUi {
                             | Widget::OscillatorMixScope { .. }
                             | Widget::ModulationScope { .. }
                             | Widget::CyclingScope { .. }
+                            | Widget::FilterScope { .. }
                             // The host's device-state controls read no parameter.
                             | Widget::DeviceSwitch
                             | Widget::DeviceFiles { .. }

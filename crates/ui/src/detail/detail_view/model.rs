@@ -69,6 +69,16 @@ pub struct DeviceBox {
     /// For a device on the track itself that reads a key (sidechain): its key and the tracks
     /// it can read one from (`docs/spec/sidechain.md` › Choosing a source).
     pub sidechain: Option<SidechainBox>,
+    /// The dial-capable parameter ids of a built-in device that supports controller parameter
+    /// mapping, in its default panel order; empty for other devices.
+    pub map_candidates: Vec<String>,
+    /// The enabled controller-dial ids in the device's current mapped order (the panel's order
+    /// when it has no map yet); empty for devices without mapping.
+    pub mapped_dials: Vec<String>,
+    /// Named saved controller-dial configurations, in save order, each with its enabled ids.
+    pub map_configs: Vec<(String, Vec<String>)>,
+    /// The saved configuration currently chosen, when the current map belongs to one.
+    pub map_active: Option<String>,
 }
 
 /// A device's sidechain choices: the key it reads, and the tracks that can give one.
@@ -932,6 +942,28 @@ pub(super) fn device_box(
             | DeviceKind::Faust { .. }
     )
     .then(|| plugins(id, path));
+    let (map_candidates, mapped_dials, map_configs, map_active) = match &d.kind {
+        DeviceKind::Builtin(id) if suhina_device_registry::parameter_map_supported(id) => {
+            let candidates = suhina_device_registry::dial_candidates(id);
+            let state = d.parameter_map_state();
+            let mapped = match &state {
+                Some(state) => suhina_device_registry::mapped_dials(&candidates, &state.current),
+                None => candidates.clone(),
+            };
+            let active = state.as_ref().and_then(|state| state.active.clone());
+            let configs = state
+                .map(|state| {
+                    state
+                        .configs
+                        .into_iter()
+                        .map(|(name, ids)| (name, suhina_device_registry::mapped_dials(&candidates, &ids)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (candidates, mapped, configs, active)
+        }
+        _ => (Vec::new(), Vec::new(), Vec::new(), None),
+    };
     DeviceBox {
         index: path.last().copied().unwrap_or(0),
         at: DeviceAt(path.to_vec()),
@@ -1052,6 +1084,10 @@ pub(super) fn device_box(
         },
         plugin: report.map(PluginBox::from_report),
         sidechain: None,
+        map_candidates,
+        mapped_dials,
+        map_configs,
+        map_active,
     }
 }
 

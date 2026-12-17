@@ -556,6 +556,7 @@ impl Session {
         let keyed = |path: &str| std::path::Path::new(path).is_absolute() || path.starts_with("builtin:");
         self.device_files.notes.retain(|path, _| keyed(path));
         self.device_files.assets.entries.retain(|path, _| keyed(path.as_ref()));
+        crate::devices::sync_parameter_maps(self);
     }
 
     /// The library's root, when it was set ([`Session::set_library_base`]).

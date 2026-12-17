@@ -253,6 +253,30 @@ fn cycling_scope(ui: &mut DeviceUi, id: &str, name: &str, bounds: [f32; 4], tilt
 }
 
 #[allow(clippy::too_many_arguments)]
+fn filter_scope(
+    ui: &mut DeviceUi,
+    id: &str,
+    name: &str,
+    bounds: [f32; 4],
+    mode: &str,
+    cutoff: &str,
+    resonance: Option<&str>,
+    tooltip: &str,
+) {
+    push(
+        ui,
+        id.into(),
+        name,
+        bounds,
+        Some(Widget::FilterScope { mode: mode.into(), cutoff: cutoff.into(), resonance: resonance.map(Into::into) }),
+        UiGesture::Position,
+        None,
+        None,
+        tooltip,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn dial(
     ui: &mut DeviceUi,
     id: &str,
@@ -571,18 +595,28 @@ fn compact() -> DeviceUi {
     // Filter.
     let ox = x[3];
     section_title(&mut ui, "FILTER", [ox + 2.0, 4.0, 62.0, 14.0]);
-    menu(&mut ui, "filter_type", [ox + 86.0, 3.0, 100.0, 20.0], "Low-pass filter model");
+    menu(&mut ui, "filter_type", [ox + 86.0, 3.0, 100.0, 20.0], "Filter mode: low-pass, high-pass, band-pass or notch");
     for (i, (id, caption, format, log, hint)) in [
-        ("filter_freq", "Freq", TextFormat::Frequency, true, "Low-pass cutoff frequency"),
-        ("filter_res", "Res", TextFormat::Percent, false, "Low-pass resonance; high values self-oscillate"),
-        ("filter_key", "Key", TextFormat::Percent, false, "Low-pass keyboard tracking around middle C"),
-        ("filter_hp", "HP", TextFormat::Frequency, true, "High-pass cutoff frequency"),
+        ("filter_freq", "Freq", TextFormat::Frequency, true, "Filter cutoff frequency"),
+        ("filter_res", "Res", TextFormat::Percent, false, "Filter resonance; high values self-oscillate"),
+        ("filter_key", "Key", TextFormat::Percent, false, "Filter keyboard tracking around middle C"),
+        ("filter_hp", "HP", TextFormat::Frequency, true, "Series high-pass cutoff frequency"),
     ]
     .iter()
     .enumerate()
     {
-        dial(&mut ui, id, caption, [ox + 2.0 + i as f32 * 46.0, 34.0, 44.0, 118.0], *format, 0, *log, hint);
+        dial(&mut ui, id, caption, [ox + 2.0 + i as f32 * 46.0, 34.0, 44.0, 96.0], *format, 0, *log, hint);
     }
+    filter_scope(
+        &mut ui,
+        "filter_scope",
+        "Filter response",
+        [ox + 2.0, 132.0, 184.0, 28.0],
+        "filter_type",
+        "filter_freq",
+        Some("filter_res"),
+        "Response of the selected filter mode",
+    );
 
     // Env 1: its four knobs stay, with the reusable interactive ADSR graph below them.
     let ox = x[4];
@@ -842,11 +876,16 @@ fn expanded() -> DeviceUi {
 
     // Filter.
     let x = cols[2];
-    menu(
+    menu(&mut ui, "filter_type", [x + 10.0, 38.0, 140.0, 24.0], "Filter mode: low-pass, high-pass, band-pass or notch");
+    filter_scope(
         &mut ui,
+        "filter_scope",
+        "Filter response",
+        [x + 156.0, 32.0, 142.0, 34.0],
         "filter_type",
-        [x + 10.0, 38.0, 140.0, 24.0],
-        "Low-pass filter model: Type I is 12 dB/octave, Type II 24 dB/octave",
+        "filter_freq",
+        Some("filter_res"),
+        "Response of the selected filter mode: cutoff and resonance",
     );
     dial(
         &mut ui,
@@ -856,18 +895,9 @@ fn expanded() -> DeviceUi {
         TextFormat::Frequency,
         0,
         true,
-        "Low-pass cutoff frequency",
+        "Filter cutoff frequency",
     );
-    dial(
-        &mut ui,
-        "filter_res",
-        "Res",
-        [x + 82.0, 68.0, 72.0, 84.0],
-        TextFormat::Percent,
-        0,
-        false,
-        "Low-pass resonance",
-    );
+    dial(&mut ui, "filter_res", "Res", [x + 82.0, 68.0, 72.0, 84.0], TextFormat::Percent, 0, false, "Filter resonance");
     dial(
         &mut ui,
         "filter_key",
@@ -876,7 +906,7 @@ fn expanded() -> DeviceUi {
         TextFormat::Percent,
         0,
         false,
-        "Low-pass keyboard tracking around middle C",
+        "Filter keyboard tracking around middle C",
     );
     dial(
         &mut ui,
@@ -886,35 +916,35 @@ fn expanded() -> DeviceUi {
         TextFormat::Frequency,
         0,
         true,
-        "High-pass cutoff frequency",
+        "Series high-pass cutoff frequency",
     );
-    label(&mut ui, "LP Freq Mod 1", [x + 10.0, 156.0, 140.0, 14.0]);
+    label(&mut ui, "Filter Freq Mod 1", [x + 10.0, 156.0, 140.0, 14.0]);
     label(&mut ui, "Amount", [x + 166.0, 156.0, 100.0, 14.0]);
-    menu(&mut ui, "filter_mod1_src", [x + 10.0, 172.0, 150.0, 22.0], "Source for low-pass cutoff modulation 1");
+    menu(&mut ui, "filter_mod1_src", [x + 10.0, 172.0, 150.0, 22.0], "Source for filter cutoff modulation 1");
     number(
         &mut ui,
         "filter_mod1_amount",
-        "LP Freq Mod 1 Amount",
+        "Filter Freq Mod 1 Amount",
         [x + 166.0, 172.0, 100.0, 22.0],
         0,
         TextFormat::Percent,
         true,
         false,
-        "Low-pass cutoff modulation 1 amount",
+        "Filter cutoff modulation 1 amount",
     );
-    label(&mut ui, "LP Freq Mod 2", [x + 10.0, 196.0, 140.0, 14.0]);
+    label(&mut ui, "Filter Freq Mod 2", [x + 10.0, 196.0, 140.0, 14.0]);
     label(&mut ui, "Amount", [x + 166.0, 196.0, 100.0, 14.0]);
-    menu(&mut ui, "filter_mod2_src", [x + 10.0, 212.0, 150.0, 22.0], "Source for low-pass cutoff modulation 2");
+    menu(&mut ui, "filter_mod2_src", [x + 10.0, 212.0, 150.0, 22.0], "Source for filter cutoff modulation 2");
     number(
         &mut ui,
         "filter_mod2_amount",
-        "LP Freq Mod 2 Amount",
+        "Filter Freq Mod 2 Amount",
         [x + 166.0, 212.0, 100.0, 22.0],
         0,
         TextFormat::Percent,
         true,
         false,
-        "Low-pass cutoff modulation 2 amount",
+        "Filter cutoff modulation 2 amount",
     );
 
     // Pitch and Env 1.

@@ -588,6 +588,184 @@ impl TapPoint {
 /// Maximum persisted manual slice boundaries per source.
 pub const MAX_SAMPLE_SLICES: usize = 4096;
 
+/// Maximum parameters in a device's persisted controller-dial map.
+pub const MAX_PARAMETER_MAP: usize = 512;
+/// Maximum named controller-dial configurations stored on one device.
+pub const MAX_PARAMETER_MAP_CONFIGS: usize = 32;
+/// Longest configuration name stored on a device, in bytes.
+pub const MAX_PARAMETER_MAP_NAME_BYTES: usize = 64;
+/// Longest parameter id stored in a controller-dial map, in bytes.
+const MAX_PARAMETER_ID_BYTES: usize = 128;
+
+/// A device's persisted controller-dial mapping: the current enabled parameters in controller
+/// order, the selected saved configuration's name, and every named configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ParameterMapState {
+    pub current: Vec<String>,
+    pub active: Option<String>,
+    pub configs: Vec<(String, Vec<String>)>,
+}
+
+fn validate_parameter_map_ids(ids: &[String]) -> Result<(), &'static str> {
+    if ids.len() > MAX_PARAMETER_MAP {
+        return Err("a parameter map holds at most 512 parameters");
+    }
+    for (index, id) in ids.iter().enumerate() {
+        if id.is_empty() || id.len() > MAX_PARAMETER_ID_BYTES {
+            return Err("mapped parameter ids are 1 to 128 bytes");
+        }
+        if ids[..index].contains(id) {
+            return Err("a parameter appears twice in a map");
+        }
+    }
+    Ok(())
+}
+
+/// Checks a parameter-map configuration name: 1 to 64 trimmed bytes without control characters.
+pub fn validate_parameter_map_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty()
+        || name.len() > MAX_PARAMETER_MAP_NAME_BYTES
+        || name.trim() != name
+        || name.chars().any(char::is_control)
+    {
+        return Err("a parameter map configuration name is 1 to 64 trimmed bytes without control characters");
+    }
+    Ok(())
+}
+
+fn push_map_ids(data: &mut Vec<u8>, ids: &[String]) {
+    data.extend_from_slice(&(ids.len() as u16).to_le_bytes());
+    for id in ids {
+        data.extend_from_slice(&(id.len() as u16).to_le_bytes());
+        data.extend_from_slice(id.as_bytes());
+    }
+}
+
+fn push_map_name(data: &mut Vec<u8>, name: &str) {
+    data.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    data.extend_from_slice(name.as_bytes());
+}
+
+fn decode_map_ids(data: &[u8], at: &mut usize) -> Option<Vec<String>> {
+    let count = usize::from(u16::from_le_bytes([*data.get(*at)?, *data.get(*at + 1)?]));
+    *at += 2;
+    if count > MAX_PARAMETER_MAP {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let len = usize::from(u16::from_le_bytes([*data.get(*at)?, *data.get(*at + 1)?]));
+        *at += 2;
+        if len == 0 || len > MAX_PARAMETER_ID_BYTES {
+            return None;
+        }
+        let end = at.checked_add(len)?;
+        let id = std::str::from_utf8(data.get(*at..end)?).ok()?.to_owned();
+        *at = end;
+        if out.contains(&id) {
+            return None;
+        }
+        out.push(id);
+    }
+    Some(out)
+}
+
+fn decode_map_name(data: &[u8], at: &mut usize) -> Option<String> {
+    let len = usize::from(u16::from_le_bytes([*data.get(*at)?, *data.get(*at + 1)?]));
+    *at += 2;
+    if len == 0 || len > MAX_PARAMETER_MAP_NAME_BYTES {
+        return None;
+    }
+    let end = at.checked_add(len)?;
+    let name = std::str::from_utf8(data.get(*at..end)?).ok()?.to_owned();
+    *at = end;
+    validate_parameter_map_name(&name).ok()?;
+    Some(name)
+}
+
+fn encode_parameter_map_state(state: &ParameterMapState) -> Result<Vec<u8>, &'static str> {
+    validate_parameter_map_ids(&state.current)?;
+    if state.configs.len() > MAX_PARAMETER_MAP_CONFIGS {
+        return Err("a device holds at most 32 parameter map configurations");
+    }
+    for (index, (name, ids)) in state.configs.iter().enumerate() {
+        validate_parameter_map_name(name)?;
+        validate_parameter_map_ids(ids)?;
+        if state.configs[..index].iter().any(|(earlier, _)| earlier == name) {
+            return Err("a parameter map configuration name appears twice");
+        }
+    }
+    if let Some(active) = &state.active
+        && !state.configs.iter().any(|(name, _)| name == active)
+    {
+        return Err("the active parameter map configuration is not saved");
+    }
+    let mut data = vec![2];
+    push_map_ids(&mut data, &state.current);
+    match &state.active {
+        Some(name) => {
+            data.push(1);
+            push_map_name(&mut data, name);
+        }
+        None => data.push(0),
+    }
+    data.extend_from_slice(&(state.configs.len() as u16).to_le_bytes());
+    for (name, ids) in &state.configs {
+        push_map_name(&mut data, name);
+        push_map_ids(&mut data, ids);
+    }
+    Ok(data)
+}
+
+fn decode_parameter_map_state(data: &[u8]) -> Option<ParameterMapState> {
+    let version = *data.first()?;
+    let mut at = 1usize;
+    match version {
+        1 => {
+            let current = decode_map_ids(data, &mut at)?;
+            (at == data.len()).then_some(ParameterMapState { current, ..Default::default() })
+        }
+        2 => {
+            let current = decode_map_ids(data, &mut at)?;
+            let active = match *data.get(at)? {
+                0 => {
+                    at += 1;
+                    None
+                }
+                1 => {
+                    at += 1;
+                    Some(decode_map_name(data, &mut at)?)
+                }
+                _ => return None,
+            };
+            let count = usize::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
+            at += 2;
+            if count > MAX_PARAMETER_MAP_CONFIGS {
+                return None;
+            }
+            let mut configs: Vec<(String, Vec<String>)> = Vec::with_capacity(count);
+            for _ in 0..count {
+                let name = decode_map_name(data, &mut at)?;
+                if configs.iter().any(|(earlier, _)| earlier == &name) {
+                    return None;
+                }
+                let ids = decode_map_ids(data, &mut at)?;
+                configs.push((name, ids));
+            }
+            if at != data.len() {
+                return None;
+            }
+            if let Some(active) = &active
+                && !configs.iter().any(|(name, _)| name == active)
+            {
+                return None;
+            }
+            Some(ParameterMapState { current, active, configs })
+        }
+        _ => None,
+    }
+}
+
 impl Device {
     /// Whether an imported hosted device is known to generate notes' audio, even before
     /// an installed plugin is available. Used to keep missing instruments silent.
@@ -681,6 +859,146 @@ impl Device {
         });
         Ok(())
     }
+    /// The `suhina` device extension holding a built-in device's controller-dial map: the current
+    /// enabled parameter ids in dial order and its named configurations (version 2, or the older
+    /// version 1 with only the current map).
+    pub const PARAMETER_MAP: &'static str = "parameter_map";
+
+    /// A built-in device's controller-dial map state. `None` when the device has no map or the
+    /// stored extension is malformed. A version 1 map reads as a current map with no named
+    /// configurations.
+    pub fn parameter_map_state(&self) -> Option<ParameterMapState> {
+        let data = &self.extensions.0.iter().find(|e| e.format == "suhina" && e.key == Self::PARAMETER_MAP)?.data;
+        decode_parameter_map_state(data)
+    }
+
+    /// A built-in device's enabled controller-dial parameter ids, in order. `None` when the device
+    /// has no map (the panel's own order applies) or the stored extension is malformed.
+    pub fn parameter_map(&self) -> Option<Vec<String>> {
+        Some(self.parameter_map_state()?.current)
+    }
+
+    fn write_parameter_map_state(&mut self, state: ParameterMapState) -> Result<(), &'static str> {
+        let data = encode_parameter_map_state(&state)?;
+        self.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Self::PARAMETER_MAP));
+        self.extensions.0.push(Extension { format: "suhina".into(), key: Self::PARAMETER_MAP.into(), data });
+        Ok(())
+    }
+
+    /// Stores a controller-dial map of enabled parameter ids in order as the current map. A
+    /// selected named configuration is left as saved until [`Device::save_parameter_map_config`]
+    /// overwrites it. An empty list maps no parameter and stays distinct from having no map.
+    pub fn set_parameter_map(&mut self, ids: &[String]) -> Result<(), &'static str> {
+        validate_parameter_map_ids(ids)?;
+        let mut state = self.parameter_map_state().unwrap_or_default();
+        state.current = ids.to_vec();
+        self.write_parameter_map_state(state)
+    }
+
+    /// Saves `ids` as a named controller-dial configuration, replacing one with the same name,
+    /// and makes it the current active configuration.
+    pub fn save_parameter_map_config(&mut self, name: &str, ids: &[String]) -> Result<(), &'static str> {
+        validate_parameter_map_name(name)?;
+        validate_parameter_map_ids(ids)?;
+        let mut state = self.parameter_map_state().unwrap_or_default();
+        if let Some((_, saved)) = state.configs.iter_mut().find(|(saved, _)| saved == name) {
+            saved.clone_from_slice(ids);
+        } else {
+            if state.configs.len() >= MAX_PARAMETER_MAP_CONFIGS {
+                return Err("a device holds at most 32 parameter map configurations");
+            }
+            state.configs.push((name.to_owned(), ids.to_vec()));
+        }
+        state.current = ids.to_vec();
+        state.active = Some(name.to_owned());
+        self.write_parameter_map_state(state)
+    }
+
+    /// Replaces the named saved configurations with those loaded from disk, keeping the device's
+    /// current map and active selection when its configuration still exists. With no map yet and
+    /// `configs` empty, does nothing; otherwise `default` becomes the current map.
+    pub fn replace_parameter_map_configs(
+        &mut self,
+        configs: Vec<(String, Vec<String>)>,
+        default: &[String],
+    ) -> Result<(), &'static str> {
+        validate_parameter_map_ids(default)?;
+        if configs.len() > MAX_PARAMETER_MAP_CONFIGS {
+            return Err("a device holds at most 32 parameter map configurations");
+        }
+        for (index, (name, ids)) in configs.iter().enumerate() {
+            validate_parameter_map_name(name)?;
+            validate_parameter_map_ids(ids)?;
+            if configs[..index].iter().any(|(earlier, _)| earlier == name) {
+                return Err("a parameter map configuration name appears twice");
+            }
+        }
+        let Some(mut state) = self.parameter_map_state() else {
+            if configs.is_empty() {
+                return Ok(());
+            }
+            return self.write_parameter_map_state(ParameterMapState {
+                current: default.to_vec(),
+                active: None,
+                configs,
+            });
+        };
+        state.configs = configs;
+        if state.active.as_ref().is_some_and(|active| !state.configs.iter().any(|(name, _)| name == active)) {
+            state.active = None;
+        }
+        if state.configs.is_empty() && state.active.is_none() && state.current == default {
+            self.clear_parameter_map();
+            Ok(())
+        } else {
+            self.write_parameter_map_state(state)
+        }
+    }
+
+    /// Chooses a saved configuration by name, or restores `default` with `name` `None`. Saved
+    /// configurations stay when the default is chosen.
+    pub fn activate_parameter_map_config(
+        &mut self,
+        name: Option<&str>,
+        default: &[String],
+    ) -> Result<(), &'static str> {
+        let Some(mut state) = self.parameter_map_state() else {
+            return match name {
+                Some(_) => Err("no parameter map configuration has that name"),
+                None => Ok(()),
+            };
+        };
+        match name {
+            Some(name) => {
+                let current = state
+                    .configs
+                    .iter()
+                    .find(|(saved, _)| saved == name)
+                    .map(|(_, ids)| ids.clone())
+                    .ok_or("no parameter map configuration has that name")?;
+                state.current = current;
+                state.active = Some(name.to_owned());
+            }
+            None => {
+                validate_parameter_map_ids(default)?;
+                state.current = default.to_vec();
+                state.active = None;
+            }
+        }
+        if name.is_none() && state.configs.is_empty() {
+            self.clear_parameter_map();
+            Ok(())
+        } else {
+            self.write_parameter_map_state(state)
+        }
+    }
+
+    /// Removes a controller-dial map and all its saved configurations, returning to the panel's
+    /// own order.
+    pub fn clear_parameter_map(&mut self) {
+        self.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Self::PARAMETER_MAP));
+    }
+
     /// The extension key (format `"suhina"`) that keeps a renamed plug-in's own name.
     pub const PLUGIN_NAME: &'static str = "pluginName";
 

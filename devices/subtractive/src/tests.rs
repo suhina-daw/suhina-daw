@@ -249,7 +249,7 @@ fn oscillator_routing_and_gain_staging_distort_the_filtered_path() {
         set(&mut device, "osc1_gain", gain);
         set(&mut device, "filter_freq", 20_000.0);
         set(&mut device, "filter_res", 0.0);
-        set(&mut device, "filter_type", 1.0);
+        set(&mut device, "filter_type", 0.0);
         device.reset();
         let out = play_clean(&mut device, 69, 24_000);
         let window = &out[8_000..];
@@ -263,7 +263,7 @@ fn oscillator_routing_and_gain_staging_distort_the_filtered_path() {
 }
 
 #[test]
-fn filter_types_shape_the_same_source_differently() {
+fn filter_modes_shape_the_same_source_differently() {
     let render_type = |kind: f64, cutoff: f64| {
         let mut device = Subtractive::new();
         clean(&mut device);
@@ -274,13 +274,16 @@ fn filter_types_shape_the_same_source_differently() {
         device.reset();
         play_clean(&mut device, 57, 12_000)
     };
-    let warm = render_type(0.0, 600.0);
-    let deep = render_type(1.0, 600.0);
-    let warm_high = rms(&warm[4_000..]);
-    let deep_high = rms(&deep[4_000..]);
-    assert!(warm_high > 0.01 && deep_high > 0.01);
-    let diff: f64 = warm.iter().zip(&deep).map(|(a, b)| (a - b).abs()).sum();
-    assert!(diff > 5.0, "filter Type I and II sound the same");
+    let rendered: Vec<Vec<f64>> = (0..4).map(|kind| render_type(f64::from(kind), 600.0)).collect();
+    for (kind, output) in rendered.iter().enumerate() {
+        assert!(rms(&output[4_000..]) > 0.01, "mode {kind} is silent");
+    }
+    for first in 0..rendered.len() {
+        for second in first + 1..rendered.len() {
+            let diff: f64 = rendered[first].iter().zip(&rendered[second]).map(|(a, b)| (a - b).abs()).sum();
+            assert!(diff > 5.0, "filter modes {first} and {second} sound the same");
+        }
+    }
 }
 
 #[test]
@@ -288,7 +291,7 @@ fn high_resonance_self_oscillates_without_oscillators() {
     let mut device = Subtractive::new();
     clean(&mut device);
     set(&mut device, "osc1_on", 0.0);
-    set(&mut device, "filter_type", 1.0);
+    set(&mut device, "filter_type", 0.0);
     set(&mut device, "filter_freq", 440.0);
     set(&mut device, "filter_res", 1.1);
     set(&mut device, "filter_key", 1.0);

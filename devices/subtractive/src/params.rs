@@ -16,8 +16,8 @@ pub const DESTINATIONS: [&str; 12] = [
     "Osc 2 Gain",
     "Osc 2 Detune",
     "Noise Gain",
-    "LP Frequency",
-    "LP Resonance",
+    "Filter Frequency",
+    "Filter Resonance",
     "HP Frequency",
     "LFO Rate",
     "Cyc Env Rate",
@@ -72,8 +72,8 @@ pub const SYNC_BEATS: [f64; 15] =
 /// Index of "1/4" in the sync choices.
 pub const DEFAULT_SYNC: usize = 7;
 
-/// Filter models.
-pub const FILTER_TYPES: [&str; 2] = ["Type I", "Type II"];
+/// Filter modes, in the order of `FilterKind`.
+pub const FILTER_TYPES: [&str; 4] = ["Low-pass", "High-pass", "Band-pass", "Notch"];
 
 /// Voice modes.
 pub const VOICE_MODES: [&str; 4] = ["Poly", "Mono", "Stereo", "Unison"];
@@ -261,7 +261,7 @@ pub static PARAMS: [ParamInfo; COUNT] = suhina_device_api::params(&[
         Scale::Linear,
     )),
     // Filter
-    filter(ParamSpec::choice("filter_type", "Type", &FILTER_TYPES, 0)),
+    filter(ParamSpec::choice("filter_type", "Mode", &FILTER_TYPES, 0)),
     filter(ParamSpec::continuous(
         "filter_freq",
         "Frequency",
@@ -273,19 +273,19 @@ pub static PARAMS: [ParamInfo; COUNT] = suhina_device_api::params(&[
     filter(ParamSpec::continuous("filter_res", "Resonance", (0.0, 1.1), 0.12, Unit::Percent, Scale::Linear)),
     filter(ParamSpec::continuous("filter_key", "Key", (0.0, 1.0), 0.5, Unit::Percent, Scale::Linear)),
     filter(ParamSpec::continuous("filter_hp", "High-pass", (10.0, 20_500.0), 10.0, Unit::Hertz, Scale::Logarithmic)),
-    filter(ParamSpec::choice("filter_mod1_src", "LP Freq Mod 1 Source", &SOURCES, 0)),
+    filter(ParamSpec::choice("filter_mod1_src", "Filter Freq Mod 1 Source", &SOURCES, 0)),
     filter(ParamSpec::continuous(
         "filter_mod1_amount",
-        "LP Freq Mod 1 Amount",
+        "Filter Freq Mod 1 Amount",
         (-1.0, 1.0),
         0.0,
         Unit::Percent,
         Scale::Linear,
     )),
-    filter(ParamSpec::choice("filter_mod2_src", "LP Freq Mod 2 Source", &SOURCES, 0)),
+    filter(ParamSpec::choice("filter_mod2_src", "Filter Freq Mod 2 Source", &SOURCES, 0)),
     filter(ParamSpec::continuous(
         "filter_mod2_amount",
-        "LP Freq Mod 2 Amount",
+        "Filter Freq Mod 2 Amount",
         (-1.0, 1.0),
         0.0,
         Unit::Percent,

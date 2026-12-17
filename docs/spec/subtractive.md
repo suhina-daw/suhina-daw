@@ -29,7 +29,8 @@ Each voice has two oscillators, a white-noise generator and a shared filter chai
 and Noise each have an enable switch, a gain in decibels and a routing switch. A source routed to
 the filter enters the filtered mix; a source routed around it enters the bypass mix and skips the
 filter and its saturation. The filtered mix runs through the pre-filter saturation, the switchable
-low-pass filter, the non-resonant high-pass filter and the post-filter saturation; it is then
+state-variable filter (low-pass, high-pass, band-pass or notch), the non-resonant high-pass filter
+and the post-filter saturation; it is then
 scaled to the nominal headroom and summed with the bypass mix. Envelope 1 applies the amplitude
 contour to the summed oscillator section. Velocity, the per-voice pitch sources, pan, master Volume
 and a soft output limit complete each voice.
@@ -67,29 +68,28 @@ A single Retrigger switch resets both oscillators together at note-on. Each sour
 from -70.6 dB (silence) to +6 dB. The first saturation point works in normalized drive: a
 full-scale source at the default -6.0 dB is the filter's nominal headroom (drive 1); sources above
 -6.0 dB push the pre-filter knee into saturation. The second saturation stage is driven by source
-gain above 0.0 dB after the low-pass and high-pass filters, distorting the resonant output before
+gain above 0.0 dB after the main filter and the series high-pass, distorting the resonant output before
 it is scaled back. The resulting distortion therefore depends on gain staging as well as on the
 filter controls.
 
 ## Filters
 
-`crates/dsp/src/synth_filter.rs` provides the voice filter. Type I is a 12 dB/octave nonlinear
-state-variable low-pass: its resonance maps from damping at low settings to a very small damping
-near 100% and slightly negative damping above 100%, with smooth saturation of the band-pass state
-bounding high-resonance and self-oscillating motion. Type II is a 24 dB/octave low-pass built from
-four trapezoidal one-pole stages with a soft-saturated resonance feedback path; it self-oscillates
-when feedback reaches the oscillation threshold near the top of the Resonance range and the
-saturation bounds the resulting tone. A non-resonant 12 dB/octave high-pass follows the low-pass.
+`crates/dsp/src/synth_filter.rs` provides the voice filter. The main filter is a 12 dB/octave
+nonlinear state-variable filter with four standard modes: Low-pass, High-pass, Band-pass and Notch
+(band-stop). Its resonance maps from damping at low settings to a very small damping near 100%
+and slightly negative damping above 100%, with smooth saturation of the band-pass state bounding
+high-resonance and self-oscillating motion. All four modes share the same low/high/band-pass
+state; a non-resonant 12 dB/octave high-pass follows the selected mode.
 
-- Low-pass frequency: 20 Hz to 20 kHz, logarithmic, default 8 kHz.
-- Resonance: 0 to 110%, default 12%. Values above 100% reach self-oscillation in both types;
-  the Type I path saturates earlier and more warmly, the Type II path keeps a steeper slope and
-  soft-clips its feedback.
+- Filter mode: Low-pass (default), High-pass, Band-pass or Notch (band-stop).
+- Filter frequency (cutoff): 20 Hz to 20 kHz, logarithmic, default 8 kHz.
+- Resonance: 0 to 110%, default 12%. Values above 100% reach self-oscillation; the saturated
+  band-pass state bounds the resulting tone.
 - Key tracking: 0 to 100%, default 50%; 100% moves cutoff one octave per played octave around
   middle C (key 60).
 - High-pass frequency: 10 Hz to 20.5 kHz, logarithmic, default 10 Hz.
-- Low-pass cutoff has two dedicated modulation slots (source and -100% to +100% amount) and the
-  modulation matrix's LP Frequency destination. A full amount shifts cutoff by nine octaves.
+- Filter cutoff has two dedicated modulation slots (source and -100% to +100% amount) and the
+  modulation matrix's Filter Frequency destination. A full amount shifts cutoff by nine octaves.
 - High-pass cutoff is a modulation matrix destination with the same nine-octave full scale.
 - Resonance has a modulation matrix destination; modulation may push it above the knob's 110%
   ceiling up to 130% internally.
@@ -135,12 +135,12 @@ There are eight fixed local routing slots and a three-row matrix:
   amount is bipolar; the device description uses -1 to +1.
 - **Pitch Mod** (two slots): each source and -100% to +100% amount adds up to +/-48 semitones to
   both oscillators before their individual octave and Osc 2 Detune offsets.
-- **LP Freq Mod** (two slots): each source and amount adds up to +/-9 octaves to the low-pass
+- **Filter Freq Mod** (two slots): each source and amount adds up to +/-9 octaves to the filter
   cutoff.
 - **LFO Amount Mod**: one source and 0 to 100% amount adds to the LFO Amount before clamping.
 - **Mod Matrix** (three rows): source, destination and -100% to +100% amount. Destinations are
-  Off, Osc 1 Gain, Osc 1 Shape, Osc 2 Gain, Osc 2 Detune, Noise Gain, LP Frequency, LP Resonance,
-  HP Frequency, LFO Rate, Cyc Env Rate and Main Volume. Full amounts move gain by +/-36 dB, pitch
+  Off, Osc 1 Gain, Osc 1 Shape, Osc 2 Gain, Osc 2 Detune, Noise Gain, Filter Frequency, Filter
+  Resonance, HP Frequency, LFO Rate, Cyc Env Rate and Main Volume. Full amounts move gain by +/-36 dB, pitch
   by +/-12 semitones, cutoff by +/-9 octaves and rate by +/-4 octaves; Shape and Resonance add
   directly to their 0..1 scales (Resonance up to the internal 130% ceiling).
 
@@ -170,7 +170,7 @@ voice. Every note group has one sequence number. The total voice count never exc
 
 The **Variation** control (0 to 100%) scales fixed per-voice-slot random offsets derived from the
 device's Serial seed: up to about +/-12 cents for each oscillator and +/-0.35 octave for the
-low-pass cutoff. Because offsets belong to the slot and serial, reloading a project reproduces
+filter cutoff. Because offsets belong to the slot and serial, reloading a project reproduces
 them. A subtle loudness compensation raises low notes by up to 2.5 dB relative to middle C, where
 the boost reaches zero.
 
@@ -203,10 +203,11 @@ sections. Accent-token headings and thin theme-border dividers lay out seven col
 right: Osc 1 (On toggle, wave menu, Oct and Shape, and a live Osc 1 waveform scope underneath),
 Osc 2 (On toggle, wave menu, Oct and Detune, and a live Osc 2 waveform scope underneath), Osc Mix
 (Noise toggle, Osc 1/Osc 2/Noise gain dials and a live combined mix scope of the enabled
-oscillators and noise, weighted by their gains, octaves and detune), Filter (Type menu, Frequency,
-Resonance, Key and High-pass), Env 1 (A/D/S/R knobs with the reusable interactive ADSR graph below
-them), LFO (wave menu, Rate and Amount knobs and a live modulation scope), and Voice (Mode, Voices,
-Variation, Glide, Volume and a live stereo peak meter). Dials are native `Dial` widgets with
+oscillators and noise, weighted by their gains, octaves and detune), Filter (Mode menu with
+Low-pass, High-pass, Band-pass and Notch, Frequency, Resonance, Key, High-pass and a live filter
+response graph showing the selected mode's slope), Env 1 (A/D/S/R knobs with the reusable
+interactive ADSR graph below them), LFO (wave menu, Rate and Amount knobs and a live modulation
+scope), and Voice (Mode, Voices, Variation, Glide, Volume and a live stereo peak meter). Dials are native `Dial` widgets with
 captions and tooltips; choices are menus. Lit toggles fill with the theme accent and show their
 caption, while silent toggles show Off.
 
@@ -220,15 +221,38 @@ which draws the live Tilt/Hold curve and can be dragged horizontally for Tilt an
 Hold. Osc 1 and Osc 2 each use the reusable host-drawn `Widget::OscillatorScope` following their
 Wave (and Osc 1's Shape) controls; Osc 2's waveform draws its fixed zero shape. The compact Osc Mix
 column and the LFO display use the reusable host-drawn `Widget::OscillatorMixScope` and
-`Widget::ModulationScope`, following Wave/Amount and the mix controls respectively; a signal-flow
+`Widget::ModulationScope`, following Wave/Amount and the mix controls respectively; the Filter
+sections use the reusable host-drawn `Widget::FilterScope` to plot the selected filter mode's
+response over 20 Hz to 20 kHz, following Mode, Frequency and Resonance, in the theme's
+`--device-series-4` color so it stands apart from the oscillator and LFO scopes. A signal-flow
 diagram and live peak readouts are drawn with theme tokens. Toggles fill with the theme accent
-when on and show Off when off. A controller's knobs page through one fixed order: the compact
-panel's dials first, then the remaining continuous and whole-number controls of the expanded
-panel quadrant by quadrant (top row left to right, then bottom row left to right), row-major
-inside each quadrant (the expanded panel's numeric fields included, and independent of its
-rate-mode fields). `Device::readouts`
-publishes output peaks, linear meter values and active voice count for the compact panel's peak
-meter.
+when on and show Off when off.
+
+A controller's knobs page through one fixed default order based on the closed device: the compact
+panel's dials first, then the remaining continuous and whole-number controls of the expanded panel
+quadrant by quadrant (top row left to right, then bottom row left to right), row-major inside each
+quadrant (the expanded panel's numeric fields included, and independent of its rate-mode fields).
+The device header's **Parameter Map** button opens the fully expanded panel in parameter mapping
+mode, where every map-able control shows its controller dial number (or `–` when disabled); the
+original compact device panel below mirrors the overlay in a slightly darker accent. Clicking a
+parameter in either panel picks it and focuses the **Order** field, so typing a number immediately
+moves the parameter to that controller position; **Mapped** enables or disables it (a re-enabled
+parameter joins the end, ready to be moved). The expanded header's configuration dropdown chooses
+**Default**, a saved configuration, or shows **Custom** for an unsaved mapping; the name field and
+**Save** button store the current mapping under a chosen name. Changing a mapped parameter
+activates **Save** and leaves the chosen configuration as saved until **Save** is pressed; with the
+name field empty, **Save** overrides the chosen configuration, while a typed name saves the
+mapping under that name. Up to 32 named configurations fit on one device. Saved configurations are written as
+JSON to `Parameter Maps/subtractive.json` under the library (`Documents/Suhina` by default):
+`{ "version": 1, "device": "subtractive", "maps": [{ "name": "Live", "parameters": [...] }] }`.
+They are loaded when a session or Subtractive device opens, so saved maps survive quitting and
+reopening Suhina or starting a new project. The enabled parameters, current configuration and a
+copy of the configurations are also stored with the device in its version 2
+`suhina/parameter_map` extension, saved with the project and edited by `device.setParameterMap`,
+`device.saveParameterMap` and `device.selectParameterMap`; the controller reading's `dials`
+follows the current map, and later sessions reopen the same configurations and selected order.
+`Device::readouts` publishes output peaks, linear meter values and active voice count for the
+compact panel's peak meter.
 
 ## Presets
 
@@ -238,7 +262,8 @@ glass keys and a wide unison lead. Each names every parameter; none comes from a
 ## Verification
 
 Tests cover: oscillator waveform continuity and band-limited spectrum; exponential ADSR times and
-curves; both filter models' responses, resonance, self-oscillation and stability; all oscillator
+curves; all four filter modes' responses, resonance, self-oscillation and stability; the filter
+response graph's magnitude curve; all oscillator
 shapes; filter routing and gain-staged saturation; envelope/cycling/LFO modes; every modulation
 source and destination; voice modes, allocation, stealing, Mono legato/glide and sustain;
 MPE identified notes, expression, choke and retirement; deterministic Variation offsets; block-size
@@ -250,8 +275,8 @@ is checked for parameter coverage and bounds.
 
 - Shape curves are original approximations chosen for musical range, not transfers measured from
   another instrument.
-- The filters are own equations in the same broad class (12 dB state-variable and 24 dB four-pole
-  with bounded resonance), not exact replications of any named filter design.
+- The filters are own equations in the same broad class (12 dB state-variable modes with bounded
+  resonance), not exact replications of any named filter design.
 - Ratio-mode audio-rate pitch modulation is exponential frequency modulation and is not
   oversampled; extreme amounts and high notes can alias.
 - No audio input, oscillator sync mode, sample playback, preset randomizer, or import mapping from
@@ -263,5 +288,4 @@ is checked for parameter coverage and bounds.
   parameter reference and reviews, consulted only for facts and behaviour (see the repository's
   research notes); all implementation choices are Suhina's own.
 - Standard DSP references used as general knowledge: PolyBLEP band-limited synthesis, trapezoidal
-  state-variable filters, one-pole ladder filters, equal-power panning and exponential envelope
-  curves.
+  state-variable filters, equal-power panning and exponential envelope curves.

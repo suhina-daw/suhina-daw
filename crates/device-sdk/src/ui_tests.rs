@@ -359,6 +359,49 @@ fn scopes_validate_parameter_references_and_bounds() {
 }
 
 #[test]
+fn filter_scope_validates_mode_cutoff_resonance_and_bounds() {
+    let mut mode = Parameter::new("mode", "Mode", (0., 3.), 0.);
+    mode.control = crate::ParameterControl::Choice;
+    mode.ui.options = ["Low-pass", "High-pass", "Band-pass", "Notch"].map(String::from).to_vec();
+    let params = [
+        mode,
+        Parameter::new("cutoff", "Cutoff", (20., 20_000.), 8_000.),
+        Parameter::new("resonance", "Resonance", (0., 1.1), 0.12),
+    ];
+    let control = |widget: Widget| CustomControl {
+        widget: Some(widget),
+        visible_when: None,
+        id: "filter_response".into(),
+        name: "Filter response".into(),
+        tooltip: String::new(),
+        bounds: [0., 0., 120., 32.],
+        gesture: UiGesture::Position,
+        x: None,
+        y: None,
+        drawing: vec![],
+    };
+    let good =
+        Widget::FilterScope { mode: "mode".into(), cutoff: "cutoff".into(), resonance: Some("resonance".into()) };
+    let ui = DeviceUi { controls: vec![control(good.clone())], ..DeviceUi::default() };
+    ui.validate(&params).unwrap();
+    assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
+    let no_resonance = Widget::FilterScope { mode: "mode".into(), cutoff: "cutoff".into(), resonance: None };
+    DeviceUi { controls: vec![control(no_resonance)], ..DeviceUi::default() }.validate(&params).unwrap();
+    for bad in [
+        Widget::FilterScope { mode: "missing".into(), cutoff: "cutoff".into(), resonance: None },
+        Widget::FilterScope { mode: "mode".into(), cutoff: "missing".into(), resonance: None },
+        Widget::FilterScope { mode: "mode".into(), cutoff: "cutoff".into(), resonance: Some("missing".into()) },
+        Widget::FilterScope { mode: "cutoff".into(), cutoff: "cutoff".into(), resonance: None },
+    ] {
+        let ui = DeviceUi { controls: vec![control(bad.clone())], ..DeviceUi::default() };
+        assert!(ui.validate(&params).is_err(), "{bad:?} should be refused");
+    }
+    let mut tiny = control(good);
+    tiny.bounds = [0., 0., 39., 32.];
+    assert!(DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate(&params).is_err());
+}
+
+#[test]
 fn oscillator_mix_scope_validates_sources_noise_and_bounds() {
     let choice = |id: &str, options: &[&str], default: f64| {
         let mut p = Parameter::new(id, id, (0., (options.len() - 1) as f64), default);

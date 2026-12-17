@@ -460,3 +460,180 @@ fn an_empty_slot_is_selected_and_its_new_clip_follows() {
     assert_eq!(cleared["clip"], Value::Null, "{cleared}");
     assert_eq!(cleared["track"], track.0, "the track stays selected");
 }
+
+/// A Subtractive's persisted parameter map reorders its controller dials and disables omitted
+/// parameters in the selection and device readings; undo returns to the panel order.
+#[test]
+fn a_parameter_map_reorders_and_disables_subtractive_dials() {
+    let mut session = Session::new(blank_project());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    run(&mut session, "track.select", json!({ "track": track.0 })).unwrap();
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let default = read(&mut session);
+    assert_eq!(default["dials"].as_array().unwrap().len(), 47, "{default}");
+    assert!(default.get("parameter_map").is_none());
+    let mapped = run(
+        &mut session,
+        "device.setParameterMap",
+        json!({ "track": track.0, "device": 0, "parameters": ["volume", "filter_freq", "osc1_oct"] }),
+    )
+    .unwrap();
+    assert_eq!(mapped["dials"], json!(["volume", "filter_freq", "osc1_oct"]), "{mapped}");
+    let current = read(&mut session);
+    assert_eq!(current["dials"], json!(["volume", "filter_freq", "osc1_oct"]), "{current}");
+    assert_eq!(current["parameter_map"], json!(["volume", "filter_freq", "osc1_oct"]), "{current}");
+    let selected = selection(&mut session);
+    assert_eq!(selected["device"]["dials"], json!(["volume", "filter_freq", "osc1_oct"]), "{selected}");
+    // Empty is a real map: every dial is disabled, unlike having no map.
+    run(&mut session, "device.setParameterMap", json!({ "track": track.0, "device": 0, "parameters": [] })).unwrap();
+    let none = read(&mut session);
+    assert_eq!(none["dials"], json!([]), "{none}");
+    assert_eq!(none["parameter_map"], json!([]), "{none}");
+    // Undo takes the map away and the default panel order is back.
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    let restored = read(&mut session);
+    assert_eq!(restored["dials"].as_array().unwrap().len(), 47, "{restored}");
+    assert!(restored.get("parameter_map").is_none(), "{restored}");
+    // Unknown, repeated and non-dial ids are refused, as is a device without a map.
+    for bad in [
+        json!({ "track": track.0, "device": 0, "parameters": ["nothing"] }),
+        json!({ "track": track.0, "device": 0, "parameters": ["volume", "volume"] }),
+        json!({ "track": track.0, "device": 0, "parameters": ["filter_type"] }),
+    ] {
+        assert!(run(&mut session, "device.setParameterMap", bad).is_err());
+    }
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "utility" })).unwrap();
+    assert!(
+        run(&mut session, "device.setParameterMap", json!({ "track": track.0, "device": 1, "parameters": [] }))
+            .is_err()
+    );
+}
+
+/// Named Subtractive parameter map configurations save the current mapping under a chosen name,
+/// stay saved when another configuration or the default is chosen, and update when edited.
+#[test]
+fn a_parameter_map_saves_and_selects_named_configurations() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-saves", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    // Saving before any edit stores the default panel order under the name in JSON on disk.
+    let saved = run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Stage" }))
+        .unwrap();
+    assert_eq!(saved["name"], "Stage", "{saved}");
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(on_disk["version"], 1, "{on_disk}");
+    assert_eq!(on_disk["device"], "subtractive", "{on_disk}");
+    assert_eq!(on_disk["maps"][0]["name"], "Stage", "{on_disk}");
+    assert_eq!(on_disk["maps"][0]["parameters"].as_array().unwrap().len(), 47, "{on_disk}");
+    let stage = read(&mut session);
+    assert_eq!(stage["parameter_map_active"], "Stage", "{stage}");
+    assert_eq!(stage["parameter_map_configs"][0]["name"], "Stage", "{stage}");
+    assert_eq!(stage["dials"].as_array().unwrap().len(), 47, "{stage}");
+    // Start from the default, choose a custom mapping and save it as a second configuration.
+    run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0 })).unwrap();
+    run(
+        &mut session,
+        "device.setParameterMap",
+        json!({ "track": track.0, "device": 0, "parameters": ["volume", "filter_freq"] }),
+    )
+    .unwrap();
+    let custom = read(&mut session);
+    assert_eq!(custom["dials"], json!(["volume", "filter_freq"]), "{custom}");
+    assert!(custom.get("parameter_map_active").is_none(), "{custom}");
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Studio" })).unwrap();
+    let both = read(&mut session);
+    assert_eq!(both["parameter_map_active"], "Studio", "{both}");
+    assert_eq!(both["parameter_map_configs"].as_array().unwrap().len(), 2, "{both}");
+    // Choosing Stage brings its saved default order back; Studio keeps the custom two dials.
+    let chosen =
+        run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0, "name": "Stage" }))
+            .unwrap();
+    assert_eq!(chosen["parameter_map_active"], "Stage", "{chosen}");
+    assert_eq!(chosen["dials"].as_array().unwrap().len(), 47, "{chosen}");
+    let studio =
+        run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0, "name": "Studio" }))
+            .unwrap();
+    assert_eq!(studio["dials"], json!(["volume", "filter_freq"]), "{studio}");
+    let default = run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0 })).unwrap();
+    assert!(default.get("parameter_map_active").is_none(), "{default}");
+    assert_eq!(default["dials"].as_array().unwrap().len(), 47, "{default}");
+    let reset = read(&mut session);
+    assert_eq!(reset["parameter_map_configs"].as_array().unwrap().len(), 2, "{reset}");
+    assert_eq!(reset["dials"][0], "osc1_oct", "default is the panel order: {reset}");
+    // Bad names and missing configurations are refused.
+    for bad in [
+        json!({ "track": track.0, "device": 0, "name": "Default" }),
+        json!({ "track": track.0, "device": 0, "name": "Custom" }),
+        json!({ "track": track.0, "device": 0, "name": "   " }),
+    ] {
+        assert!(run(&mut session, "device.saveParameterMap", bad).is_err());
+    }
+    assert!(
+        run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0, "name": "Missing" }))
+            .is_err()
+    );
+    // A fresh session loads the JSON configurations from disk and can choose one.
+    let mut reopened = Session::new(blank_project());
+    reopened.set_library_base(base.clone());
+    let track = reopened.project().tracks[0].id;
+    run(&mut reopened, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    let loaded = run(&mut reopened, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let names: Vec<&str> =
+        loaded["parameter_map_configs"].as_array().unwrap().iter().filter_map(|map| map["name"].as_str()).collect();
+    assert_eq!(names, ["Stage", "Studio"], "{loaded}");
+    let studio =
+        run(&mut reopened, "device.selectParameterMap", json!({ "track": track.0, "device": 0, "name": "Studio" }))
+            .unwrap();
+    assert_eq!(studio["dials"], json!(["volume", "filter_freq"]), "{studio}");
+    let reloaded: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(reloaded["maps"][1]["name"], "Studio", "{reloaded}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Editing a mapped device changes only its current map; the chosen saved configuration stays
+/// untouched, both on the device and on disk, until device.saveParameterMap overwrites it.
+#[test]
+fn editing_a_mapped_device_leaves_its_saved_configuration_until_save() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-override", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    run(
+        &mut session,
+        "device.setParameterMap",
+        json!({ "track": track.0, "device": 0, "parameters": ["volume", "filter_freq"] }),
+    )
+    .unwrap();
+    let edited = read(&mut session);
+    assert_eq!(edited["parameter_map_active"], "Live", "{edited}");
+    assert_eq!(edited["parameter_map"], json!(["volume", "filter_freq"]), "{edited}");
+    assert_eq!(edited["dials"], json!(["volume", "filter_freq"]), "{edited}");
+    assert_eq!(
+        edited["parameter_map_configs"][0]["parameters"].as_array().unwrap().len(),
+        47,
+        "the saved configuration keeps its default order until saved: {edited}"
+    );
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(on_disk["maps"][0]["parameters"].as_array().unwrap().len(), 47, "{on_disk}");
+    // Saving under the selected configuration's name overwrites it on the device and on disk.
+    let saved =
+        run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    assert_eq!(saved["name"], "Live", "{saved}");
+    let after = read(&mut session);
+    assert_eq!(after["parameter_map_configs"][0]["parameters"], json!(["volume", "filter_freq"]), "{after}");
+    let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(on_disk["maps"][0]["parameters"], json!(["volume", "filter_freq"]), "{on_disk}");
+    let _ = std::fs::remove_dir_all(&base);
+}

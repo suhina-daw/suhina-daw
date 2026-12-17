@@ -381,6 +381,39 @@ pub fn dials_with(id: &str, values: &[(String, f64)]) -> Vec<String> {
     dials_in(&LAYOUTS, id, values)
 }
 
+/// Whether the built-in device with this id supports mapping its controller dials: a persisted
+/// order of enabled parameters edited on the device. Subtractive is the first device with it.
+pub fn parameter_map_supported(id: &str) -> bool {
+    id == suhina_device_subtractive::INFO.id
+}
+
+/// The dial-capable parameters of a built-in device, in its default panel order, for editing its
+/// parameter map. Empty for a device that does not support parameter maps.
+pub fn dial_candidates(id: &str) -> Vec<String> {
+    if parameter_map_supported(id) { dials(id) } else { Vec::new() }
+}
+
+/// Applies a persisted parameter map to a device's default `candidates`: only the mapped ids are
+/// kept, in map order, and ids outside the candidates or repeated are ignored.
+pub fn mapped_dials(candidates: &[String], map: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    map.iter()
+        .filter(|id| candidates.iter().any(|candidate| candidate == *id) && seen.insert(id.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// [`dials_with`] with a device's persisted parameter map, when it has one: the mapped enabled
+/// parameters in their map order, limited to the device's dial candidates. Devices without a map
+/// (or that do not support one) keep the panel's own order.
+pub fn dials_with_map(id: &str, values: &[(String, f64)], map: Option<&[String]>) -> Vec<String> {
+    let dials = dials_with(id, values);
+    match map.filter(|_| parameter_map_supported(id)) {
+        Some(map) => mapped_dials(&dials, map),
+        None => dials,
+    }
+}
+
 /// [`dials_with`] against a cache: a test passes its own, so the parse and compute counters
 /// cannot be warmed by another test.
 fn dials_in(cache: &LayoutCache, id: &str, values: &[(String, f64)]) -> Vec<String> {

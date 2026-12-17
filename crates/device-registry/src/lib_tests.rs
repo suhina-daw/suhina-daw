@@ -822,7 +822,34 @@ fn the_subtractives_dials_follow_compact_order_then_expanded_quadrants() {
     );
 }
 
-/// The FM Synth opens on Env; the device's Env model chooses the page's dials./// The FM Synth opens on Env; the device's Env model chooses the page's dials. The ADSR/time
+/// A device's persisted parameter map keeps only its enabled dials in its own order, ignoring
+/// unknown or repeated entries and leaving other devices' dial plans unchanged.
+#[test]
+fn a_parameter_map_orders_and_disables_a_builtin_devices_dials() {
+    assert!(parameter_map_supported("subtractive"));
+    assert!(!parameter_map_supported("fm-synth"));
+    let candidates = dial_candidates("subtractive");
+    assert_eq!(candidates, dials("subtractive"));
+    assert!(dial_candidates("fm-synth").is_empty());
+    let map = vec![
+        "volume".to_string(),
+        "filter_freq".to_string(),
+        "not-an-id".to_string(),
+        "volume".to_string(),
+        "osc1_shape".to_string(),
+    ];
+    assert_eq!(
+        dials_with_map("subtractive", &[], Some(&map)),
+        ["volume", "filter_freq", "osc1_shape"],
+        "mapped order wins; unknown and repeated ids are ignored"
+    );
+    assert!(dials_with_map("subtractive", &[], Some(&[])).is_empty(), "an empty map disables all dials");
+    assert_eq!(dials_with_map("subtractive", &[], None), candidates);
+    let fm = dials("fm-synth");
+    assert_eq!(dials_with_map("fm-synth", &[], Some(&map)), fm, "other devices keep their plan for now");
+}
+
+/// The FM Synth opens on Env; the device's Env model chooses the page's dials./// The FM Synth opens on Env; the device's Env model chooses the page's dials./// The FM Synth opens on Env; the device's Env model chooses the page's dials. The ADSR/time
 /// model gives the eight envelope dials first, then the always-visible dials; the Rates model
 /// gives its four rates and four levels first. The operator table's fields are not dials.
 #[test]

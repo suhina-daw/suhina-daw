@@ -428,7 +428,13 @@ fn the_device_widgets_show_state_and_dispatch_their_commands() {
         enabled: bool,
         file: &'a str,
     ) -> crate::detail::device_widgets::PanelState<'a> {
-        crate::detail::device_widgets::PanelState { name: "NAM Amp Modeler".into(), enabled, file, lists: Some(lists) }
+        crate::detail::device_widgets::PanelState {
+            name: "NAM Amp Modeler".into(),
+            enabled,
+            file,
+            lists: Some(lists),
+            mapping: None,
+        }
     }
     let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
         id: id.into(),
@@ -598,6 +604,7 @@ fn a_folder_and_its_file_read_apart_and_the_folder_carries_the_artwork() {
             enabled: true,
             file,
             lists: Some(lists),
+            mapping: None,
         }
     }
     let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
@@ -2758,6 +2765,7 @@ fn the_pack_dropdown_groups_a_collections_captures() {
             enabled: true,
             file: &state.1,
             lists: Some(&lists),
+            mapping: None,
         };
         show(
             ui,
