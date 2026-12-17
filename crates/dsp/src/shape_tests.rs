@@ -37,6 +37,9 @@ fn small_values_pass_and_large_ones_are_limited() {
         assert!((curve.asymmetric(-100.0, 0.5) + 1.0 / 1.5).abs() < 1e-9);
         assert!((curve.asymmetric(0.001, 0.5) - 0.001).abs() < 1e-6);
         assert!((curve.asymmetric(-0.001, 0.5) + 0.001).abs() < 1e-6);
+        // A huge negative input reaches the same limit instead of overflowing k * v.
+        assert_eq!(curve.asymmetric(-1e308, 1.0), -0.5);
+        assert_eq!(curve.asymmetric(f64::MIN, 0.5), -1.0 / 1.5);
     }
 }
 
@@ -79,6 +82,10 @@ fn sines_fold_or_hold() {
     assert!((sine_fold(3.0) + 1.0).abs() < 1e-12);
     assert!(sine_fold(2.0).abs() < 1e-12);
     assert_eq!(sine_fold(f64::INFINITY), 0.0);
+    for v in [f64::MAX, f64::MIN, 1e300, -1e300] {
+        let y = sine_fold(v);
+        assert!(y.is_finite() && (-1.0..=1.0).contains(&y), "{v}: {y}");
+    }
 }
 
 #[test]

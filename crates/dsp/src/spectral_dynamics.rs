@@ -1195,9 +1195,9 @@ fn mean(sums: &[f64], lo: usize, hi: usize) -> Option<f64> {
 }
 
 /// A light (1, 2, 1) / 4 smoothing across bins, so a notch has no hard edges.
-/// `x`, or silence when it is not a number or infinite.
+/// `x`, or silence when it is not a number, infinite, or too large to fit the block's f32 FFT.
 fn finite(x: f64) -> f64 {
-    if x.is_finite() { x } else { 0.0 }
+    if x.is_finite() && x.abs() <= f64::from(f32::MAX) { x } else { 0.0 }
 }
 
 fn smooth_across(gains: &mut [f32]) {

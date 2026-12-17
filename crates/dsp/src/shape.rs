@@ -33,7 +33,12 @@ impl Curve {
     #[inline]
     pub fn asymmetric(self, v: f64, bias: f64) -> f64 {
         let k = 1.0 + if bias.is_finite() { bias.clamp(0.0, 1.0) } else { 0.0 };
-        if v >= 0.0 { self.apply(v) } else { self.apply(k * v) / k }
+        if v >= 0.0 {
+            self.apply(v)
+        } else {
+            let scaled = k * v;
+            if scaled.is_finite() { self.apply(scaled) / k } else { -1.0 / k }
+        }
     }
 }
 
@@ -73,7 +78,9 @@ pub fn sine_fold(v: f64) -> f64 {
     if !v.is_finite() {
         return 0.0;
     }
-    (std::f64::consts::FRAC_PI_2 * v).sin()
+    // Reduce first: `FRAC_PI_2 * v` would overflow for a huge finite value, and `sin` of
+    // infinity is NaN. The wave repeats every 4 in `v`.
+    (std::f64::consts::FRAC_PI_2 * v.rem_euclid(4.0)).sin()
 }
 
 /// Linear up to `knee`, then a parabola that meets ±1 with slope 0 at `2 - knee`, then flat:

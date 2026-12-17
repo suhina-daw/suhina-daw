@@ -146,9 +146,11 @@ not a mix.
 
 The Amp Modeler builds what its rate and its model need (the resampler legs, the staging and the
 two running model instances) when it is made and when `prepare` moves it to another rate; the Cab
-Loader builds its convolutions once, when it is made, and its filters and delays for the rate.
-`reset` only clears all of it (the running models' state, the convolutions' memory, the filters,
-delays and positions) and allocates nothing.
+Loader builds its convolutions, filters and delays when it is made and when `prepare` moves it to
+another rate. If an IR reaches a device at another rate than its own (for example a render at a
+rate other than the session's), the loader resamples it when building its convolutions. `reset`
+only clears all of it (the running models' state, the convolutions' memory, the filters, delays
+and positions) and allocates nothing.
 
 Both devices run their stages on the frames each call brings, as they arrive: the Amp
 Modeler's model, its DC blocker and the resampler legs, and the Cab Loader's convolution
@@ -176,12 +178,13 @@ which run hostile parameter values, hostile buffers, every block size and 8…38
   the runtime does not run) is kept and its device passes the audio through; the panel says why
   ([§ States](#states)).
 - An IR is resampled to the project's rate **once, when it is loaded** (off the audio thread, in
-  the session): the convolver always convolves at the project's rate. The IR keeps its length in time
-  (its frames times the ratio of the rates, rounded, and at least one frame), tail included, up
-  to the convolver's 400,000-frame limit. The conversion's output is sized for the actual rate
-  ratio before any input is fed, and the resampler's lossless contract keeps every intended
-  frame, including the kernel tail, at any supported ratio. A model is **not** resampled at load
-  — samples are its language; see [Sample rates](#sample-rates).
+  the session), and again by the Cab Loader if a device is built or prepared at another rate:
+  the convolver always convolves at its own rate. The IR keeps its length in time (its frames
+  times the ratio of the rates, rounded, and at least one frame), tail included, up to the
+  convolver's 400,000-frame limit. The conversion's output is sized for the actual rate ratio
+  before any input is fed, and the resampler's lossless contract keeps every intended frame,
+  including the kernel tail, at any supported ratio. A model is **not** resampled at load —
+  samples are its language; see [Sample rates](#sample-rates).
 - The file's path is stored in the project: `Device::state` holds the **absolute path** as
   UTF-8 — the same slot plug-ins and `.sd` devices use, saved and read with the project
   ([suhina format](suhina-format.md)), round-trip tested. The panel's dropdowns read the folder,

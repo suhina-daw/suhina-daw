@@ -20,6 +20,8 @@ pub use fft_convolver::FFTConvolverError;
 pub const PARTITION: usize = 256;
 /// The longest IR a convolver holds, in frames at its own rate (about eight seconds at 48 kHz).
 pub const MAX_FRAMES: usize = 400_000;
+/// The most channels an IR keeps: its consumer reads one side per stereo side.
+const MAX_CHANNELS: usize = 2;
 
 /// An impulse response, split into one sample list per channel. The session makes it out of a
 /// decoded `.wav`; a device's two sides each take one channel's list.
@@ -32,19 +34,27 @@ pub struct Ir {
 }
 
 impl Ir {
-    /// An IR from interleaved samples; more channels than the data holds, or data that does
-    /// not fill whole frames, is dropped, never read past what is there.
+    /// An IR from interleaved samples. At most two channels are kept; channels the data cannot
+    /// address and data that does not fill whole frames are dropped, never read past what is
+    /// there, and each kept side is padded to `frames` (at most [`MAX_FRAMES`]) with silence.
     pub fn from_interleaved(channels: u16, frames: usize, sample_rate: u32, data: &[f32]) -> Ir {
-        let channels = channels.max(1);
-        let frames = frames.clamp(0, MAX_FRAMES);
-        let mut sides: Vec<Box<[f32]>> = vec![vec![0.0; frames].into_boxed_slice(); usize::from(channels)];
-        let used = frames.min(data.len() / usize::from(channels)).saturating_mul(usize::from(channels));
+        let declared = usize::from(channels.max(1));
+        // Data cannot hold more channels than it has samples; drop the rest before allocating.
+        let stride = declared.min(data.len().max(1));
+        let channels = stride.min(MAX_CHANNELS);
+        let frames = frames.min(MAX_FRAMES);
+        let mut sides: Vec<Box<[f32]>> = vec![vec![0.0; frames].into_boxed_slice(); channels];
+        let used = frames.min(data.len() / stride).saturating_mul(stride);
         for (index, &value) in data.iter().take(used).enumerate() {
-            let side = index % usize::from(channels);
-            let frame = index / usize::from(channels);
-            sides[side][frame] = if value.is_finite() { value } else { 0.0 };
+            let side = index % stride;
+            if let Some(side) = sides.get_mut(side) {
+                let frame = index / stride;
+                if let Some(slot) = side.get_mut(frame) {
+                    *slot = if value.is_finite() { value } else { 0.0 };
+                }
+            }
         }
-        Ir { channels, sample_rate, sides: sides.into() }
+        Ir { channels: channels as u16, sample_rate, sides: sides.into() }
     }
 
     /// The frames each side holds.

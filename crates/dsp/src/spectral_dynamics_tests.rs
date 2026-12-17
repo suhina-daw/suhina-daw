@@ -596,7 +596,7 @@ fn clearing_bells_moves_the_fitted_counter() {
 
 #[test]
 fn a_non_finite_sample_leaves_the_band_cutting() {
-    for bad in [f64::NAN, f64::INFINITY] {
+    for bad in [f64::NAN, f64::INFINITY, f64::MAX] {
         let mut block = SpectralDynamics::new(RATE);
         block.set(
             0,

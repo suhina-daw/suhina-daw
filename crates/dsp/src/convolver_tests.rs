@@ -119,6 +119,20 @@ fn an_ir_tells_its_sides_apart() {
     assert_eq!(ir.side(1), &[1.0, 0.0, 0.0, 0.0]);
     let ir = Ir::from_interleaved(0, 3, 48_000, &[]);
     assert_eq!(ir.frames(), 3);
+    // Channels stay bounded to the data and the two sides an IR keeps.
+    let ir = Ir::from_interleaved(4, 2, 48_000, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    assert_eq!(ir.channels, 2);
+    assert_eq!(ir.side(0), &[1.0, 5.0]);
+    assert_eq!(ir.side(1), &[2.0, 6.0]);
+    assert!(ir.side(2).is_empty());
+    let huge = Ir::from_interleaved(u16::MAX, MAX_FRAMES, 48_000, &[]);
+    assert_eq!(huge.channels, 1);
+    assert_eq!(huge.sides.len(), 1);
+    assert_eq!(huge.frames(), MAX_FRAMES);
+    let huge = Ir::from_interleaved(u16::MAX, MAX_FRAMES, 48_000, &[1.0, 2.0, 3.0]);
+    assert_eq!(huge.sides.len(), 2);
+    assert_eq!(huge.side(0)[0], 1.0);
+    assert_eq!(huge.side(1)[0], 2.0);
 }
 
 #[test]

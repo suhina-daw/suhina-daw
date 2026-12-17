@@ -180,12 +180,12 @@ pub struct TimeEnvelope {
     stage: Stage,
     value: f32,
     from: f32,
-    /// Seconds into the stage.
-    position: f32,
+    /// Seconds into the stage, kept in f64 so a tiny step past 4 seconds does not round away.
+    position: f64,
     /// How much faster than set this note's envelope runs.
     speed: f32,
     /// Seconds since a loop last started, unscaled for Beat.
-    timer: f32,
+    timer: f64,
     /// The song position in beats of the next repeat, for Sync.
     next_beat: f64,
     amp: bool,
@@ -250,11 +250,12 @@ impl TimeEnvelope {
             self.enter(Stage::Release);
         }
         let scaled = seconds * time_scale * self.speed;
+        let max_seconds = f64::from(MAX_SECONDS);
         if down {
             match s.mode {
                 LoopMode::Loop if self.stage == Stage::Sustain => {
-                    self.timer = (self.timer + scaled).min(MAX_SECONDS);
-                    if self.timer >= s.loop_time.max(0.0005) {
+                    self.timer = (self.timer + f64::from(scaled)).min(max_seconds);
+                    if self.timer >= f64::from(s.loop_time.max(0.0005)) {
                         self.restart();
                     }
                 }
@@ -269,10 +270,11 @@ impl TimeEnvelope {
                 _ => {}
             }
         }
-        self.position = (self.position + scaled).min(MAX_SECONDS);
+        self.position = (self.position + f64::from(scaled)).min(max_seconds);
+        let position = self.position as f32;
         match self.stage {
             Stage::Attack => {
-                let p = self.position / s.attack.max(0.0005);
+                let p = position / s.attack.max(0.0005);
                 self.value = if self.amp {
                     let (a, b) = (gain(self.from), gain(s.peak));
                     decibels(a + (b - a) * bend(p, s.attack_slope))
@@ -285,7 +287,7 @@ impl TimeEnvelope {
                 }
             }
             Stage::Decay => {
-                let p = self.position / s.decay.max(0.0005);
+                let p = position / s.decay.max(0.0005);
                 self.value = self.from + (s.sustain - self.from) * bend(p, s.decay_slope);
                 if p >= 1.0 {
                     self.value = s.sustain;
@@ -305,7 +307,7 @@ impl TimeEnvelope {
                 self.value = crate::smooth::glide_step(self.value, s.sustain, seconds / 0.015);
             }
             Stage::Release => {
-                let p = self.position / s.release.max(0.0005);
+                let p = position / s.release.max(0.0005);
                 let end = if self.amp && s.end <= SILENCE_DB { -80.0 } else { s.end };
                 self.value = self.from + (end - self.from) * bend(p, s.release_slope);
                 if p >= 1.0 {
@@ -320,9 +322,9 @@ impl TimeEnvelope {
 
     fn repeat_by_beat(&mut self, s: &TimeEnvelopeSettings, seconds: f32, clock: &EnvelopeClock) {
         // Beats are song time: the device's Time does not move them.
-        self.timer = (self.timer + seconds).min(MAX_SECONDS);
+        self.timer = (self.timer + f64::from(seconds)).min(f64::from(MAX_SECONDS));
         let length = f64::from(s.repeat_beats) * 60.0 / clock.tempo.max(1.0);
-        if f64::from(self.timer) >= length {
+        if self.timer >= length {
             self.restart();
         }
     }
@@ -455,6 +457,41 @@ mod tests {
         assert!(bend(0.5, 1.0) > 0.5);
         assert!(bend(0.5, -1.0) < 0.5);
         assert_eq!(bend(0.5, 0.0), 0.5);
+    }
+
+    #[test]
+    fn tiny_steps_past_four_seconds_do_not_stall() {
+        // Slow envelope, 384 kHz blocks: about 1.3e-7 seconds of stage per frame, below the
+        // half-ULP of an f32 at 4 seconds.
+        let block = 64.0 / 384_000.0;
+        let slow = TimeEnvelopeSettings { attack: 10.0, time_by_velocity: -1.0, time_by_key: 1.0, ..settings() };
+        let clock = EnvelopeClock::default();
+        let mut env = TimeEnvelope::default();
+        env.start(&slow, 1.0, 0.0, false, &clock);
+        env.position = 4.0;
+        for _ in 0..10_000 {
+            env.next(&slow, block, 0.1, true, &clock);
+        }
+        assert!(env.position > 4.001, "{}", env.position);
+
+        let mut looped = TimeEnvelopeSettings { mode: LoopMode::Loop, loop_time: 10.0, ..slow };
+        looped.time_by_velocity = 0.0;
+        looped.time_by_key = 0.0;
+        let mut env = TimeEnvelope::default();
+        env.start(&looped, 1.0, 0.0, false, &clock);
+        env.stage = Stage::Sustain;
+        env.timer = 4.0;
+        env.next(&looped, 1e-7, 0.1, true, &clock);
+        assert!(env.timer > 4.0, "loop timer stuck at {}", env.timer);
+
+        let mut beat = TimeEnvelopeSettings { mode: LoopMode::Beat, repeat_beats: 1024.0, ..looped };
+        beat.mode = LoopMode::Beat;
+        let mut env = TimeEnvelope::default();
+        env.start(&beat, 1.0, 0.0, false, &clock);
+        env.stage = Stage::Sustain;
+        env.timer = 4.0;
+        env.next(&beat, 1e-7, 1.0, true, &EnvelopeClock { tempo: 1000.0, ..clock });
+        assert!(env.timer > 4.0, "beat timer stuck at {}", env.timer);
     }
 }
 

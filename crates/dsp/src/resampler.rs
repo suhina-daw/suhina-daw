@@ -35,6 +35,9 @@ pub struct Processed {
 pub struct Resampler {
     from: f64,
     to: f64,
+    /// `from / to`: input frames per output frame, worked out once so a huge rate pair does
+    /// not overflow the product `produced * from` before dividing.
+    ratio: f64,
     /// `PHASES` rows of `TAPS` taps: `table[phase * TAPS + tap]`.
     table: Box<[f64]>,
     /// The last `TAPS` input frames, oldest first, newest last.
@@ -42,7 +45,7 @@ pub struct Resampler {
     /// How many input frames were fed in total.
     fed: usize,
     /// How many output frames were produced in total; the next output's input time is
-    /// `produced * from / to` input frames from the stream's start.
+    /// `produced * ratio` input frames from the stream's start.
     produced: f64,
     /// Whether [`Resampler::flush`] has begun feeding the silence after the stream's end.
     flushing: bool,
@@ -79,15 +82,18 @@ impl Resampler {
                 let sinc = if argument.abs() < 1e-9 { 1.0 } else { argument.sin() / argument };
                 *value = 2.0 * cutoff * sinc * window;
             }
-            // The row's sum is the gain a constant signal keeps: one, whatever the phase.
+            // The row's sum is the gain a constant signal keeps: one, whatever the phase. The
+            // guard is relative to the cutoff, since a very low cutoff makes every tap tiny.
             let sum: f64 = row.iter().sum();
+            let threshold = cutoff * 1e-12;
             for (slot, value) in table[phase * TAPS..(phase + 1) * TAPS].iter_mut().zip(row) {
-                *slot = if sum.abs() > 1e-12 { value / sum } else { 0.0 };
+                *slot = if sum.is_finite() && sum.abs() > threshold { value / sum } else { 0.0 };
             }
         }
         Self {
             from,
             to,
+            ratio: from / to,
             table,
             history: vec![0.0; TAPS].into_boxed_slice(),
             fed: 0,
@@ -122,7 +128,14 @@ impl Resampler {
         if self.outputs_for(input.len(), output.len()) > output.len() {
             return 0;
         }
-        self.process_partial(input, output).written
+        let done = self.process_partial(input, output);
+        // The output slice was proved large enough for every output of the whole input, so
+        // when `process_partial` stopped at a full slice the remaining frames produce no more
+        // output yet; feed them into the history so all of `input` is consumed.
+        for &x in &input[done.consumed..] {
+            self.push_frame(x);
+        }
+        done.written
     }
 
     /// Streams `input` into `output` without losing work when either slice is short: drains
@@ -185,7 +198,7 @@ impl Resampler {
     /// Whether the next output frame's time is at or past the end of the input stream.
     #[inline]
     fn at_stream_end(&self) -> bool {
-        self.flushing && self.produced * self.from / self.to >= self.flush_end as f64
+        self.flushing && self.produced * self.ratio >= self.flush_end as f64
     }
 
     /// Writes the outputs whose input window is complete, from `produced` on, into `output`
@@ -201,7 +214,7 @@ impl Resampler {
             if self.at_stream_end() {
                 break;
             }
-            let t = self.produced * self.from / self.to;
+            let t = self.produced * self.ratio;
             let center = (t + 0.5).floor();
             if center > bound {
                 break;
@@ -234,7 +247,7 @@ impl Resampler {
         let mut frames = 0usize;
         loop {
             loop {
-                let t = produced * self.from / self.to;
+                let t = produced * self.ratio;
                 let center = (t + 0.5).floor();
                 let bound = fed as f64 - (HALF_TAPS + 1) as f64;
                 if center > bound {

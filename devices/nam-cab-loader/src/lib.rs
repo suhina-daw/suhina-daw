@@ -8,13 +8,14 @@
 //! 100 Hz when HP is on, the cuts — a low shelf below 100 Hz, a dip at the mid frequency and a
 //! high shelf above 4 kHz, each to −24 dB — then the IR convolution, the delay line and the
 //! volume. The convolution is entirely wet. An IR whose rate is not the project's is resampled
-//! once, at load, before the device sees it. Nothing on the audio path allocates.
+//! once, at load, before the device sees it; one handed to a device at another rate is
+//! resampled when the device builds its convolutions. Nothing on the audio path allocates.
 //!
 //! The stages run on the frames each call brings, as they arrive, and the output trails the
 //! input by one chunk — [`CHUNK`], told through `latency()` — so a host's block sizes never
 //! change the sound, and no call carries a whole chunk's convolution work: the burst cost a
 //! whole chunk ran with underran armed blocks ([#1290] › 4, whose Amp Modeler fix this
-//! mirrors). An IR at another rate than the project's is not run.
+//! mirrors).
 
 use suhina_device_api::{
     DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, ParamBank, ParamInfo, ProcessContext, Role, Scale, Unit,
@@ -169,14 +170,22 @@ impl CabLoader {
         loader
     }
 
-    /// Makes the two sides' convolutions from the IR, which the session read at the project's
-    /// rate. A mono IR feeds both sides. One the convolver cannot hold stays out. Allocates.
+    /// Makes the two sides' convolutions from the IR, resampled to this device's rate when it
+    /// was read for another. A mono IR feeds both sides. One the convolver cannot hold stays
+    /// out. Allocates.
     fn build_convs(&mut self) {
         self.convs = [None, None];
         let Some(ir) = self.ir.as_ref() else { return };
         if ir.channels.max(1) > 2 || ir.sample_rate == 0 {
             return;
         }
+        let resampled;
+        let ir = if f64::from(ir.sample_rate) != self.sample_rate {
+            resampled = ir.resampled_to(self.sample_rate.round() as u32);
+            &resampled
+        } else {
+            ir
+        };
         for (side_index, conv_slot) in self.convs.iter_mut().enumerate() {
             let side = ir.side(if ir.channels.max(1) == 1 { 0 } else { side_index });
             if side.is_empty() {
@@ -206,12 +215,13 @@ impl CabLoader {
         self.params.get(index)
     }
 
-    /// Filters and delays for a new sample rate, then [`Self::clear`]. Allocates: it runs at
-    /// `prepare`, never on the audio thread. The convolutions do not depend on the rate.
+    /// Filters, delays and convolutions for a new sample rate, then [`Self::clear`]. Allocates:
+    /// it runs at `prepare`, never on the audio thread.
     fn rebuild(&mut self) {
         let sr = self.sample_rate;
         self.sides = [Side::new(sr), Side::new(sr)];
         self.delay = [TrimDelay::new(sr, MAX_DELAY_SECONDS), TrimDelay::new(sr, MAX_DELAY_SECONDS)];
+        self.build_convs();
         self.clear();
     }
 

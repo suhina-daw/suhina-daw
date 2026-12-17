@@ -292,6 +292,63 @@ fn equal_rates_are_left_to_the_device() {
 }
 
 #[test]
+fn an_exact_output_slice_still_consumes_all_input() {
+    for (from, to, frames) in [(48_000.0, 8_000.0, 30usize), (192_000.0, 48_000.0, 206)] {
+        let input: Vec<f64> =
+            (0..frames).map(|i| if i + 1 == frames { 1.0 } else { (i as f64 * 0.07).sin() }).collect();
+        let reference = full_stream(from, to, &input);
+        let mut probe = Resampler::new(from, to);
+        let mut room = vec![0.0f64; frames * 4 + 256];
+        let needed = probe.process(&input, &mut room);
+        assert!(needed > 0, "{from} -> {to}");
+        let mut exact = Resampler::new(from, to);
+        let mut first = vec![0.0f64; needed];
+        assert_eq!(exact.process(&input, &mut first), needed, "{from} -> {to}");
+        let mut all = vec![0.0f64; reference.len() + 64];
+        all[..needed].copy_from_slice(&first);
+        let mut written = needed;
+        loop {
+            let n = exact.flush(&mut all[written..]);
+            if n == 0 {
+                break;
+            }
+            written += n;
+        }
+        all.truncate(written);
+        assert_eq!(all, reference, "{from} -> {to}");
+    }
+}
+
+#[test]
+fn extreme_finite_rates_still_convert_and_stay_audible() {
+    // Huge rates whose product with the output count overflows must not cut the stream short.
+    let input: Vec<f64> = (0..100).map(|i| (i as f64 * 0.1).sin()).collect();
+    let mut line = Resampler::new(1e308, 9e307);
+    let mut out = vec![0.0f64; 200];
+    let done = line.process_partial(&input, &mut out);
+    assert_eq!(done.consumed, input.len());
+    let mut written = done.written;
+    loop {
+        let n = line.flush(&mut out[written..]);
+        if n == 0 {
+            break;
+        }
+        written += n;
+    }
+    assert_eq!(written, 90);
+    assert!(out[..written].iter().any(|v| v.abs() > 1e-6));
+
+    // A very large upsampling ratio keeps tiny taps that still sum to one, not silence.
+    let mut tiny = Resampler::new(48_000.0, 1e-9);
+    let input = vec![1.0f64; 100];
+    let mut out = [0.0f64; 8];
+    let done = tiny.process_partial(&input, &mut out);
+    assert_eq!(done.consumed, input.len());
+    assert_eq!(done.written, 1);
+    assert!(out[0] > 0.1 && out[0].is_finite(), "{}", out[0]);
+}
+
+#[test]
 fn reset_starts_over() {
     let mut line = Resampler::new(48_000.0, 96_000.0);
     let first = run(&mut line, &vec![0.5f64; 200], 64);
