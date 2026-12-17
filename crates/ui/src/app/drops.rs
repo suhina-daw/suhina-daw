@@ -1363,10 +1363,13 @@ impl App {
         monitor: &suhina_engine::LauncherMonitor,
         column: &crate::interaction::grid::Column,
     ) -> Option<f32> {
-        // The launcher column's index in the monitor, and the slot playing there.
-        let index = column.launcher?;
-        let scene = monitor.column(index)?.playing?;
-        let clip = project?.launcher.columns.get(index)?.slots.get(scene)?.clip.as_ref()?;
+        // The track's playing slot in the monitor, and that slot's clip in the project.
+        let _ = column.launcher?;
+        let status = monitor.track_status(column.track)?;
+        let scene = status.status.playing?;
+        let project = project?;
+        let project_column = project.launcher.columns.iter().find(|entry| entry.track == column.track)?;
+        let clip = project_column.slots.get(scene)?.clip.as_ref()?;
         // A slot's clip plays from its launch: the elapsed beats through its offset and loop.
         let placement = piano_roll::Placement {
             start: 0.0,
@@ -1374,7 +1377,7 @@ impl App {
             offset: clip.offset,
             loop_range: clip.loop_range.map(|r| (r.start, r.end)),
         };
-        let beat = placement.content_beat(monitor.elapsed_beats(index)?)?;
+        let beat = placement.content_beat(status.elapsed_beats?)?;
         // How far through the loop — or, without one, the clip — that is.
         let (from, span) = match clip.loop_range {
             Some(range) if range.end > range.start => (range.start, range.end - range.start),

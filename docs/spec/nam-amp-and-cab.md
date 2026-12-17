@@ -3,7 +3,7 @@ description: The NAM Amp Modeler and NAM Cab Loader devices: what a .nam model f
 read_when: NAM, Neural Amp Modeler, nam, amp modeler, cab loader, neural amp, .nam file, impulse response, IR, cab, model file, device.setNamFile, nam models folder, IR folder
 type: spec
 status: draft
-last_verified: 2026-12-04
+last_verified: 2026-12-17
 covers:
   - devices/nam-amp-modeler/**
   - devices/nam-cab-loader/**
@@ -95,7 +95,8 @@ EQ and delay still work.
   to the file's `input_level_dbu`, so 0.0 dB plays the capture as it was trained.
 - **EQ** — when **EQ** is on: a low shelf at 100 Hz (`Bass`), a peak band at `Mid Freq` with
   Q 0.8 (`Mid`) and a high shelf at 4 kHz (`Treble`), all gentle biquads. When it is off, the
-  bands pass the signal through unchanged.
+  bands pass the signal through unchanged. Turning it back on clears the three biquads' state,
+  so they start from the signal there rather than from before the bypass.
 - **HQ** — NAM "A2" models (`SlimmableContainer`) carry a set of complete sub-models, widest =
   highest quality, most CPU; HQ runs the widest one. The file's own name for this is the width
   dial, and switching is real-time-safe with a short warm-up transient in the newly selected
@@ -137,7 +138,8 @@ signal replaces the input, and the convolver's first output is the input through
 not a mix.
 
 - **Phase** (Ø) inverts the output's polarities.
-- **HP** takes the rumble out that a close mic records.
+- **HP** takes the rumble out that a close mic records. Turning it back on clears its biquad's
+  state, so it does not click from samples from before the bypass.
 - **No bypass of its own**, as the Amp Modeler: the device's on/off turns it off.
 - **Latency:** the convolver reports its one partition (512 frames, 5.3 ms at 96 kHz) in
   `latency()`; the engine's compensation aligns a chain with the IR's start against parallel

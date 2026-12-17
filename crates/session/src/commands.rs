@@ -759,7 +759,10 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let p = session.project();
     let arrangement_clips: usize = p.arrangement.lanes.iter().map(|l| l.clips.len()).sum();
     let launcher_clips = p.launcher.columns.iter().flat_map(|c| &c.slots).filter(|s| s.clip.is_some()).count();
+    let last = session.capture.last();
+    let last_keys = last.as_ref().map(|(keys, _)| keys.clone()).unwrap_or_default();
     Ok(json!({
+        "project_id": session.identity,
         "source": session.source().map(|s| s.display().to_string()),
         "unsaved_changes": session.has_unsaved_changes(),
         "tempo_bpm": p.transport.tempo_bpm,
@@ -774,6 +777,12 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         "crossfader": p.crossfader.0,
         "can_undo": session.can_undo(),
         "can_redo": session.can_redo(),
+        "capture_notes": session.capture.notes(),
+        "last_keys": last_keys,
+        "last_key_at": last.as_ref().map(|(_, at)| *at).unwrap_or(0),
+        "view": if session.arrangement_shown { "arrangement" } else { "session" },
+        "zoom_h": session.arrangement_zoom.0,
+        "zoom_v": session.arrangement_zoom.1,
     }))
 }
 
@@ -801,7 +810,14 @@ fn tracks(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
                     "id": t.id.0,
                     "name": p.shown_track_name(t.id),
                     "written_name": t.name,
+                    "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.0, c.1, c.2)),
                     "plays": if t.content.notes { "notes" } else if t.content.audio { "audio" } else { "none" },
+                    "role": channel.map(|c| match c.role {
+                        ChannelRole::Regular => "regular",
+                        ChannelRole::Master => "master",
+                        ChannelRole::Effect => "return",
+                        ChannelRole::Submix => "group",
+                    }),
                     "volume_db": channel.map(|c| to_db(c.volume)),
                     "pan": channel.map(|c| c.pan),
                     "mute": channel.map(|c| c.mute),
@@ -1255,7 +1271,7 @@ pub(crate) fn midi_output_json(output: &suhina_model::MidiOutput) -> Value {
 /// first part keeps its fade-in and the second its fade-out; fades are fitted to what is left.
 /// The first part keeps the clip's id; the second is a new clip and gets an id when the command
 /// is done ([`Project::assign_ids`]).
-pub(crate) fn make_room(clips: &mut Vec<Clip>, from: f64, to: f64) {
+pub(crate) fn make_room(p: &Project, clips: &mut Vec<Clip>, from: f64, to: f64) {
     let mut kept = Vec::with_capacity(clips.len() + 1);
     for clip in clips.drain(..) {
         let (start, end) = (clip.start, clip.start + clip.length);
@@ -1273,7 +1289,7 @@ pub(crate) fn make_room(clips: &mut Vec<Clip>, from: f64, to: f64) {
             kept.push(first);
         }
         if end > to {
-            let offset = content_at(&clip, to - start, 1.0);
+            let offset = content_at(&clip, to - start, crate::editing::content_rate(p, &clip));
             let mut second = Clip { start: to, length: end - to, offset, ..clip };
             if start < from {
                 second.id = suhina_model::ClipId::NONE;

@@ -728,6 +728,15 @@ pub(crate) fn create_clip(session: &mut Session, params: &Value) -> Result<Value
     {
         done["index"] = json!(index);
     }
+    // A clip made in the slot the session has selected becomes the selection, even when the
+    // slot's earlier clip was deleted or moved away (the empty-slot flag no longer adopts it,
+    // so undo cannot bring a removed clip's selection back).
+    if let Some(scene) = scene
+        && session.selected_slot() == Some((track, scene))
+        && let Some(id) = id
+    {
+        session.selection.select_clip(&session.project, id);
+    }
     Ok(done)
 }
 
@@ -818,12 +827,13 @@ pub(crate) fn place_clip(
                 }
             };
             let stack = stack && !p.takes_cover(track, at, at + length);
-            let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+            let mut clips = std::mem::take(&mut p.arrangement.lanes[lane].clips);
             if !stack {
-                make_room(&mut lane.clips, at, at + length);
+                make_room(p, &mut clips, at, at + length);
             }
-            lane.clips.push(clip);
-            lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            clips.push(clip);
+            clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            p.arrangement.lanes[lane].clips = clips;
             Ok(json!({ "clip": clip_id.0, "track": track.0, "start": at, "name": source.name, "length": length }))
         }
     }

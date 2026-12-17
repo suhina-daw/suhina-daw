@@ -4,6 +4,7 @@
 //! The Arrangement's view state: zoom, scroll, selection, the drag under way and the settings it was given.
 
 use super::*;
+use crate::kit::time_axis::{ARRANGEMENT_BEAT_WIDTHS, clamp_beat_width};
 
 /// What a drag in the loop brace row changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -150,6 +151,15 @@ pub struct ArrangementViewState {
     /// scrolls at least that far, so zooming past the end of the content keeps the time under
     /// the pointer in place instead of pulling the view back (#910).
     pub(super) zoom_reach: f64,
+    /// The timeline's width in points as it was drawn, for a surface zoom that has no pointer.
+    /// Zero until the first frame.
+    pub(super) viewport_width: f32,
+    /// The beat width that shows the project whole, as the wheel's zoom allows: a long project
+    /// may be drawn below one point a beat.
+    pub(super) fit_beat_width: f32,
+    /// The tracks whose rows are returns: their height starts from the return setting and is
+    /// stored apart from the ordinary lanes' default height.
+    pub(super) return_tracks: HashSet<TrackId>,
     /// The Arrangement's own grid, which its lines are drawn from and clips, fades, points and
     /// ruler clicks snap to: adaptive or fixed, triplets, snap on or off, as the piano roll's.
     /// It is apart from the control bar's launch quantisation.
@@ -371,6 +381,9 @@ impl Default for ArrangementViewState {
         Self {
             scroll: Vec2::ZERO,
             zoom_reach: 0.0,
+            viewport_width: 0.0,
+            fit_beat_width: 0.0,
+            return_tracks: HashSet::new(),
             beat_width: DEFAULT_BEAT_WIDTH,
             clip_parts: ClipPartsCache::default(),
             in_lane: false,
@@ -868,6 +881,48 @@ impl ArrangementViewState {
         self.lane_zoom = (self.lane_zoom * factor).clamp(MIN_LANE / base, MAX_LANE / base);
         let ratio = if before > 0.0 { content(self) / before } else { 1.0 };
         self.scroll.y = ((self.scroll.y + anchor) * ratio - anchor).max(0.0);
+    }
+
+    /// Zooms the timeline by `factor` around the beat `center` (the playhead), keeping it in the
+    /// middle of the view as the Launchkey's Transport encoder does.
+    pub(crate) fn zoom_horizontal(&mut self, factor: f32, center: f64) {
+        if !factor.is_finite() || factor <= 0.0 || self.beat_width <= 0.0 {
+            return;
+        }
+        // The view's real width, not a span guessed from the last zoom or the scroll: the first
+        // surface zoom and one after panning must keep the playhead in the middle too. A long
+        // project may fit below one point a beat, so the lower bound follows that fit.
+        let view_width = self.viewport_width.max(1.0);
+        let least = ARRANGEMENT_BEAT_WIDTHS.start().min(self.fit_beat_width.max(0.001));
+        self.beat_width = clamp_beat_width(self.beat_width * factor, &(least..=*ARRANGEMENT_BEAT_WIDTHS.end()));
+        self.scroll.x = (center.max(0.0) as f32 * self.beat_width - view_width / 2.0).max(0.0);
+        self.zoom_reach = f64::from((self.scroll.x + view_width) / self.beat_width);
+    }
+
+    /// Changes `track`'s lane height by `factor`, as the Launchkey's vertical zoom does.
+    pub(crate) fn zoom_track(&mut self, track: TrackId, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        if track == TrackId::MAIN {
+            self.main_height = (self.main_height * factor).clamp(MIN_LANE, MAX_LANE);
+        } else if self.return_tracks.contains(&track) {
+            self.set_lane_height(track, self.return_height(track) * factor);
+        } else {
+            self.set_lane_height(track, self.kept_height(track) * factor);
+        }
+    }
+
+    /// The height a row is drawn at now: Main and returns read from their own storage, not the
+    /// ordinary lanes' map.
+    pub fn row_height(&self, track: TrackId) -> f32 {
+        if track == TrackId::MAIN {
+            self.main_height.round()
+        } else if self.return_tracks.contains(&track) {
+            self.return_height(track).round()
+        } else {
+            self.lane_height(track)
+        }
     }
 
     /// Alt and the wheel over the lanes, `offset` points below their top (#957): every track lane

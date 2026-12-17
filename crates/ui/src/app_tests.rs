@@ -3,6 +3,70 @@
 
 use super::*;
 
+/// A project tab keeps its picked devices and its piano-roll selection; another project's tab
+/// must not inherit them through the window's shared state.
+#[test]
+fn a_tab_keeps_its_device_and_piano_roll_state() {
+    let mut app = App::new();
+    let id = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects_mut().execute("device.add", &json!({"track": 1, "id": "utility"})).unwrap();
+    app.device_focus = true;
+    app.device_picks = vec![(TrackId(1), detail_view::DeviceAt(vec![0]))];
+    app.piano_roll.focused = true;
+
+    app.stash_shown();
+    app.device_focus = false;
+    app.device_picks.clear();
+    app.piano_roll.focused = false;
+    let stash = app.stashes.remove(&id).unwrap();
+    app.restore(id, stash);
+
+    assert!(app.device_focus);
+    assert_eq!(app.device_picks, [(TrackId(1), detail_view::DeviceAt(vec![0]))]);
+    assert!(app.piano_roll.focused);
+}
+
+#[test]
+fn switching_tabs_keeps_each_tabs_device_and_piano_roll_state() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects_mut().execute("device.add", &json!({"track": 1, "id": "utility"})).unwrap();
+    app.piano_roll.quantize.amount = 37.0;
+    app.device_focus = true;
+    app.device_picks = vec![(TrackId(1), detail_view::DeviceAt(vec![0]))];
+    app.piano_roll.focused = true;
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+
+    app.projects.switch(first).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(app.device_focus && app.piano_roll.focused, "the first tab keeps its state");
+    assert_eq!(app.piano_roll.quantize.amount, 37.0);
+
+    app.projects.switch(second).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(!app.device_focus, "the second tab has no picked device");
+    assert!(app.device_picks.is_empty());
+    assert!(!app.piano_roll.focused, "the second tab has no piano-roll focus");
+    assert_eq!(app.piano_roll.quantize.amount, 37.0, "quantise stays with the window, not the tab");
+}
+
+#[test]
+fn a_device_removed_while_a_tab_is_inactive_is_not_picked_on_return() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects_mut().execute("device.add", &json!({"track": 1, "id": "utility"})).unwrap();
+    app.device_focus = true;
+    app.device_picks = vec![(TrackId(1), detail_view::DeviceAt(vec![0]))];
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects_mut().execute_in(Some(first), "device.remove", &json!({"track": 1, "device": 0})).unwrap();
+
+    app.projects.switch(first).unwrap();
+    app.follow_active(&egui::Context::default());
+    assert!(!app.device_focus);
+    assert!(app.device_picks.is_empty(), "the removed device does not leave an index pick behind");
+    assert_ne!(second, first);
+}
+
 #[test]
 fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
     for command in ["track.delete", "track.cut"] {
@@ -21,6 +85,77 @@ fn deleting_the_last_member_selects_the_nearest_surviving_neighbour() {
             assert_eq!(app.arrangement.selected_tracks, [expected]);
         }
     }
+}
+
+/// The detail area publishes its state for a controller's Detail View and Clip/Device View LEDs,
+/// including when the window changes it without the controller.
+#[test]
+fn the_window_publishes_its_detail_state() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.detail_open = false;
+    app.detail_showing = detail_view::Showing::Devices;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: false, detail_devices: false }
+    );
+    harness.state_mut().detail_open = true;
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: true }
+    );
+    harness.state_mut().detail_showing = detail_view::Showing::Clip;
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: false }
+    );
+    harness.state_mut().detail_open = false;
+    harness.state_mut().detail_showing = detail_view::Showing::Devices;
+    harness.run();
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: false, detail_devices: false }
+    );
+}
+
+/// The detail state still reaches controllers on a frame whose main view does not render: the
+/// large sample map (or the detail area's height guard) skips the views' devices_asked call.
+#[test]
+fn the_window_publishes_its_detail_state_while_the_large_sample_map_hides_the_view() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.detail_open = false;
+    app.detail_showing = detail_view::Showing::Devices;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.state_mut().do_action("view.sampleMap", &mut Vec::new());
+    harness.run_steps(3);
+    assert!(harness.state().sample_map.view.large, "the large sample map takes the main area");
+    harness.state_mut().queue_action("view.detail");
+    harness.run();
+    assert!(harness.state().detail_open, "the queued window action opened the detail area");
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: true, detail_devices: true },
+        "the state reaches controllers without the main view rendering"
+    );
+    harness.state_mut().queue_action("view.detail");
+    harness.run();
+    assert!(!harness.state().detail_open);
+    assert_eq!(
+        harness.state().session().unwrap().view_state(),
+        suhina_session::ViewState { detail_open: false, detail_devices: false }
+    );
 }
 
 /// A Faust device is no plug-in: the `view.plugin` key passes over it to a plug-in further in the
@@ -112,6 +247,27 @@ fn a_cut_waits_for_consent_before_changing_any_clipboard() {
     assert_eq!(harness.state().2, ["Suhina: tracks copied"]);
     harness.state_mut().0.run(&Action::new("edit.undo", json!({})));
     assert_eq!(harness.state().0.session().unwrap().project(), &before);
+}
+
+/// A surface program's window action waits while a dialog holds the window's actions instead of
+/// being drained and lost; it runs on the frame after the dialog closes.
+#[test]
+fn a_dialogs_frame_keeps_a_view_request_until_it_closes() {
+    let mut session = Session::new(crate::demo::demo_project());
+    session.execute("view.detail", &json!({})).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let before = app.detail_open;
+    app.about_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    assert_eq!(harness.state().detail_open, before, "the dialog holds the request");
+    harness.state_mut().about_open = false;
+    harness.run();
+    assert_eq!(harness.state().detail_open, !before, "the request runs once the dialog closes");
 }
 
 #[test]

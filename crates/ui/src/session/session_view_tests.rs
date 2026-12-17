@@ -43,6 +43,14 @@ fn a_surface_outline_follows_launcher_columns_not_visible_column_numbers() {
     assert_eq!(surface_track_runs(&surface, folded), [span(10.0, 30.0)], "folded launcher 1 leaves no gap");
 }
 
+/// A surface's outline takes the base sheet's six colors in order — red, yellow, blue, green,
+/// pink, orange — and starts again at red for a seventh surface.
+#[test]
+fn surface_outlines_cycle_through_the_six_colors_in_order() {
+    let kinds: Vec<_> = (0..8).map(surface_outline_kind).collect();
+    assert_eq!(kinds, ["1", "2", "3", "4", "5", "6", "1", "2"]);
+}
+
 /// The most the mixer grows leaves the body the slot rows and the room a track column's border and
 /// padding add around them, so the stop row under the last scene shows whole (#1336).
 #[test]
