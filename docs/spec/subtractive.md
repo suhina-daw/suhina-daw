@@ -261,8 +261,8 @@ JSON to `Parameter Maps/subtractive.json` under the library (`Documents/Suhina` 
 They are loaded when a session or Subtractive device opens, so saved maps survive quitting and
 reopening Suhina or starting a new project. Loading and saving merge library and project
 configurations with library entries winning same-name conflicts; project-only configurations
-are kept, saving refuses to overwrite a malformed or unreadable file or to exceed 32 merged
-configurations, and undo/redo restore and reapply the file with the project. Selecting refreshes
+are kept, saving refuses to overwrite an invalid, malformed or unreadable file or to exceed 32
+merged configurations, and undo/redo restore and reapply the file with the project. Selecting refreshes
 only the selected device. The enabled parameters, current configuration and a copy of the
 configurations are also stored with the device in its version 2
 `suhina/parameter_map` extension, saved with the project and edited by `device.setParameterMap`,

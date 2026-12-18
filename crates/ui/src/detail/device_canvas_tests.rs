@@ -3569,4 +3569,14 @@ fn filter_response_curve_exits_the_plot_at_the_bottom() {
     let high_pass = filter_scope_points(FilterKind::HighPass, 20_000.0, 0.1, field, 128);
     let head = &high_pass[..12];
     assert!(head.iter().all(|p| p.y > field.bottom() + 1.0), "the high-pass head exits below: {head:?}");
+    // At 100% resonance the zero-damping peak at cutoff clips above the top rather than falling
+    // to the bottom of the graph as a false null.
+    let resonant = filter_scope_points(FilterKind::LowPass, 20.0, 1.0, field, 128);
+    assert!(resonant[0].y < field.top() - 1.0, "the resonant cutoff peak must clip above: {:?}", resonant[0]);
+    let resonant_high = filter_scope_points(FilterKind::HighPass, 20_000.0, 1.0, field, 128);
+    assert!(
+        resonant_high[128].y < field.top() - 1.0,
+        "the high-pass resonant cutoff peak must clip above: {:?}",
+        resonant_high[128]
+    );
 }

@@ -121,7 +121,7 @@ agent attached to the app may run them (the selection is project state, not sett
   `Parameter Maps/subtractive.json` and loaded into devices when a session or device opens,
   merging with configurations the project carries: library entries win same-name conflicts and
   project-only entries stay, while a save fails instead of dropping any configuration past 32
-  or overwriting a malformed or unreadable file. Saving keeps configurations the project carries
+  or overwriting an invalid, malformed or unreadable file. Saving keeps configurations the project carries
   when the file is missing, and undo/redo restore and reapply the file with the project.
   Selecting refreshes only the selected device from the library, so unrelated frozen devices
   are untouched. The device also keeps the current map and its configurations in the

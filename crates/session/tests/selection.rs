@@ -896,3 +896,48 @@ fn a_failed_parameter_map_save_leaves_the_file_untouched() {
     assert_eq!(after["parameter_map_configs"].as_array().unwrap().len(), 1, "{after}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A library file over the 32-configuration limit, or holding an entry the reader cannot
+/// represent, is refused whole: saving never rewrites it by dropping configurations or entries.
+#[test]
+fn a_parameter_map_save_refuses_an_over_limit_or_malformed_library_file() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-file-limit", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let before = read(&mut session);
+
+    let over_limit: Vec<Value> =
+        (0..33).map(|index| json!({ "name": format!("Map {index}"), "parameters": ["volume"] })).collect();
+    let bytes = serde_json::to_vec(&json!({ "version": 1, "device": "subtractive", "maps": over_limit })).unwrap();
+    std::fs::write(&file, &bytes).unwrap();
+    let refused =
+        run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Map 0" }))
+            .unwrap_err();
+    assert!(refused.contains("not a readable parameter map file"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes, "an over-limit file was rewritten");
+    assert_eq!(read(&mut session), before, "a refused save changed the project");
+
+    let malformed = serde_json::to_vec(&json!({
+        "version": 1,
+        "device": "subtractive",
+        "maps": [
+            { "name": "Good", "parameters": ["volume"] },
+            { "name": "Bad", "parameters": ["not-a-dial"] }
+        ]
+    }))
+    .unwrap();
+    std::fs::write(&file, &malformed).unwrap();
+    let refused =
+        run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Good" }))
+            .unwrap_err();
+    assert!(refused.contains("not a readable parameter map file"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), malformed, "a malformed-entry file was rewritten");
+    assert_eq!(read(&mut session), before, "a refused malformed save changed the project");
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -2441,29 +2441,35 @@ fn parameter_maps_path(base: &Path, id: &str) -> PathBuf {
 }
 
 /// Reads a device's named parameter-map configurations from its JSON bytes. `None` when they
-/// are not a valid version-1 parameter-map file for this device.
+/// are not a valid version-1 parameter-map file for this device: more than 32 maps, invalid or
+/// duplicate names, or parameter lists with unknown or repeated ids are refused whole so a save
+/// never overwrites entries the reader would drop.
 fn parse_parameter_maps_file(bytes: &[u8], id: &str, candidates: &[String]) -> Option<Vec<(String, Vec<String>)>> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     if value.get("version")?.as_u64()? != PARAMETER_MAPS_VERSION || value.get("device")?.as_str()? != id {
         return None;
     }
     let maps = value.get("maps")?.as_array()?;
-    let mut configs: Vec<(String, Vec<String>)> = Vec::new();
+    if maps.len() > suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+        return None;
+    }
+    let mut configs: Vec<(String, Vec<String>)> = Vec::with_capacity(maps.len());
     for map in maps {
-        if configs.len() >= suhina_model::MAX_PARAMETER_MAP_CONFIGS {
-            break;
+        let name = map.get("name").and_then(Value::as_str)?;
+        suhina_model::validate_parameter_map_name(name).ok()?;
+        if configs.iter().any(|(saved, _)| saved == name) {
+            return None;
         }
-        let Some(name) = map.get("name").and_then(Value::as_str) else { continue };
-        if suhina_model::validate_parameter_map_name(name).is_err() || configs.iter().any(|(saved, _)| saved == name) {
-            continue;
+        let parameters = map.get("parameters").and_then(Value::as_array)?;
+        let ids = parameters
+            .iter()
+            .map(|parameter| parameter.as_str().map(str::to_owned))
+            .collect::<Option<Vec<String>>>()?;
+        let mapped = suhina_device_registry::mapped_dials(candidates, &ids);
+        if mapped.len() != ids.len() {
+            return None;
         }
-        let Some(parameters) = map.get("parameters").and_then(Value::as_array) else { continue };
-        let Some(ids) =
-            parameters.iter().map(|parameter| parameter.as_str().map(str::to_owned)).collect::<Option<Vec<String>>>()
-        else {
-            continue;
-        };
-        configs.push((name.to_owned(), suhina_device_registry::mapped_dials(candidates, &ids)));
+        configs.push((name.to_owned(), mapped));
     }
     Some(configs)
 }
