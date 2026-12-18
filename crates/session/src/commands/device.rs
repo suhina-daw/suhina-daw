@@ -471,7 +471,10 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         ],
         kind: CommandKind::EDIT,
         run: devices::save_parameter_map_config,
-        policy: Policy::DEFAULT,
+        policy: Policy {
+            agents: Agents::Denied("the user keeps their library's parameter map configurations"),
+            ..Policy::DEFAULT
+        },
     },
     CommandSpec {
         id: "device.selectParameterMap",

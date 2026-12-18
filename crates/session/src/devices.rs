@@ -2440,11 +2440,10 @@ fn parameter_maps_path(base: &Path, id: &str) -> PathBuf {
     base.join(PARAMETER_MAPS_FOLDER).join(format!("{id}.json"))
 }
 
-/// Reads a device's named parameter-map configurations from its JSON file. `None` when the file
-/// is missing or not a valid version-1 parameter-map file for this device.
-fn read_parameter_maps_file(path: &Path, id: &str, candidates: &[String]) -> Option<Vec<(String, Vec<String>)>> {
-    let bytes = suhina_fs::read_plain(path, MAX_PARAMETER_MAPS_BYTES).ok()?;
-    let value: Value = serde_json::from_slice(&bytes).ok()?;
+/// Reads a device's named parameter-map configurations from its JSON bytes. `None` when they
+/// are not a valid version-1 parameter-map file for this device.
+fn parse_parameter_maps_file(bytes: &[u8], id: &str, candidates: &[String]) -> Option<Vec<(String, Vec<String>)>> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
     if value.get("version")?.as_u64()? != PARAMETER_MAPS_VERSION || value.get("device")?.as_str()? != id {
         return None;
     }
@@ -2469,9 +2468,14 @@ fn read_parameter_maps_file(path: &Path, id: &str, candidates: &[String]) -> Opt
     Some(configs)
 }
 
-fn write_parameter_maps_file(base: &Path, id: &str, configs: &[(String, Vec<String>)]) -> Result<(), CommandError> {
-    let folder = base.join(PARAMETER_MAPS_FOLDER);
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+/// Reads a device's named parameter-map configurations from its JSON file. `None` when the file
+/// is missing or not a valid version-1 parameter-map file for this device.
+fn read_parameter_maps_file(path: &Path, id: &str, candidates: &[String]) -> Option<Vec<(String, Vec<String>)>> {
+    let bytes = suhina_fs::read_plain(path, MAX_PARAMETER_MAPS_BYTES).ok()?;
+    parse_parameter_maps_file(&bytes, id, candidates)
+}
+
+fn parameter_maps_contents(id: &str, configs: &[(String, Vec<String>)]) -> Result<Vec<u8>, CommandError> {
     let maps: Vec<Value> =
         configs.iter().map(|(name, parameters)| json!({ "name": name, "parameters": parameters })).collect();
     let mut text = serde_json::to_string_pretty(&json!({
@@ -2481,9 +2485,7 @@ fn write_parameter_maps_file(base: &Path, id: &str, configs: &[(String, Vec<Stri
     }))
     .map_err(|e| CommandError::new(e.to_string()))?;
     text.push('\n');
-    let path = parameter_maps_path(base, id);
-    suhina_fs::write_atomic(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(())
+    Ok(text.into_bytes())
 }
 
 fn load_parameter_maps_from_disk(base: &Path, device: &mut Device) {
@@ -2549,33 +2551,59 @@ pub(crate) fn save_parameter_map_config(session: &mut Session, params: &Value) -
     if name.len() > suhina_model::MAX_PARAMETER_MAP_NAME_BYTES {
         return Err("a parameter map configuration name is at most 64 bytes".into());
     }
+    suhina_model::validate_parameter_map_name(name)?;
     let base = session.library_base().ok_or("the library's folder is not set")?.to_path_buf();
-    let channel = device_channel(session, params)?;
-    let path = device_path(&channel.devices, params, "device")?;
-    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
-    let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
-    let id = id.clone();
-    if !suhina_device_registry::parameter_map_supported(&id) {
-        return Err(format!("{} has no parameter map yet", device.name).into());
-    }
-    let candidates = suhina_device_registry::dial_candidates(&id);
-    let current = device.parameter_map_state().map_or_else(|| candidates.clone(), |state| state.current);
-    let path_on_disk = parameter_maps_path(&base, &id);
-    let mut configs = read_parameter_maps_file(&path_on_disk, &id, &candidates).unwrap_or_default();
-    if let Some((_, saved)) = configs.iter_mut().find(|(saved, _)| saved == name) {
-        saved.clone_from(&current);
-    } else {
-        if configs.len() >= suhina_model::MAX_PARAMETER_MAP_CONFIGS {
-            return Err(format!("{} holds 32 parameter map configurations already", path_on_disk.display()).into());
+    let (path_on_disk, device_path, current, dials, before, after) = {
+        let channel = device_channel(session, params)?;
+        let path = device_path(&channel.devices, params, "device")?;
+        let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+        let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
+        let id = id.clone();
+        if !suhina_device_registry::parameter_map_supported(&id) {
+            return Err(format!("{} has no parameter map yet", device.name).into());
         }
-        configs.push((name.to_owned(), current.clone()));
-    }
-    write_parameter_maps_file(&base, &id, &configs)?;
-    device.replace_parameter_map_configs(configs, &candidates)?;
-    device.save_parameter_map_config(name, &current)?;
-    let dials = suhina_device_registry::mapped_dials(&candidates, &current);
+        let candidates = suhina_device_registry::dial_candidates(&id);
+        let current = device.parameter_map_state().map_or_else(|| candidates.clone(), |state| state.current);
+        let path_on_disk = parameter_maps_path(&base, &id);
+        let before = match suhina_fs::read_plain(&path_on_disk, MAX_PARAMETER_MAPS_BYTES) {
+            Ok(bytes) => Some(bytes),
+            Err(suhina_fs::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.message(&path_on_disk, MAX_PARAMETER_MAPS_BYTES).into()),
+        };
+        let disk =
+            before.as_deref().and_then(|bytes| parse_parameter_maps_file(bytes, &id, &candidates)).unwrap_or_default();
+        // Start from what the project carries so a missing, malformed or partial library file
+        // never drops a saved configuration, then add any configuration only the file has.
+        let mut configs = device.parameter_map_state().map(|state| state.configs).unwrap_or_default();
+        for (saved_name, ids) in disk {
+            if !configs.iter().any(|(name, _)| *name == saved_name) {
+                configs.push((saved_name, ids));
+            }
+        }
+        if configs.len() > suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+            return Err(format!(
+                "merging the project's and {} would hold more than 32 parameter map configurations",
+                path_on_disk.display()
+            )
+            .into());
+        }
+        if let Some((_, saved)) = configs.iter_mut().find(|(saved, _)| *saved == name) {
+            saved.clone_from(&current);
+        } else {
+            if configs.len() >= suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+                return Err(format!("{} holds 32 parameter map configurations already", path_on_disk.display()).into());
+            }
+            configs.push((name.to_owned(), current.clone()));
+        }
+        let after = parameter_maps_contents(&id, &configs)?;
+        device.replace_parameter_map_configs(configs, &candidates)?;
+        device.save_parameter_map_config(name, &current)?;
+        let dials = suhina_device_registry::mapped_dials(&candidates, &current);
+        (path_on_disk, path_value(&path), current, dials, before, after)
+    };
+    session.stage_disk_change(crate::history::DiskChange { path: path_on_disk.clone(), before, after });
     Ok(json!({
-        "device": path_value(&path),
+        "device": device_path,
         "name": name,
         "parameters": current,
         "dials": dials,

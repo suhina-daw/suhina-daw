@@ -38,6 +38,11 @@ pub fn expanded(ctx: &egui::Context) -> Option<(TrackId, DeviceAt)> {
 
 /// Opens the expanded panel of the device at `at` on `track`, closing any other.
 pub(crate) fn open_expanded(ctx: &egui::Context, track: TrackId, at: DeviceAt) {
+    if let Some((old_track, old_at)) = expanded(ctx)
+        && (old_track != track || old_at != at)
+    {
+        crate::detail::device_mapping::exit(ctx, old_track, &old_at);
+    }
     ctx.data_mut(|d| d.insert_temp(expanded_id(), (track, at)));
 }
 
@@ -68,6 +73,7 @@ pub fn expanded_device(ctx: &egui::Context, detail: &Detail) -> Option<(TrackId,
         .and_then(|chain| find(&chain.devices, &at))
         .filter(|device| device.graph.as_ref().is_some_and(|g| g.expanded.is_some()));
     if found.is_none() {
+        crate::detail::device_mapping::exit(ctx, track, &at);
         close_expanded(ctx);
     }
     found.map(|device| (track, device.clone()))

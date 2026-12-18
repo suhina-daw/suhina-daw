@@ -133,6 +133,23 @@ fn both_canvases_load_and_the_editor_binds_every_parameter() {
         let field = expanded.controls.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
         assert!(field.y.as_ref().is_some_and(|b| b.logarithmic), "{id} is not logarithmic");
     }
+    // The Voice section's off/on toggles share the fourth column and bottom baseline of the
+    // other expanded sections, aligned with the Variation dial above.
+    let find = |canvas: &suhina_device_sdk::ui::DeviceUi, id: &str| {
+        let c = canvas.controls.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("missing {id}"));
+        c.bounds
+    };
+    let variation = find(expanded, "variation_dial");
+    let note_pb = find(expanded, "note_pb_toggle");
+    let legato = find(expanded, "legato_toggle");
+    let lfo_scope = find(expanded, "lfo_scope");
+    for toggle in [note_pb, legato] {
+        assert_eq!(toggle[0], variation[0], "left edges align with the Variation dial");
+        assert_eq!(toggle[2], variation[2], "widths align with the Variation dial");
+    }
+    assert_eq!(legato[1] + legato[3], lfo_scope[1] + lfo_scope[3], "bottom baseline matches the LFO scope");
+    assert_eq!(note_pb[1] + note_pb[3] + 6.0, legato[1], "the two toggles share one even gap");
+
     // Regression guard for the expanded layout: these controls used to overlap.
     for (a, b) in [
         ("env2_tilt_dial", "env2_rate_number"),

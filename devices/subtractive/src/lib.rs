@@ -694,7 +694,7 @@ impl Subtractive {
         self.sustain = false;
         if was {
             for voice in &mut self.voices {
-                if voice.sustained && !voice.down && voice.instance.is_none() {
+                if voice.sustained && !voice.down {
                     voice.sustained = false;
                     voice.release();
                 }
@@ -868,12 +868,17 @@ impl NoteInstanceDevice for Subtractive {
                 if found { Ok(()) } else { Err(NoteInstanceDispatchError::UnknownInstance) }
             }
             NoteInstanceEvent::Off { .. } => {
+                let sustain = self.sustain;
                 let mut found = false;
                 for voice in &mut self.voices {
                     if voice.instance == Some(id) && voice.active {
                         voice.down = false;
-                        voice.sustained = false;
-                        voice.release();
+                        if sustain {
+                            voice.sustained = true;
+                        } else {
+                            voice.sustained = false;
+                            voice.release();
+                        }
                         found = true;
                     }
                 }

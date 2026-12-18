@@ -849,7 +849,7 @@ fn a_parameter_map_orders_and_disables_a_builtin_devices_dials() {
     assert_eq!(dials_with_map("fm-synth", &[], Some(&map)), fm, "other devices keep their plan for now");
 }
 
-/// The FM Synth opens on Env; the device's Env model chooses the page's dials./// The FM Synth opens on Env; the device's Env model chooses the page's dials./// The FM Synth opens on Env; the device's Env model chooses the page's dials. The ADSR/time
+/// The FM Synth opens on Env; the device's Env model chooses the page's dials. The ADSR/time
 /// model gives the eight envelope dials first, then the always-visible dials; the Rates model
 /// gives its four rates and four levels first. The operator table's fields are not dials.
 #[test]

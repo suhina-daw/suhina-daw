@@ -211,6 +211,31 @@ pub fn map_button(
     })
 }
 
+/// The enabled dial order after typing `order` for `selected`: moving an already mapped parameter
+/// or enabling a disabled one (whose highest valid position is after the whole current map).
+fn reordered_map(mapped: &[String], selected: &str, order: usize, position: Option<usize>) -> Option<Vec<String>> {
+    let max_order = mapped.len() + usize::from(position.is_none());
+    let order = order.clamp(1, max_order.max(1));
+    match position {
+        Some(old_position) => {
+            let target = order - 1;
+            if target == old_position {
+                None
+            } else {
+                let mut next = mapped.to_vec();
+                next.remove(old_position);
+                next.insert(target.min(next.len()), selected.to_owned());
+                Some(next)
+            }
+        }
+        None => {
+            let mut next = mapped.to_vec();
+            next.insert((order - 1).min(next.len()), selected.to_owned());
+            Some(next)
+        }
+    }
+}
+
 /// Draws the saved-configuration dropdown, name field and Save button right-to-left from `right`;
 /// returns the leftmost x they took.
 #[allow(clippy::too_many_arguments)]
@@ -383,29 +408,9 @@ pub fn header_editor(
         }
         if response.changed()
             && let Ok(order) = draft.trim().parse::<usize>()
+            && let Some(next) = reordered_map(mapped, &selected, order, position)
         {
-            let order = order.clamp(1, mapped.len().max(1));
-            let next = match position {
-                Some(old_position) => {
-                    let target = order - 1;
-                    if target == old_position {
-                        None
-                    } else {
-                        let mut next = mapped.clone();
-                        next.remove(old_position);
-                        next.insert(target.min(next.len()), selected.clone());
-                        Some(next)
-                    }
-                }
-                None => {
-                    let mut next = mapped.clone();
-                    next.insert((order - 1).min(next.len()), selected.clone());
-                    Some(next)
-                }
-            };
-            if let Some(next) = next {
-                set_map(actions, track, device, next);
-            }
+            set_map(actions, track, device, next);
         }
         ui.ctx().data_mut(|data| data.insert_temp(draft_key, draft));
 
@@ -456,4 +461,35 @@ pub fn paint_overlay(painter: &egui::Painter, bounds: Rect, position: Option<usi
     let galley = painter.layout_no_wrap(label, font, ink);
     let at = Pos2::new(badge.center().x - galley.size().x / 2.0, badge.center().y - galley.size().y / 2.0);
     crate::kit::widgets::paint_text(painter, at, galley, ink);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_an_order_places_a_disabled_parameter_at_the_end() {
+        let mapped = vec!["volume".to_owned()];
+        assert_eq!(
+            reordered_map(&mapped, "filter_freq", 2, None),
+            Some(vec!["volume".to_owned(), "filter_freq".to_owned()]),
+            "order 2 appends after the one mapped dial"
+        );
+        assert_eq!(
+            reordered_map(&mapped, "filter_freq", 99, None),
+            Some(vec!["volume".to_owned(), "filter_freq".to_owned()]),
+            "past the end clamps to the end"
+        );
+        assert_eq!(
+            reordered_map(&mapped, "filter_freq", 1, None),
+            Some(vec!["filter_freq".to_owned(), "volume".to_owned()])
+        );
+        assert_eq!(reordered_map(&mapped, "volume", 1, Some(0)), None, "same position changes nothing");
+        let two = vec!["filter_freq".to_owned(), "volume".to_owned()];
+        assert_eq!(
+            reordered_map(&two, "volume", 1, Some(1)),
+            Some(vec!["volume".to_owned(), "filter_freq".to_owned()]),
+            "moving a mapped dial to position 1"
+        );
+    }
 }

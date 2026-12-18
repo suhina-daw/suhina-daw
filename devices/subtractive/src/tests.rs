@@ -603,6 +603,38 @@ fn sustain_pedal_holds_released_notes_until_lifted() {
 }
 
 #[test]
+fn sustain_pedal_holds_identified_notes_until_lifted() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "env1_release", 0.02);
+    device.reset();
+    let mut ids = NoteIdAllocator::new(50).expect("allocator");
+    let id = ids.allocate().expect("id");
+    device.event(NoteEvent::Controller { number: controller::SUSTAIN, value: 0.9 });
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::On { key: 60, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+        .expect("identified on");
+    let _ = render(&mut device, 2_400);
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::Off { key: 60, velocity: 0.0 })
+        .expect("identified off");
+    let held = render(&mut device, 12_000);
+    assert!(rms(&left(&held)[6_000..]) > 0.001, "sustain pedal did not hold the identified note");
+    device.event(NoteEvent::Controller { number: controller::SUSTAIN, value: 0.0 });
+    let tail = render(&mut device, 24_000);
+    assert!(rms(&left(&tail)[18_000..]) < 1e-4, "lifting the pedal did not release the identified note");
+    let mut drained = [None; 4];
+    assert!(
+        device.note_instances().expect("instances").drain_finished(&mut drained) >= 1,
+        "released identified note did not retire"
+    );
+}
+
+#[test]
 fn variation_offsets_are_deterministic_per_serial_and_slot() {
     let render_variation = |seed: f64, variation: f64| {
         let mut device = Subtractive::new();

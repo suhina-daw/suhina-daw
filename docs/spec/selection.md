@@ -119,8 +119,9 @@ agent attached to the app may run them (the selection is project state, not sett
   and `device.selectParameterMap` chooses a saved configuration or restores the default panel
   order when its name is omitted. Named configurations are saved as
   JSON in the library at `Parameter Maps/subtractive.json` and loaded into devices on session
-  start; the device also keeps the current map and its configurations in the
-  `suhina/parameter_map` extension with the project. A mapped device's `dials` lists exactly the
+  start; saving keeps configurations the project carries when the file is missing or partial,
+  and undo/redo restore and reapply the file with the project. The device also keeps the current
+  map and its configurations in the `suhina/parameter_map` extension with the project. A mapped device's `dials` lists exactly the
   current enabled parameters in order, and its reading carries `parameter_map`,
   `parameter_map_active` and `parameter_map_configs` (named configurations with their enabled
   parameter lists). The device header's Parameter Map button opens its fully expanded panel to

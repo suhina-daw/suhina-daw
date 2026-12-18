@@ -252,8 +252,10 @@ mapping under that name. Up to 32 named configurations fit on one device. Saved 
 JSON to `Parameter Maps/subtractive.json` under the library (`Documents/Suhina` by default):
 `{ "version": 1, "device": "subtractive", "maps": [{ "name": "Live", "parameters": [...] }] }`.
 They are loaded when a session or Subtractive device opens, so saved maps survive quitting and
-reopening Suhina or starting a new project. The enabled parameters, current configuration and a
-copy of the configurations are also stored with the device in its version 2
+reopening Suhina or starting a new project; saving keeps configurations the project carries when
+the file is missing or partial, and undo/redo restore and reapply the file with the project. The
+enabled parameters, current configuration and a copy of the configurations are also stored with
+the device in its version 2
 `suhina/parameter_map` extension, saved with the project and edited by `device.setParameterMap`,
 `device.saveParameterMap` and `device.selectParameterMap`; the controller reading's `dials`
 follows the current map, and later sessions reopen the same configurations and selected order.

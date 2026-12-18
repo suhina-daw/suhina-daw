@@ -1383,17 +1383,17 @@ fn expanded() -> DeviceUi {
     );
     toggle(
         &mut ui,
-        "legato",
-        "Legato",
-        [x + 234.0, y + 278.0, 72.0, 22.0],
-        "Mono legato: overlapping notes retune without retriggering",
+        "note_pb",
+        "Note PB",
+        [x + 234.0, y + 232.0, 72.0, 22.0],
+        "Apply identified per-note pitch bend from MPE",
     );
     toggle(
         &mut ui,
-        "note_pb",
-        "Note PB",
-        [x + 234.0, y + 250.0, 72.0, 22.0],
-        "Apply identified per-note pitch bend from MPE",
+        "legato",
+        "Legato",
+        [x + 234.0, y + 260.0, 72.0, 22.0],
+        "Mono legato: overlapping notes retune without retriggering",
     );
     ui
 }

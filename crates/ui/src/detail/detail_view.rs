@@ -1495,6 +1495,7 @@ fn device_panel(
             .on_hover_text(&label);
         if response.clicked() {
             if open {
+                crate::detail::device_mapping::exit(ui.ctx(), track, &device.at);
                 close_expanded(ui.ctx());
             } else {
                 open_expanded(ui.ctx(), track, device.at.clone());

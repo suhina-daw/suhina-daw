@@ -512,7 +512,7 @@ fn a_parameter_map_reorders_and_disables_subtractive_dials() {
 }
 
 /// Named Subtractive parameter map configurations save the current mapping under a chosen name,
-/// stay saved when another configuration or the default is chosen, and update when edited.
+/// stay saved when another configuration or the default is chosen, and update on save.
 #[test]
 fn a_parameter_map_saves_and_selects_named_configurations() {
     let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-saves", std::process::id()));
@@ -635,5 +635,96 @@ fn editing_a_mapped_device_leaves_its_saved_configuration_until_save() {
     assert_eq!(after["parameter_map_configs"][0]["parameters"], json!(["volume", "filter_freq"]), "{after}");
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(on_disk["maps"][0]["parameters"], json!(["volume", "filter_freq"]), "{on_disk}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Saving a configuration keeps configurations the project carries when the library file is
+/// missing or malformed, and undo/redo restore and reapply both the project and the file.
+#[test]
+fn a_parameter_map_save_merges_with_the_project_and_undoes_its_file() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-undo", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let names = |read: &Value| -> Vec<String> {
+        read["parameter_map_configs"]
+            .as_array()
+            .map(|maps| maps.iter().filter_map(|map| map["name"].as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    };
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    // The device still carries Live from the project while the disk file is missing.
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Studio" })).unwrap();
+    let both = read(&mut session);
+    assert_eq!(names(&both), ["Live", "Studio"], "{both}");
+    let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(on_disk["maps"][0]["name"], "Live", "{on_disk}");
+    assert_eq!(on_disk["maps"][1]["name"], "Studio", "{on_disk}");
+    // Undo removes the file that did not exist before the save; redo writes it again.
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert!(!file.exists(), "undo removes a file the save created");
+    assert_eq!(names(&read(&mut session)), ["Live"]);
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert!(file.exists(), "redo writes the file again");
+    assert_eq!(names(&read(&mut session)), ["Live", "Studio"]);
+    // A malformed file is restored byte for byte on undo and replaced again on redo.
+    std::fs::write(&file, b"not json").unwrap();
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Touring" })).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["maps"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"not json");
+    assert_eq!(names(&read(&mut session)), ["Live", "Studio"]);
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    let three: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(three["maps"][2]["name"], "Touring", "{three}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A failed save or a save refused on a frozen track leaves the library file as it was, and
+/// agents may not run the library-writing command.
+#[test]
+fn a_failed_parameter_map_save_leaves_the_file_untouched() {
+    assert!(matches!(
+        suhina_session::policy("device.saveParameterMap").unwrap().agents,
+        suhina_session::Agents::Denied(_)
+    ));
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-failed", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let original = std::fs::read(&file).unwrap();
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let before = read(&mut session);
+    assert!(
+        run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Bad\u{1}Name" }))
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), original, "invalid name leaves disk untouched");
+    assert_eq!(read(&mut session), before, "the failed save leaves the project untouched");
+    run(&mut session, "track.freeze", json!({ "track": track.0 })).unwrap();
+    let refused =
+        run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "TooLate" }))
+            .unwrap_err();
+    assert!(refused.contains("frozen"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), original, "a frozen track leaves disk untouched");
+    run(&mut session, "track.unfreeze", json!({ "track": track.0 })).unwrap();
+    let after = read(&mut session);
+    assert_eq!(after["parameter_map_active"], "Live", "{after}");
+    assert_eq!(after["parameter_map_configs"].as_array().unwrap().len(), 1, "{after}");
     let _ = std::fs::remove_dir_all(&base);
 }

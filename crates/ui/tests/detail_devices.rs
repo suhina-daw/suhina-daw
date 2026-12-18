@@ -833,6 +833,14 @@ fn subtectives_parameter_mapping_mode_edits_its_controller_dial_map() {
     harness.run();
     assert!(harness.query_by_label("Close expanded panel").is_some(), "mapping opens the full editor");
     assert!(harness.query_by_label("Finish parameter mapping for Subtractive").is_some());
+    // Closing the expanded panel from the compact header leaves mapping mode too.
+    harness.get_by_label("Close Subtractive's expanded panel").click();
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_none());
+    assert!(harness.query_by_label("Map parameter Frequency").is_none(), "the compact overlay is off again");
+    harness.get_by_label("Map parameters for Subtractive").click();
+    harness.run();
+    assert!(harness.query_by_label("Finish parameter mapping for Subtractive").is_some());
     let click_control = |harness: &mut Harness<'static, App>, name: &str, compact: bool| {
         let label = format!("Map parameter {name}");
         let rects: Vec<egui::Rect> = harness.get_all_by_label(&label).map(|node| node.rect()).collect();
