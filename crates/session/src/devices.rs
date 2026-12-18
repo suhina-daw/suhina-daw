@@ -2496,7 +2496,18 @@ fn load_parameter_maps_from_disk(base: &Path, device: &mut Device) {
     let id = id.clone();
     let candidates = suhina_device_registry::dial_candidates(&id);
     let path = parameter_maps_path(base, &id);
-    let Some(configs) = read_parameter_maps_file(&path, &id, &candidates) else { return };
+    let Some(disk) = read_parameter_maps_file(&path, &id, &candidates) else { return };
+    // Library configurations win on same-name conflicts; keep configurations the project
+    // carries that the library lacks, without exceeding the device's bounded list.
+    let mut configs = disk;
+    for (saved_name, ids) in device.parameter_map_state().map(|state| state.configs).unwrap_or_default() {
+        if !configs.iter().any(|(name, _)| *name == saved_name) {
+            configs.push((saved_name, ids));
+        }
+    }
+    if configs.len() > suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+        return;
+    }
     let _ = device.replace_parameter_map_configs(configs, &candidates);
 }
 
@@ -2570,12 +2581,16 @@ pub(crate) fn save_parameter_map_config(session: &mut Session, params: &Value) -
             Err(suhina_fs::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.message(&path_on_disk, MAX_PARAMETER_MAPS_BYTES).into()),
         };
-        let disk =
-            before.as_deref().and_then(|bytes| parse_parameter_maps_file(bytes, &id, &candidates)).unwrap_or_default();
-        // Start from what the project carries so a missing, malformed or partial library file
-        // never drops a saved configuration, then add any configuration only the file has.
-        let mut configs = device.parameter_map_state().map(|state| state.configs).unwrap_or_default();
-        for (saved_name, ids) in disk {
+        let disk = match before.as_deref() {
+            None => Vec::new(),
+            Some(bytes) => parse_parameter_maps_file(bytes, &id, &candidates).ok_or_else(|| {
+                format!("{} is not a readable parameter map file for this device", path_on_disk.display())
+            })?,
+        };
+        // Start from the library file so its configurations win same-name conflicts, then keep
+        // configurations only the project carries; never silently drop one to fit the limit.
+        let mut configs = disk;
+        for (saved_name, ids) in device.parameter_map_state().map(|state| state.configs).unwrap_or_default() {
             if !configs.iter().any(|(name, _)| *name == saved_name) {
                 configs.push((saved_name, ids));
             }
@@ -2615,7 +2630,7 @@ pub(crate) fn save_parameter_map_config(session: &mut Session, params: &Value) -
 /// default panel order when `name` is omitted. Saved configurations stay saved.
 pub(crate) fn select_parameter_map_config(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let name = Args::new(params).opt_text("name")?;
-    sync_parameter_maps(session);
+    let base = session.library_base().map(Path::to_path_buf);
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
@@ -2625,6 +2640,11 @@ pub(crate) fn select_parameter_map_config(session: &mut Session, params: &Value)
         return Err(format!("{} has no parameter map yet", device.name).into());
     }
     let candidates = suhina_device_registry::dial_candidates(&id);
+    if let Some(base) = &base {
+        // Refresh only the selected device from the library; unrelated frozen devices must not
+        // change and reject this edit.
+        load_parameter_maps_from_disk(base, device);
+    }
     device.activate_parameter_map_config(name, &candidates)?;
     let state = device.parameter_map_state();
     let current = state.as_ref().map_or_else(|| candidates.clone(), |state| state.current.clone());

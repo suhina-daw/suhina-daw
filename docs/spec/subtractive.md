@@ -160,9 +160,14 @@ Up to 32 voices are allocated in fixed slots. The Voices selector sets a total b
 - **Poly**: one voice per note.
 - **Mono**: one note at a time rendered with up to four voices; Thickness sets the relative level
   of the three extra voices (0 leaves only the primary voice audible) and they are slightly
-  detuned and phase offset to thicken the sound. A new note chokes the previous note unless it is a legato overlap.
-  Legato retunes the held voice or voices without restarting envelopes or phases. Glide, 0 to 2 s,
-  slides pitch only between overlapping legato notes in Mono.
+  detuned and phase offset to thicken the sound. A new note chokes the previous note unless it is
+  a legato overlap. Legato retunes the held voice or voices without restarting envelopes or
+  phases. Glide, 0 to 2 s, slides pitch only between overlapping legato notes in Mono. Identified
+  occurrences join the same last-note-priority stack: overlapping identified notes follow Mono's
+  Legato and Glide, retain their own expression state, and route Off, Choke and expression events
+  by occurrence ID, returning to the previous held note when the current one is released or
+  choked. Changing Voice Mode clears the stack on an actual mode change (a same-valued write
+  changes nothing), while sounding voices remain reachable by Note Off in the new mode.
 - **Stereo**: two voices per note panned left and right. Stereo Spread sets the pan separation;
   the pair also has a small phase and detune offset so it produces width even with Variation at 0%.
 - **Unison**: four voices per note detuned around the pitch by fixed offsets scaled by Unison
@@ -188,11 +193,13 @@ The device implements `NoteInstanceDevice` for identified notes. Each identified
 an initial pitch, pressure and timbre state; its voices share the identity until every layer has
 ended. Expression events update only the addressed occurrence, including its release tail.
 Choke silences its voices at once and releases the identity. Finished identities are reported
-through `drain_finished` only after their final voice has ended. Pressure feeds the Pressure
-modulation source and adds no gain by itself; Slide feeds the Slide source from timbre. Per-note
-pitch is applied in semitones only while Note PB is on. When no voice is free the oldest voice is
-taken as for ordinary notes, except that admission is refused if the bounded lifetime table is
-full. Ordinary notes keep their note-on/note-off, sustain pedal, wheel and channel-pressure path.
+through `drain_finished` only after their final voice has ended; zero-level retained layers and
+occurrences held beneath a newer Mono note stay active until they actually end or are choked.
+Pressure feeds the Pressure modulation source and adds no gain by itself; Slide feeds the Slide
+source from timbre. Per-note pitch is applied in semitones only while Note PB is on. When no voice
+is free the oldest voice is taken as for ordinary notes, except that admission is refused if the
+bounded lifetime table is full. Ordinary notes keep their note-on/note-off, sustain pedal, wheel
+and channel-pressure path.
 
 ## Panel
 
@@ -252,10 +259,12 @@ mapping under that name. Up to 32 named configurations fit on one device. Saved 
 JSON to `Parameter Maps/subtractive.json` under the library (`Documents/Suhina` by default):
 `{ "version": 1, "device": "subtractive", "maps": [{ "name": "Live", "parameters": [...] }] }`.
 They are loaded when a session or Subtractive device opens, so saved maps survive quitting and
-reopening Suhina or starting a new project; saving keeps configurations the project carries when
-the file is missing or partial, and undo/redo restore and reapply the file with the project. The
-enabled parameters, current configuration and a copy of the configurations are also stored with
-the device in its version 2
+reopening Suhina or starting a new project. Loading and saving merge library and project
+configurations with library entries winning same-name conflicts; project-only configurations
+are kept, saving refuses to overwrite a malformed or unreadable file or to exceed 32 merged
+configurations, and undo/redo restore and reapply the file with the project. Selecting refreshes
+only the selected device. The enabled parameters, current configuration and a copy of the
+configurations are also stored with the device in its version 2
 `suhina/parameter_map` extension, saved with the project and edited by `device.setParameterMap`,
 `device.saveParameterMap` and `device.selectParameterMap`; the controller reading's `dials`
 follows the current map, and later sessions reopen the same configurations and selected order.
@@ -274,8 +283,10 @@ Shape 0%, Sine and -1 octave settings; exponential ADSR times and curves; all fo
 responses, resonance, self-oscillation and stability; the filter response graph's magnitude
 curve leaving the plot field instead of flat-lining; all oscillator
 shapes; filter routing and gain-staged saturation; envelope/cycling/LFO modes; every modulation
-source and destination; voice modes, allocation, stealing, Mono legato/glide and sustain;
-MPE identified notes, expression, choke and retirement; deterministic Variation offsets; LFO
+source and destination; voice modes, allocation, stealing, Mono legato/glide including
+identified overlaps, expression and sustain; voice-mode change releasability; MPE identified
+notes, expression, choke and retirement including zero-level layers; deterministic Variation
+offsets; LFO
 Amount zero and the LFO On toggle silencing both Osc 2 Detune and Pitch Mod routes; block-size
 independence; every sample rate from 8 kHz to 384 kHz; hostile input; allocation-free reset; and
 a golden render pinned at 48 kHz. The registry's conformance suite runs on the device, and its panel

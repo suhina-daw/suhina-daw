@@ -949,3 +949,234 @@ fn change_of_parameters_while_sounding_does_not_explode() {
     device.event(NoteEvent::AllNotesOff);
     let _ = render(&mut device, 48_000);
 }
+
+#[test]
+fn identified_mono_layers_retire_only_after_their_last_layer_ends() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "voices", 0.0); // budget 4
+    set(&mut device, "voice_mode", 1.0);
+    set(&mut device, "mono_thickness", 0.0);
+    set(&mut device, "env1_release", 0.01);
+    device.reset();
+    let mut ids = NoteIdAllocator::new(60).expect("allocator");
+    let id = ids.allocate().expect("id");
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::On { key: 60, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+        .expect("identified on");
+    let _ = render(&mut device, 2_400);
+    assert_eq!(voice_count(&device), 4);
+    // Slot 0 steals the held note while Mono's zero-level layers 1..3 still own it.
+    set(&mut device, "voice_mode", 0.0);
+    device.event(NoteEvent::On { key: 72, velocity: 0.8 });
+    let mut drained = [None; 4];
+    assert_eq!(
+        device.note_instances().expect("instances").drain_finished(&mut drained),
+        0,
+        "zero-level retained layers retired early: {drained:?}"
+    );
+    let retained = device.voices.iter().filter(|v| v.instance == Some(id) && v.active).count();
+    assert_eq!(retained, 3, "expected the three zero-level layers to stay active");
+    // Raising Thickness makes those retained layers audible again.
+    set(&mut device, "mono_thickness", 1.0);
+    let _ = render(&mut device, 480);
+    let levels: Vec<f32> =
+        device.voices.iter().filter(|v| v.instance == Some(id) && v.active).map(|v| v.level).collect();
+    assert_eq!(levels.len(), 3);
+    assert!(levels.iter().all(|&level| level > 0.0), "retained layers stayed silent: {levels:?}");
+    // A still ends through its own release and retires only after the tail is finished.
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::Off { key: 60, velocity: 0.0 })
+        .expect("off");
+    let _ = render(&mut device, 12_000);
+    let count = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert!(drained[..count].contains(&Some(id)), "A did not retire after its final layer: {drained:?}");
+}
+
+#[test]
+fn identified_mono_legato_preserves_voices_and_routes_events_by_id() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "voice_mode", 1.0);
+    set(&mut device, "legato", 1.0);
+    set(&mut device, "glide", 0.2);
+    set(&mut device, "mono_thickness", 0.5);
+    set(&mut device, "env1_release", 0.02);
+    device.reset();
+    let mut ids = NoteIdAllocator::new(61).expect("allocator");
+    let id_a = ids.allocate().expect("a");
+    let id_b = ids.allocate().expect("b");
+    let expression_a = NoteExpressionState::new(0.0, 0.25, 0.5).expect("expr a");
+    let expression_b = NoteExpressionState::new(0.0, 0.75, 0.5).expect("expr b");
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id_a, NoteInstanceEvent::On { key: 60, velocity: 0.8, expression: expression_a })
+        .expect("a on");
+    let _ = render(&mut device, 4_800);
+    let env_before = device.voices.iter().find(|v| v.instance == Some(id_a)).expect("a voice").env1.value();
+    assert!(env_before > 0.2, "{env_before}");
+    let pitch_before = device.voices.iter().find(|v| v.instance == Some(id_a)).expect("a voice").pitch_now;
+    // Overlapping identified note B enters Mono's legato path and takes over A's voices.
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id_b, NoteInstanceEvent::On { key: 72, velocity: 0.8, expression: expression_b })
+        .expect("b on");
+    assert_eq!(voice_count(&device), 4, "legato started another voice group");
+    for voice in device.voices.iter().filter(|v| v.active) {
+        assert_eq!(voice.instance, Some(id_b), "voice was not routed to B");
+        assert_eq!(voice.key, 72);
+        assert!((voice.env1.value() - env_before).abs() < 1e-9, "legato restarted the envelope");
+        assert!((voice.pitch_now - pitch_before).abs() < 1e-9, "glide jumped at note-on");
+        assert!((voice.expression.value(NoteExpressionKind::Pressure) - 0.75).abs() < 1e-9);
+    }
+    let _ = render(&mut device, 4_800);
+    let mid_pitch = device.voices.iter().find(|v| v.instance == Some(id_b)).expect("b voice").pitch_now;
+    assert!(mid_pitch > pitch_before + 1.0 && mid_pitch < 72.0, "glide did not move: {mid_pitch}");
+    // A's expression while shadowed updates A's state and not B's sounding layers.
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id_a, NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pressure, value: 0.4 })
+        .expect("a expression");
+    for voice in device.voices.iter().filter(|v| v.active) {
+        assert!(
+            (voice.expression.value(NoteExpressionKind::Pressure) - 0.75).abs() < 1e-9,
+            "A changed B's sounding voice"
+        );
+    }
+    // Releasing B returns to held A by occurrence ID and restores A's expression.
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id_b, NoteInstanceEvent::Off { key: 72, velocity: 0.0 })
+        .expect("b off");
+    for voice in device.voices.iter().filter(|v| v.is_held()) {
+        assert_eq!(voice.instance, Some(id_a), "voice did not return to A");
+        assert_eq!(voice.key, 60);
+        assert!((voice.expression.value(NoteExpressionKind::Pressure) - 0.4).abs() < 1e-9);
+    }
+    let mut drained = [None; 4];
+    let count = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert!(count >= 1 && drained[..count].contains(&Some(id_b)), "B did not retire: {drained:?}");
+    assert!(!drained[..count].contains(&Some(id_a)), "A retired while still held");
+    // Release A: its envelope releases and A retires after the tail.
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id_a, NoteInstanceEvent::Off { key: 60, velocity: 0.0 })
+        .expect("a off");
+    let tail = render(&mut device, 12_000);
+    assert!(rms(&left(&tail)[8_000..]) < 1e-4, "A did not release");
+    let count = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert!(drained[..count].contains(&Some(id_a)), "A did not retire after release: {drained:?}");
+}
+
+#[test]
+fn identified_mono_legato_choke_routes_by_occurrence_id() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "voice_mode", 1.0);
+    set(&mut device, "legato", 1.0);
+    set(&mut device, "glide", 0.2);
+    device.reset();
+    let mut ids = NoteIdAllocator::new(62).expect("allocator");
+    let id_a = ids.allocate().expect("a");
+    let id_b = ids.allocate().expect("b");
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id_a, NoteInstanceEvent::On { key: 60, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+        .expect("a on");
+    let _ = render(&mut device, 2_400);
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id_b, NoteInstanceEvent::On { key: 72, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+        .expect("b on");
+    // Choking shadowed A leaves B's held voices sounding and retires only A.
+    device.note_instances().expect("instances").event(id_a, NoteInstanceEvent::Choke { key: 60 }).expect("a choke");
+    assert!(device.voices.iter().filter(|v| v.active).all(|v| v.instance == Some(id_b)));
+    let out = render(&mut device, 2_400);
+    assert!(rms(&left(&out)[400..]) > 0.001, "choking A silenced B");
+    let mut drained = [None; 4];
+    let count = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert!(drained[..count].contains(&Some(id_a)), "A did not retire on choke: {drained:?}");
+    assert!(!drained[..count].contains(&Some(id_b)), "B retired when A was choked");
+    // Choking current B silences B and retires B.
+    device.note_instances().expect("instances").event(id_b, NoteInstanceEvent::Choke { key: 72 }).expect("b choke");
+    let out = render(&mut device, 2_400);
+    assert!(out.iter().all(|v| v.abs() < 1e-6), "choking B left sound behind");
+    let count = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert!(drained[..count].contains(&Some(id_b)), "B did not retire on choke: {drained:?}");
+
+    // Choking the newest note with an older held identified note restarts that older note.
+    let mut restart = Subtractive::new();
+    clean(&mut restart);
+    set(&mut restart, "voice_mode", 1.0);
+    set(&mut restart, "legato", 1.0);
+    set(&mut restart, "glide", 0.2);
+    restart.reset();
+    let mut ids = NoteIdAllocator::new(63).expect("allocator");
+    let older = ids.allocate().expect("older");
+    let newer = ids.allocate().expect("newer");
+    restart
+        .note_instances()
+        .expect("instances")
+        .event(older, NoteInstanceEvent::On { key: 60, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+        .expect("older on");
+    let _ = render(&mut restart, 2_400);
+    restart
+        .note_instances()
+        .expect("instances")
+        .event(newer, NoteInstanceEvent::On { key: 72, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+        .expect("newer on");
+    restart
+        .note_instances()
+        .expect("instances")
+        .event(newer, NoteInstanceEvent::Choke { key: 72 })
+        .expect("newer choke");
+    assert!(restart.voices.iter().filter(|v| v.active).all(|v| v.instance == Some(older) && v.key == 60));
+    let out = render(&mut restart, 2_400);
+    assert!(rms(&left(&out)[400..]) > 0.001, "choking the newer note left the older held note silent");
+    let mut drained = [None; 4];
+    let count = restart.note_instances().expect("instances").drain_finished(&mut drained);
+    assert!(drained[..count].contains(&Some(newer)), "newer did not retire: {drained:?}");
+    assert!(!drained[..count].contains(&Some(older)), "older retired while still held");
+}
+
+#[test]
+fn voice_mode_changes_and_same_value_writes_keep_held_notes_releasable() {
+    // A Poly note held across a switch to Mono still releases on Note Off.
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "env1_release", 0.02);
+    device.reset();
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut device, 2_400);
+    assert!(device.voices.iter().any(|v| v.key == 60 && v.down));
+    set(&mut device, "voice_mode", 1.0);
+    let before_off = render(&mut device, 480);
+    assert!(rms(&left(&before_off)) > 0.001, "the mode change silenced the held note");
+    device.event(NoteEvent::Off { key: 60, velocity: 0.0 });
+    let tail = render(&mut device, 12_000);
+    assert!(rms(&left(&tail)[8_000..]) < 1e-4, "the held Poly note never released after switching to Mono");
+
+    // Writing Mono again while a Mono note is held changes nothing, so Note Off releases it.
+    let mut mono = Subtractive::new();
+    clean(&mut mono);
+    set(&mut mono, "voice_mode", 1.0);
+    set(&mut mono, "env1_release", 0.02);
+    mono.reset();
+    mono.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut mono, 2_400);
+    set(&mut mono, "voice_mode", 1.0);
+    mono.event(NoteEvent::Off { key: 60, velocity: 0.0 });
+    let tail = render(&mut mono, 12_000);
+    assert!(rms(&left(&tail)[8_000..]) < 1e-4, "rewriting Mono left the held note stuck");
+}

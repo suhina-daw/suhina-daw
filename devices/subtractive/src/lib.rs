@@ -165,6 +165,32 @@ struct VoiceStart {
     instance: Option<(NoteInstanceId, NoteExpressionState)>,
 }
 
+/// How many held notes Mono's last-note-priority stack can remember: every ordinary key,
+/// plus up to one entry per live identified occurrence.
+const MONO_STACK: usize = 128 + MAX_INSTANCES;
+
+/// A held note on Mono's last-note-priority stack: an ordinary key, or an identified
+/// occurrence with its own expression state.
+#[derive(Debug, Clone, Copy)]
+struct MonoHeld {
+    key: u8,
+    velocity: f32,
+    instance: Option<NoteInstanceId>,
+    expression: NoteExpressionState,
+}
+
+impl MonoHeld {
+    const EMPTY: Self = Self { key: 0, velocity: 0.0, instance: None, expression: NoteExpressionState::NEUTRAL };
+
+    fn ordinary(key: u8, velocity: f32) -> Self {
+        Self { key, velocity, instance: None, expression: NoteExpressionState::NEUTRAL }
+    }
+
+    fn identified(id: NoteInstanceId, key: u8, velocity: f32, expression: NoteExpressionState) -> Self {
+        Self { key, velocity, instance: Some(id), expression }
+    }
+}
+
 /// The Subtractive instrument.
 pub struct Subtractive {
     params: ParamBank<COUNT>,
@@ -175,7 +201,7 @@ pub struct Subtractive {
     mod_wheel: f64,
     pressure: f64,
     pitch_bend: f64,
-    mono_order: [u8; 128],
+    mono_order: [MonoHeld; MONO_STACK],
     mono_count: usize,
     free_lfo_phase: f64,
     beat: f64,
@@ -216,7 +242,7 @@ impl Subtractive {
             mod_wheel: 0.0,
             pressure: 0.0,
             pitch_bend: 0.0,
-            mono_order: [0; 128],
+            mono_order: [MonoHeld::EMPTY; MONO_STACK],
             mono_count: 0,
             free_lfo_phase: 0.0,
             beat: 0.0,
@@ -383,12 +409,15 @@ impl Subtractive {
         }
     }
 
-    /// Marks finished identified occurrences and retires their lifetimes.
+    /// Marks finished identified occurrences and retires their lifetimes. An occurrence stays
+    /// active while any voice layer owns it, including zero-level retained Mono layers, or while
+    /// it is held on Mono's last-note-priority stack beneath a newer note.
     fn finish_orphans(&mut self) {
         for slot in &mut self.live_ids {
             let Some(id) = *slot else { continue };
-            let still_sounding = self.voices.iter().any(|v| v.instance == Some(id) && v.is_playing());
-            if !still_sounding {
+            let still_active = self.voices.iter().any(|v| v.instance == Some(id) && v.active)
+                || self.mono_order[..self.mono_count].iter().any(|held| held.instance == Some(id));
+            if !still_active {
                 self.lifetimes.finish(id);
                 *slot = None;
             }
@@ -461,6 +490,49 @@ impl Subtractive {
         }
     }
 
+    /// Starts Mono's four-voice group for `held`, the newest note on its stack.
+    fn start_mono_voices(&mut self, held: MonoHeld, seq: i64) {
+        let budget = self.voice_budget();
+        let thickness = self.value(p::MONO_THICKNESS);
+        let spread = self.value(p::STEREO_SPREAD);
+        let strength = self.value(p::UNISON_STRENGTH);
+        let instance = held.instance.map(|id| (id, held.expression));
+        let mut taken = [usize::MAX; 4];
+        for i in 0..4 {
+            let slot = self.choose_slot(budget, &taken[..i]);
+            if let Some(t) = taken.get_mut(i) {
+                *t = slot;
+            }
+            let phase_offset = if i == 0 { 0.0 } else { i as f64 * 0.23 };
+            let role = VoiceRole::Mono(i as u8);
+            let (pan, level, detune_cents) = voice_layout(role, thickness, spread, strength);
+            self.start_voice(VoiceStart {
+                slot,
+                key: held.key,
+                velocity: held.velocity,
+                seq,
+                pan,
+                level,
+                detune_cents,
+                phase_offset,
+                role,
+                instance,
+            });
+        }
+    }
+
+    /// Retunes the held Mono voice group to `held`'s note and makes that occurrence own the
+    /// layers, preserving envelopes, phases and filters for a legato overlap.
+    fn retune_mono_voices(&mut self, held: MonoHeld, glide: bool) {
+        for voice in &mut self.voices {
+            if voice.is_held() {
+                voice.retune(held.key, glide);
+                voice.instance = held.instance;
+                voice.expression = held.expression;
+            }
+        }
+    }
+
     fn note_on(&mut self, key: u8, velocity: f32, instance: Option<(NoteInstanceId, NoteExpressionState)>) {
         if key > 127 {
             return;
@@ -474,59 +546,34 @@ impl Subtractive {
         let budget = self.voice_budget();
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
-        let identified = instance.is_some();
 
         if mode == 1 {
-            // Mono: keep a last-note-priority stack of held ordinary keys. Identified notes are
-            // released by their own Off/Choke events and never enter the stack.
-            if !identified {
-                self.mono_push(key);
+            // Mono: keep a last-note-priority stack of held notes. Ordinary keys and identified
+            // occurrences share the stack, while each identified occurrence retains its own
+            // expression state and identities are routed by occurrence id.
+            let held = match instance {
+                Some((id, expression)) => MonoHeld::identified(id, key, velocity, expression),
+                None => MonoHeld::ordinary(key, velocity),
+            };
+            if held.instance.is_none()
+                && let Some(index) = self.mono_index_ordinary(key)
+            {
+                self.mono_remove_at(index);
             }
-            let overlapping = !identified && self.mono_count > 1;
-            let legato = self.on(p::LEGATO);
-            if overlapping && legato {
-                // Retune the held group, optionally gliding.
+            let overlapping = self.mono_count > 0;
+            self.mono_push(held);
+            if overlapping && self.on(p::LEGATO) {
+                // Retune the held group, optionally gliding, and route it to the new note.
                 let glide = self.value(p::GLIDE) > 0.0;
-                for voice in &mut self.voices {
-                    if voice.is_held() && voice.instance.is_none() {
-                        voice.retune(key, glide);
-                    }
-                }
+                self.retune_mono_voices(held, glide);
                 return;
             }
-            // A new mono note chokes whatever was sounding. An identified note leaves no stale
-            // ordinary key stack behind.
-            if identified {
-                self.mono_count = 0;
-            }
+            // A new mono note chokes whatever was sounding; held keys stay on the stack for
+            // last-note priority when the new note is released.
             if self.voices.iter().any(|v| v.active) {
                 self.choke_all();
             }
-            let thickness = self.value(p::MONO_THICKNESS);
-            let spread = self.value(p::STEREO_SPREAD);
-            let strength = self.value(p::UNISON_STRENGTH);
-            let mut taken = [usize::MAX; 4];
-            for i in 0..4 {
-                let slot = self.choose_slot(budget, &taken[..i]);
-                if let Some(t) = taken.get_mut(i) {
-                    *t = slot;
-                }
-                let phase_offset = if i == 0 { 0.0 } else { i as f64 * 0.23 };
-                let role = VoiceRole::Mono(i as u8);
-                let (pan, level, detune_cents) = voice_layout(role, thickness, spread, strength);
-                self.start_voice(VoiceStart {
-                    slot,
-                    key,
-                    velocity,
-                    seq,
-                    pan,
-                    level,
-                    detune_cents,
-                    phase_offset,
-                    role,
-                    instance,
-                });
-            }
+            self.start_mono_voices(held, seq);
             self.finish_orphans();
             return;
         }
@@ -610,54 +657,77 @@ impl Subtractive {
         self.finish_orphans();
     }
 
-    fn mono_push(&mut self, key: u8) {
-        self.mono_remove(key);
-        if let Some(slot) = self.mono_order.get_mut(self.mono_count) {
-            *slot = key;
-        }
-        if self.mono_count < self.mono_order.len() {
-            self.mono_count += 1;
+    fn mono_index_ordinary(&self, key: u8) -> Option<usize> {
+        self.mono_order[..self.mono_count].iter().rposition(|held| held.instance.is_none() && held.key == key)
+    }
+
+    fn mono_index_instance(&self, id: NoteInstanceId) -> Option<usize> {
+        self.mono_order[..self.mono_count].iter().rposition(|held| held.instance == Some(id))
+    }
+
+    fn mono_remove_at(&mut self, index: usize) {
+        if index < self.mono_count {
+            self.mono_order.copy_within(index + 1..self.mono_count, index);
+            self.mono_count -= 1;
+            self.mono_order[self.mono_count] = MonoHeld::EMPTY;
         }
     }
 
-    fn mono_remove(&mut self, key: u8) {
-        if let Some(pos) = self.mono_order[..self.mono_count].iter().position(|&k| k == key) {
-            self.mono_order.copy_within(pos + 1..self.mono_count, pos);
-            self.mono_count = self.mono_count.saturating_sub(1);
+    fn mono_push(&mut self, held: MonoHeld) {
+        if self.mono_count >= self.mono_order.len() {
+            self.mono_remove_at(0);
+        }
+        if let Some(slot) = self.mono_order.get_mut(self.mono_count) {
+            *slot = held;
+            self.mono_count += 1;
         }
     }
 
     fn note_off(&mut self, key: u8) {
         if self.voice_mode() == 1 {
-            let was_current = self.mono_order[..self.mono_count].last() == Some(&key);
-            self.mono_remove(key);
+            let Some(index) = self.mono_index_ordinary(key) else {
+                // A voice started before switching into Mono is not on the stack; its key's
+                // Note Off still releases it instead of leaving it held forever.
+                let sustain = self.sustain;
+                for voice in &mut self.voices {
+                    if voice.instance.is_none() && voice.key == key && voice.down {
+                        voice.down = false;
+                        if sustain {
+                            voice.sustained = true;
+                        } else {
+                            voice.sustained = false;
+                            voice.release();
+                        }
+                    }
+                }
+                return;
+            };
+            let was_current = index + 1 == self.mono_count;
+            self.mono_remove_at(index);
             if !was_current {
                 return;
             }
             if self.mono_count > 0 {
-                let next = self.mono_order[..self.mono_count].last().copied().unwrap_or(key);
+                let next = self.mono_order[self.mono_count - 1];
                 let glide = self.on(p::LEGATO) && self.value(p::GLIDE) > 0.0;
-                for voice in &mut self.voices {
-                    if voice.is_held() && voice.instance.is_none() {
-                        voice.retune(next, glide);
-                    }
-                }
+                self.retune_mono_voices(next, glide);
             } else if self.sustain {
                 for voice in &mut self.voices {
-                    if voice.down && voice.instance.is_none() {
+                    if voice.instance.is_none() && voice.down {
                         voice.down = false;
                         voice.sustained = true;
                     }
                 }
             } else {
                 for voice in &mut self.voices {
-                    if voice.is_held() && voice.instance.is_none() {
+                    if voice.instance.is_none() && voice.is_held() {
                         voice.down = false;
                         voice.sustained = false;
                         voice.release();
                     }
                 }
             }
+            self.finish_orphans();
             return;
         }
         for voice in &mut self.voices {
@@ -683,6 +753,7 @@ impl Subtractive {
                 voice.release();
             }
         }
+        self.finish_orphans();
     }
 
     fn set_sustain(&mut self, down: bool) {
@@ -744,7 +815,7 @@ impl Device for Subtractive {
         self.mod_wheel = 0.0;
         self.pressure = 0.0;
         self.pitch_bend = 0.0;
-        self.mono_order = [0; 128];
+        self.mono_order = [MonoHeld::EMPTY; MONO_STACK];
         self.mono_count = 0;
         self.free_lfo_phase = 0.0;
         self.beat = 0.0;
@@ -757,9 +828,17 @@ impl Device for Subtractive {
     }
 
     fn set_param(&mut self, index: usize, value: f64) {
+        let old_mode = (index == p::VOICE_MODE).then(|| self.voice_mode());
         let Some(value) = self.params.set(index, value) else { return };
         if index == p::VOICE_MODE {
-            self.mono_count = 0;
+            let mode = self.voice_mode();
+            if old_mode.is_some_and(|old| old != mode) {
+                // Leaving Mono ends its held-note stack; shadowed occurrences retire while
+                // sounding voices stay held and reachable by Note Off in the new mode.
+                self.mono_count = 0;
+                self.last_mode = mode;
+                self.finish_orphans();
+            }
         }
         self.smooth.target(index, value);
     }
@@ -865,10 +944,48 @@ impl NoteInstanceDevice for Subtractive {
                         found = true;
                     }
                 }
+                if self.voice_mode() == 1 {
+                    for held in &mut self.mono_order[..self.mono_count] {
+                        if held.instance == Some(id) {
+                            held.expression.set(kind, value);
+                            found = true;
+                        }
+                    }
+                }
                 if found { Ok(()) } else { Err(NoteInstanceDispatchError::UnknownInstance) }
             }
             NoteInstanceEvent::Off { .. } => {
                 let sustain = self.sustain;
+                if self.voice_mode() == 1
+                    && let Some(index) = self.mono_index_instance(id)
+                {
+                    let was_current = index + 1 == self.mono_count;
+                    self.mono_remove_at(index);
+                    if was_current {
+                        if self.mono_count > 0 {
+                            let next = self.mono_order[self.mono_count - 1];
+                            let glide = self.on(p::LEGATO) && self.value(p::GLIDE) > 0.0;
+                            self.retune_mono_voices(next, glide);
+                        } else if sustain {
+                            for voice in &mut self.voices {
+                                if voice.instance == Some(id) && voice.active {
+                                    voice.down = false;
+                                    voice.sustained = true;
+                                }
+                            }
+                        } else {
+                            for voice in &mut self.voices {
+                                if voice.instance == Some(id) && voice.active {
+                                    voice.down = false;
+                                    voice.sustained = false;
+                                    voice.release();
+                                }
+                            }
+                        }
+                    }
+                    self.finish_orphans();
+                    return Ok(());
+                }
                 let mut found = false;
                 for voice in &mut self.voices {
                     if voice.instance == Some(id) && voice.active {
@@ -885,6 +1002,31 @@ impl NoteInstanceDevice for Subtractive {
                 if found { Ok(()) } else { Err(NoteInstanceDispatchError::UnknownInstance) }
             }
             NoteInstanceEvent::Choke { .. } => {
+                let mono_index = (self.voice_mode() == 1).then(|| self.mono_index_instance(id)).flatten();
+                if let Some(index) = mono_index {
+                    let was_current = index + 1 == self.mono_count;
+                    self.mono_remove_at(index);
+                    if was_current {
+                        for voice in &mut self.voices {
+                            if voice.instance == Some(id) {
+                                voice.active = false;
+                                voice.down = false;
+                                voice.sustained = false;
+                                voice.env1.reset();
+                                voice.env2.reset();
+                                voice.instance = None;
+                            }
+                        }
+                        if self.mono_count > 0 {
+                            let next = self.mono_order[self.mono_count - 1];
+                            let seq = self.next_seq;
+                            self.next_seq = self.next_seq.saturating_add(1);
+                            self.start_mono_voices(next, seq);
+                        }
+                    }
+                    self.finish_orphans();
+                    return Ok(());
+                }
                 let mut found = false;
                 for voice in &mut self.voices {
                     if voice.instance == Some(id) {

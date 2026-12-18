@@ -639,7 +639,8 @@ fn editing_a_mapped_device_leaves_its_saved_configuration_until_save() {
 }
 
 /// Saving a configuration keeps configurations the project carries when the library file is
-/// missing or malformed, and undo/redo restore and reapply both the project and the file.
+/// missing, refuses a malformed file, and undo/redo restore and reapply both the project and
+/// the file.
 #[test]
 fn a_parameter_map_save_merges_with_the_project_and_undoes_its_file() {
     let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-undo", std::process::id()));
@@ -672,22 +673,189 @@ fn a_parameter_map_save_merges_with_the_project_and_undoes_its_file() {
     run(&mut session, "edit.redo", json!({})).unwrap();
     assert!(file.exists(), "redo writes the file again");
     assert_eq!(names(&read(&mut session)), ["Live", "Studio"]);
-    // A malformed file is restored byte for byte on undo and replaced again on redo.
-    std::fs::write(&file, b"not json").unwrap();
+    // Saving over the existing file keeps it undoable; redo writes the new configuration.
+    let existing = std::fs::read(&file).unwrap();
     run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Touring" })).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["maps"]
-            .as_array()
-            .unwrap()
-            .len(),
-        3
-    );
+    assert_eq!(names(&read(&mut session)), ["Live", "Studio", "Touring"]);
     run(&mut session, "edit.undo", json!({})).unwrap();
-    assert_eq!(std::fs::read(&file).unwrap(), b"not json");
+    assert_eq!(std::fs::read(&file).unwrap(), existing);
     assert_eq!(names(&read(&mut session)), ["Live", "Studio"]);
     run(&mut session, "edit.redo", json!({})).unwrap();
     let three: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(three["maps"][2]["name"], "Touring", "{three}");
+    // A malformed library file is never overwritten; the save fails and leaves it byte for byte.
+    std::fs::write(&file, b"not json").unwrap();
+    let before_malformed = read(&mut session);
+    let refused =
+        run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Broken" }))
+            .unwrap_err();
+    assert!(refused.contains("not a readable parameter map file"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"not json", "malformed file was overwritten");
+    assert_eq!(read(&mut session), before_malformed, "refused save changed the project");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Opening a project keeps configurations the library lacks; same-name library entries win,
+/// and a later save keeps both sets without dropping project-only configurations.
+#[test]
+fn opening_a_project_merges_library_and_project_parameter_maps() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-merge", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut writer = Session::new(blank_project());
+    writer.set_library_base(base.clone());
+    let track = writer.project().tracks[0].id;
+    run(&mut writer, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    run(
+        &mut writer,
+        "device.setParameterMap",
+        json!({ "track": track.0, "device": 0, "parameters": ["volume", "filter_freq"] }),
+    )
+    .unwrap();
+    run(&mut writer, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    run(
+        &mut writer,
+        "device.setParameterMap",
+        json!({ "track": track.0, "device": 0, "parameters": ["filter_freq", "osc1_oct"] }),
+    )
+    .unwrap();
+    run(&mut writer, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "ProjectOnly" }))
+        .unwrap();
+    let project = writer.project().clone();
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let configs = |read: &Value| -> Vec<(String, Value)> {
+        read["parameter_map_configs"]
+            .as_array()
+            .map(|maps| {
+                maps.iter()
+                    .map(|map| (map["name"].as_str().unwrap_or_default().to_owned(), map["parameters"].clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    // Opening the project on a machine with an empty library keeps both project configurations.
+    std::fs::remove_file(&file).unwrap();
+    let mut opened = Session::new(project.clone());
+    opened.set_library_base(base.clone());
+    let empty_library = read(&mut opened);
+    assert_eq!(
+        configs(&empty_library).iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+        ["Live", "ProjectOnly"],
+        "{empty_library}"
+    );
+    assert_eq!(empty_library["parameter_map_active"], "ProjectOnly", "{empty_library}");
+
+    // Library same-name entries take precedence, library-only ones are added, and project-only
+    // configurations survive opening as well as a subsequent save.
+    let disk = json!({
+        "version": 1,
+        "device": "subtractive",
+        "maps": [
+            { "name": "Studio", "parameters": ["volume"] },
+            { "name": "Live", "parameters": ["osc1_oct"] }
+        ]
+    });
+    std::fs::write(&file, serde_json::to_vec(&disk).unwrap()).unwrap();
+    let mut merged = Session::new(project);
+    merged.set_library_base(base.clone());
+    let loaded = read(&mut merged);
+    let loaded_configs = configs(&loaded);
+    assert_eq!(
+        loaded_configs.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+        ["Studio", "Live", "ProjectOnly"],
+        "{loaded}"
+    );
+    let params =
+        |name: &str| loaded_configs.iter().find(|(saved, _)| saved == name).map(|(_, parameters)| parameters.clone());
+    assert_eq!(params("Live"), Some(json!(["osc1_oct"])), "library Live did not win: {loaded}");
+    assert_eq!(params("Studio"), Some(json!(["volume"])));
+    assert_eq!(params("ProjectOnly"), Some(json!(["filter_freq", "osc1_oct"])), "{loaded}");
+    assert_eq!(loaded["parameter_map_active"], "ProjectOnly", "{loaded}");
+    assert_eq!(loaded["dials"], json!(["filter_freq", "osc1_oct"]), "{loaded}");
+
+    run(&mut merged, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Touring" })).unwrap();
+    let saved = read(&mut merged);
+    assert_eq!(
+        configs(&saved).iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+        ["Studio", "Live", "ProjectOnly", "Touring"],
+        "{saved}"
+    );
+    let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let disk_names: Vec<&str> =
+        on_disk["maps"].as_array().unwrap().iter().filter_map(|map| map["name"].as_str()).collect();
+    assert_eq!(disk_names, ["Studio", "Live", "ProjectOnly", "Touring"], "{on_disk}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A save whose merged configuration list would exceed 32 entries fails instead of dropping any
+/// configuration from the project or the library file.
+#[test]
+fn a_parameter_map_save_refuses_to_drop_configs_past_the_limit() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-limit", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let maps: Vec<Value> =
+        (0..32).map(|index| json!({ "name": format!("Map {index}"), "parameters": ["volume"] })).collect();
+    let bytes = serde_json::to_vec(&json!({ "version": 1, "device": "subtractive", "maps": maps })).unwrap();
+    std::fs::write(&file, &bytes).unwrap();
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let before = read(&mut session);
+    let refused =
+        run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Studio" }))
+            .unwrap_err();
+    assert!(refused.contains("more than 32"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes, "over-limit save changed the library file");
+    assert_eq!(read(&mut session), before, "over-limit save changed the project");
+    let names: Vec<String> = before["parameter_map_configs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|map| map["name"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(names, ["Live"], "{before}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Selecting a saved map refreshes only the selected device, so an unrelated frozen device does
+/// not make the selection fail; the selected device's own freeze check still applies.
+#[test]
+fn selecting_a_parameter_map_ignores_an_unrelated_frozen_device() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-frozen-other", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let first = session.project().tracks[0].id;
+    let second = session.project().tracks[1].id;
+    run(&mut session, "device.add", json!({ "track": first.0, "id": "subtractive" })).unwrap();
+    run(&mut session, "device.add", json!({ "track": second.0, "id": "subtractive" })).unwrap();
+    run(
+        &mut session,
+        "device.setParameterMap",
+        json!({ "track": second.0, "device": 0, "parameters": ["volume", "filter_freq"] }),
+    )
+    .unwrap();
+    run(&mut session, "device.saveParameterMap", json!({ "track": second.0, "device": 0, "name": "Stage" })).unwrap();
+    let read_first =
+        |session: &mut Session| run(session, "device.read", json!({ "track": first.0, "device": 0 })).unwrap();
+    let before_first = read_first(&mut session);
+    run(&mut session, "track.freeze", json!({ "track": first.0 })).unwrap();
+    let chosen =
+        run(&mut session, "device.selectParameterMap", json!({ "track": second.0, "device": 0, "name": "Stage" }))
+            .unwrap();
+    assert_eq!(chosen["parameter_map_active"], "Stage", "{chosen}");
+    assert_eq!(chosen["dials"], json!(["volume", "filter_freq"]), "{chosen}");
+    assert_eq!(read_first(&mut session), before_first, "the unrelated frozen device changed");
+    // The selected device's own freeze still refuses its edit.
+    run(&mut session, "track.freeze", json!({ "track": second.0 })).unwrap();
+    let refused =
+        run(&mut session, "device.selectParameterMap", json!({ "track": second.0, "device": 0 })).unwrap_err();
+    assert!(refused.contains("frozen"), "{refused}");
     let _ = std::fs::remove_dir_all(&base);
 }
 
