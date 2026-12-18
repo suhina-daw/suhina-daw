@@ -3549,3 +3549,24 @@ fn oscillator_mix_preview_sums_sources_respects_switches_and_noise() {
     assert!(clipped.iter().all(|v| v.abs() <= 1.0));
     assert!(clipped.iter().any(|v| (v.abs() - 1.0).abs() < 1e-9));
 }
+
+/// The filter response curve leaves the plot through its bottom edge where the response falls
+/// below the plotted range, instead of clamping to a flat line along the bottom.
+#[test]
+fn filter_response_curve_exits_the_plot_at_the_bottom() {
+    use suhina_dsp::synth_filter::FilterKind;
+    let field = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(120.0, 40.0));
+    let points = filter_scope_points(FilterKind::LowPass, 200.0, 0.1, field, 128);
+    assert!(points.len() == 129);
+    assert!(points.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    assert!(points[0].y >= field.top() && points[0].y <= field.bottom());
+    let tail = &points[points.len() - 12..];
+    assert!(tail.iter().all(|p| p.y > field.bottom() + 1.0), "the low-pass tail goes below the plot: {tail:?}");
+    assert!(
+        tail.windows(2).all(|pair| pair[1].y > pair[0].y),
+        "and keeps falling rather than flattening on the bottom: {tail:?}"
+    );
+    let high_pass = filter_scope_points(FilterKind::HighPass, 20_000.0, 0.1, field, 128);
+    let head = &high_pass[..12];
+    assert!(head.iter().all(|p| p.y > field.bottom() + 1.0), "the high-pass head exits below: {head:?}");
+}

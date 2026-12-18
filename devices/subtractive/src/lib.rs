@@ -345,6 +345,7 @@ impl Subtractive {
             lfo_ratio,
             lfo_time,
             lfo_beats,
+            lfo_on: on(p::LFO_ON),
             lfo_amount: value(p::LFO_AMOUNT),
             lfo_amount_mod_src: choice(p::LFO_AMOUNT_MOD_SRC).min(params::SOURCES.len() - 1),
             lfo_amount_mod_amount: value(p::LFO_AMOUNT_MOD_AMOUNT),

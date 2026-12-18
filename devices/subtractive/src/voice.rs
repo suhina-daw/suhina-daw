@@ -107,6 +107,7 @@ pub(crate) struct FrameParams {
     pub lfo_ratio: f64,
     pub lfo_time: f64,
     pub lfo_beats: f64,
+    pub lfo_on: bool,
     pub lfo_amount: f64,
     pub lfo_amount_mod_src: usize,
     pub lfo_amount_mod_amount: f64,
@@ -384,8 +385,11 @@ impl Voice {
         sources[1] = env1;
         sources[2] = env2;
         sources[3] = lfo_raw;
-        let lfo_amount =
-            (f.lfo_amount + f.lfo_amount_mod_amount * source_value(f.lfo_amount_mod_src, &sources)).clamp(0.0, 1.0);
+        let lfo_amount = if f.lfo_on {
+            (f.lfo_amount + f.lfo_amount_mod_amount * source_value(f.lfo_amount_mod_src, &sources)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let lfo = lfo_raw * lfo_amount;
         sources[3] = lfo;
 

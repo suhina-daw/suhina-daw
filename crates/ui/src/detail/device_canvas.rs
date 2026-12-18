@@ -1457,11 +1457,13 @@ fn oscillator_mix_scope(
     painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 2, 240]))));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn modulation_scope(
     painter: &egui::Painter,
     bounds: Rect,
     shape: &str,
     amount: Option<&str>,
+    enabled: Option<&str>,
     parameters: &[GraphParameter],
     tokens: &Tokens,
     style: Option<&crate::kit::element::Computed>,
@@ -1470,7 +1472,12 @@ fn modulation_scope(
     let Some(shape_param) = scope_parameter(parameters, shape) else { return };
     let index = shape_param.value.round().max(0.0) as usize;
     let wave = suhina_dsp::lfo::ModShape::from_index(index).unwrap_or(suhina_dsp::lfo::ModShape::Sine);
-    let level = amount.and_then(|id| scope_parameter(parameters, id)).map_or(1.0, |p| p.value.clamp(0.0, 1.0));
+    let on = enabled.and_then(|id| scope_parameter(parameters, id)).is_none_or(|p| p.value >= 0.5);
+    let level = if on {
+        amount.and_then(|id| scope_parameter(parameters, id)).map_or(1.0, |p| p.value.clamp(0.0, 1.0))
+    } else {
+        0.0
+    };
     let mid = field.center().y;
     painter.line_segment(
         [Pos2::new(field.left(), mid), Pos2::new(field.right(), mid)],
@@ -1513,28 +1520,42 @@ fn filter_scope(
         let x = field.left() + t * field.width();
         painter.vline(x, field.y_range(), Stroke::new(0.7, grid));
     }
-    let (max_db, min_db) = (18.0f64, -48.0f64);
-    let y_for = |db: f64| {
-        let share = ((max_db - db.clamp(min_db, max_db)) / (max_db - min_db)) as f32;
-        field.top() + share * field.height()
-    };
-    let zero_db = y_for(0.0);
+    let zero_db = filter_scope_y(field, 0.0);
     painter.hline(field.x_range(), zero_db, Stroke::new(0.8, grid));
     let cutoff_share = ((cutoff_hz.max(20.0).ln() - 20.0f64.ln()) / (20_000.0f64.ln() - 20.0f64.ln())) as f32;
     let cutoff_x = field.left() + cutoff_share.clamp(0.0, 1.0) * field.width();
     painter.vline(cutoff_x, field.y_range(), Stroke::new(0.8, color([3, 1, 4, 110])));
-    let samples = 128usize;
-    let points: Vec<Pos2> = (0..=samples)
+    let points = filter_scope_points(kind, cutoff_hz, resonance, field, 128);
+    let curve = painter.with_clip_rect(field.intersect(painter.clip_rect()));
+    curve.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 5, 240]))));
+}
+
+/// Vertical position in the filter response plot for gain `db`, without clamping: curves past the
+/// top or bottom leave the plot and are clipped there rather than flat-lining on its edge.
+fn filter_scope_y(field: Rect, db: f64) -> f32 {
+    let (max_db, min_db) = (18.0f64, -48.0f64);
+    let share = ((max_db - db) / (max_db - min_db)) as f32;
+    field.top() + share * field.height()
+}
+
+/// The filter response curve over 20 Hz to 20 kHz at `samples` intervals, in plot pixels.
+fn filter_scope_points(
+    kind: suhina_dsp::synth_filter::FilterKind,
+    cutoff_hz: f64,
+    resonance: f64,
+    field: Rect,
+    samples: usize,
+) -> Vec<Pos2> {
+    (0..=samples)
         .map(|i| {
             let t = i as f64 / samples as f64;
             let hz = 20.0 * (20_000.0f64 / 20.0).powf(t);
             let magnitude =
                 suhina_dsp::synth_filter::response_magnitude(kind, cutoff_hz, resonance, 48_000.0, hz).max(1e-6);
             let db = 20.0 * magnitude.log10();
-            Pos2::new(field.left() + (t as f32) * field.width(), y_for(db))
+            Pos2::new(field.left() + (t as f32) * field.width(), filter_scope_y(field, db))
         })
-        .collect();
-    painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 5, 240]))));
+        .collect()
 }
 
 /// The Tilt and Hold values for a pointer position over a cycling-envelope scope.
@@ -2963,7 +2984,7 @@ pub(crate) fn show(
             oscillator_mix_scope(&painter, bounds, sources, noise.as_ref(), parameters, &tokens, style.as_ref());
             continue;
         }
-        if let Some(Widget::ModulationScope { shape, amount }) = &control.widget {
+        if let Some(Widget::ModulationScope { shape, amount, enabled }) = &control.widget {
             let role = crate::kit::element::WAVEFORM.enter();
             let style = role.style();
             let response = ui
@@ -2975,7 +2996,16 @@ pub(crate) fn show(
                 .on_hover_text(&control.tooltip);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
             let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
-            modulation_scope(&painter, bounds, shape, amount.as_deref(), parameters, &tokens, style.as_ref());
+            modulation_scope(
+                &painter,
+                bounds,
+                shape,
+                amount.as_deref(),
+                enabled.as_deref(),
+                parameters,
+                &tokens,
+                style.as_ref(),
+            );
             continue;
         }
         if let Some(Widget::FilterScope { mode, cutoff, resonance }) = &control.widget {

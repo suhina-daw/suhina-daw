@@ -166,10 +166,11 @@ pub mod p {
     pub const NOTE_PB: usize = 77;
     pub const VOLUME: usize = 78;
     pub const VEL_TO_VOL: usize = 79;
+    pub const LFO_ON: usize = 80;
 }
 
 /// Number of parameters.
-pub const COUNT: usize = 80;
+pub const COUNT: usize = 81;
 
 const fn osc1(spec: ParamSpec) -> ParamSpec {
     spec.in_group("Osc 1")
@@ -217,7 +218,7 @@ pub static PARAMS: [ParamInfo; COUNT] = suhina_device_api::params(&[
     osc1(ParamSpec::toggle("osc1_on", "On", true)),
     osc1(ParamSpec::choice("osc1_wave", "Wave", &OSC1_WAVES, 4)),
     osc1(ParamSpec::integer("osc1_oct", "Octave", (-2, 3), 0, Unit::None)),
-    osc1(ParamSpec::continuous("osc1_shape", "Shape", (0.0, 1.0), 0.35, Unit::Percent, Scale::Linear)),
+    osc1(ParamSpec::continuous("osc1_shape", "Shape", (0.0, 1.0), 0.0, Unit::Percent, Scale::Linear)),
     osc1(ParamSpec::choice("osc1_shape_mod_src", "Shape Mod Source", &SOURCES, 0)),
     osc1(ParamSpec::continuous(
         "osc1_shape_mod_amount",
@@ -231,8 +232,8 @@ pub static PARAMS: [ParamInfo; COUNT] = suhina_device_api::params(&[
     osc1(ParamSpec::toggle("osc1_to_filter", "To Filter", true)),
     // Osc 2
     osc2(ParamSpec::toggle("osc2_on", "On", true)),
-    osc2(ParamSpec::choice("osc2_wave", "Wave", &OSC2_WAVES, 3)),
-    osc2(ParamSpec::integer("osc2_oct", "Octave", (-2, 3), 0, Unit::None)),
+    osc2(ParamSpec::choice("osc2_wave", "Wave", &OSC2_WAVES, 0)),
+    osc2(ParamSpec::integer("osc2_oct", "Octave", (-2, 3), -1, Unit::None)),
     osc2(ParamSpec::continuous("osc2_detune", "Detune", (-7.0, 7.0), 0.07, Unit::Semitones, Scale::Linear)),
     osc2(ParamSpec::continuous("osc2_gain", "Gain", (-70.6, 6.0), -9.0, Unit::Decibels, Scale::Gain)),
     osc2(ParamSpec::toggle("osc2_to_filter", "To Filter", true)),
@@ -352,6 +353,7 @@ pub static PARAMS: [ParamInfo; COUNT] = suhina_device_api::params(&[
     voice(ParamSpec::toggle("note_pb", "Note PB", true)),
     voice(ParamSpec::continuous("volume", "Volume", (-70.6, 0.0), -8.0, Unit::Decibels, Scale::Gain)),
     voice(ParamSpec::continuous("vel_to_vol", "Vel > Vol", (0.0, 1.0), 0.5, Unit::Percent, Scale::Linear)),
+    lfo(ParamSpec::toggle("lfo_on", "On", true)),
 ]);
 
 #[cfg(test)]
@@ -372,6 +374,7 @@ mod tests {
             ("env2_attack", p::ENV2_ATTACK),
             ("env2_sync", p::ENV2_SYNC),
             ("lfo_wave", p::LFO_WAVE),
+            ("lfo_on", p::LFO_ON),
             ("lfo_amount_mod_amount", p::LFO_AMOUNT_MOD_AMOUNT),
             ("mod1_src", p::MOD1_SRC),
             ("mod3_amount", p::MOD3_AMOUNT),

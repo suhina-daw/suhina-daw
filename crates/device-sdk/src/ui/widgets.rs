@@ -216,12 +216,15 @@ pub enum Widget {
         noise: Option<NoiseMixSource>,
     },
     /// Host-drawn live preview of a modulation waveform. `shape` names a choice parameter using
-    /// the shared modulation shapes (eight or nine choices), and `amount` optionally names a
-    /// 0..1 amount parameter that scales the drawn amplitude.
+    /// the shared modulation shapes (eight or nine choices), `amount` optionally names a 0..1
+    /// amount parameter that scales the drawn amplitude, and `enabled` optionally names a 0..1
+    /// toggle that flattens the plot when off.
     ModulationScope {
         shape: String,
         #[serde(default)]
         amount: Option<String>,
+        #[serde(default)]
+        enabled: Option<String>,
     },
     /// Host-drawn, draggable preview of the cycling envelope's Tilt and Hold. `tilt` and `hold`
     /// name 0..1 parameters; horizontal pointer position sets Tilt and vertical position sets

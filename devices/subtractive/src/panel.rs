@@ -216,6 +216,7 @@ fn oscillator_source(prefix: &str) -> OscillatorMixSource {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn modulation_scope(
     ui: &mut DeviceUi,
     id: &str,
@@ -223,6 +224,7 @@ fn modulation_scope(
     bounds: [f32; 4],
     shape: &str,
     amount: Option<&str>,
+    enabled: Option<&str>,
     tooltip: &str,
 ) {
     push(
@@ -230,7 +232,11 @@ fn modulation_scope(
         id.into(),
         name,
         bounds,
-        Some(Widget::ModulationScope { shape: shape.into(), amount: amount.map(Into::into) }),
+        Some(Widget::ModulationScope {
+            shape: shape.into(),
+            amount: amount.map(Into::into),
+            enabled: enabled.map(Into::into),
+        }),
         UiGesture::Position,
         None,
         None,
@@ -647,6 +653,7 @@ fn compact() -> DeviceUi {
     // LFO.
     let ox = x[5];
     section_title(&mut ui, "LFO", [ox + 2.0, 4.0, 50.0, 14.0]);
+    toggle(&mut ui, "lfo_on", "On", [ox + 90.0, 4.0, 46.0, 16.0], "Toggle the LFO");
     menu(&mut ui, "lfo_wave", [ox + 2.0, 22.0, 136.0, 20.0], "LFO waveform");
     dial(
         &mut ui,
@@ -675,6 +682,7 @@ fn compact() -> DeviceUi {
         [ox + 2.0, 122.0, 136.0, 34.0],
         "lfo_wave",
         Some("lfo_amount"),
+        Some("lfo_on"),
         "LFO wave shape and amount",
     );
 
@@ -1167,6 +1175,7 @@ fn expanded() -> DeviceUi {
 
     // LFO.
     let x = cols[1];
+    toggle(&mut ui, "lfo_on", "On", [x + 128.0, y + 8.0, 78.0, 20.0], "Toggle the LFO");
     toggle(
         &mut ui,
         "lfo_retrigger",
@@ -1223,6 +1232,7 @@ fn expanded() -> DeviceUi {
         [x + 10.0, y + 228.0, 296.0, 54.0],
         "lfo_wave",
         Some("lfo_amount"),
+        Some("lfo_on"),
         "LFO wave shape and amount",
     );
 

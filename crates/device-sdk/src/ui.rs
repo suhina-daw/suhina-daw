@@ -836,22 +836,28 @@ impl DeviceUi {
                             && c.bounds[2] >= 40.
                             && c.bounds[3] >= 24.
                     }
-                    Widget::ModulationScope { shape, amount } => {
+                    Widget::ModulationScope { shape, amount, enabled } => {
                         let shape_ok = parameters.iter().any(|p| {
                             p.id == shape.as_str()
                                 && p.min == 0.
                                 && (2..=8).contains(&(p.max as i64))
                                 && p.ui.options.len() == p.max as usize + 1
                         });
-                        let amount_ok = amount.as_ref().is_none_or(|id| {
-                            parameters.iter().any(|p| p.id == id.as_str() && p.min == 0. && p.max == 1.)
-                        });
+                        let range_ok = |id: &str| parameters.iter().any(|p| p.id == id && p.min == 0. && p.max == 1.);
+                        let amount_ok = amount.as_deref().is_none_or(range_ok);
+                        let enabled_ok = enabled.as_deref().is_none_or(range_ok);
                         c.gesture == UiGesture::Position
                             && c.x.is_none()
                             && c.y.is_none()
                             && amount.as_deref() != Some(shape.as_str())
+                            && enabled.as_deref() != Some(shape.as_str())
+                            && amount
+                                .as_deref()
+                                .zip(enabled.as_deref())
+                                .is_none_or(|(amount, enabled)| amount != enabled)
                             && shape_ok
                             && amount_ok
+                            && enabled_ok
                             && c.bounds[2] >= 40.
                             && c.bounds[3] >= 24.
                     }

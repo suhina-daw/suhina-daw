@@ -534,9 +534,10 @@ enabled }`. The host draws two cycles of the first listed source, offsets each f
 its relative octave and detune, scales by each linear dB gain, adds deterministic noise when it
 is on, and clamps the sum to the scope's amplitude. Every referenced parameter must exist with
 the appropriate range, all referenced ids in the widget must be distinct, and there are one to
-four sources. `ModulationScope { shape, amount }` draws a live modulation waveform from the same
-nine-shape modulation wave family used by the Subtractive LFO, optionally scaled by a 0..1 amount
-parameter. `CyclingScope { tilt, hold }` draws the cycling envelope from two 0..1 parameters and
+four sources. `ModulationScope { shape, amount, enabled }` draws a live modulation waveform from
+the same nine-shape modulation wave family used by the Subtractive LFO, optionally scaled by a
+0..1 amount parameter and flattened to its zero line by an optional 0..1 enabled parameter when
+that parameter is off. `CyclingScope { tilt, hold }` draws the cycling envelope from two 0..1 parameters and
 is interactive: the horizontal pointer position sets Tilt, the vertical position sets Hold, both
 edits arrive in one undo gesture, and a double-click resets both. `FilterScope { mode, cutoff,
 resonance }` draws the magnitude response of a 12 dB/octave state-variable filter from 20 Hz to

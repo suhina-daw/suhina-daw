@@ -58,11 +58,15 @@ fn both_canvases_load_and_the_editor_binds_every_parameter() {
         assert!(
             canvas.controls.iter().any(|c| matches!(
                 &c.widget,
-                Some(Widget::ModulationScope { shape, amount: Some(amount) })
-                    if shape == "lfo_wave" && amount == "lfo_amount"
+                Some(Widget::ModulationScope {
+                    shape,
+                    amount: Some(amount),
+                    enabled: Some(enabled),
+                }) if shape == "lfo_wave" && amount == "lfo_amount" && enabled == "lfo_on"
             )),
             "modulation scope"
         );
+        assert!(canvas.controls.iter().any(|c| c.id == "lfo_on_toggle"), "LFO On toggle");
     }
     let mix = compact.controls.iter().find(|c| c.id == "osc_mix_scope").unwrap();
     assert!(matches!(

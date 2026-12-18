@@ -61,7 +61,8 @@ Osc 1 has seven waves and one Shape control (0 to 100%):
 
 Osc 2 has five base waves - Sine, Triangle, Saturated, Saw and Rectangle - with the same
 waveform definitions at fixed zero Shape, an Octave control and a Detune control in semitones from
--7 to +7. Both oscillators have an Octave control from -2 to +3 octaves. Noise is white,
+-7 to +7. Both oscillators have an Octave control from -2 to +3 octaves. The default patch starts
+with Osc 1 on Saw at Shape 0% and Osc 2 on Sine one octave down (-1). Noise is white,
 deterministic per voice slot and reset, and has only enable, gain and filter routing.
 
 A single Retrigger switch resets both oscillators together at note-on. Each source's gain runs
@@ -115,10 +116,12 @@ The single LFO has nine waves: Sine, Triangle, Saw Up, Saw Down, Square, Sample 
 (sample-and-hold with cosine S-curve interpolation), Linear Envelope and Exponential Envelope
 (one-shot decaying shapes restarted on each note). Its four time modes are Rate (0.02 to 1000 Hz),
 Ratio (0.25 to 32 times the note frequency), Time (1 ms to 60 s) and Sync (the same beat
-divisions). It has a Retrigger toggle; off initializes a new voice from the device's free-running
-phase. Amount is 0 to 100% and one dedicated source/amount slot modulates it. The LFO Rate and
-Cyc Env Rate destinations in the modulation matrix shift their rate by up to four octaves either
-way at full amount.
+divisions). It has an On toggle and a Retrigger toggle; off gates the LFO value to zero (its phase
+keeps running), and Retrigger off initializes a new voice from the device's free-running phase.
+Amount is 0 to 100%; at 0 the LFO value is zero, so no connected modulation receives anything.
+One dedicated source/amount slot can add to it before clamping, and gates to zero while On is off.
+The LFO Rate and Cyc Env Rate destinations in the modulation matrix shift their rate by up to
+four octaves either way at full amount.
 
 ## Modulation
 
@@ -206,13 +209,13 @@ Osc 2 (On toggle, wave menu, Oct and Detune, and a live Osc 2 waveform scope und
 oscillators and noise, weighted by their gains, octaves and detune), Filter (Mode menu with
 Low-pass, High-pass, Band-pass and Notch, Frequency, Resonance, Key, High-pass and a live filter
 response graph showing the selected mode's slope), Env 1 (A/D/S/R knobs with the reusable
-interactive ADSR graph below them), LFO (wave menu, Rate and Amount knobs and a live modulation
-scope), and Voice (Mode, Voices, Variation, Glide, Volume and a live stereo peak meter). Dials are native `Dial` widgets with
+interactive ADSR graph below them), LFO (On toggle, wave menu, Rate and Amount knobs and a live
+modulation scope), and Voice (Mode, Voices, Variation, Glide, Volume and a live stereo peak meter). Dials are native `Dial` widgets with
 captions and tooltips; choices are menus. Lit toggles fill with the theme accent and show their
 caption, while silent toggles show Off.
 
 The expanded editor (1264 by 560 px) continues the same single-surface style with accent headings
-and theme-border dividers, holding all 80 parameters in eight sections: Osc 1, Osc 2/Noise, Filter,
+and theme-border dividers, holding all 81 parameters in eight sections: Osc 1, Osc 2/Noise, Filter,
 Pitch/Env 1, Env 2/Cycling, LFO, Mod Matrix and Voice. Rate-mode fields (Rate, Ratio, Time and Sync)
 are shown only for the chosen mode; every parameter is bound on the expanded canvas. Envelope 1 and non-cycling Envelope 2 each
 pair their A/D/S/R knobs with the reusable host-drawn interactive `Widget::Envelope` graph; when
@@ -221,10 +224,13 @@ which draws the live Tilt/Hold curve and can be dragged horizontally for Tilt an
 Hold. Osc 1 and Osc 2 each use the reusable host-drawn `Widget::OscillatorScope` following their
 Wave (and Osc 1's Shape) controls; Osc 2's waveform draws its fixed zero shape. The compact Osc Mix
 column and the LFO display use the reusable host-drawn `Widget::OscillatorMixScope` and
-`Widget::ModulationScope`, following Wave/Amount and the mix controls respectively; the Filter
+`Widget::ModulationScope`, following Wave/Amount and the On toggle (flattening when off) and the
+mix controls respectively; the Filter
 sections use the reusable host-drawn `Widget::FilterScope` to plot the selected filter mode's
 response over 20 Hz to 20 kHz, following Mode, Frequency and Resonance, in the theme's
-`--device-series-4` color so it stands apart from the oscillator and LFO scopes. A signal-flow
+`--device-series-4` color so it stands apart from the oscillator and LFO scopes; its response
+curve is clipped to the plot field rather than clamped, so a response below the plotted -48 dB
+floor leaves through the bottom edge and vanishes instead of drawing a horizontal line there. A signal-flow
 diagram and live peak readouts are drawn with theme tokens. Toggles fill with the theme accent
 when on and show Off when off.
 
@@ -261,14 +267,16 @@ glass keys and a wide unison lead. Each names every parameter; none comes from a
 
 ## Verification
 
-Tests cover: oscillator waveform continuity and band-limited spectrum; exponential ADSR times and
-curves; all four filter modes' responses, resonance, self-oscillation and stability; the filter
-response graph's magnitude curve; all oscillator
+Tests cover: oscillator waveform continuity and band-limited spectrum; the default patch's Saw,
+Shape 0%, Sine and -1 octave settings; exponential ADSR times and curves; all four filter modes'
+responses, resonance, self-oscillation and stability; the filter response graph's magnitude
+curve leaving the plot field instead of flat-lining; all oscillator
 shapes; filter routing and gain-staged saturation; envelope/cycling/LFO modes; every modulation
 source and destination; voice modes, allocation, stealing, Mono legato/glide and sustain;
-MPE identified notes, expression, choke and retirement; deterministic Variation offsets; block-size
-independence; every sample rate from 8 kHz to 384 kHz; hostile input; allocation-free reset; and a
-golden render pinned at 48 kHz. The registry's conformance suite runs on the device, and its panel
+MPE identified notes, expression, choke and retirement; deterministic Variation offsets; LFO
+Amount zero and the LFO On toggle silencing both Osc 2 Detune and Pitch Mod routes; block-size
+independence; every sample rate from 8 kHz to 384 kHz; hostile input; allocation-free reset; and
+a golden render pinned at 48 kHz. The registry's conformance suite runs on the device, and its panel
 is checked for parameter coverage and bounds.
 
 ## Known differences and limits

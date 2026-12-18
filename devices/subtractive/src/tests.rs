@@ -94,6 +94,7 @@ fn clean(device: &mut Subtractive) {
         ("env1_sustain", 1.0),
         ("env1_release", 0.05),
         ("env2_cycling", 0.0),
+        ("lfo_on", 1.0),
         ("lfo_amount", 0.0),
         ("lfo_amount_mod_src", 0.0),
         ("lfo_amount_mod_amount", 0.0),
@@ -130,6 +131,21 @@ fn play_clean(device: &mut Subtractive, key: u8, frames: usize) -> Vec<f64> {
     device.event(NoteEvent::On { key, velocity: 0.8 });
     let out = render(device, frames);
     left(&out)
+}
+
+#[test]
+fn default_patch_uses_saw_shape_zero_and_sine_one_octave_down() {
+    let default = |id: &str| INFO.params.iter().find(|p| p.id == id).expect("parameter").default;
+    assert_eq!(default("osc1_wave"), 4.0, "Osc 1 Saw");
+    assert_eq!(default("osc1_shape"), 0.0, "Osc 1 Shape 0%");
+    assert_eq!(default("osc2_wave"), 0.0, "Osc 2 Sine");
+    assert_eq!(default("osc2_oct"), -1.0, "Osc 2 one octave down");
+    assert_eq!(default("lfo_on"), 1.0, "LFO on by default");
+    let device = Subtractive::new();
+    for id in ["osc1_wave", "osc1_shape", "osc2_wave", "osc2_oct", "lfo_on"] {
+        let index = INFO.param_index(id).expect("parameter index");
+        assert_eq!(device.param(index), Some(default(id)), "{id}");
+    }
 }
 
 #[test]
@@ -363,6 +379,60 @@ fn env2_cycling_and_all_lfo_shapes_modulate_sound() {
         let high = windows.iter().copied().fold(0.0f64, f64::max);
         let low = windows.iter().copied().fold(f64::INFINITY, f64::min);
         assert!(high > low * 1.2, "LFO wave {wave} did not modulate: {low}..{high}");
+    }
+}
+
+/// A bare Osc 2 sine an octave down, bypassing the filter, for isolating LFO modulation.
+fn sine_sub_osc2(device: &mut Subtractive) {
+    clean(device);
+    set(device, "osc1_on", 0.0);
+    set(device, "osc2_on", 1.0);
+    set(device, "osc2_wave", 0.0);
+    set(device, "osc2_oct", -1.0);
+    set(device, "osc2_detune", 0.0);
+    set(device, "osc2_gain", 0.0);
+    set(device, "osc2_to_filter", 0.0);
+    set(device, "lfo_wave", 0.0);
+    set(device, "lfo_rate", 4.0);
+}
+
+/// Turning LFO Amount to zero or switching the LFO off leaves Osc 2 unmodulated, including
+/// through both the matrix's Osc 2 Detune destination and the local pitch modulation slots.
+#[test]
+fn lfo_amount_zero_and_lfo_off_leave_osc2_alone() {
+    let render = |route: u8, amount: f64, on: f64, amount_mod: f64| {
+        let mut device = Subtractive::new();
+        sine_sub_osc2(&mut device);
+        match route {
+            1 => {
+                set(&mut device, "mod1_src", 3.0); // LFO
+                set(&mut device, "mod1_dst", 4.0); // Osc 2 Detune
+                set(&mut device, "mod1_amount", 0.5);
+            }
+            2 => {
+                set(&mut device, "pitch_mod1_src", 3.0); // LFO
+                set(&mut device, "pitch_mod1_amount", 0.25);
+            }
+            _ => {}
+        }
+        set(&mut device, "lfo_amount", amount);
+        set(&mut device, "lfo_on", on);
+        set(&mut device, "lfo_amount_mod_src", 1.0); // Env 1
+        set(&mut device, "lfo_amount_mod_amount", amount_mod);
+        device.reset();
+        play_clean(&mut device, 60, 8_000)
+    };
+    let plain = render(0, 0.0, 1.0, 0.0);
+    for route in [1, 2] {
+        let zero = render(route, 0.0, 1.0, 0.0);
+        assert_eq!(zero, plain, "route {route}: LFO Amount 0 still changed Osc 2");
+        let active = render(route, 1.0, 1.0, 0.0);
+        let diff: f64 = active.iter().zip(&plain).map(|(a, b)| (a - b).abs()).sum();
+        assert!(diff > 1.0, "route {route}: an active LFO did not modulate Osc 2 ({diff})");
+        let off = render(route, 1.0, 0.0, 0.0);
+        assert_eq!(off, plain, "route {route}: LFO Off still modulated Osc 2");
+        let off_with_mod = render(route, 1.0, 0.0, 1.0);
+        assert_eq!(off_with_mod, plain, "route {route}: LFO Off still let Amount Mod through");
     }
 }
 

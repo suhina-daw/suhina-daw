@@ -314,6 +314,7 @@ fn scopes_validate_parameter_references_and_bounds() {
         lfo,
         Parameter::new("shape", "Shape", (0., 1.), 0.5),
         Parameter::new("amount", "Amount", (0., 1.), 0.5),
+        Parameter::new("enabled", "Enabled", (0., 1.), 1.),
         Parameter::new("tilt", "Tilt", (0., 1.), 0.5),
         Parameter::new("hold", "Hold", (0., 1.), 0.),
     ];
@@ -334,7 +335,8 @@ fn scopes_validate_parameter_references_and_bounds() {
     DeviceUi { controls: vec![fixed], ..DeviceUi::default() }.validate(&params).unwrap();
     for widget in [
         Widget::OscillatorScope { wave: "wave".into(), shape: Some("shape".into()) },
-        Widget::ModulationScope { shape: "lfo".into(), amount: Some("amount".into()) },
+        Widget::ModulationScope { shape: "lfo".into(), amount: Some("amount".into()), enabled: Some("enabled".into()) },
+        Widget::ModulationScope { shape: "lfo".into(), amount: None, enabled: None },
         Widget::CyclingScope { tilt: "tilt".into(), hold: "hold".into() },
     ] {
         let ui = DeviceUi { controls: vec![control(widget.clone())], ..DeviceUi::default() };
@@ -345,8 +347,10 @@ fn scopes_validate_parameter_references_and_bounds() {
         Widget::OscillatorScope { wave: "missing".into(), shape: Some("shape".into()) },
         Widget::OscillatorScope { wave: "wave".into(), shape: Some("missing".into()) },
         Widget::OscillatorScope { wave: "wave".into(), shape: Some("wave".into()) },
-        Widget::ModulationScope { shape: "missing".into(), amount: None },
-        Widget::ModulationScope { shape: "lfo".into(), amount: Some("missing".into()) },
+        Widget::ModulationScope { shape: "missing".into(), amount: None, enabled: None },
+        Widget::ModulationScope { shape: "lfo".into(), amount: Some("missing".into()), enabled: None },
+        Widget::ModulationScope { shape: "lfo".into(), amount: Some("amount".into()), enabled: Some("missing".into()) },
+        Widget::ModulationScope { shape: "lfo".into(), amount: Some("amount".into()), enabled: Some("amount".into()) },
         Widget::CyclingScope { tilt: "tilt".into(), hold: "tilt".into() },
         Widget::CyclingScope { tilt: "missing".into(), hold: "hold".into() },
     ] {
