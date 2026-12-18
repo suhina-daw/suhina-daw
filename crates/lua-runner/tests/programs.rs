@@ -569,8 +569,14 @@ fn the_shipped_launchkey_script_enters_daw_mode_and_runs_the_transport() {
     );
     // The first state-driven light: the fader buttons only leave off once `project.tracks`
     // has arrived, so the subscriptions (and the `surface.setWindow` they cause) have been
-    // through a look before a button is pressed.
+    // through a look before a button is pressed. The window itself is the observable that the
+    // command the state handler waits on has been dispatched, so no button press can queue
+    // behind an unanswered command and wait on itself.
     fixture.pump_until(|f| written_contains(f, [0xB0, 0x25, 0x07]), "the first fader button's dim red");
+    fixture.pump_until(
+        |f| f.projects.control_surface_windows().iter().any(|w| w.id == "launchkey-61-mk4"),
+        "the window report",
+    );
     // Play and Stop are the buttons' own Control Changes on channel 1 (B0h).
     fixture.midi.play("APC in", 1, &[0xB0, 0x73, 0x7F]);
     fixture.peek(|e| matches!(e, programs::Event::Command { id, .. } if id == "transport.play"));
