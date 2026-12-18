@@ -274,7 +274,8 @@ compact panel's peak meter.
 ## Presets
 
 `presets/subtractive/` ships CC0 factory presets of Suhina's own: a warm poly pad, a round bass,
-glass keys and a wide unison lead. Each names every parameter; none comes from another product.
+glass keys, a wide unison lead and a crisp stereo pluck. Each names every parameter; none comes
+from another product.
 
 ## Verification
 

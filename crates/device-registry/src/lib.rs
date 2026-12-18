@@ -1158,6 +1158,10 @@ const STOCK_FILES: &[(&str, &str)] = &[
         include_str!("../../../presets/subtractive/Wide Unison Lead.subtractive.preset.suhina"),
     ),
     (
+        "subtractive/crisp-stereo-pluck",
+        include_str!("../../../presets/subtractive/Crisp Stereo Pluck.subtractive.preset.suhina"),
+    ),
+    (
         "nam-amp-modeler/bright-clean",
         include_str!("../../../presets/nam-amp-modeler/Bright Clean.nam-amp-modeler.preset.suhina"),
     ),

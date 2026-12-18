@@ -4,4 +4,4 @@
   Envelope 2, a nine-shape LFO with an On toggle, local modulation slots and a three-row matrix, Poly/Mono/Stereo/Unison
   voice modes, per-voice Variation, loudness compensation, identified per-note expression, a compact
   panel with a live peak meter, a full expanded editor with per-device controller parameter mapping,
-  and four stock presets.
+  and five stock presets.
