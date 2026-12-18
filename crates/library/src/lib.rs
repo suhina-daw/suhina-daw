@@ -736,6 +736,20 @@ impl Library {
         Ok(())
     }
 
+    /// Forgets an item that is gone: its pin, its recent places and its color tags are removed
+    /// from `browser.json`. A file moved keeps them with [`Library::relocate`].
+    pub fn forget(&mut self, item: &Path) -> Result<(), String> {
+        self.load();
+        let forgotten = self.store.forget(&Item::File(item.to_path_buf()).key());
+        if forgotten {
+            // The tag records went with it: the rows' caches read the same revision the tag
+            // commands do ([#1196]).
+            self.tag_revision = self.tag_revision.wrapping_add(1);
+            self.save()?;
+        }
+        Ok(())
+    }
+
     pub fn recent(&mut self, group: Group) -> Vec<String> {
         self.load();
         self.store.recent.get(&group).cloned().unwrap_or_default()

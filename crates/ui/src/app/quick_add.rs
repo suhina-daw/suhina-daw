@@ -126,6 +126,9 @@ pub(super) struct QuickAdd {
     job: Option<(Arc<AtomicBool>, Receiver<Vec<Found>>)>,
     /// The field still has to take the keyboard.
     focus: bool,
+    /// The user preset whose Delete is armed in a row's right-click menu; leaving the menu
+    /// cancels it.
+    delete_confirm: Option<String>,
 }
 
 /// Whether an item of `kind` (as `library.search` names it) is offered; `notes` is whether the
@@ -166,7 +169,7 @@ pub(super) fn row(found: &Found) -> floating_list::Row {
         Some(format) => format!("Add {} ({})", found.name, format.label()),
         None => format!("Add {}", found.name),
     };
-    floating_list::Row { text: format!("{}\n{}", found.name, kind_label(found)), tag, label }
+    floating_list::Row { text: format!("{}\n{}", found.name, kind_label(found)), tag, label, menu: false }
 }
 
 /// The place a beat is at, as the header names it: `Bar 17`, or `Bar 17.3` between bars.
@@ -270,6 +273,7 @@ impl App {
             searched: None,
             job: None,
             focus: true,
+            delete_confirm: None,
         });
     }
 
@@ -366,6 +370,7 @@ impl App {
         let enter = take_key(ctx, Key::Enter);
         let (down, up) = floating_list::take_arrow_moves(ctx);
         self.quick_add_search(ctx);
+        let library_base = self.projects.library_base().map(|base| base.to_path_buf());
         let header = {
             let Some(palette) = self.quick_add.as_ref() else { return };
             let target = match palette.track {
@@ -384,7 +389,21 @@ impl App {
         // Only what the format buttons keep; the lit row counts among those.
         let listed: Vec<usize> = (0..palette.found.len()).filter(|&i| filter.keeps(&palette.found[i])).collect();
         palette.picked = floating_list::step(palette.picked, listed.len(), down, up);
-        let rows: Vec<floating_list::Row> = listed.iter().map(|&i| row(&palette.found[i])).collect();
+        let rows: Vec<floating_list::Row> = listed
+            .iter()
+            .map(|&i| {
+                let found = &palette.found[i];
+                let mut shown = row(found);
+                shown.menu = matches!(
+                    &found.item,
+                    Item::File(path)
+                        if library_base
+                            .as_deref()
+                            .is_some_and(|base| suhina_session::user_preset(base, path).is_ok())
+                );
+                shown
+            })
+            .collect();
         let searching = palette.job.is_some();
         let field_id = egui::Id::unique("quick-add-field");
         if palette.focus {
@@ -436,6 +455,7 @@ impl App {
         let look =
             floating_list::Look { width: WIDTH, row_height: 34.0, visible_rows: VISIBLE_ROWS, fixed_height: true };
         let picked = (!rows.is_empty()).then_some(palette.picked);
+        let mut pending_delete: Option<String> = None;
         let shown = floating_list::show(
             ctx,
             egui::Id::unique("quick-add"),
@@ -445,7 +465,44 @@ impl App {
             &rows,
             picked,
             down + up > 0,
+            |ui, place| {
+                let Some(&index) = listed.get(place) else { return };
+                let Some(found) = palette.found.get(index) else { return };
+                let key = found.item.key();
+                let confirming = palette.delete_confirm.as_deref() == Some(key.as_str());
+                let label = if confirming { format!("Delete {}?", found.name) } else { "Delete".to_string() };
+                if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+                    if !confirming {
+                        palette.delete_confirm = Some(key);
+                    } else {
+                        palette.delete_confirm = None;
+                        pending_delete = Some(key);
+                        ui.close();
+                    }
+                }
+                if confirming && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+                    palette.delete_confirm = None;
+                }
+            },
         );
+        if shown.menu_closed {
+            palette.delete_confirm = None;
+        }
+        if let Some(key) = pending_delete {
+            match self.projects.execute("device.deletePreset", &json!({ "preset": &key })) {
+                Ok(reply) => {
+                    let name = reply["name"].as_str().map(str::to_owned).unwrap_or_else(|| key.clone());
+                    self.status = Status::Done(format!("Moved preset {name} to the Trash"));
+                    self.browser.relist();
+                    palette.found.retain(|found| found.item.key() != key);
+                    palette.picked = palette.picked.min(palette.found.len().saturating_sub(1));
+                }
+                Err(e) => {
+                    suhina_plugins::trace!("device.deletePreset refused {key:?} — {}", e.message());
+                    self.status = Status::Error(e.message().to_owned());
+                }
+            }
+        }
         // A button changed what is listed: the lit row goes back to the top.
         if filter != self.quick_add_filter {
             palette.picked = 0;
