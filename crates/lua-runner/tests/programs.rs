@@ -513,16 +513,30 @@ fn the_shipped_apc40_script_follows_a_moved_track() {
         },
         "the moved track's strip LEDs",
     );
+    // Selecting a track and moving a fader run the same commands the window uses. The looks
+    // answer commands still queued from the track move (its changed grid reports the window) as
+    // they wait for selection and volume, so neither press queues behind an unanswered command.
+    let selected_second = |f: &Fixture| {
+        f.projects
+            .active()
+            .and_then(|id| f.projects.get(id))
+            .and_then(|s| s.selected_track())
+            .is_some_and(|track| u64::from(track.0) == second)
+    };
+    let volume_of_second = |f: &Fixture| -> Option<f64> {
+        let session = f.projects.active().and_then(|id| f.projects.get(id))?;
+        let project = session.project();
+        let channel = project.tracks.iter().find(|t| u64::from(t.id.0) == second)?.channel?;
+        project.channels.iter().find(|c| c.id == channel).map(|c| c.volume)
+    };
     fixture.midi.play("APC in", 1, &[0x90, 51, 127]);
-    fixture.peek(
-        |e| matches!(e, programs::Event::Command { id, params, .. } if id == "track.select" && params["track"] == json!(second)),
-    );
-    fixture.projects.poll_plugins();
+    fixture.pump_until(selected_second, "the moved track selected");
     fixture.midi.play("APC in", 1, &[0xB0, 7, 127]);
-    fixture.peek(
-        |e| matches!(e, programs::Event::Command { id, params, .. } if id == "track.setVolume" && params["tracks"][0] == json!(second)),
+    let top = 10f64.powf(6.0 / 20.0);
+    fixture.pump_until(
+        |f| volume_of_second(f).is_some_and(|volume| (volume - top).abs() < 1e-9),
+        "the moved track's fader at the top",
     );
-    fixture.projects.poll_plugins();
 }
 
 /// Quitting turns a controller dark: the host sends every note and controller off before the
