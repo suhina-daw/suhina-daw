@@ -2443,6 +2443,14 @@ fn a_device_lanes_fingerprint_survives_a_round_trip() {
         value: 0.1000000015,
         curve: suhina_model::automation::Curve { x1: 0.1015625, y1: 0.6953125, x2: 0.3046875, y2: 0.8984375 },
     });
+    // A straight segment whose control points sit on the diagonal but are not the ones
+    // `Curve::STRAIGHT` holds: the file leaves the curve out and a load puts `Curve::STRAIGHT`
+    // back, so the mark must not move (#1810).
+    lane.insert(suhina_model::AutomationPoint {
+        beat: 16.0,
+        value: 0.25,
+        curve: suhina_model::automation::Curve { x1: 0.125, y1: 0.125, x2: 0.875, y2: 0.875 },
+    });
     let mut device = suhina_model::Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 });
     device.automation.push(lane.clone());
     let mut project = suhina_model::Project::default();

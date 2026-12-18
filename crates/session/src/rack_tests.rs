@@ -649,29 +649,73 @@ fn imported_lanes_wait_until_a_listing_has_their_parameters() {
         read_only: false,
         hidden: false,
     };
+    let lanes = ["0", "1"].map(suhina_model::AutomationLane::new);
+    let mark = Some(lanes[0].fingerprint());
     let mut rack = Rack::default();
     let mut instance = Instance::new(PluginStatus::Running, Some(("Effect".into(), String::new(), "vst3")), 0);
-    instance.imported = vec![(0, "Gain".into(), Some(7)), (1, "Mix".into(), None)];
+    instance.imported = vec![(0, "Gain".into(), mark), (1, "Mix".into(), None)];
     rack.instances.insert(1, instance);
     // Listed nothing yet: every imported lane waits, and the notice names them once.
     let mut notices = Vec::new();
-    let held = rack.held_map(&mut notices);
-    assert_eq!(&held[&1][..], [(0, Some(7)), (1, None)]);
+    let held = rack.held_map(|_| &lanes, &mut notices);
+    assert_eq!(&held[&1][..], [(0, mark), (1, None)]);
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains("Gain, Mix"), "{notices:?}");
     let mut again = Vec::new();
-    assert_eq!(rack.held_map(&mut again), held);
+    assert_eq!(rack.held_map(|_| &lanes, &mut again), held);
     assert!(again.is_empty(), "the same lanes are not named again: {again:?}");
     // A later listing has Gain under its id, not Mix: Gain's lane plays.
     let listed = vec![param(0, "Gain"), param(1, "Width")];
     rack.instances.get_mut(&1).unwrap().list_done(Some(listed), Instant::now());
     let mut notices = Vec::new();
-    let held = rack.held_map(&mut notices);
+    let held = rack.held_map(|_| &lanes, &mut notices);
     assert_eq!(&held[&1][..], [(1, None)]);
     assert!(notices.len() == 1 && notices[0].contains("Mix") && !notices[0].contains("Gain"), "{notices:?}");
     // One that has both: nothing waits, and nothing is said.
     rack.instances.get_mut(&1).unwrap().list_done(Some(vec![param(0, "Gain"), param(1, "Mix")]), Instant::now());
     let mut notices = Vec::new();
-    assert!(rack.held_map(&mut notices).is_empty());
+    assert!(rack.held_map(|_| &lanes, &mut notices).is_empty());
     assert!(notices.is_empty(), "{notices:?}");
+    // A list a command asked for ([`Rack::params`]) is recorded the same way: its lanes wait until
+    // it has arrived, then play (#1810).
+    rack.instances.get_mut(&1).unwrap().restarted(1);
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Running;
+    let mut notices = Vec::new();
+    assert_eq!(&rack.held_map(|_| &lanes, &mut notices)[&1][..], [(0, mark), (1, None)]);
+    rack.instances.get_mut(&1).unwrap().keep_list(vec![param(0, "Gain"), param(1, "Mix")], Instant::now());
+    let mut notices = Vec::new();
+    assert!(rack.held_map(|_| &lanes, &mut notices).is_empty(), "the command's list released them");
+    assert!(notices.is_empty(), "{notices:?}");
+}
+
+/// A new engine gets the held lanes and the stepped parameters the rack already told the one
+/// before, and a graph the engine had no room for is sent again with the next sync (#1810).
+#[test]
+fn a_new_player_is_told_what_the_one_before_it_knew() {
+    let mut project = Project::default();
+    let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    let mut instance = Instance::new(PluginStatus::Failed("test".into()), None, 0);
+    instance.imported = vec![(0, "Gain".into(), None)];
+    instance.steps = Some(Arc::from(vec![2u32]));
+    rack.instances.insert(key, instance);
+    for _ in 0..2 {
+        let (mut player, _renderer) = idle_player();
+        rack.sync(&project, &AudioPool::new(), Some(&mut player));
+        assert_eq!(&player.plugin_held()[&key][..], [(0, None)]);
+        assert_eq!(&player.plugin_steps()[&key][..], [2]);
+    }
+    // Its renderer takes nothing, so its queue of graphs fills up.
+    let (mut player, mut renderer) = idle_player();
+    while player.update(&project).is_ok() {}
+    let notices = rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(rack.graph_due && notices.is_empty(), "{notices:?}");
+    renderer.process(&mut [0.0; 128]);
+    rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(!rack.graph_due, "sent once there is room");
 }

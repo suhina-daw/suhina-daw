@@ -146,8 +146,8 @@ pub use metronome::{Click, ClickFamily, ClickRoute, ClickSet, MAX_CLICK_SECONDS,
 pub use midi_out::{MIDI_OUT_QUEUE, MidiOutMessage, MidiOutReceiver, encode as encode_midi};
 use plugin::{DEADLINE_SHARE, Delay};
 pub use plugin::{
-    Followed, HeldLane, Joint, MAX_JOINED, OFFLINE_TIMEOUT, PluginDevice, PluginHeld, PluginProcessor, PluginSlotInfo,
-    PluginSteps, Plugins, Sent, SongPosition, plugin_devices, plugin_key,
+    Followed, HeldBack, HeldLane, Joint, MAX_JOINED, OFFLINE_TIMEOUT, PluginDevice, PluginHeld, PluginProcessor,
+    PluginSlotInfo, PluginSteps, Plugins, Sent, SongPosition, plugin_devices, plugin_key,
 };
 pub use plugin_params::{MAX_BLOCK_PARAMS, ParamEvent, RAMP_STEP, param_id};
 pub use pool::{

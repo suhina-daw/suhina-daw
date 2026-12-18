@@ -95,13 +95,18 @@ pub(crate) fn start_offline_without(
                     latency: started.control.latency(),
                 };
                 // Its stepped parameters' lanes hold their values, as they do while playing.
-                let list = started.control.params().ok();
+                let mut list = started.control.params().ok();
+                // A stand-in that gave no list is asked once more, as there is no later listing in
+                // a render: without one all its imported lanes would wait (#1810).
+                if !started.imported.is_empty() && list.as_ref().is_none_or(Vec::is_empty) {
+                    list = started.control.params_within(super::LIST_TIMEOUT).ok().or(list);
+                }
                 if let Some(list) = &list {
                     offline.plugins.set_steps(found.key, super::steps(list));
                 }
                 // Its imported lanes of parameters that list does not have are left out (#1810).
-                let unmatched = unmatched_parameters(started.imported, list.as_deref());
-                offline.notices.extend(unmatched_notice(&device.name, &unmatched));
+                let unmatched = unmatched_parameters(&started.imported, list.as_deref());
+                offline.notices.extend(unmatched_notice(&device.name, &unmatched, &device.automation));
                 if !unmatched.is_empty() {
                     offline.plugins.set_held(found.key, held_lanes(&unmatched));
                 }
@@ -138,7 +143,7 @@ pub fn start_offline_device(
     start_one(project, audio, env, &found, sample_rate, &next_ara_document(), state)
 }
 
-fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginDevice) -> Option<&'a Device> {
+pub(super) fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginDevice) -> Option<&'a Device> {
     project
         .channels
         .iter()

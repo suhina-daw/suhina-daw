@@ -289,10 +289,10 @@ fn imported_gain(name: &str) -> Device {
     device
 }
 
-/// The test VST3 plug-in, which says it replaces the VST2 gain `Gain`.
-fn stand_in_env() -> Arc<PluginEnv> {
+/// The test VST3 plug-in `spec`, which says it replaces the VST2 gain `Gain`.
+fn stand_in_env(spec: &str) -> Arc<PluginEnv> {
     let mut catalog = Catalog::new();
-    let path = PathBuf::from("test:vst3");
+    let path = PathBuf::from(spec);
     let info = PluginInfo {
         path: path.clone(),
         id: "vst3".into(),
@@ -307,11 +307,11 @@ fn stand_in_env() -> Arc<PluginEnv> {
     Arc::new(PluginEnv::new(catalog, PathBuf::from(env!("CARGO_BIN_EXE_suhina-plugin-host"))))
 }
 
-/// The level of `device` rendered offline on its stand-in, as a share of the dry sound.
-fn rendered_level(device: Device) -> (f64, Vec<String>) {
+/// The level of `device` rendered offline on its stand-in `spec`, as a share of the dry sound.
+fn rendered_level(spec: &str, device: Device) -> (f64, Vec<String>) {
     let dry = render_offline(&project(4.0, Vec::new()), SR, 512, suhina_session::devices()).unwrap();
     let p = project(4.0, vec![device]);
-    let started = suhina_session::start_offline(&p, &AudioPool::new(), &stand_in_env(), SR);
+    let started = suhina_session::start_offline(&p, &AudioPool::new(), &stand_in_env(spec), SR);
     assert_eq!(started.running(), 1, "{:?}", started.notices);
     let notices = started.notices.clone();
     let inputs = RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(started.plugins);
@@ -325,18 +325,18 @@ fn rendered_level(device: Device) -> (f64, Vec<String>) {
 #[test]
 fn an_offline_render_holds_back_only_an_imported_lane_its_stand_in_does_not_match() {
     // Its id 0 is "Gain", not "Volume": the imported lane waits, the set value 0.25 plays.
-    let (level, notices) = rendered_level(imported_gain("Volume"));
+    let (level, notices) = rendered_level("test:vst3", imported_gain("Volume"));
     assert!((level - 0.25).abs() < 0.02, "{level}");
     assert!(notices.iter().any(|n| n.contains("Volume")), "{notices:?}");
     // The same name: the lane plays, holding the gain at 0.
-    let (level, notices) = rendered_level(imported_gain("Gain"));
+    let (level, notices) = rendered_level("test:vst3", imported_gain("Gain"));
     assert!(level < 1e-3, "{level}");
     assert!(notices.is_empty(), "{notices:?}");
     // A lane drawn in place of the imported one plays, though the name still differs.
     let mut drawn = imported_gain("Volume");
     drawn.automation[0].points[1].value = 1.0;
     drawn.automation[0].points[0].value = 1.0;
-    let (level, _) = rendered_level(drawn);
+    let (level, _) = rendered_level("test:vst3", drawn);
     assert!((level - 1.0).abs() < 0.02, "{level}");
 }
 
@@ -351,7 +351,7 @@ fn a_held_imported_lane_leaves_its_parameter_to_set_values_and_drawn_lanes() {
     let mut session = Session::new(p);
     session.set_implicit_tones(true);
     session.attach_player(Player::new(renderer.controller(), None));
-    session.rack_mut().set_env(stand_in_env());
+    session.rack_mut().set_env(stand_in_env("test:vst3"));
     session.execute("transport.play", &json!({})).unwrap();
     let notices = session.wait_for_plugins();
     assert!(notices.iter().any(|n| n.contains("Volume")), "{notices:?}");
@@ -368,6 +368,16 @@ fn a_held_imported_lane_leaves_its_parameter_to_set_values_and_drawn_lanes() {
     play(&mut renderer, 100);
     let set = level(&play(&mut renderer, 10));
     assert!((set / held - 2.0).abs() < 0.05, "{held} then {set}");
+    // A manual change turns the lane off (`automation.override_lane`); turn it on again, so what
+    // plays is the value set by hand beside a lane that is on and waits, and the undo below
+    // restores a lane that is on rather than one that is off and so left out anyway (#1810).
+    session
+        .execute("automation.setEnabled", &json!({ "track": 1, "device": 0, "param": "0", "enabled": true }))
+        .unwrap();
+    session.sync_plugins();
+    play(&mut renderer, 100);
+    let on = level(&play(&mut renderer, 10));
+    assert!((on / held - 2.0).abs() < 0.05, "{held} then {on}");
     // A lane drawn in its place, at 0: silent.
     let automate = json!({ "track": 1, "device": 0, "param": "0", "points": [0, 0.0, 1000, 0.0] });
     session.execute("device.setAutomation", &automate).unwrap();
@@ -378,5 +388,72 @@ fn a_held_imported_lane_leaves_its_parameter_to_set_values_and_drawn_lanes() {
     session.execute("edit.undo", &json!({})).unwrap();
     session.sync_plugins();
     play(&mut renderer, 100);
+    assert!(session.project().channels[0].devices[0].automation[0].enabled, "the undone imported lane is on");
     assert!(level(&play(&mut renderer, 10)) > 0.01);
+}
+
+/// A stand-in that lists no parameters as it starts holds its imported lane back, and plays it
+/// once a later listing has the parameter, live and in an offline render (#1810).
+#[test]
+fn a_stand_in_that_lists_its_parameters_late_plays_the_lane_it_matches() {
+    let (level, notices) = rendered_level("test:vst3-late", imported_gain("Gain"));
+    assert!(level < 1e-3, "the render plays the lane, which holds the gain at 0: {level}");
+    assert!(notices.is_empty(), "{notices:?}");
+
+    let p = project(512.0, vec![imported_gain("Gain")]);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    renderer.set_offline(true);
+    let mut session = Session::new(p);
+    session.set_implicit_tones(true);
+    session.attach_player(Player::new(renderer.controller(), None));
+    session.rack_mut().set_env(stand_in_env("test:vst3-late"));
+    session.execute("transport.play", &json!({})).unwrap();
+    let notices = session.wait_for_plugins();
+    assert!(notices.iter().any(|n| n.contains("Gain")), "the lane waits: {notices:?}");
+    play(&mut renderer, 100);
+    let level = |out: &[f32]| rms(out, 0, out.len() / 2);
+    let held = level(&play(&mut renderer, 10));
+    assert!(held > 0.01, "the set value plays: {held}");
+    let listed = session.execute("device.pluginParams", &json!({ "track": 1, "device": 0 })).unwrap();
+    assert_eq!(listed.as_array().map(Vec::len), Some(2));
+    session.sync_plugins();
+    play(&mut renderer, 100);
+    let after = level(&play(&mut renderer, 10));
+    assert!(after < 1e-6, "the lane plays: {after}");
+}
+
+/// A lane held back stays so when another engine takes over, as on a change of the audio output:
+/// with the running plug-ins handed on, and with them started again (#1810).
+#[test]
+fn a_held_lane_stays_held_when_the_engine_is_replaced() {
+    let build = |p: &Project, plugins| {
+        let inputs = RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(plugins);
+        let mut renderer = Renderer::build(p, inputs, SR, suhina_engine::RenderOptions::STOPPED).unwrap();
+        renderer.set_offline(true);
+        renderer
+    };
+    let heard = |session: &mut Session, renderer: &mut Renderer| {
+        session.wait_for_plugins();
+        session.execute("transport.play", &json!({})).unwrap();
+        play(renderer, 100);
+        let out = play(renderer, 10);
+        rms(&out, 0, out.len() / 2)
+    };
+    let mut session = Session::new(project(512.0, vec![imported_gain("Volume")]));
+    session.set_implicit_tones(true);
+    session.rack_mut().set_env(stand_in_env("test:vst3"));
+    let mut first = build(session.project(), suhina_engine::Plugins::new());
+    session.attach_player(Player::new(first.controller(), None));
+    let held = heard(&mut session, &mut first);
+    assert!(held > 0.01, "the set value plays: {held}");
+    // The plug-ins as the first engine was built with them, before any lane was held back.
+    let mut second = build(session.project(), first.into_plugins());
+    session.attach_player(Player::new(second.controller(), None));
+    let kept = heard(&mut session, &mut second);
+    assert!((kept / held - 1.0).abs() < 0.05, "{held} then {kept}");
+    session.detach_player();
+    let mut third = build(session.project(), suhina_engine::Plugins::new());
+    session.attach_player(Player::new(third.controller(), None));
+    let restarted = heard(&mut session, &mut third);
+    assert!((restarted / held - 1.0).abs() < 0.05, "{held} then {restarted}");
 }

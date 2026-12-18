@@ -1013,6 +1013,26 @@ impl Controller {
         &self.updater.plugin_info
     }
 
+    /// Which parameters of each plug-in device the graphs are built to hold the values of.
+    pub fn plugin_steps(&self) -> &crate::PluginSteps {
+        &self.updater.plugin_steps
+    }
+
+    /// Which imported lanes of each plug-in device the graphs are built without.
+    pub fn plugin_held(&self) -> &crate::PluginHeld {
+        &self.updater.plugin_held
+    }
+
+    /// Puts into `plugins` the lists and held-back lanes the controller has handed the engine
+    /// since the renderer they come from was built ([`Renderer::into_plugins`] carries only what
+    /// that renderer was built with). Without it a renderer built from them, for a new audio
+    /// output or another sample rate, would play an imported lane held back in the meantime
+    /// (#1810). Off the audio thread.
+    pub fn carry_over(&self, plugins: &mut Plugins) {
+        plugins.steps.clone_from(&self.updater.plugin_steps);
+        plugins.held.clone_from(&self.updater.plugin_held);
+    }
+
     /// Sends the running plug-in `processor` for the plug-in device `key` to the audio thread:
     /// it plays from the next block in which a graph has its slot, replacing any processor
     /// there (a restarted plug-in replaces its crashed one). When the queue is full (it holds

@@ -531,7 +531,10 @@ impl AutomationLane {
             }
         };
         for point in self.points.iter() {
-            for number in [point.beat, point.value, point.curve.x1, point.curve.y1, point.curve.x2, point.curve.y2] {
+            // A segment that is straight is not written, and a load restores `Curve::STRAIGHT`, so
+            // control points on the diagonal count as that and not as they are (#1810).
+            let curve = if point.curve.is_straight() { Curve::STRAIGHT } else { point.curve };
+            for number in [point.beat, point.value, curve.x1, curve.y1, curve.x2, curve.y2] {
                 add(number);
             }
         }

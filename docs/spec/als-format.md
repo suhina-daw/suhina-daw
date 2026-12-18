@@ -786,7 +786,8 @@ these parameters of a plug-in, by the names the file has for the plug-in and the
 
 A plug-in device with such lanes keeps their parameters' ids and names (extension `als`
 `ParameterIds`, a line of id, tab, name, tab and a mark of the lane imported each: its
-`AutomationLane::fingerprint` in hex, from its points' beats, values and curves), since the ids
+`AutomationLane::fingerprint` in hex, from its points' beats, values and curves;
+a straight segment counts as `Curve::STRAIGHT`, which a saved project reads back), since the ids
 are that plug-in's. When another one stands in for it (a VST3 version of a VST2 plug-in,
 [ADR 0006](../decisions/0006-plug-in-hosting.md) decision 8), an imported lane is played on it
 only if it lists a parameter of the same id and name (letters and digits, in any case; a name of
@@ -797,8 +798,9 @@ its place, a value set by hand is sent, and a lane drawn or edited in Suhina no 
 mark, so it plays. An undo that brings the imported lane back brings its mark back with it. The
 lists are compared again each time the plug-in lists its parameters (as it starts, and later for
 its generated panel), so a plug-in that lists them only later plays the lanes it matches from
-then on, and the notice follows the result; an offline render compares them with the list the
-plug-in gives once it has started. A line without a mark (a project saved before it was kept)
+then on, and the notice follows the result, naming only lanes that are still the ones imported; an
+offline render compares them with the list the plug-in gives once it has started, and asks once
+more when that is empty. A line without a mark (a project saved before it was kept)
 holds back any lane of its parameter. MUtility's VST3 version lists its
 Volume and Gain under the VST2 one's indices, `0` and `1`, and names.
 

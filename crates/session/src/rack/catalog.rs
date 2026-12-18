@@ -113,8 +113,10 @@ fn same_plugin(device: &Device, installed: &PluginInfo) -> bool {
     }
 }
 
-/// Most imported parameters read from a device: more lanes than the engine plays.
-const MAX_IMPORTED: usize = 256;
+/// Most imported parameters read from a device: as many as a host lists of a plug-in. It is far
+/// more than the lanes the engine plays, since a lane whose parameter was not read here could not
+/// be held back.
+const MAX_IMPORTED: usize = 1 << 16;
 
 /// The shortest name taken as one cut off: a VST2 plug-in's parameter names may stop after eight
 /// characters.
@@ -156,7 +158,7 @@ pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Ve
 /// All of them when it listed none. A saved name of [`CUT_NAME`] characters or more, spaces and
 /// punctuation counted, may be the start of the installed one.
 pub(super) fn unmatched_parameters(
-    imported: Vec<ImportedParam>,
+    imported: &[ImportedParam],
     listed: Option<&[suhina_plugins::ParamInfo]>,
 ) -> Vec<ImportedParam> {
     let plain = |name: &str| name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
@@ -165,8 +167,12 @@ pub(super) fn unmatched_parameters(
         let (saved, installed): (String, String) = (plain(saved), plain(installed));
         !saved.is_empty() && (saved == installed || (cut && installed.starts_with(&saved)))
     };
-    let known = |id: u32, name: &str| listed.is_some_and(|l| l.iter().any(|p| p.id == id && same(name, &p.name)));
-    imported.into_iter().filter(|(id, name, _)| !known(*id, name)).collect()
+    let mut names: std::collections::HashMap<u32, Vec<&str>> = std::collections::HashMap::new();
+    for param in listed.unwrap_or_default() {
+        names.entry(param.id).or_default().push(&param.name);
+    }
+    let known = |id: &u32, name: &str| names.get(id).is_some_and(|l| l.iter().any(|listed| same(name, listed)));
+    imported.iter().filter(|(id, name, _)| !known(id, name)).cloned().collect()
 }
 
 /// The imported lanes the engine is not to play, from the `unmatched` parameters.
@@ -174,9 +180,18 @@ pub(super) fn held_lanes(unmatched: &[ImportedParam]) -> std::sync::Arc<[suhina_
     unmatched.iter().map(|(id, _, mark)| (*id, *mark)).collect()
 }
 
-/// What is said about the `unmatched` parameters of `device`, whose lanes are not played.
-pub(super) fn unmatched_notice(device: &str, unmatched: &[ImportedParam]) -> Option<String> {
-    let names: Vec<&str> = unmatched.iter().map(|(_, name, _)| name.as_str()).collect();
+/// What is said about the `unmatched` parameters of `device` whose imported lanes are still among
+/// its `lanes`, and so are not played; nothing about one drawn anew, edited or deleted since.
+pub(super) fn unmatched_notice(
+    device: &str,
+    unmatched: &[ImportedParam],
+    lanes: &[suhina_model::AutomationLane],
+) -> Option<String> {
+    let held = suhina_engine::HeldBack::new(&held_lanes(unmatched));
+    let waiting: std::collections::HashSet<u32> =
+        lanes.iter().filter(|l| held.contains(l)).filter_map(|l| suhina_engine::param_id(&l.param)).collect();
+    let names: Vec<&str> =
+        unmatched.iter().filter(|(id, ..)| waiting.contains(id)).map(|(_, name, _)| name.as_str()).collect();
     (!names.is_empty()).then(|| {
         format!(
             "{device}: the imported automation of {} is not played, because the installed version of the plug-in has no such parameter.",
@@ -291,15 +306,23 @@ mod identity_tests {
             listed(9, "Width"),
             listed(5, "Other"),
         ];
-        let unmatched = unmatched_parameters(imported.clone(), Some(&list));
+        let unmatched = unmatched_parameters(&imported, Some(&list));
         assert_eq!(unmatched.iter().map(|i| i.0).collect::<Vec<_>>(), [3, 4, 5]);
+        let lanes = ["3", "4"].map(suhina_model::AutomationLane::new);
         assert_eq!(&held_lanes(&unmatched)[..], [(3, None), (4, None), (5, None)]);
         // A name cut off at eight characters counts its space and punctuation (#1841).
         let cut = vec![(6, "Pan. law".to_string(), None)];
-        assert!(unmatched_parameters(cut, Some(&[listed(6, "Pan. law (Basic)")])).is_empty());
-        assert!(unmatched_notice("Effect", &unmatched).is_some_and(|n| n.contains("Mix, Width")));
-        assert_eq!(unmatched_parameters(imported, None).len(), 5, "without a list nothing is known to match");
-        assert!(unmatched_notice("Effect", &[]).is_none());
+        assert!(unmatched_parameters(&cut, Some(&[listed(6, "Pan. law (Basic)")])).is_empty());
+        assert!(unmatched_notice("Effect", &unmatched, &lanes).is_some_and(|n| n.contains("Mix, Width")));
+        // Only lanes that are there and wait are named.
+        assert!(unmatched_notice("Effect", &unmatched, &lanes[..1]).is_some_and(|n| !n.contains("Width")));
+        let edited = vec![(3, "Mix".to_string(), Some(lanes[0].fingerprint() ^ 1))];
+        assert!(unmatched_notice("Effect", &edited, &lanes).is_none(), "an edited lane plays");
+        assert_eq!(unmatched_parameters(&imported, None).len(), 5, "without a list nothing is known to match");
+        assert!(unmatched_notice("Effect", &[], &lanes).is_none());
+        // Every lane's parameter is read, also past the lanes the engine plays.
+        d.extensions.0[0].data = (0..300).map(|id| format!("{id}\tP{id}\n")).collect::<String>().into_bytes();
+        assert_eq!(imported_parameters(&d, &p).len(), 300);
         d.extensions.0.clear();
         assert!(imported_parameters(&d, &p).is_empty());
     }
