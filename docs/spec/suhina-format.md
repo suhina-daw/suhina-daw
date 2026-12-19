@@ -33,7 +33,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ## Rules
 
 - `format` is `"suhina"` and `version` a whole number from 1 to the newest the reader knows (the
-  last row of *Versions*, 26 as written here); anything else is refused, and the message names the format the file gave or the newest version
+  last row of *Versions*, 27 as written here); anything else is refused, and the message names the format the file gave or the newest version
   the reader knows. A writer always writes the newest version (*Versions* below). Files saved
   before 2026-10-13 named another format and are not read
   ([ADR 0010](../decisions/0010-project-files.md) decision 12).

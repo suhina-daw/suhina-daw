@@ -69,7 +69,7 @@ fn target_path(session: &Session, params: &Value) -> Result<(TrackId, DeviceId, 
 }
 
 /// Finds a kit by its id on its track, returning its path.
-fn find_kit(project: &suhina_model::Project, track: TrackId, kit: DeviceId) -> Option<Vec<usize>> {
+pub(crate) fn find_kit(project: &suhina_model::Project, track: TrackId, kit: DeviceId) -> Option<Vec<usize>> {
     let channel = project.channel_of_track(track)?;
     suhina_model::walk_devices(&channel.devices)
         .into_iter()
@@ -77,9 +77,9 @@ fn find_kit(project: &suhina_model::Project, track: TrackId, kit: DeviceId) -> O
         .map(|(path, _)| path)
 }
 
-fn target_branch<'a>(session: &'a Session, audition: &SampleAudition) -> Option<&'a Branch> {
-    let path = find_kit(&session.project, audition.track, audition.kit)?;
-    let channel = session.project.channel_of_track(audition.track)?;
+fn target_branch<'a>(project: &'a suhina_model::Project, audition: &SampleAudition) -> Option<&'a Branch> {
+    let path = find_kit(project, audition.track, audition.kit)?;
+    let channel = project.channel_of_track(audition.track)?;
     let device = suhina_model::device_at(&channel.devices, &path)?;
     device.as_group()?.branches.get(audition.pad)
 }
@@ -94,8 +94,17 @@ fn set_branch(session: &mut Session, audition: &SampleAudition, branch: Branch) 
     Ok(())
 }
 
-fn target_is_current(session: &Session, audition: &SampleAudition) -> bool {
-    target_branch(session, audition).is_some_and(|branch| branch == &audition.current)
+fn target_is_original(session: &Session, audition: &SampleAudition) -> bool {
+    target_branch(&session.project, audition).is_some_and(|branch| branch == &audition.original)
+}
+
+impl SampleAudition {
+    /// The branch the playing engine should hear for this audition, when a candidate is
+    /// previewed and the project still holds the original branch on the pad.
+    pub(crate) fn heard_branch(&self, project: &suhina_model::Project) -> Option<Branch> {
+        self.path.as_ref()?;
+        target_branch(project, self).filter(|branch| *branch == &self.original).map(|_| self.current.clone())
+    }
 }
 
 /// `pad.beginSampleReplace {track, device, pad}`: enters a temporary replacement session on a
@@ -106,6 +115,7 @@ pub(crate) fn begin(session: &mut Session, params: &Value) -> Result<Value, Comm
     if !kit.is_some() {
         return Err("the drum kit has no device id yet".into());
     }
+    crate::freeze_lock::refuse(&session.project, track, "devices")?;
     // Starting a new replacement mode leaves the earlier one as it was: restore its original
     // pad without adding an undo step.
     if session.sample_audition.is_some() {
@@ -137,6 +147,7 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
         Some(v) => Some(v.as_u64().ok_or("token must be a whole number from pad.beginSampleReplace")?),
     };
     let target = target_path(session, params)?;
+    crate::freeze_lock::refuse(&session.project, target.0, "devices")?;
     // Check the active audition and target before decoding, so an unreadable file or a removed
     // target changes neither the project nor the sound.
     let (audition_token, audition_track, audition_kit, audition_pad) = {
@@ -151,7 +162,7 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
         if (a.track, a.kit, a.pad) != (target.0, target.1, target.3) {
             return Err("the sample replacement targets another pad".into());
         }
-        if !target_is_current(session, a) {
+        if !target_is_original(session, a) {
             session.sample_audition = None;
             return Err("the pad changed while the sample was being prepared; nothing was replaced".into());
         }
@@ -167,7 +178,7 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
     {
         return Err("the sample preview is stale: the replacement changed while the file decoded".into());
     }
-    if !target_is_current(session, &audition) {
+    if !target_is_original(session, &audition) {
         session.sample_audition = None;
         return Err("the pad changed while the sample was being prepared; nothing was replaced".into());
     }
@@ -184,13 +195,11 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
     }
     let device = branch.devices.first_mut().ok_or("the pad has no device")?;
     let bpm = crate::devices::load_sampler_sample(device, &path, &audio, fallback);
-    set_branch(session, &audition, branch)?;
-    session.project.assign_ids()?;
-    let current = target_branch(session, &audition).cloned().ok_or("the pad is missing")?;
-    audition.current = current;
+    // The preview lives beside the project, not in it: it is heard through the engine overlay
+    // and saved or undone only when accepted.
+    audition.current = branch;
     audition.path = Some(path.clone());
     session.sample_audition = Some(audition);
-    session.history.changes = session.history.changes.wrapping_add(1);
     session.update_player(None)?;
     Ok(json!({
         "path": path.display().to_string(),
@@ -204,6 +213,7 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
 /// undoable change; the chain, effects, note, choke and sibling pads stay as they are.
 pub(crate) fn accept(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let target = target_path(session, params)?;
+    crate::freeze_lock::refuse(&session.project, target.0, "devices")?;
     if let Some(token) = Args::new(params).value("token").filter(|v| !v.is_null()) {
         let token = token.as_u64().ok_or("token must be a whole number from pad.beginSampleReplace")?;
         if session.sample_audition.as_ref().is_some_and(|a| a.token != token) {
@@ -214,19 +224,29 @@ pub(crate) fn accept(session: &mut Session, params: &Value) -> Result<Value, Com
     if (audition.track, audition.kit, audition.pad) != (target.0, target.1, target.3) {
         return Err("the sample replacement targets another pad".into());
     }
-    if !target_is_current(session, &audition) {
+    if !target_is_original(session, &audition) {
         session.sample_audition = None;
         return Err("the pad changed while the sample was being auditioned; nothing was accepted".into());
     }
     let Some(path) = audition.path.clone() else {
         return Err("no sample has been previewed yet".into());
     };
-    // Build the undo base: the pad as it was when the replacement began, with everything else
-    // in the project as it is now. The accepted change restores the previewed branch.
-    let previewed = audition.current.clone();
-    set_branch(session, &audition, audition.original.clone())?;
+    // The project never held the preview; accepting puts the candidate branch in as one undo
+    // step from the original project.
     let before = session.project.clone();
-    set_branch(session, &audition, previewed)?;
+    set_branch(session, &audition, audition.current.clone())?;
+    if let Err(errors) = session.project.validate() {
+        session.project = before;
+        return Err(CommandError::new(format!("pad.acceptSampleReplace would leave an invalid project: {errors:?}")));
+    }
+    if let Err(error) = session.project.assign_ids() {
+        session.project = before;
+        return Err(error.into());
+    }
+    if let Err(error) = crate::freeze_lock::check("pad.acceptSampleReplace", &before, &session.project) {
+        session.project = before;
+        return Err(error);
+    }
     session.sample_audition = None;
     session.push_undo(before);
     session.history.changes = session.history.changes.wrapping_add(1);
@@ -258,12 +278,10 @@ pub(crate) fn cancel(session: &mut Session, params: &Value) -> Result<Value, Com
         }
     }
     session.sample_audition = None;
-    // Restore only the pad we changed, and only while it is still the branch we put there;
-    // a target removed or edited elsewhere is not resurrected or overwritten.
-    let restored = target_is_current(session, &audition);
-    if restored {
-        let _ = set_branch(session, &audition, audition.original.clone());
-        session.history.changes = session.history.changes.wrapping_add(1);
+    // The project never held the preview; cancelling just stops the engine hearing it. A
+    // target removed or edited elsewhere is not resurrected or overwritten.
+    let restored = target_is_original(session, &audition);
+    if audition.path.is_some() {
         session.update_player(None)?;
     }
     Ok(json!({ "cancelled": true, "restored": restored, "path": Value::Null }))

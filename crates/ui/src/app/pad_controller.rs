@@ -93,6 +93,10 @@ impl App {
             let group = suhina_engine::model::device_at(&channel.devices, &path)?.as_group()?;
             let mut matched = None;
             for observed in events {
+                // Port 0 is the computer keyboard and other in-app sends, not a MIDI input.
+                if observed.source.port == 0 {
+                    continue;
+                }
                 if let LiveEvent::NoteOn { key, velocity } = observed.event
                     && velocity > 0.0
                 {

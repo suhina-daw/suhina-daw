@@ -1004,21 +1004,30 @@ pub(crate) fn return_set_volume(session: &mut Session, params: &Value) -> Result
         return Err(format!("db must be at most +{}, got {db}", crate::commands::MAX_VOLUME_DB).into());
     }
     let volume = crate::commands::gain_of_db(db);
-    edit_group(session, params, |group| {
+    let (index, value) = edit_group(session, params, |group| {
         let index = return_index(group, params)?;
         group.returns.get_mut(index).ok_or("the return is missing")?.volume = volume;
-        Ok(json!({ "return": index, "volume": volume, "volume_db": crate::commands::to_db(volume) }))
-    })
+        Ok((index, json!({ "return": index, "volume": volume, "volume_db": crate::commands::to_db(volume) })))
+    })?;
+    Ok(live_branch(session, params, MAX_DRUM_PADS + index, suhina_engine::BranchValue::Volume, volume, value))
 }
 
 /// `return.setMute {track, device, return, mute}`: a muted return keeps its effects running.
 pub(crate) fn return_set_mute(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let mute = Args::new(params).bool("mute")?;
-    edit_group(session, params, |group| {
+    let (index, value) = edit_group(session, params, |group| {
         let index = return_index(group, params)?;
         group.returns.get_mut(index).ok_or("the return is missing")?.mute = mute;
-        Ok(json!({ "return": index, "mute": mute }))
-    })
+        Ok((index, json!({ "return": index, "mute": mute })))
+    })?;
+    Ok(live_branch(
+        session,
+        params,
+        MAX_DRUM_PADS + index,
+        suhina_engine::BranchValue::Mute,
+        f64::from(u8::from(mute)),
+        value,
+    ))
 }
 
 /// `pad.setSend {track, device, pad, return, amount}`: the pad's post-fader send to a return,
@@ -1028,7 +1037,7 @@ pub(crate) fn pad_set_send(session: &mut Session, params: &Value) -> Result<Valu
     if !(0.0..=1.0).contains(&amount) {
         return Err("amount must be from 0 to 1".into());
     }
-    edit_group(session, params, |group| {
+    let (pad, to, value) = edit_group(session, params, |group| {
         let pad = pad_index(group, params)?;
         let to = return_index(group, params)?;
         let branch = group.branches.get_mut(pad).ok_or("the pad is missing")?;
@@ -1036,8 +1045,9 @@ pub(crate) fn pad_set_send(session: &mut Session, params: &Value) -> Result<Valu
             branch.sends.resize(group.returns.len(), 0.0);
         }
         branch.sends[to] = amount;
-        Ok(json!({ "pad": pad, "return": to, "amount": amount }))
-    })
+        Ok((pad, to, json!({ "pad": pad, "return": to, "amount": amount })))
+    })?;
+    Ok(live_pad_send(session, params, pad, to, amount, value))
 }
 
 /// `branch.setVolume {track, device, branch, db}`: as `track.setVolume`, in decibels.
@@ -1121,6 +1131,31 @@ fn live_branch(
             device: suhina_engine::MIXER_BRANCH,
             param: suhina_engine::branch_param(group, branch, what),
             value: level,
+        }];
+    }
+    value
+}
+
+/// After a pad's send to a return changed: a playing engine takes it as a message, so a drag
+/// updates the send without building a graph for each pointer frame. Hands `value` back.
+fn live_pad_send(
+    session: &mut Session,
+    params: &Value,
+    pad: usize,
+    return_index: usize,
+    amount: f64,
+    value: Value,
+) -> Value {
+    let Ok(track) = crate::commands::track_or_main_id(&session.project, params) else { return value };
+    let Some(channel) = session.project.channel_of_track(track) else { return value };
+    if let Ok(path) = device_path(&channel.devices, params, "device")
+        && let Some(group) = suhina_engine::group_number(&channel.devices, &path)
+    {
+        session.sync.mixer_edits = vec![crate::ParamEdit {
+            track,
+            device: suhina_engine::MIXER_PAD_SEND,
+            param: suhina_engine::pad_send_param(group, pad, return_index),
+            value: amount,
         }];
     }
     value

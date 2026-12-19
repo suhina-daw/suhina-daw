@@ -942,9 +942,16 @@ fn sample_replacement_previews_cancels_and_commits_one_undoable_change() {
         json!({ "track": 1, "device": 0, "pad": 0, "path": candidate, "token": token }),
     )
     .unwrap();
-    let previewed = session.project().clone();
+    // The preview stays beside the project: the project still names the original sample until
+    // it is accepted, while the replacement session names the candidate.
+    assert_eq!(session.project(), &before, "a preview changes no project data");
+    let replacement = session.sample_replacement().expect("the replacement session is active");
+    assert_eq!(replacement.path.as_deref(), Some(candidate.as_path()));
+    let state = run(&mut session, "pad.sampleReplaceState", json!({})).unwrap();
+    assert_eq!(state["sample"].as_str(), Some(candidate.display().to_string().as_str()));
+    assert_eq!(state["path"].as_str(), Some(candidate.display().to_string().as_str()));
     let group = devices(&session)[0].as_group().unwrap();
-    assert_eq!(group.branches[0].devices[0].sample_file(), Some(candidate.display().to_string().as_str()));
+    assert_eq!(group.branches[0].devices[0].sample_file(), Some(original.display().to_string().as_str()));
     assert_eq!(group.branches[0].devices.len(), 2, "the effect survives");
     assert_eq!(group.branches[0].key_low, 36);
     assert_eq!(group.branches[0].choke, 2);
@@ -952,11 +959,12 @@ fn sample_replacement_previews_cancels_and_commits_one_undoable_change() {
     assert_eq!(group.branches[0].sends, vec![0.5]);
     assert_eq!(group.returns.len(), 1);
     assert_eq!(group.branches[1].devices[0].sample_file(), Some(original.display().to_string().as_str()));
-    assert_ne!(previewed, before);
 
     // Cancel restores the original sound without an undo entry.
+    let changes = session.change_count();
     run(&mut session, "pad.cancelSampleReplace", json!({ "track": 1, "device": 0, "pad": 0, "token": token })).unwrap();
     assert_eq!(session.project(), &before);
+    assert_eq!(session.change_count(), changes, "cancel is not an edit");
     assert_eq!(run(&mut session, "pad.sampleReplaceState", json!({})).unwrap()["active"], false);
     run(&mut session, "edit.undo", json!({})).unwrap();
     assert_ne!(session.project(), &before, "cancel left no undo entry: undo reaches the previous real edit");
@@ -1001,6 +1009,90 @@ fn sample_replacement_previews_cancels_and_commits_one_undoable_change() {
     run(&mut session, "pad.cancelSampleReplace", json!({})).unwrap();
     assert_eq!(run(&mut session, "pad.sampleReplaceState", json!({})).unwrap()["active"], false);
     assert_eq!(session.project(), &accepted);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn sample_replacement_preview_stays_out_of_saves_and_other_edits_undo() {
+    let folder = std::env::temp_dir().join(format!("suhina-sample-preview-{}", std::process::id()));
+    let original = sample_wav(&folder, "original.wav");
+    let candidate = sample_wav(&folder, "candidate.wav");
+    let mut session = Session::new(project(true));
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "device.loadSample", json!({ "track": 1, "device": "0/0/0", "path": original })).unwrap();
+    run(&mut session, "device.loadSample", json!({ "track": 1, "device": "0/1/0", "path": original })).unwrap();
+    let before = session.project().clone();
+    let started = run(&mut session, "pad.beginSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).unwrap();
+    let token = started["token"].as_u64().unwrap();
+    run(
+        &mut session,
+        "pad.previewSample",
+        json!({ "track": 1, "device": 0, "pad": 0, "path": candidate, "token": token }),
+    )
+    .unwrap();
+    // Saving the project during the audition writes the original sample, not the candidate.
+    let saved = suhina_project_file::to_json(session.project());
+    assert!(!saved.contains(&candidate.display().to_string()), "a preview is never saved");
+    assert_eq!(suhina_project_file::from_json(&saved).unwrap(), before);
+    // Another edit made during the audition keeps its own undo step, and undoing it never
+    // resurrects the preview.
+    run(&mut session, "branch.setVolume", json!({ "track": 1, "device": 0, "branch": 1, "db": -6.0 })).unwrap();
+    let edited = session.project().clone();
+    run(&mut session, "pad.cancelSampleReplace", json!({})).unwrap();
+    assert_eq!(session.project(), &edited);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &before, "undoing another edit reaches the original sample");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(session.project(), &edited);
+    // Beginning and cancelling without a preview does not change the project or its history.
+    let changes = session.change_count();
+    run(&mut session, "pad.beginSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).unwrap();
+    run(&mut session, "pad.cancelSampleReplace", json!({})).unwrap();
+    assert_eq!(session.project(), &edited);
+    assert_eq!(session.change_count(), changes);
+    // Accepting after another edit commits one step over the original sound with that edit kept.
+    let started = run(&mut session, "pad.beginSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).unwrap();
+    let token = started["token"].as_u64().unwrap();
+    run(
+        &mut session,
+        "pad.previewSample",
+        json!({ "track": 1, "device": 0, "pad": 0, "path": candidate, "token": token }),
+    )
+    .unwrap();
+    run(&mut session, "branch.setPan", json!({ "track": 1, "device": 0, "branch": 1, "pan": 0.5 })).unwrap();
+    let with_pan = session.project().clone();
+    run(&mut session, "pad.acceptSampleReplace", json!({ "track": 1, "device": 0, "pad": 0, "token": token })).unwrap();
+    assert_eq!(
+        devices(&session)[0].as_group().unwrap().branches[0].devices[0].sample_file(),
+        Some(candidate.display().to_string().as_str())
+    );
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &with_pan, "undo restores the original sample and keeps the pan");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &edited, "the earlier pan step's undo never holds the preview");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn sample_replacement_refuses_a_frozen_track() {
+    let folder = std::env::temp_dir().join(format!("suhina-sample-frozen-{}", std::process::id()));
+    let original = sample_wav(&folder, "original.wav");
+    let candidate = sample_wav(&folder, "candidate.wav");
+    let mut session = Session::new(project(true));
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "device.loadSample", json!({ "track": 1, "device": "0/0/0", "path": original })).unwrap();
+    let mut frozen_project = session.project().clone();
+    frozen_project.tracks[0].frozen = true;
+    let before = frozen_project.clone();
+    let mut frozen = Session::new(frozen_project);
+    let err = run(&mut frozen, "pad.beginSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).unwrap_err();
+    assert!(err.contains("frozen"), "{err}");
+    let err = run(&mut frozen, "pad.previewSample", json!({ "track": 1, "device": 0, "pad": 0, "path": candidate }))
+        .unwrap_err();
+    assert!(err.contains("frozen"), "{err}");
+    let err = run(&mut frozen, "pad.acceptSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).unwrap_err();
+    assert!(err.contains("frozen"), "{err}");
+    assert_eq!(frozen.project(), &before);
     let _ = std::fs::remove_dir_all(&folder);
 }
 

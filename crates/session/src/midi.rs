@@ -346,10 +346,10 @@ impl LiveInput {
         // One lock for both destinations, held until the note is written: a project handoff
         // waits for it, so a late callback cannot capture into one project and play in another.
         let mut routing = self.lock();
-        if let Some(capture) = routing.capture.as_ref() {
-            capture.record(source, event, time);
-        }
         let (sent_event, mapped) = map_pad_controller(&mut routing, source, event);
+        if let Some(capture) = routing.capture.as_ref() {
+            capture.record(source, sent_event, time);
+        }
         if routing.observed.len() >= OBSERVED_CAP {
             routing.observed.pop_front();
         }
@@ -365,14 +365,21 @@ impl LiveInput {
         if routing.pad_bank == bank {
             return;
         }
-        release_pad_notes_locked(&mut routing);
+        release_pad_notes_matching(&mut routing, |_| true);
         routing.pad_bank = bank;
     }
 
     /// Releases every mapped controller note held now, leaving the bank mapping in place.
     pub fn release_pad_notes(&self) {
         let mut routing = self.lock();
-        release_pad_notes_locked(&mut routing);
+        release_pad_notes_matching(&mut routing, |_| true);
+    }
+
+    /// Releases the mapped controller notes held from the given port ids only, leaving notes
+    /// from other ports sounding.
+    pub fn release_pad_notes_for(&self, ports: &[u64]) {
+        let mut routing = self.lock();
+        release_pad_notes_matching(&mut routing, |source| ports.contains(&source.port));
     }
 
     /// The visible bank the mapped controller pads play now, if bank sync is active.
@@ -415,7 +422,7 @@ impl LiveInput {
     /// Disconnects the active project without discarding its sending endpoint.
     pub(crate) fn disconnect(&self) -> Option<LiveSender> {
         let mut routing = self.lock();
-        release_pad_notes_locked(&mut routing);
+        release_pad_notes_matching(&mut routing, |_| true);
         routing.pad_bank = None;
         routing.sender.take()
     }
@@ -468,12 +475,25 @@ fn take_held(routing: &mut Routing, source: LiveSource, key: u8) -> Option<u8> {
     routing.pad_held.iter().position(|&(s, k, _)| s == source && k == key).map(|index| routing.pad_held.remove(index).2)
 }
 
-/// Sends a note-off for every mapped controller note held, through the engine it started on.
-fn release_pad_notes_locked(routing: &mut Routing) {
-    let held = std::mem::take(&mut routing.pad_held);
-    if let Some(sender) = routing.sender.as_mut() {
-        for (source, _, mapped) in held {
-            let _ = sender.send_from(source, LiveEvent::NoteOff { key: mapped });
+/// Sends a note-off for every mapped controller note held, through the engine it started on
+/// and the capture buffer, releasing only the notes `release` selects.
+fn release_pad_notes_matching(routing: &mut Routing, release: impl Fn(LiveSource) -> bool) {
+    let capture = routing.capture.clone();
+    let mut sender = routing.sender.as_mut();
+    let mut index = 0;
+    while index < routing.pad_held.len() {
+        let (source, _, mapped) = routing.pad_held[index];
+        if !release(source) {
+            index += 1;
+            continue;
+        }
+        routing.pad_held.remove(index);
+        let event = LiveEvent::NoteOff { key: mapped };
+        if let Some(capture) = capture.as_ref() {
+            capture.record(source, event, 0);
+        }
+        if let Some(sender) = sender.as_mut() {
+            let _ = sender.send_from(source, event);
         }
     }
 }
@@ -624,12 +644,18 @@ impl MidiInputs {
             .filter(|(p, id)| self.out_ids.get(p).is_some_and(|held| held != id))
             .map(|(p, _)| p.clone())
             .collect();
-        // A MIDI input port that vanished or re-enumerated drops any mapped controller notes
-        // it held, so a disconnected pad controller cannot leave a note sounding (#1901).
-        let vanished = self.open.iter().any(|(name, _)| !port_names.contains(name))
-            || self.open.iter().any(|(name, _)| self.off.contains(name));
-        if vanished || !returned.is_empty() || !renumbered.is_empty() {
-            self.input.release_pad_notes();
+        // A MIDI input port that vanished, re-enumerated or was turned off drops the mapped
+        // controller notes it held, so a disconnected pad controller cannot leave a note
+        // sounding (#1901); notes held on unaffected ports keep sounding.
+        let stale: BTreeSet<String> = returned.union(&renumbered).cloned().collect();
+        let lost: Vec<u64> = self
+            .open
+            .iter()
+            .filter(|(name, _)| !port_names.contains(name) || self.off.contains(name) || stale.contains(name))
+            .map(|(name, _)| suhina_engine::port_id(name))
+            .collect();
+        if !lost.is_empty() {
+            self.input.release_pad_notes_for(&lost);
         }
         // The tracks' output ports follow the ports there are; one that came back or
         // re-enumerated is opened again.
@@ -656,7 +682,6 @@ impl MidiInputs {
         let mut notices = track_notices;
         // A returned or re-enumerated port's stale entries go first: its old connection died
         // with the device either way.
-        let stale: BTreeSet<String> = returned.union(&renumbered).cloned().collect();
         let stale_outs: BTreeSet<String> = returned_outs.union(&renumbered_outs).cloned().collect();
         self.raw.retain(|(name, ..)| !stale.contains(name));
         self.outs.retain(|(name, ..)| !stale_outs.contains(name) && !stale.contains(name));

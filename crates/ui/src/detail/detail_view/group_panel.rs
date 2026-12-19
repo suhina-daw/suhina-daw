@@ -1050,10 +1050,13 @@ fn drum_pads(
         );
         let label = format!("Show bank {}", bank + 1);
         let response = widgets::button_area(ui, tab, Id::unique(("drum-bank", track.0, &device.at, bank)), &label);
-        if response.clicked() || (drag.is_some() && response.hovered()) {
-            first = (bank * DRUM_VISIBLE_ROWS).min(most);
-            ui.data_mut(|d| d.insert_temp(scroll_id, first));
-            ui.ctx().request_repaint();
+        if response.clicked() || (drag.is_some() && response.contains_pointer()) {
+            let next = (bank * DRUM_VISIBLE_ROWS).min(most);
+            if next != first {
+                first = next;
+                ui.data_mut(|d| d.insert_temp(scroll_id, first));
+                ui.ctx().request_repaint();
+            }
         }
         let el = crate::kit::element::BUTTON
             .attribute("kind", "bank")
@@ -1122,7 +1125,6 @@ fn drum_pads(
     let target_pad =
         drag.as_ref().and_then(|drag| pointer.filter(|_| drag.track == track && drag.device == at).and_then(pad_under));
     let copy = ui.input(|i| i.modifiers.command);
-    let mut released = None;
     for row in first..(first + visible_rows) {
         for column in 0..columns {
             let index = row * DRUM_COLUMNS + column;
@@ -1161,12 +1163,6 @@ fn drum_pads(
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(pad_drag_id(), PadDrag { track, device: at.clone(), pad: index });
                 });
-            }
-            if response.drag_stopped() {
-                released = ui
-                    .ctx()
-                    .data(|d| d.get_temp::<PadDrag>(pad_drag_id()))
-                    .filter(|drag| drag.track == track && drag.device == at);
             }
             if response.clicked() {
                 ui.data_mut(|d| d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index));
@@ -1317,6 +1313,9 @@ fn drum_pads(
             widgets::text_in(painter, bottom, Align2::LEFT_CENTER, &sound, theme::ui_font(theme::TEXT_SMALL), color);
         }
     }
+    // The drop may have scrolled the source pad out of the grid (a bank tab hovered or the
+    // wheel turned), so release comes from the pointer, not the source pad's response.
+    let released = if !ui.input(|i| i.pointer.primary_down()) { drag } else { None };
     if let Some(drag) = released {
         ui.ctx().data_mut(|d| d.remove::<PadDrag>(pad_drag_id()));
         if let Some(target) = pointer.and_then(pad_under)

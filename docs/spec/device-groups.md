@@ -392,7 +392,8 @@ Every behaviour above is a command (AGENTS.md rule 6, ADR 0002); each edit is on
 playing engine hears it at once (ADR 0005). A drag of a branch's volume or pan in the panel sends every frame, the
 first one starting an undo step and the rest continuing it, so the drag is heard as it moves and is
 one undo step; the playing graph takes it as a message, for a group inside another too
-(ADR 0005 › Amendment, #763 › 4).
+(ADR 0005 › Amendment, #763 › 4). A drum kit's pad send and return volume drags likewise move the
+playing kit as messages without a new graph.
 
 **Addressing devices inside groups.** Today `device` is a device's index on the track. It becomes a
 *device path*: an integer still means a top-level device, so every existing call keeps working;

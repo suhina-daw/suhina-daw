@@ -705,18 +705,35 @@ impl Session {
     }
 
     /// The project as the engine plays it: with a soloed take lane's clips in place of its
-    /// track's (#989).
-    fn heard_project(&self) -> std::borrow::Cow<'_, Project> {
-        let Some((track, index)) = self.take_solo else { return std::borrow::Cow::Borrowed(&self.project) };
-        let Some(take) = self.project.arrangement.takes.get(index).filter(|t| t.track == track) else {
-            return std::borrow::Cow::Borrowed(&self.project);
-        };
+    /// track's (#989), and a temporary sample-replacement candidate on its pad (#1900), without
+    /// writing either into the project the person saves or undoes.
+    fn heard_project(&self) -> Option<Project> {
+        let take = self.take_solo.and_then(|(track, index)| {
+            self.project.arrangement.takes.get(index).filter(|t| t.track == track).map(|_| (track, index))
+        });
+        let replacement =
+            self.sample_audition.as_ref().and_then(|audition| Some((audition, audition.heard_branch(&self.project)?)));
+        if take.is_none() && replacement.is_none() {
+            return None;
+        }
         let mut heard = self.project.clone();
-        if let Some(lane) = heard.arrangement.lanes.iter_mut().find(|l| l.track == Some(track)) {
+        if let Some((track, index)) = take
+            && let Some(take) = self.project.arrangement.takes.get(index)
+            && let Some(lane) = heard.arrangement.lanes.iter_mut().find(|l| l.track == Some(track))
+        {
             lane.clips = take.clips.clone();
         }
+        if let Some((audition, branch)) = replacement
+            && let Some(path) = crate::sample_audition::find_kit(&heard, audition.track, audition.kit)
+            && let Some(channel) = heard.channel_of_track_mut(audition.track)
+            && let Some(group) =
+                suhina_model::device_at_mut(&mut channel.devices, &path).and_then(suhina_model::Device::as_group_mut)
+            && let Some(slot) = group.branches.get_mut(audition.pad)
+        {
+            *slot = branch;
+        }
         let _ = heard.assign_ids();
-        std::borrow::Cow::Owned(heard)
+        Some(heard)
     }
 
     /// Whether the clips copied for `clip.paste` play audio: `Some(true)` for audio, `Some(false)`
@@ -2445,7 +2462,7 @@ impl Session {
         if let Some(frozen) = self.freezes.take_unsent() {
             player.set_frozen(frozen);
         }
-        let heard = self.take_solo.map(|_| self.heard_project().into_owned());
+        let heard = self.heard_project();
         let Some(player) = self.sync.player.as_mut() else { return Ok(()) };
         player.update_with_scenes(heard.as_ref().unwrap_or(&self.project), scenes).map_err(|e| PlayerLag {
             transient: matches!(e, suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy),

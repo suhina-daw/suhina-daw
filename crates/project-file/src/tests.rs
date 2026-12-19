@@ -1603,6 +1603,62 @@ fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
 }
 
 #[test]
+fn a_kit_preset_strips_sidechain_keys_and_refuses_instruments_in_returns() {
+    let pads: Vec<Branch> = (0..suhina_model::MAX_DRUM_PADS)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            if i == 0 {
+                let mut device = Device::new("Utility", DeviceKind::Builtin("utility".into()));
+                device.inputs = vec![suhina_model::DeviceInput {
+                    port: "key".into(),
+                    source: suhina_model::SignalPoint::Channel {
+                        channel: ChannelId(1),
+                        tap: suhina_model::TapPoint::PostFx,
+                    },
+                    gain: 1.0,
+                    enabled: true,
+                }];
+                pad.devices.push(device);
+            }
+            pad
+        })
+        .collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    let bytes = group_preset_json(&kit, "With Key").unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(root["device"]["kind"]["branches"][0]["devices"][0].get("inputs").is_none());
+    let mut expected = kit.copied();
+    suhina_model::visit_devices_mut(std::slice::from_mut(&mut expected), &mut |inner| inner.inputs.clear());
+    assert_eq!(read_group_preset(&bytes).unwrap().unwrap().device, expected);
+    assert!(kit.as_group_mut().is_some_and(|group| group.branches[0].devices[0].inputs.len() == 1));
+
+    // A preset carrying a sidechain key still reads without one.
+    let mut with_key = root.clone();
+    with_key["device"]["kind"]["branches"][0]["devices"][0]["inputs"] = serde_json::json!([{
+        "port": "key", "source": { "channel": 1, "tap": "postFx" }, "gain": 1.0
+    }]);
+    assert_eq!(read_group_preset(&serde_json::to_vec(&with_key).unwrap()).unwrap().unwrap().device, expected);
+
+    // A return may hold effects only: a built-in Sampler is refused on reading and in a project.
+    let mut pads: Vec<Branch> =
+        (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    pads[0].sends = vec![0.5];
+    let mut bad = Device::drum_kit("Kit", pads);
+    if let Some(group) = bad.as_group_mut() {
+        group.returns.push(suhina_model::ReturnChain {
+            devices: vec![Device::new("Sampler", DeviceKind::Builtin("sampler".into()))],
+            ..suhina_model::ReturnChain::new("Return 1")
+        });
+    }
+    let bad_bytes = group_preset_json(&bad, "Bad Return").unwrap();
+    assert!(read_group_preset(&bad_bytes).is_err());
+    let mut channel = Channel::new(ChannelId(1), "Drums");
+    channel.devices = vec![bad];
+    let project = Project { channels: vec![channel], ..Project::default() };
+    assert!(from_json(&to_json(&project)).is_err());
+}
+
+#[test]
 fn a_group_preset_refuses_a_bad_kit_or_name() {
     let one_pad = Device::drum_kit("Kit", vec![Branch::pad("Pad 1", 0)]);
     assert!(group_preset_json(&one_pad, "Kit").is_err(), "a kit has 128 pads");

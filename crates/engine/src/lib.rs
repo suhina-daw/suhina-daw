@@ -211,6 +211,10 @@ pub const MIXER_CROSSFADE: usize = usize::MAX - 4;
 /// parameter; the value is the parameter's. The playing graph takes it without a new graph (an
 /// EQ's Audition, which no project holds, reaches a grouped EQ this way).
 pub const MIXER_NESTED: usize = usize::MAX - 5;
+/// The device index of a parameter message that moves a drum kit pad's post-fader send
+/// ([`Controller::set_device_param`]): the parameter is [`pad_send_param`], the value the send's
+/// new linear level (0 to 1); the playing graph takes it without a new graph.
+pub const MIXER_PAD_SEND: usize = usize::MAX - 6;
 
 /// The crossfader's equal-power gain for a track on `assign` at `value` (0 at A, 1 at B). An
 /// assign of off, or no assign, is heard at unity.
@@ -244,6 +248,21 @@ pub fn branch_param(group: usize, branch: usize, value: BranchValue) -> usize {
 
 const BRANCH_PARAM_BRANCHES: usize = 4 * 1024;
 const BRANCH_PARAM_GROUPS: usize = 1 << 20;
+
+/// The parameter of a [`MIXER_PAD_SEND`] message: the group's number ([`group_number`]), the pad
+/// and the return index.
+pub fn pad_send_param(group: usize, pad: usize, return_index: usize) -> usize {
+    (group.min(BRANCH_PARAM_GROUPS - 1) << 9)
+        | (pad.min(suhina_model::MAX_DRUM_PADS - 1) << 2)
+        | return_index.min(suhina_model::MAX_RETURNS - 1)
+}
+
+/// The group, pad and return a [`MIXER_PAD_SEND`] parameter names; `None` for one no
+/// [`pad_send_param`] gives.
+pub(crate) fn pad_send_of_param(param: usize) -> Option<(usize, usize, usize)> {
+    let group = param >> 9;
+    (group < BRANCH_PARAM_GROUPS).then_some((group, (param >> 2) & 0x7f, param & 3))
+}
 
 /// The parameter of a [`MIXER_NESTED`] message: parameter `param` of the device at index `device`
 /// in branch `branch` of the group numbered `group` ([`group_number`]). Each part is held to its

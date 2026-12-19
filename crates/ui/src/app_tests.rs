@@ -3202,6 +3202,15 @@ fn a_pad_accepts_instrument_and_effect_drops_with_labels_refusals_and_undo() {
     };
     let delay = BrowserItem { key: "device:delay".into(), name: "Delay".into(), kind: ItemKind::Effect, plugin: false };
     let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 37 };
+    // The drag probe resolves a device over a recorded pad to the pad itself, not the track.
+    app.pad_drops = vec![crate::detail::device_canvas::PadTarget {
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+        track: TrackId(1),
+        device: 0,
+        pad: 37,
+    }];
+    assert_eq!(app.drop_target(std::slice::from_ref(&instrument), Some(Pos2::new(10.0, 10.0))), Some(target.clone()));
+    assert_eq!(app.drop_target(std::slice::from_ref(&delay), Some(Pos2::new(10.0, 10.0))), Some(target.clone()));
     // A later bank's untouched pad: an instrument replaces its silent Sampler, keeping the key.
     let plan = app.plan_drop(std::slice::from_ref(&instrument), target.clone(), false).unwrap();
     assert_eq!(plan.label, "Replace Sampler on Pad 38 with FM Synth");
@@ -3437,6 +3446,11 @@ fn midi_follow_selects_reveals_and_never_steals_from_preview_or_playback() {
     live.send_from(source, LiveEvent::NoteOn { key: 12, velocity: 1.0 });
     harness.run_steps(2);
     assert_eq!(branch(&ctx), Some(12));
+    // The computer keyboard and other in-app port-0 notes are not followed.
+    live.send(LiveEvent::NoteOn { key: 40, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(12), "port 0 does not move the pad selection");
+    live.send(LiveEvent::NoteOff { key: 40 });
     // With follow turned off again the selection stays put.
     let mut settings = harness.state().settings().clone();
     settings.pad_follow_midi = false;
@@ -3569,7 +3583,16 @@ fn pad_replacement_mode_previews_from_drops_and_accepts_or_cancels_from_the_pane
             .sample_file()
             .map(str::to_owned)
     };
-    assert_eq!(file(harness.state().session().unwrap()), Some(candidate.display().to_string()));
+    assert_eq!(
+        file(harness.state().session().unwrap()),
+        Some(original.display().to_string()),
+        "the preview stays beside the project until accepted"
+    );
+    assert_eq!(
+        harness.state().session().unwrap().sample_replacement().unwrap().path,
+        Some(candidate.clone()),
+        "the replacement session names the candidate"
+    );
     // Cancel restores the original sound without an undo entry.
     harness.get_by_label("Cancel sample replacement on Pad 1").click();
     harness.run();
@@ -3639,6 +3662,48 @@ fn dragging_a_pad_in_the_grid_moves_its_chain_one_undo_step() {
     assert_eq!(group.branches[1].devices[0].name, "FM Synth");
     assert_eq!(group.branches[1].key_low, 1, "the moved chain plays the destination key");
     // One undo step puts the pad back where it was.
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+}
+
+#[test]
+fn dragging_a_pad_switches_banks_and_drops_there() {
+    use egui_kittest::kittest::Queryable;
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session.execute("device.add", &json!({"track":1,"position":"0/0/0","id":"fm-synth"})).unwrap();
+    let before = session.project().clone();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_max_steps(20)
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let from = harness.get_by_label("Pad 1 C-2 (FM Synth)").rect().center();
+    let bank = harness.get_by_label("Show bank 2").rect().center();
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(from + (bank - from) * 0.5);
+    harness.run();
+    harness.hover_at(bank);
+    harness.run();
+    let to = harness.get_by_label("Pad 17 E-1 (Drop a sample)").rect().center();
+    harness.hover_at(to);
+    harness.run();
+    harness.drop_at(to);
+    harness.run();
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[0].devices.is_empty(), "the source pad is emptied");
+    assert_eq!(group.branches[16].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[16].key_low, 16, "the moved chain plays the destination key");
     harness.state_mut().run(&Action::new("edit.undo", json!({})));
     harness.run();
     assert_eq!(harness.state().session().unwrap().project(), &before);

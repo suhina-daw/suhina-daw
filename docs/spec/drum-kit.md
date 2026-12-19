@@ -179,13 +179,15 @@ targets and invalid drops leave the project unchanged.
 temporary replacement session on a pad whose first device is a Sampler or empty and returns a
 `token`. `pad.previewSample {track, device, pad, path, token?}` decodes a candidate and loads it
 into the pad's Sampler temporarily through the whole chain, without an undo entry; the token
-refuses a stale decode after the audition moved on. The target is rechecked when the candidate
-arrives: a changed/removed pad, a changed project target or a removed instrument rejects the
-preview and leaves the project unchanged. `pad.acceptSampleReplace` commits the preview as one
-undoable change from the original sound, keeping the pad's effects, routing, note, choke and
-siblings; `pad.cancelSampleReplace` restores the original sound with no undo entry and removes no
-other work. `pad.sampleReplaceState` reads the active session. An unreadable candidate changes
-nothing and leaves the previous preview in place.
+refuses a stale decode after the audition moved on. The preview is heard beside the project: it
+changes neither the open project, its undo history nor a saved project until accepted. The target
+is rechecked when the candidate arrives: a changed/removed pad, a changed project target or a
+removed instrument rejects the preview and leaves the project unchanged. `pad.acceptSampleReplace`
+commits the preview as one undoable change from the original sound, keeping the pad's effects,
+routing, note, choke and siblings; `pad.cancelSampleReplace` restores the original sound with no
+undo entry and removes no other work. `pad.sampleReplaceState` reads the active session. A frozen
+track refuses the replacement commands, and an unreadable candidate changes nothing and leaves the
+previous preview in place.
 
 ## Panel
 
@@ -265,9 +267,10 @@ Two settings under **Settings › MIDI** are off until enabled:
   computer keyboard) retain their original notes. A note-on held while the bank changes is
   released on its original mapped key before the mapping changes; losing window focus, closing
   the kit panel or turning the setting off releases held mapped notes; a MIDI port that
-  vanishes, re-enumerates or is turned off releases them too, so no stuck note remains. The
-  controller mapping is one 16-note range on any MIDI port/channel; a controller that sends other
-  note ranges uses its own note settings or the mapping commands.
+  vanishes, re-enumerates or is turned off releases the notes it held too, without cutting other
+  ports' notes, so no stuck note remains. MIDI capture stores the mapped keys and their releases.
+  The controller mapping is one 16-note range on any MIDI port/channel; a controller that sends
+  other note ranges uses its own note settings or the mapping commands.
 - **Follow MIDI notes** (`pad_follow_midi`): a live MIDI note-on selects the track and drum kit
   showing its pad and scrolls the grid to that pad's bank, without playing the note again. Among
   layered pads sharing a key and velocity range, the lowest pad index is the stable choice; pads
@@ -318,19 +321,23 @@ confirm its original key is heard.
   last pad, sixteen for sixteen padded pads, keep zero/one/sixteen after graph swaps and undo/redo,
   keep a moved playing pad's tail, and assert no allocation on the render thread during active-set
   swaps. Send/return renders cover independent pad sends with dry pads, post-fader send, tails,
-  return mute, pad mute and solo, dry output, return latency alignment, live parameter messages
-  to return devices and groups inside returns, and validation rejects bad send/return routing.
+  return mute, pad mute and solo, dry output, return latency alignment (including return
+  automation after a delayed pad), live parameter messages to return devices, groups inside
+  returns, pad sends and return volume, an outgoing-note change releasing held triggers, and
+  validation rejects bad send/return routing.
 - Session: `device.addDrumKit` creates 128 silent Samplers; pad commands, returns, sends,
   outgoing notes, move/copy/swap (cross-bank, effects, choke, identity, mappings, one undo/redo),
-  preset round trips and undo work; invalid commands change nothing. Sample replacement previews,
-  cancels without undo, accepts as one undo step, preserves effects/routing/note/choke/siblings,
-  refuses unreadable files, stale tokens and removed targets without touching unrelated devices.
+  preset round trips and undo work; invalid commands change nothing. Sample replacement previews
+  beside the project, cancels without undo or saved-project change, accepts as one undo step,
+  preserves effects/routing/note/choke/siblings, refuses frozen tracks, unreadable files, stale
+  tokens and removed targets without touching unrelated devices.
 - Recording: top-level Samplers and nested pad Samplers record by captured device identity,
   display that identity in `record.state`, survive a pad move, and never commit into an unrelated
   or removed device.
 - UI: the pad grid shows the first bank and scrolls; a partially clipped pad is not a drop target;
-  pad drags move chains with one undo; sample and device drops plan insert/replace/add/refuse
-  labels, later-bank and empty-pad behavior and undo; a map selection fills consecutive pads;
+  pad drags move chains with one undo and cross banks by hovering a bank tab; device drags resolve
+  pads as pad targets; sample and device drops plan insert/replace/add/refuse labels, later-bank
+  and empty-pad behavior and undo; a map selection fills consecutive pads;
   kit-preset drops decode on the worker and cancel on changed targets; pad mixer folds, hides
   empty slots without renumbering, keeps selection/mute/solo/pan/level consistent with branch
   commands and automation, and drags sends; replacement mode previews drops and accepts/cancels

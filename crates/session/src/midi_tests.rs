@@ -63,6 +63,25 @@ fn changing_the_capture_sink_finishes_the_old_projects_pedal() {
 }
 
 #[test]
+fn bank_sync_captures_mapped_keys_and_records_releases_on_bank_change() {
+    let input = LiveInput::default();
+    let capture = std::sync::Arc::new(crate::capture::Capture::default());
+    input.set_capture(Some(capture.clone()));
+    let bank: [u8; 16] = std::array::from_fn(|i| i as u8);
+    input.set_pad_bank(Some(bank));
+    let source = LiveSource { port: suhina_engine::port_id("Pads"), channel: 0 };
+    let start = suhina_engine::live_now() + 1_000;
+    input.send_at(source, LiveEvent::NoteOn { key: 36, velocity: 0.5 }, start);
+    // Changing the visible bank while the controller pad is held releases the mapped key.
+    input.set_pad_bank(None);
+    let notes = capture.take(suhina_engine::live_now() + 1_000_000);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].key, 0, "the capture keeps the mapped key, not the controller's 36");
+    assert_eq!(notes[0].start, start);
+    assert!(notes[0].end >= start);
+}
+
+#[test]
 fn a_burst_that_fits_is_kept_whole_in_order() {
     let queue = OutputQueue::default();
     for n in 0..OUTPUT_QUEUE {

@@ -120,6 +120,7 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
         return Err(format!("the project is version {version}; this Suhina reads up to version {VERSION}").into());
     }
     let project = read_project(root.get("project").ok_or("the project is missing")?, version)?;
+    check_project_returns(&project)?;
     project.validate().map_err(|errors| {
         let list: Vec<String> = errors.iter().take(5).map(ToString::to_string).collect();
         format!("the project does not hold together: {}", list.join("; "))
@@ -736,6 +737,72 @@ fn group_value(g: &DeviceGroup) -> Value {
     out
 }
 
+/// Refuses any device in a channel that is not an effect inside a drum kit's return.
+fn check_project_returns(project: &Project) -> Result<(), ProjectFileError> {
+    for channel in &project.channels {
+        for (position, device) in channel.devices.iter().enumerate() {
+            check_returns(device, &format!("channel {} device {position}", channel.id.0))?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses non-effect devices inside the returns of any group in `device`, including nested
+/// groups. The session checks the same roles before playback; project files and presets need it
+/// while reading because returns allow built-in effects, `.sd` effects and effect groups only.
+fn check_returns(device: &Device, at: &str) -> Result<(), ProjectFileError> {
+    let Some(group) = device.as_group() else { return Ok(()) };
+    for (r, ret) in group.returns.iter().enumerate() {
+        for (i, inner) in ret.devices.iter().enumerate() {
+            let path = format!("{at}.returns[{r}].devices[{i}]");
+            if !return_device_is_effect(inner) {
+                return Err(format!(
+                    "{path}: a drum kit return holds effects only; instruments, MIDI effects and plug-ins stay on pads or the track"
+                )
+                .into());
+            }
+            check_returns(inner, &path)?;
+        }
+    }
+    for (b, branch) in group.branches.iter().enumerate() {
+        for (i, inner) in branch.devices.iter().enumerate() {
+            check_returns(inner, &format!("{at}.branches[{b}].devices[{i}]"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `device` is an effect a return may hold: a built-in effect, an `.sd` effect, an
+/// effect group, or a foreign placeholder (which runs as an effect); instruments, MIDI effects,
+/// plug-ins and Faust devices are refused.
+fn return_device_is_effect(device: &Device) -> bool {
+    match &device.kind {
+        DeviceKind::Builtin(id) => {
+            suhina_device_registry::info(id).is_none_or(|info| info.role == suhina_device_api::Role::Effect)
+        }
+        DeviceKind::Sd => {
+            let graph = device
+                .state
+                .as_deref()
+                .and_then(|state| std::str::from_utf8(state).ok())
+                .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok());
+            graph.is_none_or(|graph| graph.role == suhina_device_sdk::DeviceRole::Effect)
+        }
+        DeviceKind::Group(group) => {
+            !group.drum_kit
+                && group.returns.is_empty()
+                && group.branches.iter().flat_map(|b| &b.devices).all(return_device_is_effect)
+        }
+        DeviceKind::Foreign { .. } => true,
+        DeviceKind::Faust { .. }
+        | DeviceKind::Clap { .. }
+        | DeviceKind::Vst3 { .. }
+        | DeviceKind::Vst2 { .. }
+        | DeviceKind::Au { .. }
+        | DeviceKind::Au3 { .. } => false,
+    }
+}
+
 /// The format of a drum kit preset ([device groups](device-groups.md) › Presets): the group's
 /// device as a project file writes it, with the kit's name outside it.
 pub const GROUP_PRESET_FORMAT: &str = "suhina-device-group";
@@ -757,7 +824,9 @@ pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, Project
     if name.is_empty() {
         return Err("a preset has a name".into());
     }
-    let device = device.copied();
+    let mut device = device.copied();
+    // A sidechain key names a channel of the source project; it does not travel between projects.
+    suhina_model::visit_devices_mut(std::slice::from_mut(&mut device), &mut |inner| inner.inputs.clear());
     // The states' base64 alone can be larger than the whole preset. Refuse them before building
     // those strings, rather than after a second oversized allocation.
     let mut encoded_states = 0usize;
@@ -867,10 +936,13 @@ pub fn read_group_preset(data: &[u8]) -> Result<Option<GroupPreset>, ProjectFile
         .filter(|name| !name.is_empty())
         .ok_or("the preset has no name")?;
     let value = root.get("device").ok_or("the preset's device is missing")?;
-    let device = read_device(value, "device")?;
+    let mut device = read_device(value, "device")?;
+    // A sidechain key names a channel of the source project; a preset carries none.
+    suhina_model::visit_devices_mut(std::slice::from_mut(&mut device), &mut |inner| inner.inputs.clear());
     if !device.as_group().is_some_and(|group| group.drum_kit) {
         return Err("the preset's device is not a drum kit".into());
     }
+    check_returns(&device, "device")?;
     // The model rules the project file checks: 128 pads, eight macros, ranges and mappings.
     let mut channel = Channel::new(ChannelId(1), "Preset");
     channel.devices.push(device.clone());

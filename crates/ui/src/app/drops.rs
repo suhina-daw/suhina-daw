@@ -616,7 +616,8 @@ impl App {
     pub(super) fn drop_target(&self, items: &[BrowserItem], pointer: Option<Pos2>) -> Option<DropTarget> {
         if let Some(pointer) = pointer
             && !items.is_empty()
-            && items.iter().all(|i| i.kind == crate::interaction::drop::ItemKind::Sample)
+            && (items.iter().all(|i| i.kind == crate::interaction::drop::ItemKind::Sample)
+                || (items.len() == 1 && items[0].kind.is_device()))
             && let Some(pad) = self.pad_drops.iter().find(|pad| pad.rect.contains(pointer))
         {
             return Some(DropTarget::Pad { track: pad.track, device: pad.device, pad: pad.pad });

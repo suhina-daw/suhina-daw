@@ -525,7 +525,7 @@ fn a_pad_bank_maps_controller_notes_releases_held_notes_and_leaves_unmapped_note
     projects.poll_plugins();
     run(&mut projects, "track.setArm", json!({ "track": ids[0], "armed": true })).unwrap();
     let input = Arc::clone(&midi.inputs.lock().unwrap()[0]);
-    let source = LiveSource { port: 7, channel: 0 };
+    let source = LiveSource { port: suhina_engine::port_id("Pads"), channel: 0 };
     let settle = || {
         for _ in 0..80 {
             stand.run_latest();
@@ -580,9 +580,17 @@ fn a_pad_bank_maps_controller_notes_releases_held_notes_and_leaves_unmapped_note
     // Disconnect releases a note the mapped controller was holding.
     input.set_pad_bank(Some(bank));
     input.send_from(source, LiveEvent::NoteOn { key: 36, velocity: 1.0 });
-    assert!(stand.run_latest() > 0.0);
-    midi.ports.lock().unwrap().clear();
+    assert_eq!(input.held_pad_notes(), [60]);
+    // Plugging in an unrelated port keeps the held note sounding.
+    midi.ports.lock().unwrap().push(("Extra".into(), "Extra#1".into()));
     run(&mut projects, "midi.inputs", json!({})).unwrap();
     settle();
+    assert_eq!(input.held_pad_notes(), [60], "a new unrelated port releases nothing");
+    assert!(stand.run_latest() > 0.0);
+    // Removing the mapped controller's port releases its note; the unrelated port stays open.
+    midi.ports.lock().unwrap().retain(|(name, _)| name != "Pads");
+    run(&mut projects, "midi.inputs", json!({})).unwrap();
+    settle();
+    assert!(input.held_pad_notes().is_empty(), "the vanished controller's note is released");
     assert!(stand.run_latest() < 1e-4, "disconnecting the port leaves no stuck note");
 }

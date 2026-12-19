@@ -1812,6 +1812,14 @@ impl Chain {
         }
     }
 
+    /// Moves a drum kit pad's send to a return, as a [`crate::MIXER_PAD_SEND`] message does.
+    /// Never allocates.
+    pub(crate) fn set_live_pad_send(&mut self, group: usize, pad: usize, return_index: usize, value: f64) {
+        if let Some(group) = crate::group::find_group(&mut self.slots, group) {
+            group.set_pad_send(pad, return_index, value);
+        }
+    }
+
     /// Sets parameter `param` of the device at index `device` in branch `branch` of the group
     /// numbered `group` ([`crate::group_number`]), as a [`crate::MIXER_NESTED`] message does.
     /// Never allocates.
