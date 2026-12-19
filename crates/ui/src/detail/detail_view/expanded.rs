@@ -38,6 +38,11 @@ pub fn expanded(ctx: &egui::Context) -> Option<(TrackId, DeviceAt)> {
 
 /// Opens the expanded panel of the device at `at` on `track`, closing any other.
 pub(crate) fn open_expanded(ctx: &egui::Context, track: TrackId, at: DeviceAt) {
+    if let Some((old_track, old_at)) = expanded(ctx)
+        && (old_track != track || old_at != at)
+    {
+        crate::detail::device_mapping::exit(ctx, old_track, &old_at);
+    }
     ctx.data_mut(|d| d.insert_temp(expanded_id(), (track, at)));
 }
 
@@ -68,6 +73,7 @@ pub fn expanded_device(ctx: &egui::Context, detail: &Detail) -> Option<(TrackId,
         .and_then(|chain| find(&chain.devices, &at))
         .filter(|device| device.graph.as_ref().is_some_and(|g| g.expanded.is_some()));
     if found.is_none() {
+        crate::detail::device_mapping::exit(ctx, track, &at);
         close_expanded(ctx);
     }
     found.map(|device| (track, device.clone()))
@@ -136,11 +142,18 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
     };
     // The device's own state its body widgets read: no folders' lists here, so a file row
     // would stay empty — no device's expanded canvas places one for now.
+    let mapping_active =
+        !device.map_candidates.is_empty() && crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at);
     let state = crate::detail::device_widgets::PanelState {
         name: device.name.clone(),
         enabled: device.enabled,
         file: device.file.as_deref().unwrap_or(""),
         lists: None,
+        mapping: mapping_active.then_some(crate::detail::device_widgets::DeviceMapping {
+            candidates: &device.map_candidates,
+            mapped: &device.mapped_dials,
+            compact: false,
+        }),
     };
     let size = Vec2::new(canvas.size[0], canvas.size[1]);
     // A strip across the bottom of the main area: the canvas scaled to its width (half to two and
@@ -196,7 +209,24 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                         ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
                     }
                 }
-                let name = header.shrink2(Vec2::new(PAD * 2.0, 0.0)).with_max_x(header.right() - 32.0);
+                let mut name_right = header.right() - 32.0;
+                if !device.map_candidates.is_empty() {
+                    let button = crate::detail::device_mapping::map_button(
+                        ui,
+                        &painter,
+                        name_right,
+                        header.center().y,
+                        track,
+                        device,
+                    );
+                    name_right = button.left() - PAD;
+                    if crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at) {
+                        name_right = crate::detail::device_mapping::header_editor(
+                            ui, &painter, header, name_right, "expanded", track, device, actions,
+                        );
+                    }
+                }
+                let name = header.shrink2(Vec2::new(PAD * 2.0, 0.0)).with_max_x(name_right.max(header.left() + PAD));
                 if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
                     let font = theme::ui_font(theme::TEXT);
                     widgets::text_in(&painter, name, Align2::LEFT_CENTER, &device.name, font, ink);
@@ -234,6 +264,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                     && !widgets::value_active(ui.ctx())
                     && ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if response.clicked() || escape {
+                    crate::detail::device_mapping::exit(ui.ctx(), track, &device.at);
                     close_expanded(ui.ctx());
                 }
                 let body = Rect::from_min_max(

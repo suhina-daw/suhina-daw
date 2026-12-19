@@ -100,7 +100,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | filter | own (`dsp` filters) | planned |
 | FM synth: six operators, 43 algorithms, waveforms and drawn partials, DX7 and time envelopes, filter and shaper, two LFOs, modulation matrix, spread, randomizer ([spec](docs/spec/fm-synth.md)) | MSFA (Apache-2.0) via Dexed, own parts around it | done; import from Live Sets planned |
 | wavetable synth | Vital (GPL-3.0), under its own name | planned |
-| subtractive synth | own, Surge XT (GPL-3.0) for reference | planned |
+| Subtractive: two band-limited oscillators and a sub oscillator with waveform-specific Shape and noise, switchable low-pass, 24 dB low-pass, high-pass, band-pass and notch filters with a response graph and gain-staged saturation, two envelopes with a cycling Envelope 2, two nine-shape LFOs, local modulation slots and a three-row matrix, Poly/Mono/Stereo/Unison voice modes, Variation and per-note expression ([spec](docs/spec/subtractive.md)) | own | done |
 | sampler | own | single-source Simple/Grain instrument, SDK panel, source loading and recording, tempo-synchronised sample Warp with six selectable modes and automatically initialized, editable source BPM |
 | drum kit: 128 pads in eight banks, each a device chain with its own note, velocity range and choke group, shown as a scrollable pad grid ([spec](docs/spec/drum-kit.md)) | own, on device groups | done |
 | physical-modelling synth | Mutable Instruments Rings and Elements (MIT) | planned |
@@ -411,6 +411,14 @@ refused or suspended, never by losing its edits.
   the screen names the track, the encoder, the fader, the bank, the device and the pad mode; and
   the Launcher outlines the 8x2 window the pads see. The script enters the controller's DAW mode
   and leaves it on quit.
+
+- **Subtractive** is a built-in subtractive synthesizer: two band-limited oscillators, a sub
+  oscillator with waveform-specific Shape and noise, filter routing and low-pass, 24 dB low-pass,
+  high-pass, band-pass and notch modes with a live response graph and gain-staged saturation, two
+  ADSR envelopes with a cycling Envelope 2, two nine-shape LFOs with On toggles, local modulation
+  slots and a three-row matrix, Poly/Mono/Stereo/Unison voice modes, per-voice Variation, loudness
+  compensation, identified per-note expression, a compact panel with a live peak meter, a full
+  expanded editor with per-device controller parameter mapping, and five stock presets.
 
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and

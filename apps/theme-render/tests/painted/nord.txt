@@ -6,7 +6,7 @@ arrangement nord f5e4c17b3fff05ad
 arrangement-scrolled nord ac6fcd3b3e502bfb
 browser nord 24d4f4cc608641e1
 browser-plug-ins nord d52ccf5d5620d216
-browser-search nord 197fdc07e62e1363
+browser-search nord 366f3dc400e7754c
 clip-audio nord f66036093cb02752
 clip-midi nord caafea80b0b5bf69
 color-menu-saved nord 8ad89da6ad0d80c2
@@ -28,6 +28,7 @@ expanded-instrument-model nord 143db84dc4b508dd
 expanded-instrument-sample nord fac80f5999128de2
 expanded-multiband nord 6e9390e4b7733f2a
 expanded-reverb nord 28d855acb1b0c656
+expanded-subtractive nord 74eaf92fefb7aa5b
 expanded-vinyl-distortion nord de8dbf0912f2570d
 export-dialog nord 7bf6b00abd17cc0f
 grid-menu nord ca2603ee3f3802cc
@@ -44,7 +45,7 @@ new-theme-dialog nord 9e0d84bade53ad3f
 piano-roll nord 45e2105bc75a6fdb
 project-dialog nord a8d7e61824e7acb5
 quantize-menu nord 7c5ce47100852db6
-quick-add nord e1764583db110967
+quick-add nord 1657a56d2e3effbb
 sample-map nord 1d4ebb0a73be9d58
 save-dialog nord be9583fe0daeb4af
 settings nord 7eaf3ee953272490

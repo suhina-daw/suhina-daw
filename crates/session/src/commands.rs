@@ -1489,7 +1489,7 @@ fn track_name(p: &Project, track: TrackId) -> String {
 }
 
 fn undo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
-    if session.undo() { Ok(json!({ "undone": true })) } else { Err("nothing to undo".into()) }
+    if session.undo()? { Ok(json!({ "undone": true })) } else { Err("nothing to undo".into()) }
 }
 
 /// Resolves `params.track`: a track id (number) or a name. Names match exactly first, then

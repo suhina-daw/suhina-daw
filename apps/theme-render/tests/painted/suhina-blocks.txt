@@ -6,7 +6,7 @@ arrangement suhina-blocks 52c424dcf694fe1a
 arrangement-scrolled suhina-blocks cf7cdc27df67c66a
 browser suhina-blocks 31cfc94d59fe9092
 browser-plug-ins suhina-blocks 52ff8e2f1e9af128
-browser-search suhina-blocks ed15cea663dc59de
+browser-search suhina-blocks e93203e722a67d85
 clip-audio suhina-blocks 45b1841f34d66d03
 clip-midi suhina-blocks 4ae458f6c0771fe2
 color-menu-saved suhina-blocks 0da2c6b60cb281de
@@ -28,6 +28,7 @@ expanded-instrument-model suhina-blocks 9b03bd1548552272
 expanded-instrument-sample suhina-blocks 396fee27601b3cec
 expanded-multiband suhina-blocks 57a86a5b033224fd
 expanded-reverb suhina-blocks e52959bc6675f9c9
+expanded-subtractive suhina-blocks 696b4a6f3fbd65a3
 expanded-vinyl-distortion suhina-blocks d07fd92eaa25070f
 export-dialog suhina-blocks eb457821fc20ec52
 grid-menu suhina-blocks d00011888c529704
@@ -44,7 +45,7 @@ new-theme-dialog suhina-blocks 3092863f2ba09957
 piano-roll suhina-blocks 467180ddef8ca68a
 project-dialog suhina-blocks 10fb587a4ddd042e
 quantize-menu suhina-blocks 3973fca549ec9058
-quick-add suhina-blocks 06c094ce2c25a2be
+quick-add suhina-blocks db9339d6f82c25fa
 sample-map suhina-blocks 32efc34a57ce7b0a
 save-dialog suhina-blocks 453e3bb01dfbc571
 settings suhina-blocks 005bc1e8d0de9245

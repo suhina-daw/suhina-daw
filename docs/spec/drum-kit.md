@@ -79,8 +79,8 @@ channel holds at most `MAX_DEVICES` (512) devices counting every pad, return dev
 
 The project file writes `"drum_kit": true` on the group and writes a branch's range fields,
 `out_note` and `sends` only when they differ from the defaults; it writes `returns` only when
-there are any. Project version 26 holds old kits (no sends, no returns, no outgoing note) without
-change: they load with sends off and pass-through notes. The same fields are in drum kit presets.
+there are any. Project version 27 holds drum kits; a kit without returns, sends or outgoing note
+fields loads with sends off and pass-through notes. The same fields are in drum kit presets.
 
 ## Routing and active pads
 

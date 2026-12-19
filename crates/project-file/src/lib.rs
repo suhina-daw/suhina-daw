@@ -47,7 +47,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 26;
+pub const VERSION: u64 = 27;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -650,7 +650,7 @@ fn group_value(g: &DeviceGroup) -> Value {
                 "solo": b.solo,
                 "devices": b.devices.iter().map(device_value).collect::<Vec<_>>(),
             });
-            // From version 26; left out at the defaults every earlier file has.
+            // From version 27; left out at the defaults every earlier file has.
             let defaults =
                 (b.key_low == 0, b.key_high == 127, b.velocity_low == 1, b.velocity_high == 127, b.choke == 0);
             let (key_low, key_high, velocity_low, velocity_high, choke) = defaults;
@@ -727,7 +727,7 @@ fn group_value(g: &DeviceGroup) -> Value {
             .collect();
         map.insert("returns".into(), Value::Array(returns));
     }
-    // From version 26: a drum kit; left out for an ordinary group, as every earlier file is.
+    // From version 27: a drum kit; left out for an ordinary group, as every earlier file is.
     if g.drum_kit
         && let Some(map) = out.as_object_mut()
     {
@@ -2196,7 +2196,7 @@ fn read_group(k: &Obj, at: &str) -> Result<DeviceGroup, ProjectFileError> {
             pan: float_or(b, "pan", 0.0, &at)?,
             mute: flag(b, "mute", false, &at)?,
             solo: flag(b, "solo", false, &at)?,
-            // From version 26; earlier files play every key and velocity with no choke.
+            // From version 27; earlier files play every key and velocity with no choke.
             key_low: whole_or("key_low", 0)?,
             key_high: whole_or("key_high", 127)?,
             velocity_low: whole_or("velocity_low", 1)?,

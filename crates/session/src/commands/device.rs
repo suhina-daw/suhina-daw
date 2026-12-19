@@ -453,6 +453,65 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.setParameterMap",
+        label: "Set a built-in device's controller-dial map: the enabled parameter ids in dial order; leave a parameter out to disable it",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param(
+                "parameters",
+                ParamType::Texts,
+                "parameter ids in controller-dial order; omit one to disable it; at most 512",
+            ),
+            GESTURE,
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_parameter_map,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "device.saveParameterMap",
+        label: "Save a built-in device's current controller-dial map under a name, overwriting a configuration with that name, and choose that saved configuration",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("name", ParamType::Text, "configuration name, 1 to 64 bytes; Default and Custom are reserved"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::save_parameter_map_config,
+        policy: Policy {
+            agents: Agents::Denied("the user keeps their library's parameter map configurations"),
+            ..Policy::UNHEARD
+        },
+    },
+    CommandSpec {
+        id: "device.deleteParameterMap",
+        label: "Delete a saved controller-dial map configuration from a built-in device and the library file; the current map stays as Custom if the deleted configuration was active",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("name", ParamType::Text, "saved configuration name to delete; Default and Custom are reserved"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::delete_parameter_map_config,
+        policy: Policy {
+            agents: Agents::Denied("the user keeps their library's parameter map configurations"),
+            ..Policy::UNHEARD
+        },
+    },
+    CommandSpec {
+        id: "device.selectParameterMap",
+        label: "Choose a saved controller-dial map configuration for a built-in device, or restore the default panel order when name is omitted",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            optional("name", ParamType::Text, "saved configuration name; omit for the default panel order"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::select_parameter_map_config,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
         id: "device.audition",
         label: "Listen to one band of an EQ alone (inside a device group too): the range it works on without its boost or cut, what its detector hears, or what it removes, until device.audition with band 0; nothing is saved or undone, and without a player nothing is heard",
         params: &[

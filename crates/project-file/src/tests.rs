@@ -1624,7 +1624,7 @@ fn a_group_preset_over_the_cap_is_refused_when_it_is_written() {
 fn a_branch_range_that_does_not_read_is_an_error() {
     let with = |range: &str| {
         from_json(&format!(
-            r#"{{ "format": "suhina", "version": 26, "project": {{ "channels": [ {{ "id": 1, "devices": [ {{ "id": 1, "kind": {{ "type": "group",
+            r#"{{ "format": "suhina", "version": 27, "project": {{ "channels": [ {{ "id": 1, "devices": [ {{ "id": 1, "kind": {{ "type": "group",
               "branches": [ {{ "name": "Pad 1", {range}, "devices": [] }} ],
               "macros": [ {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}} ] }} }} ] }} ] }} }}"#
         ))
@@ -1692,6 +1692,9 @@ fn every_feature() -> Project {
     sample_edits.push(2);
     sample_edits.extend_from_slice(&1i64.to_le_bytes());
     project.channels[0].devices[0].set_sample_edit_data(sample_edits).unwrap();
+    // Version 26: a built-in device's controller-dial parameter map extension.
+    project.channels[0].devices[0].set_parameter_map(&["volume".into(), "filter_freq".into()]).unwrap();
+    project.channels[0].devices[0].save_parameter_map_config("Live", &["filter_freq".into(), "volume".into()]).unwrap();
     // Version 11: a clip's own swing (#1221).
     project.arrangement.lanes[0].clips[0].swing = ClipSwing { amount: 0.6, own: true };
     // Version 13: a note's velocity range (#1282).
@@ -1725,7 +1728,7 @@ fn every_feature() -> Project {
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         *note.expression_mut() = curves();
     }
-    // Version 26: a drum kit with 128 pads, each on its own key, a velocity range and a choke
+    // Version 27: a drum kit with 128 pads, each on its own key, a velocity range and a choke
     // group.
     let pads: Vec<Branch> = (0..128)
         .map(|i| {
@@ -1857,8 +1860,8 @@ fn a_file_of_every_version_reads() {
                 channel.devices.retain(|d| d.name != "Faust Gain");
             }
         }
-        if version < 26 {
-            // Drum kits and branch ranges came with version 26.
+        if version < 27 {
+            // Drum kits and branch ranges came with version 27.
             for channel in &mut expected.channels {
                 channel.devices.retain(|d| d.name != "Kit");
             }
@@ -1886,6 +1889,14 @@ fn a_file_of_every_version_reads() {
             for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
                 if let LaneData::Notes(notes) = &mut lane.data {
                     notes.iter_mut().for_each(|n| n.expression = None);
+                }
+            }
+        }
+        if version < 26 {
+            // A device's controller-dial map extension came with version 26 (#1878).
+            for channel in &mut expected.channels {
+                for device in &mut channel.devices {
+                    device.clear_parameter_map();
                 }
             }
         }
@@ -2428,7 +2439,7 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
-    // A drum kit needs version 26; version 24 could not hold one.
+    // A drum kit needs version 27; version 24 could not hold one.
     for channel in &mut project.channels {
         channel.devices.retain(|d| d.name != "Kit");
     }
@@ -2436,6 +2447,7 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
+    project.channels[0].devices[0].clear_parameter_map();
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
     let v24 = std::fs::read_to_string(version_file(24)).unwrap().replace("\r\n", "\n");
     assert!(written == v24, "a project without curves writes something else than version 24 did");
