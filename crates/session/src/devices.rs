@@ -2660,6 +2660,97 @@ pub(crate) fn save_parameter_map_config(session: &mut Session, params: &Value) -
     }))
 }
 
+/// `device.deleteParameterMap`: deletes a saved controller-dial map configuration from the device
+/// and its library file, keeping the current map as Custom when the deleted configuration was
+/// active. Project-only configurations are removed from the device without creating a library
+/// file; a library file holding only project entries is kept as a readable empty map list.
+pub(crate) fn delete_parameter_map_config(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let name = Args::new(params).text("name")?;
+    if name.eq_ignore_ascii_case("default") || name.eq_ignore_ascii_case("custom") {
+        return Err("Default and Custom are reserved parameter map configuration names".into());
+    }
+    if name.len() > suhina_model::MAX_PARAMETER_MAP_NAME_BYTES {
+        return Err("a parameter map configuration name is at most 64 bytes".into());
+    }
+    suhina_model::validate_parameter_map_name(name)?;
+    let base = session.library_base().ok_or("the library's folder is not set")?.to_path_buf();
+    let (path_on_disk, device_path, current, dials, active, disk_change) = {
+        let channel = device_channel(session, params)?;
+        let path = device_path(&channel.devices, params, "device")?;
+        let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+        let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
+        let id = id.clone();
+        if !suhina_device_registry::parameter_map_supported(&id) {
+            return Err(format!("{} has no parameter map yet", device.name).into());
+        }
+        let candidates = suhina_device_registry::dial_candidates(&id);
+        let has_config =
+            device.parameter_map_state().is_some_and(|state| state.configs.iter().any(|(saved, _)| saved == name));
+        if !has_config {
+            return Err(format!("no saved parameter map configuration is named {name:?}").into());
+        }
+        let path_on_disk = parameter_maps_path(&base, &id);
+        let before = match suhina_fs::read_plain(&path_on_disk, MAX_PARAMETER_MAPS_BYTES) {
+            Ok(bytes) => Some(bytes),
+            Err(suhina_fs::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.message(&path_on_disk, MAX_PARAMETER_MAPS_BYTES).into()),
+        };
+        let mut disk_change = None;
+        if let Some(bytes) = &before {
+            let mut configs = parse_parameter_maps_file(bytes, &id, &candidates).ok_or_else(|| {
+                format!("{} is not a readable parameter map file for this device", path_on_disk.display())
+            })?;
+            let before_len = configs.len();
+            configs.retain(|(saved, _)| saved != name);
+            if configs.len() != before_len {
+                let after = parameter_maps_contents(&id, &configs)?;
+                if after.len() > MAX_PARAMETER_MAPS_BYTES {
+                    return Err(format!(
+                        "the remaining parameter map configurations for {} would be {} bytes, larger than the {} byte limit",
+                        path_on_disk.display(),
+                        after.len(),
+                        MAX_PARAMETER_MAPS_BYTES
+                    )
+                    .into());
+                }
+                if parse_parameter_maps_file(&after, &id, &candidates).is_none() {
+                    return Err(format!(
+                        "the remaining configurations for {} cannot be read back; the library file was left unchanged",
+                        path_on_disk.display()
+                    )
+                    .into());
+                }
+                disk_change = Some((bytes.clone(), after));
+            }
+        }
+        device.delete_parameter_map_config(name, &candidates)?;
+        let state = device.parameter_map_state();
+        let current = state.as_ref().map_or_else(|| candidates.clone(), |state| state.current.clone());
+        let active = state.and_then(|state| state.active);
+        let dials = suhina_device_registry::mapped_dials(&candidates, &current);
+        (path_on_disk, path_value(&path), current, dials, active, disk_change)
+    };
+    if let Some((before, after)) = disk_change {
+        session.stage_disk_change(crate::history::DiskChange {
+            path: path_on_disk.clone(),
+            before: Some(before),
+            after,
+        });
+    }
+    let mut result = json!({
+        "device": device_path,
+        "name": name,
+        "deleted": true,
+        "parameters": current,
+        "dials": dials,
+        "file": path_on_disk.display().to_string(),
+    });
+    if let Some(active) = active {
+        result["parameter_map_active"] = json!(active);
+    }
+    Ok(result)
+}
+
 /// `device.selectParameterMap`: chooses a saved controller-dial configuration, or restores the
 /// default panel order when `name` is omitted. Saved configurations stay saved.
 pub(crate) fn select_parameter_map_config(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

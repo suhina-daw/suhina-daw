@@ -1038,6 +1038,136 @@ fn cross_project_undo_restores_existing_map_bytes_only_when_they_match() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Deleting a saved parameter map configuration removes it from the device and the library file,
+/// keeps the current map, releases an active selection, and is undoable/redoable with the file.
+#[test]
+fn deleting_a_parameter_map_configuration_updates_device_and_library_file() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-delete", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let names = |read: &Value| -> Vec<String> {
+        read["parameter_map_configs"]
+            .as_array()
+            .map(|maps| maps.iter().filter_map(|map| map["name"].as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    };
+    let disk_names = || -> Vec<String> {
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        value["maps"].as_array().unwrap().iter().filter_map(|map| map["name"].as_str().map(str::to_owned)).collect()
+    };
+
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    run(
+        &mut session,
+        "device.setParameterMap",
+        json!({ "track": track.0, "device": 0, "parameters": ["volume", "filter_freq"] }),
+    )
+    .unwrap();
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Studio" })).unwrap();
+    assert_eq!(disk_names(), ["Live", "Studio"]);
+
+    // Deleting an inactive configuration leaves the active one and current map alone.
+    let deleted =
+        run(&mut session, "device.deleteParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" }))
+            .unwrap();
+    assert_eq!(deleted["deleted"], true, "{deleted}");
+    assert_eq!(deleted["name"], "Live", "{deleted}");
+    assert_eq!(deleted["parameter_map_active"], "Studio", "{deleted}");
+    assert_eq!(deleted["parameters"], json!(["volume", "filter_freq"]), "{deleted}");
+    let after = read(&mut session);
+    assert_eq!(names(&after), ["Studio"], "{after}");
+    assert_eq!(after["parameter_map"], json!(["volume", "filter_freq"]), "{after}");
+    assert_eq!(after["parameter_map_active"], "Studio", "{after}");
+    assert_eq!(disk_names(), ["Studio"]);
+
+    // Undo restores both copies; redo deletes again.
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(names(&read(&mut session)), ["Live", "Studio"]);
+    assert_eq!(disk_names(), ["Live", "Studio"]);
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(names(&read(&mut session)), ["Studio"]);
+    assert_eq!(disk_names(), ["Studio"]);
+
+    // Deleting the active configuration releases the active name but keeps its map as Custom.
+    let deleted_active =
+        run(&mut session, "device.deleteParameterMap", json!({ "track": track.0, "device": 0, "name": "Studio" }))
+            .unwrap();
+    assert!(deleted_active.get("parameter_map_active").is_none(), "{deleted_active}");
+    assert_eq!(deleted_active["parameters"], json!(["volume", "filter_freq"]), "{deleted_active}");
+    let custom = read(&mut session);
+    assert_eq!(names(&custom), Vec::<String>::new(), "{custom}");
+    assert_eq!(custom["parameter_map"], json!(["volume", "filter_freq"]), "{custom}");
+    assert!(custom.get("parameter_map_active").is_none(), "{custom}");
+    assert_eq!(custom["dials"], json!(["volume", "filter_freq"]), "{custom}");
+    assert_eq!(disk_names(), Vec::<String>::new());
+    // Undo puts the configuration and file back.
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(names(&read(&mut session)), ["Studio"]);
+    assert_eq!(disk_names(), ["Studio"]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Deleting a configuration refuses a malformed library file without touching it or the project,
+/// supports project-only configurations when the library file is absent, and clears the map
+/// extension when its last configuration matching the default order is deleted.
+#[test]
+fn deleting_a_parameter_map_configuration_checks_the_file_and_clears_empty_maps() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-delete-checks", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    assert!(matches!(
+        suhina_session::policy("device.deleteParameterMap").unwrap().agents,
+        suhina_session::Agents::Denied(_)
+    ));
+    // Reserved, missing and malformed names are refused.
+    for bad in ["Default", "Custom", "Missing", " bad", "bad\u{1}"] {
+        let err = run(&mut session, "device.deleteParameterMap", json!({ "track": track.0, "device": 0, "name": bad }))
+            .unwrap_err();
+        assert!(!err.is_empty(), "{bad}");
+    }
+    assert!(!std::fs::read(&file).unwrap().is_empty());
+    // A malformed library file is never overwritten; the delete fails and leaves project and file.
+    std::fs::write(&file, b"not json").unwrap();
+    let before = read(&mut session);
+    let refused =
+        run(&mut session, "device.deleteParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" }))
+            .unwrap_err();
+    assert!(refused.contains("not a readable parameter map file"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"not json");
+    assert_eq!(read(&mut session), before, "the refused delete changed the project");
+
+    // Without a file the project-only configuration can be deleted; no library file is created
+    // and deleting the default map's last configuration clears the device's map extension.
+    std::fs::remove_file(&file).unwrap();
+    run(&mut session, "device.deleteParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    assert!(!file.exists(), "deleting a project-only configuration created a library file");
+    let cleared = read(&mut session);
+    assert!(cleared.get("parameter_map").is_none(), "{cleared}");
+    assert!(cleared.get("parameter_map_configs").is_none(), "{cleared}");
+    assert_eq!(cleared["dials"].as_array().unwrap().len(), 54, "{cleared}");
+    // A library file whose last configuration is deleted stays a valid empty map list.
+    run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    run(&mut session, "device.deleteParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(on_disk["version"], 1, "{on_disk}");
+    assert_eq!(on_disk["device"], "subtractive", "{on_disk}");
+    assert_eq!(on_disk["maps"], json!([]), "{on_disk}");
+    let cleared = read(&mut session);
+    assert!(cleared.get("parameter_map").is_none(), "{cleared}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A project extension with a syntactically valid but unknown dial id is never copied into the
 /// shared library file: saving refuses and leaves the valid library file byte for byte.
 #[test]
@@ -1114,6 +1244,13 @@ fn parameter_map_commands_do_not_rebuild_the_playing_graph() {
         run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" }))
             .unwrap();
     assert_eq!(chosen["dials"], json!(["filter_freq", "volume"]), "{chosen}");
+    let deleted =
+        run(&mut session, "device.deleteParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" }))
+            .unwrap();
+    assert_eq!(deleted["deleted"], true, "{deleted}");
+    let after_delete = read(&mut session);
+    assert_eq!(after_delete["parameter_map"], json!(["filter_freq", "volume"]), "{after_delete}");
+    assert!(after_delete.get("parameter_map_configs").is_none(), "{after_delete}");
     assert!(base.join("Parameter Maps").join("subtractive.json").is_file());
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -901,6 +901,10 @@ fn subtectives_parameter_mapping_mode_edits_its_controller_dial_map() {
     assert_eq!(saved.configs[0].1, again);
     assert!(harness.query_by_label("Mapping configuration: Live").is_some());
     assert!(
+        !harness.get_by_label("Delete mapping configuration").accesskit_node().is_disabled(),
+        "Delete is enabled while a saved configuration is active"
+    );
+    assert!(
         harness.get_by_label("Save mapping configuration").accesskit_node().is_disabled(),
         "Save is inactive until a parameter changes"
     );
@@ -988,6 +992,27 @@ fn subtectives_parameter_mapping_mode_edits_its_controller_dial_map() {
     assert_eq!(names, ["Live", "Studio"], "{on_disk}");
     assert_eq!(on_disk["maps"][0]["parameters"][0], "filter_res", "{on_disk}");
     assert_eq!(on_disk["maps"][1]["parameters"][0], "filter_freq", "{on_disk}");
+    // Deleting the active saved configuration removes it from the device and library file but
+    // keeps the current map as Custom.
+    harness.get_by_label("Delete mapping configuration").click();
+    harness.run();
+    assert!(harness.query_by_label("Mapping configuration: Custom").is_some());
+    let deleted = state(&harness).unwrap();
+    assert_eq!(deleted.active, None);
+    assert_eq!(deleted.configs.len(), 1);
+    assert_eq!(deleted.configs[0].0, "Live");
+    assert_eq!(deleted.current[0], "filter_freq", "the current map stays as Custom");
+    assert!(harness.get_by_label("Delete mapping configuration").accesskit_node().is_disabled());
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(base.join("Parameter Maps").join("subtractive.json")).unwrap())
+            .unwrap();
+    let names: Vec<&str> = on_disk["maps"].as_array().unwrap().iter().filter_map(|map| map["name"].as_str()).collect();
+    assert_eq!(names, ["Live"], "deleting removes the entry from the library file: {on_disk}");
+    // Undo restores the deleted configuration and file.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(state(&harness).unwrap().configs.len(), 2, "undo restores the deleted config");
+    assert!(harness.query_by_label("Mapping configuration: Studio").is_some());
     harness.get_by_label("Finish parameter mapping for Subtractive").click();
     harness.run();
     harness.get_by_label("Close expanded panel").click();

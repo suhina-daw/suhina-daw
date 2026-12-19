@@ -116,17 +116,21 @@ agent attached to the app may run them (the selection is project state, not sett
   on the device: `device.setParameterMap` takes the enabled parameter ids in controller order
   (omitting a parameter disables it) and changes only the current map, `device.saveParameterMap`
   saves the current map under a chosen name as a configuration, overwriting one with that name,
-  and `device.selectParameterMap` chooses a saved configuration or restores the default panel
-  order when its name is omitted. Named configurations are saved as JSON in the library at
-  `Parameter Maps/subtractive.json` and loaded into devices when a session or device opens,
-  merging with configurations the project carries: library entries win same-name conflicts and
-  project-only entries stay, while a save fails instead of dropping any configuration past 32,
-  overwriting an invalid, malformed or unreadable file, writing more than 512 KiB, or copying a
-  project-only dial id that is not one of the device's candidates (the valid library file is left
-  unchanged). Saving keeps configurations the project carries when the file is missing. Undo and
-  redo check that the shared file still holds the state the history step expects and refuse a
-  conflicting step without moving the history, so one project's undo cannot erase or overwrite
-  another project's later save of the same file. Selecting refreshes only the selected device from
+  `device.deleteParameterMap` deletes a saved configuration while keeping the current map as
+  Custom when it was active, and `device.selectParameterMap` chooses a saved configuration or
+  restores the default panel order when its name is omitted. Named configurations are saved as
+  JSON in the library at `Parameter Maps/subtractive.json` and loaded into devices when a
+  session or device opens, merging with configurations the project carries: library entries win
+  same-name conflicts and project-only entries stay, while a save or delete fails instead of
+  dropping any configuration past 32, overwriting an invalid, malformed or unreadable file,
+  writing more than 512 KiB, or copying a project-only dial id that is not one of the device's
+  candidates (the valid library file is left unchanged). Saving keeps configurations the project
+  carries when the file is missing; deleting a project-only configuration does not create a file,
+  and deleting the last configuration leaves a valid empty map list (or clears the device map
+  when its current order matches the default). Undo and redo check that the shared file still
+  holds the state the history step expects and refuse a conflicting step without moving the
+  history, so one project's undo cannot erase or overwrite another project's later save or delete
+  of the same file. Selecting refreshes only the selected device from
   the library, so unrelated frozen devices are untouched. These metadata commands are unheard by
   the playing engine: the controller reading and library file change without rebuilding the
   graph. The device also keeps the current map and its configurations in the `suhina/parameter_map`
@@ -176,10 +180,10 @@ controller's ring uses the same normalized position either way
 its leftover dials quadrant by quadrant from that expanded panel (ten quadrants in five columns by
 two rows), row-major inside each quadrant, numeric fields included; its order does not change with
 the window's mode fields, and its parameter mapping mode can reorder or disable those dials per
-device. Agents cannot run `device.saveParameterMap`, and MCP refuses `edit.undo` or `edit.redo`
-when the next history step would change a library file (direct and batched calls), while ordinary
-project history stays available; the commands are unheard metadata, so they do not rebuild the
-playing graph.
+device. Agents cannot run `device.saveParameterMap` or `device.deleteParameterMap`, and MCP
+refuses `edit.undo` or `edit.redo` when the next history step would change a library file (direct
+and batched calls), while ordinary project history stays available; the commands are unheard
+metadata, so they do not rebuild the playing graph.
 
 ## The window follows
 
@@ -213,13 +217,15 @@ playing graph.
   doing nothing and not erroring; a named bad device or track refused with its reason; the
   built-in parameters carrying `name`, `min`, `max`, `unit`, `kind` and `normalized`, with the
   dials in panel order and a page change moving them; a Subtractive parameter map reordering and
-  disabling its dials, saving and selecting named configurations, with undo restoring the panel
+  disabling its dials, saving and selecting named configurations, deleting saved configurations
+  (including the active one, undo restoring them, malformed files refused, project-only deletes
+  and clearing the last default configuration), with undo restoring the panel
   order, and malformed/unknown/duplicate maps refused; cross-project history conflicts in both
   directions (no file and existing file) refused without moving history or overwriting the other
   project's save; project-only unknown dial ids and over-limit outputs refused without rewriting
   the library; map commands working with a full engine graph queue and updating controller
-  readings without rebuilding the graph; agents refused map saves and undo/redo of library-file
-  steps in direct and batched calls while ordinary project undo/redo stays available; a plug-in's generated panel listing its
+  readings without rebuilding the graph; agents refused map saves and deletes and undo/redo of
+  library-file steps in direct and batched calls while ordinary project undo/redo stays available; a plug-in's generated panel listing its
   sliders as dials, with a switch between them left out and its project's value winning over
   the plug-in's; the reading's `main` flag and its device's `previous`/`next` siblings, in a
   chain and inside a group's branch.

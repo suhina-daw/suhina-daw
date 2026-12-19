@@ -292,6 +292,27 @@ fn config_controls(
     let mut config_name = ui.ctx().data(|data| data.get_temp::<String>(config_id)).unwrap_or_default();
     let active =
         device.map_active.as_ref().and_then(|active| device.map_configs.iter().find(|(name, _)| name == active));
+
+    let delete_width = 48.0;
+    let delete = Rect::from_min_size(Pos2::new(x - delete_width, cy - 9.0), Vec2::new(delete_width, 18.0));
+    x = delete.left() - PAD;
+    let delete_id = Id::unique((scope, "device-map-delete", track.0, &device.at));
+    let delete_response = ui
+        .add_enabled_ui(active.is_some(), |ui| {
+            widgets::button_with_id(ui, painter, delete, delete_id, "Delete", "Delete mapping configuration", false)
+        })
+        .inner
+        .on_hover_text("Delete the selected saved parameter map configuration");
+    if delete_response.clicked()
+        && let Some(saved_name) = &device.map_active
+    {
+        reset_typing(ui.ctx(), track, &device.at);
+        actions.push(Action::new(
+            "device.deleteParameterMap",
+            json!({ "track": track.0, "device": device.at.value(), "name": saved_name }),
+        ));
+    }
+
     let modified = match active {
         Some((_, saved)) => &device.mapped_dials != saved,
         None => device.mapped_dials != device.map_candidates,

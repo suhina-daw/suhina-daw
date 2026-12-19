@@ -914,6 +914,29 @@ impl Device {
         self.write_parameter_map_state(state)
     }
 
+    /// Deletes the named saved controller-dial configuration, releasing the active selection if
+    /// it named it. The current map stays as it is (becoming Custom when the deleted configuration
+    /// was active), and an empty map matching `default` clears the extension.
+    pub fn delete_parameter_map_config(&mut self, name: &str, default: &[String]) -> Result<(), &'static str> {
+        validate_parameter_map_name(name)?;
+        let mut state = self.parameter_map_state().ok_or("no parameter map configuration has that name")?;
+        let index = state
+            .configs
+            .iter()
+            .position(|(saved, _)| saved == name)
+            .ok_or("no parameter map configuration has that name")?;
+        state.configs.remove(index);
+        if state.active.as_deref() == Some(name) {
+            state.active = None;
+        }
+        if state.configs.is_empty() && state.active.is_none() && state.current == default {
+            self.clear_parameter_map();
+            Ok(())
+        } else {
+            self.write_parameter_map_state(state)
+        }
+    }
+
     /// Replaces the named saved configurations with those loaded from disk, keeping the device's
     /// current map and active selection when its configuration still exists. With no map yet and
     /// `configs` empty, does nothing; otherwise `default` becomes the current map.

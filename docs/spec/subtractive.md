@@ -281,29 +281,37 @@ parameter in either panel picks it and focuses the **Order** field, so typing a 
 moves the parameter to that controller position; **Mapped** enables or disables it (a re-enabled
 parameter joins the end, ready to be moved). The expanded header's configuration dropdown chooses
 **Default**, a saved configuration, or shows **Custom** for an unsaved mapping; the name field and
-**Save** button store the current mapping under a chosen name. Changing a mapped parameter
+**Save** button store the current mapping under a chosen name, and the **Delete** button removes
+the selected saved configuration from the device and the library file (keeping the current map as
+**Custom** if it was active, and disabled when no saved configuration is selected). Changing a
+mapped parameter
 activates **Save** and leaves the chosen configuration as saved until **Save** is pressed; with the
 name field empty, **Save** overrides the chosen configuration, while a typed name saves the
 mapping under that name. Up to 32 named configurations fit on one device. Saved configurations are written as
 JSON to `Parameter Maps/subtractive.json` under the library (`Documents/Suhina` by default):
 `{ "version": 1, "device": "subtractive", "maps": [{ "name": "Live", "parameters": [...] }] }`.
 They are loaded when a session or Subtractive device opens, so saved maps survive quitting and
-reopening Suhina or starting a new project. Loading and saving merge library and project
-configured with library entries winning same-name conflicts; project-only configurations
+Reopening Suhina or starting a new project. Loading and saving merge library and project
+configurations with library entries winning same-name conflicts; project-only configurations
 are kept, saving refuses to overwrite an invalid, malformed or unreadable file, to exceed 32
 merged configurations, to write more than 512 KiB, or to copy an unknown dial id from a project
-configuration into the library file. Undo and redo check that the library file still holds the
+configuration into the library file. Deleting a saved configuration removes it from the device
+and the library file; deleting an active configuration leaves its order as **Custom**, deleting a
+project-only configuration does not create a file, and deleting the last configuration leaves a
+valid empty configuration list (or clears the device map when its current order matches the
+default). Undo and redo check that the library file still holds the
 bytes the history step expects before writing; a step that would erase or overwrite another open
-project's later save of the same file is refused without moving the history step or the project.
-Selecting refreshes only the selected device. The enabled parameters, current configuration and a
-copy of the configurations are also stored with the device in its version 2
+project's later save or delete of the same file is refused without moving the history step or
+the project. Selecting refreshes only the selected device. The enabled parameters, current
+configuration and a copy of the configurations are also stored with the device in its version 2
 `suhina/parameter_map` extension, saved with the project and edited by `device.setParameterMap`,
-`device.saveParameterMap` and `device.selectParameterMap`. Those three metadata commands do not
+`device.saveParameterMap`, `device.deleteParameterMap` and `device.selectParameterMap`. Those
+four metadata commands do not
 rebuild the playing graph: controller readings and the library file update while the engine keeps
 its graph. The controller reading's `dials` follows the current map, and later sessions reopen the
-same configurations and selected order. Agents may not run `device.saveParameterMap` and are
-refused `edit.undo`/`edit.redo` when the next history step would change a library file; ordinary
-project undo and redo stay available. `Device::readouts` publishes output peaks, linear meter
+same configurations and selected order. Agents may not run `device.saveParameterMap` or
+`device.deleteParameterMap` and are refused `edit.undo`/`edit.redo` when the next history step
+would change a library file; ordinary project undo and redo stay available. `Device::readouts` publishes output peaks, linear meter
 values and active voice count for the compact panel's peak meter.
 
 ## Presets
@@ -326,8 +334,8 @@ shrink, Mono legato/glide and velocity restoration including identified overlaps
 sustain; voice-mode change releasability; MPE identified notes, expression, choke and retirement
 including zero-level layers; deterministic Variation offsets; LFO Amount zero and each LFO's On
 toggle silencing its routes; block-size independence; every sample rate from 8 kHz to 384 kHz;
-hostile input; allocation-free reset; parameter-map conflict, validation and agent restrictions;
-and a golden render pinned at 48 kHz. The registry's conformance suite runs on the device, and its
+hostile input; allocation-free reset; parameter-map conflict, validation, deletion and agent
+restrictions; and a golden render pinned at 48 kHz. The registry's conformance suite runs on the device, and its
 panel and controller dial order are checked for parameter coverage and bounds.
 
 ## Known differences and limits

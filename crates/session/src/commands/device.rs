@@ -477,6 +477,21 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "device.deleteParameterMap",
+        label: "Delete a saved controller-dial map configuration from a built-in device and the library file; the current map stays as Custom if the deleted configuration was active",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("name", ParamType::Text, "saved configuration name to delete; Default and Custom are reserved"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::delete_parameter_map_config,
+        policy: Policy {
+            agents: Agents::Denied("the user keeps their library's parameter map configurations"),
+            ..Policy::UNHEARD
+        },
+    },
+    CommandSpec {
         id: "device.selectParameterMap",
         label: "Choose a saved controller-dial map configuration for a built-in device, or restore the default panel order when name is omitted",
         params: &[

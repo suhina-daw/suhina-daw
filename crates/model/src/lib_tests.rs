@@ -607,4 +607,19 @@ fn a_devices_parameter_map_saves_selects_and_updates_named_configurations() {
     assert_eq!(state.configs, [("Disk".into(), vec!["volume".into(), "filter_freq".into()])]);
     assert_eq!(state.current, ["volume"]);
     assert_eq!(state.active, None, "an active configuration no longer saved is released");
+    // Deleting a configuration releases an active selection but keeps the current map; a map
+    // matching the default with no configurations left clears the extension.
+    assert!(device.delete_parameter_map_config("Missing", &default).is_err());
+    device.activate_parameter_map_config(Some("Disk"), &default).unwrap();
+    device.delete_parameter_map_config("Disk", &default).unwrap();
+    let state = device.parameter_map_state().unwrap();
+    assert_eq!(state.configs, []);
+    assert_eq!(state.active, None);
+    assert_eq!(state.current, ["volume", "filter_freq"], "the deleted active map stays as Custom");
+    device.activate_parameter_map_config(None, &default).unwrap();
+    assert_eq!(device.parameter_map(), None);
+    device.save_parameter_map_config("Live", &default).unwrap();
+    device.delete_parameter_map_config("Live", &default).unwrap();
+    assert_eq!(device.parameter_map(), None, "deleting the last configuration of the default map clears it");
+    assert!(device.delete_parameter_map_config("", &default).is_err());
 }
