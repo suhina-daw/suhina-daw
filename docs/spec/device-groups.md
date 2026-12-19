@@ -79,7 +79,12 @@ are smoothed over 20 ms, as the utility smooths its gains (ADR 0004 › 5).
 A group that is switched off (`enabled: false`) passes `x` through unchanged if it contains
 only effects. An instrument group produces silence and still consumes the track's notes,
 so switching it off cannot start an implicit instrument. Stored device states are retained
-for switching the group back on.
+for switching the group back on. The plug-ins inside keep their instances, not run, while the group is
+off, as a switched-off plug-in does: switched on again, each goes on with its own state and the
+values it was sent (only values changed meanwhile go to it), and its first block starts by
+releasing what it may still hold, as a switched-off plug-in's does
+([plugin hosting](plugin-hosting.md)), so a note that ended while the group was off does not
+sound on.
 
 ### Mute and solo
 
