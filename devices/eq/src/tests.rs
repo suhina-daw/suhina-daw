@@ -571,6 +571,57 @@ fn a_cut_or_notch_stays_static_whatever_its_mode() {
 }
 
 #[test]
+fn bypassed_audition_filters_start_from_silence_when_used_again() {
+    // A free detector's second low-pass runs, then is bypassed by the Band detector and
+    // enabled again: it must not resume the old low-pass state.
+    let mut settings = moving(3, 1.0, 1.0);
+    settings.extend([
+        a(3, param::DETECTOR, 1.0),
+        a(3, param::DETECT_LOW, 4_000.0),
+        a(3, param::DETECT_HIGH, 9_000.0),
+        (param::AUDITION, 3.0),
+        (param::AUDITION_KIND, 1.0),
+    ]);
+    let mut e = eq(&settings);
+    let mut s = sine(6_000.0, 0.5, 0.5, 4_410);
+    e.process(&ProcessContext::default(), &mut s);
+    let detector = param::band(2, param::DETECTOR);
+    e.set_param(detector, 0.0);
+    e.set_param(detector, 1.0);
+    let fresh = Svf::new(SvfCoefficients::lowpass(SR, 9_000.0, DEFAULT_Q));
+    assert_eq!(e.audition_filters[0][1], fresh);
+    assert_eq!(e.audition_filters[1][1], fresh);
+
+    // Delta's filter sections beyond the new type's count are cleared too: leaving a
+    // multi-section type and returning must not resume stale integrator state.
+    let mut settings = moving(9, 1.0, DEFAULT_Q); // Flat Tilt, Dynamic, delta auditioned
+    settings.extend([(param::AUDITION, 3.0), (param::AUDITION_KIND, 2.0)]);
+    let mut e = eq(&settings);
+    assert_eq!(e.delta_count, 4);
+    let mut charged = sine(1_000.0, 0.5, 0.5, 2_000);
+    e.process(&ProcessContext::default(), &mut charged);
+    let kind = param::band(2, param::TYPE);
+    e.set_param(kind, 2.0); // Bell: one section
+    let mut silence = vec![0.0f32; 2 * 2_000];
+    e.process(&ProcessContext::default(), &mut silence);
+    assert_eq!(e.delta_count, 1);
+    for side in &e.delta_filters {
+        for filter in side.iter().skip(1) {
+            assert_eq!(*filter, Svf::default(), "a disabled delta section keeps no state");
+        }
+    }
+    e.set_param(kind, 7.0); // Flat Tilt again: four sections
+    let mut silence = vec![0.0f32; 2 * 2_000];
+    e.process(&ProcessContext::default(), &mut silence);
+    assert_eq!(e.delta_count, 4);
+    for side in &e.delta_filters {
+        for filter in side.iter() {
+            assert_eq!(*filter, Svf::new(filter.coefficients()), "a re-enabled delta section starts from silence");
+        }
+    }
+}
+
+#[test]
 fn deleting_the_auditioned_band_fades_back_to_the_whole_eq() {
     let mut settings = single(3, 2.0, 12.0);
     settings.push((param::AUDITION, 3.0));

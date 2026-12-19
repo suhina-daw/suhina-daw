@@ -27,6 +27,34 @@ fn revision_one_matches_the_independent_analytical_reference_render() {
 }
 
 #[test]
+fn a_voice_stopped_by_retuning_leaves_no_stale_stolen_tail() {
+    for render_between in [false, true] {
+        let mut instrument = Instrument::with_rate(8_000.0).expect("made at 8 kHz");
+        instrument.reset();
+        instrument.event(NoteEvent::On { key: 104, velocity: 1.0 });
+        let mut block = [0.0f32; 2 * 128];
+        instrument.process(&ProcessContext::default(), &mut block);
+        let index = instrument
+            .voices
+            .iter()
+            .position(|voice| voice.last_output.abs() > 1e-6)
+            .expect("the high note has output");
+        assert!(instrument.voices[index].bank.is_active());
+        instrument.event(NoteEvent::PitchBend(1.0));
+        assert!(!instrument.voices[index].bank.is_active(), "two semitones stop note 104 at 8 kHz");
+        if render_between {
+            instrument.process(&ProcessContext::default(), &mut block);
+        }
+        instrument.event(NoteEvent::On { key: 60, velocity: 1.0 });
+        let voice = &instrument.voices[index];
+        assert_eq!(voice.key, 60, "the inactive voice is reused");
+        assert_eq!(voice.stolen_tail, 0.0, "render_between {render_between}");
+        assert_eq!(voice.stolen_fade.current(), 0.0);
+        assert_eq!(voice.last_output, 0.0);
+    }
+}
+
+#[test]
 fn modal_notes_are_audible_and_release_and_reset_are_exactly_silent() {
     let mut instrument = Instrument::new();
     instrument.event(NoteEvent::On { key: 60, velocity: 0.8 });

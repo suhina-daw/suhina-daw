@@ -87,6 +87,18 @@ pub(crate) fn usable_sample_rate(sample_rate: f64) -> f64 {
     if sample_rate.is_finite() && sample_rate >= 1_000.0 { sample_rate } else { 48_000.0 }
 }
 
+/// Highest rate filter coefficients are designed for: Suhina's devices run up to 384 kHz, and
+/// above that f64 cookbook terms like `1 - cos(w0)` cancel to zero. A higher finite rate uses
+/// the same 48 kHz fallback as an unusable one.
+pub(crate) const MAX_FILTER_SAMPLE_RATE: f64 = 384_000.0;
+
+/// A sample rate a filter formula can still resolve, or 48 kHz when the rate is unusable or
+/// above [`MAX_FILTER_SAMPLE_RATE`].
+pub(crate) fn filter_sample_rate(sample_rate: f64) -> f64 {
+    let rate = usable_sample_rate(sample_rate);
+    if rate > MAX_FILTER_SAMPLE_RATE { 48_000.0 } else { rate }
+}
+
 /// Filter state below this is set to zero, so a decaying tail never reaches subnormal numbers
 /// (which are slow on most CPUs).
 pub(crate) const DENORMAL_FLOOR: f64 = 1e-30;
