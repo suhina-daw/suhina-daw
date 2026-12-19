@@ -1212,10 +1212,13 @@ impl Projects {
     }
 
     /// Moves `paths` to the Trash for `device.deletePreset`: the system's, or the one
-    /// [`Projects::test_set_preset_trash`] gave.
-    pub(crate) fn trash_preset_paths(&self, paths: &[PathBuf]) -> Result<(), String> {
+    /// [`Projects::test_set_preset_trash`] gave. The returned handle puts them back if clearing
+    /// the library's records fails.
+    pub(crate) fn trash_preset_paths(&self, paths: &[PathBuf]) -> Result<crate::library::Trashed, String> {
         match self.browser.preset_trash {
-            Some(trash) => trash(paths),
+            Some(crate::library::PresetTrash::Simple(trash)) => trash(paths).map(|()| crate::library::Trashed::none()),
+            #[cfg(test)]
+            Some(crate::library::PresetTrash::Restorable(trash)) => trash(paths),
             None => crate::library::system_trash(paths),
         }
     }
@@ -1224,7 +1227,7 @@ impl Projects {
     /// one. Not `cfg(test)`: the integration tests in other crates reach it through the
     /// compiled lib.
     pub fn test_set_preset_trash(&mut self, trash: fn(&[PathBuf]) -> Result<(), String>) {
-        self.browser.preset_trash = Some(trash);
+        self.browser.preset_trash = Some(crate::library::PresetTrash::Simple(trash));
     }
 
     /// Lets the projects opened from now on read their audio wherever it is on a local disk, as

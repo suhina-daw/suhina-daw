@@ -787,52 +787,86 @@ pub fn user_presets(base: &Path) -> Vec<(&'static str, PathBuf, String)> {
 }
 
 /// Moves paths to the Trash; the system's own, or a stand-in in tests.
-pub(crate) type PresetTrash = fn(&[PathBuf]) -> Result<(), String>;
+pub(crate) enum PresetTrash {
+    /// A test stand-in that moves whole paths and refuses as a whole (no rollback handle).
+    Simple(fn(&[PathBuf]) -> Result<(), String>),
+    /// A test stand-in that returns the handle to put moved paths back.
+    #[cfg(test)]
+    Restorable(fn(&[PathBuf]) -> Result<Trashed, String>),
+}
+
+/// What a successful move to the Trash can put back if a later step fails.
+pub(crate) struct Trashed {
+    undo: Option<Box<dyn FnOnce() -> Result<(), String>>>,
+}
+
+impl Trashed {
+    fn new(undo: impl FnOnce() -> Result<(), String> + 'static) -> Self {
+        Self { undo: Some(Box::new(undo)) }
+    }
+
+    pub(crate) fn none() -> Self {
+        Self { undo: None }
+    }
+
+    /// Puts the moved paths back where they were, used when metadata cleanup fails after it.
+    pub(crate) fn put_back(mut self) -> Result<(), String> {
+        match self.undo.take() {
+            Some(undo) => undo(),
+            None => Ok(()),
+        }
+    }
+}
+
+fn put_back_all<T>(moved: Vec<T>, mut restore: impl FnMut(T) -> Result<(), String>) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for token in moved.into_iter().rev() {
+        if let Err(error) = restore(token) {
+            errors.push(error);
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+}
 
 /// Moves every path to the Trash, putting back the ones already moved if a later one fails, so
-/// a failure leaves the whole set where it was. `restore` is given the token `trash` returned.
+/// a failure leaves the whole set where it was. On success returns the tokens for a later
+/// rollback. `restore` is given the token `trash` returned.
 fn trash_with_rollback<T>(
     paths: &[PathBuf],
     mut trash: impl FnMut(&Path) -> Result<T, String>,
     mut restore: impl FnMut(T) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<Vec<T>, String> {
     let mut moved = Vec::new();
     for path in paths {
         match trash(path) {
             Ok(token) => moved.push(token),
             Err(error) => {
-                let mut restore_errors = Vec::new();
-                for token in moved.into_iter().rev() {
-                    if let Err(error) = restore(token) {
-                        restore_errors.push(error);
+                return Err(match put_back_all(moved, &mut restore) {
+                    Ok(()) => error,
+                    Err(restore) => {
+                        format!("{error}; could not put back what had moved to the Trash: {restore}")
                     }
-                }
-                return Err(if restore_errors.is_empty() {
-                    error
-                } else {
-                    format!("{error}; could not put back what had moved to the Trash: {}", restore_errors.join("; "))
                 });
             }
         }
     }
-    Ok(())
+    Ok(moved)
 }
 
 /// Moves `paths` to the system's Trash (Recycle Bin on Windows, the freedesktop trash on Linux).
 /// On macOS through the system's file manager call, as removing a theme does
 /// (`apps/suhina/src/theme_files.rs`).
 #[cfg(target_os = "macos")]
-pub(crate) fn system_trash(paths: &[PathBuf]) -> Result<(), String> {
+pub(crate) fn system_trash(paths: &[PathBuf]) -> Result<Trashed, String> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
-    let manager = NSFileManager::defaultManager();
-    trash_with_rollback(
+    let moved = trash_with_rollback(
         paths,
         |path| {
             let text = path.to_str().ok_or_else(|| format!("{}: the path is not valid UTF-8", path.display()))?;
             let name = NSString::from_str(text);
             let url = NSURL::fileURLWithPath(&name);
             let mut trashed = None;
-            manager
+            NSFileManager::defaultManager()
                 .trashItemAtURL_resultingItemURL_error(&url, Some(&mut trashed))
                 .map_err(|error| format!("{} could not be moved to the Trash: {error}", path.display()))?;
             let trashed = trashed.ok_or_else(|| {
@@ -840,40 +874,185 @@ pub(crate) fn system_trash(paths: &[PathBuf]) -> Result<(), String> {
             })?;
             Ok((url, trashed))
         },
-        |(original, trashed)| manager.moveItemAtURL_toURL_error(&trashed, &original).map_err(|error| error.to_string()),
-    )
+        |(original, trashed)| {
+            NSFileManager::defaultManager()
+                .moveItemAtURL_toURL_error(&trashed, &original)
+                .map_err(|error| error.to_string())
+        },
+    )?;
+    Ok(Trashed::new(move || {
+        let manager = NSFileManager::defaultManager();
+        put_back_all(moved, |(original, trashed)| {
+            manager.moveItemAtURL_toURL_error(&trashed, &original).map_err(|error| error.to_string())
+        })
+    }))
+}
+
+#[cfg(any(
+    target_os = "windows",
+    all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))
+))]
+fn trash_key(path: &Path) -> Result<(PathBuf, std::ffi::OsString), String> {
+    let parent = path.parent().ok_or_else(|| format!("{} has no parent folder", path.display()))?;
+    let name = path.file_name().ok_or_else(|| format!("{} has no name", path.display()))?;
+    let parent = parent.canonicalize().map_err(|error| format!("{}: {error}", parent.display()))?;
+    Ok((parent, name.to_os_string()))
+}
+
+#[cfg(any(
+    target_os = "windows",
+    all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))
+))]
+fn same_parent(original: &Path, canonical: &Path) -> bool {
+    std::fs::canonicalize(original).map_or_else(|_| original == canonical, |original| original == canonical)
+}
+
+#[cfg(any(
+    target_os = "windows",
+    all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))
+))]
+fn restore_trash_key(
+    key: (PathBuf, std::ffi::OsString),
+    before: &std::collections::HashSet<std::ffi::OsString>,
+) -> Result<(), String> {
+    let (canonical_parent, name) = key;
+    let items = trash::os_limited::list().map_err(|error| error.to_string())?;
+    let item = items
+        .into_iter()
+        .find(|item| {
+            !before.contains(&item.id)
+                && item.name.as_os_str() == name.as_os_str()
+                && same_parent(&item.original_parent, &canonical_parent)
+        })
+        .ok_or_else(|| format!("{} was not found in the Trash", canonical_parent.join(name.as_os_str()).display()))?;
+    restore_trash_item(item)
+}
+
+#[cfg(target_os = "windows")]
+fn restore_trash_item(item: trash::TrashItem) -> Result<(), String> {
+    trash::os_limited::restore_all([item]).map_err(|error| error.to_string())
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+fn restore_trash_item(item: trash::TrashItem) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let info = PathBuf::from(item.id.clone());
+    let trash_root =
+        info.parent().and_then(Path::parent).ok_or_else(|| format!("{}: not a Trash info file", info.display()))?;
+    let file_name = info.file_stem().ok_or_else(|| format!("{}: no Trash file name", info.display()))?;
+    let trashed = trash_root.join("files").join(file_name);
+    let canonical_parent = item.original_parent.clone();
+    std::fs::create_dir_all(&canonical_parent).map_err(|error| format!("{}: {error}", canonical_parent.display()))?;
+    let same_fs = match (std::fs::symlink_metadata(&trashed), std::fs::metadata(&canonical_parent)) {
+        (Ok(trashed), Ok(parent)) => trashed.dev() == parent.dev(),
+        (Err(error), _) => return Err(format!("{}: {error}", trashed.display())),
+        (_, Err(error)) => return Err(format!("{}: {error}", canonical_parent.display())),
+    };
+    if same_fs {
+        return trash::os_limited::restore_all([item]).map_err(|error| error.to_string());
+    }
+    let original = item.original_path();
+    if std::fs::symlink_metadata(&original).is_ok() {
+        return Err(format!("{} already exists", original.display()));
+    }
+    let staging = restore_staging_path(&canonical_parent);
+    let result = (|| -> Result<(), String> {
+        copy_restored_tree(&trashed, &staging)?;
+        std::fs::rename(&staging, &original).map_err(|error| format!("{}: {error}", original.display()))?;
+        remove_trash_source(&trashed)?;
+        std::fs::remove_file(&info).map_err(|error| format!("{}: {error}", info.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = remove_trash_source(&staging);
+    }
+    result
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+fn restore_staging_path(parent: &Path) -> PathBuf {
+    for attempt in 0..1000 {
+        let path = parent.join(format!(".suhina-restore-{}-{attempt}", std::process::id()));
+        if std::fs::symlink_metadata(&path).is_err() {
+            return path;
+        }
+    }
+    parent.join(format!(".suhina-restore-{}", std::process::id()))
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+fn copy_restored_tree(from: &Path, to: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(from).map_err(|error| format!("{}: {error}", from.display()))?;
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        let target = std::fs::read_link(from).map_err(|error| format!("{}: {error}", from.display()))?;
+        return std::os::unix::fs::symlink(&target, to).map_err(|error| format!("{}: {error}", to.display()));
+    }
+    if kind.is_dir() {
+        std::fs::create_dir(to).map_err(|error| format!("{}: {error}", to.display()))?;
+        let entries = std::fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("{}: {error}", from.display()))?;
+            copy_restored_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        std::fs::set_permissions(to, meta.permissions()).map_err(|error| format!("{}: {error}", to.display()))?;
+        return Ok(());
+    }
+    if kind.is_file() {
+        std::fs::copy(from, to).map_err(|error| format!("{}: {error}", to.display()))?;
+        std::fs::set_permissions(to, meta.permissions()).map_err(|error| format!("{}: {error}", to.display()))?;
+        return Ok(());
+    }
+    Err(format!("{}: an unknown kind of file cannot be restored", from.display()))
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+fn remove_trash_source(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if meta.is_dir() {
+        std::fs::remove_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))
+    } else {
+        std::fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))
+    }
 }
 
 /// Moves `paths` to the system's Trash (Recycle Bin on Windows, the freedesktop trash on Linux),
-/// putting back what moved if a later path fails.
+/// putting back what moved if a later path fails, and returning a handle that can put them back
+/// if metadata cleanup fails later.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn system_trash(paths: &[PathBuf]) -> Result<(), String> {
+pub(crate) fn system_trash(paths: &[PathBuf]) -> Result<Trashed, String> {
     let context = trash::TrashContext::default();
-    #[cfg(any(target_os = "windows", all(unix, not(target_os = "ios"), not(target_os = "android"))))]
+    #[cfg(any(
+        target_os = "windows",
+        all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))
+    ))]
     {
         let before: std::collections::HashSet<_> =
             trash::os_limited::list().map_err(|error| error.to_string())?.into_iter().map(|item| item.id).collect();
-        trash_with_rollback(
-            paths,
-            |path| {
-                context
-                    .delete(path)
-                    .map_err(|error| format!("{} could not be moved to the Trash: {error}", path.display()))?;
-                Ok(path.to_path_buf())
-            },
-            |path| {
-                let items = trash::os_limited::list().map_err(|error| error.to_string())?;
-                let item = items
-                    .into_iter()
-                    .find(|item| !before.contains(&item.id) && item.original_path() == path)
-                    .ok_or_else(|| format!("{} was not found in the Trash", path.display()))?;
-                trash::os_limited::restore_all([item]).map_err(|error| error.to_string())
-            },
-        )
+        let moved = {
+            let restore_before = &before;
+            trash_with_rollback(
+                paths,
+                |path| {
+                    let key = trash_key(path)?;
+                    context
+                        .delete(path)
+                        .map_err(|error| format!("{} could not be moved to the Trash: {error}", path.display()))?;
+                    Ok(key)
+                },
+                |key| restore_trash_key(key, restore_before),
+            )?
+        };
+        Ok(Trashed::new(move || put_back_all(moved, |key| restore_trash_key(key, &before))))
     }
-    #[cfg(not(any(target_os = "windows", all(unix, not(target_os = "ios"), not(target_os = "android")))))]
+    #[cfg(not(any(
+        target_os = "windows",
+        all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))
+    )))]
     {
-        context.delete_all(paths.iter()).map_err(|error| error.to_string())
+        context.delete_all(paths.iter()).map_err(|error| error.to_string())?;
+        Ok(Trashed::none())
     }
 }
 
@@ -898,8 +1077,19 @@ fn delete_preset(projects: &mut Projects, params: &Value) -> Result<Value, Comma
         paths.push(preset.assets.clone());
         preset.assets.display().to_string()
     });
-    projects.trash_preset_paths(&paths).map_err(CommandError::new)?;
-    projects.file_library_mut().forget(&preset.path).map_err(CommandError::new)?;
+    let undo = projects.trash_preset_paths(&paths).map_err(CommandError::new)?;
+    if let Err(message) = projects.file_library_mut().forget(&preset.path) {
+        return match undo.put_back() {
+            Ok(()) => Err(message.into()),
+            Err(restore) => Err(format!("{message}; could not put the preset back from the Trash: {restore}").into()),
+        };
+    }
+    let library = projects.file_library_mut();
+    let roots: Vec<PathBuf> =
+        library.folders().into_iter().map(|folder| folder.path).filter(|root| preset.path.starts_with(root)).collect();
+    for root in roots {
+        library.refresh(Some(&root)).map_err(CommandError::new)?;
+    }
     Ok(json!({
         "preset": preset_path,
         "name": preset.name,
@@ -1781,6 +1971,62 @@ pub(crate) fn set_section_open(projects: &mut Projects, params: &Value) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Trash stand-in that moves files to a sibling `.fake-trash` folder and returns the
+    /// handle to move them back.
+    fn fake_restorable_trash(paths: &[PathBuf]) -> Result<Trashed, String> {
+        let parent = paths.first().and_then(|path| path.parent()).ok_or("there are no paths to trash")?.to_path_buf();
+        let stash = parent.join(".fake-trash");
+        std::fs::create_dir_all(&stash).map_err(|error| error.to_string())?;
+        let mut moved = Vec::new();
+        for path in paths {
+            let name = path.file_name().ok_or("a path has no name")?;
+            let to = stash.join(name);
+            std::fs::rename(path, &to).map_err(|error| error.to_string())?;
+            moved.push((path.clone(), to));
+        }
+        Ok(Trashed::new(move || {
+            for (from, to) in moved.into_iter().rev() {
+                std::fs::rename(&to, &from).map_err(|error| error.to_string())?;
+            }
+            let _ = std::fs::remove_dir(&stash);
+            Ok(())
+        }))
+    }
+
+    /// If clearing the library's records fails after the Trash move, the preset and its assets
+    /// go back and the records stay so the deletion can be retried.
+    #[test]
+    fn a_failed_library_save_puts_the_preset_and_assets_back() {
+        let dir = std::env::temp_dir().join(format!("suhina-delete-preset-save-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let preset_folder = dir.join("Presets/utility");
+        let preset = preset_folder.join("Check.utility.preset.suhina");
+        let assets = preset_folder.join("Check.assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(&preset, b"preset").unwrap();
+        std::fs::write(assets.join("source.wav"), b"source").unwrap();
+        let settings = dir.join("settings");
+        let mut projects = Projects::new();
+        projects.set_file_library(Library::new(Some(settings.clone())));
+        projects.set_library_base(dir.clone());
+        projects.browser.preset_trash = Some(PresetTrash::Restorable(fake_restorable_trash));
+        let key = preset.display().to_string();
+        projects.execute("library.pin", &json!({ "item": &key })).unwrap();
+        let blocked = settings.join("browser.json.saving");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let error = projects.execute("device.deletePreset", &json!({ "preset": &key })).unwrap_err();
+        assert!(error.message().contains("could not save"), "{}", error.message());
+        assert_eq!(std::fs::read(&preset).unwrap(), b"preset", "the preset is back where it was");
+        assert_eq!(std::fs::read(assets.join("source.wav")).unwrap(), b"source", "the assets stay");
+        assert!(!preset_folder.join(".fake-trash").exists(), "the Trash kept nothing of it");
+        assert!(projects.file_library_mut().pinned().contains(&key), "the pin stays for the retry");
+        std::fs::remove_dir(&blocked).unwrap();
+        projects.execute("device.deletePreset", &json!({ "preset": &key })).unwrap();
+        assert!(!preset.exists() && !assets.exists());
+        assert!(projects.file_library_mut().pinned().is_empty(), "the retry clears the pin");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_failed_trash_puts_back_what_already_moved() {

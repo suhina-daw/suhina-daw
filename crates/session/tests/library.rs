@@ -93,10 +93,14 @@ fn a_user_preset_is_deleted_with_its_browser_records() {
     let saved = run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Home Squeeze" })).unwrap();
     let path = PathBuf::from(saved["preset"].as_str().unwrap());
     let key = path.display().to_string();
+    // If the Presets folder was added to the browser, its folder index is refreshed too.
+    run(&mut p, "library.addFolder", json!({ "folder": path.parent().unwrap().display().to_string() })).unwrap();
     run(&mut p, "library.pin", json!({ "item": key })).unwrap();
     run(&mut p, "library.setTag", json!({ "name": "Fav", "color": "#336699" })).unwrap();
     run(&mut p, "library.tag", json!({ "item": key, "tag": "Fav", "on": true })).unwrap();
     p.file_library_mut().record(Group::Presets, &key).unwrap();
+    let found = run(&mut p, "library.search", json!({ "text": "Home Squeeze", "category": "presets" })).unwrap();
+    assert!(names(&found).iter().any(|n| n == "Home Squeeze"), "the added folder's index lists it: {found}");
     let before = p.get(p.active().unwrap()).unwrap().project().clone();
 
     let all = run(&mut p, "command.list", json!({})).unwrap();

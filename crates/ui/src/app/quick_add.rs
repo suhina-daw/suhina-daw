@@ -388,6 +388,13 @@ impl App {
         let Some(palette) = self.quick_add.as_mut() else { return };
         // Only what the format buttons keep; the lit row counts among those.
         let listed: Vec<usize> = (0..palette.found.len()).filter(|&i| filter.keeps(&palette.found[i])).collect();
+        let armed_gone = match palette.delete_confirm.as_deref() {
+            Some(key) => !listed.iter().any(|&i| palette.found.get(i).is_some_and(|found| found.item.key() == key)),
+            None => false,
+        };
+        if armed_gone {
+            palette.delete_confirm = None;
+        }
         palette.picked = floating_list::step(palette.picked, listed.len(), down, up);
         let rows: Vec<floating_list::Row> = listed
             .iter()
@@ -494,6 +501,12 @@ impl App {
                     let name = reply["name"].as_str().map(str::to_owned).unwrap_or_else(|| key.clone());
                     self.status = Status::Done(format!("Moved preset {name} to the Trash"));
                     self.browser.relist();
+                    // A search prepared before the deletion still holds the preset: end it and
+                    // search again so its older answer cannot bring the row back.
+                    if let Some((cancel, _)) = palette.job.take() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    palette.searched = None;
                     palette.found.retain(|found| found.item.key() != key);
                     palette.picked = palette.picked.min(palette.found.len().saturating_sub(1));
                 }
@@ -510,8 +523,12 @@ impl App {
         }
         // Keep the keyboard in the field while it is open.
         ctx.memory_mut(|m| m.request_focus(field_id));
-        let clicked_outside =
-            ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.rect.contains(p)));
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !shown.rect.contains(p) && !shown.menu_rect.is_some_and(|menu| menu.contains(p)))
+        });
         let chosen = shown.clicked.or_else(|| enter.then_some(palette.picked).filter(|_| !rows.is_empty()));
         if let Some(place) = chosen.and_then(|place| listed.get(place).copied()) {
             let Some(palette) = self.quick_add.take() else { return };
