@@ -401,6 +401,9 @@ pub struct Session {
     /// reading (`docs/spec/missing-files.md` › Project file boundaries).
     imported_media: Vec<PathBuf>,
     history: history::History,
+    /// Files an editing command wrote outside the project, waiting to join its undo step once
+    /// the command has passed validation and commit.
+    pending_disk_changes: Vec<history::DiskChange>,
     clipboards: clipboards::Clipboards,
     /// How long the fades of a part comped from a take are, in milliseconds (Settings ›
     /// Arrangement › Take lanes, #1078): the crossfade where it meets a part of another take.
@@ -509,6 +512,7 @@ impl Session {
             source: None,
             imported_media: Vec::new(),
             history: history::History::default(),
+            pending_disk_changes: Vec::new(),
             clipboards: clipboards::Clipboards::default(),
             take_crossfade_ms: Project::COMP_CROSSFADE_MS,
             one_new_track_color: false,
@@ -556,11 +560,18 @@ impl Session {
         let keyed = |path: &str| std::path::Path::new(path).is_absolute() || path.starts_with("builtin:");
         self.device_files.notes.retain(|path, _| keyed(path));
         self.device_files.assets.entries.retain(|path, _| keyed(path.as_ref()));
+        crate::devices::sync_parameter_maps(self);
     }
 
     /// The library's root, when it was set ([`Session::set_library_base`]).
     pub fn library_base(&self) -> Option<&Path> {
         self.library_base.as_deref()
+    }
+
+    /// Stages a library-file change for an editing command; [`Session::execute`] writes it only
+    /// after the project edit passes validation, and attaches it to the undo step.
+    pub(crate) fn stage_disk_change(&mut self, change: history::DiskChange) {
+        self.pending_disk_changes.push(change);
     }
 
     /// Takes the window actions a command asked for, for the window to run this frame.
@@ -1976,6 +1987,17 @@ impl Session {
         !self.history.redo.is_empty()
     }
 
+    /// The library file the next undo would change, if any. Agents use this to keep the user's
+    /// library files out of their reach, since those steps are refused to them.
+    pub fn undo_disk_file(&self) -> Option<&Path> {
+        self.history.undo.last()?.disk.first().map(|change| change.path.as_path())
+    }
+
+    /// The library file the next redo would change, if any.
+    pub fn redo_disk_file(&self) -> Option<&Path> {
+        self.history.redo.last()?.disk.first().map(|change| change.path.as_path())
+    }
+
     /// How many steps an undo can go back now, and how many undo steps were ever made: with both,
     /// the window keeps a step of its own beside each of the session's, to bring back with an
     /// undo what a step changed in the view (a range moved onto its copy, #1322). At
@@ -2423,31 +2445,45 @@ impl Session {
     }
 
     fn push_undo(&mut self, before: Project) {
+        self.push_undo_with_disk(before, Vec::new());
+    }
+
+    fn push_undo_with_disk(&mut self, before: Project, disk: Vec<history::DiskChange>) {
         self.history.gesture = None;
         if self.history.undo.len() >= MAX_UNDO {
             self.history.undo.remove(0);
         }
-        self.history.undo.push(before);
+        self.history.undo.push(history::Step { project: before, disk });
         self.history.redo.clear();
         self.history.made = self.history.made.wrapping_add(1);
     }
 
-    fn undo(&mut self) -> bool {
-        let Some(previous) = self.history.undo.pop() else { return false };
-        let undone = std::mem::replace(&mut self.project, previous);
+    fn undo(&mut self) -> Result<bool, CommandError> {
+        let Some(previous) = self.history.undo.pop() else { return Ok(false) };
+        if let Err(error) = history::apply_disk_changes(&previous.disk, false) {
+            self.history.undo.push(previous);
+            return Err(CommandError::new(error));
+        }
+        let history::Step { project: previous_project, disk } = previous;
+        let undone = std::mem::replace(&mut self.project, previous_project);
         self.keep_counter(&undone);
-        self.history.redo.push(undone);
+        self.history.redo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
-        true
+        Ok(true)
     }
 
-    fn redo(&mut self) -> bool {
-        let Some(next) = self.history.redo.pop() else { return false };
-        let undone = std::mem::replace(&mut self.project, next);
+    fn redo(&mut self) -> Result<bool, CommandError> {
+        let Some(next) = self.history.redo.pop() else { return Ok(false) };
+        if let Err(error) = history::apply_disk_changes(&next.disk, true) {
+            self.history.redo.push(next);
+            return Err(CommandError::new(error));
+        }
+        let history::Step { project: next_project, disk } = next;
+        let undone = std::mem::replace(&mut self.project, next_project);
         self.keep_counter(&undone);
-        self.history.undo.push(undone);
+        self.history.undo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
-        true
+        Ok(true)
     }
 
     /// Keeps the id counter of the project an undo or redo stepped away from: an id handed out

@@ -1495,6 +1495,7 @@ fn device_panel(
             .on_hover_text(&label);
         if response.clicked() {
             if open {
+                crate::detail::device_mapping::exit(ui.ctx(), track, &device.at);
                 close_expanded(ui.ctx());
             } else {
                 open_expanded(ui.ctx(), track, device.at.clone());
@@ -1507,6 +1508,12 @@ fn device_panel(
             painter.line_segment([corner, corner + Vec2::new(4.0 * x, 0.0)], egui::Stroke::new(1.2, ink));
             painter.line_segment([corner, corner + Vec2::new(0.0, 4.0 * y)], egui::Stroke::new(1.2, ink));
         }
+    }
+    let expanded_here = expanded(ui.ctx()).is_some_and(|(t, at)| t == track && at == device.at);
+    if !device.map_candidates.is_empty() && !expanded_here {
+        let button =
+            crate::detail::device_mapping::launch_button(ui, painter, kind_right, header.center().y, track, device);
+        kind_right = button.left() - 4.0;
     }
     // A device that reads a key (sidechain) has a Sidechain button beside its X, and a chevron
     // beside that with the same choices as Sidechain in its menu (`docs/spec/sidechain.md` ›
@@ -1580,12 +1587,20 @@ fn device_panel(
     }
     let kind_width = widgets::text_width(ui, &device.kind, theme::ui_font(theme::TEXT_TINY));
     // What a canvas's device widgets read: the device's own state (its name, whether it
-    // runs, the file it is set) and, for a file-backing device, the folders' lists.
+    // runs, the file it is set) and, for a file-backing device, the folders' lists. While
+    // parameter mapping is on, the compact panel mirrors the expanded map overlay in a darker accent.
+    let mapping_active =
+        !device.map_candidates.is_empty() && crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at);
     let state = crate::detail::device_widgets::PanelState {
         name: device.name.clone(),
         enabled: device.enabled,
         file: device.file.as_deref().unwrap_or(""),
         lists: Some(nam),
+        mapping: mapping_active.then_some(crate::detail::device_widgets::DeviceMapping {
+            candidates: &device.map_candidates,
+            mapped: &device.mapped_dials,
+            compact: true,
+        }),
     };
     // The header's controls are the device's, not inside its header element.
     drop(header_el);

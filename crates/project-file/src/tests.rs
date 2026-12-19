@@ -1584,6 +1584,9 @@ fn every_feature() -> Project {
     sample_edits.push(2);
     sample_edits.extend_from_slice(&1i64.to_le_bytes());
     project.channels[0].devices[0].set_sample_edit_data(sample_edits).unwrap();
+    // Version 26: a built-in device's controller-dial parameter map extension.
+    project.channels[0].devices[0].set_parameter_map(&["volume".into(), "filter_freq".into()]).unwrap();
+    project.channels[0].devices[0].save_parameter_map_config("Live", &["filter_freq".into(), "volume".into()]).unwrap();
     // Version 11: a clip's own swing (#1221).
     project.arrangement.lanes[0].clips[0].swing = ClipSwing { amount: 0.6, own: true };
     // Version 13: a note's velocity range (#1282).
@@ -1754,6 +1757,14 @@ fn a_file_of_every_version_reads() {
             for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
                 if let LaneData::Notes(notes) = &mut lane.data {
                     notes.iter_mut().for_each(|n| n.expression = None);
+                }
+            }
+        }
+        if version < 26 {
+            // A device's controller-dial map extension came with version 26 (#1878).
+            for channel in &mut expected.channels {
+                for device in &mut channel.devices {
+                    device.clear_parameter_map();
                 }
             }
         }
@@ -2299,6 +2310,7 @@ fn a_project_without_curves_writes_what_version_24_wrote() {
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
+    project.channels[0].devices[0].clear_parameter_map();
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
     let v24 = std::fs::read_to_string(version_file(24)).unwrap().replace("\r\n", "\n");
     assert!(written == v24, "a project without curves writes something else than version 24 did");

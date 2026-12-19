@@ -1268,6 +1268,380 @@ fn envelope(
     }
 }
 
+/// Draws a theme-aware dark scope surface and returns its inner field.
+fn scope_surface(
+    painter: &egui::Painter,
+    bounds: Rect,
+    tokens: &Tokens,
+    style: Option<&crate::kit::element::Computed>,
+) -> Option<Rect> {
+    if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        return None;
+    }
+    let palette = styled_palette(widget_palette(), style);
+    painter.rect_filled(bounds, 3.0, tokens.color([3, 0, 1, 255]));
+    painter.rect_stroke(bounds, 3.0, Stroke::new(1.0, color(palette.border)), egui::StrokeKind::Inside);
+    let field = bounds.shrink(3.0);
+    (field.width() > 1.0 && field.height() > 1.0).then_some(field)
+}
+
+fn oscillator_waveform(p: &GraphParameter) -> suhina_dsp::oscillator::Waveform {
+    use suhina_dsp::oscillator::Waveform;
+    let index = p.value.round().max(0.0) as usize;
+    let by_name = p.ui.options.get(index).and_then(|label| {
+        Some(match label.to_ascii_lowercase().as_str() {
+            "sine" => Waveform::Sine,
+            "triangle" => Waveform::Triangle,
+            "shark tooth" => Waveform::SharkTooth,
+            "saturated" => Waveform::Saturated,
+            "saw" => Waveform::Saw,
+            "pulse" => Waveform::Pulse,
+            "rectangle" => Waveform::Rectangle,
+            _ => return None,
+        })
+    });
+    by_name.unwrap_or_else(|| {
+        if p.max >= 6.0 {
+            Waveform::osc1(index).unwrap_or(Waveform::Sine)
+        } else {
+            Waveform::osc2(index).unwrap_or(Waveform::Sine)
+        }
+    })
+}
+
+fn scope_parameter<'a>(parameters: &'a [GraphParameter], id: &str) -> Option<&'a GraphParameter> {
+    parameters.iter().find(|p| p.id == id)
+}
+
+/// Two cycles of an oscillator waveform for a scope. `dt` is zero (the ideal edge) because
+/// PolyBLEP's edge samples sit halfway between the two levels and a plotted line renders them as
+/// a one-sample spike at every discontinuity.
+fn oscillator_preview(waveform: suhina_dsp::oscillator::Waveform, shape: f64, samples: usize) -> Vec<f64> {
+    let cycles = 2.0;
+    let samples = samples.max(1);
+    (0..=samples)
+        .map(|i| {
+            let t = i as f64 / samples as f64;
+            suhina_dsp::oscillator::sample(waveform, t * cycles, shape, 0.0)
+        })
+        .collect()
+}
+
+fn oscillator_scope(
+    painter: &egui::Painter,
+    bounds: Rect,
+    wave: &str,
+    shape: Option<&str>,
+    parameters: &[GraphParameter],
+    tokens: &Tokens,
+    style: Option<&crate::kit::element::Computed>,
+) {
+    let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
+    let Some(wave) = scope_parameter(parameters, wave) else { return };
+    let waveform = oscillator_waveform(wave);
+    let shape_value = shape.and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value.clamp(0.0, 1.0));
+    let mid = field.center().y;
+    painter.line_segment(
+        [Pos2::new(field.left(), mid), Pos2::new(field.right(), mid)],
+        Stroke::new(1.0, color([3, 1, 4, 80])),
+    );
+    let values = oscillator_preview(waveform, shape_value, 160);
+    let amplitude = field.height() * 0.42;
+    let points: Vec<Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let t = i as f32 / (values.len() - 1) as f32;
+            Pos2::new(field.left() + t * field.width(), mid - *value as f32 * amplitude)
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 2, 240]))));
+}
+
+fn mix_gain(db: f64) -> f64 {
+    let db = if db.is_finite() { db.clamp(-80.0, 12.0) } else { -80.0 };
+    10f64.powf(db / 20.0)
+}
+
+/// Deterministic white noise for a mix scope sample, in -1..=1.
+fn mix_noise_sample(index: usize) -> f64 {
+    let mut x = (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0xD1B5_4A32_D192_ED03);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    ((x >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+}
+
+/// The summed oscillator mix sampled over two cycles of the first source, clamped to -1..=1.
+fn oscillator_mix_preview(
+    sources: &[OscillatorMixSource],
+    noise: Option<&NoiseMixSource>,
+    parameters: &[GraphParameter],
+    samples: usize,
+) -> Vec<f64> {
+    let cycles = 2.0;
+    let samples = samples.max(1);
+    let enabled = |id: &Option<String>| {
+        id.as_deref().and_then(|id| scope_parameter(parameters, id)).is_none_or(|p| p.value >= 0.5)
+    };
+    let pitch = |source: &OscillatorMixSource| {
+        let octave = source.octave.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value);
+        let detune = source.detune.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value);
+        octave + detune / 12.0
+    };
+    let reference = sources.first().map(pitch).unwrap_or(0.0);
+    let active: Vec<_> = sources
+        .iter()
+        .filter_map(|source| {
+            if !enabled(&source.enabled) {
+                return None;
+            }
+            let wave = oscillator_waveform(scope_parameter(parameters, &source.wave)?);
+            let shape = source
+                .shape
+                .as_deref()
+                .and_then(|id| scope_parameter(parameters, id))
+                .map_or(0.0, |p| p.value.clamp(0.0, 1.0));
+            let gain = scope_parameter(parameters, &source.gain).map_or(0.0, |p| mix_gain(p.value));
+            let ratio = 2f64.powf(pitch(source) - reference);
+            Some((wave, shape, gain, ratio))
+        })
+        .collect();
+    let noise_gain = noise.filter(|noise| enabled(&noise.enabled)).and_then(|noise| {
+        let gain = scope_parameter(parameters, &noise.gain).map_or(0.0, |p| mix_gain(p.value));
+        (gain > 0.0).then_some(gain)
+    });
+    (0..=samples)
+        .map(|i| {
+            let t = i as f64 / samples as f64;
+            let mut sum = 0.0;
+            for &(waveform, shape, gain, ratio) in &active {
+                sum += gain * suhina_dsp::oscillator::sample(waveform, t * cycles * ratio, shape, 0.0);
+            }
+            if let Some(gain) = noise_gain {
+                sum += gain * mix_noise_sample(i);
+            }
+            sum.clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn oscillator_mix_scope(
+    painter: &egui::Painter,
+    bounds: Rect,
+    sources: &[OscillatorMixSource],
+    noise: Option<&NoiseMixSource>,
+    parameters: &[GraphParameter],
+    tokens: &Tokens,
+    style: Option<&crate::kit::element::Computed>,
+) {
+    let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
+    let mid = field.center().y;
+    painter.line_segment(
+        [Pos2::new(field.left(), mid), Pos2::new(field.right(), mid)],
+        Stroke::new(1.0, color([3, 1, 4, 80])),
+    );
+    let values = oscillator_mix_preview(sources, noise, parameters, 160);
+    let amplitude = field.height() * 0.42;
+    let points: Vec<Pos2> = values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let t = i as f32 / (values.len() - 1) as f32;
+            Pos2::new(field.left() + t * field.width(), mid - *value as f32 * amplitude)
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 2, 240]))));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn modulation_scope(
+    painter: &egui::Painter,
+    bounds: Rect,
+    shape: &str,
+    amount: Option<&str>,
+    enabled: Option<&str>,
+    parameters: &[GraphParameter],
+    tokens: &Tokens,
+    style: Option<&crate::kit::element::Computed>,
+) {
+    let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
+    let Some(shape_param) = scope_parameter(parameters, shape) else { return };
+    let index = shape_param.value.round().max(0.0) as usize;
+    let wave = suhina_dsp::lfo::ModShape::from_index(index).unwrap_or(suhina_dsp::lfo::ModShape::Sine);
+    let on = enabled.and_then(|id| scope_parameter(parameters, id)).is_none_or(|p| p.value >= 0.5);
+    let level = if on {
+        amount.and_then(|id| scope_parameter(parameters, id)).map_or(1.0, |p| p.value.clamp(0.0, 1.0))
+    } else {
+        0.0
+    };
+    let mid = field.center().y;
+    painter.line_segment(
+        [Pos2::new(field.left(), mid), Pos2::new(field.right(), mid)],
+        Stroke::new(1.0, color([3, 1, 4, 80])),
+    );
+    let samples = 160;
+    let cycles = if wave.is_one_shot() { 1.0 } else { 2.0 };
+    let amplitude = field.height() * 0.44;
+    let points: Vec<Pos2> = (0..=samples)
+        .map(|i| {
+            let t = i as f64 / samples as f64;
+            let value = suhina_dsp::lfo::mod_wave(wave, t * cycles, 7) * level;
+            Pos2::new(field.left() + (t as f32) * field.width(), mid - value as f32 * amplitude)
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 3, 240]))));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_scope(
+    painter: &egui::Painter,
+    bounds: Rect,
+    mode: &str,
+    cutoff: &str,
+    resonance: Option<&str>,
+    parameters: &[GraphParameter],
+    tokens: &Tokens,
+    style: Option<&crate::kit::element::Computed>,
+) {
+    let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
+    let Some(mode) = scope_parameter(parameters, mode) else { return };
+    let Some(cutoff) = scope_parameter(parameters, cutoff) else { return };
+    let kind = suhina_dsp::synth_filter::FilterKind::from_index(mode.value.round().max(0.0) as usize)
+        .unwrap_or(suhina_dsp::synth_filter::FilterKind::LowPass);
+    let cutoff_hz = cutoff.value.clamp(20.0, 20_000.0);
+    let resonance = resonance.and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value);
+    let grid = color([3, 1, 4, 60]);
+    for hz in [50.0f64, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0] {
+        let t = ((hz / 20.0).ln() / (20_000.0f64 / 20.0).ln()) as f32;
+        let x = field.left() + t * field.width();
+        painter.vline(x, field.y_range(), Stroke::new(0.7, grid));
+    }
+    let zero_db = filter_scope_y(field, 0.0);
+    painter.hline(field.x_range(), zero_db, Stroke::new(0.8, grid));
+    let cutoff_share = ((cutoff_hz.max(20.0).ln() - 20.0f64.ln()) / (20_000.0f64.ln() - 20.0f64.ln())) as f32;
+    let cutoff_x = field.left() + cutoff_share.clamp(0.0, 1.0) * field.width();
+    painter.vline(cutoff_x, field.y_range(), Stroke::new(0.8, color([3, 1, 4, 110])));
+    let points = filter_scope_points(kind, cutoff_hz, resonance, field, 128);
+    let curve = painter.with_clip_rect(field.intersect(painter.clip_rect()));
+    curve.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 5, 240]))));
+}
+
+/// Vertical position in the filter response plot for gain `db`, without clamping: curves past the
+/// top or bottom leave the plot and are clipped there rather than flat-lining on its edge.
+fn filter_scope_y(field: Rect, db: f64) -> f32 {
+    let (max_db, min_db) = (18.0f64, -48.0f64);
+    let share = ((max_db - db) / (max_db - min_db)) as f32;
+    field.top() + share * field.height()
+}
+
+/// The filter response curve over 20 Hz to 20 kHz at `samples` intervals, in plot pixels.
+fn filter_scope_points(
+    kind: suhina_dsp::synth_filter::FilterKind,
+    cutoff_hz: f64,
+    resonance: f64,
+    field: Rect,
+    samples: usize,
+) -> Vec<Pos2> {
+    (0..=samples)
+        .map(|i| {
+            let t = i as f64 / samples as f64;
+            let hz = 20.0 * (20_000.0f64 / 20.0).powf(t);
+            let magnitude =
+                suhina_dsp::synth_filter::response_magnitude(kind, cutoff_hz, resonance, 48_000.0, hz).max(1e-6);
+            let db = 20.0 * magnitude.log10();
+            Pos2::new(field.left() + (t as f32) * field.width(), filter_scope_y(field, db))
+        })
+        .collect()
+}
+
+/// The Tilt and Hold values for a pointer position over a cycling-envelope scope.
+fn cycling_values(tilt: &GraphParameter, hold: &GraphParameter, bounds: Rect, pointer: Pos2) -> (f64, f64) {
+    let nx = f64::from(((pointer.x - bounds.left()) / bounds.width().max(1.0)).clamp(0.0, 1.0));
+    let ny = f64::from((1.0 - (pointer.y - bounds.top()) / bounds.height().max(1.0)).clamp(0.0, 1.0));
+    (tilt.min + nx * (tilt.max - tilt.min), hold.min + ny * (hold.max - hold.min))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cycling_scope(
+    ui: &mut egui::Ui,
+    bounds: Rect,
+    control: &CustomControl,
+    tilt_id: &str,
+    hold_id: &str,
+    parameters: &[GraphParameter],
+    track: TrackId,
+    at: &crate::detail::detail_view::DeviceAt,
+    actions: &mut Vec<Action>,
+    tokens: &Tokens,
+    style: Option<&crate::kit::element::Computed>,
+) {
+    let (Some(tilt), Some(hold)) = (scope_parameter(parameters, tilt_id), scope_parameter(parameters, hold_id)) else {
+        return;
+    };
+    let response = ui.interact(
+        bounds,
+        ui.scope_id().with(("sd-cycling", track.0, &at.0, &control.id)),
+        egui::Sense::click_and_drag(),
+    );
+    let response = if control.tooltip.is_empty() {
+        response.on_hover_text("Horizontal: Tilt; vertical: Hold; double-click resets")
+    } else {
+        response.on_hover_text(format!("{}; double-click resets", control.tooltip))
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &control.name));
+    let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+    if let Some(field) = scope_surface(&painter, bounds, tokens, style) {
+        let samples = 160;
+        let points: Vec<Pos2> = (0..=samples)
+            .map(|i| {
+                let t = i as f64 / samples as f64;
+                let value =
+                    suhina_dsp::envelope::cycling(tilt.value.clamp(0.0, 1.0), hold.value.clamp(0.0, 1.0), t) as f32;
+                Pos2::new(
+                    field.left() + (i as f32 / samples as f32) * field.width(),
+                    field.bottom() - value * field.height(),
+                )
+            })
+            .collect();
+        painter.line_segment(
+            [Pos2::new(field.left(), field.bottom()), Pos2::new(field.right(), field.bottom())],
+            Stroke::new(1.0, color([3, 1, 4, 80])),
+        );
+        painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 4, 240]))));
+    }
+    let gesture = crate::interaction::commands::gesture(format_args!("{}_cycling", control.id));
+    let mut send = |param: &GraphParameter, value: f64| {
+        actions.push(Action::new(
+            "device.setParam",
+            json!({
+                "track": track.0, "device": at.value(), "param": param.id, "value": value,
+                "gesture": gesture.clone()
+            }),
+        ));
+    };
+    if response.double_clicked() {
+        send(tilt, tilt.default);
+        send(hold, hold.default);
+    } else if (response.clicked() || response.dragged())
+        && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let (tilt_value, hold_value) = cycling_values(tilt, hold, bounds, pointer);
+        if (tilt_value - tilt.value).abs() > 1e-12 || response.clicked() {
+            send(tilt, tilt_value);
+        }
+        if (hold_value - hold.value).abs() > 1e-12 || response.clicked() {
+            send(hold, hold_value);
+        }
+    }
+    if response.clicked() || response.dragged() {
+        response.request_focus();
+    }
+}
+
 fn rgba(color: egui::Color32) -> [u8; 4] {
     color.to_srgba_unmultiplied()
 }
@@ -2033,7 +2407,15 @@ fn control_class(control: &suhina_device_sdk::ui::CustomControl) -> &'static str
         Some(Widget::Panel { .. }) => "device-section",
         Some(Widget::Separator) => "separator",
         Some(Widget::Envelope { .. }) => "envelope",
-        Some(Widget::SampleWaveform | Widget::WaveformPreview { .. }) => "waveform",
+        Some(Widget::CyclingScope { .. }) => "envelope",
+        Some(
+            Widget::SampleWaveform
+            | Widget::WaveformPreview { .. }
+            | Widget::OscillatorScope { .. }
+            | Widget::OscillatorMixScope { .. }
+            | Widget::ModulationScope { .. }
+            | Widget::FilterScope { .. },
+        ) => "waveform",
         Some(Widget::FilterBand { .. }) => "xy-control",
         _ => "device-control",
     }
@@ -2532,12 +2914,120 @@ pub(crate) fn show(
         {
             continue;
         }
+        if let Some(mapping) = &state.mapping
+            && let Some(parameter) = control.x.as_ref().or(control.y.as_ref()).map(|binding| binding.parameter.as_str())
+            && mapping.candidates.iter().any(|id| id == parameter)
+        {
+            let position = mapping.mapped.iter().position(|id| id == parameter);
+            let selected = super::device_mapping::selected(ui.ctx(), track, at).as_deref() == Some(parameter);
+            let display =
+                parameters.iter().find(|p| p.id == parameter).map_or(control.name.as_str(), |p| p.name.as_str());
+            paint_control(
+                &painter.with_clip_rect(bounds.intersect(painter.clip_rect())),
+                &painter,
+                control,
+                drawings,
+                bounds,
+                &values,
+                &loaded,
+                &tokens,
+                None,
+                canvas.accent_on,
+            );
+            let status =
+                position.map_or_else(|| "not mapped".to_owned(), |index| format!("controller dial {}", index + 1));
+            let hit = ui
+                .interact(bounds, ui.scope_id().with(("sd-map", track.0, &at.0, &control.id)), egui::Sense::click())
+                .on_hover_text(format!("{display}: {status} — click to edit the parameter map"));
+            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Map parameter {display}")));
+            let overlay_painter = painter.with_clip_rect(bounds.intersect(painter.clip_rect()));
+            super::device_mapping::paint_overlay(&overlay_painter, bounds, position, selected, mapping.compact);
+            if hit.clicked() {
+                super::device_mapping::select(ui.ctx(), track, at, parameter);
+            }
+            continue;
+        }
         if matches!(control.widget, Some(Widget::Envelope { .. })) {
             let role = crate::kit::element::ENVELOPE.enter();
             let style = role.style();
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
             envelope(ui, bounds, control, parameters, (track, device), actions, style.as_ref());
+            continue;
+        }
+        if let Some(Widget::OscillatorScope { wave, shape }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-osc-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            oscillator_scope(&painter, bounds, wave, shape.as_deref(), parameters, &tokens, style.as_ref());
+            continue;
+        }
+        if let Some(Widget::OscillatorMixScope { sources, noise }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-mix-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            oscillator_mix_scope(&painter, bounds, sources, noise.as_ref(), parameters, &tokens, style.as_ref());
+            continue;
+        }
+        if let Some(Widget::ModulationScope { shape, amount, enabled }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-mod-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            modulation_scope(
+                &painter,
+                bounds,
+                shape,
+                amount.as_deref(),
+                enabled.as_deref(),
+                parameters,
+                &tokens,
+                style.as_ref(),
+            );
+            continue;
+        }
+        if let Some(Widget::FilterScope { mode, cutoff, resonance }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-filter-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            filter_scope(&painter, bounds, mode, cutoff, resonance.as_deref(), parameters, &tokens, style.as_ref());
+            continue;
+        }
+        if let Some(Widget::CyclingScope { tilt, hold }) = &control.widget {
+            let role = crate::kit::element::ENVELOPE.enter();
+            let style = role.style();
+            cycling_scope(ui, bounds, control, tilt, hold, parameters, track, at, actions, &tokens, style.as_ref());
             continue;
         }
         if matches!(control.widget, Some(Widget::SampleRecording)) {

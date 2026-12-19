@@ -25,8 +25,13 @@ fn the_note_names_what_the_file_faulted_with() {
         notes: HashMap::from([("broken.nam".into(), "bad weights".into())]),
         ..Lists::default()
     };
-    let state =
-        |file: &'static str| PanelState { name: "NAM Amp Modeler".into(), enabled: true, file, lists: Some(&lists) };
+    let state = |file: &'static str| PanelState {
+        name: "NAM Amp Modeler".into(),
+        enabled: true,
+        file,
+        lists: Some(&lists),
+        mapping: None,
+    };
     assert_eq!(note_of(&state("")), None, "no file, no note");
     assert_eq!(note_of(&state("broken.nam")).as_deref(), Some("bad weights"), "the load's fault");
     assert_eq!(
@@ -36,7 +41,7 @@ fn the_note_names_what_the_file_faulted_with() {
     );
     assert_eq!(note_of(&state("m.nam")), None, "a known file runs well: no note");
     assert_eq!(
-        note_of(&PanelState { name: String::new(), enabled: true, file: "m.nam", lists: None }),
+        note_of(&PanelState { name: String::new(), enabled: true, file: "m.nam", lists: None, mapping: None }),
         None,
         "without the lists, nothing to say"
     );
@@ -101,6 +106,7 @@ fn a_state_relative_to_the_library_reads_the_lists_files() {
         enabled: true,
         file: "Suhina/Amp models/Suhina/lead.nam",
         lists: Some(&lists),
+        mapping: None,
     };
     assert_eq!(
         pack_of_current(&state_as_listed(state.file, &lists), &lists.models).map(|pack| pack.name.as_str()),

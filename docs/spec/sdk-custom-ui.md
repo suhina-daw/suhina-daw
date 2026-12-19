@@ -509,8 +509,8 @@ Historical canvases without `SampleRecording` retain the inline recording strip 
 
 `Envelope { attack, decay, level, release }` is a host-rendered interactive graph
 with named parameter references and no X/Y bindings. Attack, Decay and optional
-Release reference distinct time parameters starting at zero, with maxima at most
-60 seconds. With Release, Level is 0..1 sustain; without Release, Level straddles
+Release reference distinct time parameters starting at zero or a positive minimum
+(for logarithmic time controls), with maxima at most 60 seconds. With Release, Level is 0..1 sustain; without Release, Level straddles
 zero and controls a bipolar Attack/Decay peak. Missing/duplicate references and
 incompatible ranges are rejected. Bounds must be at least 40 by 32 pixels.
 The host draws the graph on the panel background with a thin theme-border zero-level
@@ -522,5 +522,31 @@ Point drags use displacement from the original press, not absolute hit-rectangle
 coordinates, and emit shared parameter commands grouped for undo. Points support
 Shift precision, keyboard arrows and double-click default reset. Readouts remain
 separate widgets, so the graph's surface does not darken surrounding fields.
+
+`OscillatorScope { wave, shape }` is a host-drawn live oscillator waveform preview with no
+X/Y bindings. `wave` names a choice parameter whose option labels name oscillator waves (Sine,
+Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle, in any subset) and `shape` optionally
+names its 0..1 Shape parameter; without one the drawn shape is zero. The host draws two ideal
+cycles using the shared DSP oscillator. `OscillatorMixScope { sources, noise }` sums up to four
+`OscillatorMixSource` entries, each naming an oscillator `wave`, optional `shape`, decibel `gain`
+and optional `enabled`, `octave` and `detune` parameters, plus optional `NoiseMixSource { gain,
+enabled }`. The host draws two cycles of the first listed source, offsets each further source by
+its relative octave and detune, scales by each linear dB gain, adds deterministic noise when it
+is on, and clamps the sum to the scope's amplitude. Every referenced parameter must exist with
+the appropriate range, all referenced ids in the widget must be distinct, and there are one to
+four sources. `ModulationScope { shape, amount, enabled }` draws a live modulation waveform from
+the same nine-shape modulation wave family used by the Subtractive LFO, optionally scaled by a
+0..1 amount parameter and flattened to its zero line by an optional 0..1 enabled parameter when
+that parameter is off. `CyclingScope { tilt, hold }` draws the cycling envelope from two 0..1 parameters and
+is interactive: the horizontal pointer position sets Tilt, the vertical position sets Hold, both
+edits arrive in one short shared undo gesture (within the command gesture length even for a
+128-byte control ID), and a double-click resets both. `FilterScope { mode, cutoff,
+resonance }` draws the magnitude response of a 12 dB/octave state-variable filter (or the steeper
+cascaded 24 dB/octave low-pass) from 20 Hz to 20 kHz, following a four-choice `mode` parameter
+(Low-pass, High-pass, Band-pass, Notch in order) or a five-choice parameter with Low-pass 24 dB as
+the fifth choice, a positive frequency `cutoff` parameter, and an optional resonance parameter; it
+shows the selected mode's slope with the cutoff marked. All five reference existing parameters without
+bindings, use the theme's display, border and series colors, take a Position gesture, and must be
+at least 40 by 24 pixels.
 
 `WaveformPreview { shape }` draws a theme-aware oscillator preview. Its X binding controls rate (linear or logarithmic), and `shape` references a zero-based waveform parameter (0..5 or 0..6). It uses a Position gesture with no Y binding. The SDK owns the drawing; device authors only supply the widget and bindings.

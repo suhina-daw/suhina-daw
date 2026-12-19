@@ -111,6 +111,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 23 | The AUv3 device kind: a device's `kind` may be `{ "type": "au3", "id": "au3:aufx/lpas/appl" }`; an earlier file has none | #1806 |
 | 24 | The Faust device kind: a device's `kind` may be `{ "type": "faust", "path": "/home/me/faust/gain.dsp" }` (ADR 0043, #1850); an earlier file has none | — |
 | 25 | A note's `expression`: its pitch, pressure and timbre curves ([MPE](mpe.md#note-curves-and-editing)) and the LFOs it keeps ([MPE](mpe.md#lfos)), written only on a note that has one; an earlier file's notes have none | #928 |
+| 26 | A built-in device's controller-dial map in the `suhina/parameter_map` device extension, version 2: the current map and named saved configurations (up to 32, names 1 to 64 UTF-8 bytes), each and the active name stored with little-endian `u16` counts and length-prefixed UTF-8 ids/names; version 1 reads as a current map with no saved configurations ([Subtractive](subtractive.md) › Panel); an earlier file has no map | #1878 |
 
 ## Parts
 
