@@ -1051,6 +1051,10 @@ fn a_lane_held_back_after_the_renderer_was_built_is_carried_over() {
     assert!(plugins.held().is_empty(), "the renderer was built before the lane was held");
     controller.carry_over(&mut plugins);
     assert_eq!(plugins.held(), &held, "the next graph holds the lane back");
+    // Released since: the list the plug-ins still have goes too.
+    controller.set_plugin_held(PluginHeld::new());
+    controller.carry_over(&mut plugins);
+    assert!(plugins.held().is_empty(), "the next graph plays the lane");
 }
 
 /// A plug-in that arrived while playing (its slot told to the controller after the renderer

@@ -347,6 +347,24 @@ fn a_plugins_parameter_that_cannot_be_matched_is_named() {
     assert!(channel(&p, "Audio").devices[0].extensions.0.iter().all(|e| e.key != "ParameterIds"));
 }
 
+/// A plug-in keeps as many lanes as the session reads marks for; a parameter past them gives no
+/// lane, which could not be held back on another plug-in, and is named in the warning (#1810).
+#[test]
+fn a_plugin_keeps_only_as_many_lanes_as_have_their_marks_read() {
+    let most = suhina_plugins::protocol::MAX_PARAMS as u32;
+    let parameters: String = (0..=most)
+        .map(|id| plugin_param(if id < most { "Kept" } else { "Over" }, &id.to_string(), ("0", "1"), 100_000 + id))
+        .collect();
+    let envelopes: String = (0..=most).map(|id| envelope(100_000 + id, &float("0", "0.25"))).collect();
+    let (p, warnings) = import(&set(&plugin(VST2, 910, &parameters), &envelopes, ""));
+    let device = &channel(&p, "Audio").devices[0];
+    assert_eq!(device.automation.len(), most as usize);
+    assert!(device.automation.iter().all(|lane| lane.param != most.to_string()));
+    let kept = device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds").unwrap();
+    assert_eq!(kept.data.iter().filter(|b| **b == b'\n').count(), most as usize);
+    assert_eq!(warnings, ["track Audio: automation of Effect's Over is not imported yet"]);
+}
+
 /// A Simpler or Sampler (`tag`) with one zone at +6 dB, its volume (700), transpose (701),
 /// filter switch (702), cutoff (703, 22 kHz: open), loop switch (704), attack (705), filter type
 /// (706), resonance (707), and the region's start (708) and length (709).

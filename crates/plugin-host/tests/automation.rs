@@ -388,7 +388,10 @@ fn a_held_imported_lane_leaves_its_parameter_to_set_values_and_drawn_lanes() {
     session.execute("edit.undo", &json!({})).unwrap();
     session.sync_plugins();
     play(&mut renderer, 100);
-    assert!(session.project().channels[0].devices[0].automation[0].enabled, "the undone imported lane is on");
+    let restored = &session.project().channels[0].devices[0].automation[0];
+    assert!(restored.enabled, "the undone imported lane is on");
+    let imported = imported_gain("Volume").automation[0].fingerprint();
+    assert_eq!(restored.fingerprint(), imported, "it is the lane imported, with its mark");
     assert!(level(&play(&mut renderer, 10)) > 0.01);
 }
 
@@ -422,37 +425,68 @@ fn a_stand_in_that_lists_its_parameters_late_plays_the_lane_it_matches() {
     assert!(after < 1e-6, "the lane plays: {after}");
 }
 
+/// An engine for `project` that takes over `plugins`.
+fn engine_with(project: &Project, plugins: suhina_engine::Plugins) -> Renderer {
+    let inputs = RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(plugins);
+    let mut renderer = Renderer::build(project, inputs, SR, suhina_engine::RenderOptions::STOPPED).unwrap();
+    renderer.set_offline(true);
+    renderer
+}
+
+/// The level `session` plays at on `renderer`, once its plug-ins run and have settled.
+fn heard(session: &mut Session, renderer: &mut Renderer) -> f64 {
+    session.wait_for_plugins();
+    session.execute("transport.play", &json!({})).unwrap();
+    play(renderer, 100);
+    let out = play(renderer, 10);
+    rms(&out, 0, out.len() / 2)
+}
+
+/// A lane released by a later listing still plays when another engine takes over, also one handed
+/// the list from when the lane was held back (#1810).
+#[test]
+fn a_released_lane_still_plays_when_the_engine_is_replaced() {
+    let mut session = Session::new(project(512.0, vec![imported_gain("Gain")]));
+    session.set_implicit_tones(true);
+    session.rack_mut().set_env(stand_in_env("test:vst3-late"));
+    let mut first = engine_with(session.project(), suhina_engine::Plugins::new());
+    session.attach_player(Player::new(first.controller(), None));
+    let held = heard(&mut session, &mut first);
+    assert!(held > 0.01, "the set value plays: {held}");
+    session.execute("device.pluginParams", &json!({ "track": 1, "device": 0 })).unwrap();
+    assert!(heard(&mut session, &mut first) < 1e-6, "released, the lane holds the gain at 0");
+    let mut plugins = first.into_plugins();
+    let key = suhina_engine::plugin_devices(session.project())[0].key;
+    plugins.set_held(key, Arc::from(vec![(0, None)]));
+    let mut second = engine_with(session.project(), plugins);
+    session.attach_player(Player::new(second.controller(), None));
+    let kept = heard(&mut session, &mut second);
+    assert!(kept < 1e-6, "the lane still plays: {kept}");
+    // Turned off, the set value is back: it was the lane that silenced the plug-in.
+    let off = json!({ "track": 1, "device": 0, "param": "0", "enabled": false });
+    session.execute("automation.setEnabled", &off).unwrap();
+    let set = heard(&mut session, &mut second);
+    assert!((set / held - 1.0).abs() < 0.05, "{held} then {set}");
+}
+
 /// A lane held back stays so when another engine takes over, as on a change of the audio output:
 /// with the running plug-ins handed on, and with them started again (#1810).
 #[test]
 fn a_held_lane_stays_held_when_the_engine_is_replaced() {
-    let build = |p: &Project, plugins| {
-        let inputs = RenderInputs::from_audio(&AudioPool::new(), suhina_session::devices()).with_plugins(plugins);
-        let mut renderer = Renderer::build(p, inputs, SR, suhina_engine::RenderOptions::STOPPED).unwrap();
-        renderer.set_offline(true);
-        renderer
-    };
-    let heard = |session: &mut Session, renderer: &mut Renderer| {
-        session.wait_for_plugins();
-        session.execute("transport.play", &json!({})).unwrap();
-        play(renderer, 100);
-        let out = play(renderer, 10);
-        rms(&out, 0, out.len() / 2)
-    };
     let mut session = Session::new(project(512.0, vec![imported_gain("Volume")]));
     session.set_implicit_tones(true);
     session.rack_mut().set_env(stand_in_env("test:vst3"));
-    let mut first = build(session.project(), suhina_engine::Plugins::new());
+    let mut first = engine_with(session.project(), suhina_engine::Plugins::new());
     session.attach_player(Player::new(first.controller(), None));
     let held = heard(&mut session, &mut first);
     assert!(held > 0.01, "the set value plays: {held}");
     // The plug-ins as the first engine was built with them, before any lane was held back.
-    let mut second = build(session.project(), first.into_plugins());
+    let mut second = engine_with(session.project(), first.into_plugins());
     session.attach_player(Player::new(second.controller(), None));
     let kept = heard(&mut session, &mut second);
     assert!((kept / held - 1.0).abs() < 0.05, "{held} then {kept}");
     session.detach_player();
-    let mut third = build(session.project(), suhina_engine::Plugins::new());
+    let mut third = engine_with(session.project(), suhina_engine::Plugins::new());
     session.attach_player(Player::new(third.controller(), None));
     let restarted = heard(&mut session, &mut third);
     assert!((restarted / held - 1.0).abs() < 0.05, "{held} then {restarted}");

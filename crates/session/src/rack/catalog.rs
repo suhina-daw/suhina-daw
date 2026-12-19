@@ -113,11 +113,6 @@ fn same_plugin(device: &Device, installed: &PluginInfo) -> bool {
     }
 }
 
-/// Most imported parameters read from a device: as many as a host lists of a plug-in. It is far
-/// more than the lanes the engine plays, since a lane whose parameter was not read here could not
-/// be held back.
-const MAX_IMPORTED: usize = 1 << 16;
-
 /// The shortest name taken as one cut off: a VST2 plug-in's parameter names may stop after eight
 /// characters.
 const CUT_NAME: usize = 8;
@@ -149,7 +144,8 @@ pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Ve
             };
             Some((id.parse().ok()?, name.to_string(), mark))
         })
-        .take(MAX_IMPORTED)
+        // As many as an import makes lanes for: one not read here could not be held back.
+        .take(suhina_plugins::protocol::MAX_PARAMS)
         .collect()
 }
 
@@ -320,9 +316,10 @@ mod identity_tests {
         assert!(unmatched_notice("Effect", &edited, &lanes).is_none(), "an edited lane plays");
         assert_eq!(unmatched_parameters(&imported, None).len(), 5, "without a list nothing is known to match");
         assert!(unmatched_notice("Effect", &[], &lanes).is_none());
-        // Every lane's parameter is read, also past the lanes the engine plays.
-        d.extensions.0[0].data = (0..300).map(|id| format!("{id}\tP{id}\n")).collect::<String>().into_bytes();
-        assert_eq!(imported_parameters(&d, &p).len(), 300);
+        // As many are read as an import makes lanes for, far past the lanes the engine plays.
+        let most = suhina_plugins::protocol::MAX_PARAMS;
+        d.extensions.0[0].data = (0..=most).map(|id| format!("{id}\tP{id}\n")).collect::<String>().into_bytes();
+        assert_eq!(imported_parameters(&d, &p).len(), most);
         d.extensions.0.clear();
         assert!(imported_parameters(&d, &p).is_empty());
     }

@@ -782,7 +782,9 @@ these parameters of a plug-in, by the names the file has for the plug-in and the
   decibels, and nothing beside its range says so. A guess would play wrong values, so there is no
   lane until the plug-in itself can be asked. In a contributor's own projects (copies counted, not
   committed) 122 of 218 automated plug-in parameters are of this kind, most of them by one maker;
-- one with no `ParameterId` (`-1`), and a second slot with an id that already has a lane.
+- one with no `ParameterId` (`-1`), and a second slot with an id that already has a lane;
+- one after the first 65,536 of a device that have a lane: the session reads the marks of that many
+  (below), and a lane without its mark could play on the wrong plug-in's parameter.
 
 A plug-in device with such lanes keeps their parameters' ids and names (extension `als`
 `ParameterIds`, a line of id, tab, name, tab and a mark of the lane imported each: its
