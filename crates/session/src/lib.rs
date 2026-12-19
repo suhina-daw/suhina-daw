@@ -58,6 +58,7 @@ mod freeze;
 mod freeze_cache;
 mod freeze_lock;
 mod freeze_render;
+mod group_presets;
 mod history;
 mod lane_layout;
 mod launch;
@@ -84,6 +85,7 @@ mod range;
 mod record_writer;
 mod recording;
 mod relink;
+mod sample_audition;
 mod scales;
 mod selection;
 mod sends;
@@ -121,12 +123,15 @@ pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
 pub use freeze::FreezeState;
 pub use freeze_render::FrozenFiles;
+pub use group_presets::{group_preset_audio_files, group_preset_sample_files};
 pub use library::{
     Category, Found, PreparedSearch, file_info, library_commands, prepare_search, search_items, user_presets,
 };
 pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};
-pub use midi::{LiveInput, MidiOut, MidiSystem, RawSink, midi_commands};
+pub use midi::{
+    LiveInput, MidiOut, MidiSystem, ObservedMidi, PAD_CONTROLLER_NOTES, PadBankKeys, RawSink, midi_commands,
+};
 pub use mpe_config::{MpeConfig, MpeMode};
 pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
@@ -145,6 +150,7 @@ pub use rack::{
 pub use recording::{COUNT_IN_BARS, LiveTake, RECORDED_FOLDER};
 pub use relink::COLLECTED;
 pub use relink::{MAX_RELINK, search as find_candidates};
+pub use sample_audition::SampleReplacement;
 pub use soundmap::{scope_files, sound_map_commands};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
@@ -429,6 +435,8 @@ pub struct Session {
     /// When the project was last backed up and where (`backup.rs`).
     pub(crate) backup: backup::SessionBackups,
     pub(crate) live: live_input::LiveInput,
+    /// Temporary sample replacement on a drum kit pad (#1900); not saved, not an undo step.
+    pub(crate) sample_audition: Option<sample_audition::SampleAudition>,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
     /// index in `arrangement.takes`. Not saved, not an undo step.
     pub(crate) take_solo: Option<(suhina_model::TrackId, usize)>,
@@ -525,6 +533,7 @@ impl Session {
             touched: Vec::new(),
             backup: backup::SessionBackups::default(),
             live: live_input::LiveInput::default(),
+            sample_audition: None,
             take_solo: None,
             selection: selection::Selection::default(),
             arrangement_shown: false,

@@ -6318,6 +6318,8 @@ dependencies = [
  "suhina-engine",
  "suhina-library",
  "suhina-media",
+ "suhina-model",
+ "suhina-project-file",
  "suhina-session",
  "tokio",
 ]

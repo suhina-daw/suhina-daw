@@ -9,8 +9,10 @@
 
 #![allow(clippy::unwrap_used)] // a test's helper outside `#[test]` functions
 
-use suhina_engine::{PluginProcessor, PluginSlotInfo, Plugins, RenderInputs, RenderOptions, Renderer, Sent};
-use suhina_model::{Branch, ChannelId, ChannelRole, Clip, ContentId, Device, DeviceGroup, DeviceKind, Note, Send};
+use suhina_engine::{AudioPool, PluginProcessor, PluginSlotInfo, Plugins, RenderInputs, RenderOptions, Renderer, Sent};
+use suhina_model::{
+    Branch, ChannelId, ChannelRole, Clip, ContentId, Device, DeviceGroup, DeviceKind, Note, Project, Send,
+};
 use suhina_test_support::ProjectBuilder;
 
 const SR: u32 = 48_000;
@@ -123,4 +125,87 @@ fn allocations(threads: usize) -> u64 {
 fn a_render_allocates_nothing_on_one_thread_or_four() {
     assert_eq!(allocations(1), 0, "allocations rendering on 1 thread");
     assert_eq!(allocations(4), 0, "allocations on the render thread rendering on 4 threads");
+}
+
+/// A graph swap that changes which drum kit pads are active moves the active set and buffers
+/// without allocating on the render thread.
+#[test]
+fn a_drum_kit_active_set_swap_allocates_nothing_on_the_render_thread() {
+    let pool = {
+        let mut pool = AudioPool::new();
+        pool.files.insert(
+            "noise.wav".into(),
+            std::sync::Arc::new(suhina_engine::AudioData { sample_rate: SR, channels: 1, samples: vec![0.5; 1024] }),
+        );
+        pool
+    };
+    let project = |loaded: &[usize]| -> Project {
+        let pads: Vec<Branch> = (0..128)
+            .map(|i| {
+                let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+                let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+                if loaded.contains(&i) {
+                    sampler.set_sample_file("noise.wav");
+                }
+                pad.devices.push(sampler);
+                pad
+            })
+            .collect();
+        let mut builder = ProjectBuilder::new().midi_track(1, "Drums");
+        builder = builder.with(|p| {
+            if let Some(channel) = p.channel_mut(ChannelId(1)) {
+                channel.devices = vec![Device::drum_kit("Drum Kit", pads)];
+            }
+        });
+        builder.build()
+    };
+    let mut renderer = Renderer::build(
+        &project(&[]),
+        RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let mut block = vec![0.0f32; BLOCK * 2];
+    for _ in 0..3 {
+        renderer.process(&mut block);
+    }
+    // Load one pad, clear it, load sixteen: each graph swap is applied in the next process.
+    let loaded_one = project(&[127]);
+    controller.update(&loaded_one).unwrap();
+    let counted = allocation_counter::measure(|| {
+        renderer.process(&mut block);
+    });
+    assert_eq!(counted.count_total, 0, "activating a pad allocates nothing on the render thread");
+    let cleared = project(&[]);
+    controller.update(&cleared).unwrap();
+    let counted = allocation_counter::measure(|| {
+        renderer.process(&mut block);
+    });
+    assert_eq!(counted.count_total, 0, "clearing a pad allocates nothing on the render thread");
+    let loaded_sixteen = project(&std::array::from_fn::<usize, 16, _>(|i| i));
+    controller.update(&loaded_sixteen).unwrap();
+    let counted = allocation_counter::measure(|| {
+        renderer.process(&mut block);
+    });
+    assert_eq!(counted.count_total, 0, "activating sixteen pads allocates nothing on the render thread");
+    // A pad move, undo and redo update which pads are active through the same swap.
+    let mut moved = loaded_sixteen.clone();
+    moved.channel_mut(ChannelId(1)).unwrap().devices[0].as_group_mut().unwrap().branches.swap(0, 127);
+    controller.update(&moved).unwrap();
+    let counted = allocation_counter::measure(|| {
+        renderer.process(&mut block);
+    });
+    assert_eq!(counted.count_total, 0, "moving an active pad allocates nothing on the render thread");
+    controller.update(&loaded_sixteen).unwrap();
+    let counted = allocation_counter::measure(|| {
+        renderer.process(&mut block);
+    });
+    assert_eq!(counted.count_total, 0, "undoing a pad move allocates nothing on the render thread");
+    controller.update(&moved).unwrap();
+    let counted = allocation_counter::measure(|| {
+        renderer.process(&mut block);
+    });
+    assert_eq!(counted.count_total, 0, "redoing a pad move allocates nothing on the render thread");
 }

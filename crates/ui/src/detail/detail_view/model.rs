@@ -63,6 +63,8 @@ pub struct DeviceBox {
     pub list_tall: bool,
     /// The file's path, when the device runs one.
     pub file: Option<String>,
+    /// A Sampler with a source loaded; a Sampler without one is silent and says so on a pad.
+    pub has_sample: bool,
     pub graph: Option<GraphBox>,
     /// For a plug-in: where it stands, while the project plays.
     pub plugin: Option<PluginBox>,
@@ -109,6 +111,20 @@ pub struct GroupBox {
     pub mix: f64,
     pub gain_db: f64,
     pub branches: Vec<BranchBox>,
+    /// A drum kit's shared effect returns, by index.
+    pub returns: Vec<ReturnBox>,
+    /// A drum kit: shown as a pad grid, each branch a pad with a key range and a choke group.
+    pub drum_kit: bool,
+}
+
+/// A shared effect return of a drum kit, as the kit's panel shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReturnBox {
+    pub name: String,
+    pub volume_db: f64,
+    pub mute: bool,
+    /// The names of the return's devices, for the row.
+    pub devices: Vec<String>,
 }
 
 /// One branch of a device group.
@@ -119,6 +135,16 @@ pub struct BranchBox {
     pub pan: f64,
     pub mute: bool,
     pub solo: bool,
+    pub key_low: u8,
+    pub key_high: u8,
+    pub velocity_low: u8,
+    pub velocity_high: u8,
+    pub choke: u8,
+    pub out_note: Option<u8>,
+    /// Post-fader sends into the kit's returns, by return index.
+    pub sends: Vec<f64>,
+    /// A fresh drum kit pad no user edit or sample has touched.
+    pub unused_pad: bool,
     pub devices: Vec<DeviceBox>,
 }
 
@@ -972,6 +998,7 @@ pub(super) fn device_box(
         faust: matches!(d.kind, DeviceKind::Faust { .. }),
         group: d.as_group().map(|g| group_box(g, d, path, id, plugins)),
         name: device_display_name(d),
+        has_sample: d.sample_file().is_some(),
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),
             DeviceKind::Sd => "sd".into(),
@@ -1137,6 +1164,17 @@ pub(super) fn group_box(
     GroupBox {
         mix: values.first().copied().unwrap_or(1.0),
         gain_db: values.get(1).copied().unwrap_or(0.0),
+        drum_kit: group.drum_kit,
+        returns: group
+            .returns
+            .iter()
+            .map(|ret| ReturnBox {
+                name: ret.name.clone(),
+                volume_db: gain_to_db(ret.volume),
+                mute: ret.mute,
+                devices: ret.devices.iter().map(|d| d.name.clone()).collect(),
+            })
+            .collect(),
         branches: group
             .branches
             .iter()
@@ -1147,6 +1185,14 @@ pub(super) fn group_box(
                 pan: branch.pan,
                 mute: branch.mute,
                 solo: branch.solo,
+                key_low: branch.key_low,
+                key_high: branch.key_high,
+                velocity_low: branch.velocity_low,
+                velocity_high: branch.velocity_high,
+                choke: branch.choke,
+                out_note: branch.out_note,
+                sends: (0..group.returns.len()).map(|r| branch.sends.get(r).copied().unwrap_or(0.0)).collect(),
+                unused_pad: branch.is_unused_pad(b),
                 devices: branch
                     .devices
                     .iter()

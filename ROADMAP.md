@@ -65,10 +65,10 @@ its copyright notices kept and credited in [`ATTRIBUTION.md`](ATTRIBUTION.md).
   type, name and on/off state (its parameters are not kept yet);
   then an approximate mapping to an open-source plug-in over CLAP; then a Suhina device for the
   most used ones. Which stored device lands in which Suhina device, and how each mapping is learnt
-  and tested: [`docs/spec/device-import.md`](docs/spec/device-import.md). The sampler and drum
-  sampler as import targets: [#101](https://github.com/suhina-daw/suhina-daw/issues/101).
+  and tested: [`docs/spec/device-import.md`](docs/spec/device-import.md). The sampler and drum kit
+  as import targets: [#101](https://github.com/suhina-daw/suhina-daw/issues/101).
 - **Order:** EQ and filter first, then bus compressor and the modulation delay (the delay and
-  reverb are done, and multiband dynamics); saturation, the sampler and drum sampler later
+  reverb are done, and multiband dynamics); saturation and the sampler later
   ([ADR 0016](docs/decisions/0016-scope.md)).
 
 ### The devices
@@ -102,7 +102,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | wavetable synth | Vital (GPL-3.0), under its own name | planned |
 | Subtractive: two band-limited oscillators and a sub oscillator with waveform-specific Shape and noise, switchable low-pass, 24 dB low-pass, high-pass, band-pass and notch filters with a response graph and gain-staged saturation, two envelopes with a cycling Envelope 2, two nine-shape LFOs, local modulation slots and a three-row matrix, Poly/Mono/Stereo/Unison voice modes, Variation and per-note expression ([spec](docs/spec/subtractive.md)) | own | done |
 | sampler | own | single-source Simple/Grain instrument, SDK panel, source loading and recording, tempo-synchronised sample Warp with six selectable modes and automatically initialized, editable source BPM |
-| drum sampler | own | planned |
+| drum kit: 128 pads in eight banks, each a device chain with its own note, velocity range and choke group, shown as a scrollable pad grid ([spec](docs/spec/drum-kit.md)) | own, on device groups | done |
 | physical-modelling synth | Mutable Instruments Rings and Elements (MIT) | planned |
 
 ## Audio to MIDI
@@ -111,14 +111,14 @@ Turning audio into something playable from MIDI, offline (not on the audio threa
 command with undo. Behaviour, detectors and tests: [`docs/spec/audio-to-midi.md`](docs/spec/audio-to-midi.md).
 
 - **Goals:** slice an audio clip to a new MIDI track (one slice per pad of a sampler or drum
-  sampler); convert drums, bass, melody and chords to MIDI with four narrow detectors rather than
+  kit); convert drums, bass, melody and chords to MIDI with four narrow detectors rather than
   one that writes every note of a mix; snap results to the project's tempo, warp grid and key.
 - **Stem separation** before detecting is the largest single gain in quality, and is also offered
   on its own, as separating stems to new audio tracks
   ([#146](https://github.com/suhina-daw/suhina-daw/issues/146), [spec](docs/spec/stem-separation.md);
   the pipeline around a model and a test backend exist in `crates/separation`).
-- **Order:** after the sampler and drum sampler exist; slicing first (smallest), then drums, bass,
-  melody and chords, then stem separation. An ADR comes before the detectors.
+- **Order:** after the sampler's zones and the drum kit exist; slicing first (smallest), then
+  drums, bass, melody and chords, then stem separation. An ADR comes before the detectors.
 
 ## Later, not ordered
 

@@ -1616,7 +1616,7 @@ fn a_carried_clip_is_drawn_as_a_shadow_where_it_would_land() {
     harness.state_mut().state.drop = Some(DropProbe::for_clip(at));
     harness.run();
     assert_eq!(
-        harness.state().state.drop.as_ref().and_then(|p| p.target),
+        harness.state().state.drop.as_ref().and_then(|p| p.target.clone()),
         Some(DropTarget::Slot { track, scene }),
         "the slot under the pointer is the target"
     );

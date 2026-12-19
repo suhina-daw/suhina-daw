@@ -1304,3 +1304,90 @@ fn the_duplicate_key_duplicates_a_device_picked_by_its_panel_or_a_control_on_it(
         assert_eq!(device_count(&harness), 1, "{preset:?}: one undo step");
     }
 }
+
+#[test]
+fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
+    let dir = std::env::temp_dir().join(format!("suhina-ui-kit-preset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut session = Session::new(project_with_a_device());
+    session.set_library_base(dir.clone());
+    let track = session.project().tracks.iter().find(|t| t.name == "Drums").map(|t| t.id).unwrap();
+    session.execute("device.addDrumKit", &serde_json::json!({ "track": track.0, "position": 0 })).unwrap();
+    // The pad's sound names it in the grid, and its chain shows once the pad is picked.
+    session
+        .execute("device.rename", &serde_json::json!({ "track": track.0, "device": "0/1/0", "name": "Kick" }))
+        .unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run_steps(8);
+    assert!(harness.query_by_label("Device Drum Kit").is_some());
+    assert!(harness.query_by_label("Pad 1 C-2 (Drop a sample)").is_some());
+    assert!(harness.query_by_label("Pad 16 D#-1 (Drop a sample)").is_some());
+    // The group's header answers a right-click with the device menu, its preset field included.
+    let header = harness.get_by_label("Device Drum Kit").rect();
+    let at = egui::pos2(header.center().x, header.top() + 12.0);
+    harness.hover_at(at);
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::default(),
+        });
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label("Preset name for Drum Kit").is_some());
+    assert!(harness.query_by_label("Save as preset…").is_some());
+    assert!(harness.query_by_label("Add branch").is_none(), "a kit's pads are fixed");
+    // Clicking the name's field leaves the menu open, so the name can be typed there.
+    harness.get_by_label("Preset name for Drum Kit").click();
+    harness.run();
+    assert!(harness.query_by_label("Preset name for Drum Kit").is_some(), "the field's click keeps the menu");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.get_by_label("Preset name for Drum Kit").type_text("Kit A");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(
+        dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina").exists(),
+        "the kit preset saved into the library, but the status bar says {:?}",
+        harness.state().status()
+    );
+    assert!(matches!(harness.state().status(), Status::Hint(text) if text.contains("saved into the library")));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(harness.query_by_label("Add a branch to Drum Kit").is_none(), "a kit has its 128 pads");
+    // Pad 2 holds the Sampler renamed Kick; picking it shows that chain.
+    harness.get_by_label("Pad 2 C#-2 (Drop a sample)").click();
+    harness.run();
+    assert!(harness.query_by_label("Device Kick").is_some());
+}
+
+#[test]
+fn a_drum_kit_scrolls_to_the_later_banks() {
+    let mut session = Session::new(project_with_a_device());
+    let track = session.project().tracks.iter().find(|t| t.name == "Drums").map(|t| t.id).unwrap();
+    session.execute("device.addDrumKit", &serde_json::json!({ "track": track.0, "position": 0 })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run_steps(8);
+    let pad = harness.get_by_label("Pad 1 C-2 (Drop a sample)").rect();
+    harness.hover_at(pad.center());
+    harness.step();
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -136.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run_steps(8);
+    assert!(harness.query_by_label("Pad 17 E-1 (Drop a sample)").is_some(), "the next bank shows");
+    assert!(harness.query_by_label("Pad 1 C-2 (Drop a sample)").is_none(), "the first bank scrolled away");
+}

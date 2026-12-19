@@ -390,6 +390,7 @@ fn sample_waveform_draws_a_line_for_each_active_voice() {
             &[],
             TrackId(1),
             0,
+            &[],
             serde_json::json!(0),
             &mut Vec::new(),
             false,
@@ -727,7 +728,8 @@ fn sample_stop_is_only_visible_while_recording() {
                     ui,
                     Rect::from_min_size(Pos2::new(8., 8.), Vec2::new(550., 180.)),
                     TrackId(1),
-                    0,
+                    &serde_json::json!(0),
+                    sample_source_id(TrackId(1), 0),
                     &mut Vec::new(),
                 );
             });
@@ -1891,6 +1893,7 @@ fn unknown_tempo_has_a_time_grid_under_its_times_whatever_the_grid() {
                 &parameters,
                 TrackId(1),
                 0,
+                &[],
                 serde_json::json!(0),
                 &mut Vec::new(),
                 false,
@@ -3619,4 +3622,44 @@ fn filter_response_curve_exits_the_plot_at_the_bottom() {
         "the high-pass resonant cutoff peak must clip above: {:?}",
         resonant_high[128]
     );
+}
+
+#[test]
+fn envelope_edits_and_resets_keep_the_selected_nested_device_path() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.clone().unwrap();
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    for (id, value) in [("panel_view", 1.), ("attack", 0.1), ("decay", 0.2), ("sustain", 0.6), ("release", 0.3)] {
+        parameters.iter_mut().find(|p| p.id == id).unwrap().value = value;
+    }
+    let control = canvas.controls.iter().find(|c| c.id == "AMP_envelope").unwrap();
+    let [x, y, w, h] = control.bounds;
+    let plot =
+        EnvelopePlot::new(Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)), [0.1, 0.2, 0.6, 0.3], 30.0, true);
+    let start = plot.points[2] + Vec2::new(3.0, 1.0);
+    let end = Pos2::new(plot.x(0.5) + 3.0, plot.points[2].y + 1.0);
+    let first = crate::detail::detail_view::DeviceAt(vec![0, 37, 0]);
+    let second = crate::detail::detail_view::DeviceAt(vec![0, 40, 0]);
+    let top = crate::detail::detail_view::DeviceAt(vec![0]);
+    // Two sibling Samplers with the same final index: each drag names its own full path.
+    let a = pointer_gesture_at(&canvas, &parameters, &first, start, Some(end), 1);
+    let edit = a.iter().find(|a| a.params["param"] == "decay").expect("the decay handle moves");
+    assert_eq!(edit.params["device"], "0/37/0");
+    let b = pointer_gesture_at(&canvas, &parameters, &second, start, Some(end), 1);
+    let edit = b.iter().find(|a| a.params["param"] == "decay").expect("the decay handle moves");
+    assert_eq!(edit.params["device"], "0/40/0");
+    // A top-level Sampler names its integer index as before.
+    let c = pointer_gesture_at(&canvas, &parameters, &top, start, Some(end), 1);
+    let edit = c.iter().find(|a| a.params["param"] == "decay").expect("the decay handle moves");
+    assert_eq!(edit.params["device"], 0);
+    // Reset (double-click) goes to the same nested device and the default value.
+    let reset = pointer_gesture_at(&canvas, &parameters, &first, start, None, 2);
+    let reset = reset
+        .iter()
+        .find(|a| a.params["param"] == "decay" && a.params["value"].as_f64() != Some(0.2))
+        .expect("double-click edits decay");
+    assert_eq!(reset.params["device"], "0/37/0");
+    for action in a.iter().chain(&b).filter(|a| a.params["param"] == "decay") {
+        assert!(action.params["gesture"].as_str().is_some_and(|g| g.contains("0/37/0") || g.contains("0/40/0")));
+    }
 }

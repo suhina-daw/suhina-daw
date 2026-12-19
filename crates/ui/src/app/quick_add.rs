@@ -489,9 +489,18 @@ impl App {
             self.status = Status::Hint(why);
             return;
         }
+        // A preset file's sample files are decoded on the drop worker before the add runs, as a
+        // drop of the same preset does; a device preset has none.
+        let preset_samples = match (&found.item, found.kind) {
+            (Item::File(path), "preset") => suhina_session::group_preset_sample_files(path).unwrap_or_default(),
+            _ => Vec::new(),
+        };
         // A device: what `device.*` takes on a track and `track.add` on a new one.
         let device = match (&found.item, found.kind) {
             (Item::Plugin(spec), _) => Some(("device.addPlugin", json!({ "plugin": spec }), json!({ "device": spec }))),
+            (Item::Device(id), _) if id == "drum-kit" => {
+                Some(("device.addDrumKit", json!({}), json!({ "device": "drum-kit" })))
+            }
             (Item::Device(id), _) => {
                 // The device starts on the file its folder lists first
                 // ([docs/spec/nam-amp-and-cab.md]), on a track or on a new one as one command.
@@ -528,48 +537,34 @@ impl App {
             (Item::File(_), _) => None,
         };
         if let Some((id, mut params, new_track)) = device {
+            if !preset_samples.is_empty() {
+                let commands = match track {
+                    Some(track) => {
+                        params["track"] = json!(track.0);
+                        vec![(id, params)]
+                    }
+                    None => vec![("track.add", new_track)],
+                };
+                self.decode_then_run_guarded(
+                    preset_samples,
+                    commands,
+                    Vec::new(),
+                    Some(QuickAddDrop { name: found.name.clone(), track }),
+                );
+                return;
+            }
             match track {
                 Some(track) => {
                     params["track"] = json!(track.0);
                     if let Some(added) = self.quick_add_run(id, &params) {
-                        self.show_devices_of(track);
-                        // A preset whose file does not load still adds its device; the add
-                        // says so ([docs/spec/nam-amp-and-cab.md] › the file a device starts on).
-                        match added["file_missing"].as_str() {
-                            Some(missing) => {
-                                self.status = Status::Hint(format!(
-                                    "Added {} to {}; the file did not load: {missing}",
-                                    found.name,
-                                    self.track_name(track)
-                                ))
-                            }
-                            None => {
-                                self.status =
-                                    Status::Done(format!("Added {} to {}", found.name, self.track_name(track)))
-                            }
-                        }
+                        self.finish_quick_add(&found.name, Some(track), &added);
                     }
                 }
                 None => {
                     // A new track with the device, of the kind it needs, as one undo step.
                     let added = self.quick_add_run("track.add", &new_track);
-                    let new = added
-                        .as_ref()
-                        .and_then(|r| r["track"].as_u64())
-                        .and_then(|t| u32::try_from(t).ok())
-                        .map(TrackId);
-                    if let Some(new) = new {
-                        self.show_devices_of(new);
-                        let missing = added.as_ref().and_then(|r| r["device"]["file_missing"].as_str());
-                        match missing {
-                            Some(missing) => {
-                                self.status = Status::Hint(format!(
-                                    "Added {} on a new track; the file did not load: {missing}",
-                                    found.name
-                                ))
-                            }
-                            None => self.status = Status::Done(format!("Added {} on a new track", found.name)),
-                        }
+                    if let Some(added) = added.as_ref() {
+                        self.finish_quick_add(&found.name, None, added);
                     }
                 }
             }
@@ -592,6 +587,48 @@ impl App {
         }
         let samples = if found.kind == "sample" { vec![path.clone()] } else { Vec::new() };
         self.decode_then_run(samples, vec![("clip.addFiles", params)]);
+    }
+
+    /// Finishes a palette choice whose command succeeded, after its samples decoded: selects
+    /// and shows the new track, and says what did not load, as a drop does.
+    pub(super) fn finish_quick_add(&mut self, name: &str, track: Option<TrackId>, result: &Value) {
+        let shown = track.or_else(|| result["track"].as_u64().and_then(|t| u32::try_from(t).ok()).map(TrackId));
+        if let Some(shown) = shown {
+            self.show_devices_of(shown);
+        }
+        let missing = result["file_missing"].as_str().or_else(|| result["device"]["file_missing"].as_str());
+        if let Some(missing) = missing {
+            self.status = Status::Hint(match track {
+                Some(track) => {
+                    format!("Added {name} to {}; the file did not load: {missing}", self.track_name(track))
+                }
+                None => format!("Added {name} on a new track; the file did not load: {missing}"),
+            });
+            return;
+        }
+        let missing_samples: Vec<&str> = result["missing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(result["device"]["missing"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        if let Some(first) = missing_samples.first() {
+            let what = if missing_samples.len() == 1 {
+                format!("a sample did not load: {first}")
+            } else {
+                format!("{} samples did not load, first {first}", missing_samples.len())
+            };
+            self.status = Status::Hint(match track {
+                Some(track) => format!("Added {name} to {}; {what}", self.track_name(track)),
+                None => format!("Added {name} on a new track; {what}"),
+            });
+            return;
+        }
+        self.status = match track {
+            Some(track) => Status::Done(format!("Added {name} to {}", self.track_name(track))),
+            None => Status::Done(format!("Added {name} on a new track")),
+        };
     }
 
     /// Runs one of the palette's commands through the open projects, so what was added becomes

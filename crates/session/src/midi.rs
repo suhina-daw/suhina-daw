@@ -291,6 +291,24 @@ pub struct LiveInput {
     routing: Mutex<Routing>,
 }
 
+/// One live event as the window sees it (#1902): its source, the event as the controller sent
+/// it, and the key the visible drum pad bank mapped it to, if the bank sync mapped it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObservedMidi {
+    pub source: LiveSource,
+    pub event: LiveEvent,
+    pub mapped: Option<u8>,
+}
+
+/// The visible 4 by 4 pad bank's controller mapping (#1901): controller notes 36–51 play these
+/// sixteen keys, in reading order. `None` while no kit is shown or the mapping is off.
+pub type PadBankKeys = [u8; 16];
+
+/// Controller pad note range mapped to the visible bank.
+pub const PAD_CONTROLLER_NOTES: std::ops::RangeInclusive<u8> = 36..=51;
+/// How many live events the window can still read; older ones are dropped when more arrive.
+const OBSERVED_CAP: usize = 512;
+
 /// The two destinations of a note: the engine that plays and the buffer that captures it. One
 /// lock over both makes a delivery see a single project's pair, and lets a handoff wait for a
 /// delivery in flight.
@@ -299,6 +317,12 @@ struct Routing {
     sender: Option<LiveSender>,
     /// The notes played since the active project last captured; `None` while no project is open.
     capture: Option<Arc<crate::capture::Capture>>,
+    /// The keys the visible 4x4 pad bank maps controller pads 36–51 to.
+    pad_bank: Option<PadBankKeys>,
+    /// Mapped controller notes held now: (source, incoming controller key, key sent to engine).
+    pad_held: Vec<(LiveSource, u8, u8)>,
+    /// Recent live events for the window's pad follow (#1902).
+    observed: std::collections::VecDeque<ObservedMidi>,
 }
 
 impl LiveInput {
@@ -325,7 +349,47 @@ impl LiveInput {
         if let Some(capture) = routing.capture.as_ref() {
             capture.record(source, event, time);
         }
-        routing.sender.as_mut().is_some_and(|sender| sender.send_at(source, event, time))
+        let (sent_event, mapped) = map_pad_controller(&mut routing, source, event);
+        if routing.observed.len() >= OBSERVED_CAP {
+            routing.observed.pop_front();
+        }
+        routing.observed.push_back(ObservedMidi { source, event, mapped });
+        routing.sender.as_mut().is_some_and(|sender| sender.send_at(source, sent_event, time))
+    }
+
+    /// Sets the keys controller pad notes 36–51 play, in the visible 4 by 4 bank, or `None`
+    /// when no kit bank is shown or bank sync is off. Any held mapped notes are released when
+    /// the bank changes, so a note started on one bank never hangs or releases on another.
+    pub fn set_pad_bank(&self, bank: Option<PadBankKeys>) {
+        let mut routing = self.lock();
+        if routing.pad_bank == bank {
+            return;
+        }
+        release_pad_notes_locked(&mut routing);
+        routing.pad_bank = bank;
+    }
+
+    /// Releases every mapped controller note held now, leaving the bank mapping in place.
+    pub fn release_pad_notes(&self) {
+        let mut routing = self.lock();
+        release_pad_notes_locked(&mut routing);
+    }
+
+    /// The visible bank the mapped controller pads play now, if bank sync is active.
+    pub fn pad_bank(&self) -> Option<PadBankKeys> {
+        self.lock().pad_bank
+    }
+
+    /// The mapped controller keys sent to the engine and not yet released (diagnostics, tests).
+    pub fn held_pad_notes(&self) -> Vec<u8> {
+        self.lock().pad_held.iter().map(|&(_, _, mapped)| mapped).collect()
+    }
+
+    /// Takes what the MIDI inputs played since the last call, oldest first, for pad follow
+    /// (#1902). Playback and preview notes never come through here.
+    pub fn drain_observed(&self) -> Vec<ObservedMidi> {
+        let mut routing = self.lock();
+        routing.observed.drain(..).collect()
     }
 
     /// Records the ports' notes into `capture` from now on, or into none. Replacing one project's
@@ -350,7 +414,10 @@ impl LiveInput {
 
     /// Disconnects the active project without discarding its sending endpoint.
     pub(crate) fn disconnect(&self) -> Option<LiveSender> {
-        self.lock().sender.take()
+        let mut routing = self.lock();
+        release_pad_notes_locked(&mut routing);
+        routing.pad_bank = None;
+        routing.sender.take()
     }
 
     /// Whether an engine takes the notes now.
@@ -361,6 +428,53 @@ impl LiveInput {
     fn lock(&self) -> MutexGuard<'_, Routing> {
         // A thread that panicked while sending left nothing half done: the routing is whole.
         self.routing.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Maps a controller pad note through the visible bank, keeping the held mapping for its
+/// note-off; notes outside 36–51 and all non-note events keep their original meaning.
+fn map_pad_controller(routing: &mut Routing, source: LiveSource, event: LiveEvent) -> (LiveEvent, Option<u8>) {
+    // Unknown/in-app sources (port 0, the computer keyboard) are not a mapped controller input.
+    if source.port == 0 {
+        return (event, None);
+    }
+    let Some(bank) = routing.pad_bank else { return (event, None) };
+    let slot =
+        |key: u8| PAD_CONTROLLER_NOTES.contains(&key).then(|| bank[usize::from(key - *PAD_CONTROLLER_NOTES.start())]);
+    match event {
+        LiveEvent::NoteOn { key, velocity } if velocity > 0.0 && slot(key).is_some() => {
+            let mapped = slot(key).unwrap_or(key);
+            routing.pad_held.retain(|&(s, k, _)| !(s == source && k == key));
+            routing.pad_held.push((source, key, mapped));
+            (LiveEvent::NoteOn { key: mapped, velocity }, Some(mapped))
+        }
+        LiveEvent::NoteOn { key, velocity: _ } if slot(key).is_some() => {
+            let mapped = take_held(routing, source, key).unwrap_or_else(|| slot(key).unwrap_or(key));
+            (LiveEvent::NoteOff { key: mapped }, Some(mapped))
+        }
+        LiveEvent::NoteOff { key } if slot(key).is_some() => {
+            let mapped = take_held(routing, source, key).unwrap_or_else(|| slot(key).unwrap_or(key));
+            (LiveEvent::NoteOff { key: mapped }, Some(mapped))
+        }
+        LiveEvent::AllNotesOff => {
+            routing.pad_held.clear();
+            (event, None)
+        }
+        _ => (event, None),
+    }
+}
+
+fn take_held(routing: &mut Routing, source: LiveSource, key: u8) -> Option<u8> {
+    routing.pad_held.iter().position(|&(s, k, _)| s == source && k == key).map(|index| routing.pad_held.remove(index).2)
+}
+
+/// Sends a note-off for every mapped controller note held, through the engine it started on.
+fn release_pad_notes_locked(routing: &mut Routing) {
+    let held = std::mem::take(&mut routing.pad_held);
+    if let Some(sender) = routing.sender.as_mut() {
+        for (source, _, mapped) in held {
+            let _ = sender.send_from(source, LiveEvent::NoteOff { key: mapped });
+        }
     }
 }
 
@@ -510,6 +624,13 @@ impl MidiInputs {
             .filter(|(p, id)| self.out_ids.get(p).is_some_and(|held| held != id))
             .map(|(p, _)| p.clone())
             .collect();
+        // A MIDI input port that vanished or re-enumerated drops any mapped controller notes
+        // it held, so a disconnected pad controller cannot leave a note sounding (#1901).
+        let vanished = self.open.iter().any(|(name, _)| !port_names.contains(name))
+            || self.open.iter().any(|(name, _)| self.off.contains(name));
+        if vanished || !returned.is_empty() || !renumbered.is_empty() {
+            self.input.release_pad_notes();
+        }
         // The tracks' output ports follow the ports there are; one that came back or
         // re-enumerated is opened again.
         let reopened: Vec<String> = returned_outs.union(&renumbered_outs).cloned().collect();
