@@ -719,3 +719,68 @@ fn a_new_player_is_told_what_the_one_before_it_knew() {
     rack.sync(&project, &AudioPool::new(), Some(&mut player));
     assert!(!rack.graph_due, "sent once there is room");
 }
+
+/// A project saved by an import without a limit on a plug-in's lanes, whose parameters have no
+/// marks: up to the limit each lane is checked by itself, past it they all wait (#1810).
+#[test]
+fn more_imported_lanes_than_are_checked_all_wait() {
+    let most = suhina_plugins::protocol::MAX_PARAMS as u32;
+    let reopened = |count: u32| {
+        let mut device = Device::new("Effect", suhina_model::DeviceKind::Vst2 { id: 1 });
+        let lane = |id: u32| {
+            let mut lane = suhina_model::AutomationLane::new(id.to_string());
+            lane.points = vec![suhina_model::AutomationPoint::new(0.0, 0.25)].into();
+            lane
+        };
+        device.automation = (0..count).map(lane).collect();
+        let data = (0..count).map(|id| format!("{id}\tP{id}\n")).collect::<String>().into_bytes();
+        device.extensions.0.push(suhina_model::Extension { format: "als".into(), key: "ParameterIds".into(), data });
+        let mut project = Project::default();
+        let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+        channel.devices.push(device);
+        project.channels.push(channel);
+        let saved = suhina_project_file::to_json(&project);
+        suhina_project_file::from_json(&saved).unwrap().channels.remove(0).devices.remove(0)
+    };
+    let stand_in = suhina_plugins::scan::PluginInfo {
+        path: PathBuf::from("/Effect.vst3"),
+        id: "effect".into(),
+        name: "Effect".into(),
+        vendor: String::new(),
+        version: String::new(),
+        features: vec![],
+        replaces: vec![],
+        ara: false,
+    };
+    let param = |id: u32, name: &str| suhina_plugins::ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        value: 0.0,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    // The stand-in lists every parameter that is read, by its name.
+    let listed: Vec<_> = (0..most).map(|id| param(id, &format!("P{id}"))).collect();
+    let waiting = |device: &Device| {
+        let imported = catalog::imported_parameters(device, &stand_in);
+        assert!(imported.len() <= most as usize + 1, "the bound on reading stays");
+        let unmatched = unmatched_parameters(&imported, Some(&listed));
+        let held = suhina_engine::HeldBack::new(&held_lanes(&unmatched));
+        let count = device.automation.iter().filter(|lane| held.contains(lane)).count();
+        (count, unmatched_notice("Effect", &unmatched, &device.automation))
+    };
+    assert_eq!(waiting(&reopened(most)), (0, None));
+    let over = reopened(most + 1);
+    assert_eq!(over.automation.len(), most as usize + 1);
+    let (count, notice) = waiting(&over);
+    assert_eq!(count, over.automation.len(), "the one not read waits, and so do the others");
+    assert!(notice.is_some_and(|n| n.contains("none of its automation is played")));
+}

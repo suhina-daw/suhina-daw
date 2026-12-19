@@ -125,7 +125,10 @@ pub(super) type ImportedParam = (u32, String, Option<u64>);
 /// The parameters an import gave `device` lanes for, by the id and the name its own plug-in has
 /// for them (extension `als` `ParameterIds`, a line of id, tab, name and, after another tab, the
 /// imported lane's mark in hex for each), when `installed` is another plug-in standing in for it;
-/// empty when it is the same one.
+/// empty when it is the same one. An import makes lanes for at most
+/// [`MAX_PARAMS`](suhina_plugins::protocol::MAX_PARAMS), but a project may have more (one saved
+/// before that limit): those past it are not read, and [`suhina_engine::EVERY_LANE`] after the
+/// others has all of the device's lanes wait, since one not checked could play unchecked.
 pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Vec<ImportedParam> {
     if same_plugin(device, installed) {
         return Vec::new();
@@ -133,20 +136,22 @@ pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Ve
     let Some(list) = device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds") else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&list.data)
-        .lines()
-        .filter_map(|line| {
-            let (id, rest) = line.split_once('\t')?;
-            // A mark that cannot be read is none: the lane waits whatever its points.
-            let (name, mark) = match rest.split_once('\t') {
-                Some((name, mark)) => (name, u64::from_str_radix(mark.trim(), 16).ok()),
-                None => (rest, None),
-            };
-            Some((id.parse().ok()?, name.to_string(), mark))
-        })
-        // As many as an import makes lanes for: one not read here could not be held back.
-        .take(suhina_plugins::protocol::MAX_PARAMS)
-        .collect()
+    let text = String::from_utf8_lossy(&list.data);
+    let mut lines = text.lines().filter_map(|line| {
+        let (id, rest) = line.split_once('\t')?;
+        // A mark that cannot be read is none: the lane waits whatever its points.
+        let (name, mark) = match rest.split_once('\t') {
+            Some((name, mark)) => (name, u64::from_str_radix(mark.trim(), 16).ok()),
+            None => (rest, None),
+        };
+        Some((id.parse().ok()?, name.to_string(), mark))
+    });
+    let mut imported: Vec<ImportedParam> = lines.by_ref().take(suhina_plugins::protocol::MAX_PARAMS).collect();
+    if lines.next().is_some() {
+        let (id, mark) = suhina_engine::EVERY_LANE;
+        imported.push((id, String::new(), mark));
+    }
+    imported
 }
 
 /// Those of the `imported` parameters that are not the same in the plug-in standing in, which
@@ -183,7 +188,15 @@ pub(super) fn unmatched_notice(
     unmatched: &[ImportedParam],
     lanes: &[suhina_model::AutomationLane],
 ) -> Option<String> {
-    let held = suhina_engine::HeldBack::new(&held_lanes(unmatched));
+    let waits = held_lanes(unmatched);
+    let held = suhina_engine::HeldBack::new(&waits);
+    if waits.contains(&suhina_engine::EVERY_LANE) {
+        return lanes.iter().any(|l| held.contains(l)).then(|| {
+            format!(
+                "{device}: none of its automation is played, because it has more imported parameters than can be checked with the installed version of the plug-in."
+            )
+        });
+    }
     let waiting: std::collections::HashSet<u32> =
         lanes.iter().filter(|l| held.contains(l)).filter_map(|l| suhina_engine::param_id(&l.param)).collect();
     let names: Vec<&str> =
@@ -316,10 +329,6 @@ mod identity_tests {
         assert!(unmatched_notice("Effect", &edited, &lanes).is_none(), "an edited lane plays");
         assert_eq!(unmatched_parameters(&imported, None).len(), 5, "without a list nothing is known to match");
         assert!(unmatched_notice("Effect", &[], &lanes).is_none());
-        // As many are read as an import makes lanes for, far past the lanes the engine plays.
-        let most = suhina_plugins::protocol::MAX_PARAMS;
-        d.extensions.0[0].data = (0..=most).map(|id| format!("{id}\tP{id}\n")).collect::<String>().into_bytes();
-        assert_eq!(imported_parameters(&d, &p).len(), most);
         d.extensions.0.clear();
         assert!(imported_parameters(&d, &p).is_empty());
     }

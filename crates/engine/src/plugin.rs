@@ -735,6 +735,10 @@ pub type PluginSteps = HashMap<u64, std::sync::Arc<[u32]>>;
 /// lane of that parameter. A lane of that id with other points (drawn or edited since) plays.
 pub type HeldLane = (u32, Option<u64>);
 
+/// Holds back every lane of a device, for one with more imported lanes than are checked one by
+/// one. Its id is no parameter's: VST3 (`kNoParamId`) and CLAP (`CLAP_INVALID_ID`) reserve it.
+pub const EVERY_LANE: HeldLane = (u32::MAX, None);
+
 /// The imported lanes of each plug-in device that are not played, by the device's key: those of
 /// parameters that the plug-in standing in for the one the file named has not listed as the
 /// same (`docs/spec/als-format.md` › Plug-in parameters). Its set values and other lanes of the
@@ -752,8 +756,11 @@ impl HeldBack {
     /// Whether `lane` is one of them: the lane as it was imported, not one drawn or edited since.
     pub fn contains(&self, lane: &suhina_model::AutomationLane) -> bool {
         !self.0.is_empty()
-            && crate::param_id(&lane.param)
-                .is_some_and(|id| self.0.contains(&(id, None)) || self.0.contains(&(id, Some(lane.fingerprint()))))
+            && crate::param_id(&lane.param).is_some_and(|id| {
+                self.0.contains(&EVERY_LANE)
+                    || self.0.contains(&(id, None))
+                    || self.0.contains(&(id, Some(lane.fingerprint())))
+            })
     }
 }
 
