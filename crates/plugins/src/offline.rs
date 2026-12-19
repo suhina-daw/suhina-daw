@@ -14,6 +14,14 @@ use crate::{Event, Health, Launch, Plugin, PluginError, SavedState};
 pub const BLOCK_FRAMES: u32 = 512;
 /// How long one block may take offline before the plug-in counts as stuck.
 pub const BLOCK_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest latency a render runs through, in seconds, as for a project's render: a plug-in
+/// reporting more is refused, so a hostile report cannot size the render's buffers.
+pub const MAX_LATENCY_SECONDS: f64 = 2.0;
+/// The longest render, in seconds, latency and tail included, as for a project's render: a longer
+/// one is refused before its buffer is sized.
+pub const MAX_RENDER_SECONDS: f64 = 60.0 * 60.0;
+/// The most bytes a render's samples take, as for a project's export.
+pub const MAX_RENDER_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
 /// What an offline run gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,16 +88,37 @@ pub fn render_started(
     events: &[Event],
     tail_frames: usize,
 ) -> Result<Rendered, PluginError> {
-    let latency = plugin.latency();
+    // A host that cannot confirm it would miss the blocks too, which the render reports.
+    let latency = plugin.settle_latency().unwrap_or_else(|| plugin.latency());
+    // A sample rate that is no number gives a limit of 0 frames.
+    let limit = (MAX_LATENCY_SECONDS * plugin.launch.sample_rate) as u64;
+    if u64::from(latency) > limit {
+        return Err(PluginError::Host(format!(
+            "the plug-in reports a latency of {latency} frames; the limit is {limit} frames ({MAX_LATENCY_SECONDS} seconds)"
+        )));
+    }
     let input_frames = input.len() / 2;
-    let wanted = input_frames + tail_frames;
+    let wanted = input_frames.saturating_add(tail_frames);
     // Run long enough that the delayed output covers what is wanted.
-    let total = wanted + latency as usize;
+    let total = wanted.saturating_add(latency as usize);
+    let most = (MAX_RENDER_SECONDS * plugin.launch.sample_rate) as usize;
+    if total > most {
+        return Err(PluginError::Host(format!(
+            "the render would be {total} frames; the limit is {most} frames ({MAX_RENDER_SECONDS} seconds)"
+        )));
+    }
     let block = BLOCK_FRAMES as usize;
     // A link started as a project's plug-ins are carries a key (silence here) in its third and
     // fourth channels: the stereo sound goes in the first two, and comes back from them.
     let channels = (audio.channels() as usize).max(2);
-    let mut output = Vec::with_capacity(total * 2 + block * 2);
+    let capacity = total.saturating_add(block).saturating_mul(2);
+    if capacity.saturating_mul(size_of::<f32>()) > MAX_RENDER_BYTES {
+        return Err(PluginError::Host(format!(
+            "the render would take more than {} GiB of samples",
+            MAX_RENDER_BYTES >> 30
+        )));
+    }
+    let mut output = Vec::with_capacity(capacity);
     let mut chunk_in = vec![0.0f32; block * 2];
     let mut chunk_out = vec![0.0f32; block * 2];
     let mut link_in = vec![0.0f32; block * channels];
