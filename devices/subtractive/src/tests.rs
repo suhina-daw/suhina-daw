@@ -81,6 +81,10 @@ fn clean(device: &mut Subtractive) {
         ("osc1_to_filter", 0.0),
         ("osc2_on", 0.0),
         ("noise_on", 0.0),
+        ("sub_on", 0.0),
+        ("sub_to_filter", 1.0),
+        ("sub_gain", -12.0),
+        ("sub_oct", -1.0),
         ("pitch_mod1_src", 0.0),
         ("pitch_mod1_amount", 0.0),
         ("pitch_mod2_src", 0.0),
@@ -98,6 +102,10 @@ fn clean(device: &mut Subtractive) {
         ("lfo_amount", 0.0),
         ("lfo_amount_mod_src", 0.0),
         ("lfo_amount_mod_amount", 0.0),
+        ("lfo2_on", 0.0),
+        ("lfo2_amount", 0.0),
+        ("lfo2_amount_mod_src", 0.0),
+        ("lfo2_amount_mod_amount", 0.0),
         ("mod1_src", 0.0),
         ("mod1_dst", 0.0),
         ("mod1_amount", 0.0),
@@ -290,10 +298,18 @@ fn filter_modes_shape_the_same_source_differently() {
         device.reset();
         play_clean(&mut device, 57, 12_000)
     };
-    let rendered: Vec<Vec<f64>> = (0..4).map(|kind| render_type(f64::from(kind), 600.0)).collect();
+    let rendered: Vec<Vec<f64>> = (0..5).map(|kind| render_type(f64::from(kind), 600.0)).collect();
     for (kind, output) in rendered.iter().enumerate() {
         assert!(rms(&output[4_000..]) > 0.01, "mode {kind} is silent");
     }
+    // The 24 dB low-pass cuts highs more than the 12 dB low-pass.
+    let high = |output: &[f64]| magnitude(&output[4_000..], 2_400.0, SR);
+    assert!(
+        high(&rendered[4]) < high(&rendered[0]) * 0.5,
+        "24 dB mode is not steeper: {} vs {}",
+        high(&rendered[4]),
+        high(&rendered[0])
+    );
     for first in 0..rendered.len() {
         for second in first + 1..rendered.len() {
             let diff: f64 = rendered[first].iter().zip(&rendered[second]).map(|(a, b)| (a - b).abs()).sum();
@@ -1179,4 +1195,407 @@ fn voice_mode_changes_and_same_value_writes_keep_held_notes_releasable() {
     mono.event(NoteEvent::Off { key: 60, velocity: 0.0 });
     let tail = render(&mut mono, 12_000);
     assert!(rms(&left(&tail)[8_000..]) < 1e-4, "rewriting Mono left the held note stuck");
+}
+
+#[test]
+fn lowering_the_voice_budget_retires_excess_voices_by_stealing_priority() {
+    // Held Poly notes: lowering Voices from 8 to 4 retires the oldest held voices first.
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "voices", 1.0); // 8 voices
+    device.reset();
+    for key in 48..56u8 {
+        device.event(NoteEvent::On { key, velocity: 0.8 });
+    }
+    assert_eq!(voice_count(&device), 8);
+    set(&mut device, "voices", 0.0); // 4 voices
+    assert_eq!(voice_count(&device), 4);
+    let held: Vec<u8> = device.voices.iter().filter(|v| v.active).map(|v| v.key).collect();
+    assert_eq!(held, [52, 53, 54, 55], "held notes retired from the oldest: {held:?}");
+    let out = render(&mut device, 2_400);
+    assert!(out.iter().all(|v| v.is_finite() && v.abs() < 2.0));
+    // A new note still steals an active voice rather than exceeding the lowered budget.
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    assert_eq!(voice_count(&device), 4);
+    let keys: Vec<u8> = device.voices.iter().filter(|v| v.active).map(|v| v.key).collect();
+    assert!(keys.contains(&60) && !keys.contains(&52), "the oldest held voice was not stolen: {keys:?}");
+
+    // Released voices retire before held ones when the budget shrinks.
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "voices", 1.0);
+    set(&mut device, "env1_release", 0.5);
+    device.reset();
+    for key in 48..56u8 {
+        device.event(NoteEvent::On { key, velocity: 0.8 });
+    }
+    device.event(NoteEvent::Off { key: 54, velocity: 0.0 });
+    device.event(NoteEvent::Off { key: 55, velocity: 0.0 });
+    set(&mut device, "voices", 0.0);
+    let keys: Vec<u8> = device.voices.iter().filter(|v| v.active).map(|v| v.key).collect();
+    assert_eq!(keys, [50, 51, 52, 53], "released voices retire before the oldest held: {keys:?}");
+}
+
+#[test]
+fn lowering_the_voice_budget_finishes_identified_notes_after_their_last_layer() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "voices", 1.0);
+    set(&mut device, "env1_release", 0.05);
+    device.reset();
+    let mut ids = NoteIdAllocator::new(70).expect("allocator");
+    let mut allocated = Vec::new();
+    for key in 48..56u8 {
+        let id = ids.allocate().expect("id");
+        device
+            .note_instances()
+            .expect("instances")
+            .event(id, NoteInstanceEvent::On { key, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+            .expect("identified on");
+        allocated.push(id);
+    }
+    assert_eq!(voice_count(&device), 8);
+    set(&mut device, "voices", 0.0);
+    assert_eq!(voice_count(&device), 4);
+    let mut drained = [None; 8];
+    let retired = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert_eq!(retired, 4, "the retired layers' identities were not drained: {drained:?}");
+    for id in &allocated[..4] {
+        assert!(drained[..retired].contains(&Some(*id)), "oldest identified note {id:?} did not retire");
+    }
+    for id in &allocated[4..] {
+        assert!(!drained[..retired].contains(&Some(*id)), "still-sounding identified note {id:?} retired early");
+        device
+            .note_instances()
+            .expect("instances")
+            .event(*id, NoteInstanceEvent::Off { key: 60, velocity: 0.0 })
+            .expect("remaining off");
+    }
+    let _ = render(&mut device, 12_000);
+    let retired = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert_eq!(retired, 4, "remaining identified notes did not retire after release: {drained:?}");
+    for id in &allocated[4..] {
+        assert!(drained[..retired].contains(&Some(*id)), "remaining identified note {id:?} did not retire");
+    }
+    assert_eq!(voice_count(&device), 0);
+}
+
+#[test]
+fn mono_returning_notes_restore_the_held_velocity() {
+    for identified in [false, true] {
+        for route in 0..2 {
+            let mut device = Subtractive::new();
+            clean(&mut device);
+            set(&mut device, "voice_mode", 1.0);
+            set(&mut device, "legato", 0.0);
+            set(&mut device, "env1_attack", 0.001);
+            set(&mut device, "env1_release", 0.05);
+            set(&mut device, "mod1_src", 0.0);
+            set(&mut device, "mod1_dst", 0.0);
+            set(&mut device, "mod1_amount", 0.0);
+            if route == 0 {
+                set(&mut device, "vel_to_vol", 1.0);
+            } else {
+                set(&mut device, "vel_to_vol", 0.0);
+                set(&mut device, "mod1_src", 5.0); // Velocity
+                set(&mut device, "mod1_dst", 11.0); // Main Volume
+                set(&mut device, "mod1_amount", 0.5);
+            }
+            device.reset();
+            let mut ids = NoteIdAllocator::new(90 + u64::from(identified) * 2 + route).expect("allocator");
+            let id_a = identified.then(|| ids.allocate().expect("a"));
+            let id_b = identified.then(|| ids.allocate().expect("b"));
+            let on = |device: &mut Subtractive, key: u8, velocity: f32, id: Option<NoteInstanceId>| match id {
+                Some(id) => device
+                    .note_instances()
+                    .expect("instances")
+                    .event(id, NoteInstanceEvent::On { key, velocity, expression: NoteExpressionState::NEUTRAL })
+                    .expect("identified on"),
+                None => device.event(NoteEvent::On { key, velocity }),
+            };
+            let off = |device: &mut Subtractive, key: u8, id: Option<NoteInstanceId>| match id {
+                Some(id) => device
+                    .note_instances()
+                    .expect("instances")
+                    .event(id, NoteInstanceEvent::Off { key, velocity: 0.0 })
+                    .expect("identified off"),
+                None => device.event(NoteEvent::Off { key, velocity: 0.0 }),
+            };
+            let (soft, loud) = (0.25f32, 0.95f32);
+            on(&mut device, 60, soft, id_a);
+            let initial = left(&render(&mut device, 4_800));
+            on(&mut device, 72, loud, id_b);
+            let _ = render(&mut device, 1_000);
+            off(&mut device, 72, id_b);
+            let returned = left(&render(&mut device, 4_800));
+            assert!(
+                device.voices.iter().filter(|v| v.is_held()).all(|v| v.key == 60 && (v.velocity - soft).abs() < 1e-6),
+                "identified {identified} route {route}: held velocity was not restored: {:?}",
+                device.voices.iter().filter(|v| v.is_held()).map(|v| (v.key, v.velocity)).collect::<Vec<_>>()
+            );
+            let before = rms(&initial[2_000..]);
+            let after = rms(&returned[2_000..]);
+            assert!(
+                (after / before - 1.0).abs() < 0.05,
+                "identified {identified} route {route}: returning note kept the loud level: {before} -> {after}"
+            );
+        }
+    }
+}
+
+#[test]
+fn minimum_volume_is_silent_and_low_note_compensation_stays_above_it() {
+    for key in [24u8, 60] {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "osc1_wave", 0.0);
+        set(&mut device, "volume", -70.6);
+        device.reset();
+        device.event(NoteEvent::On { key, velocity: 0.8 });
+        let out = render(&mut device, 4_800);
+        assert!(out.iter().all(|v| *v == 0.0), "key {key} leaked through minimum Volume");
+    }
+    let render_at = |volume: f64, key: u8| {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "osc1_wave", 0.0);
+        set(&mut device, "volume", volume);
+        device.reset();
+        device.event(NoteEvent::On { key, velocity: 0.8 });
+        left(&render(&mut device, 4_800))
+    };
+    let low = render_at(-69.9, 24);
+    let middle = render_at(-69.9, 60);
+    let (low, middle) = (rms(&low[2_000..]), rms(&middle[2_000..]));
+    assert!(low > 0.0 && middle > 0.0, "above the floor the voice must sound: {low}, {middle}");
+    let boost_db = 20.0 * (low / middle).log10();
+    assert!((boost_db - 2.5).abs() < 0.15, "low-note compensation is {boost_db} dB above the floor");
+}
+
+#[test]
+fn resonance_crossings_start_self_oscillation_without_any_source() {
+    let setup = |device: &mut Subtractive| {
+        clean(device);
+        set(device, "osc1_on", 0.0);
+        set(device, "osc2_on", 0.0);
+        set(device, "noise_on", 0.0);
+        set(device, "filter_type", 0.0);
+        set(device, "filter_freq", 440.0);
+        set(device, "filter_key", 1.0);
+        set(device, "filter_res", 0.2);
+        set(device, "volume", 0.0);
+    };
+    let mut device = Subtractive::new();
+    setup(&mut device);
+    device.reset();
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    assert!(render(&mut device, 2_400).iter().all(|v| v.abs() < 1e-9), "low resonance should stay silent");
+    set(&mut device, "filter_res", 1.1);
+    let out = left(&render(&mut device, 48_000));
+    let tail = &out[24_000..];
+    assert!(tail.iter().all(|v| v.is_finite() && v.abs() < 2.0), "crossing produced unbounded output");
+    assert!(rms(tail) > 0.001, "the upward resonance crossing did not start self-oscillation");
+    assert!(device.voices.iter().any(|v| v.active && v.filter_oscillating), "crossing was not seeded");
+    set(&mut device, "filter_res", 0.2);
+    let _ = render(&mut device, 4_800);
+    assert!(
+        device.voices.iter().any(|v| v.active && !v.filter_oscillating),
+        "falling below the threshold did not clear"
+    );
+
+    // Modulation can carry an effective resonance across the threshold too.
+    let mut modulated = Subtractive::new();
+    setup(&mut modulated);
+    set(&mut modulated, "filter_res", 0.3);
+    set(&mut modulated, "mod1_src", 6.0); // Mod Wheel
+    set(&mut modulated, "mod1_dst", 7.0); // Filter Resonance
+    set(&mut modulated, "mod1_amount", 0.9);
+    modulated.reset();
+    modulated.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    assert!(render(&mut modulated, 2_400).iter().all(|v| v.abs() < 1e-9));
+    modulated.event(NoteEvent::Controller { number: controller::MODULATION, value: 1.0 });
+    let out = left(&render(&mut modulated, 48_000));
+    assert!(rms(&out[24_000..]) > 0.001, "modulated resonance crossing did not start self-oscillation");
+    assert!(modulated.voices.iter().any(|v| v.active && v.filter_oscillating));
+}
+
+#[test]
+fn a_parameter_change_while_sounding_does_not_leave_the_filter_unseeded() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "osc1_on", 0.0);
+    set(&mut device, "filter_freq", 440.0);
+    set(&mut device, "filter_res", 1.1);
+    device.reset();
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    let _ = render(&mut device, 24_000);
+    // A down and up crossing seeds again rather than leaving the zero state.
+    set(&mut device, "filter_res", 0.2);
+    let _ = render(&mut device, 8_000);
+    set(&mut device, "filter_res", 1.1);
+    let out = left(&render(&mut device, 48_000));
+    assert!(rms(&out[24_000..]) > 0.001, "re-crossing above the threshold did not start oscillation again");
+}
+
+#[test]
+fn sub_oscillator_sounds_below_both_oscillators_and_routes_independently() {
+    let render = |oct: f64, to_filter: bool, osc2: bool, on: bool| {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "osc1_on", 0.0);
+        set(&mut device, "sub_on", if on { 1.0 } else { 0.0 });
+        set(&mut device, "sub_oct", oct);
+        set(&mut device, "sub_gain", 0.0);
+        set(&mut device, "sub_to_filter", if to_filter { 1.0 } else { 0.0 });
+        set(&mut device, "filter_freq", 110.0);
+        set(&mut device, "filter_res", 0.0);
+        if osc2 {
+            set(&mut device, "osc2_on", 1.0);
+            set(&mut device, "osc2_wave", 0.0);
+            set(&mut device, "osc2_oct", 0.0);
+            set(&mut device, "osc2_detune", 0.0);
+            set(&mut device, "osc2_gain", 0.0);
+            set(&mut device, "osc2_to_filter", 0.0);
+        }
+        device.reset();
+        play_clean(&mut device, 69, 24_000)
+    };
+    let silent = render(-1.0, false, false, false);
+    assert!(rms(&silent[4_000..]) < 1e-6, "the sub oscillator sounded while Off");
+    let octave_down = render(-1.0, false, false, true);
+    let sub = magnitude(&octave_down[4_000..], 220.0, SR);
+    let played = magnitude(&octave_down[4_000..], 440.0, SR);
+    assert!(sub > 0.05 && played < sub * 0.1, "sub oct -1: 220 {sub}, 440 {played}");
+    let two_down = render(-2.0, false, false, true);
+    let deep = magnitude(&two_down[4_000..], 110.0, SR);
+    let old = magnitude(&two_down[4_000..], 220.0, SR);
+    assert!(deep > 0.05 && old < deep * 0.1, "sub oct -2: 110 {deep}, 220 {old}");
+    // A playing Osc 2 at unison does not consume or retune the sub.
+    let both = render(-1.0, false, true, true);
+    let osc2 = magnitude(&both[4_000..], 440.0, SR);
+    let with_osc2 = magnitude(&both[4_000..], 220.0, SR);
+    assert!(osc2 > 0.05 && with_osc2 > 0.05, "sub with Osc 2: 440 {osc2}, 220 {with_osc2}");
+    // Routed into a low-pass at 110 Hz, the 220 Hz sub is filtered; bypassed it is not.
+    let filtered = render(-1.0, true, false, true);
+    let bypass = render(-1.0, false, false, true);
+    assert!(
+        rms(&filtered[4_000..]) < rms(&bypass[4_000..]) * 0.6,
+        "sub routing to the filter changed nothing: {} vs {}",
+        rms(&filtered[4_000..]),
+        rms(&bypass[4_000..])
+    );
+}
+
+#[test]
+fn second_lfo_modulates_independently_across_its_waves_and_modes() {
+    let run_lfo = |wave: f64, rate: f64, on: f64, amount: f64, source: f64| {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "lfo2_wave", wave);
+        set(&mut device, "lfo2_rate", rate);
+        set(&mut device, "lfo2_on", on);
+        set(&mut device, "lfo2_amount", amount);
+        set(&mut device, "mod1_src", source);
+        set(&mut device, "mod1_dst", 11.0); // Main Volume
+        set(&mut device, "mod1_amount", -0.8);
+        device.reset();
+        play_clean(&mut device, 60, 24_000)
+    };
+    let none = run_lfo(0.0, 8.0, 0.0, 1.0, 0.0);
+    let off = run_lfo(0.0, 8.0, 0.0, 1.0, 9.0);
+    assert_eq!(off, none);
+    for wave in 0..9 {
+        let active = run_lfo(wave as f64, 12.0, 1.0, 1.0, 9.0);
+        let windows: Vec<f64> = active[1_200..20_000].as_chunks::<400>().0.iter().map(|chunk| rms(chunk)).collect();
+        let high = windows.iter().copied().fold(0.0f64, f64::max);
+        let low = windows.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(high > low * 1.2, "LFO 2 wave {wave} did not modulate: {low}..{high}");
+    }
+    let silent_amount = run_lfo(4.0, 8.0, 1.0, 0.0, 9.0);
+    assert_eq!(silent_amount, none, "zero LFO 2 amount changed the signal");
+    let off_with_amount = run_lfo(4.0, 8.0, 0.0, 1.0, 9.0);
+    assert_eq!(off_with_amount, none, "LFO 2 Off still modulated the signal");
+    // The matrix's LFO 2 Rate destination changes its rate.
+    let unmoved = run_lfo(4.0, 4.0, 1.0, 1.0, 9.0);
+    let mut moved_device = Subtractive::new();
+    clean(&mut moved_device);
+    set(&mut moved_device, "lfo2_wave", 4.0);
+    set(&mut moved_device, "lfo2_rate", 4.0);
+    set(&mut moved_device, "lfo2_on", 1.0);
+    set(&mut moved_device, "lfo2_amount", 1.0);
+    set(&mut moved_device, "mod1_src", 9.0);
+    set(&mut moved_device, "mod1_dst", 11.0);
+    set(&mut moved_device, "mod1_amount", -0.8);
+    set(&mut moved_device, "mod2_src", 6.0); // Mod Wheel
+    set(&mut moved_device, "mod2_dst", 12.0); // LFO 2 Rate
+    set(&mut moved_device, "mod2_amount", 0.8);
+    moved_device.reset();
+    moved_device.event(NoteEvent::Controller { number: controller::MODULATION, value: 1.0 });
+    let moved = play_clean(&mut moved_device, 60, 24_000);
+    let diff: f64 = unmoved.iter().zip(&moved).map(|(a, b)| (a - b).abs()).sum();
+    assert!(diff > 1.0, "LFO 2 Rate modulation changed nothing ({diff})");
+
+    // Ratio mode follows pitch modulation, as LFO 1's and the cycling envelope's do.
+    let ratio_phase = |amount: f64| {
+        let mut device = Subtractive::new();
+        clean(&mut device);
+        set(&mut device, "lfo2_rate_mode", 1.0);
+        set(&mut device, "lfo2_ratio", 0.25);
+        set(&mut device, "lfo2_wave", 0.0);
+        set(&mut device, "lfo2_on", 1.0);
+        set(&mut device, "lfo2_amount", 1.0);
+        set(&mut device, "pitch_mod1_src", 6.0); // Mod Wheel
+        set(&mut device, "pitch_mod1_amount", amount);
+        device.reset();
+        device.event(NoteEvent::Controller { number: controller::MODULATION, value: 1.0 });
+        device.event(NoteEvent::On { key: 48, velocity: 0.8 });
+        let _ = render(&mut device, 480);
+        device.voices.iter().find(|v| v.is_playing()).expect("playing voice").lfo2_phase
+    };
+    let plain_phase = ratio_phase(0.0);
+    let shifted_phase = ratio_phase(0.25);
+    assert!(plain_phase > 0.05, "plain LFO 2 phase {plain_phase}");
+    assert!(
+        shifted_phase > plain_phase * 1.5 && shifted_phase < plain_phase * 2.5,
+        "LFO 2 ratio phase {plain_phase} -> {shifted_phase}"
+    );
+}
+
+#[test]
+fn lowering_the_voice_budget_keeps_an_identified_note_until_its_last_layer_ends() {
+    let mut device = Subtractive::new();
+    clean(&mut device);
+    set(&mut device, "voices", 1.0); // 8 voices
+    set(&mut device, "voice_mode", 3.0); // Unison: four layers for the identified note
+    set(&mut device, "env1_release", 0.05);
+    device.reset();
+    let mut ids = NoteIdAllocator::new(80).expect("allocator");
+    let id = ids.allocate().expect("id");
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::On { key: 48, velocity: 0.8, expression: NoteExpressionState::NEUTRAL })
+        .expect("identified on");
+    assert_eq!(voice_count(&device), 4);
+    // Leave Unison but keep its held layers sounding, and add one Poly note for five active slots.
+    set(&mut device, "voice_mode", 0.0);
+    device.event(NoteEvent::On { key: 60, velocity: 0.8 });
+    assert_eq!(voice_count(&device), 5);
+    // Shrinking to four retires only the oldest Unison layer; the occurrence still owns 3 layers.
+    set(&mut device, "voices", 0.0);
+    assert_eq!(voice_count(&device), 4);
+    let mut drained = [None; 8];
+    let retired = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert_eq!(retired, 0, "the identified note retired while layers still owned it: {drained:?}");
+    assert!(device.voices.iter().filter(|v| v.active && v.instance == Some(id)).count() == 3);
+    // Releasing the identified note lets its remaining layers finish, and only then retires it.
+    device
+        .note_instances()
+        .expect("instances")
+        .event(id, NoteInstanceEvent::Off { key: 48, velocity: 0.0 })
+        .expect("identified off");
+    let _ = render(&mut device, 12_000);
+    let retired = device.note_instances().expect("instances").drain_finished(&mut drained);
+    assert_eq!(retired, 1, "the identified note did not retire after its last layer: {drained:?}");
+    assert_eq!(drained[0], Some(id));
 }

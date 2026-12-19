@@ -33,9 +33,39 @@ impl DiskChange {
     }
 }
 
-/// Applies the `after` state of each change, or restores its `before` state; on a failed write,
-/// the earlier changes in the batch are put back.
+/// Whether the file at `path` is exactly `expected` (`None` when it does not exist), without
+/// reading more than the expected bytes. Other read failures are returned so a permission or I/O
+/// problem is reported rather than treated as a mismatch.
+fn current_matches(path: &std::path::Path, expected: Option<&[u8]>) -> Result<bool, String> {
+    match expected {
+        Some(bytes) => match suhina_fs::read_plain(path, bytes.len()) {
+            Ok(current) => Ok(current == bytes),
+            Err(suhina_fs::ReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(suhina_fs::ReadError::Io(error)) => Err(format!("{}: {error}", path.display())),
+            Err(suhina_fs::ReadError::NotAFile | suhina_fs::ReadError::TooLarge(_)) => Ok(false),
+        },
+        None => match std::fs::metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Ok(_) => Ok(false),
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        },
+    }
+}
+
+/// Applies the `after` state of each change, or restores its `before` state; refuses the whole
+/// batch before touching any file when a file is not in the state the step left it in (another
+/// open project or tab changed that library file), and puts earlier writes back on failure.
 pub(crate) fn apply_disk_changes(changes: &[DiskChange], after: bool) -> Result<(), String> {
+    for change in changes {
+        let expected = if after { change.before.as_deref() } else { Some(change.after.as_slice()) };
+        if !current_matches(&change.path, expected)? {
+            let action = if after { "redo" } else { "undo" };
+            return Err(format!(
+                "{} changed outside this project's history; the {action} was refused and the history step kept",
+                change.path.display()
+            ));
+        }
+    }
     for (index, change) in changes.iter().enumerate() {
         if let Err(error) = change.write(after) {
             for done in changes[..index].iter().rev() {

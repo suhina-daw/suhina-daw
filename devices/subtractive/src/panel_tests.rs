@@ -68,6 +68,18 @@ fn both_canvases_load_and_the_editor_binds_every_parameter() {
         );
         assert!(canvas.controls.iter().any(|c| c.id == "lfo_on_toggle"), "LFO On toggle");
     }
+    let lfo2_scope = expanded.controls.iter().find(|c| c.id == "lfo2_scope").expect("LFO 2 scope");
+    assert!(matches!(
+        &lfo2_scope.widget,
+        Some(Widget::ModulationScope { shape, amount: Some(amount), enabled: Some(enabled) })
+            if shape == "lfo2_wave" && amount == "lfo2_amount" && enabled == "lfo2_on"
+    ));
+    for id in ["sub_on", "sub_oct", "sub_gain", "sub_to_filter", "lfo2_on", "lfo2_rate", "lfo2_amount"] {
+        assert!(
+            expanded.controls.iter().any(|c| [&c.x, &c.y].into_iter().flatten().any(|b| b.parameter == id)),
+            "{id} is not bound in the expanded editor"
+        );
+    }
     let mix = compact.controls.iter().find(|c| c.id == "osc_mix_scope").unwrap();
     assert!(matches!(
         &mix.widget,
@@ -85,6 +97,37 @@ fn both_canvases_load_and_the_editor_binds_every_parameter() {
         for toggle in canvas.controls.iter().filter(|c| c.gesture == UiGesture::Toggle) {
             assert!(matches!(&toggle.widget, Some(Widget::Button { off_label: Some(off), .. }) if off == "Off"));
         }
+    }
+    // The compact LFO Rate control follows the active rate mode: Rate, Ratio, Time or Sync.
+    let compact_lfo = loaded.ui.as_ref().expect("compact canvas");
+    let binds = |control: &CustomControl, id: &str| control.y.as_ref().is_some_and(|binding| binding.parameter == id);
+    let rate = compact_lfo.controls.iter().find(|c| binds(c, "lfo_rate")).expect("lfo_rate dial");
+    let ratio = compact_lfo.controls.iter().find(|c| binds(c, "lfo_ratio")).expect("lfo_ratio dial");
+    let time = compact_lfo.controls.iter().find(|c| binds(c, "lfo_time")).expect("lfo_time dial");
+    let sync = compact_lfo
+        .controls
+        .iter()
+        .find(|c| {
+            matches!(c.widget, Some(Widget::Menu))
+                && c.x.as_ref().is_some_and(|binding| binding.parameter == "lfo_sync")
+        })
+        .expect("lfo_sync menu");
+    let visibility = |mode: f64| {
+        let values = |id: &str, _: bool, _: bool| if id == "lfo_rate_mode" { mode } else { 0.0 };
+        [rate, ratio, time, sync]
+            .map(|control| control.visible_when.as_ref().is_some_and(|v| v.evaluate(&values) > 0.0))
+    };
+    assert_eq!(visibility(0.0), [true, false, false, false], "Rate mode");
+    assert_eq!(visibility(1.0), [false, true, false, false], "Ratio mode");
+    assert_eq!(visibility(2.0), [false, false, true, false], "Time mode");
+    assert_eq!(visibility(3.0), [false, false, false, true], "Sync mode");
+    for control in [rate, ratio, time] {
+        assert!(matches!(control.widget, Some(Widget::Dial { .. })), "active rate modes are dials");
+    }
+    assert!(matches!(sync.widget, Some(Widget::Menu)), "Sync is a division menu");
+    for control in [rate, ratio, time, sync] {
+        assert!(control.bounds[0] >= 0.0 && control.bounds[0] + control.bounds[2] <= COMPACT_WIDTH);
+        assert!(control.bounds[1] >= 0.0 && control.bounds[1] + control.bounds[3] <= COMPACT_HEIGHT);
     }
     assert!(expanded.controls.iter().any(|c| matches!(
         &c.widget,

@@ -539,11 +539,13 @@ the same nine-shape modulation wave family used by the Subtractive LFO, optional
 0..1 amount parameter and flattened to its zero line by an optional 0..1 enabled parameter when
 that parameter is off. `CyclingScope { tilt, hold }` draws the cycling envelope from two 0..1 parameters and
 is interactive: the horizontal pointer position sets Tilt, the vertical position sets Hold, both
-edits arrive in one undo gesture, and a double-click resets both. `FilterScope { mode, cutoff,
-resonance }` draws the magnitude response of a 12 dB/octave state-variable filter from 20 Hz to
-20 kHz, following a four-choice `mode` parameter (Low-pass, High-pass, Band-pass, Notch in order),
-a positive frequency `cutoff` parameter, and an optional resonance parameter; it shows the
-selected mode's slope with the cutoff marked. All five reference existing parameters without
+edits arrive in one short shared undo gesture (within the command gesture length even for a
+128-byte control ID), and a double-click resets both. `FilterScope { mode, cutoff,
+resonance }` draws the magnitude response of a 12 dB/octave state-variable filter (or the steeper
+cascaded 24 dB/octave low-pass) from 20 Hz to 20 kHz, following a four-choice `mode` parameter
+(Low-pass, High-pass, Band-pass, Notch in order) or a five-choice parameter with Low-pass 24 dB as
+the fifth choice, a positive frequency `cutoff` parameter, and an optional resonance parameter; it
+shows the selected mode's slope with the cutoff marked. All five reference existing parameters without
 bindings, use the theme's display, border and series colors, take a Position gesture, and must be
 at least 40 by 24 pixels.
 

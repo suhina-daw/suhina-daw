@@ -91,6 +91,21 @@
 "note_pb": 1.0,
 "volume": -4.0,
 "vel_to_vol": 0.6,
-"lfo_on": 1.0
+"lfo_on": 1.0,
+"sub_on": 0.0,
+"sub_oct": -1.0,
+"sub_gain": -12.0,
+"sub_to_filter": 1.0,
+"lfo2_wave": 0.0,
+"lfo2_rate_mode": 0.0,
+"lfo2_rate": 2.0,
+"lfo2_ratio": 1.0,
+"lfo2_time": 0.5,
+"lfo2_sync": 7.0,
+"lfo2_retrigger": 1.0,
+"lfo2_amount": 0.5,
+"lfo2_amount_mod_src": 0.0,
+"lfo2_amount_mod_amount": 0.0,
+"lfo2_on": 1.0
 }
 }

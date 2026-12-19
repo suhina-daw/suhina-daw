@@ -874,17 +874,17 @@ fn subtectives_parameter_mapping_mode_edits_its_controller_dial_map() {
     harness.run();
     let reordered = mapped(&harness);
     assert_eq!(reordered.first().map(String::as_str), Some("filter_freq"), "{reordered:?}");
-    assert_eq!(reordered.len(), 47, "{reordered:?}");
+    assert_eq!(reordered.len(), 54, "{reordered:?}");
     harness.get_by_label("Mapped").click();
     harness.run();
     let without = mapped(&harness);
     assert!(!without.iter().any(|id| id == "filter_freq"), "{without:?}");
-    assert_eq!(without.len(), 46, "{without:?}");
+    assert_eq!(without.len(), 53, "{without:?}");
     assert_eq!(harness.get_by_label("Mapped").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
     harness.get_by_label("Mapped").click();
     harness.run();
     let again = mapped(&harness);
-    assert_eq!(again.len(), 47, "{again:?}");
+    assert_eq!(again.len(), 54, "{again:?}");
     assert_eq!(again.last().map(String::as_str), Some("filter_freq"), "enabling adds it at the end");
 
     // Save the current mapping under a name and find it in the configuration dropdown.

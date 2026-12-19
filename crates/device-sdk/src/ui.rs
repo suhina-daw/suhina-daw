@@ -764,7 +764,10 @@ impl DeviceUi {
                     }
                     Widget::FilterScope { mode, cutoff, resonance } => {
                         let find = |id: &str| parameters.iter().find(|p| p.id == id);
-                        let mode_ok = find(mode).is_some_and(|p| p.min == 0. && p.max == 3. && p.ui.options.len() == 4);
+                        // The built-in Subtractive has four 12 dB modes plus its 24 dB low-pass.
+                        let mode_ok = find(mode).is_some_and(|p| {
+                            p.min == 0. && (p.max == 3. || p.max == 4.) && p.ui.options.len() == p.max as usize + 1
+                        });
                         let cutoff_ok = find(cutoff).is_some_and(|p| p.min > 0. && p.max > p.min);
                         let resonance_ok =
                             resonance.as_ref().is_none_or(|id| find(id).is_some_and(|p| p.min >= 0. && p.max > p.min));

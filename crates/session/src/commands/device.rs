@@ -459,7 +459,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         ],
         kind: CommandKind::EDIT,
         run: devices::set_parameter_map,
-        policy: Policy::DEFAULT,
+        policy: Policy::UNHEARD,
     },
     CommandSpec {
         id: "device.saveParameterMap",
@@ -473,7 +473,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         run: devices::save_parameter_map_config,
         policy: Policy {
             agents: Agents::Denied("the user keeps their library's parameter map configurations"),
-            ..Policy::DEFAULT
+            ..Policy::UNHEARD
         },
     },
     CommandSpec {
@@ -486,7 +486,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         ],
         kind: CommandKind::EDIT,
         run: devices::select_parameter_map_config,
-        policy: Policy::DEFAULT,
+        policy: Policy::UNHEARD,
     },
     CommandSpec {
         id: "device.audition",

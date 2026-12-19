@@ -1987,6 +1987,17 @@ impl Session {
         !self.history.redo.is_empty()
     }
 
+    /// The library file the next undo would change, if any. Agents use this to keep the user's
+    /// library files out of their reach, since those steps are refused to them.
+    pub fn undo_disk_file(&self) -> Option<&Path> {
+        self.history.undo.last()?.disk.first().map(|change| change.path.as_path())
+    }
+
+    /// The library file the next redo would change, if any.
+    pub fn redo_disk_file(&self) -> Option<&Path> {
+        self.history.redo.last()?.disk.first().map(|change| change.path.as_path())
+    }
+
     /// How many steps an undo can go back now, and how many undo steps were ever made: with both,
     /// the window keeps a step of its own beside each of the session's, to bring back with an
     /// undo what a step changed in the view (a range moved onto its copy, #1322). At

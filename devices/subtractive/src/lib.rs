@@ -3,11 +3,11 @@
 
 //! Subtractive: Suhina's native subtractive synthesizer (docs/spec/subtractive.md).
 //!
-//! Two band-limited oscillators and white noise run into a switchable 12 dB/octave low-pass,
-//! high-pass, band-pass or notch filter and a non-resonant high-pass filter with gain-staged
-//! saturation, amplitude and modulation envelopes, a cycling envelope, one LFO, local modulation
-//! slots and a three-row matrix, four voice modes, per-voice variation, loudness compensation and
-//! identified per-note expression.
+//! Two oscillators, a sub oscillator and white noise run into a switchable 12 dB/octave low-pass,
+//! 24 dB/octave low-pass, high-pass, band-pass or notch filter and a non-resonant high-pass filter
+//! with gain-staged saturation, amplitude and modulation envelopes, a cycling envelope, two LFOs,
+//! local modulation slots and a three-row matrix, four voice modes, per-voice variation, loudness
+//! compensation and identified per-note expression.
 //! Everything is per-sample and allocation-free in the real-time path.
 
 mod panel;
@@ -54,6 +54,7 @@ struct Smoothed {
     osc2_detune: Smoother,
     osc2_gain_db: Smoother,
     noise_gain_db: Smoother,
+    sub_gain_db: Smoother,
     filter_freq_log2: Smoother,
     filter_res: Smoother,
     filter_hp_log2: Smoother,
@@ -77,6 +78,7 @@ impl Smoothed {
             osc2_detune: Smoother::new(at(p::OSC2_DETUNE), ramp),
             osc2_gain_db: Smoother::new(at(p::OSC2_GAIN), ramp),
             noise_gain_db: Smoother::new(at(p::NOISE_GAIN), ramp),
+            sub_gain_db: Smoother::new(at(p::SUB_GAIN), ramp),
             filter_freq_log2: Smoother::new(log(p::FILTER_FREQ), ramp),
             filter_res: Smoother::new(at(p::FILTER_RES), ramp),
             filter_hp_log2: Smoother::new(log(p::FILTER_HP), ramp),
@@ -96,6 +98,7 @@ impl Smoothed {
         self.osc2_detune.set_ramp(frames);
         self.osc2_gain_db.set_ramp(frames);
         self.noise_gain_db.set_ramp(frames);
+        self.sub_gain_db.set_ramp(frames);
         self.filter_freq_log2.set_ramp(frames);
         self.filter_res.set_ramp(frames);
         self.filter_hp_log2.set_ramp(frames);
@@ -116,6 +119,7 @@ impl Smoothed {
         self.osc2_detune.reset(at(p::OSC2_DETUNE));
         self.osc2_gain_db.reset(at(p::OSC2_GAIN));
         self.noise_gain_db.reset(at(p::NOISE_GAIN));
+        self.sub_gain_db.reset(at(p::SUB_GAIN));
         self.filter_freq_log2.reset(log(p::FILTER_FREQ));
         self.filter_res.reset(at(p::FILTER_RES));
         self.filter_hp_log2.reset(log(p::FILTER_HP));
@@ -136,6 +140,7 @@ impl Smoothed {
             p::OSC2_DETUNE => self.osc2_detune.set_target(value),
             p::OSC2_GAIN => self.osc2_gain_db.set_target(value),
             p::NOISE_GAIN => self.noise_gain_db.set_target(value),
+            p::SUB_GAIN => self.sub_gain_db.set_target(value),
             p::FILTER_FREQ => self.filter_freq_log2.set_target(value.max(1.0).log2()),
             p::FILTER_RES => self.filter_res.set_target(value),
             p::FILTER_HP => self.filter_hp_log2.set_target(value.max(1.0).log2()),
@@ -204,6 +209,7 @@ pub struct Subtractive {
     mono_order: [MonoHeld; MONO_STACK],
     mono_count: usize,
     free_lfo_phase: f64,
+    free_lfo2_phase: f64,
     beat: f64,
     peaks: [f32; 2],
     active_voices: f32,
@@ -245,6 +251,7 @@ impl Subtractive {
             mono_order: [MonoHeld::EMPTY; MONO_STACK],
             mono_count: 0,
             free_lfo_phase: 0.0,
+            free_lfo2_phase: 0.0,
             beat: 0.0,
             peaks: [-100.0; 2],
             active_voices: 0.0,
@@ -297,6 +304,7 @@ impl Subtractive {
         let osc2_detune = f64::from(self.smooth.osc2_detune.next_value());
         let osc2_gain = f64::from(self.smooth.osc2_gain_db.next_value());
         let noise_gain = f64::from(self.smooth.noise_gain_db.next_value());
+        let sub_gain = f64::from(self.smooth.sub_gain_db.next_value());
         let filter_freq_log2 = f64::from(self.smooth.filter_freq_log2.next_value());
         let filter_res = f64::from(self.smooth.filter_res.next_value());
         let filter_hp_log2 = f64::from(self.smooth.filter_hp_log2.next_value());
@@ -315,12 +323,26 @@ impl Subtractive {
         let lfo_beats = sync_beats(choice(p::LFO_SYNC).min(params::SYNC_NAMES.len() - 1));
         let env2_beats = sync_beats(choice(p::ENV2_SYNC).min(params::SYNC_NAMES.len() - 1));
         let lfo_rate_mode = choice(p::LFO_RATE_MODE).min(3);
-        // Advance a free-running LFO phase for new notes with Retrigger off.
+        let lfo2_wave =
+            ModShape::from_index(choice(p::LFO2_WAVE).min(params::LFO_WAVES.len() - 1)).unwrap_or(ModShape::Sine);
+        let lfo2_rate = value(p::LFO2_RATE);
+        let lfo2_ratio = value(p::LFO2_RATIO);
+        let lfo2_time = value(p::LFO2_TIME);
+        let lfo2_beats = sync_beats(choice(p::LFO2_SYNC).min(params::SYNC_NAMES.len() - 1));
+        let lfo2_rate_mode = choice(p::LFO2_RATE_MODE).min(3);
+        // Advance free-running LFO phases for new notes with Retrigger off.
+        let transpose_hz = frequency_from_semitones(60.0 + value(p::TRANSPOSE));
         if !lfo_wave.is_one_shot() {
             let choice = Rate::new(lfo_rate_mode, lfo_rate, lfo_ratio, lfo_time, lfo_beats);
-            let note_hz = if lfo_rate_mode == 1 { frequency_from_semitones(60.0 + value(p::TRANSPOSE)) } else { 0.0 };
+            let note_hz = if lfo_rate_mode == 1 { transpose_hz } else { 0.0 };
             let hz = rate_frequency(&choice, note_hz, beats_per_second, self.sample_rate);
             self.free_lfo_phase = (self.free_lfo_phase + (hz / self.sample_rate).max(0.0)).rem_euclid(1.0);
+        }
+        if !lfo2_wave.is_one_shot() {
+            let choice = Rate::new(lfo2_rate_mode, lfo2_rate, lfo2_ratio, lfo2_time, lfo2_beats);
+            let note_hz = if lfo2_rate_mode == 1 { transpose_hz } else { 0.0 };
+            let hz = rate_frequency(&choice, note_hz, beats_per_second, self.sample_rate);
+            self.free_lfo2_phase = (self.free_lfo2_phase + (hz / self.sample_rate).max(0.0)).rem_euclid(1.0);
         }
         FrameParams {
             sample_rate: self.sample_rate,
@@ -342,6 +364,10 @@ impl Subtractive {
             noise_on: on(p::NOISE_ON),
             noise_gain_db: noise_gain,
             noise_to_filter: on(p::NOISE_TO_FILTER),
+            sub_on: on(p::SUB_ON),
+            sub_oct: value(p::SUB_OCT),
+            sub_gain_db: sub_gain,
+            sub_to_filter: on(p::SUB_TO_FILTER),
             pitch_mods: [
                 (choice(p::PITCH_MOD1_SRC).min(params::SOURCES.len() - 1), value(p::PITCH_MOD1_AMOUNT)),
                 (choice(p::PITCH_MOD2_SRC).min(params::SOURCES.len() - 1), value(p::PITCH_MOD2_AMOUNT)),
@@ -375,6 +401,16 @@ impl Subtractive {
             lfo_amount: value(p::LFO_AMOUNT),
             lfo_amount_mod_src: choice(p::LFO_AMOUNT_MOD_SRC).min(params::SOURCES.len() - 1),
             lfo_amount_mod_amount: value(p::LFO_AMOUNT_MOD_AMOUNT),
+            lfo2_wave,
+            lfo2_rate_mode,
+            lfo2_rate,
+            lfo2_ratio,
+            lfo2_time,
+            lfo2_beats,
+            lfo2_on: on(p::LFO2_ON),
+            lfo2_amount: value(p::LFO2_AMOUNT),
+            lfo2_amount_mod_src: choice(p::LFO2_AMOUNT_MOD_SRC).min(params::SOURCES.len() - 1),
+            lfo2_amount_mod_amount: value(p::LFO2_AMOUNT_MOD_AMOUNT),
             mods: [
                 (
                     choice(p::MOD1_SRC).min(params::SOURCES.len() - 1),
@@ -432,25 +468,63 @@ impl Subtractive {
 
     fn choose_slot(&self, budget: usize, taken: &[usize]) -> usize {
         let budget = budget.clamp(1, MAX_VOICES);
-        let available = |i: usize| !taken.contains(&i);
-        // An inactive slot first.
-        if let Some(i) = (0..budget).find(|&i| available(i) && !self.voices[i].active) {
-            return i;
+        let is_taken = |index: usize| taken.contains(&index);
+        let active = self.voices.iter().filter(|voice| voice.active).count();
+        let inactive_taken = taken.iter().filter(|&&index| self.voices.get(index).is_some_and(|v| !v.active)).count();
+        // An inactive slot first, while the new group's voices still fit within the budget. Slots
+        // already taken by this note group count as active places when they were inactive.
+        if active + inactive_taken < budget
+            && let Some(index) = (0..MAX_VOICES).find(|&index| !is_taken(index) && !self.voices[index].active)
+        {
+            return index;
         }
         // Then the oldest released voice.
-        if let Some(i) = (0..budget)
-            .filter(|&i| available(i) && !self.voices[i].down && !self.voices[i].sustained)
-            .min_by_key(|&i| (self.voices[i].seq, i))
+        if let Some(index) = (0..MAX_VOICES)
+            .filter(|&index| !is_taken(index) && self.voices[index].active)
+            .filter(|&index| !self.voices[index].down && !self.voices[index].sustained)
+            .min_by_key(|&index| (self.voices[index].seq, index))
         {
-            return i;
+            return index;
         }
         // Then the oldest held voice.
-        (0..budget).filter(|&i| available(i)).min_by_key(|&i| (self.voices[i].seq, i)).unwrap_or(0)
+        (0..MAX_VOICES)
+            .filter(|&index| !is_taken(index) && self.voices[index].active)
+            .min_by_key(|&index| (self.voices[index].seq, index))
+            .unwrap_or(0)
     }
 
-    fn lfo_start_phase(&self) -> f64 {
-        let wave = ModShape::from_index(self.choice(p::LFO_WAVE)).unwrap_or(ModShape::Sine);
-        if self.on(p::LFO_RETRIGGER) || wave.is_one_shot() { 0.0 } else { self.free_lfo_phase }
+    /// Lowers the voice budget while notes sound: retires active voices in the allocation's
+    /// stealing order (oldest released first, then oldest held) until the budget fits, and
+    /// retires identified occurrences only after their last layer has ended.
+    fn retire_over_budget(&mut self, budget: usize) {
+        let budget = budget.clamp(1, MAX_VOICES);
+        loop {
+            let active = self.voices.iter().filter(|voice| voice.active).count();
+            if active <= budget {
+                break;
+            }
+            let Some(index) = (0..MAX_VOICES).filter(|&index| self.voices[index].active).min_by_key(|&index| {
+                let voice = &self.voices[index];
+                let released = !voice.down && !voice.sustained;
+                (u8::from(!released), voice.seq, index)
+            }) else {
+                break;
+            };
+            let voice = &mut self.voices[index];
+            voice.active = false;
+            voice.down = false;
+            voice.sustained = false;
+            voice.env1.reset();
+            voice.env2.reset();
+            voice.instance = None;
+            voice.glide_pos = 1.0;
+        }
+        self.finish_orphans();
+    }
+
+    fn lfo_start_phase(&self, wave_param: usize, retrigger_param: usize, free_phase: f64) -> f64 {
+        let wave = ModShape::from_index(self.choice(wave_param)).unwrap_or(ModShape::Sine);
+        if self.on(retrigger_param) || wave.is_one_shot() { 0.0 } else { free_phase }
     }
 
     fn choke_all(&mut self) {
@@ -469,8 +543,8 @@ impl Subtractive {
     fn start_voice(&mut self, start: VoiceStart) {
         let seed = self.choice(p::VARIATION_SEED) as u32;
         let retrigger = self.on(p::RETRIGGER);
-        let lfo_phase = self.lfo_start_phase();
-        let excite_filter = self.value(p::FILTER_RES) >= 0.95;
+        let lfo_phase = self.lfo_start_phase(p::LFO_WAVE, p::LFO_RETRIGGER, self.free_lfo_phase);
+        let lfo2_phase = self.lfo_start_phase(p::LFO2_WAVE, p::LFO2_RETRIGGER, self.free_lfo2_phase);
         let slot_index = start.slot as u8;
         let voice = &mut self.voices[start.slot];
         voice.key = start.key;
@@ -481,13 +555,7 @@ impl Subtractive {
         voice.noise_state = noise_seed(seed, slot_index);
         voice.pitch_target = f64::from(start.key);
         voice.role = start.role;
-        voice.trigger(retrigger, lfo_phase, start.phase_offset, start.pan, start.level, start.detune_cents);
-        if excite_filter {
-            let slot = voice.slot;
-            let velocity = voice.velocity;
-            let key = voice.key;
-            voice.filter.excite(f64::from(slot) + f64::from(velocity) * 0.37 + f64::from(key) * 0.01);
-        }
+        voice.trigger(retrigger, lfo_phase, lfo2_phase, start.phase_offset, start.pan, start.level, start.detune_cents);
     }
 
     /// Starts Mono's four-voice group for `held`, the newest note on its stack.
@@ -527,6 +595,7 @@ impl Subtractive {
         for voice in &mut self.voices {
             if voice.is_held() {
                 voice.retune(held.key, glide);
+                voice.velocity = held.velocity;
                 voice.instance = held.instance;
                 voice.expression = held.expression;
             }
@@ -818,6 +887,7 @@ impl Device for Subtractive {
         self.mono_order = [MonoHeld::EMPTY; MONO_STACK];
         self.mono_count = 0;
         self.free_lfo_phase = 0.0;
+        self.free_lfo2_phase = 0.0;
         self.beat = 0.0;
         self.peaks = [-100.0; 2];
         self.active_voices = 0.0;
@@ -829,7 +899,14 @@ impl Device for Subtractive {
 
     fn set_param(&mut self, index: usize, value: f64) {
         let old_mode = (index == p::VOICE_MODE).then(|| self.voice_mode());
+        let old_budget = (index == p::VOICES).then(|| self.voice_budget());
         let Some(value) = self.params.set(index, value) else { return };
+        if let Some(old_budget) = old_budget {
+            let budget = self.voice_budget();
+            if budget < old_budget {
+                self.retire_over_budget(budget);
+            }
+        }
         if index == p::VOICE_MODE {
             let mode = self.voice_mode();
             if old_mode.is_some_and(|old| old != mode) {

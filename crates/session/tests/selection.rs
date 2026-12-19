@@ -471,7 +471,7 @@ fn a_parameter_map_reorders_and_disables_subtractive_dials() {
     run(&mut session, "track.select", json!({ "track": track.0 })).unwrap();
     let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
     let default = read(&mut session);
-    assert_eq!(default["dials"].as_array().unwrap().len(), 47, "{default}");
+    assert_eq!(default["dials"].as_array().unwrap().len(), 54, "{default}");
     assert!(default.get("parameter_map").is_none());
     let mapped = run(
         &mut session,
@@ -494,7 +494,7 @@ fn a_parameter_map_reorders_and_disables_subtractive_dials() {
     run(&mut session, "edit.undo", json!({})).unwrap();
     run(&mut session, "edit.undo", json!({})).unwrap();
     let restored = read(&mut session);
-    assert_eq!(restored["dials"].as_array().unwrap().len(), 47, "{restored}");
+    assert_eq!(restored["dials"].as_array().unwrap().len(), 54, "{restored}");
     assert!(restored.get("parameter_map").is_none(), "{restored}");
     // Unknown, repeated and non-dial ids are refused, as is a device without a map.
     for bad in [
@@ -531,11 +531,11 @@ fn a_parameter_map_saves_and_selects_named_configurations() {
     assert_eq!(on_disk["version"], 1, "{on_disk}");
     assert_eq!(on_disk["device"], "subtractive", "{on_disk}");
     assert_eq!(on_disk["maps"][0]["name"], "Stage", "{on_disk}");
-    assert_eq!(on_disk["maps"][0]["parameters"].as_array().unwrap().len(), 47, "{on_disk}");
+    assert_eq!(on_disk["maps"][0]["parameters"].as_array().unwrap().len(), 54, "{on_disk}");
     let stage = read(&mut session);
     assert_eq!(stage["parameter_map_active"], "Stage", "{stage}");
     assert_eq!(stage["parameter_map_configs"][0]["name"], "Stage", "{stage}");
-    assert_eq!(stage["dials"].as_array().unwrap().len(), 47, "{stage}");
+    assert_eq!(stage["dials"].as_array().unwrap().len(), 54, "{stage}");
     // Start from the default, choose a custom mapping and save it as a second configuration.
     run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0 })).unwrap();
     run(
@@ -556,14 +556,14 @@ fn a_parameter_map_saves_and_selects_named_configurations() {
         run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0, "name": "Stage" }))
             .unwrap();
     assert_eq!(chosen["parameter_map_active"], "Stage", "{chosen}");
-    assert_eq!(chosen["dials"].as_array().unwrap().len(), 47, "{chosen}");
+    assert_eq!(chosen["dials"].as_array().unwrap().len(), 54, "{chosen}");
     let studio =
         run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0, "name": "Studio" }))
             .unwrap();
     assert_eq!(studio["dials"], json!(["volume", "filter_freq"]), "{studio}");
     let default = run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0 })).unwrap();
     assert!(default.get("parameter_map_active").is_none(), "{default}");
-    assert_eq!(default["dials"].as_array().unwrap().len(), 47, "{default}");
+    assert_eq!(default["dials"].as_array().unwrap().len(), 54, "{default}");
     let reset = read(&mut session);
     assert_eq!(reset["parameter_map_configs"].as_array().unwrap().len(), 2, "{reset}");
     assert_eq!(reset["dials"][0], "osc1_oct", "default is the panel order: {reset}");
@@ -621,12 +621,12 @@ fn editing_a_mapped_device_leaves_its_saved_configuration_until_save() {
     assert_eq!(edited["dials"], json!(["volume", "filter_freq"]), "{edited}");
     assert_eq!(
         edited["parameter_map_configs"][0]["parameters"].as_array().unwrap().len(),
-        47,
+        54,
         "the saved configuration keeps its default order until saved: {edited}"
     );
     let file = base.join("Parameter Maps").join("subtractive.json");
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(on_disk["maps"][0]["parameters"].as_array().unwrap().len(), 47, "{on_disk}");
+    assert_eq!(on_disk["maps"][0]["parameters"].as_array().unwrap().len(), 54, "{on_disk}");
     // Saving under the selected configuration's name overwrites it on the device and on disk.
     let saved =
         run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
@@ -939,5 +939,181 @@ fn a_parameter_map_save_refuses_an_over_limit_or_malformed_library_file() {
     assert!(refused.contains("not a readable parameter map file"), "{refused}");
     assert_eq!(std::fs::read(&file).unwrap(), malformed, "a malformed-entry file was rewritten");
     assert_eq!(read(&mut session), before, "a refused malformed save changed the project");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn map_session(base: &std::path::Path) -> (Session, suhina_model::TrackId) {
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.to_path_buf());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    (session, track)
+}
+
+/// Different open sessions share the library folder but keep their own histories: undo in one
+/// must not remove or restore bytes over a map another session saved later, and a refused step
+/// stays on its stack until the file matches it again.
+#[test]
+fn cross_project_undo_and_redo_refuse_to_overwrite_another_sessions_map_file() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-cross", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (mut a, track_a) = map_session(&base);
+    let (mut b, track_b) = map_session(&base);
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let read_a =
+        |session: &mut Session| run(session, "device.read", json!({ "track": track_a.0, "device": 0 })).unwrap();
+    let read_b =
+        |session: &mut Session| run(session, "device.read", json!({ "track": track_b.0, "device": 0 })).unwrap();
+
+    run(&mut a, "device.saveParameterMap", json!({ "track": track_a.0, "device": 0, "name": "A" })).unwrap();
+    let after_a = std::fs::read(&file).unwrap();
+    let a_saved = read_a(&mut a);
+    run(&mut b, "device.saveParameterMap", json!({ "track": track_b.0, "device": 0, "name": "B" })).unwrap();
+    let after_b = std::fs::read(&file).unwrap();
+    assert_ne!(after_a, after_b);
+
+    // A's undo would erase B's save: refused, with its step, project and B's file kept.
+    let refused = run(&mut a, "edit.undo", json!({})).unwrap_err();
+    assert!(refused.contains("changed outside this project's history"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), after_b, "A's refused undo overwrote B's file");
+    assert!(a.can_undo() && !a.can_redo(), "the refused undo moved A's history");
+    assert_eq!(read_a(&mut a), a_saved, "the refused undo changed A's project");
+
+    // B's undo restores A's file (B's before), and A's undo may then remove its own file.
+    run(&mut b, "edit.undo", json!({})).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), after_a, "B's undo did not restore the previous file");
+    assert!(
+        read_b(&mut b).get("parameter_map_configs").is_none(),
+        "B's undo did not restore its project before the save"
+    );
+    run(&mut a, "edit.undo", json!({})).unwrap();
+    assert!(!file.exists(), "A's undo did not remove the file A created");
+
+    // B's redo would recreate A's file over the state A undid back to: refused and kept.
+    let b_undone = read_b(&mut b);
+    let b_history = (b.can_undo(), b.can_redo());
+    let refused = run(&mut b, "edit.redo", json!({})).unwrap_err();
+    assert!(refused.contains("changed outside this project's history"), "{refused}");
+    assert!(!file.exists(), "B's refused redo recreated the file");
+    assert_eq!((b.can_undo(), b.can_redo()), b_history, "the refused redo moved B's history");
+    assert_eq!(read_b(&mut b), b_undone);
+    // A's redo writes A's file; B's redo is now safe and writes the merged file.
+    run(&mut a, "edit.redo", json!({})).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), after_a);
+    run(&mut b, "edit.redo", json!({})).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), after_b);
+    assert_eq!(read_b(&mut b)["parameter_map_active"], "B");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// With an existing library file, undo restores the exact earlier bytes only while its step
+/// still matches the file; another session's later save is not lost to stale bytes.
+#[test]
+fn cross_project_undo_restores_existing_map_bytes_only_when_they_match() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-existing", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let (mut seed, seed_track) = map_session(&base);
+    run(&mut seed, "device.saveParameterMap", json!({ "track": seed_track.0, "device": 0, "name": "Seed" })).unwrap();
+    let seeded = std::fs::read(&file).unwrap();
+
+    let (mut a, track_a) = map_session(&base);
+    let (mut b, track_b) = map_session(&base);
+    run(&mut a, "device.saveParameterMap", json!({ "track": track_a.0, "device": 0, "name": "A" })).unwrap();
+    let after_a = std::fs::read(&file).unwrap();
+    run(&mut b, "device.saveParameterMap", json!({ "track": track_b.0, "device": 0, "name": "B" })).unwrap();
+    let after_b = std::fs::read(&file).unwrap();
+    assert_ne!(seeded, after_a);
+    assert_ne!(after_a, after_b);
+
+    // A's undo would restore the older seeded bytes and lose B's entry: refused whole.
+    let refused = run(&mut a, "edit.undo", json!({})).unwrap_err();
+    assert!(refused.contains("changed outside this project's history"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), after_b);
+    // B's undo first puts A's exact save back; A's undo then restores the seeded bytes.
+    run(&mut b, "edit.undo", json!({})).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), after_a);
+    run(&mut a, "edit.undo", json!({})).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), seeded);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A project extension with a syntactically valid but unknown dial id is never copied into the
+/// shared library file: saving refuses and leaves the valid library file byte for byte.
+#[test]
+fn saving_a_project_only_unknown_dial_leaves_the_library_file_unchanged() {
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-unknown-dial", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (mut writer, track) = map_session(&base);
+    run(&mut writer, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    let file = base.join("Parameter Maps").join("subtractive.json");
+    let valid = std::fs::read(&file).unwrap();
+
+    let mut project = writer.project().clone();
+    let channel_id = project.tracks[0].channel.unwrap();
+    let device = project
+        .channels
+        .iter_mut()
+        .find(|channel| channel.id == channel_id)
+        .and_then(|channel| channel.devices.first_mut())
+        .expect("subtractive device");
+    let mut configs = device.parameter_map_state().unwrap().configs;
+    configs.push(("ProjectOnly".into(), vec!["not-a-dial".into()]));
+    device.replace_parameter_map_configs(configs, &suhina_device_registry::dial_candidates("subtractive")).unwrap();
+    let mut session = Session::new(project);
+    session.set_library_base(base.clone());
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let before = read(&mut session);
+    assert_eq!(before["parameter_map_configs"][1]["name"], "ProjectOnly", "{before}");
+
+    let refused = run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "New" }))
+        .unwrap_err();
+    assert!(refused.contains("not a controller dial"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), valid, "the refused save rewrote the library file");
+    assert_eq!(read(&mut session), before, "the refused save changed the project");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Parameter-map metadata edits change controller readings and the library file without making
+/// the playing engine rebuild its graph: with the new-graph queue full, every map command works.
+#[test]
+fn parameter_map_commands_do_not_rebuild_the_playing_graph() {
+    use suhina_engine::{AudioPool, Renderer};
+    use suhina_session::Player;
+
+    let base = std::env::temp_dir().join(format!("suhina-parameter-maps-{}-unheard", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut session = Session::new(blank_project());
+    session.set_library_base(base.clone());
+    let track = session.project().tracks[0].id;
+    run(&mut session, "device.add", json!({ "track": track.0, "id": "subtractive" })).unwrap();
+    let project = session.project().clone();
+    let mut renderer =
+        Renderer::stopped(&project, &AudioPool::new(), 48_000, suhina_session::devices()).expect("renderer");
+    session.attach_player(Player::new(renderer.controller(), None));
+    let full = (0..64)
+        .any(|i| run(&mut session, "track.setMute", json!({ "tracks": [track.0], "mute": i % 2 == 0 })).is_err());
+    assert!(full, "the queue of new graphs is full");
+
+    let read = |session: &mut Session| run(session, "device.read", json!({ "track": track.0, "device": 0 })).unwrap();
+    let mapped = run(
+        &mut session,
+        "device.setParameterMap",
+        json!({ "track": track.0, "device": 0, "parameters": ["filter_freq", "volume"] }),
+    )
+    .unwrap();
+    assert_eq!(mapped["dials"], json!(["filter_freq", "volume"]), "{mapped}");
+    assert_eq!(read(&mut session)["dials"], json!(["filter_freq", "volume"]));
+    let saved =
+        run(&mut session, "device.saveParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" })).unwrap();
+    assert_eq!(saved["name"], "Live", "{saved}");
+    assert_eq!(read(&mut session)["parameter_map_active"], "Live");
+    let default = run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0 })).unwrap();
+    assert_eq!(default["dials"].as_array().unwrap().len(), 54, "{default}");
+    let chosen =
+        run(&mut session, "device.selectParameterMap", json!({ "track": track.0, "device": 0, "name": "Live" }))
+            .unwrap();
+    assert_eq!(chosen["dials"], json!(["filter_freq", "volume"]), "{chosen}");
+    assert!(base.join("Parameter Maps").join("subtractive.json").is_file());
     let _ = std::fs::remove_dir_all(&base);
 }

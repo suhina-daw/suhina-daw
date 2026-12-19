@@ -50,6 +50,15 @@ fn standard_filter_modes_shape_their_slopes() {
     let notch_high = gain_at(FilterKind::Notch, 1_000.0, 0.0, 4_000.0);
     assert!(notch_at_cutoff < 0.1, "notch at cutoff {notch_at_cutoff}");
     assert!(notch_low > 0.8 && notch_high > 0.8, "notch sides {notch_low}, {notch_high}");
+
+    // The 24 dB/octave low-pass is flat below cutoff and falls roughly twice as steeply as the
+    // 12 dB/octave mode.
+    let lowpass24 = db(FilterKind::LowPass24, 1_000.0, 0.0, 100.0, 4_000.0);
+    assert!(
+        lowpass24 < lowpass * 1.8 && lowpass24 > lowpass * 2.2 - 4.0,
+        "24 dB low-pass falls {lowpass24} dB vs {lowpass} dB"
+    );
+    assert!((gain_at(FilterKind::LowPass24, 1_000.0, 0.0, 100.0) - 1.0).abs() < 0.05);
 }
 
 #[test]
@@ -97,6 +106,10 @@ fn response_magnitude_matches_the_modes_and_stays_finite() {
             < response_magnitude(FilterKind::LowPass, 1_000.0, 0.0, SR, 100.0) * 0.1
     );
     assert!(
+        response_magnitude(FilterKind::LowPass24, 1_000.0, 0.0, SR, 4_000.0)
+            < response_magnitude(FilterKind::LowPass24, 1_000.0, 0.0, SR, 100.0) * 0.015
+    );
+    assert!(
         response_magnitude(FilterKind::HighPass, 1_000.0, 0.0, SR, 100.0)
             < response_magnitude(FilterKind::HighPass, 1_000.0, 0.0, SR, 4_000.0) * 0.1
     );
@@ -123,7 +136,7 @@ fn resonance_builds_a_bounded_peak_and_self_oscillates() {
 
 #[test]
 fn zero_damping_at_cutoff_is_a_finite_peak_not_a_null() {
-    for kind in [FilterKind::LowPass, FilterKind::HighPass, FilterKind::BandPass] {
+    for kind in [FilterKind::LowPass, FilterKind::LowPass24, FilterKind::HighPass, FilterKind::BandPass] {
         for cutoff in [20.0, 20_000.0] {
             let peak = response_magnitude(kind, cutoff, 1.0, SR, cutoff);
             assert_eq!(peak, RESPONSE_PEAK, "{kind:?} at {cutoff} Hz");

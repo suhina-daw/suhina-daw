@@ -3414,6 +3414,46 @@ fn cycling_scope_pointer_mapping_sets_tilt_and_hold() {
 }
 
 #[test]
+fn a_cycling_scope_with_a_128_byte_id_keeps_command_gestures_bounded() {
+    let tilt = GraphParameter::new(&suhina_device_sdk::Parameter::new("env2_tilt", "Tilt", (0., 1.), 0.5), 0.5);
+    let hold = GraphParameter::new(&suhina_device_sdk::Parameter::new("env2_hold", "Hold", (0., 1.), 0.), 0.);
+    let canvas = Arc::new(DeviceUi {
+        size: [160., 80.],
+        controls: vec![CustomControl {
+            id: "c".repeat(128),
+            name: "Cycling Envelope shape".into(),
+            tooltip: String::new(),
+            bounds: [0., 0., 160., 80.],
+            widget: Some(Widget::CyclingScope { tilt: "env2_tilt".into(), hold: "env2_hold".into() }),
+            visible_when: None,
+            gesture: UiGesture::Position,
+            x: None,
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let parameters = [tilt, hold];
+    let center = Pos2::new(80., 40.);
+    let drag = pointer_gesture(&canvas, &parameters, center, Some(Pos2::new(130., 15.)));
+    let edits: Vec<&Action> = drag.iter().filter(|action| action.id == "device.setParam").collect();
+    assert!(!edits.is_empty(), "a drag of the cycling scope sent no edits: {drag:?}");
+    let gesture = edits[0].params["gesture"].as_str().expect("a gesture string");
+    assert!(!gesture.is_empty() && gesture.len() <= 128, "gesture length {}", gesture.len());
+    assert!(edits.iter().all(|action| action.params["gesture"] == gesture), "both axes share one gesture: {edits:?}");
+    assert!(edits.iter().any(|action| action.params["param"] == "env2_tilt"), "{edits:?}");
+    assert!(edits.iter().any(|action| action.params["param"] == "env2_hold"), "{edits:?}");
+    let reset = pointer_gesture_with_clicks(&canvas, &parameters, center, None, 2);
+    let resets: Vec<&Action> = reset.iter().filter(|action| action.id == "device.setParam").collect();
+    assert!(resets.iter().any(|action| action.params["param"] == "env2_tilt"), "double-click did not reset: {reset:?}");
+    assert!(resets.iter().any(|action| action.params["param"] == "env2_hold"), "double-click did not reset: {reset:?}");
+    for action in resets {
+        let gesture = action.params["gesture"].as_str().expect("a gesture string");
+        assert!(!gesture.is_empty() && gesture.len() <= 128, "reset gesture length {}", gesture.len());
+    }
+}
+
+#[test]
 fn oscillator_scope_maps_wave_labels_and_handles_both_oscillator_lists() {
     use suhina_dsp::oscillator::Waveform;
     let parameter = |options: &[&str], value: f64| {

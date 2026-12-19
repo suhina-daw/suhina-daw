@@ -1613,12 +1613,13 @@ fn cycling_scope(
         );
         painter.add(egui::Shape::line(points, Stroke::new(1.6, tokens.color([3, 0, 4, 240]))));
     }
-    let gesture = format!("{}_cycling", control.id);
+    let gesture = crate::interaction::commands::gesture(format_args!("{}_cycling", control.id));
     let mut send = |param: &GraphParameter, value: f64| {
         actions.push(Action::new(
             "device.setParam",
             json!({
-                "track": track.0, "device": at.value(), "param": param.id, "value": value, "gesture": gesture
+                "track": track.0, "device": at.value(), "param": param.id, "value": value,
+                "gesture": gesture.clone()
             }),
         ));
     };

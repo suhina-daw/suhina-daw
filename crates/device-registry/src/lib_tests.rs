@@ -789,6 +789,8 @@ fn the_subtractives_dials_follow_compact_order_then_expanded_quadrants() {
             "filter_mod2_amount",
             "pitch_mod1_amount",
             "pitch_mod2_amount",
+            "sub_oct",
+            "sub_gain",
             "env2_attack",
             "env2_decay",
             "env2_sustain",
@@ -811,10 +813,15 @@ fn the_subtractives_dials_follow_compact_order_then_expanded_quadrants() {
             "transpose",
             "pitch_bend_range",
             "variation_seed",
+            "lfo2_amount",
+            "lfo2_rate",
+            "lfo2_ratio",
+            "lfo2_time",
+            "lfo2_amount_mod_amount",
         ],
         "{dials:?}"
     );
-    assert_eq!(dials.len(), 47, "every continuous and integer parameter is reachable once: {dials:?}");
+    assert_eq!(dials.len(), 54, "every continuous and integer parameter is reachable once: {dials:?}");
     assert_eq!(
         dials_with("subtractive", &[("env2_rate_mode".to_string(), 3.0), ("lfo_rate_mode".to_string(), 3.0)]),
         dials,

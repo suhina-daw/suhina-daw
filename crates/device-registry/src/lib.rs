@@ -363,11 +363,11 @@ pub fn layout(id: &str) -> Option<&'static Result<Layout, DeviceSdkError>> {
 /// top to bottom, then every continuous or whole-number parameter the panel does not place, in
 /// parameter order (the panel's own `panel.page` and `panel.op` are not dials). For Subtractive
 /// the unplaced parameters are instead taken from its expanded panel: the remaining dial and
-/// numeric controls in its eight quadrants, top row left to right then bottom row left to right,
-/// row-major inside each quadrant, in one fixed order. A device with no layout follows its
-/// parameter order alone. The selection reading gives this to a controller, so its knobs follow
-/// the panel's layout, not the parameter order. Worked out once per id while Suhina runs, beside
-/// the cached layout.
+/// numeric controls in its ten quadrants (five columns by two rows), top row left to right then
+/// bottom row left to right, row-major inside each quadrant, in one fixed order. A device with no
+/// layout follows its parameter order alone. The selection reading gives this to a controller, so
+/// its knobs follow the panel's layout, not the parameter order. Worked out once per id while
+/// Suhina runs, beside the cached layout.
 pub fn dials(id: &str) -> Vec<String> {
     dials_with(id, &[])
 }
@@ -530,17 +530,27 @@ fn dial_plan(cache: &LayoutCache, entry: &'static Entry) -> DialPlan {
             if !matches!(param.kind, ParamKind::Continuous(_) | ParamKind::Integer) {
                 continue;
             }
+            let mut visible_when = control.visible_when.clone();
+            if expanded_dial_order(entry)
+                && let Some(condition) = &visible_when
+            {
+                // Subtractive's compact controls show only the active rate-mode field by default;
+                // keep only the default-visible one here and leave the others to the expanded
+                // panel's fixed quadrant order, so this device's dials never reorder with a mode.
+                let defaults =
+                    |id: &str, _: bool, _: bool| info.params.iter().find(|p| p.id == id).map_or(0.0, |p| p.default);
+                if condition.evaluate(&defaults) <= 0.0 {
+                    continue;
+                }
+                visible_when = None;
+            }
             // A control whose visibility reads the page or the operator is the page's own; one
             // that stays on every page (the LFO, filter, Spread and Volume dials) follows it.
-            let page_only = control.visible_when.as_ref().is_some_and(reads_panel_state);
+            let page_only = visible_when.as_ref().is_some_and(reads_panel_state);
             if page_only {
                 page.push((control.bounds[1], control.bounds[3], control.bounds[0], controls.len()));
             }
-            controls.push(DialControl {
-                id: param.id.as_ref(),
-                visible_when: control.visible_when.clone(),
-                page_rank: None,
-            });
+            controls.push(DialControl { id: param.id.as_ref(), visible_when, page_rank: None });
         }
     }
     // The page's dials read left to right and top to bottom.
@@ -554,11 +564,11 @@ fn dial_plan(cache: &LayoutCache, entry: &'static Entry) -> DialPlan {
         && let Some(expanded) = &layout.expanded
     {
         let mut seen: HashSet<&str> = controls.iter().map(|control| control.id).collect();
-        // Subtractive's expanded panel is eight quadrants: four sections across the top row and
-        // four across the bottom row. Keep every quadrant together before moving to the next.
-        let cell_width = (expanded.size[0] / 4.0).max(1.0);
+        // Subtractive's expanded panel is ten quadrants: five sections across each of two rows.
+        // Keep every quadrant together before moving to the next.
+        let cell_width = (expanded.size[0] / 5.0).max(1.0);
         let cell_height = (expanded.size[1] / 2.0).max(1.0);
-        let mut quadrants: [Vec<(f32, f32, f32, &'static str)>; 8] = std::array::from_fn(|_| Vec::new());
+        let mut quadrants: [Vec<(f32, f32, f32, &'static str)>; 10] = std::array::from_fn(|_| Vec::new());
         for control in &expanded.controls {
             if !matches!(
                 control.widget,
@@ -577,9 +587,9 @@ fn dial_plan(cache: &LayoutCache, entry: &'static Entry) -> DialPlan {
                 continue;
             }
             let [x, y, w, h] = control.bounds;
-            let column = ((x + w * 0.5) / cell_width).floor().clamp(0.0, 3.0) as usize;
+            let column = ((x + w * 0.5) / cell_width).floor().clamp(0.0, 4.0) as usize;
             let row = ((y + h * 0.5) / cell_height).floor().clamp(0.0, 1.0) as usize;
-            if let Some(quadrant) = quadrants.get_mut(row * 4 + column) {
+            if let Some(quadrant) = quadrants.get_mut(row * 5 + column) {
                 quadrant.push((y, h, x, param.id.as_ref()));
             }
         }

@@ -14,7 +14,7 @@ use suhina_device_sdk::ui::{
 use crate::PARAMS;
 
 const COMPACT_WIDTH: f32 = 1080.0;
-const EXPANDED_WIDTH: f32 = 1264.0;
+const EXPANDED_WIDTH: f32 = 1580.0;
 const EXPANDED_HEIGHT: f32 = 560.0;
 
 /// The instrument's layout: the compact row and the expanded editor.
@@ -601,7 +601,12 @@ fn compact() -> DeviceUi {
     // Filter.
     let ox = x[3];
     section_title(&mut ui, "FILTER", [ox + 2.0, 4.0, 62.0, 14.0]);
-    menu(&mut ui, "filter_type", [ox + 86.0, 3.0, 100.0, 20.0], "Filter mode: low-pass, high-pass, band-pass or notch");
+    menu(
+        &mut ui,
+        "filter_type",
+        [ox + 86.0, 3.0, 100.0, 20.0],
+        "Filter mode: low-pass, 24 dB low-pass, high-pass, band-pass or notch",
+    );
     for (i, (id, caption, format, log, hint)) in [
         ("filter_freq", "Freq", TextFormat::Frequency, true, "Filter cutoff frequency"),
         ("filter_res", "Res", TextFormat::Percent, false, "Filter resonance; high values self-oscillate"),
@@ -650,21 +655,23 @@ fn compact() -> DeviceUi {
         "Envelope 1 amplitude contour",
     );
 
-    // LFO.
+    // LFO 1.
     let ox = x[5];
-    section_title(&mut ui, "LFO", [ox + 2.0, 4.0, 50.0, 14.0]);
-    toggle(&mut ui, "lfo_on", "On", [ox + 90.0, 4.0, 46.0, 16.0], "Toggle the LFO");
-    menu(&mut ui, "lfo_wave", [ox + 2.0, 22.0, 136.0, 20.0], "LFO waveform");
-    dial(
-        &mut ui,
-        "lfo_rate",
-        "Rate",
-        [ox + 2.0, 46.0, 66.0, 72.0],
-        TextFormat::Frequency,
-        2,
-        true,
-        "LFO rate in hertz",
-    );
+    section_title(&mut ui, "LFO 1", [ox + 2.0, 4.0, 50.0, 14.0]);
+    toggle(&mut ui, "lfo_on", "On", [ox + 90.0, 4.0, 46.0, 16.0], "Toggle LFO 1");
+    menu(&mut ui, "lfo_wave", [ox + 2.0, 22.0, 136.0, 20.0], "LFO 1 waveform");
+    for (index, id, caption, format, tooltip) in [
+        (0usize, "lfo_rate", "Rate", TextFormat::Frequency, "LFO rate in hertz"),
+        (1, "lfo_ratio", "Ratio", TextFormat::Number, "LFO cycle ratio to the note frequency"),
+        (2, "lfo_time", "Time", TextFormat::Seconds, "LFO cycle time in seconds"),
+    ] {
+        dial(&mut ui, id, caption, [ox + 2.0, 46.0, 66.0, 72.0], format, 2, true, tooltip);
+        show_last(&mut ui, equals("lfo_rate_mode", index as f32));
+    }
+    label(&mut ui, "Sync", [ox + 2.0, 50.0, 66.0, 14.0]);
+    show_last(&mut ui, equals("lfo_rate_mode", 3.0));
+    menu(&mut ui, "lfo_sync", [ox + 2.0, 76.0, 66.0, 24.0], "Tempo-synced LFO rate division");
+    show_last(&mut ui, equals("lfo_rate_mode", 3.0));
     dial(
         &mut ui,
         "lfo_amount",
@@ -726,6 +733,91 @@ fn compact() -> DeviceUi {
     ui
 }
 
+/// One LFO's expanded controls, with the same layout for LFO 1 (`prefix` `"lfo"`) and LFO 2
+/// (`"lfo2"`).
+fn lfo_section(ui: &mut DeviceUi, prefix: &str, x: f32, y: f32, name: &str) {
+    let id = |suffix: &str| format!("{prefix}_{suffix}");
+    let on = id("on");
+    toggle(ui, &on, "On", [x + 128.0, y + 8.0, 78.0, 20.0], &format!("Toggle {name}"));
+    let retrigger = id("retrigger");
+    toggle(
+        ui,
+        &retrigger,
+        "Retrigger",
+        [x + 214.0, y + 8.0, 92.0, 20.0],
+        &format!("Restart {name} on each note; off uses its free-running phase"),
+    );
+    label(ui, "Wave", [x + 10.0, y + 26.0, 140.0, 14.0]);
+    let wave = id("wave");
+    menu(ui, &wave, [x + 10.0, y + 42.0, 150.0, 24.0], &format!("{name} waveform"));
+    label(ui, "Rate Mode", [x + 166.0, y + 26.0, 140.0, 14.0]);
+    let rate_mode = id("rate_mode");
+    menu(ui, &rate_mode, [x + 166.0, y + 42.0, 140.0, 24.0], &format!("{name} rate, ratio, time or tempo sync"));
+    let amount = id("amount");
+    dial(
+        ui,
+        &amount,
+        "Amount",
+        [x + 12.0, y + 82.0, 72.0, 76.0],
+        TextFormat::Percent,
+        0,
+        false,
+        &format!("{name} modulation amount"),
+    );
+    for (index, caption, suffix, format) in [
+        (0usize, "Rate (Hz)", "rate", TextFormat::Frequency),
+        (1, "Ratio", "ratio", TextFormat::Number),
+        (2, "Time (s)", "time", TextFormat::Seconds),
+        (3, "Sync", "sync", TextFormat::Number),
+    ] {
+        label(ui, caption, [x + 98.0, y + 74.0, 150.0, 14.0]);
+        show_last(ui, equals(&rate_mode, index as f32));
+        let parameter = id(suffix);
+        if index == 3 {
+            menu(ui, &parameter, [x + 98.0, y + 90.0, 150.0, 24.0], &format!("Tempo-synced {name} division"));
+            show_last(ui, equals(&rate_mode, 3.0));
+        } else {
+            number(
+                ui,
+                &parameter,
+                caption,
+                [x + 98.0, y + 90.0, 150.0, 24.0],
+                2,
+                format,
+                false,
+                true,
+                &format!("{name} rate"),
+            );
+            show_last(ui, equals(&rate_mode, index as f32));
+        }
+    }
+    label(ui, "Amount Mod Source", [x + 10.0, y + 152.0, 150.0, 14.0]);
+    let amount_mod_src = id("amount_mod_src");
+    menu(ui, &amount_mod_src, [x + 10.0, y + 168.0, 150.0, 24.0], &format!("Source that modulates the {name} amount"));
+    let amount_mod_amount = id("amount_mod_amount");
+    dial(
+        ui,
+        &amount_mod_amount,
+        "Amt Mod",
+        [x + 170.0, y + 148.0, 72.0, 76.0],
+        TextFormat::Percent,
+        0,
+        false,
+        &format!("How far the source moves {name} amount"),
+    );
+    let scope = id("scope");
+    modulation_scope(
+        ui,
+        &scope,
+        &format!("{name} waveform"),
+        [x + 10.0, y + 228.0, 296.0, 54.0],
+        &wave,
+        Some(&amount),
+        Some(&on),
+        &format!("{name} wave shape and amount"),
+    );
+}
+
 fn expanded() -> DeviceUi {
     let mut ui = DeviceUi {
         size: [EXPANDED_WIDTH, EXPANDED_HEIGHT],
@@ -734,17 +826,29 @@ fn expanded() -> DeviceUi {
         accent_on: true,
         ..DeviceUi::default()
     };
-    let cols = [4.0, 320.0, 636.0, 952.0];
+    // Expanded editor. The fifth column holds the sub oscillator and the second LFO.
+    let cols = [4.0, 320.0, 636.0, 952.0, 1268.0];
     let cw = 308.0;
     let top = 8.0;
     let top_h = 232.0;
     let bottom = 248.0;
     let bottom_h = 304.0;
-    let titles = ["OSC 1", "OSC 2 / NOISE", "FILTER", "PITCH / ENV 1", "ENV 2 / CYCLING", "LFO", "MOD MATRIX", "VOICE"];
-    section_lines(&mut ui, EXPANDED_WIDTH, EXPANDED_HEIGHT, &[316.0, 632.0, 948.0], &[244.0]);
+    let titles = [
+        "OSC 1",
+        "OSC 2 / NOISE",
+        "FILTER",
+        "PITCH / ENV 1",
+        "SUB OSC",
+        "ENV 2 / CYCLING",
+        "LFO 1",
+        "MOD MATRIX",
+        "VOICE",
+        "LFO 2",
+    ];
+    section_lines(&mut ui, EXPANDED_WIDTH, EXPANDED_HEIGHT, &[316.0, 632.0, 948.0, 1264.0], &[244.0]);
     for (i, title) in titles.iter().enumerate() {
-        let x = if i < 4 { cols[i] } else { cols[i - 4] };
-        let y = if i < 4 { top } else { bottom };
+        let x = if i < 5 { cols[i] } else { cols[i - 5] };
+        let y = if i < 5 { top } else { bottom };
         let _ = (top_h, bottom_h, cw);
         section_title(&mut ui, title, [x + 8.0, y + 2.0, cw - 16.0, 16.0]);
     }
@@ -811,6 +915,38 @@ fn expanded() -> DeviceUi {
         Some("osc1_shape"),
         "Oscillator 1 live waveform",
     );
+
+    // Sub oscillator.
+    let x = cols[4];
+    toggle(&mut ui, "sub_on", "On", [x + 246.0, 12.0, 58.0, 20.0], "Toggle the sub oscillator");
+    dial(
+        &mut ui,
+        "sub_oct",
+        "Octave",
+        [x + 10.0, 68.0, 124.0, 92.0],
+        TextFormat::Number,
+        0,
+        false,
+        "Sub oscillator octave, up to two below the played note",
+    );
+    dial(
+        &mut ui,
+        "sub_gain",
+        "Gain",
+        [x + 144.0, 68.0, 124.0, 92.0],
+        TextFormat::Decibels,
+        1,
+        false,
+        "Sub oscillator level",
+    );
+    toggle(
+        &mut ui,
+        "sub_to_filter",
+        "To Filter",
+        [x + 10.0, 176.0, 132.0, 24.0],
+        "Send the sub oscillator through the filter; off bypasses it",
+    );
+    label(&mut ui, "Square wave below Osc 1 and Osc 2.", [x + 10.0, 208.0, 286.0, 14.0]);
 
     // OSC 2 and Noise.
     let x = cols[1];
@@ -884,7 +1020,12 @@ fn expanded() -> DeviceUi {
 
     // Filter.
     let x = cols[2];
-    menu(&mut ui, "filter_type", [x + 10.0, 38.0, 140.0, 24.0], "Filter mode: low-pass, high-pass, band-pass or notch");
+    menu(
+        &mut ui,
+        "filter_type",
+        [x + 10.0, 38.0, 140.0, 24.0],
+        "Filter mode: low-pass, 24 dB low-pass, high-pass, band-pass or notch",
+    );
     filter_scope(
         &mut ui,
         "filter_scope",
@@ -1173,68 +1314,9 @@ fn expanded() -> DeviceUi {
     show_last(&mut ui, equals("env2_cycling", 1.0));
     label(&mut ui, "Tilt shapes the loop; Hold adds a plateau.", [x + 14.0, y + 268.0, 280.0, 14.0]);
 
-    // LFO.
-    let x = cols[1];
-    toggle(&mut ui, "lfo_on", "On", [x + 128.0, y + 8.0, 78.0, 20.0], "Toggle the LFO");
-    toggle(
-        &mut ui,
-        "lfo_retrigger",
-        "Retrigger",
-        [x + 214.0, y + 8.0, 92.0, 20.0],
-        "Restart the LFO on each note; off uses the free-running phase",
-    );
-    label(&mut ui, "Wave", [x + 10.0, y + 26.0, 140.0, 14.0]);
-    menu(&mut ui, "lfo_wave", [x + 10.0, y + 42.0, 150.0, 24.0], "LFO waveform");
-    label(&mut ui, "Rate Mode", [x + 166.0, y + 26.0, 140.0, 14.0]);
-    menu(&mut ui, "lfo_rate_mode", [x + 166.0, y + 42.0, 140.0, 24.0], "LFO rate, ratio, time or tempo sync");
-    dial(
-        &mut ui,
-        "lfo_amount",
-        "Amount",
-        [x + 12.0, y + 82.0, 72.0, 76.0],
-        TextFormat::Percent,
-        0,
-        false,
-        "LFO modulation amount",
-    );
-    for (index, caption, id, format) in [
-        (0usize, "Rate (Hz)", "lfo_rate", TextFormat::Frequency),
-        (1, "Ratio", "lfo_ratio", TextFormat::Number),
-        (2, "Time (s)", "lfo_time", TextFormat::Seconds),
-        (3, "Sync", "lfo_sync", TextFormat::Number),
-    ] {
-        label(&mut ui, caption, [x + 98.0, y + 74.0, 150.0, 14.0]);
-        show_last(&mut ui, equals("lfo_rate_mode", index as f32));
-        if index == 3 {
-            menu(&mut ui, "lfo_sync", [x + 98.0, y + 90.0, 150.0, 24.0], "Tempo-synced LFO division");
-            show_last(&mut ui, equals("lfo_rate_mode", 3.0));
-        } else {
-            number(&mut ui, id, caption, [x + 98.0, y + 90.0, 150.0, 24.0], 2, format, false, true, "LFO rate");
-            show_last(&mut ui, equals("lfo_rate_mode", index as f32));
-        }
-    }
-    label(&mut ui, "Amount Mod Source", [x + 10.0, y + 152.0, 150.0, 14.0]);
-    menu(&mut ui, "lfo_amount_mod_src", [x + 10.0, y + 168.0, 150.0, 24.0], "Source that modulates the LFO amount");
-    dial(
-        &mut ui,
-        "lfo_amount_mod_amount",
-        "Amt Mod",
-        [x + 170.0, y + 148.0, 72.0, 76.0],
-        TextFormat::Percent,
-        0,
-        false,
-        "How far the source moves LFO amount",
-    );
-    modulation_scope(
-        &mut ui,
-        "lfo_scope",
-        "LFO waveform",
-        [x + 10.0, y + 228.0, 296.0, 54.0],
-        "lfo_wave",
-        Some("lfo_amount"),
-        Some("lfo_on"),
-        "LFO wave shape and amount",
-    );
+    // LFO 1 and LFO 2.
+    lfo_section(&mut ui, "lfo", cols[1], bottom, "LFO 1");
+    lfo_section(&mut ui, "lfo2", cols[4], bottom, "LFO 2");
 
     // Modulation matrix.
     let x = cols[2];

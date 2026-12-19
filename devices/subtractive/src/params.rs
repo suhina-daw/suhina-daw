@@ -5,11 +5,12 @@
 
 use suhina_device_api::{ParamInfo, ParamSpec, Scale, Unit};
 
-/// The nine modulation sources shared by every chooser.
-pub const SOURCES: [&str; 9] = ["Off", "Env 1", "Env 2", "LFO", "Key", "Velocity", "Mod Wheel", "Pressure", "Slide"];
+/// The ten modulation sources shared by every chooser.
+pub const SOURCES: [&str; 10] =
+    ["Off", "Env 1", "Env 2", "LFO 1", "Key", "Velocity", "Mod Wheel", "Pressure", "Slide", "LFO 2"];
 
 /// The destinations of the three-row modulation matrix.
-pub const DESTINATIONS: [&str; 12] = [
+pub const DESTINATIONS: [&str; 13] = [
     "Off",
     "Osc 1 Gain",
     "Osc 1 Shape",
@@ -19,9 +20,10 @@ pub const DESTINATIONS: [&str; 12] = [
     "Filter Frequency",
     "Filter Resonance",
     "HP Frequency",
-    "LFO Rate",
+    "LFO 1 Rate",
     "Cyc Env Rate",
     "Main Volume",
+    "LFO 2 Rate",
 ];
 
 /// The waves available to Osc 1.
@@ -73,7 +75,7 @@ pub const SYNC_BEATS: [f64; 15] =
 pub const DEFAULT_SYNC: usize = 7;
 
 /// Filter modes, in the order of `FilterKind`.
-pub const FILTER_TYPES: [&str; 4] = ["Low-pass", "High-pass", "Band-pass", "Notch"];
+pub const FILTER_TYPES: [&str; 5] = ["Low-pass", "High-pass", "Band-pass", "Notch", "Low-pass 24 dB"];
 
 /// Voice modes.
 pub const VOICE_MODES: [&str; 4] = ["Poly", "Mono", "Stereo", "Unison"];
@@ -167,10 +169,25 @@ pub mod p {
     pub const VOLUME: usize = 78;
     pub const VEL_TO_VOL: usize = 79;
     pub const LFO_ON: usize = 80;
+    pub const SUB_ON: usize = 81;
+    pub const SUB_OCT: usize = 82;
+    pub const SUB_GAIN: usize = 83;
+    pub const SUB_TO_FILTER: usize = 84;
+    pub const LFO2_WAVE: usize = 85;
+    pub const LFO2_RATE_MODE: usize = 86;
+    pub const LFO2_RATE: usize = 87;
+    pub const LFO2_RATIO: usize = 88;
+    pub const LFO2_TIME: usize = 89;
+    pub const LFO2_SYNC: usize = 90;
+    pub const LFO2_RETRIGGER: usize = 91;
+    pub const LFO2_AMOUNT: usize = 92;
+    pub const LFO2_AMOUNT_MOD_SRC: usize = 93;
+    pub const LFO2_AMOUNT_MOD_AMOUNT: usize = 94;
+    pub const LFO2_ON: usize = 95;
 }
 
 /// Number of parameters.
-pub const COUNT: usize = 81;
+pub const COUNT: usize = 96;
 
 const fn osc1(spec: ParamSpec) -> ParamSpec {
     spec.in_group("Osc 1")
@@ -202,6 +219,14 @@ const fn env2(spec: ParamSpec) -> ParamSpec {
 
 const fn lfo(spec: ParamSpec) -> ParamSpec {
     spec.in_group("LFO")
+}
+
+const fn lfo2(spec: ParamSpec) -> ParamSpec {
+    spec.in_group("LFO 2")
+}
+
+const fn sub(spec: ParamSpec) -> ParamSpec {
+    spec.in_group("Sub")
 }
 
 const fn modulation(spec: ParamSpec) -> ParamSpec {
@@ -354,6 +379,30 @@ pub static PARAMS: [ParamInfo; COUNT] = suhina_device_api::params(&[
     voice(ParamSpec::continuous("volume", "Volume", (-70.6, 0.0), -8.0, Unit::Decibels, Scale::Gain)),
     voice(ParamSpec::continuous("vel_to_vol", "Vel > Vol", (0.0, 1.0), 0.5, Unit::Percent, Scale::Linear)),
     lfo(ParamSpec::toggle("lfo_on", "On", true)),
+    // Sub oscillator: a band-limited square below the played note, independent of Osc 2.
+    sub(ParamSpec::toggle("sub_on", "On", false)),
+    sub(ParamSpec::integer("sub_oct", "Octave", (-2, 0), -1, Unit::None)),
+    sub(ParamSpec::continuous("sub_gain", "Gain", (-70.6, 6.0), -12.0, Unit::Decibels, Scale::Gain)),
+    sub(ParamSpec::toggle("sub_to_filter", "To Filter", true)),
+    // Second LFO, with the same waves, rates and amount controls as the first.
+    lfo2(ParamSpec::choice("lfo2_wave", "Wave", &LFO_WAVES, 0)),
+    lfo2(ParamSpec::choice("lfo2_rate_mode", "Rate Mode", &RATE_MODES, 0)),
+    lfo2(ParamSpec::continuous("lfo2_rate", "Rate", (0.02, 1_000.0), 2.0, Unit::Hertz, Scale::Logarithmic)),
+    lfo2(ParamSpec::continuous("lfo2_ratio", "Ratio", (0.25, 32.0), 1.0, Unit::None, Scale::Logarithmic)),
+    lfo2(ParamSpec::continuous("lfo2_time", "Time", (0.001, 60.0), 0.5, Unit::Seconds, Scale::Logarithmic)),
+    lfo2(ParamSpec::choice("lfo2_sync", "Sync", &SYNC_NAMES, DEFAULT_SYNC)),
+    lfo2(ParamSpec::toggle("lfo2_retrigger", "Retrigger", true)),
+    lfo2(ParamSpec::continuous("lfo2_amount", "Amount", (0.0, 1.0), 0.5, Unit::Percent, Scale::Linear)),
+    lfo2(ParamSpec::choice("lfo2_amount_mod_src", "Amount Mod Source", &SOURCES, 0)),
+    lfo2(ParamSpec::continuous(
+        "lfo2_amount_mod_amount",
+        "Amount Mod Amount",
+        (0.0, 1.0),
+        0.0,
+        Unit::Percent,
+        Scale::Linear,
+    )),
+    lfo2(ParamSpec::toggle("lfo2_on", "On", true)),
 ]);
 
 #[cfg(test)]
@@ -380,6 +429,11 @@ mod tests {
             ("mod3_amount", p::MOD3_AMOUNT),
             ("voice_mode", p::VOICE_MODE),
             ("vel_to_vol", p::VEL_TO_VOL),
+            ("sub_on", p::SUB_ON),
+            ("sub_to_filter", p::SUB_TO_FILTER),
+            ("lfo2_wave", p::LFO2_WAVE),
+            ("lfo2_amount_mod_amount", p::LFO2_AMOUNT_MOD_AMOUNT),
+            ("lfo2_on", p::LFO2_ON),
         ] {
             assert_eq!(ids.get(index), Some(&name), "{name}");
         }

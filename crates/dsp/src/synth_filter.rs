@@ -1,8 +1,10 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Subtractive voice filter: a switchable 12 dB/octave low-pass, high-pass, band-pass or
-//! notch with a nonlinear resonance path, followed by a non-resonant 12 dB/octave high-pass.
+//! The Subtractive voice filter: switchable 12 dB/octave low-pass, 24 dB/octave low-pass
+//! (a resonant state-variable low-pass followed by a non-resonant low-pass), high-pass,
+//! band-pass or notch with a nonlinear resonance path, followed by a non-resonant 12 dB/octave
+//! high-pass.
 //!
 //! The equations are Suhina's own, from standard trapezoidal state-variable building blocks.
 //! Coefficients are updated with [`SynthFilter::set`] while the state stays, so audio-rate cutoff
@@ -22,11 +24,13 @@ pub enum FilterKind {
     BandPass,
     /// 12 dB/octave notch (band-stop) output of the same state-variable filter.
     Notch,
+    /// 24 dB/octave low-pass: the resonant low-pass followed by a Butterworth low-pass.
+    LowPass24,
 }
 
 impl FilterKind {
     /// Every filter mode in choice order.
-    pub const ALL: [Self; 4] = [Self::LowPass, Self::HighPass, Self::BandPass, Self::Notch];
+    pub const ALL: [Self; 5] = [Self::LowPass, Self::HighPass, Self::BandPass, Self::Notch, Self::LowPass24];
 
     /// Its option index.
     pub const fn index(self) -> usize {
@@ -35,6 +39,7 @@ impl FilterKind {
             Self::HighPass => 1,
             Self::BandPass => 2,
             Self::Notch => 3,
+            Self::LowPass24 => 4,
         }
     }
 
@@ -93,18 +98,29 @@ pub fn response_magnitude(kind: FilterKind, cutoff: f64, resonance: f64, sample_
     let r = (std::f64::consts::PI * frequency / sr).tan() / (std::f64::consts::PI * cutoff / sr).tan();
     let k = damping(resonance);
     let denom = (1.0 - r * r).powi(2) + (k * r).powi(2);
-    let numerator = match kind {
-        FilterKind::LowPass => 1.0,
-        FilterKind::HighPass => r * r,
-        FilterKind::BandPass => r,
-        FilterKind::Notch => (1.0 - r * r).abs(),
-    };
-    let magnitude = if denom > 0.0 && denom.is_finite() {
-        (numerator / denom.sqrt()).min(RESPONSE_PEAK)
-    } else if matches!(kind, FilterKind::Notch) && numerator == 0.0 {
-        0.0
+    let magnitude = if kind == FilterKind::LowPass24 {
+        let k2 = std::f64::consts::SQRT_2;
+        let denom2 = (1.0 - r * r).powi(2) + (k2 * r).powi(2);
+        if denom > 0.0 && denom.is_finite() && denom2 > 0.0 && denom2.is_finite() {
+            (1.0 / (denom.sqrt() * denom2.sqrt())).min(RESPONSE_PEAK)
+        } else {
+            RESPONSE_PEAK
+        }
     } else {
-        RESPONSE_PEAK
+        let numerator = match kind {
+            FilterKind::LowPass => 1.0,
+            FilterKind::HighPass => r * r,
+            FilterKind::BandPass => r,
+            FilterKind::Notch => (1.0 - r * r).abs(),
+            FilterKind::LowPass24 => 1.0,
+        };
+        if denom > 0.0 && denom.is_finite() {
+            (numerator / denom.sqrt()).min(RESPONSE_PEAK)
+        } else if matches!(kind, FilterKind::Notch) && numerator == 0.0 {
+            0.0
+        } else {
+            RESPONSE_PEAK
+        }
     };
     if magnitude.is_finite() {
         magnitude
@@ -141,6 +157,11 @@ pub struct SynthFilter {
     hp_a3: f64,
     hp_k: f64,
     hp: [f64; 2],
+    // Second low-pass stage for the 24 dB/octave mode: fixed Butterworth damping, same cutoff.
+    ladder_a1: f64,
+    ladder_a2: f64,
+    ladder_a3: f64,
+    ladder: [f64; 2],
 }
 
 impl SynthFilter {
@@ -188,6 +209,13 @@ impl SynthFilter {
             self.hp_a2 = hp_g * self.hp_a1;
             self.hp_a3 = hp_g * self.hp_a2;
         }
+
+        let ladder_denom = 1.0 + g * (g + std::f64::consts::SQRT_2);
+        if ladder_denom.is_finite() && ladder_denom > 0.0 {
+            self.ladder_a1 = 1.0 / ladder_denom;
+            self.ladder_a2 = g * self.ladder_a1;
+            self.ladder_a3 = g * self.ladder_a2;
+        }
     }
 
     /// Puts a tiny, deterministic amount of energy into the filter so a high-resonance setting
@@ -201,6 +229,7 @@ impl SynthFilter {
     pub fn reset(&mut self) {
         self.svf = [0.0; 2];
         self.hp = [0.0; 2];
+        self.ladder = [0.0; 2];
     }
 
     /// One sample through the selected filter mode, the series high-pass and the output scale.
@@ -230,10 +259,25 @@ impl SynthFilter {
         let high = x - self.lp_k * v1 - v2;
         match self.settings.kind {
             FilterKind::LowPass => v2,
+            FilterKind::LowPass24 => self.process_low_pass24(v2),
             FilterKind::HighPass => high,
             FilterKind::BandPass => v1,
             FilterKind::Notch => v2 + high,
         }
+    }
+
+    /// The second 12 dB/octave low-pass stage of the 24 dB/octave mode: a fixed-damping
+    /// Butterworth state-variable low-pass, bounded like the resonant stage.
+    #[inline]
+    fn process_low_pass24(&mut self, x: f64) -> f64 {
+        let v3 = x - self.ladder[1];
+        let v1 = self.ladder_a1 * self.ladder[0] + self.ladder_a2 * v3;
+        let v2 = self.ladder[1] + self.ladder_a2 * self.ladder[0] + self.ladder_a3 * v3;
+        let n1 = 2.0 * v1 - self.ladder[0];
+        let n2 = 2.0 * v2 - self.ladder[1];
+        self.ladder[0] = flush(soft_limit(n1, 3.0));
+        self.ladder[1] = flush(n2);
+        v2
     }
 
     #[inline]

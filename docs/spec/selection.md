@@ -107,7 +107,7 @@ agent attached to the app may run them (the selection is project state, not sett
   parameter the panel does not place except its own page and operator, in parameter order — so a
   controller's knobs follow the device's layout, not its parameter order, and Bank pages through
   them. Every continuous parameter is reachable, including a panel that mixes native dials with
-  number fields or envelopes. Subtractive uses one fixed order for its 47 continuous and
+  number fields or envelopes. Subtractive uses one fixed order for its 54 continuous and
   whole-number parameters: the compact panel's dials first, then every remaining dial or numeric
   field in the expanded panel, visited quadrant by quadrant (top row left to right, then bottom
   row left to right), with each quadrant scanned row-major (top to bottom, then left to right
@@ -120,18 +120,22 @@ agent attached to the app may run them (the selection is project state, not sett
   order when its name is omitted. Named configurations are saved as JSON in the library at
   `Parameter Maps/subtractive.json` and loaded into devices when a session or device opens,
   merging with configurations the project carries: library entries win same-name conflicts and
-  project-only entries stay, while a save fails instead of dropping any configuration past 32
-  or overwriting an invalid, malformed or unreadable file. Saving keeps configurations the project carries
-  when the file is missing, and undo/redo restore and reapply the file with the project.
-  Selecting refreshes only the selected device from the library, so unrelated frozen devices
-  are untouched. The device also keeps the current map and its configurations in the
-  `suhina/parameter_map` extension with the project. A mapped device's `dials` lists exactly the
-  current enabled parameters in order, and its reading carries `parameter_map`,
-  `parameter_map_active` and `parameter_map_configs` (named configurations with their enabled
-  parameter lists). The device header's Parameter Map button opens its fully expanded panel to
-  edit this map and its configurations, and the compact panel below mirrors the numbered overlay
-  in a darker accent. Other built-ins keep the compact-panel and parameter-order rule for now. A
-  built-in's dial also carries
+  project-only entries stay, while a save fails instead of dropping any configuration past 32,
+  overwriting an invalid, malformed or unreadable file, writing more than 512 KiB, or copying a
+  project-only dial id that is not one of the device's candidates (the valid library file is left
+  unchanged). Saving keeps configurations the project carries when the file is missing. Undo and
+  redo check that the shared file still holds the state the history step expects and refuse a
+  conflicting step without moving the history, so one project's undo cannot erase or overwrite
+  another project's later save of the same file. Selecting refreshes only the selected device from
+  the library, so unrelated frozen devices are untouched. These metadata commands are unheard by
+  the playing engine: the controller reading and library file change without rebuilding the
+  graph. The device also keeps the current map and its configurations in the `suhina/parameter_map`
+  extension with the project. A mapped device's `dials` lists exactly the current enabled
+  parameters in order, and its reading carries `parameter_map`, `parameter_map_active` and
+  `parameter_map_configs` (named configurations with their enabled parameter lists). The device
+  header's Parameter Map button opens its fully expanded panel to edit this map and its
+  configurations, and the compact panel below mirrors the numbered overlay in a darker accent.
+  Other built-ins keep the compact-panel and parameter-order rule for now. A built-in's dial also carries
   `normalized`: the position its panel's dial shows, 0 to 1, beside `value`. A running plug-in's parameters
   are the ones its generated panel draws, in the panel's order: `name`, `group`, `min`, `max`,
   `default`, `value`, `text`, `steps`, `list` and `automatable`, with `kind` `continuous` for a
@@ -169,9 +173,13 @@ and amount, filter frequency and resonance, Spread, Volume and Random amount dia
 through the rest. The LFO's Rate dial computes its hertz from the stored position, and a
 controller's ring uses the same normalized position either way
 ([FM Synth](fm-synth.md#panel), #1718). Subtractive is the first with an expanded panel to take
-its leftover dials quadrant by quadrant from that expanded panel, row-major inside each quadrant,
-numeric fields included; its order does not change with the window's mode fields, and its
-parameter mapping mode can reorder or disable those dials per device.
+its leftover dials quadrant by quadrant from that expanded panel (ten quadrants in five columns by
+two rows), row-major inside each quadrant, numeric fields included; its order does not change with
+the window's mode fields, and its parameter mapping mode can reorder or disable those dials per
+device. Agents cannot run `device.saveParameterMap`, and MCP refuses `edit.undo` or `edit.redo`
+when the next history step would change a library file (direct and batched calls), while ordinary
+project history stays available; the commands are unheard metadata, so they do not rebuild the
+playing graph.
 
 ## The window follows
 
@@ -206,7 +214,12 @@ parameter mapping mode can reorder or disable those dials per device.
   built-in parameters carrying `name`, `min`, `max`, `unit`, `kind` and `normalized`, with the
   dials in panel order and a page change moving them; a Subtractive parameter map reordering and
   disabling its dials, saving and selecting named configurations, with undo restoring the panel
-  order, and malformed/unknown/duplicate maps refused; a plug-in's generated panel listing its
+  order, and malformed/unknown/duplicate maps refused; cross-project history conflicts in both
+  directions (no file and existing file) refused without moving history or overwriting the other
+  project's save; project-only unknown dial ids and over-limit outputs refused without rewriting
+  the library; map commands working with a full engine graph queue and updating controller
+  readings without rebuilding the graph; agents refused map saves and undo/redo of library-file
+  steps in direct and batched calls while ordinary project undo/redo stays available; a plug-in's generated panel listing its
   sliders as dials, with a switch between them left out and its project's value winning over
   the plug-in's; the reading's `main` flag and its device's `previous`/`next` siblings, in a
   chain and inside a group's branch.

@@ -107,7 +107,14 @@ pub fn sample(wave: Waveform, phase: f64, shape: f64, dt: f64) -> f64 {
             let x = theta.sin();
             (theta + 2.5 * shape * x).sin()
         }
-        Waveform::Triangle => triangle((phase * (1.0 + 3.0 * shape)).fract()),
+        Waveform::Triangle => {
+            // Fold the triangle's peaks back at the full scale instead of wrapping a fractional
+            // phase multiplier at the outer cycle boundary: the waveform stays periodic and
+            // continuous for every Shape while still gaining fold harmonics.
+            let folded = triangle(phase) * (1.0 + 3.0 * shape);
+            let wrapped = (folded + 1.0).rem_euclid(4.0);
+            if wrapped <= 2.0 { wrapped - 1.0 } else { 3.0 - wrapped }
+        }
         Waveform::SharkTooth => {
             let tri = triangle(phase);
             tri + (saw(phase, dt) - tri) * shape
@@ -269,6 +276,27 @@ mod tests {
             let difference: f64 = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum();
             assert!(difference > 10.0, "{wave:?}: shape made no difference");
         }
+    }
+
+    #[test]
+    fn shaped_triangle_is_continuous_across_the_wrap_and_spectrally_folded() {
+        let base = render(Waveform::Triangle, 0.0, 220.0, 4_800);
+        let third_base = magnitude(&base, 660.0);
+        for shape in [0.15f64, 0.25, 0.45, 0.75, 1.0] {
+            let dt = 220.0 / SR;
+            let before = sample(Waveform::Triangle, 1.0 - 1e-9, shape, dt);
+            let after = sample(Waveform::Triangle, 1e-9, shape, dt);
+            assert!((before - after).abs() < 1e-6, "shape {shape}: wrap jumps {before} -> {after}");
+            let samples = render(Waveform::Triangle, shape, 220.0, 4_800);
+            let max_step = samples.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0f64, f64::max);
+            assert!(max_step < 0.1, "shape {shape}: step {max_step} reads as a discontinuity: {samples:?}");
+            assert!(samples.iter().all(|v| v.is_finite() && v.abs() <= 1.0 + 1e-9), "shape {shape}");
+        }
+        let folded = render(Waveform::Triangle, 0.25, 220.0, 4_800);
+        let third = magnitude(&folded, 660.0);
+        assert!(third > third_base * 1.5, "fractional fold gained no harmonic content: {third_base} -> {third}");
+        let second = magnitude(&folded, 440.0);
+        assert!(second < third * 0.1, "folded triangle stays odd-harmonic: second {second}, third {third}");
     }
 
     #[test]

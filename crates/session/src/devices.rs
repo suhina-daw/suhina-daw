@@ -2616,7 +2616,35 @@ pub(crate) fn save_parameter_map_config(session: &mut Session, params: &Value) -
             }
             configs.push((name.to_owned(), current.clone()));
         }
+        // Validate the merged file as the reader will see it before changing the project or
+        // writing the library: a project-only configuration can carry an unknown dial id or the
+        // merged JSON can exceed the file limit.
+        for (saved_name, ids) in &configs {
+            if let Some(unknown) = ids.iter().find(|parameter| !candidates.contains(parameter)) {
+                return Err(format!(
+                    "the configurations merged into {} would save {unknown:?} from {saved_name:?}, which is not a controller dial of this device",
+                    path_on_disk.display()
+                )
+                .into());
+            }
+        }
         let after = parameter_maps_contents(&id, &configs)?;
+        if after.len() > MAX_PARAMETER_MAPS_BYTES {
+            return Err(format!(
+                "the merged parameter map file for {} would be {} bytes, larger than the {} byte limit",
+                path_on_disk.display(),
+                after.len(),
+                MAX_PARAMETER_MAPS_BYTES
+            )
+            .into());
+        }
+        if parse_parameter_maps_file(&after, &id, &candidates).is_none() {
+            return Err(format!(
+                "the configurations merged into {} cannot be read back; the library file was left unchanged",
+                path_on_disk.display()
+            )
+            .into());
+        }
         device.replace_parameter_map_configs(configs, &candidates)?;
         device.save_parameter_map_config(name, &current)?;
         let dials = suhina_device_registry::mapped_dials(&candidates, &current);
