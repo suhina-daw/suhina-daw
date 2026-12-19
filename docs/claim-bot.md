@@ -324,12 +324,14 @@ already assigned, on a held or taken card) and by a contributor, and for the mis
 `epic`, a status the field does not have, a missing token, a `/hold` written by someone who may not
 hold, a name that is not a GitHub login, assignees newer than the event), for an issue blocked by
 an open, a closed and another repository's issue, and for a `Touches:` line that overlaps an open
-pull request, another claim, a claim taken back, or nothing, and one whose paths are not plain. It needs Node.js on the
-PATH — the CI `docs` job runs it on every change — writes its two files under `target/claim-bot-test/`
-and removes them again.
+pull request, another claim, a claim taken back, or nothing, and one whose paths are not plain. It needs Node.js
+on the PATH. The CI `docs` job runs it on every change. Each run creates a private directory
+under `target/` for its two files and removes only that directory when it finishes.
 
 The second runs the Depends on check's script the same way, for each way of writing a dependency
-and each state it can be in, on a pull request and in the merge queue.
+and each state it can be in, on a pull request and in the merge queue. It also uses a separate
+directory for each run. Both scripts pass only tool paths, locale and temporary directory
+settings to Node. The tests supply their own simulated credentials.
 
 The third, which the CI `docs` job runs with the other script tests, runs the project sync against
 recorded GraphQL answers, with no network: every row of the table above, refused commands, paging,

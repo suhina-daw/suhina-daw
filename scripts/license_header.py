@@ -4,7 +4,7 @@
 
 """Puts the license header at the top of every source file git tracks (issue #342).
 
-    python scripts/license_header.py           # add the header where it is missing
+    python scripts/license_header.py --apply   # add the header where it is missing
     python scripts/license_header.py --check   # list the files without it, change nothing
 
 Source files are the tracked `.rs`, `.py`, `.sh` and `.ps1` files. Each one starts with
@@ -37,14 +37,13 @@ only part of the header, is never rewritten: it is reported, to be sorted out by
 
 from __future__ import annotations
 
+import argparse
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(
-    subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, check=True, text=True).stdout.strip()
-)
+ROOT = Path(__file__).resolve().parents[1]
 
 COPYRIGHT = "Copyright (C) 2026 The Suhina contributors"
 SPDX = "SPDX-License-Identifier:"
@@ -154,7 +153,19 @@ def tracked() -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    check = "--check" in argv
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true", help="report changes without writing")
+    mode.add_argument("--apply", action="store_true", help="update tracked files in this checkout")
+    check = parser.parse_args(argv).check
+    git = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if git.returncode or Path(git.stdout.strip()).resolve() != ROOT:
+        parser.error("run this script inside its own Git checkout")
+    manifest = ROOT / "Cargo.toml"
+    if not manifest.is_file() or not any(
+        line.startswith("suhina-engine =") for line in manifest.read_text(encoding="utf-8").splitlines()
+    ):
+        parser.error("not a Suhina workspace")
     missing: list[str] = []
     problems: list[str] = []
     counts = {"added": 0, "ok": 0, "skipped": 0, "generated": 0}
@@ -163,9 +174,11 @@ def main(argv: list[str]) -> int:
             counts["skipped"] += 1
             continue
         file = ROOT / path
+        if not check and file.resolve() != file:
+            parser.error(f"refusing to write through a link: {file}")
         if not file.is_file():
             continue
-        text = file.read_text(encoding="utf-8")
+        text = file.read_bytes().decode("utf-8")
         new, what = apply(path, text)
         if what in ("ok", "generated"):
             counts[what] += 1
@@ -180,7 +193,7 @@ def main(argv: list[str]) -> int:
         print(p)
     if check:
         for path in missing:
-            print(f"{path}: no license header (python scripts/license_header.py adds it)")
+            print(f"{path}: no license header (python scripts/license_header.py --apply adds it)")
         return 1 if missing or problems else 0
     print(
         f"{counts['added']} headers added, {counts['ok']} already there, "

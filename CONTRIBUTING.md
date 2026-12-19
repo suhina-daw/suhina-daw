@@ -29,7 +29,7 @@
 - **Style:** `cargo fmt`, and `cargo clippy --all-targets -- -D warnings`. Comments explain *why*.
 - **Names and licence header:** packages are `suhina-<name>` (`suhina-device-<name>` for
   devices), and every source file starts with the licence header
-  (`python scripts/license_header.py` adds it); [`docs/architecture.md`](docs/architecture.md) ›
+  (`python scripts/license_header.py --apply` adds it); [`docs/architecture.md`](docs/architecture.md) ›
   Crate names, folders and source files has both. CI checks them.
 - **Commits:** small, focused, with a clear subject line, and signed off (see
   [Developer Certificate of Origin](#developer-certificate-of-origin)).

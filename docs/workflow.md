@@ -67,14 +67,14 @@ Status, a Priority (P0 to P2) and a Phase (the ROADMAP milestone).
 An agent run by someone with write access opens issues and posts its feedback on pull requests
 as `suhina-bot[bot]`, so the person who ran the session is not their author.
 
-- **Check access first**, once: `gh api repos/suhina-daw/suhina-daw --jq .permissions.push` (or
-  the GitHub MCP's repository permissions). `true`: use the workflows below. `false`: post from
-  the person's own account and tell them it went out under their account and why. A dispatch
-  answered `HTTP 403: Must have admin rights to Repository` means the same as `false` (GitHub's
-  message names the wrong right): fall back, never retry it or try another token.
-  [`scripts/agent_post.py`](../scripts/agent_post.py) makes the check and takes either path, from
-  the same `request.json` the workflows take, and prints `OPENED_ISSUE=#N <url>` or
-  `COMMENTED_PR=#N <url>` both ways:
+- **Check access first.** [scripts/agent_post.py](../scripts/agent_post.py) reads the signed-in
+  account's repository permissions. With write access it dispatches the bot workflow.
+  If permissions cannot be confirmed it stops. If the account lacks write access or GitHub
+  explicitly refuses dispatch for lack of access, the helper stops unless the person has
+  authorized posting under their own account. Only then add `--allow-user` to the command.
+  Other dispatch errors never change the author. Do not retry with another token.
+  Both paths accept the workflow's JSON request and print `OPENED_ISSUE=#N <url>` or
+  `COMMENTED_PR=#N <url>`.
 
   ```sh
   python scripts/agent_post.py issue request.json     # or: comment request.json

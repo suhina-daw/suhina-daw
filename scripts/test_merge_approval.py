@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import unittest
 
+from workflow_test_env import workflow_env
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -32,7 +34,7 @@ class MergeApproval(unittest.TestCase):
   if [[ "$*" == *'--auto'* && "$CHANGED_HEAD" == true ]]; then return 1; fi
 }
 '''
-            env = dict(os.environ, MAINTAINERS="Maintainer", SENDER=sender, AUTHOR="Contributor",
+            env = workflow_env(MAINTAINERS="Maintainer", SENDER=sender, AUTHOR="Contributor",
                        AUTHOR_TYPE="User", HEAD_REF="feature/panel", HAS_TEST_BUILD="false",
                        GITHUB_REPOSITORY="owner/repo", NUMBER="960", SHA="a" * 40,
                        LABEL="ready to merge", BASE_REF=base,

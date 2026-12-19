@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Checks that a release's folder holds every platform's package and installers, each with its
-# checksum, before the release workflow publishes it (.github/workflows/release.yml).
+# verified checksum. Prints only the paths to upload, one per line (.github/workflows/release.yml).
 #
 #   scripts/release_packages_check.sh DIST NAME
 #
@@ -34,13 +34,34 @@ expected=(
   "Suhina-$name-x86_64.flatpak"
 )
 
-missing=0
+# Include hidden entries in the count. Every expected file must be present
+# exactly once and only these paths are passed to gh release create.
+shopt -s dotglob nullglob
+entries=("$dist"/*)
+files=()
 for package in "${expected[@]}"; do
   for file in "$package" "$package.sha256"; do
-    if [ ! -s "$dist/$file" ]; then
-      echo "::error::$file is missing: re-run the whole workflow, not one build" >&2
-      missing=1
+    if [[ ! -f "$dist/$file" || -L "$dist/$file" || ! -s "$dist/$file" ]]; then
+      echo "::error::$file is missing, empty or not a regular file. Re-run the whole workflow." >&2
+      exit 1
     fi
+    files+=("$dist/$file")
   done
+  # The Windows runner may write CRLF and the binary marker. Compare the
+  # complete record, including the basename, without following a supplied path.
+  if command -v sha256sum >/dev/null; then
+    actual=$(sha256sum < "$dist/$package")
+  else
+    actual=$(shasum -a 256 < "$dist/$package")
+  fi
+  if ! sed $'s/\r$//;s/ [*]/  /' "$dist/$package.sha256" |
+      cmp -s - <(printf '%s  %s\n' "${actual%% *}" "$package"); then
+    echo "::error::SHA-256 or filename mismatch for $package" >&2
+    exit 1
+  fi
 done
-exit "$missing"
+if (( ${#entries[@]} != ${#files[@]} )); then
+  echo "::error::Unexpected files in release directory" >&2
+  exit 1
+fi
+printf '%s\n' "${files[@]}"

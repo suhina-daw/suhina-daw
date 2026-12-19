@@ -14,11 +14,20 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from claim_bot_test import job_script
+from workflow_test_env import workflow_env
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_workflow_processes_get_only_tool_paths_and_explicit_inputs(self):
+        with mock.patch.dict(os.environ, {"PATH": "tools", "GH_TOKEN": "secret", "BASH_ENV": "hook",
+                                          "GITHUB_OUTPUT": "out", "PERSONAL_KEY": "private"}, clear=True):
+            self.assertEqual(workflow_env(FAKE="fixture"), {"PATH": "tools", "FAKE": "fixture"})
 
 
 class DcoTests(unittest.TestCase):
@@ -26,8 +35,7 @@ class DcoTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="suhina-dco-")
         self.addCleanup(self.directory.cleanup)
         self.cwd = Path(self.directory.name)
-        self.env = dict(
-            os.environ,
+        self.env = workflow_env(
             GIT_AUTHOR_NAME="Contributor",
             GIT_AUTHOR_EMAIL="contributor@example.invalid",
             GIT_COMMITTER_NAME="Contributor",
@@ -163,7 +171,7 @@ class OverlapTests(unittest.TestCase):
     def run_notice(self, pulls, mine=None, fail_page=None, no_previous=False):
         script = job_script((WORKFLOWS / "overlap.yml").read_text(encoding="utf-8"))
         result = subprocess.run(
-            ["node", "-e", OVERLAP_HARNESS],
+            ["node", "-e", OVERLAP_HARNESS], env=workflow_env(),
             input=json.dumps(dict(script=script, pulls=pulls, mine=mine, fail_page=fail_page, no_previous=no_previous)),
             capture_output=True, text=True, check=True,
         )

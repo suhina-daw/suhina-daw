@@ -294,7 +294,7 @@ header, after a `#!` line when there is one, then an empty line:
 // SPDX-License-Identifier: GPL-3.0-or-later
 ```
 
-(`#` instead of `//` in scripts). Run `python scripts/license_header.py` after adding a file; it
+(`#` instead of `//` in scripts). Run `python scripts/license_header.py --apply` after adding a file. It
 adds the header where it is missing and nothing else, and CI runs it with `--check`. Ported code
 keeps its original notice and gets only the SPDX line of its own licence; the script's docstring
 lists those files and what else is left out (`third_party/`, fixtures, generated files).
