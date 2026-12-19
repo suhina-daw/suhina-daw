@@ -3529,6 +3529,7 @@ fn a_cycling_scope_with_a_128_byte_id_keeps_command_gestures_bounded() {
             bounds: [0., 0., 160., 80.],
             widget: Some(Widget::CyclingScope { tilt: "env2_tilt".into(), hold: "env2_hold".into() }),
             visible_when: None,
+            active_when: None,
             gesture: UiGesture::Position,
             x: None,
             y: None,
