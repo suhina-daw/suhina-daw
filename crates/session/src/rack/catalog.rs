@@ -113,53 +113,94 @@ fn same_plugin(device: &Device, installed: &PluginInfo) -> bool {
     }
 }
 
-/// Most imported parameters read from a device: more lanes than the engine plays.
-const MAX_IMPORTED: usize = 256;
-
 /// The shortest name taken as one cut off: a VST2 plug-in's parameter names may stop after eight
 /// characters.
 const CUT_NAME: usize = 8;
 
+/// A parameter an import gave a lane for: its id and name in the plug-in the file named, and the
+/// [`suhina_model::AutomationLane::fingerprint`] of the lane imported, `None` when the project
+/// kept none (one saved before the mark was kept), which stands for any lane of the parameter.
+pub(super) type ImportedParam = (u32, String, Option<u64>);
+
 /// The parameters an import gave `device` lanes for, by the id and the name its own plug-in has
-/// for them (extension `als` `ParameterIds`, a line of id, tab and name for each), when
-/// `installed` is another plug-in standing in for it; empty when it is the same one.
-pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Vec<(u32, String)> {
+/// for them (extension `als` `ParameterIds`, a line of id, tab, name and, after another tab, the
+/// imported lane's mark in hex for each), when `installed` is another plug-in standing in for it;
+/// empty when it is the same one. An import makes lanes for at most
+/// [`MAX_PARAMS`](suhina_plugins::protocol::MAX_PARAMS), but a project may have more (one saved
+/// before that limit): those past it are not read, and [`suhina_engine::EVERY_LANE`] after the
+/// others has all of the device's lanes wait, since one not checked could play unchecked.
+pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Vec<ImportedParam> {
     if same_plugin(device, installed) {
         return Vec::new();
     }
     let Some(list) = device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds") else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&list.data)
-        .lines()
-        .filter_map(|line| {
-            let (id, name) = line.split_once('\t')?;
-            Some((id.parse().ok()?, name.to_string()))
-        })
-        .take(MAX_IMPORTED)
-        .collect()
+    let text = String::from_utf8_lossy(&list.data);
+    let mut lines = text.lines().filter_map(|line| {
+        let (id, rest) = line.split_once('\t')?;
+        // A mark that cannot be read is none: the lane waits whatever its points.
+        let (name, mark) = match rest.split_once('\t') {
+            Some((name, mark)) => (name, u64::from_str_radix(mark.trim(), 16).ok()),
+            None => (rest, None),
+        };
+        Some((id.parse().ok()?, name.to_string(), mark))
+    });
+    let mut imported: Vec<ImportedParam> = lines.by_ref().take(suhina_plugins::protocol::MAX_PARAMS).collect();
+    if lines.next().is_some() {
+        let (id, mark) = suhina_engine::EVERY_LANE;
+        imported.push((id, String::new(), mark));
+    }
+    imported
 }
 
 /// Those of the `imported` parameters that are not the same in the plug-in standing in, which
 /// lists `listed`: a lane is played on it only when it has a parameter of that id and that name.
-/// All of them when it listed none.
+/// All of them when it listed none. A saved name of [`CUT_NAME`] characters or more, spaces and
+/// punctuation counted, may be the start of the installed one.
 pub(super) fn unmatched_parameters(
-    imported: Vec<(u32, String)>,
+    imported: &[ImportedParam],
     listed: Option<&[suhina_plugins::ParamInfo]>,
-) -> Vec<(u32, String)> {
+) -> Vec<ImportedParam> {
     let plain = |name: &str| name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     let same = |saved: &str, installed: &str| {
+        let cut = saved.chars().count() >= CUT_NAME;
         let (saved, installed): (String, String) = (plain(saved), plain(installed));
-        !saved.is_empty()
-            && (saved == installed || (saved.chars().count() >= CUT_NAME && installed.starts_with(&saved)))
+        !saved.is_empty() && (saved == installed || (cut && installed.starts_with(&saved)))
     };
-    let known = |id: u32, name: &str| listed.is_some_and(|l| l.iter().any(|p| p.id == id && same(name, &p.name)));
-    imported.into_iter().filter(|(id, name)| !known(*id, name)).collect()
+    let mut names: std::collections::HashMap<u32, Vec<&str>> = std::collections::HashMap::new();
+    for param in listed.unwrap_or_default() {
+        names.entry(param.id).or_default().push(&param.name);
+    }
+    let known = |id: &u32, name: &str| names.get(id).is_some_and(|l| l.iter().any(|listed| same(name, listed)));
+    imported.iter().filter(|(id, name, _)| !known(id, name)).cloned().collect()
 }
 
-/// What is said about the `unmatched` parameters of `device`, whose lanes are not played.
-pub(super) fn unmatched_notice(device: &str, unmatched: &[(u32, String)]) -> Option<String> {
-    let names: Vec<&str> = unmatched.iter().map(|(_, name)| name.as_str()).collect();
+/// The imported lanes the engine is not to play, from the `unmatched` parameters.
+pub(super) fn held_lanes(unmatched: &[ImportedParam]) -> std::sync::Arc<[suhina_engine::HeldLane]> {
+    unmatched.iter().map(|(id, _, mark)| (*id, *mark)).collect()
+}
+
+/// What is said about the `unmatched` parameters of `device` whose imported lanes are still among
+/// its `lanes`, and so are not played; nothing about one drawn anew, edited or deleted since.
+pub(super) fn unmatched_notice(
+    device: &str,
+    unmatched: &[ImportedParam],
+    lanes: &[suhina_model::AutomationLane],
+) -> Option<String> {
+    let waits = held_lanes(unmatched);
+    let held = suhina_engine::HeldBack::new(&waits);
+    if waits.contains(&suhina_engine::EVERY_LANE) {
+        return lanes.iter().any(|l| held.contains(l)).then(|| {
+            format!(
+                "{device}: none of its automation is played, because it has more imported parameters than can be checked with the installed version of the plug-in."
+            )
+        });
+    }
+    let waiting: std::collections::HashSet<u32> =
+        lanes.iter().filter(|l| held.contains(l)).filter_map(|l| suhina_engine::param_id(&l.param)).collect();
+    let names: Vec<&str> =
+        unmatched.iter().filter(|(id, ..)| waiting.contains(id)).map(|(_, name, _)| name.as_str()).collect();
     (!names.is_empty()).then(|| {
         format!(
             "{device}: the imported automation of {} is not played, because the installed version of the plug-in has no such parameter.",
@@ -246,7 +287,9 @@ mod identity_tests {
     #[test]
     fn an_imported_lane_plays_on_a_stand_in_only_for_the_same_parameter() {
         let mut d = Device::new("Effect", DeviceKind::Vst2 { id: 0x12345678 });
-        let data = "1\tGain (Basic)\n2\tPanorama l\n3\tMix\n4\tWidth\n5\t\nx\tbroken\nbroken".as_bytes().to_vec();
+        let data = "1\tGain (Basic)\t00000000000000ff\n2\tPanorama l\n3\tMix\tzz\n4\tWidth\n5\t\nx\tbroken\nbroken"
+            .as_bytes()
+            .to_vec();
         d.extensions.0.push(suhina_model::Extension { format: "als".into(), key: "ParameterIds".into(), data });
         let mut p = PluginInfo {
             path: PathBuf::from("test:vst2"),
@@ -262,6 +305,9 @@ mod identity_tests {
         p.path = PathBuf::from("/Effect.vst3");
         let imported = imported_parameters(&d, &p);
         assert_eq!(imported.iter().map(|i| i.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        // The mark of the lane imported, when there is one that can be read.
+        assert_eq!(imported.iter().map(|i| i.2).collect::<Vec<_>>(), [Some(0xff), None, None, None, None]);
+        assert_eq!(imported[0].1, "Gain (Basic)");
         let list = [
             listed(1, "Gain (basic)"),
             listed(2, "Panorama law (Basic)"),
@@ -269,11 +315,20 @@ mod identity_tests {
             listed(9, "Width"),
             listed(5, "Other"),
         ];
-        let unmatched = unmatched_parameters(imported.clone(), Some(&list));
+        let unmatched = unmatched_parameters(&imported, Some(&list));
         assert_eq!(unmatched.iter().map(|i| i.0).collect::<Vec<_>>(), [3, 4, 5]);
-        assert!(unmatched_notice("Effect", &unmatched).is_some_and(|n| n.contains("Mix, Width")));
-        assert_eq!(unmatched_parameters(imported, None).len(), 5, "without a list nothing is known to match");
-        assert!(unmatched_notice("Effect", &[]).is_none());
+        let lanes = ["3", "4"].map(suhina_model::AutomationLane::new);
+        assert_eq!(&held_lanes(&unmatched)[..], [(3, None), (4, None), (5, None)]);
+        // A name cut off at eight characters counts its space and punctuation (#1841).
+        let cut = vec![(6, "Pan. law".to_string(), None)];
+        assert!(unmatched_parameters(&cut, Some(&[listed(6, "Pan. law (Basic)")])).is_empty());
+        assert!(unmatched_notice("Effect", &unmatched, &lanes).is_some_and(|n| n.contains("Mix, Width")));
+        // Only lanes that are there and wait are named.
+        assert!(unmatched_notice("Effect", &unmatched, &lanes[..1]).is_some_and(|n| !n.contains("Width")));
+        let edited = vec![(3, "Mix".to_string(), Some(lanes[0].fingerprint() ^ 1))];
+        assert!(unmatched_notice("Effect", &edited, &lanes).is_none(), "an edited lane plays");
+        assert_eq!(unmatched_parameters(&imported, None).len(), 5, "without a list nothing is known to match");
+        assert!(unmatched_notice("Effect", &[], &lanes).is_none());
         d.extensions.0.clear();
         assert!(imported_parameters(&d, &p).is_empty());
     }

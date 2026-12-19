@@ -134,6 +134,9 @@ impl Player {
         self.settle_suspended();
         let renderer = self.parked.take().ok_or("the project has no retained renderer")?;
         let mut plugins = renderer.into_plugins();
+        // The renderer carries what it was built with; a lane held back since then is in the
+        // controller, which hands the newest to the graph built from these (#1810).
+        self.controller.carry_over(&mut plugins);
         plugins.reconfigure(rate, std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
         Self::prepare_with_plugins(project, audio, assets, rate, plugins)
     }
@@ -369,6 +372,22 @@ impl Player {
     /// lanes hold each value until the next point (#1205).
     pub fn set_plugin_steps(&mut self, steps: suhina_engine::PluginSteps) {
         self.controller.set_plugin_steps(steps);
+    }
+
+    /// What [`Player::set_plugin_steps`] last told this player's engine, or what it was built with.
+    pub(crate) fn plugin_steps(&self) -> &suhina_engine::PluginSteps {
+        self.controller.plugin_steps()
+    }
+
+    /// What [`Player::set_plugin_held`] last told this player's engine, or what it was built with.
+    pub(crate) fn plugin_held(&self) -> &suhina_engine::PluginHeld {
+        self.controller.plugin_held()
+    }
+
+    /// Which imported lanes of each plug-in device wait for their plug-in, for the graphs built
+    /// from now on: they are left out, and the device's set values play.
+    pub fn set_plugin_held(&mut self, held: suhina_engine::PluginHeld) {
+        self.controller.set_plugin_held(held);
     }
 
     /// Builds the engine's graphs from now on with `audio` (ADR 0011).

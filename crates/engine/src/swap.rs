@@ -137,6 +137,7 @@ pub(crate) struct Updater {
     /// What is known about the project's plug-in devices; every graph is built with it.
     plugin_info: HashMap<u64, PluginSlotInfo>,
     plugin_steps: crate::PluginSteps,
+    plugin_held: crate::PluginHeld,
     plugins: Producer<(u64, Processor)>,
     retired_plugins: Consumer<Processor>,
     /// The tempo map of the last graph sent, which plays once the swaps before it are done.
@@ -225,6 +226,7 @@ impl Renderer {
             param_seq: 0,
             plugin_info: self.plugin_info.clone(),
             plugin_steps: self.plugin_steps.clone(),
+            plugin_held: self.plugin_held.clone(),
             plugins,
             retired_plugins,
             tempo: Arc::clone(&self.graph.tempo),
@@ -864,6 +866,7 @@ impl Controller {
         let mut plugins = Plugins {
             info: updater.plugin_info.clone(),
             steps: updater.plugin_steps.clone(),
+            held: updater.plugin_held.clone(),
             processors: HashMap::new(),
             carried: false,
         };
@@ -1010,9 +1013,35 @@ impl Controller {
         self.updater.plugin_steps = steps;
     }
 
+    /// Tells the graphs built from now on which imported lanes of each plug-in device wait for
+    /// their plug-in ([`crate::PluginHeld`]). Takes effect with the next [`Controller::update`].
+    pub fn set_plugin_held(&mut self, held: crate::PluginHeld) {
+        self.updater.plugin_held = held;
+    }
+
     /// What the graphs are built with about plug-in devices.
     pub fn plugin_info(&self) -> &HashMap<u64, PluginSlotInfo> {
         &self.updater.plugin_info
+    }
+
+    /// Which parameters of each plug-in device the graphs are built to hold the values of.
+    pub fn plugin_steps(&self) -> &crate::PluginSteps {
+        &self.updater.plugin_steps
+    }
+
+    /// Which imported lanes of each plug-in device the graphs are built without.
+    pub fn plugin_held(&self) -> &crate::PluginHeld {
+        &self.updater.plugin_held
+    }
+
+    /// Puts into `plugins` the lists and held-back lanes the controller has handed the engine
+    /// since the renderer they come from was built ([`Renderer::into_plugins`] carries only what
+    /// that renderer was built with). Without it a renderer built from them, for a new audio
+    /// output or another sample rate, would play an imported lane held back in the meantime
+    /// (#1810). Off the audio thread.
+    pub fn carry_over(&self, plugins: &mut Plugins) {
+        plugins.steps.clone_from(&self.updater.plugin_steps);
+        plugins.held.clone_from(&self.updater.plugin_held);
     }
 
     /// Sends the running plug-in `processor` for the plug-in device `key` to the audio thread:
