@@ -144,7 +144,7 @@ fn binary(path: &Path) -> Result<PathBuf, String> {
         let folder = if cfg!(target_arch = "x86") { "x86-win" } else { "x86_64-win" };
         contents.join(folder).join(name)
     } else if cfg!(target_os = "linux") {
-        contents.join("x86_64-linux").join(stem).with_extension("so")
+        contents.join(suhina_plugins::arch::LINUX_BUNDLE_FOLDER).join(stem).with_extension("so")
     } else {
         return macos_binary(&contents.join("MacOS"), stem)
             .ok_or_else(|| format!("no executable in {}/MacOS in the bundle", contents.display()));
