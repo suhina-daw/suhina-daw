@@ -3,7 +3,7 @@ description: The built-in Subtractive instrument - oscillators, sub oscillator a
 read_when: Subtractive, subtractive, subtractive synth, synthesizer, sub oscillator, oscillator shape, cycling envelope, modulation matrix, voice modes, unison, stereo mode, variation, synth filter, device panel, factory presets
 type: spec
 status: current
-last_verified: 2026-12-14
+last_verified: 2026-12-19
 covers:
   - devices/subtractive/**
   - crates/dsp/src/oscillator.rs
