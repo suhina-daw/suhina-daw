@@ -29,6 +29,7 @@ mod menu_bar;
 pub mod menus;
 pub mod missing_files;
 pub mod name_clash_dialog;
+mod pad_controller;
 mod plugin_host;
 pub mod project_dialog;
 mod quick_add;
@@ -150,12 +151,22 @@ const BROWSER_HANDLE: f32 = 4.0;
 /// in seconds (`docs/spec/ui-session-view.md` › Between the views).
 const SWITCH_HOVER: f64 = 0.5;
 
+/// A quick-add waiting on sample decoding: the track it targets (`None` for a new track) and
+/// the name the status bar calls what was added.
+#[derive(Debug, Clone)]
+struct QuickAddDrop {
+    name: String,
+    track: Option<TrackId>,
+}
+
 /// A drop whose samples are being decoded on another thread before its commands run.
 struct PendingDrop {
     project: Option<ProjectId>,
     commands: Vec<(&'static str, serde_json::Value)>,
     /// The kit, pad or Sampler the commands target, checked when decoding finishes.
     guards: Vec<DropGuard>,
+    /// A palette choice whose samples are being decoded, to finish as the palette does.
+    quick_add: Option<QuickAddDrop>,
     /// Each decoded file (a Stems file once per audio track, with its stream number).
     decoded: std::sync::mpsc::Receiver<Vec<DecodedDrop>>,
 }
@@ -3717,7 +3728,14 @@ impl App {
                 let changes_project = suhina_session::commands()
                     .iter()
                     .find(|c| c.id == action.id)
-                    .is_some_and(|c| matches!(c.kind, CommandKind::EDIT | CommandKind::HISTORY));
+                    .is_some_and(|c| matches!(c.kind, CommandKind::EDIT | CommandKind::HISTORY))
+                    || matches!(
+                        action.id,
+                        "pad.beginSampleReplace"
+                            | "pad.previewSample"
+                            | "pad.acceptSampleReplace"
+                            | "pad.cancelSampleReplace"
+                    );
                 // Arming changes no project, but the track headers show it.
                 if changes_project || action.id == "track.setArm" {
                     self.revision += 1;
@@ -3850,6 +3868,9 @@ impl App {
         // snapshot is taken, so a device a command set on the newly active project is neither
         // overwritten by the previous project's pick nor mistaken for this frame's click.
         self.follow_active(ui.ctx());
+        self.publish_sample_replacement(ui.ctx());
+        self.sync_pad_controller(ui.ctx());
+        self.follow_midi_pads(ui.ctx());
         self.frame_trace.mark("follow project");
         // A selection a command from the CLI, MCP or a surface program made moves the window:
         // the track highlight and the device picked in the chain follow
@@ -4789,6 +4810,7 @@ impl App {
             self.system_drag(ui, items, dropped);
         }
         self.frame_trace.mark("views");
+        self.sync_pad_controller(ui.ctx());
         self.carry_clip(ui);
         suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
         self.frame_trace.mark("drags");

@@ -23,8 +23,23 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "pad.setOutNote",
+        label: "Set the MIDI note a drum kit's pad sends to its instrument, or leave the trigger key as the outgoing note",
+        params: &[
+            TRACK,
+            GROUP,
+            PAD,
+            optional("note", ParamType::Integer, "the outgoing MIDI note, 0 to 127; leave out for pass-through"),
+            GESTURE,
+        ],
+        kind: CommandKind::EDIT,
+        run: device_groups::pad_set_out_note,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "pad.loadSample",
         label: "Load a sample into a drum kit pad's Sampler in one undo step; an empty pad gets a Sampler at the pad's note with one-shot playback",
+
         params: &[TRACK, GROUP, PAD, param("path", ParamType::Path(PathKind::File), "the audio file to load")],
         kind: CommandKind::EDIT,
         run: device_groups::pad_load_sample,
@@ -40,7 +55,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "pad.move",
-        label: "Move a drum kit pad's chain and settings to an empty pad in one undo step; the source becomes an empty pad at its own index",
+        label: "Move a drum kit pad's chain and settings to an empty or untouched pad in one undo step; the source becomes an empty pad at its own index",
         params: &[
             TRACK,
             GROUP,
@@ -53,7 +68,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "pad.copy",
-        label: "Copy a drum kit pad's chain and settings to an empty pad in one undo step, with new device ids; the source stays",
+        label: "Copy a drum kit pad's chain and settings to an empty or untouched pad in one undo step, with new device ids; the source stays",
         params: &[
             TRACK,
             GROUP,
@@ -62,6 +77,19 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         ],
         kind: CommandKind::EDIT,
         run: device_groups::pad_copy,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "pad.swap",
+        label: "Swap two drum kit pads' chains and settings in one undo step, each keeping its slot's key range",
+        params: &[
+            TRACK,
+            GROUP,
+            PAD,
+            param("to", ParamType::Integer, "the pad to swap with, from 0, as in track.devices"),
+        ],
+        kind: CommandKind::EDIT,
+        run: device_groups::pad_swap,
         policy: Policy::DEFAULT,
     },
 ];

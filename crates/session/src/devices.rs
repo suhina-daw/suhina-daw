@@ -350,9 +350,15 @@ pub(crate) fn follow_instruments(session: &mut Session, before: &suhina_model::P
 /// name ("# Bass"). Runs after `device.add`, in the same undo step; a name the user chose stays.
 pub(crate) fn follow_preset(session: &mut Session, params: &Value, result: &Value) {
     let (Some(preset), Some(id)) = (result["preset"].as_str(), result["id"].as_str()) else { return };
-    let Some(info) = suhina_device_registry::info(id).filter(|i| i.role == Role::Instrument) else { return };
+    let device_name = if id == "drum-kit" {
+        let Some(name) = result["name"].as_str() else { return };
+        name.to_owned()
+    } else {
+        let Some(info) = suhina_device_registry::info(id).filter(|i| i.role == Role::Instrument) else { return };
+        info.name.to_string()
+    };
     let Ok(track) = crate::commands::track_id(&session.project, params) else { return };
-    let (from, to) = (suhina_model::names::new_track_name(&info.name), suhina_model::names::new_track_name(preset));
+    let (from, to) = (suhina_model::names::new_track_name(&device_name), suhina_model::names::new_track_name(preset));
     if preset.trim().is_empty() || !session.project.track(track).is_some_and(|t| t.name == from) {
         return;
     }
@@ -1030,14 +1036,14 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
     // A drum kit preset is a device group, not one built-in device: it takes the group path and
     // its own chain rules.
     if let Some(path) = Args::new(params).value("preset").and_then(Value::as_str)
-        && let Some(device) = crate::group_presets::read(std::path::Path::new(path))?
+        && let Some(preset) = crate::group_presets::read(std::path::Path::new(path))?
     {
         for name in ["id", "stock", "voice", "file", "sample"] {
             if Args::new(params).value(name).is_some() {
                 return Err(format!("a drum kit preset takes no {name}").into());
             }
         }
-        return crate::group_presets::add(session, params, path, device);
+        return crate::group_presets::add(session, params, preset);
     }
     let preset = match Args::new(params).value("preset") {
         None => None,

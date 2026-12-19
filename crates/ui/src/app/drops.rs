@@ -65,6 +65,63 @@ impl DropGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PadItemRole {
+    Instrument,
+    Effect,
+}
+
+fn pad_item_role(item: &BrowserItem) -> Option<PadItemRole> {
+    let role = |id: &str| {
+        suhina_device_registry::info(id).and_then(|info| match info.role {
+            suhina_device_api::Role::Instrument => Some(PadItemRole::Instrument),
+            suhina_device_api::Role::Effect => Some(PadItemRole::Effect),
+            suhina_device_api::Role::MidiEffect => None,
+        })
+    };
+    match item.item()? {
+        suhina_library::Item::Device(id) if id != "drum-kit" => role(&id),
+        suhina_library::Item::Stock(key) => {
+            suhina_device_registry::stock_preset(&key).and_then(|stock| role(stock.preset.device))
+        }
+        suhina_library::Item::Plugin(_) => match item.kind {
+            drop::ItemKind::Instrument => Some(PadItemRole::Instrument),
+            drop::ItemKind::Effect | drop::ItemKind::AudioEffect => Some(PadItemRole::Effect),
+            _ => None,
+        },
+        suhina_library::Item::File(path) => match item.kind {
+            drop::ItemKind::Instrument => Some(PadItemRole::Instrument),
+            drop::ItemKind::Effect | drop::ItemKind::AudioEffect => Some(PadItemRole::Effect),
+            _ if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sd") || e.eq_ignore_ascii_case("dsp")) => {
+                Some(PadItemRole::Effect)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn pad_device_command(item: &BrowserItem) -> Option<(&'static str, serde_json::Value)> {
+    match item.item()? {
+        suhina_library::Item::Device(id) if id != "drum-kit" => Some(("device.add", json!({ "id": id }))),
+        suhina_library::Item::Plugin(spec) => Some(("device.addPlugin", json!({ "plugin": spec }))),
+        suhina_library::Item::Stock(key) => Some(("device.add", json!({ "stock": key }))),
+        suhina_library::Item::Voice(path, voice) => {
+            Some(("device.add", json!({ "preset": path.display().to_string(), "voice": voice })))
+        }
+        suhina_library::Item::File(path) => {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sd")) {
+                Some(("device.addSd", json!({ "path": path.display().to_string() })))
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dsp")) {
+                Some(("device.addFaust", json!({ "path": path.display().to_string() })))
+            } else {
+                Some(("device.add", json!({ "preset": path.display().to_string() })))
+            }
+        }
+        _ => None,
+    }
+}
+
 impl App {
     /// Moves or copies sample files into a folder of the browser (#943); when a file there has
     /// the name of one of them, asks first whether to keep both or skip those.
@@ -597,12 +654,45 @@ impl App {
         target: Option<DropTarget>,
         separate: bool,
     ) {
-        let label = target.and_then(|t| self.plan_drop(items, t, separate)).map(|p| p.label);
-        let text = label.clone().unwrap_or_else(|| match items {
+        let plan = target.clone().and_then(|t| self.plan_drop(items, t, separate));
+        let label = plan.as_ref().map(|p| p.label.clone());
+        let refused = if label.is_none() { target.and_then(|t| self.drop_refusal_label(items, &t)) } else { None };
+        let text = label.clone().or(refused).unwrap_or_else(|| match items {
             [one] => one.name.clone(),
             many => format!("{} items", many.len()),
         });
         drag_pill(ui, pointer, &text, label.is_some());
+    }
+
+    /// Why a drop on `target` would change nothing, when the target itself refuses it.
+    pub(super) fn drop_refusal_label(&self, items: &[BrowserItem], target: &DropTarget) -> Option<String> {
+        let DropTarget::Pad { track, device, pad } = *target else { return None };
+        if items.len() != 1 {
+            return Some(format!("Drop one device on Pad {}", pad + 1));
+        }
+        let item = &items[0];
+        let role = pad_item_role(item);
+        let session = self.session()?;
+        let project = session.project();
+        let channel =
+            project.track(track).and_then(|t| t.channel).and_then(|id| project.channels.iter().find(|c| c.id == id))?;
+        let branch = suhina_engine::model::device_at(&channel.devices, &[device])
+            .and_then(suhina_engine::model::Device::as_group)
+            .filter(|group| group.drum_kit)
+            .and_then(|group| group.branches.get(pad))?;
+        match role? {
+            PadItemRole::Instrument => (!branch.devices.is_empty() && !branch.is_unused_pad(pad))
+                .then(|| format!("Pad {} has a configured chain; clear it first", pad + 1)),
+            PadItemRole::Effect => {
+                if branch.devices.is_empty() {
+                    Some(format!("Add an instrument to Pad {} before an effect", pad + 1))
+                } else if !session.device_is_instrument(track, &[device, pad, 0]).unwrap_or(false) {
+                    Some(format!("Pad {} has no instrument for an effect", pad + 1))
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     /// Whether a clip is dragged or carried, so that hovering over the other view's name
@@ -951,50 +1041,121 @@ impl App {
     ) -> Option<drop::DropPlan> {
         let project = self.session()?.project();
         if let DropTarget::Pad { track, device, pad } = target {
-            if items.is_empty() || items.iter().any(|i| i.kind != drop::ItemKind::Sample) {
+            if items.is_empty() {
                 return None;
             }
+            if items.iter().all(|i| i.kind == drop::ItemKind::Sample) {
+                // While a temporary replacement is open on this pad, a dropped sample previews
+                // as the replacement candidate instead of committing an edit (#1900).
+                if let Some(replacement) = self.session().and_then(Session::sample_replacement)
+                    && replacement.track == track
+                    && replacement.pad == pad
+                    && let Some(channel) = project
+                        .track(track)
+                        .and_then(|t| t.channel)
+                        .and_then(|id| project.channels.iter().find(|c| c.id == id))
+                    && suhina_engine::model::device_at(&channel.devices, &[device])
+                        .is_some_and(|kit| kit.id == replacement.kit)
+                    && let Some(path) = items[0].path()
+                {
+                    return Some(drop::DropPlan {
+                        commands: vec![(
+                            "pad.previewSample",
+                            json!({
+                                "track": track.0,
+                                "device": device,
+                                "pad": pad,
+                                "path": path.display().to_string(),
+                                "token": replacement.token,
+                            }),
+                        )],
+                        samples: vec![path],
+                        label: format!("Preview {} on Pad {}", items[0].name, pad + 1),
+                    });
+                }
+                let channel = project
+                    .track(track)
+                    .and_then(|t| t.channel)
+                    .and_then(|id| project.channels.iter().find(|c| c.id == id))?;
+                let group = suhina_engine::model::device_at(&channel.devices, &[device])?.as_group()?;
+                // A map drag can carry a selection: the samples fill the pads from this one on.
+                let mut commands = Vec::new();
+                let mut samples = Vec::new();
+                let mut last_pad = pad;
+                for (offset, sample) in items.iter().enumerate() {
+                    let at = pad + offset;
+                    let Some(branch) = group.branches.get(at) else { break };
+                    let Some(sample_path) = sample.path() else { break };
+                    // A pad holding another instrument keeps it; a Sampler or an empty pad takes
+                    // the sample in one command, so an empty-pad drop is one undo step.
+                    if branch.devices.first().is_some_and(
+                        |first| !matches!(&first.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "sampler"),
+                    ) {
+                        break;
+                    }
+                    commands.push((
+                        "pad.loadSample",
+                        json!({
+                            "track": track.0,
+                            "device": device,
+                            "pad": at,
+                            "path": sample_path.display().to_string(),
+                        }),
+                    ));
+                    samples.push(sample_path);
+                    last_pad = at;
+                }
+                if samples.is_empty() {
+                    return None;
+                }
+                let label = if samples.len() == 1 {
+                    format!("Load a sample on Pad {}", pad + 1)
+                } else {
+                    format!("Load {} samples on pads {}–{}", samples.len(), pad + 1, last_pad + 1)
+                };
+                return Some(drop::DropPlan { commands, samples, label });
+            }
+            if items.len() != 1 || !items[0].kind.is_device() {
+                return None;
+            }
+            let item = &items[0];
+            let role = pad_item_role(item)?;
             let channel = project
                 .track(track)
                 .and_then(|t| t.channel)
                 .and_then(|id| project.channels.iter().find(|c| c.id == id))?;
             let group = suhina_engine::model::device_at(&channel.devices, &[device])?.as_group()?;
-            // A map drag can carry a selection: the samples fill the pads from this one on.
-            let mut commands = Vec::new();
-            let mut samples = Vec::new();
-            let mut last_pad = pad;
-            for (offset, sample) in items.iter().enumerate() {
-                let at = pad + offset;
-                let Some(branch) = group.branches.get(at) else { break };
-                let Some(sample_path) = sample.path() else { break };
-                // A pad holding another instrument keeps it; a Sampler or an empty pad takes
-                // the sample in one command, so an empty-pad drop is one undo step.
-                if branch.devices.first().is_some_and(
-                    |first| !matches!(&first.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "sampler"),
-                ) {
-                    break;
-                }
-                commands.push((
-                    "pad.loadSample",
-                    json!({
-                        "track": track.0,
-                        "device": device,
-                        "pad": at,
-                        "path": sample_path.display().to_string(),
-                    }),
-                ));
-                samples.push(sample_path);
-                last_pad = at;
-            }
-            if samples.is_empty() {
+            if !group.drum_kit {
                 return None;
             }
-            let label = if samples.len() == 1 {
-                format!("Load a sample on Pad {}", pad + 1)
-            } else {
-                format!("Load {} samples on pads {}–{}", samples.len(), pad + 1, last_pad + 1)
-            };
-            return Some(drop::DropPlan { commands, samples, label });
+            let branch = group.branches.get(pad)?;
+            let (id, mut params) = pad_device_command(item)?;
+            match role {
+                PadItemRole::Instrument => {
+                    if !branch.devices.is_empty() && !branch.is_unused_pad(pad) {
+                        return None;
+                    }
+                    params["track"] = json!(track.0);
+                    params["position"] = json!(format!("{device}/{pad}/0"));
+                    let label = if branch.devices.is_empty() {
+                        format!("Insert {} on Pad {}", item.name, pad + 1)
+                    } else {
+                        format!("Replace Sampler on Pad {} with {}", pad + 1, item.name)
+                    };
+                    return Some(drop::DropPlan { commands: vec![(id, params)], samples: Vec::new(), label });
+                }
+                PadItemRole::Effect => {
+                    if branch.devices.is_empty()
+                        || !self.session()?.device_is_instrument(track, &[device, pad, 0]).unwrap_or(false)
+                    {
+                        return None;
+                    }
+                    params["track"] = json!(track.0);
+                    params["position"] = json!(format!("{device}/{pad}/{}", branch.devices.len()));
+                    let label = format!("Add {} to Pad {}", item.name, pad + 1);
+                    return Some(drop::DropPlan { commands: vec![(id, params)], samples: Vec::new(), label });
+                }
+            }
         }
         let name = |t: TrackId| {
             if t == TrackId::MAIN {
@@ -1147,13 +1308,14 @@ impl App {
     /// then runs its commands (ADR 0011).
     pub(super) fn drop_items(&mut self, items: &[BrowserItem], target: DropTarget, separate: bool) {
         let guard_target = target.clone();
-        let Some(mut plan) = self.plan_drop_with_resources(items, target, separate) else {
-            self.status = Status::Hint("Nothing to add there".into());
+        let Some(mut plan) = self.plan_drop_with_resources(items, target.clone(), separate) else {
+            self.status =
+                Status::Hint(self.drop_refusal_label(items, &target).unwrap_or_else(|| "Nothing to add there".into()));
             return;
         };
         let guards = self.drop_guards(&guard_target, &plan);
         self.default_the_files(&mut plan);
-        self.decode_then_run_guarded(plan.samples, plan.commands, guards);
+        self.decode_then_run_guarded(plan.samples, plan.commands, guards, None);
     }
 
     /// Relinks missing files (`project.relinkFiles`), their audio decoded on another thread first.
@@ -1167,17 +1329,18 @@ impl App {
     /// Decodes `samples` on another thread, so the window never waits, then runs `commands`
     /// with them at hand (ADR 0011).
     pub(super) fn decode_then_run(&mut self, samples: Vec<PathBuf>, commands: Vec<(&'static str, serde_json::Value)>) {
-        self.decode_then_run_guarded(samples, commands, Vec::new());
+        self.decode_then_run_guarded(samples, commands, Vec::new(), None);
     }
 
-    fn decode_then_run_guarded(
+    pub(super) fn decode_then_run_guarded(
         &mut self,
         samples: Vec<PathBuf>,
         commands: Vec<(&'static str, serde_json::Value)>,
         guards: Vec<DropGuard>,
+        quick_add: Option<QuickAddDrop>,
     ) {
         if samples.is_empty() {
-            self.run_drop(commands);
+            let _ = self.run_drop(commands);
             return;
         }
         let (send, decoded) = std::sync::mpsc::channel();
@@ -1207,7 +1370,8 @@ impl App {
         match started {
             Ok(_) => {
                 self.status = Status::Hint(format!("Reading {count} sample{}", if count == 1 { "" } else { "s" }));
-                self.pending_drop = Some(PendingDrop { project: self.projects.active(), commands, guards, decoded });
+                self.pending_drop =
+                    Some(PendingDrop { project: self.projects.active(), commands, guards, quick_add, decoded });
             }
             Err(_) => self.status = Status::Error("could not start the sample decoder".into()),
         }
@@ -1230,7 +1394,7 @@ impl App {
             Ok(decoded) => {
                 let Some(pending) = self.pending_drop.take() else { return };
                 if pending.commands.iter().any(|(id, params)| {
-                    *id == "device.loadSample"
+                    matches!(*id, "device.loadSample" | "pad.loadSample" | "pad.previewSample")
                         && !decoded.iter().any(|(path, _, data, _)| {
                             params["path"].as_str().is_some_and(|p| Path::new(p) == path)
                                 && data.frames() >= 2
@@ -1259,7 +1423,12 @@ impl App {
                     }
                 }
                 self.waveforms = std::sync::Arc::new(waveforms);
-                self.run_drop(pending.commands);
+                let quick_add = pending.quick_add;
+                if let Some(result) = self.run_drop(pending.commands)
+                    && let Some(quick) = quick_add
+                {
+                    self.finish_quick_add(&quick.name, quick.track, &result);
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(30))
@@ -1272,7 +1441,9 @@ impl App {
     }
 
     /// Runs a drop's commands through the open projects, so what was added becomes recent.
-    pub(super) fn run_drop(&mut self, commands: Vec<(&'static str, serde_json::Value)>) {
+    /// Returns the last command's result when every command succeeded.
+    pub(super) fn run_drop(&mut self, commands: Vec<(&'static str, serde_json::Value)>) -> Option<Value> {
+        let mut last = None;
         for (id, params) in commands {
             match self.projects.execute(id, &params) {
                 Ok(result) => {
@@ -1324,13 +1495,16 @@ impl App {
                             (None, []) => Status::Done("Added".into()),
                         },
                     };
+                    last = Some(result);
                 }
                 Err(e) => {
                     self.status = Status::Error(e.message().to_owned());
+                    last = None;
                     break;
                 }
             }
         }
+        last
     }
 
     /// How far each column's playing clip is through its loop — or through itself, without one —

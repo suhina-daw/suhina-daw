@@ -370,6 +370,24 @@ pub(crate) fn device_identity(
 }
 
 impl Chain {
+    /// How many branch spans the groups in this chain have processed; test instrumentation.
+    #[cfg(test)]
+    pub(crate) fn processed_group_branches(&self) -> u64 {
+        fn count(slots: &[DeviceSlot]) -> u64 {
+            slots
+                .iter()
+                .map(|slot| match slot {
+                    DeviceSlot::Group(group) => {
+                        group.processed_branches()
+                            + group.branches.iter().map(|branch| count(&branch.slots)).sum::<u64>()
+                    }
+                    _ => 0,
+                })
+                .sum()
+        }
+        count(&self.slots)
+    }
+
     /// Drops compensation audio left by the previous active period.
     pub(crate) fn clear_suspended_delays(&mut self) {
         self.delay.clear();
@@ -967,23 +985,20 @@ impl Chain {
                     *stage += 1;
                 }
                 DeviceSlot::Group(group) => {
-                    group.begin(
-                        buffer,
-                        pending,
-                        &crate::group::Span {
-                            from,
-                            to,
-                            context,
-                            sample_rate: *sample_rate,
-                            deadline: *deadline,
-                            capture: capture.as_ref(),
-                        },
-                    );
+                    let span = crate::group::Span {
+                        from,
+                        to,
+                        context,
+                        sample_rate: *sample_rate,
+                        deadline: *deadline,
+                        capture: capture.as_ref(),
+                    };
+                    group.begin(buffer, pending, &span);
                     if group.is_waiting() {
                         *waiting = Some(*stage);
                         return true;
                     }
-                    group.finish(buffer, from, to);
+                    group.finish(buffer, &span);
                     *stage += 1;
                 }
                 DeviceSlot::MidiDevice(device) => {
@@ -1119,18 +1134,19 @@ impl Chain {
                 spectrum,
                 running: self.context.playing,
             });
-            group.resume(&crate::group::Span {
+            let span = crate::group::Span {
                 from,
                 to,
                 context: &self.context,
                 sample_rate: self.sample_rate,
                 deadline: self.deadline,
                 capture: capture.as_ref(),
-            });
+            };
+            group.resume(&span);
             if group.is_waiting() {
                 self.waiting = Some(index);
             } else {
-                group.finish(&mut self.buffer, from, to);
+                group.finish(&mut self.buffer, &span);
                 self.stage = index + 1;
             }
             return;
@@ -1943,7 +1959,13 @@ impl Chain {
         for position in 0..self.slots.len() {
             let (Some(&id), Some(what)) = (self.device_ids.get(position), self.ids.get(position)) else { continue };
             let j = if id.is_some() {
-                old.device_ids.iter().zip(&old.ids).position(|(&d, w)| d == id && w == what)
+                let is_group = |slots: &[DeviceSlot], at: usize| matches!(slots.get(at), Some(DeviceSlot::Group(_)));
+                let this_group = is_group(&self.slots, position);
+                old.device_ids
+                    .iter()
+                    .zip(&old.ids)
+                    .enumerate()
+                    .position(|(j, (&d, w))| d == id && (w == what || (this_group && is_group(&old.slots, j))))
             } else {
                 // A slot the chain adds itself (the sine tones after MIDI effects) has no id: it
                 // is the same one when it is in the same place.
@@ -1972,6 +1994,14 @@ impl Chain {
     /// Spectral decides its delay when it is built) gives its place to `fresh`, whose delay the
     /// chain was compensated for ([`keeps_latency`]). Never allocates.
     fn settle(&mut self, position: usize, fresh: &mut DeviceSlot) {
+        if let (Some(DeviceSlot::Group(running)), DeviceSlot::Group(new_group)) = (self.slots.get(position), &*fresh)
+            && !running.can_adopt(new_group)
+        {
+            if let Some(slot) = self.slots.get_mut(position) {
+                std::mem::swap(slot, fresh);
+            }
+            return;
+        }
         let lanes = &self.device_lanes;
         let (Some(slot), Some(values)) = (self.slots.get_mut(position), self.params.get(position)) else { return };
         match (&mut *slot, &mut *fresh) {

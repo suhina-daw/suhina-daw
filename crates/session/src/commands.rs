@@ -23,6 +23,7 @@ mod automation;
 mod branch;
 mod clip;
 mod device;
+mod effect_returns;
 mod history;
 mod launcher;
 mod mapping;
@@ -35,6 +36,7 @@ mod project;
 mod range;
 mod registry;
 mod returns;
+mod sample_replace;
 mod scene;
 mod selection;
 mod slot_block;
@@ -736,6 +738,8 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     pad::COMMANDS,
     automation::COMMANDS,
     returns::COMMANDS,
+    effect_returns::COMMANDS,
+    sample_replace::COMMANDS,
     note::COMMANDS,
     take::COMMANDS,
     history::COMMANDS,

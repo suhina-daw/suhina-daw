@@ -307,7 +307,7 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
     let name = match Args::new(params).opt_text("name")? {
         Some(n) => n.to_string(),
         None => match (device, preset, sd, faust) {
-            _ if group_preset.is_some() => group_preset.as_ref().map_or_else(String::new, |d| d.name.clone()),
+            _ if group_preset.is_some() => group_preset.as_ref().map_or_else(String::new, |p| p.name.clone()),
             _ if stock.is_some() || preset.is_some_and(|path| suhina_model::is_preset_file(Path::new(path))) => {
                 preset_values.as_ref().map_or_else(String::new, |p| p.name.clone())
             }

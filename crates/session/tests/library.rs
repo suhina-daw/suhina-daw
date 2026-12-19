@@ -154,13 +154,13 @@ fn library_info_reads_a_drum_kit_preset() {
     let pads = (0..suhina_model::MAX_DRUM_PADS)
         .map(|i| suhina_model::Branch::pad(format!("Pad {}", i + 1), i as u8))
         .collect();
-    let bytes = suhina_project_file::group_preset_json(&suhina_model::Device::drum_kit("Kit", pads), "Kit").unwrap();
-    let path = dir.join("Kit.drum-kit.preset.suhina");
+    let bytes = suhina_project_file::group_preset_json(&suhina_model::Device::drum_kit("Kit", pads), "Kit A").unwrap();
+    let path = dir.join("Kit A.drum-kit.preset.suhina");
     std::fs::write(&path, bytes).unwrap();
     let mut p = projects(&settings);
     let info = run(&mut p, "library.info", json!({ "item": path.display().to_string() })).unwrap();
     assert_eq!((info["kind"].as_str(), info["device"].as_str()), (Some("preset"), Some("drum-kit")));
-    assert_eq!(info["kit"], "Kit");
+    assert_eq!(info["kit"], "Kit A", "the preset's own name, not the device's inside it");
     assert_eq!(info["voices"], json!([]));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&settings);

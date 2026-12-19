@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use suhina_model::{Device, DeviceKind, TrackId, device_at};
 
 use crate::commands::{Args, device_channel_read, track_or_main_id};
-use crate::device_groups::{self, Kind, container_mut, path_value, position_path};
+use crate::device_groups;
 use crate::{CommandError, Session};
 
 /// The folder a saved kit goes into under the library: `Presets/drum-kit`.
@@ -30,7 +30,7 @@ pub(crate) fn preset_file_name(name: &str) -> String {
 /// Reads the drum kit preset at `path`, or `None` when the file is another kind of preset. A
 /// malformed or oversized group preset is refused before the project changes; at most the cap
 /// and one byte are read, so a large file of another kind is left to its own reader.
-pub(crate) fn read(path: &Path) -> Result<Option<Device>, CommandError> {
+pub(crate) fn read(path: &Path) -> Result<Option<suhina_project_file::GroupPreset>, CommandError> {
     let cap = suhina_project_file::MAX_GROUP_PRESET_BYTES as u64;
     let mut data = Vec::new();
     std::fs::File::open(path)
@@ -39,16 +39,29 @@ pub(crate) fn read(path: &Path) -> Result<Option<Device>, CommandError> {
     suhina_project_file::read_group_preset(&data).map_err(|e| CommandError::new(format!("{}: {e}", path.display())))
 }
 
-/// Fills `out` with the files a pad's Sampler reads: the file the preset stores, or its own
-/// relative name when an older file has no absolute one, made absolute as the add reads it.
+/// The files a Sampler's stored reference and absolute reference name, ordered with the absolute
+/// reference first and made absolute as the add reads them. The decoder tries them in this order
+/// and may open any of them, so confinement and drop preparation must see all of them too.
+fn sample_candidates(inner: &Device) -> Vec<PathBuf> {
+    let Some(stored) = inner.sample_file() else { return Vec::new() };
+    let mut out = Vec::new();
+    for file in inner.sample_absolute_file().into_iter().chain(std::iter::once(stored)) {
+        let path = crate::files::absolute(Path::new(file));
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Fills `out` with the files a pad's Sampler reads: every candidate the decoder may try, in the
+/// order it tries them.
 fn sample_files(device: &Device, out: &mut Vec<PathBuf>) {
     for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(device)) {
-        if let Some(file) = inner
-            .sample_absolute_file()
-            .map(|file| crate::files::absolute(Path::new(file)))
-            .or_else(|| inner.sample_file().map(|file| crate::files::absolute(Path::new(file))))
-        {
-            out.push(file);
+        for file in sample_candidates(inner) {
+            if !out.contains(&file) {
+                out.push(file);
+            }
         }
     }
 }
@@ -58,10 +71,10 @@ fn sample_files(device: &Device, out: &mut Vec<PathBuf>) {
 /// The automation server confines these paths to an agent's read root before `device.add` or
 /// `track.add` runs them; the desktop user's own commands do not pass through that check.
 pub fn group_preset_audio_files(path: &Path) -> Result<Vec<PathBuf>, CommandError> {
-    let Some(device) = read(path)? else { return Ok(Vec::new()) };
+    let Some(preset) = read(path)? else { return Ok(Vec::new()) };
     let mut files = Vec::new();
-    sample_files(&device, &mut files);
-    for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(&device)) {
+    sample_files(&preset.device, &mut files);
+    for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(&preset.device)) {
         if let DeviceKind::Faust { path } = &inner.kind {
             files.push(crate::files::absolute(Path::new(path)));
         }
@@ -74,9 +87,9 @@ pub fn group_preset_audio_files(path: &Path) -> Result<Vec<PathBuf>, CommandErro
 /// The regular sample files a drum kit preset reads, for a frontend that decodes them on a
 /// worker before `device.add`; a missing or non-regular path is left to the add's missing list.
 pub fn group_preset_sample_files(path: &Path) -> Result<Vec<PathBuf>, CommandError> {
-    let Some(device) = read(path)? else { return Ok(Vec::new()) };
+    let Some(preset) = read(path)? else { return Ok(Vec::new()) };
     let mut files = Vec::new();
-    sample_files(&device, &mut files);
+    sample_files(&preset.device, &mut files);
     files.retain(|file| file.is_file());
     files.sort();
     files.dedup();
@@ -90,9 +103,9 @@ impl Session {
     /// automation server confines these paths, which are not in the preset's sample list, to an
     /// agent's read root.
     pub fn group_preset_device_files(&self, path: &Path) -> Result<Vec<PathBuf>, CommandError> {
-        let Some(device) = read(path)? else { return Ok(Vec::new()) };
+        let Some(preset) = read(path)? else { return Ok(Vec::new()) };
         let mut files = Vec::new();
-        for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(&device)) {
+        for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(&preset.device)) {
             let Some((path, kind)) = crate::device_files::named_file(inner) else { continue };
             if path.starts_with("builtin:") {
                 continue;
@@ -165,11 +178,8 @@ fn resolve_samples(session: &mut Session, device: &mut Device) -> Vec<String> {
     let mut missing = Vec::new();
     suhina_model::visit_devices_mut(std::slice::from_mut(device), &mut |inner| {
         let Some(stored) = inner.sample_file().map(str::to_owned) else { return };
-        let paths =
-            inner.sample_absolute_file().map(PathBuf::from).into_iter().chain(std::iter::once(PathBuf::from(&stored)));
         let mut found = None;
-        for path in paths {
-            let path = crate::files::absolute(&path);
+        for path in sample_candidates(inner) {
             // A FIFO or a device would block or read beyond the audio the preset should name.
             if path.is_file() && session.decoded_audio(&path).is_ok() {
                 found = Some(path);
@@ -187,39 +197,20 @@ fn resolve_samples(session: &mut Session, device: &mut Device) -> Vec<String> {
     missing
 }
 
-/// Adds the kit `device` where `device.add`'s `position` says, or after the MIDI effects that
-/// lead the chain; the chain rules and the device count are checked as for any device. The
-/// kit's samples are decoded, and those that could not be read are named.
+/// Adds the kit `preset` where `device.add`'s `position` says, or after the MIDI effects that
+/// lead the chain, replacing the track's instrument when added on the track itself; the chain
+/// rules and the device count are checked as for any device. The kit's samples are decoded, and
+/// those that could not be read are named.
 pub(crate) fn add(
     session: &mut Session,
     params: &Value,
-    preset_path: &str,
-    mut device: Device,
+    preset: suhina_project_file::GroupPreset,
 ) -> Result<Value, CommandError> {
+    let suhina_project_file::GroupPreset { name: preset_name, mut device } = preset;
     let name = device.name.clone();
     device = device.copied();
     let missing = resolve_samples(session, &mut device);
-    let at = if let Some(at) = device_groups::insert_into_group(session, params, device.clone())? {
-        at
-    } else {
-        let default = if Args::new(params).value("position").is_none() {
-            let devices = &device_channel_read(session, params)?.devices;
-            Some(devices.iter().take_while(|d| device_groups::kind_of(session, d) == Kind::MidiEffect).count())
-        } else {
-            None
-        };
-        device_groups::edit_chain(session, params, |devices| {
-            let (parent, index) = match position_path(devices, params, "position")? {
-                Some(at) => at,
-                None => (Vec::new(), default.unwrap_or(devices.len())),
-            };
-            let list = container_mut(devices, &parent).ok_or("the position is missing")?;
-            list.insert(index, device.clone());
-            let mut path = parent;
-            path.push(index);
-            Ok(path_value(&path))
-        })?
-    };
+    let (at, replaced) = device_groups::insert_instrument(session, params, device.clone())?;
     let mut missing_plugins: Vec<String> = suhina_model::walk_devices(std::slice::from_ref(&device))
         .into_iter()
         .filter_map(|(_, inner)| {
@@ -242,8 +233,10 @@ pub(crate) fn add(
     missing_plugins.dedup();
     Ok(json!({
         "device": at,
+        "id": "drum-kit",
         "name": name,
-        "preset": preset_path,
+        "preset": preset_name,
+        "replaced": replaced,
         "missing": missing,
         "missing_plugins": missing_plugins,
     }))
@@ -290,7 +283,7 @@ mod tests {
         session.set_library_base(dir.clone());
         session.execute("device.savePreset", &json!({ "track": 1, "device": 0, "name": "Kit" })).unwrap();
         let bytes = std::fs::read(dir.join("Presets/drum-kit/Kit.drum-kit.preset.suhina")).unwrap();
-        let saved = suhina_project_file::read_group_preset(&bytes).unwrap().unwrap();
+        let saved = suhina_project_file::read_group_preset(&bytes).unwrap().unwrap().device;
         let plugin = suhina_model::walk_devices(std::slice::from_ref(&saved))
             .into_iter()
             .find(|(_, device)| matches!(device.kind, DeviceKind::Vst3 { .. }))

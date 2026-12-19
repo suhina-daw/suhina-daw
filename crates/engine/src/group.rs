@@ -104,6 +104,16 @@ impl Smoothed {
     }
 }
 
+fn clear_run_delays(run: &mut BranchRun) {
+    for slot in &mut run.slots {
+        match slot {
+            DeviceSlot::Device(device) | DeviceSlot::MidiDevice(device) => device.reset(),
+            DeviceSlot::Group(group) => group.clear_suspended_delays(),
+            DeviceSlot::Plugin(_) => {}
+        }
+    }
+}
+
 /// The keys, velocities and choke group a branch plays: a drum kit's pad, or every key and
 /// velocity for an ordinary group's branch.
 #[derive(Clone, Copy)]
@@ -113,10 +123,12 @@ pub(crate) struct Zone {
     velocity_low: u8,
     velocity_high: u8,
     choke: u8,
+    out_note: Option<u8>,
 }
 
 impl Zone {
-    const FULL: Self = Self { key_low: 0, key_high: 127, velocity_low: 1, velocity_high: 127, choke: 0 };
+    const FULL: Self =
+        Self { key_low: 0, key_high: 127, velocity_low: 1, velocity_high: 127, choke: 0, out_note: None };
 
     pub(crate) fn of(branch: &suhina_model::Branch) -> Self {
         Self {
@@ -125,6 +137,7 @@ impl Zone {
             velocity_low: branch.velocity_low,
             velocity_high: branch.velocity_high,
             choke: branch.choke,
+            out_note: branch.out_note,
         }
     }
 
@@ -133,26 +146,60 @@ impl Zone {
         if key < self.key_low || key > self.key_high {
             return false;
         }
-        // A positive velocity that rounds below one whole step is still a note, not a release:
-        // a default range starts at 1, and an ordinary branch must not swallow it.
-        let positive = velocity > 0.0;
-        let velocity = (velocity * 127.0).round().clamp(0.0, 127.0);
-        let velocity = if positive { velocity.max(1.0) } else { 0.0 } as u8;
+        let velocity = suhina_model::velocity_step(velocity);
         (self.velocity_low..=self.velocity_high).contains(&velocity)
     }
 }
 
-/// Fills `out` with the events `zone` hears: note-ons only when it plays them, every other
-/// event always (so a note-off never hangs), and an all-notes-off before a note-on on a choke
-/// group, cutting the branch's own tail and its neighbours'. A [`NoteEvent::Channel`] is kept
-/// with the event it belongs to, including the all-notes-off its choke inserts and the note-on
-/// after it; a marker for a note-on that is filtered out is dropped with it, so it cannot reach
-/// the next event at the same frame. Never allocates: `out` keeps room for [`MAX_EVENTS`], and
-/// the excess is left out.
+/// The outgoing notes a branch's instruments hold, by incoming trigger key, so a mapped note-off
+/// releases the outgoing note its note-on started. A fixed array: routing never allocates.
+pub(crate) struct HeldOut {
+    keys: [u8; 128],
+}
+
+impl Default for HeldOut {
+    fn default() -> Self {
+        Self { keys: [u8::MAX; 128] }
+    }
+}
+
+impl HeldOut {
+    fn record(&mut self, incoming: u8, outgoing: u8) {
+        if let Some(slot) = self.keys.get_mut(usize::from(incoming)) {
+            *slot = outgoing;
+        }
+    }
+
+    fn take(&mut self, incoming: u8) -> Option<u8> {
+        let slot = self.keys.get_mut(usize::from(incoming))?;
+        let outgoing = *slot;
+        if outgoing == u8::MAX {
+            return None;
+        }
+        *slot = u8::MAX;
+        Some(outgoing)
+    }
+
+    fn clear(&mut self) {
+        if self.keys.iter().any(|&key| key != u8::MAX) {
+            self.keys.fill(u8::MAX);
+        }
+    }
+}
+
+/// Fills `out` with the events `zone` hears: note-ons only when it plays them, mapped to the
+/// branch's outgoing note when one is set, the note-off that releases it, every other event
+/// always (so a note-off never hangs), and an all-notes-off before a note-on on a choke group,
+/// cutting the branch's own tail and its neighbours'. A [`NoteEvent::Channel`] is kept with the
+/// event it belongs to, including the all-notes-off its choke inserts and the note-on after it;
+/// a marker for a note-on that is filtered out is dropped with it, so it cannot reach the next
+/// event at the same frame. Never allocates: `out` keeps room for [`MAX_EVENTS`], and the excess
+/// is left out.
 pub(crate) fn route_events(
     zone: Zone,
     zones: &[Zone],
     pending: &[(usize, NoteEvent)],
+    held: &mut HeldOut,
     out: &mut Vec<(usize, NoteEvent)>,
 ) {
     out.clear();
@@ -163,28 +210,44 @@ pub(crate) fn route_events(
             continue;
         }
         let marker = channel.take().filter(|&(at, _)| at == frame);
-        if let NoteEvent::On { key, velocity } = event
-            && velocity > 0.0
-        {
-            let choked =
-                zone.choke != 0 && zones.iter().any(|other| other.choke == zone.choke && other.plays(key, velocity));
-            let played = zone.plays(key, velocity);
-            if choked {
-                // The marker before the inserted all-notes-off and the one before the note-on,
-                // so a multitimbral instrument keeps the note's part for both.
-                let needed = 2 + marker.map_or(0, |_| 2);
-                if out.len() + needed <= MAX_EVENTS {
-                    push_marked(out, frame, NoteEvent::AllNotesOff, marker);
-                    if played {
-                        push_marked(out, frame, event, marker);
+        match event {
+            NoteEvent::On { key, velocity } if velocity > 0.0 => {
+                let choked = zone.choke != 0
+                    && zones.iter().any(|other| other.choke == zone.choke && other.plays(key, velocity));
+                let played = zone.plays(key, velocity);
+                let outgoing = zone.out_note.unwrap_or(key);
+                let on = NoteEvent::On { key: outgoing, velocity };
+                if choked {
+                    // The marker before the inserted all-notes-off and the one before the
+                    // note-on, so a multitimbral instrument keeps the note's part for both.
+                    let needed = 2 + marker.map_or(0, |_| 2);
+                    if out.len() + needed <= MAX_EVENTS {
+                        push_marked(out, frame, NoteEvent::AllNotesOff, marker);
+                        held.clear();
+                        if played && push_marked(out, frame, on, marker) {
+                            held.record(key, outgoing);
+                        }
                     }
+                } else if played && push_marked(out, frame, on, marker) {
+                    held.record(key, outgoing);
                 }
-            } else if played {
+            }
+            NoteEvent::Off { key, velocity } => {
+                let outgoing = held.take(key).unwrap_or_else(|| zone.out_note.unwrap_or(key));
+                push_marked(out, frame, NoteEvent::Off { key: outgoing, velocity }, marker);
+            }
+            NoteEvent::On { key, velocity } if velocity <= 0.0 => {
+                let outgoing = held.take(key).unwrap_or_else(|| zone.out_note.unwrap_or(key));
+                push_marked(out, frame, NoteEvent::Off { key: outgoing, velocity: 0.0 }, marker);
+            }
+            NoteEvent::AllNotesOff => {
+                held.clear();
                 push_marked(out, frame, event, marker);
             }
-            continue;
+            _ => {
+                push_marked(out, frame, event, marker);
+            }
         }
-        push_marked(out, frame, event, marker);
     }
 }
 
@@ -200,6 +263,15 @@ fn push_marked(out: &mut Vec<(usize, NoteEvent)>, frame: usize, event: NoteEvent
     }
     out.push((frame, event));
     true
+}
+
+/// The sends of a stored branch, padded to the fixed return slots.
+fn sends_of(branch: &suhina_model::Branch) -> [f32; suhina_model::MAX_RETURNS] {
+    let mut sends = [0.0; suhina_model::MAX_RETURNS];
+    for (slot, &amount) in sends.iter_mut().zip(&branch.sends) {
+        *slot = if amount.is_finite() { amount.clamp(0.0, 1.0) as f32 } else { 0.0 };
+    }
+    sends
 }
 
 /// One branch of a running group.
@@ -230,6 +302,13 @@ pub(crate) struct BranchRun {
     mix: BranchMix,
     /// The keys and velocities it plays, and its choke group (`docs/spec/drum-kit.md`).
     zone: Zone,
+    /// Post-fader sends to the group's returns, by return index.
+    sends: [f32; suhina_model::MAX_RETURNS],
+    /// Outgoing notes this branch is holding, by incoming trigger key.
+    held_out: HeldOut,
+    /// The identities of the branch's devices, in order, so a graph swap can match a branch
+    /// that moved to another pad, and tell a changed branch from one that stayed the same.
+    identity: String,
     /// The delay its devices add together, in frames.
     pub(crate) latency: u32,
     /// Delays its output by what it lacks of the group's latency, so every branch lines up.
@@ -245,6 +324,16 @@ pub(crate) struct BranchRun {
     caught_up: Option<usize>,
 }
 
+/// One shared effect return of a drum kit running in a group.
+struct ReturnRun {
+    /// The return's device chain, run like a branch over the sum of the pads' sends.
+    run: BranchRun,
+    /// The identities of the return's devices, in order, for graph swaps.
+    identity: String,
+}
+
+/// A group's direct (pad and dry) output before its returns are added, delayed by the longest
+/// return latency so the returns line up with it. Empty when the group has no returns.
 /// The plug-in or nested group a branch waits for in this span.
 #[derive(Clone, Copy)]
 enum BranchOut {
@@ -260,12 +349,73 @@ enum BranchOut {
     },
 }
 
+/// Gives a running branch (or return) chain the settings of its fresh copy: its delay line,
+/// keys, devices' parameters and sample slices, lanes, positions and values. Never allocates.
+fn adopt_branch_run(running: &mut BranchRun, new: &mut BranchRun) {
+    // A plug-in's latency can change without its identity: take the new delay line, with what
+    // the old one holds when it is as long.
+    std::mem::swap(&mut running.delay, &mut new.delay);
+    running.delay.adopt(&mut new.delay);
+    // The group may have moved in its chain: its devices' paths, and so their watch keys, are
+    // the new ones.
+    std::mem::swap(&mut running.keys, &mut new.keys);
+    let lanes = &new.lanes;
+    for (position, ((slot, values), new_slot)) in
+        running.slots.iter_mut().zip(&new.values).zip(new.slots.iter_mut()).enumerate()
+    {
+        match (&mut *slot, &mut *new_slot) {
+            (DeviceSlot::Device(device) | DeviceSlot::MidiDevice(device), _) => {
+                if let Some(samples) = device.samples() {
+                    if let Some(points) = new.sample_slices.get_mut(position) {
+                        samples.swap_sample_slices(points);
+                    }
+                    if let Some(edits) = new.sample_edits.get_mut(position) {
+                        samples.swap_sample_edits(edits);
+                    }
+                }
+                // A parameter that follows a lane keeps its running value until the lane sets
+                // it in the next block.
+                for (index, &value) in values.iter().enumerate().filter(|&(index, _)| !lanes.covers(position, index)) {
+                    device.set_param(index, value);
+                }
+            }
+            (DeviceSlot::Group(group), DeviceSlot::Group(new_group)) => group.adopt(new_group),
+            (DeviceSlot::Plugin(running), DeviceSlot::Plugin(fresh)) => running.adopt(fresh),
+            _ => {}
+        }
+        // A device that now delays by another amount than the copy the group was compensated
+        // for gives its place to that copy (`chain::keeps_latency`).
+        if !crate::chain::keeps_latency(slot, new_slot) {
+            std::mem::swap(slot, new_slot);
+        }
+    }
+    std::mem::swap(&mut running.lanes, &mut new.lanes);
+    std::mem::swap(&mut running.positions, &mut new.positions);
+    for (values, new_values) in running.values.iter_mut().zip(&new.values) {
+        for (value, &new) in values.iter_mut().zip(new_values) {
+            *value = new;
+        }
+    }
+}
+
 /// A device group in a chain.
 pub(crate) struct GroupSlot {
     /// Its number among the channel's groups, in depth-first order ([`crate::group_number`]):
     /// what a branch message names it by.
     pub(crate) number: usize,
     pub(crate) branches: Vec<BranchRun>,
+    /// A drum kit's shared effect returns, each fed by the pads' post-fader sends.
+    returns: Vec<ReturnRun>,
+    /// The branches that need audio processing this graph: every branch of an ordinary group,
+    /// and the configured or populated pads of a drum kit. Prepared outside the audio callback.
+    active: Vec<usize>,
+    /// Every branch's zone, indexed as `branches`, so note and choke routing still knows the
+    /// silent pads when only `active` branches run.
+    zones: Vec<Zone>,
+    /// Branch spans processed since this group was built; deterministic instrumentation.
+    processed: u64,
+    /// Whether this group is a drum kit.
+    pub(crate) drum_kit: bool,
     mix: Smoothed,
     gain: Smoothed,
     /// Its parameter values, in [`GROUP_PARAMS`] order.
@@ -275,7 +425,21 @@ pub(crate) struct GroupSlot {
     /// The dry signal of the current span, delayed by the group's latency.
     dry: Vec<f32>,
     dry_delay: Delay,
+    /// Pads and dry signal of the current span before returns are added, delayed by the longest
+    /// return latency; empty when the group has no returns.
+    direct: Vec<f32>,
+    direct_delay: Delay,
     midi_scratch: Vec<(usize, NoteEvent)>,
+}
+
+/// Whether a drum kit pad has anything that can make or carry sound. A default Sampler with no
+/// sample is silent and needs no branch span; a loaded Sampler, another instrument, an effect or
+/// a nested group keeps its branch processing.
+fn drum_pad_active(branch: &suhina_model::Branch) -> bool {
+    branch.devices.iter().any(|device| {
+        !matches!(&device.kind, suhina_model::DeviceKind::Builtin(id) if id == "sampler")
+            || device.sample_file().is_some()
+    })
 }
 
 impl SlotFactory<'_> {
@@ -295,7 +459,12 @@ impl SlotFactory<'_> {
         let any_solo = group.branches.iter().any(|b| b.solo);
         let mut branches = Vec::with_capacity(group.branches.len());
         let mut ids = Vec::with_capacity(group.branches.len());
+        let mut active = Vec::new();
+        let mut zones = Vec::with_capacity(group.branches.len());
         for (b, branch) in group.branches.iter().enumerate().take(suhina_model::MAX_DRUM_PADS) {
+            let zone = Zone::of(branch);
+            zones.push(zone);
+            let runs = !group.drum_kit || drum_pad_active(branch);
             let mut run = BranchRun {
                 slots: Vec::new(),
                 positions: Vec::new(),
@@ -305,46 +474,62 @@ impl SlotFactory<'_> {
                 sample_slices: Vec::new(),
                 sample_edits: Vec::new(),
                 lanes: DeviceLanes::none(),
-                buffer: vec![0.0; MAX_BLOCK * 2],
+                buffer: if runs { vec![0.0; MAX_BLOCK * 2] } else { Vec::new() },
                 left: Smoothed::new(0.0, self.sample_rate),
                 right: Smoothed::new(0.0, self.sample_rate),
                 mix: BranchMix { volume: branch.volume, pan: branch.pan, mute: branch.mute, solo: branch.solo },
-                zone: Zone::of(branch),
+                zone,
+                sends: sends_of(branch),
+                held_out: HeldOut::default(),
+                identity: String::new(),
                 latency: 0,
                 delay: Delay::new(0),
-                events: Vec::with_capacity(MAX_EVENTS),
-                span_events: Vec::with_capacity(MAX_EVENTS),
+                events: if runs { Vec::with_capacity(MAX_EVENTS) } else { Vec::new() },
+                span_events: if runs { Vec::with_capacity(MAX_EVENTS) } else { Vec::new() },
                 at: 0,
                 out: None,
                 caught_up: None,
             };
             // What the branch runs, each device with its id: a group whose devices traded
             // places, even two of the same kind, starts again instead of each running device
-            // taking the other's settings.
+            // taking the other's settings. A silent drum pad has no slots; its identity still
+            // names its devices so a swap can tell an untouched pad from a changed one.
             let mut identity = Vec::new();
-            for (i, device) in branch.devices.iter().enumerate() {
-                let mut inner = path.to_vec();
-                inner.extend([b, i]);
-                let slot = run.slots.len();
-                if let Some(mut built) = self.device(device, depth + 1, &inner, (&mut run.lanes, slot)) {
-                    // The devices before it in its branch delay its sound; the chain adds the
-                    // delay before the group.
-                    crate::chain::set_song_delay(&mut built.slot, run.latency);
-                    run.lanes.delay_slot(slot, run.latency);
-                    run.latency = run.latency.saturating_add(built.latency);
-                    run.slots.push(built.slot);
-                    run.positions.push(i);
-                    run.keys.push(crate::spectrum::device_key(&inner));
-                    identity.push(format!("{}#{}", built.id, device.id.0));
-                    run.ids.push(built.id);
-                    run.values.push(built.values);
-                    run.sample_slices.push(built.slices);
-                    run.sample_edits.push(built.edits);
+            if runs {
+                active.push(b);
+                for (i, device) in branch.devices.iter().enumerate() {
+                    let mut inner = path.to_vec();
+                    inner.extend([b, i]);
+                    let slot = run.slots.len();
+                    if let Some(mut built) = self.device(device, depth + 1, &inner, (&mut run.lanes, slot)) {
+                        // The devices before it in its branch delay its sound; the chain adds the
+                        // delay before the group.
+                        crate::chain::set_song_delay(&mut built.slot, run.latency);
+                        run.lanes.delay_slot(slot, run.latency);
+                        run.latency = run.latency.saturating_add(built.latency);
+                        run.slots.push(built.slot);
+                        run.positions.push(i);
+                        run.keys.push(crate::spectrum::device_key(&inner));
+                        identity.push(format!("{}#{}", built.id, device.id.0));
+                        run.ids.push(built.id);
+                        run.values.push(built.values);
+                        run.sample_slices.push(built.slices);
+                        run.sample_edits.push(built.edits);
+                    }
+                }
+            } else {
+                for device in &branch.devices {
+                    let id = match &device.kind {
+                        suhina_model::DeviceKind::Builtin(id) => id.as_str(),
+                        _ => "device",
+                    };
+                    identity.push(format!("{id}#{}", device.id.0));
                 }
             }
+            run.identity = identity.join(",");
             let (left, right) = run.mix.heard_gains(any_solo);
             (run.left.value, run.left.target, run.right.value, run.right.target) = (left, left, right, right);
-            ids.push(identity.join(","));
+            ids.push(run.identity.clone());
             branches.push(run);
         }
         let values = group_param_values(&stored.params);
@@ -358,9 +543,77 @@ impl SlotFactory<'_> {
         for (branch, delay) in branches.iter_mut().zip(delays) {
             branch.delay = Delay::new(delay as usize);
         }
+        // Shared returns are built like branches, fed by the pads' sends. Their longest latency
+        // delays the rest of the group so returns and pads line up.
+        let mut returns: Vec<ReturnRun> = Vec::new();
+        let mut return_latency = 0u32;
+        if group.drum_kit {
+            for (r, ret) in group.returns.iter().enumerate().take(suhina_model::MAX_RETURNS) {
+                let mut run = BranchRun {
+                    slots: Vec::new(),
+                    positions: Vec::new(),
+                    keys: Vec::new(),
+                    values: Vec::new(),
+                    ids: Vec::new(),
+                    sample_slices: Vec::new(),
+                    sample_edits: Vec::new(),
+                    lanes: DeviceLanes::none(),
+                    buffer: vec![0.0; MAX_BLOCK * 2],
+                    left: Smoothed::new(0.0, self.sample_rate),
+                    right: Smoothed::new(0.0, self.sample_rate),
+                    mix: BranchMix { volume: ret.volume, pan: 0.0, mute: ret.mute, solo: false },
+                    zone: Zone::FULL,
+                    sends: [0.0; suhina_model::MAX_RETURNS],
+                    held_out: HeldOut::default(),
+                    identity: String::new(),
+                    latency: 0,
+                    delay: Delay::new(0),
+                    events: Vec::with_capacity(MAX_EVENTS),
+                    span_events: Vec::with_capacity(MAX_EVENTS),
+                    at: 0,
+                    out: None,
+                    caught_up: None,
+                };
+                let mut identity = Vec::new();
+                for (i, device) in ret.devices.iter().enumerate() {
+                    let mut inner = path.to_vec();
+                    inner.extend([suhina_model::MAX_DRUM_PADS + r, i]);
+                    let slot = run.slots.len();
+                    if let Some(mut built) = self.device(device, depth + 1, &inner, (&mut run.lanes, slot)) {
+                        crate::chain::set_song_delay(&mut built.slot, run.latency);
+                        run.lanes.delay_slot(slot, run.latency);
+                        run.latency = run.latency.saturating_add(built.latency);
+                        run.slots.push(built.slot);
+                        run.positions.push(i);
+                        run.keys.push(crate::spectrum::device_key(&inner));
+                        identity.push(format!("{}#{}", built.id, device.id.0));
+                        run.ids.push(built.id);
+                        run.values.push(built.values);
+                        run.sample_slices.push(built.slices);
+                        run.sample_edits.push(built.edits);
+                    }
+                }
+                let identity = identity.join(",");
+                run.identity = identity.clone();
+                let (left, right) = run.mix.heard_gains(false);
+                (run.left.value, run.left.target, run.right.value, run.right.target) = (left, left, right, right);
+                return_latency = return_latency.max(run.latency);
+                returns.push(ReturnRun { run, identity });
+            }
+        }
+        for ret in &mut returns {
+            ret.run.delay = Delay::new((return_latency.saturating_sub(ret.run.latency)).min(cap) as usize);
+        }
+        let total_latency = latency.saturating_add(return_latency);
+        let has_returns = !returns.is_empty();
         let slot = GroupSlot {
             number: usize::MAX,
             branches,
+            returns,
+            active,
+            zones,
+            processed: 0,
+            drum_kit: group.drum_kit,
             // An instrument group has no dry signal.
             mix: Smoothed::new(if instrument { 1.0 } else { mix as f32 }, self.sample_rate),
             gain: Smoothed::new(db_to_gain(gain), self.sample_rate),
@@ -368,13 +621,15 @@ impl SlotFactory<'_> {
             instrument,
             dry: vec![0.0; MAX_BLOCK * 2],
             dry_delay: Delay::new(if instrument { 0 } else { latency.min(cap) as usize }),
+            direct: if has_returns { vec![0.0; MAX_BLOCK * 2] } else { Vec::new() },
+            direct_delay: Delay::new(if has_returns { return_latency.min(cap) as usize } else { 0 }),
             midi_scratch: Vec::with_capacity(MAX_EVENTS),
         };
         Some(Built {
             slot: DeviceSlot::Group(Box::new(slot)),
             id: format!("group[{}]", ids.join("|")),
             values,
-            latency,
+            latency: total_latency,
             slices: None,
             edits: None,
         })
@@ -408,8 +663,18 @@ pub(crate) fn visit_readouts(
             }
             DeviceSlot::Group(group) => {
                 for (index, branch) in group.branches.iter().enumerate() {
+                    if branch.slots.is_empty() {
+                        continue;
+                    }
                     let branch_path = crate::meters::readout_step(path, index);
                     visit_readouts(&branch.slots, &branch.positions, branch_path, visit);
+                }
+                for (index, ret) in group.returns.iter().enumerate() {
+                    if ret.run.slots.is_empty() {
+                        continue;
+                    }
+                    let ret_path = crate::meters::readout_step(path, suhina_model::MAX_DRUM_PADS + index);
+                    visit_readouts(&ret.run.slots, &ret.run.positions, ret_path, visit);
                 }
             }
             _ => {}
@@ -476,8 +741,17 @@ pub(crate) fn number_groups(
                         None => *counter += crate::count_groups(&branch.devices),
                     }
                 }
+                for (r, ret) in group.returns.iter().enumerate() {
+                    match running.returns.get_mut(r) {
+                        Some(run) => number_groups(&mut run.run.slots, &run.run.positions, &ret.devices, counter),
+                        None => *counter += crate::count_groups(&ret.devices),
+                    }
+                }
             }
-            _ => *counter += group.branches.iter().map(|b| crate::count_groups(&b.devices)).sum::<usize>(),
+            _ => {
+                *counter += group.branches.iter().map(|b| crate::count_groups(&b.devices)).sum::<usize>();
+                *counter += group.returns.iter().map(|r| crate::count_groups(&r.devices)).sum::<usize>();
+            }
         }
     }
 }
@@ -494,23 +768,34 @@ pub(crate) fn find_group(slots: &mut [DeviceSlot], number: usize) -> Option<&mut
                     return Some(found);
                 }
             }
+            for ret in &mut group.returns {
+                if let Some(found) = find_group(&mut ret.run.slots, number) {
+                    return Some(found);
+                }
+            }
         }
     }
     None
 }
 
 impl GroupSlot {
+    /// How many branch spans this group has processed; test instrumentation.
+    #[cfg(test)]
+    pub(crate) fn processed_branches(&self) -> u64 {
+        self.processed
+    }
+
     pub(crate) fn clear_suspended_delays(&mut self) {
         self.dry_delay.clear();
-        for branch in &mut self.branches {
+        self.direct_delay.clear();
+        for &index in &self.active {
+            let Some(branch) = self.branches.get_mut(index) else { continue };
             branch.delay.clear();
-            for slot in &mut branch.slots {
-                match slot {
-                    DeviceSlot::Device(device) | DeviceSlot::MidiDevice(device) => device.reset(),
-                    DeviceSlot::Group(group) => group.clear_suspended_delays(),
-                    DeviceSlot::Plugin(_) => {}
-                }
-            }
+            clear_run_delays(branch);
+        }
+        for ret in &mut self.returns {
+            ret.run.delay.clear();
+            clear_run_delays(&mut ret.run);
         }
     }
 
@@ -537,12 +822,22 @@ impl GroupSlot {
         }
     }
 
+    /// The running pad (or ordinary group branch) or shared return at `branch`: a drum kit's
+    /// returns are addressed as `MAX_DRUM_PADS + return_index`, as in device paths.
+    fn branch_or_return_mut(&mut self, branch: usize) -> Option<&mut BranchRun> {
+        if branch < suhina_model::MAX_DRUM_PADS {
+            self.branches.get_mut(branch)
+        } else {
+            self.returns.get_mut(branch - suhina_model::MAX_DRUM_PADS).map(|ret| &mut ret.run)
+        }
+    }
+
     /// Sets parameter `param` of the device at index `position` in branch `branch`, a built-in or a
     /// plug-in (a group inside it has a number of its own, which its messages name): what the
     /// branch keeps of its values follows. Ignored for a branch or a device it does not have.
     /// Never allocates.
     pub(crate) fn set_device_param(&mut self, branch: usize, position: usize, param: usize, value: f64) {
-        let Some(run) = self.branches.get_mut(branch) else { return };
+        let Some(run) = self.branch_or_return_mut(branch) else { return };
         let Some(index) = run.positions.iter().position(|&p| p == position) else { return };
         match run.slots.get_mut(index) {
             Some(DeviceSlot::Device(device) | DeviceSlot::MidiDevice(device)) => {
@@ -585,6 +880,12 @@ impl GroupSlot {
                 crate::chain::set_song_delay(slot, before);
             }
         }
+        for ret in &mut self.returns {
+            ret.run.lanes.add_delay(before);
+            for slot in &mut ret.run.slots {
+                crate::chain::set_song_delay(slot, before);
+            }
+        }
     }
 
     /// Plans device lanes at the time of their input, including the outer chain's input delay.
@@ -597,6 +898,14 @@ impl GroupSlot {
                 }
             }
         }
+        for ret in &mut self.returns {
+            ret.run.lanes.plan_delayed(songs, input, frames);
+            for slot in &mut ret.run.slots {
+                if let DeviceSlot::Group(group) = slot {
+                    group.plan(songs, input, frames);
+                }
+            }
+        }
     }
 
     /// Its parameter values, in [`GROUP_PARAMS`] order.
@@ -604,72 +913,79 @@ impl GroupSlot {
         &self.values
     }
 
+    /// Whether this running group can take `fresh`'s edit in place: the same kind and count
+    /// of branches. A group whose branches were added or removed is replaced as a whole.
+    pub(crate) fn can_adopt(&self, fresh: &GroupSlot) -> bool {
+        self.drum_kit == fresh.drum_kit && self.branches.len() == fresh.branches.len()
+    }
+
     /// Takes the settings of `fresh`, a group built for the same devices after an edit: branch
-    /// gains, mute and solo, mix and gain (smoothed from where they are), and its devices'
-    /// parameter values, and its number. Its own running devices stay. Never allocates.
+    /// gains, mute and solo, mix and gain (smoothed from where they are), its devices'
+    /// parameter values, and its number. Its own running devices stay; branches that did not
+    /// change keep running, branches that moved follow their devices, and changed branches take
+    /// the fresh slots the graph was built and compensated with. Never allocates: every value
+    /// moves between the two groups.
     pub(crate) fn adopt(&mut self, fresh: &mut GroupSlot) {
         // The edit can have added or removed groups before this one: the session names a group
         // by its number in the new project, so the running slot takes the number it is built with.
         self.number = fresh.number;
         self.instrument = fresh.instrument;
+        self.drum_kit = fresh.drum_kit;
         std::mem::swap(&mut self.dry_delay, &mut fresh.dry_delay);
         self.dry_delay.adopt(&mut fresh.dry_delay);
         self.mix.target = fresh.mix.target;
         self.gain.target = fresh.gain.target;
+        std::mem::swap(&mut self.active, &mut fresh.active);
+        std::mem::swap(&mut self.zones, &mut fresh.zones);
         for (value, &new) in self.values.iter_mut().zip(&fresh.values) {
             *value = new;
         }
-        for (running, new) in self.branches.iter_mut().zip(fresh.branches.iter_mut()) {
-            running.left.target = new.left.target;
-            running.right.target = new.right.target;
-            running.zone = new.zone;
-            // A plug-in's latency can change without its identity: take the new delay line,
-            // with what the old one holds when it is as long.
-            std::mem::swap(&mut running.delay, &mut new.delay);
-            running.delay.adopt(&mut new.delay);
-            // The group may have moved in its chain: its devices' paths, and so their watch
-            // keys, are the new ones.
-            std::mem::swap(&mut running.keys, &mut new.keys);
-            let lanes = &new.lanes;
-            for (position, ((slot, values), new_slot)) in
-                running.slots.iter_mut().zip(&new.values).zip(new.slots.iter_mut()).enumerate()
+        let count = self.branches.len().min(fresh.branches.len());
+        // Match each unchanged branch, wherever it moved, with the fresh branch built for its
+        // new place. Settle it before moving it; its old state, and the fresh placeholders the
+        // moves displaced, ride out in `fresh` and are dropped off the audio thread with it.
+        let mut claimed = [false; suhina_model::MAX_DRUM_PADS];
+        for old_index in 0..count {
+            let target = {
+                let identity = &self.branches[old_index].identity;
+                (0..count).find(|&i| !claimed[i] && fresh.branches[i].identity == *identity)
+            };
+            let Some(target) = target else { continue };
+            claimed[target] = true;
             {
-                match (&mut *slot, &mut *new_slot) {
-                    (DeviceSlot::Device(device) | DeviceSlot::MidiDevice(device), _) => {
-                        if let Some(samples) = device.samples() {
-                            if let Some(points) = new.sample_slices.get_mut(position) {
-                                samples.swap_sample_slices(points);
-                            }
-                            if let Some(edits) = new.sample_edits.get_mut(position) {
-                                samples.swap_sample_edits(edits);
-                            }
-                        }
-                        // A parameter that follows a lane keeps its running value until the lane
-                        // sets it in the next block.
-                        for (index, &value) in
-                            values.iter().enumerate().filter(|&(index, _)| !lanes.covers(position, index))
-                        {
-                            device.set_param(index, value);
-                        }
-                    }
-                    (DeviceSlot::Group(group), DeviceSlot::Group(new_group)) => group.adopt(new_group),
-                    (DeviceSlot::Plugin(running), DeviceSlot::Plugin(fresh)) => running.adopt(fresh),
-                    _ => {}
-                }
-                // A device that now delays by another amount than the copy the group was
-                // compensated for gives its place to that copy (`chain::keeps_latency`).
-                if !crate::chain::keeps_latency(slot, new_slot) {
-                    std::mem::swap(slot, new_slot);
-                }
+                let running = &mut self.branches[old_index];
+                let new = &mut fresh.branches[target];
+                running.left.target = new.left.target;
+                running.right.target = new.right.target;
+                running.sends = new.sends;
+                running.zone = self.zones.get(target).copied().unwrap_or(new.zone);
+                adopt_branch_run(running, new);
             }
-            std::mem::swap(&mut running.lanes, &mut new.lanes);
-            std::mem::swap(&mut running.positions, &mut new.positions);
-            for (values, new_values) in running.values.iter_mut().zip(&new.values) {
-                for (value, &new) in values.iter_mut().zip(new_values) {
-                    *value = new;
+            std::mem::swap(&mut self.branches[old_index], &mut fresh.branches[target]);
+        }
+        // Every branch place now holds either its running branch (a matched one) or its fresh
+        // placeholder built with the new graph; anything left in `fresh` is old state to dispose.
+        for index in 0..count {
+            std::mem::swap(&mut self.branches[index], &mut fresh.branches[index]);
+        }
+        // Returns: match unchanged ones, replace changed ones; when a return was added or
+        // removed, the fresh set replaces the old (their effect tails start anew).
+        if self.returns.len() != fresh.returns.len() {
+            std::mem::swap(&mut self.returns, &mut fresh.returns);
+        } else {
+            for (running, new) in self.returns.iter_mut().zip(fresh.returns.iter_mut()) {
+                if running.identity == new.identity {
+                    running.run.left.target = new.run.left.target;
+                    running.run.right.target = new.run.right.target;
+                    adopt_branch_run(&mut running.run, &mut new.run);
+                } else {
+                    std::mem::swap(running, new);
                 }
             }
         }
+        std::mem::swap(&mut self.direct, &mut fresh.direct);
+        std::mem::swap(&mut self.direct_delay, &mut fresh.direct_delay);
+        self.direct_delay.adopt(&mut fresh.direct_delay);
     }
 
     /// Runs the group over `buffer`'s frames `from..to` (interleaved stereo, frames counted from
@@ -699,7 +1015,7 @@ impl GroupSlot {
                 self.resume(&run);
             }
         }
-        self.finish(buffer, from, to);
+        self.finish(buffer, &run);
     }
 
     /// Starts every branch without waiting, including those inside nested groups. Their
@@ -709,32 +1025,33 @@ impl GroupSlot {
         if to <= from {
             return;
         }
-        let Self { branches, midi_scratch, dry, dry_delay, .. } = self;
+        let Self { branches, active, zones, processed, midi_scratch, dry, dry_delay, .. } = self;
         let Some(input) = buffer.get(from * 2..to * 2) else { return };
         let Some(dry) = dry.get_mut(from * 2..to * 2) else { return };
         dry.copy_from_slice(input);
         dry_delay.run(dry);
-        // Each branch's zone, read before the branches are borrowed mutably: a note goes only to
-        // the pads that play it, and a pad's choke group cuts its neighbours.
-        let mut zones = [Zone::FULL; suhina_model::MAX_DRUM_PADS];
-        for (zone, branch) in zones.iter_mut().zip(branches.iter()) {
-            *zone = branch.zone;
-        }
-        for (branch, &zone) in branches.iter_mut().zip(&zones) {
+        let mut ran = 0u64;
+        for &index in active.iter() {
+            let Some(branch) = branches.get_mut(index) else { continue };
+            let zone = zones.get(index).copied().unwrap_or(branch.zone);
             let Some(span) = branch.buffer.get_mut(from * 2..to * 2) else { continue };
             span.copy_from_slice(input);
-            route_events(zone, &zones, pending, &mut branch.events);
+            route_events(zone, zones, pending, &mut branch.held_out, &mut branch.events);
             branch.at = 0;
             branch.out = None;
             branch.caught_up = None;
             branch.advance(midi_scratch, run);
+            ran = ran.saturating_add(1);
         }
+        *processed = processed.saturating_add(ran);
     }
 
     /// Takes ready answers and advances their branches, without waiting for the others.
     pub(crate) fn resume(&mut self, run: &Span<'_>) {
-        for branch in self.branches.iter_mut().filter(|b| b.out.is_some()) {
-            if branch.answered(crate::clock::now(), run.deadline) {
+        for index in 0..self.active.len() {
+            let Some(&branch_index) = self.active.get(index) else { continue };
+            let Some(branch) = self.branches.get_mut(branch_index) else { continue };
+            if branch.out.is_some() && branch.answered(crate::clock::now(), run.deadline) {
                 branch.collect(run);
                 if branch.out.is_none() {
                     branch.advance(&mut self.midi_scratch, run);
@@ -744,68 +1061,158 @@ impl GroupSlot {
     }
 
     pub(crate) fn is_waiting(&self) -> bool {
-        self.branches.iter().any(|b| b.out.is_some())
+        self.active.iter().any(|&index| self.branches.get(index).is_some_and(|b| b.out.is_some()))
     }
 
     /// Whether any branch can advance. A wait is bounded by `until`, even through nested
     /// groups, so a worker can return to its other chains and newly queued jobs.
     pub(crate) fn answered(&mut self, until: Instant, deadline: Option<Instant>) -> bool {
         let now = crate::clock::now();
-        if !self.is_waiting() || self.branches.iter_mut().filter(|b| b.out.is_some()).any(|b| b.answered(now, deadline))
+        if !self.is_waiting()
+            || self.active.iter().any(|&index| {
+                self.branches.get_mut(index).is_some_and(|b| b.out.is_some() && b.answered(now, deadline))
+            })
         {
             return true;
         }
         if until > now {
-            wait_for_branches(&mut self.branches, now, deadline, until);
+            wait_for_branches(&mut self.branches, &self.active, now, deadline, until);
             let now = crate::clock::now();
-            return self.branches.iter_mut().filter(|b| b.out.is_some()).any(|b| b.answered(now, deadline));
+            return self.active.iter().any(|&index| {
+                self.branches.get_mut(index).is_some_and(|b| b.out.is_some() && b.answered(now, deadline))
+            });
         }
         false
     }
 
     /// The earliest outstanding leaf's limit; offline, each send has its own timeout.
     pub(crate) fn limit(&self, deadline: Option<Instant>) -> Option<Instant> {
-        self.branches.iter().filter_map(|b| b.limit(deadline)).min()
+        self.active.iter().filter_map(|&index| self.branches.get(index)?.limit(deadline)).min()
     }
 
     /// Appends every outstanding leaf's watch, or returns `None` when any cannot be watched
     /// or the fixed buffer is full. Callers then use a bounded wait and poll every branch.
     pub(crate) fn watches<'a>(&'a self, watches: &mut [Option<suhina_ipc::Watch<'a>>]) -> Option<usize> {
         let mut written = 0;
-        for branch in self.branches.iter().filter(|b| b.out.is_some()) {
+        for &index in &self.active {
+            let branch = self.branches.get(index)?;
+            if branch.out.is_none() {
+                continue;
+            }
             written += branch.watches(watches.get_mut(written..)?)?;
         }
         Some(written)
     }
 
-    /// Delays and sums finished branches in their stored order, just once per span.
-    pub(crate) fn finish(&mut self, buffer: &mut [f32], from: usize, to: usize) {
-        let Self { branches, mix, gain, dry, .. } = self;
-        let Some(dry) = dry.get(from * 2..to * 2) else { return };
-        for branch in branches.iter_mut() {
-            if let Some(span) = branch.buffer.get_mut(from * 2..to * 2) {
-                branch.delay.run(span);
-            }
+    /// Delays and sums finished branches in their stored order, just once per span, and runs a
+    /// drum kit's returns over the pads' post-fader sends.
+    pub(crate) fn finish(&mut self, buffer: &mut [f32], run: &Span<'_>) {
+        let (from, to) = (run.from, run.to);
+        if to <= from {
+            return;
         }
-        for (frame, at) in (from..to).enumerate() {
-            let (mut left, mut right) = (0.0f32, 0.0f32);
-            for branch in branches.iter_mut() {
-                let (gain_left, gain_right) = (branch.left.next(), branch.right.next());
-                if let (Some(&l), Some(&r)) = (branch.buffer.get(at * 2), branch.buffer.get(at * 2 + 1)) {
-                    left += l * gain_left;
-                    right += r * gain_right;
+        if self.returns.is_empty() {
+            let Self { branches, active, mix, gain, dry, .. } = self;
+            let Some(dry) = dry.get(from * 2..to * 2) else { return };
+            for &index in active.iter() {
+                let Some(branch) = branches.get_mut(index) else { continue };
+                if let Some(span) = branch.buffer.get_mut(from * 2..to * 2) {
+                    branch.delay.run(span);
                 }
             }
+            for (frame, at) in (from..to).enumerate() {
+                let (mut left, mut right) = (0.0f32, 0.0f32);
+                for &index in active.iter() {
+                    let Some(branch) = branches.get_mut(index) else { continue };
+                    let (gain_left, gain_right) = (branch.left.next(), branch.right.next());
+                    if let (Some(&l), Some(&r)) = (branch.buffer.get(at * 2), branch.buffer.get(at * 2 + 1)) {
+                        left += l * gain_left;
+                        right += r * gain_right;
+                    }
+                }
+                let mix = mix.next();
+                let gain = gain.next();
+                let (Some([out_left, out_right]), Some(&[dry_left, dry_right])) = (
+                    buffer.get_mut(at * 2..at * 2 + 2).and_then(|s| <&mut [f32; 2]>::try_from(s).ok()),
+                    dry.get(frame * 2..frame * 2 + 2).and_then(|s| <&[f32; 2]>::try_from(s).ok()),
+                ) else {
+                    continue;
+                };
+                *out_left = (dry_left * (1.0 - mix) + left * mix) * gain;
+                *out_right = (dry_right * (1.0 - mix) + right * mix) * gain;
+            }
+            return;
+        }
+        let Self { branches, active, returns, direct, direct_delay, mix, gain, midi_scratch, .. } = self;
+        let Some(direct_span) = direct.get_mut(from * 2..to * 2) else { return };
+        direct_span.fill(0.0);
+        for ret in returns.iter_mut() {
+            if let Some(src) = ret.run.buffer.get_mut(from * 2..to * 2) {
+                src.fill(0.0);
+            }
+        }
+        // Align the pads, take each pad post-fader, sum them into the direct output and each
+        // return's input through its send.
+        for &index in active.iter() {
+            let Some(branch) = branches.get_mut(index) else { continue };
+            let Some(span) = branch.buffer.get_mut(from * 2..to * 2) else { continue };
+            branch.delay.run(span);
+            for frame in 0..(to - from) {
+                let (gl, gr) = (branch.left.next(), branch.right.next());
+                span[frame * 2] *= gl;
+                span[frame * 2 + 1] *= gr;
+            }
+            for (d, s) in direct_span.iter_mut().zip(span.iter()) {
+                *d += *s;
+            }
+            for (r, ret) in returns.iter_mut().enumerate() {
+                let amount = branch.sends.get(r).copied().unwrap_or(0.0);
+                if amount == 0.0 {
+                    continue;
+                }
+                if let Some(dst) = ret.run.buffer.get_mut(from * 2..to * 2) {
+                    for (d, s) in dst.iter_mut().zip(span.iter()) {
+                        *d += *s * amount;
+                    }
+                }
+            }
+        }
+        // Each return chain runs over its input, takes its own gain and mute, then waits for the
+        // longest return's latency to line up with the pads.
+        for ret in returns.iter_mut() {
+            ret.run.at = 0;
+            ret.run.out = None;
+            ret.run.caught_up = None;
+            ret.run.events.clear();
+            ret.run.advance(midi_scratch, run);
+            if let Some(span) = ret.run.buffer.get_mut(from * 2..to * 2) {
+                for frame in 0..(to - from) {
+                    let (gl, gr) = (ret.run.left.next(), ret.run.right.next());
+                    span[frame * 2] *= gl;
+                    span[frame * 2 + 1] *= gr;
+                }
+                ret.run.delay.run(span);
+            }
+        }
+        direct_delay.run(direct_span);
+        for frame in 0..(to - from) {
             let mix = mix.next();
             let gain = gain.next();
-            let (Some([out_left, out_right]), Some(&[dry_left, dry_right])) = (
-                buffer.get_mut(at * 2..at * 2 + 2).and_then(|s| <&mut [f32; 2]>::try_from(s).ok()),
-                dry.get(frame * 2..frame * 2 + 2).and_then(|s| <&[f32; 2]>::try_from(s).ok()),
-            ) else {
-                continue;
-            };
-            *out_left = (dry_left * (1.0 - mix) + left * mix) * gain;
-            *out_right = (dry_right * (1.0 - mix) + right * mix) * gain;
+            let mut left = direct_span[frame * 2];
+            let mut right = direct_span[frame * 2 + 1];
+            for ret in returns.iter() {
+                if let Some(span) = ret.run.buffer.get(from * 2..to * 2) {
+                    left += span[frame * 2];
+                    right += span[frame * 2 + 1];
+                }
+            }
+            let at = (frame + from) * 2;
+            if let Some([out_left, out_right]) =
+                buffer.get_mut(at..at + 2).and_then(|s| <&mut [f32; 2]>::try_from(s).ok())
+            {
+                *out_left = (left * mix) * gain;
+                *out_right = (right * mix) * gain;
+            }
         }
     }
 }
@@ -931,7 +1338,7 @@ impl BranchRun {
                         *out = Some(BranchOut::Group { slot: *at });
                         return;
                     }
-                    group.finish(buffer, from, to);
+                    group.finish(buffer, run);
                 }
                 DeviceSlot::Plugin(plugin) => {
                     let now = crate::clock::now();
@@ -1017,7 +1424,7 @@ impl BranchRun {
                     self.out = Some(out);
                     return;
                 }
-                group.finish(&mut self.buffer, from, to);
+                group.finish(&mut self.buffer, run);
             }
             self.at = slot + 1;
             return;
@@ -1056,11 +1463,21 @@ impl BranchRun {
 /// While no branch's plug-in has answered: sleeps until one of them does or the earliest of
 /// their limits passes ([`suhina_ipc::wait_any`]); when one cannot be watched, waits on the first
 /// branch still out for at most [`ANSWER_SLICE`] and looks at all of them again. Never allocates.
-fn wait_for_branches(branches: &mut [BranchRun], now: Instant, deadline: Option<Instant>, mut until: Instant) {
+fn wait_for_branches(
+    branches: &mut [BranchRun],
+    active: &[usize],
+    now: Instant,
+    deadline: Option<Instant>,
+    mut until: Instant,
+) {
     let mut watches: [Option<suhina_ipc::Watch>; MAX_WATCHED] = [None; MAX_WATCHED];
     let mut watched = 0;
     let mut all_watched = true;
-    for branch in branches.iter().filter(|b| b.out.is_some()) {
+    for &index in active {
+        let Some(branch) = branches.get(index) else { continue };
+        if branch.out.is_none() {
+            continue;
+        }
         match watches.get_mut(watched..).and_then(|room| branch.watches(room)) {
             Some(count) => watched += count,
             None => all_watched = false,
@@ -1073,7 +1490,9 @@ fn wait_for_branches(branches: &mut [BranchRun], now: Instant, deadline: Option<
         suhina_ipc::wait_any(watches.get(..watched).unwrap_or_default(), until);
         return;
     }
-    if let Some(branch) = branches.iter_mut().find(|b| b.out.is_some()) {
+    if let Some(index) = active.iter().copied().find(|&index| branches.get(index).is_some_and(|b| b.out.is_some()))
+        && let Some(branch) = branches.get_mut(index)
+    {
         branch.answered(until.min(now + ANSWER_SLICE), deadline);
     }
 }

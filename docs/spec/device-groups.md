@@ -128,6 +128,9 @@ A group can be a **drum kit** (`drum_kit: true`): 128 pads, each a branch with a
 velocity range and a choke group. Its pads hold device chains (a Sampler by default, another
 instrument or effects after it), each note goes only to the pads whose ranges contain it, and a
 choke group cuts its other pads. A drum kit counts as an instrument even while its pads are empty.
+A drum kit also has a pad mixer, shared effect returns and post-fader pad sends, active-pad
+processing, outgoing notes, replacement sample audition and opt-in controller/MIDI follow; those
+are specified in [drum kit](drum-kit.md).
 The model fields, commands, panel and file shape are in [drum kit](drum-kit.md); an ordinary
 group's branches have the full key and velocity range and no choke, so nothing changes for a
 device group that is not a kit.

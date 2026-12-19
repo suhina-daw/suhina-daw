@@ -1925,6 +1925,43 @@ fn a_drum_kit_preset_saves_and_loads_into_another_project() {
 }
 
 #[test]
+fn a_drum_kit_preset_names_its_track_and_replaces_the_tracks_instrument() {
+    let dir = temp_dir("kit-preset-names");
+    let pads = (0..MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let bytes = suhina_project_file::group_preset_json(&Device::drum_kit("Drum Kit", pads), "Kit A").unwrap();
+    let path = dir.join("Kit A.drum-kit.preset.suhina");
+    std::fs::write(&path, bytes).unwrap();
+
+    // A new track takes the preset's name, not the device's name inside it.
+    let mut session = Session::new(blank_project());
+    let added = run(&mut session, "track.add", json!({ "preset": text(&path) })).unwrap();
+    assert_eq!((added["kind"].as_str(), added["name"].as_str()), (Some("midi"), Some("Kit A")));
+    let added_id = TrackId(u32::try_from(added["track"].as_u64().unwrap()).unwrap());
+    assert_eq!(session.project().shown_track_name(added_id), "Kit A");
+
+    // Adding the preset to a track with an instrument replaces it, keeps the effects after it,
+    // and names the track after the preset when it had followed the instrument.
+    let mut other = Session::new(blank_project());
+    let track = run(&mut other, "track.add", json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    run(&mut other, "device.add", json!({ "track": track, "id": "sampler" })).unwrap();
+    run(&mut other, "device.add", json!({ "track": track, "id": "utility" })).unwrap();
+    let loaded = run(&mut other, "device.add", json!({ "track": track, "preset": text(&path) })).unwrap();
+    assert_eq!(
+        (loaded["id"].as_str(), loaded["preset"].as_str(), loaded["replaced"].as_str()),
+        (Some("drum-kit"), Some("Kit A"), Some("Sampler"))
+    );
+    let channel = other.project().track(TrackId(track as u32)).and_then(|t| t.channel).unwrap();
+    let devices = &other.project().channel(channel).unwrap().devices;
+    assert!(devices[0].as_group().is_some_and(|group| group.drum_kit));
+    assert_eq!(devices[1].name, "Utility", "the effect after the old instrument stays");
+    assert_eq!(
+        other.project().track(TrackId(track as u32)).unwrap().name,
+        suhina_model::names::new_track_name("Kit A")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_kit_presets_nam_file_is_resolved_for_the_read_root() {
     let dir = temp_dir("kit-device-file");
     let sounds = dir.join("Sounds/NAM");
@@ -1997,6 +2034,19 @@ fn a_kit_preset_resolves_a_stored_sample_and_reports_a_missing_one_by_its_stored
     let loaded =
         run(&mut session, "device.add", json!({ "track": other, "preset": missing.display().to_string() })).unwrap();
     assert_eq!(loaded["missing"], json!(["samples/missing.wav"]), "the stored path can be relinked");
+
+    // An unavailable absolute reference falls back to the stored file, and the loaded device
+    // names the file the engine and decoder both use.
+    let fallback = dir.join("fallback.preset.suhina");
+    let stored = sample.display().to_string();
+    std::fs::write(&fallback, kit((&stored, "/no/such/preferred.wav"))).unwrap();
+    let third = run(&mut session, "track.add", json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    let loaded =
+        run(&mut session, "device.add", json!({ "track": third, "preset": fallback.display().to_string() })).unwrap();
+    assert_eq!(loaded["missing"], json!([]), "the stored fallback is decoded");
+    let channel = session.project().track(TrackId(third as u32)).and_then(|t| t.channel).unwrap();
+    let group = session.project().channel(channel).unwrap().devices[0].as_group().unwrap();
+    assert_eq!(group.branches[0].devices[0].sample_file(), Some(stored.as_str()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

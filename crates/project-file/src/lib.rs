@@ -666,6 +666,12 @@ fn group_value(g: &DeviceGroup) -> Value {
                         map.insert(key.into(), json!(value));
                     }
                 }
+                if let Some(note) = b.out_note {
+                    map.insert("out_note".into(), json!(note));
+                }
+                if b.sends.iter().any(|s| *s != 0.0) {
+                    map.insert("sends".into(), json!(b.sends));
+                }
                 with_extensions(map, &b.extensions);
             }
             out
@@ -700,6 +706,27 @@ fn group_value(g: &DeviceGroup) -> Value {
         })
         .collect();
     let mut out = json!({ "type": "group", "branches": branches, "macros": macros });
+    if !g.returns.is_empty()
+        && let Some(map) = out.as_object_mut()
+    {
+        let returns: Vec<Value> = g
+            .returns
+            .iter()
+            .map(|r| {
+                let mut map = json!({
+                    "name": r.name,
+                    "volume": number(r.volume),
+                    "mute": r.mute,
+                    "devices": r.devices.iter().map(device_value).collect::<Vec<_>>(),
+                });
+                if let Some(m) = map.as_object_mut() {
+                    with_extensions(m, &r.extensions);
+                }
+                map
+            })
+            .collect();
+        map.insert("returns".into(), Value::Array(returns));
+    }
     // From version 26: a drum kit; left out for an ordinary group, as every earlier file is.
     if g.drum_kit
         && let Some(map) = out.as_object_mut()
@@ -802,10 +829,18 @@ impl std::io::Write for CappedWriter {
     }
 }
 
-/// The device in a drum kit preset file, or `None` when the file is another preset: a DX7 voice
-/// bank, a device preset, or anything that is not JSON. A malformed or oversized file that names
-/// the group format is refused; the device is checked as a channel's device is.
-pub fn read_group_preset(data: &[u8]) -> Result<Option<Device>, ProjectFileError> {
+/// A drum kit preset read from a file: its root name and its device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupPreset {
+    /// The preset's own name, which names a track a new one is added on.
+    pub name: String,
+    pub device: Device,
+}
+
+/// The drum kit preset in a file, or `None` when the file is another preset: a DX7 voice bank, a
+/// device preset, or anything that is not JSON. A malformed or oversized file that names the
+/// group format is refused; the device is checked as a channel's device is.
+pub fn read_group_preset(data: &[u8]) -> Result<Option<GroupPreset>, ProjectFileError> {
     let json = data.iter().find(|byte| !byte.is_ascii_whitespace()).is_some_and(|byte| *byte == b'{');
     if !json {
         return Ok(None);
@@ -825,6 +860,12 @@ pub fn read_group_preset(data: &[u8]) -> Result<Option<Device>, ProjectFileError
         }
         None => return Err("the preset's version is missing".into()),
     }
+    let name = root
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or("the preset has no name")?;
     let value = root.get("device").ok_or("the preset's device is missing")?;
     let device = read_device(value, "device")?;
     if !device.as_group().is_some_and(|group| group.drum_kit) {
@@ -838,7 +879,7 @@ pub fn read_group_preset(data: &[u8]) -> Result<Option<Device>, ProjectFileError
         let text = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
         ProjectFileError(format!("the preset does not hold together: {text}"))
     })?;
-    Ok(Some(device))
+    Ok(Some(GroupPreset { name: name.to_owned(), device }))
 }
 
 fn content_value(c: &ClipContent) -> Value {
@@ -2161,11 +2202,43 @@ fn read_group(k: &Obj, at: &str) -> Result<DeviceGroup, ProjectFileError> {
             velocity_low: whole_or("velocity_low", 1)?,
             velocity_high: whole_or("velocity_high", 127)?,
             choke: whole_or("choke", 0)?,
+            out_note: match b.get("out_note") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(whole::<u8>(b, "out_note", &at)?),
+            },
+            sends: match b.get("sends") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|v| {
+                        v.as_f64()
+                            .filter(|n| n.is_finite())
+                            .ok_or_else(|| ProjectFileError(format!("{at}.sends: expected finite numbers")))
+                    })
+                    .collect::<Result<Vec<f64>, _>>()?,
+                Some(_) => return Err(format!("{at}.sends: expected a list").into()),
+            },
             devices,
             extensions: extensions(b, &at)?,
         });
     }
-    let mut group = DeviceGroup { branches, macros: Vec::new(), drum_kit: flag(k, "drum_kit", false, at)? };
+    let mut returns = Vec::new();
+    for (i, v) in list(k, "returns", at)?.iter().enumerate() {
+        let at = format!("{at}.returns[{i}]");
+        let r = object(v, &at)?;
+        let mut devices = Vec::new();
+        for (j, d) in list(r, "devices", &at)?.iter().enumerate() {
+            devices.push(read_device(d, &format!("{at}.devices[{j}]"))?);
+        }
+        returns.push(suhina_model::ReturnChain {
+            name: text(r, "name", &at)?,
+            volume: float_or(r, "volume", 1.0, &at)?,
+            mute: flag(r, "mute", false, &at)?,
+            devices,
+            extensions: extensions(r, &at)?,
+        });
+    }
+    let mut group = DeviceGroup { branches, returns, macros: Vec::new(), drum_kit: flag(k, "drum_kit", false, at)? };
     for (i, v) in list(k, "macros", at)?.iter().enumerate() {
         let at = format!("{at}.macros[{i}]");
         let m = object(v, &at)?;

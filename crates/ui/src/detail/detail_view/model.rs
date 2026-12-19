@@ -101,8 +101,20 @@ pub struct GroupBox {
     pub mix: f64,
     pub gain_db: f64,
     pub branches: Vec<BranchBox>,
+    /// A drum kit's shared effect returns, by index.
+    pub returns: Vec<ReturnBox>,
     /// A drum kit: shown as a pad grid, each branch a pad with a key range and a choke group.
     pub drum_kit: bool,
+}
+
+/// A shared effect return of a drum kit, as the kit's panel shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReturnBox {
+    pub name: String,
+    pub volume_db: f64,
+    pub mute: bool,
+    /// The names of the return's devices, for the row.
+    pub devices: Vec<String>,
 }
 
 /// One branch of a device group.
@@ -118,6 +130,11 @@ pub struct BranchBox {
     pub velocity_low: u8,
     pub velocity_high: u8,
     pub choke: u8,
+    pub out_note: Option<u8>,
+    /// Post-fader sends into the kit's returns, by return index.
+    pub sends: Vec<f64>,
+    /// A fresh drum kit pad no user edit or sample has touched.
+    pub unused_pad: bool,
     pub devices: Vec<DeviceBox>,
 }
 
@@ -1112,6 +1129,16 @@ pub(super) fn group_box(
         mix: values.first().copied().unwrap_or(1.0),
         gain_db: values.get(1).copied().unwrap_or(0.0),
         drum_kit: group.drum_kit,
+        returns: group
+            .returns
+            .iter()
+            .map(|ret| ReturnBox {
+                name: ret.name.clone(),
+                volume_db: gain_to_db(ret.volume),
+                mute: ret.mute,
+                devices: ret.devices.iter().map(|d| d.name.clone()).collect(),
+            })
+            .collect(),
         branches: group
             .branches
             .iter()
@@ -1127,6 +1154,9 @@ pub(super) fn group_box(
                 velocity_low: branch.velocity_low,
                 velocity_high: branch.velocity_high,
                 choke: branch.choke,
+                out_note: branch.out_note,
+                sends: (0..group.returns.len()).map(|r| branch.sends.get(r).copied().unwrap_or(0.0)).collect(),
+                unused_pad: branch.is_unused_pad(b),
                 devices: branch
                     .devices
                     .iter()

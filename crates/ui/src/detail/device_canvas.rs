@@ -1065,7 +1065,7 @@ fn sample_waveform(
             ui,
             Rect::from_min_size(bounds.right_bottom() - Vec2::new(324., 24.), Vec2::new(316., 22.)),
             track,
-            device,
+            &address,
             source_id,
             actions,
         );
@@ -1075,7 +1075,7 @@ fn sample_recording(
     ui: &mut egui::Ui,
     bounds: Rect,
     track: TrackId,
-    device: usize,
+    address: &serde_json::Value,
     source_id: egui::Id,
     actions: &mut Vec<Action>,
 ) {
@@ -1120,7 +1120,7 @@ fn sample_recording(
             );
         }
         if response.clicked() {
-            actions.push(Action::new("device.recordSample", json!({"track": track.0, "device": device, "on": on})));
+            actions.push(Action::new("device.recordSample", json!({"track": track.0, "device": address, "on": on})));
         }
     }
 }
@@ -1162,7 +1162,7 @@ fn envelope(
     bounds: Rect,
     control: &CustomControl,
     parameters: &[GraphParameter],
-    target: (TrackId, usize),
+    target: (TrackId, &[usize], &serde_json::Value),
     actions: &mut Vec<Action>,
     style: Option<&crate::kit::element::Computed>,
 ) {
@@ -1281,7 +1281,7 @@ fn envelope(
                 ));
             }
             for (p, value) in edits {
-                actions.push(Action::new("device.setParam", json!({"track":target.0.0,"device":target.1,"param":p.id,"value":if response.double_clicked() { p.default } else { value },"gesture":format!("{}_{}",control.id,index)})));
+                actions.push(Action::new("device.setParam", json!({"track":target.0.0,"device":target.2,"param":p.id,"value":if response.double_clicked() { p.default } else { value },"gesture":format!("envelope:{}:{}:{}_{}", target.0.0, target.2, control.id, index)})));
             }
         }
         if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
@@ -2566,11 +2566,13 @@ pub(crate) fn show(
             let style = role.style();
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
-            envelope(ui, bounds, control, parameters, (track, device), actions, style.as_ref());
+            let address = at.value();
+            envelope(ui, bounds, control, parameters, (track, &at.0, &address), actions, style.as_ref());
             continue;
         }
         if matches!(control.widget, Some(Widget::SampleRecording)) {
-            sample_recording(ui, bounds, track, device, sample_source_id_at(track, &at.0), actions);
+            let address = at.value();
+            sample_recording(ui, bounds, track, &address, sample_source_id_at(track, &at.0), actions);
             continue;
         }
         if matches!(control.widget, Some(Widget::DeviceSwitch)) {

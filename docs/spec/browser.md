@@ -515,7 +515,7 @@ selected track header's.
   palette's place on that track when it holds the file (a sample on an audio track, a MIDI file
   on a MIDI track, an empty track taking the file's kind, #945); a track that cannot hold it
   gets a new track right after it. With no target track, a new track after the last regular
-  track. A sample is read on another thread first, as a drop is.
+  track. A sample, or a kit preset's samples, is read on another thread first, as a drop is.
 - **The palette's place:** with the pointer over the Arrangement's lanes when the shortcut is
   pressed, the beat under it, snapped to the grid; anywhere else, the play start marker.
 

@@ -1321,7 +1321,7 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     app.set_session(session, &[]);
     let mut harness = window(app);
     harness.get_by_label("Track Drums").click();
-    harness.run();
+    harness.run_steps(8);
     assert!(harness.query_by_label("Device Drum Kit").is_some());
     assert!(harness.query_by_label("Pad 1 C-2 (Drop a sample)").is_some());
     assert!(harness.query_by_label("Pad 16 D#-1 (Drop a sample)").is_some());
@@ -1376,7 +1376,7 @@ fn a_drum_kit_scrolls_to_the_later_banks() {
     app.set_session(session, &[]);
     let mut harness = window(app);
     harness.get_by_label("Track Drums").click();
-    harness.run();
+    harness.run_steps(8);
     let pad = harness.get_by_label("Pad 1 C-2 (Drop a sample)").rect();
     harness.hover_at(pad.center());
     harness.step();

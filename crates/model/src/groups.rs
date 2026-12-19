@@ -9,7 +9,7 @@
 //! of the group at index 2). A macro mapping names its target by the device's id, which stays
 //! with the device while it moves inside its group (#763 › 1).
 
-use crate::{ChannelId, Device, DeviceId, DeviceKind, Extensions, ValidationError};
+use crate::{ChannelId, Device, DeviceId, DeviceKind, DeviceParam, Extensions, ValidationError};
 
 /// Most branches one ordinary device group holds.
 pub const MAX_BRANCHES: usize = 16;
@@ -17,6 +17,8 @@ pub const MAX_BRANCHES: usize = 16;
 pub const MAX_DRUM_PADS: usize = 128;
 /// Most choke groups a drum kit's pads share.
 pub const MAX_CHOKE_GROUP: u8 = 16;
+/// Most shared effect returns a drum kit holds.
+pub const MAX_RETURNS: usize = 4;
 /// How many macros every device group has.
 pub const MACROS: usize = 8;
 /// Most mappings one macro holds.
@@ -33,11 +35,32 @@ pub const MAX_DEVICES: usize = 512;
 pub struct DeviceGroup {
     /// At least one, at most [`MAX_BRANCHES`]; exactly [`MAX_DRUM_PADS`] for a drum kit.
     pub branches: Vec<Branch>,
+    /// Shared effect returns of a drum kit: at most [`MAX_RETURNS`] effect chains. Each pad's
+    /// post-fader output feeds them through its `sends`; returns never feed one another.
+    pub returns: Vec<ReturnChain>,
     /// Always [`MACROS`]; a macro without mappings is still there (its name and value are kept).
     pub macros: Vec<Macro>,
     /// A drum kit: exactly [`MAX_DRUM_PADS`] pads, an instrument even while empty, shown as a pad
     /// grid. Each branch is a pad with a key range and a choke group.
     pub drum_kit: bool,
+}
+
+/// One shared effect return of a drum kit: a serial effect chain fed by the pads' sends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReturnChain {
+    pub name: String,
+    /// Linear gain of the return's output; 1.0 is unity.
+    pub volume: f64,
+    /// Muted returns keep running (their effect tails continue) and add nothing.
+    pub mute: bool,
+    pub devices: Vec<Device>,
+    pub extensions: Extensions,
+}
+
+impl ReturnChain {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), volume: 1.0, mute: false, devices: Vec::new(), extensions: Extensions::default() }
+    }
 }
 
 /// One parallel path inside a device group: a serial chain of devices with its own volume, pan,
@@ -60,6 +83,12 @@ pub struct Branch {
     pub velocity_high: u8,
     /// The choke group, 0 for off: a note on a branch cuts the other branches of its group.
     pub choke: u8,
+    /// The outgoing note sent to the branch's instrument, or `None` to pass the trigger key
+    /// through (the default). Trigger ranges and choke matching always use the incoming key.
+    pub out_note: Option<u8>,
+    /// Post-fader send levels into the kit's returns, by return index, 0 to 1. Empty means dry;
+    /// a shorter list is padded with zeros.
+    pub sends: Vec<f64>,
     pub devices: Vec<Device>,
     pub extensions: Extensions,
 }
@@ -105,24 +134,51 @@ impl Default for DeviceGroup {
 impl DeviceGroup {
     /// A group of `branches`, with eight unmapped macros.
     pub fn with_branches(branches: Vec<Branch>) -> Self {
-        Self { branches, macros: (1..=MACROS).map(Macro::new).collect(), drum_kit: false }
+        Self { branches, returns: Vec::new(), macros: (1..=MACROS).map(Macro::new).collect(), drum_kit: false }
     }
 
-    /// A drum kit of `pads`, with eight unmapped macros.
+    /// A drum kit of `pads`, with eight unmapped macros and no returns.
     pub fn drum_kit(pads: Vec<Branch>) -> Self {
-        Self { branches: pads, macros: (1..=MACROS).map(Macro::new).collect(), drum_kit: true }
+        Self { branches: pads, returns: Vec::new(), macros: (1..=MACROS).map(Macro::new).collect(), drum_kit: true }
+    }
+
+    /// The devices of branch `branch`: a pad or ordinary branch, or for a drum kit the return
+    /// numbered `branch - MAX_DRUM_PADS`.
+    pub fn branch_devices(&self, branch: usize) -> Option<&[Device]> {
+        if let Some(b) = self.branches.get(branch) {
+            return Some(&b.devices);
+        }
+        self.return_devices(branch)
+    }
+
+    /// [`Self::branch_devices`], to change.
+    pub fn branch_devices_mut(&mut self, branch: usize) -> Option<&mut Vec<Device>> {
+        if let Some(b) = self.branches.get_mut(branch) {
+            return Some(&mut b.devices);
+        }
+        if !self.drum_kit {
+            return None;
+        }
+        branch.checked_sub(MAX_DRUM_PADS).and_then(|r| self.returns.get_mut(r)).map(|r| &mut r.devices)
+    }
+
+    /// The devices of the return numbered `branch - MAX_DRUM_PADS`, when there is one.
+    pub fn return_devices(&self, branch: usize) -> Option<&[Device]> {
+        if !self.drum_kit {
+            return None;
+        }
+        branch.checked_sub(MAX_DRUM_PADS).and_then(|r| self.returns.get(r)).map(|r| r.devices.as_slice())
     }
 
     /// The device at `path` relative to this group (`[branch, index, branch, index, …]`).
     pub fn device_at(&self, path: &[u32]) -> Option<&Device> {
-        fn step(branches: &[Branch], branch: u32, index: u32) -> Option<&Device> {
-            branches.get(usize::try_from(branch).ok()?)?.devices.get(usize::try_from(index).ok()?)
-        }
         let [branch, index, rest @ ..] = path else { return None };
-        let mut device = step(&self.branches, *branch, *index)?;
+        let mut device =
+            self.branch_devices(usize::try_from(*branch).ok()?).and_then(|d| d.get(usize::try_from(*index).ok()?))?;
         let mut rest = rest;
         while let [branch, index, more @ ..] = rest {
-            device = step(&device.as_group()?.branches, *branch, *index)?;
+            let group = device.as_group()?;
+            device = group.branch_devices(usize::try_from(*branch).ok()?)?.get(usize::try_from(*index).ok()?)?;
             rest = more;
         }
         rest.is_empty().then_some(device)
@@ -135,6 +191,13 @@ impl DeviceGroup {
         for (b, branch) in self.branches.iter().enumerate() {
             for (path, device) in walk_devices(&branch.devices) {
                 let mut relative = vec![u32::try_from(b).unwrap_or(u32::MAX)];
+                relative.extend(path.iter().map(|&i| u32::try_from(i).unwrap_or(u32::MAX)));
+                out.push((relative, device));
+            }
+        }
+        for (r, ret) in self.returns.iter().enumerate() {
+            for (path, device) in walk_devices(&ret.devices) {
+                let mut relative = vec![u32::try_from(MAX_DRUM_PADS + r).unwrap_or(u32::MAX)];
                 relative.extend(path.iter().map(|&i| u32::try_from(i).unwrap_or(u32::MAX)));
                 out.push((relative, device));
             }
@@ -218,6 +281,9 @@ impl crate::Project {
                 for branch in &mut group.branches {
                     walk(&mut branch.devices);
                 }
+                for ret in &mut group.returns {
+                    walk(&mut ret.devices);
+                }
             }
         }
         for channel in &mut self.channels {
@@ -240,6 +306,8 @@ impl Branch {
             velocity_low: 1,
             velocity_high: 127,
             choke: 0,
+            out_note: None,
+            sends: Vec::new(),
             devices: Vec::new(),
             extensions: Extensions::default(),
         }
@@ -255,9 +323,53 @@ impl Branch {
         if key < self.key_low || key > self.key_high {
             return false;
         }
-        let velocity = (velocity * 127.0).round().clamp(0.0, 127.0) as u8;
-        (self.velocity_low..=self.velocity_high).contains(&velocity)
+        (self.velocity_low..=self.velocity_high).contains(&velocity_step(velocity))
     }
+
+    /// Whether this is pad `index` exactly as a new drum kit made it: no sample, no edited
+    /// setting and no effect, so a gesture may replace it without losing work. A pad the user
+    /// configured, even with its silent Sampler, is not unused.
+    pub fn is_unused_pad(&self, index: usize) -> bool {
+        if index >= MAX_DRUM_PADS {
+            return false;
+        }
+        let Ok(key) = u8::try_from(index) else { return false };
+        if self.name != format!("Pad {}", index + 1)
+            || self.volume != 1.0
+            || self.pan != 0.0
+            || self.mute
+            || self.solo
+            || self.key_low != key
+            || self.key_high != key
+            || self.velocity_low != 1
+            || self.velocity_high != 127
+            || self.choke != 0
+            || self.out_note.is_some()
+            || self.sends.iter().any(|s| *s != 0.0)
+            || self.extensions != Extensions::default()
+        {
+            return false;
+        }
+        let [device] = self.devices.as_slice() else { return false };
+        matches!(&device.kind, DeviceKind::Builtin(id) if id == "sampler")
+            && device.name == "Sampler"
+            && device.enabled
+            && device.state.is_none()
+            && device.automation.is_empty()
+            && !device.clip_host
+            && device.inputs.is_empty()
+            && !device.instrument
+            && device.extensions == Extensions::default()
+            && device.params == [DeviceParam::new("root", f64::from(key)), DeviceParam::new("playback", 1.0)]
+    }
+}
+
+/// A note velocity from 0 to 1 as a MIDI step from 0 to 127: a positive velocity is at least
+/// step 1, so a quiet note is never mistaken for a release. Shared by the model and the engine.
+pub fn velocity_step(velocity: f32) -> u8 {
+    let positive = velocity > 0.0;
+    let step = (velocity * 127.0).round().clamp(0.0, 127.0);
+    (if positive { step.max(1.0) } else { 0.0 }) as u8
 }
 
 impl Macro {
@@ -285,6 +397,7 @@ impl Device {
         if let Some(group) = self.as_group_mut() {
             group.mark_copied_mappings();
             group.branches.iter_mut().flat_map(|b| &mut b.devices).for_each(Device::forget_ids);
+            group.returns.iter_mut().flat_map(|r| &mut r.devices).for_each(Device::forget_ids);
         }
     }
 
@@ -316,7 +429,12 @@ impl Device {
 pub fn count_devices(devices: &[Device]) -> usize {
     devices
         .iter()
-        .map(|d| 1 + d.as_group().map_or(0, |g| g.branches.iter().map(|b| count_devices(&b.devices)).sum()))
+        .map(|d| {
+            1 + d.as_group().map_or(0, |g| {
+                g.branches.iter().map(|b| count_devices(&b.devices)).sum::<usize>()
+                    + g.returns.iter().map(|r| count_devices(&r.devices)).sum::<usize>()
+            })
+        })
         .sum()
 }
 
@@ -325,7 +443,15 @@ pub fn group_depth(devices: &[Device]) -> usize {
     devices
         .iter()
         .filter_map(Device::as_group)
-        .map(|g| 1 + g.branches.iter().map(|b| group_depth(&b.devices)).max().unwrap_or(0))
+        .map(|g| {
+            1 + g
+                .branches
+                .iter()
+                .map(|b| group_depth(&b.devices))
+                .chain(g.returns.iter().map(|r| group_depth(&r.devices)))
+                .max()
+                .unwrap_or(0)
+        })
         .max()
         .unwrap_or(0)
 }
@@ -342,7 +468,7 @@ pub fn device_at<'a>(devices: &'a [Device], path: &[usize]) -> Option<&'a Device
     let (&first, mut rest) = path.split_first()?;
     let mut device = devices.get(first)?;
     while let [branch, index, more @ ..] = rest {
-        device = device.as_group()?.branches.get(*branch)?.devices.get(*index)?;
+        device = device.as_group()?.branch_devices(*branch)?.get(*index)?;
         rest = more;
     }
     rest.is_empty().then_some(device)
@@ -353,7 +479,7 @@ pub fn device_at_mut<'a>(devices: &'a mut [Device], path: &[usize]) -> Option<&'
     let (&first, mut rest) = path.split_first()?;
     let mut device = devices.get_mut(first)?;
     while let [branch, index, more @ ..] = rest {
-        device = device.as_group_mut()?.branches.get_mut(*branch)?.devices.get_mut(*index)?;
+        device = device.as_group_mut()?.branch_devices_mut(*branch)?.get_mut(*index)?;
         rest = more;
     }
     rest.is_empty().then_some(device)
@@ -368,6 +494,9 @@ pub fn visit_devices_mut(devices: &mut [Device], visit: &mut dyn FnMut(&mut Devi
         if let DeviceKind::Group(group) = &mut device.kind {
             for branch in &mut group.branches {
                 visit_devices_mut(&mut branch.devices, visit);
+            }
+            for ret in &mut group.returns {
+                visit_devices_mut(&mut ret.devices, visit);
             }
         }
     }
@@ -384,6 +513,11 @@ pub fn walk_devices(devices: &[Device]) -> Vec<(Vec<usize>, &Device)> {
                     let mut inner = path.clone();
                     inner.push(b);
                     walk(&branch.devices, &inner, out);
+                }
+                for (r, ret) in group.returns.iter().enumerate() {
+                    let mut inner = path.clone();
+                    inner.push(MAX_DRUM_PADS + r);
+                    walk(&ret.devices, &inner, out);
                 }
             }
         }
@@ -428,9 +562,35 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
                 || b.velocity_low > b.velocity_high
                 || b.velocity_high > 127
                 || b.choke > MAX_CHOKE_GROUP
+                || b.out_note.is_some_and(|note| note > 127)
         };
         if group.branches.iter().any(bad_range) {
             errors.push(at(|c, d| ValidationError::BadBranchRange { channel: c, device: d }));
+        }
+        let hosted = |d: &Device| {
+            matches!(
+                d.kind,
+                DeviceKind::Clap { .. }
+                    | DeviceKind::Vst3 { .. }
+                    | DeviceKind::Vst2 { .. }
+                    | DeviceKind::Au { .. }
+                    | DeviceKind::Au3 { .. }
+                    | DeviceKind::Faust { .. }
+            )
+        };
+        let bad_returns = !group.drum_kit && !group.returns.is_empty()
+            || group.returns.len() > MAX_RETURNS
+            || group.returns.iter().any(|r| {
+                !r.volume.is_finite() || r.volume < 0.0 || walk_devices(&r.devices).iter().any(|(_, d)| hosted(d))
+            });
+        if bad_returns {
+            errors.push(at(|c, d| ValidationError::GroupReturns { channel: c, device: d }));
+        }
+        let bad_sends = group.branches.iter().any(|b| {
+            b.sends.len() > group.returns.len() || b.sends.iter().any(|s| !s.is_finite() || !(0.0..=1.0).contains(s))
+        });
+        if bad_sends {
+            errors.push(at(|c, d| ValidationError::BadPadSend { channel: c, device: d }));
         }
         if group.macros.len() != MACROS || group.macros.iter().any(|m| m.mappings.len() > MAX_MACRO_MAPPINGS) {
             errors.push(at(|c, d| ValidationError::GroupMacros { channel: c, device: d }));

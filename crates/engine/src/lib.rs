@@ -294,10 +294,17 @@ pub fn group_number(devices: &[suhina_model::Device], path: &[usize]) -> Option<
     let group = devices.get(first)?.as_group()?;
     let Some((&branch, inner)) = rest.split_first() else { return Some(number) };
     number += 1;
-    for before in group.branches.get(..branch)? {
+    for before in group.branches.iter().take(branch.min(suhina_model::MAX_DRUM_PADS)) {
         number += count_groups(&before.devices);
     }
-    Some(number + group_number(&group.branches.get(branch)?.devices, inner)?)
+    if branch >= suhina_model::MAX_DRUM_PADS {
+        for r in 0..branch - suhina_model::MAX_DRUM_PADS {
+            if let Some(ret) = group.returns.get(r) {
+                number += count_groups(&ret.devices);
+            }
+        }
+    }
+    Some(number + group_number(group.branch_devices(branch)?, inner)?)
 }
 
 /// How many groups `devices` hold, those inside groups too.
@@ -305,7 +312,10 @@ pub(crate) fn count_groups(devices: &[suhina_model::Device]) -> usize {
     devices
         .iter()
         .filter_map(suhina_model::Device::as_group)
-        .map(|group| 1 + group.branches.iter().map(|b| count_groups(&b.devices)).sum::<usize>())
+        .map(|group| {
+            1 + group.branches.iter().map(|b| count_groups(&b.devices)).sum::<usize>()
+                + group.returns.iter().map(|r| count_groups(&r.devices)).sum::<usize>()
+        })
         .sum()
 }
 
@@ -1305,6 +1315,13 @@ impl Renderer {
 
     pub fn stretch_underruns(&self) -> u64 {
         self.underruns_before + self.graph.ahead.underruns()
+    }
+
+    /// How many device-group branch spans the current graph has processed, for deterministic
+    /// tests of empty pads being skipped.
+    #[cfg(test)]
+    pub(crate) fn processed_group_branches(&self) -> u64 {
+        self.graph.chains.iter().map(Chain::processed_group_branches).sum()
     }
 
     /// The blocks this render's plug-ins did not answer in time (offline, past
