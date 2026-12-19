@@ -50,6 +50,9 @@ const PROBE_NUMBERS: [Stored; 10] = [
     Stored::Number(10_000.0),
 ];
 
+/// Above this many automated parameters, skip the quadratic probe and hold every lane back.
+const MAX_INTERACTING_PARAMETERS: usize = 16;
+
 /// The value the mapping reads at `<name>/Manual` below `node` while it is probed, if that is the
 /// element being probed.
 fn probed(node: Node, name: &str) -> Option<Stored> {
@@ -135,8 +138,11 @@ fn probes(stored: Stored) -> &'static [Stored] {
 /// parameters: not when both move one of the sampler's (the filter's switch and its type), nor
 /// when one changes what the other converts to (the region's start and length make its end).
 /// Such pairs get no lanes and stay in the warning. Probed in pairs, so a third parameter
-/// acting on both is not seen.
+/// acting on both is not seen. Above the cap, all automated parameters stay in the warning.
 pub(crate) fn interacting(device: Node, automated: &[(Node, Stored)]) -> HashSet<NodeId> {
+    if automated.len() > MAX_INTERACTING_PARAMETERS {
+        return automated.iter().map(|(manual, _)| manual.id()).collect();
+    }
     let read = |probe: Probe| {
         PROBE.with(|p| p.set(probe));
         let params = sampler(device, true, &mut |_| {}).map(|import| import.params);
@@ -180,7 +186,13 @@ fn separate(
 ) -> bool {
     let (Some(one), Some(other), Some(both)) = (one, other, both) else { return false };
     let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
-    let ids: HashSet<&str> = [stored, one, other, both].into_iter().flatten().map(|p| p.id.as_str()).collect();
+    // Probe reads omit sample metadata such as source_bpm; compare only parameters every reading has.
+    let readings = [stored, one, other, both];
+    let ids: HashSet<&str> = readings
+        .iter()
+        .flat_map(|params| params.iter().map(|p| p.id.as_str()))
+        .filter(|id| readings.iter().all(|params| params.iter().any(|p| p.id.as_str() == *id)))
+        .collect();
     ids.into_iter().all(|id| {
         let (given, by_one, by_other) = (find(stored, id), find(one, id), find(other, id));
         let expected = match (by_one != given, by_other != given) {
@@ -851,4 +863,31 @@ pub(crate) fn sampler(node: Node, filter_moves: bool, warn: &mut dyn FnMut(Strin
         p.set("glide", auto(node, &["Globals", "PortamentoTime"]).map(|ms| (ms / 1000.).clamp(0., 2.)));
     }
     Some(SamplerImport { params: p.0, file, slices })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{interacting, Stored, MAX_INTERACTING_PARAMETERS};
+    use roxmltree::Document;
+    use std::collections::HashSet;
+
+    #[test]
+    fn too_many_automated_parameters_are_all_held_back() {
+        let parameters: String = (0..=MAX_INTERACTING_PARAMETERS)
+            .map(|index| format!(r#"<Parameter{index}><Manual Value="0"/></Parameter{index}>"#))
+            .collect();
+        let xml = format!("<OriginalSimpler>{parameters}</OriginalSimpler>");
+        let document = Document::parse(&xml).expect("valid test XML");
+        let device = document.root_element();
+        let automated: Vec<_> = device
+            .descendants()
+            .filter(|node| node.has_tag_name("Manual"))
+            .map(|manual| (manual, Stored::Number(0.0)))
+            .collect();
+        let expected: HashSet<_> = automated.iter().map(|(manual, _)| manual.id()).collect();
+
+        assert_eq!(automated.len(), MAX_INTERACTING_PARAMETERS + 1);
+        assert_eq!(interacting(device, &automated), expected);
+    }
 }

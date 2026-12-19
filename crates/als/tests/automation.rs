@@ -371,6 +371,15 @@ fn sample_player(tag: &str, filter_on: &str) -> String {
     )
 }
 
+fn warped_sample_player(tag: &str, filter_on: &str) -> String {
+    sample_player(tag, filter_on).replace(
+        "</MultiSamplePart>",
+        r#"<SampleWarpProperties><IsWarped Value="true"/><WarpMode Value="0"/>
+             <WarpMarkers><WarpMarker SecTime="0" BeatTime="0"/>
+               <WarpMarker SecTime="2" BeatTime="4"/></WarpMarkers></SampleWarpProperties></MultiSamplePart>"#,
+    )
+}
+
 /// Files 337 and 339: a Simpler's and a Sampler's parameter becomes the sampler's lane, each point
 /// converted as the value itself is (the zone's volume added to the device's).
 #[test]
@@ -393,6 +402,34 @@ fn simplers_and_samplers_parameters_become_the_samplers_lanes() {
         assert_eq!(points(lane(&device.automation, "attack")), [(0.0, 0.1), (8.0, 10.0)]);
         // With no envelope on the filter, an open low-pass is no filter, as before.
         assert!(device.params.iter().any(|p| p.id == "filter" && p.value == 0.0));
+    }
+}
+
+/// A warped sample player's independent parameters retain their lanes despite probe reads omitting
+/// its warp markers and source tempo.
+#[test]
+fn a_warped_sample_player_keeps_independent_automation_lanes() {
+    let envelopes = [
+        envelope(700, &[float("0", "-12"), float("8", "-24")].concat()),
+        envelope(701, &[float("0", "0"), float("8", "7")].concat()),
+    ]
+    .concat();
+
+    for tag in ["OriginalSimpler", "MultiSampler"] {
+        let (p, warnings) = import(&set(&warped_sample_player(tag, "true"), &envelopes, ""));
+        assert!(warnings.is_empty(), "{tag}: {warnings:?}");
+        let device = &channel(&p, "Audio").devices[0];
+        assert!(
+            device.params.iter().any(|p| p.id == "source_bpm" && p.value == 120.0),
+            "{tag}: {:?}",
+            device.params
+        );
+        let gain = points(lane(&device.automation, "gain"));
+        assert!(
+            (gain[0].1 + 6.0).abs() < 1e-6 && (gain[1].1 + 18.0).abs() < 1e-6,
+            "{tag}: {gain:?}"
+        );
+        assert_eq!(points(lane(&device.automation, "pitch")), [(0.0, 0.0), (8.0, 7.0)]);
     }
 }
 
@@ -453,7 +490,7 @@ fn a_samplers_parameters_that_act_on_each_other_are_named() {
         envelope(700, &[float("0", "-12"), float("8", "-24")].concat()),
     ]
     .concat();
-    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &region, ""));
+    let (p, warnings) = import(&set(&warped_sample_player("OriginalSimpler", "true"), &region, ""));
     let device = &channel(&p, "Audio").devices[0];
     assert!(!has(device, "start") && !has(device, "end"), "{:?}", device.automation);
     assert!(has(device, "gain"));
@@ -466,7 +503,7 @@ fn a_samplers_parameters_that_act_on_each_other_are_named() {
         envelope(706, &[float("0", "0"), float("4", "1")].concat()),
     ]
     .concat();
-    let (p, warnings) = import(&set(&sample_player("OriginalSimpler", "true"), &filter, ""));
+    let (p, warnings) = import(&set(&warped_sample_player("OriginalSimpler", "true"), &filter, ""));
     assert!(channel(&p, "Audio").devices[0].automation.is_empty());
     for name in ["IsOn", "Type"] {
         assert!(warnings.iter().any(|w| w.contains(&format!("OriginalSimpler {name}"))), "{name}: {warnings:?}");
