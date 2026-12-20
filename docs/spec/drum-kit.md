@@ -236,9 +236,10 @@ opens a compact mixer listing populated pads (untouched/empty pads hidden by def
 **Show empty pads** toggle that keeps every pad's real address); each strip has the pad's name,
 level, pan, M and S, plus a send slider for every return. Every control runs the existing
 `branch.set*`, `pad.setSend` and return commands, so the grid, mixer, automation and device panel
-read one source of truth. Clicking a mixer row selects its pad's chain and scrolls the grid to
-show its bank; mute, solo, level and pan update everywhere. The detail area opens taller for a kit
-panel up to the room there is (or scrolls in the stacked layout).
+read one source of truth. Clicking a mixer row or changing any of its controls selects its pad's
+chain and scrolls the grid to show its bank; mute, solo, level and pan update everywhere. The
+detail area opens taller for a kit panel up to the room there is (or scrolls in the stacked
+layout).
 
 The panel keeps the group header (switch, name, Gain and remove). Mix is hidden for a drum kit
 because an instrument group has no dry signal.

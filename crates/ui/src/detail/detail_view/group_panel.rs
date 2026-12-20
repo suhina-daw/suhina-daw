@@ -887,13 +887,7 @@ fn kit_returns_and_mixer(
             Id::unique(("mixer-pad", track.0, &device.at, index)),
             format!("Mix pad {} {}", index + 1, branch.name),
         );
-        if pick.clicked() {
-            ui.data_mut(|d| {
-                d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index);
-                let start = (index / DRUM_COLUMNS / DRUM_VISIBLE_ROWS) * DRUM_VISIBLE_ROWS;
-                d.insert_temp(Id::unique(("drum-scroll", track.0, &device.at)), start);
-            });
-        }
+        let mut select_pad = pick.clicked();
         let row_el = crate::kit::element::DEVICE_ROW
             .attribute("kind", "mixer-pad")
             .response(&pick)
@@ -925,6 +919,7 @@ fn kit_returns_and_mixer(
         let dragged = value_row(ui, painter, volume, volume_id.with("drag"), "", &db_text(shown_db), 0.1);
         let stored = if branch.volume_db.is_finite() { branch.volume_db } else { -70.0 };
         if let Some(db) = branch_value(ui, volume_id, stored, &dragged, -70.0, 6.0) {
+            select_pad = true;
             actions.push(Action::new(
                 "branch.setVolume",
                 json!({
@@ -938,6 +933,7 @@ fn kit_returns_and_mixer(
         let shown_pan = ui.data(|d| d.get_temp::<f64>(pan_id)).unwrap_or(branch.pan);
         let dragged = value_row(ui, painter, pan, pan_id.with("drag"), "", &pan_text(shown_pan), 0.01);
         if let Some(value) = branch_value(ui, pan_id, branch.pan, &dragged, -1.0, 1.0) {
+            select_pad = true;
             actions.push(Action::new(
                 "branch.setPan",
                 json!({
@@ -964,6 +960,7 @@ fn kit_returns_and_mixer(
         drop(lit);
         widgets::text_in(painter, mute, Align2::CENTER_CENTER, "M", theme::ui_font(theme::TEXT_SMALL), text_color);
         if mute_response.clicked() {
+            select_pad = true;
             actions.push(Action::new(
                 "branch.setMute",
                 json!({ "track": track.0, "device": at, "branch": index, "mute": !branch.mute }),
@@ -988,6 +985,7 @@ fn kit_returns_and_mixer(
         drop(lit);
         widgets::text_in(painter, solo, Align2::CENTER_CENTER, "S", theme::ui_font(theme::TEXT_SMALL), text_color);
         if solo_response.clicked() {
+            select_pad = true;
             actions.push(Action::new(
                 "branch.setSolo",
                 json!({ "track": track.0, "device": at, "branch": index, "solo": !branch.solo }),
@@ -1016,6 +1014,7 @@ fn kit_returns_and_mixer(
                     0.01,
                 );
                 if let Some(amount) = branch_value(ui, id, stored, &dragged, 0.0, 1.0) {
+                    select_pad = true;
                     actions.push(Action::new(
                         "pad.setSend",
                         json!({
@@ -1025,6 +1024,14 @@ fn kit_returns_and_mixer(
                     ));
                 }
             }
+        }
+        if select_pad {
+            ui.data_mut(|d| {
+                d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index);
+                let start = (index / DRUM_COLUMNS / DRUM_VISIBLE_ROWS) * DRUM_VISIBLE_ROWS;
+                d.insert_temp(Id::unique(("drum-scroll", track.0, &device.at)), start);
+            });
+            ui.ctx().request_repaint();
         }
     }
     if visible > 0 {

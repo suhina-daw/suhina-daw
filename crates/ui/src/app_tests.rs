@@ -3506,14 +3506,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     }
     harness.run_steps(2);
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some(), "scrolling reaches pad 128");
-    harness.get_by_label("Mix pad 128 Pad 128").click();
-    harness.run();
-    let picked = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("group-branch", 1, &at))));
-    assert_eq!(picked, Some(127));
-    harness.get_by_label("Mute pad 128").click();
-    harness.run();
-    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
-    assert!(group.branches[127].mute);
+    // Editing a control on the empty slot selects its pad and reveals its bank.
     let send_rect = harness.get_by_label("S1 25%").rect();
     let start = send_rect.center();
     harness.hover_at(start);
@@ -3524,7 +3517,16 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     harness.run();
     harness.drop_at(start + egui::vec2(20.0, 0.0));
     harness.run();
+    let picked = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("group-branch", 1, &at))));
+    assert_eq!(picked, Some(127));
+    let scroll = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
+    assert_eq!(scroll, Some(28), "editing a mixer row reveals its bank");
+    assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid shows bank 8");
+    harness.get_by_label("Mute pad 128").click();
+    harness.run();
+    assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid stays on bank 8");
     let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[127].mute);
     assert!(group.branches[127].sends[0] > 0.25, "dragging right raises pad 128's send");
 }
 
