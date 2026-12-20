@@ -45,7 +45,7 @@ new-theme-dialog suhina-studio@light 0e27440cbb8cb77c
 piano-roll suhina-studio@light dca71969cd2c05a7
 project-dialog suhina-studio@light c43b94f2d33defd5
 quantize-menu suhina-studio@light ef342457a2135e3c
-quick-add suhina-studio@light 4a35828e757c6b4e
+quick-add suhina-studio@light 77c7110ac45db205
 sample-map suhina-studio@light 73810bf5ac8db0a9
 save-dialog suhina-studio@light 46cfb5e9296c738f
 settings suhina-studio@light 6e80243a572c3dd2
@@ -54,10 +54,10 @@ settings-appearance suhina-studio@light ca7b8bfd64f427bc
 settings-audio suhina-studio@light 10d85a65fd491b09
 settings-browser suhina-studio@light fd32069c663aeac3
 settings-devices suhina-studio@light e3d558199141ede0
-settings-keys suhina-studio@light 7472bd3493afb7ca
+settings-keys suhina-studio@light 1c93ee9b904b1540
 settings-launcher suhina-studio@light 5b9507d95bf7a68b
 settings-menu suhina-studio@light 17ff51365d05f4e2
-settings-midi suhina-studio@light cd1651feeecd9434
+settings-midi suhina-studio@light f1d6bdfc5d208e91
 settings-plug-ins suhina-studio@light 35f0107d05f69219
 settings-themes suhina-studio@light ef2a9978b67f8be4
 start-panel suhina-studio@light 0bd351751d3caa1b

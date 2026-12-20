@@ -45,7 +45,7 @@ new-theme-dialog suhina-blocks 3092863f2ba09957
 piano-roll suhina-blocks 467180ddef8ca68a
 project-dialog suhina-blocks 10fb587a4ddd042e
 quantize-menu suhina-blocks 3973fca549ec9058
-quick-add suhina-blocks db9339d6f82c25fa
+quick-add suhina-blocks 72a8b29c6f35b78d
 sample-map suhina-blocks 32efc34a57ce7b0a
 save-dialog suhina-blocks 453e3bb01dfbc571
 settings suhina-blocks 005bc1e8d0de9245
@@ -54,10 +54,10 @@ settings-appearance suhina-blocks afc79770a36db051
 settings-audio suhina-blocks 0181a44205ba9599
 settings-browser suhina-blocks c1db7c8f0ea4ab32
 settings-devices suhina-blocks 01ddfe4096aef046
-settings-keys suhina-blocks 436de3d18cbb72ec
+settings-keys suhina-blocks 6c514ae8f78e59c2
 settings-launcher suhina-blocks e27dedee1802efc3
 settings-menu suhina-blocks 3650ea59f47d86a8
-settings-midi suhina-blocks d0424a1baaacd28e
+settings-midi suhina-blocks c9748f008c80edea
 settings-plug-ins suhina-blocks aed92a189b9c0ff5
 settings-themes suhina-blocks 142ab0e2d88f24fb
 start-panel suhina-blocks bd997c8dfe02bb7a

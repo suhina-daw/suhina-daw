@@ -3,7 +3,7 @@ description: MIDI capture from the Launchkey MK4's Capture button: the rolling b
 read_when: capture, MIDI capture, Capture MIDI, clip.capture, capture_notes, Launchkey Capture, captured clip, play without recording, retroactive recording
 type: spec
 status: current
-last_verified: 2026-12-16
+last_verified: 2026-12-20
 covers:
   - crates/session/src/capture.rs
   - crates/session/src/capture_tests.rs

@@ -3,7 +3,7 @@ description: How slicing audio to a MIDI track and converting drums, bass, melod
 read_when: slice to MIDI, audio to MIDI, convert drums, bass, melody, chords, transcription, drop audio on MIDI track
 type: spec
 status: planned
-last_verified: 2026-10-14
+last_verified: 2026-12-20
 ---
 
 # Audio to MIDI
