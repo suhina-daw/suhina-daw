@@ -276,3 +276,26 @@ fn a_paste_while_playing_goes_to_the_start_marker_not_the_playhead() {
     }
     assert!(drums(&harness).iter().any(|c| c.start == 400.0), "the copy is on Drums at the start marker");
 }
+
+#[test]
+fn vertical_ruler_drag_zooms_about_the_press_and_reverses() {
+    let mut harness = arrangement(Session::new(demo_project()));
+    let label = "Clip Fill on Drums at bar 29";
+    let before = harness.get_by_label(label).rect();
+    let at = egui::pos2(before.center().x, harness.get_by_label("Ruler").rect().center().y);
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.hover_at(at + egui::vec2(2.0, 40.0));
+    harness.run();
+    let after = harness.get_by_label(label).rect();
+    assert!(after.width() > before.width() * 1.4);
+    assert!((after.center().x - at.x).abs() < 2.0);
+    harness.hover_at(at);
+    harness.run();
+    harness.drop_at(at);
+    harness.run();
+    let restored = harness.get_by_label(label).rect();
+    assert!((restored.width() - before.width()).abs() < 1.0);
+    assert!((restored.center().x - at.x).abs() < 1.0);
+}

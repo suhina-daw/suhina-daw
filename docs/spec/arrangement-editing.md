@@ -380,7 +380,9 @@ A drag with Shift, in a lane or on the ruler, goes on from the time selection th
 not on whole clips. It is made by:
 
 - a drag from an empty spot of a lane (the rectangle's tracks and beats);
-- a drag on the ruler: that time over every track;
+- a sideways drag on the ruler selects that time over every track. A vertical drag instead zooms
+  around the beat at the press, down to zoom in and up to zoom out. The first direction holds
+  until release, so zooming leaves the selection and play start alone;
 - over a clip, as Settings › Arrangement › *Moving a clip* and *Ctrl+drag selects time over
   clips* say: off (the default) a drag from the clip's body selects time and the clip moves by
   its name bar (with **Lower half**, from its upper and lower half); on, a drag with Ctrl held

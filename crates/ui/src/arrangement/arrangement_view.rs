@@ -614,6 +614,36 @@ fn show_lanes(
     state.return_tracks =
         timeline.lanes.iter().filter(|lane| lane.kind == ColumnKind::Return).map(|lane| lane.track).collect();
 
+    let ruler_response = ui.interact(ruler, Id::unique("arrangement-ruler"), Sense::click_and_drag());
+    // Lock the axis once, before laying out the grid and clips. A sideways drag keeps
+    // selecting even if it crosses into the lanes.
+    if ruler_response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        && let Some(pointer) = ruler_response.interact_pointer_pos()
+    {
+        let delta = pointer - origin;
+        if delta.y.abs() > delta.x.abs() {
+            state.gesture.begin(Gesture::RulerZoom { origin, width: state.beat_width, scroll: state.scroll.x });
+        } else {
+            let grid = arrangement_grid(state.grid, state.beat_width, bar_beats);
+            let free = ui.input(|i| i.modifiers.alt);
+            let raw = f64::from((origin.x - time.left() + state.scroll.x) / state.beat_width);
+            state.gesture.begin(Gesture::RulerSelect { from: ruler_beat(raw, grid, free), kept: None });
+        }
+    }
+    if let Some(&Gesture::RulerZoom { origin, width, scroll }) = state.gesture.get() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+            let factor = ((pointer.y - origin.y) * 0.012).exp();
+            (state.beat_width, state.scroll.x) =
+                zoom_at(width, scroll, origin.x - time.left(), factor, state.fit_beat_width);
+            state.zoom_reach = f64::from((state.scroll.x + time.width()) / state.beat_width);
+        }
+        if ui.input(|i| !i.pointer.primary_down()) {
+            state.gesture.end_if(|g| matches!(g, Gesture::RulerZoom { .. }));
+        }
+    }
+
     // Zoom around the pointer with Ctrl and the wheel, lane heights with Alt and the wheel; the
     // wheel alone scrolls, over a value field too. Ctrl and the wheel over a value field are the
     // field's (`value_areas`), so the view leaves them alone.
@@ -916,7 +946,6 @@ fn show_lanes(
             );
         }
     }
-    let ruler_response = ui.interact(ruler, Id::unique("arrangement-ruler"), Sense::click_and_drag());
     ruler_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ruler"));
     // The ruler is the deliberate seek: while playing, the jump waits for the next boundary of the
     // global launch quantisation, and shows where it goes until then (#657).
@@ -937,14 +966,6 @@ fn show_lanes(
             painter.vline(x, ruler.y_range(), egui::Stroke::new(2.0, color));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(125));
         }
-    }
-    // A drag along the ruler selects that time over every track (on the grid; Alt: free).
-    if ruler_response.drag_started_by(egui::PointerButton::Primary)
-        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-    {
-        let free = ui.input(|i| i.modifiers.alt);
-        let raw = f64::from((origin.x - time.left() + state.scroll.x) / state.beat_width);
-        state.gesture.begin(Gesture::RulerSelect { from: ruler_beat(raw, grid, free), kept: None });
     }
     if let Some(&Gesture::RulerSelect { from, .. }) = state.gesture.get()
         && let Some(pointer) = ui.ctx().pointer_latest_pos()
