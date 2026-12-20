@@ -28,9 +28,11 @@ covers:
 A drum kit is a device group ([device groups](device-groups.md)) with 128 **pads**: eight banks
 of sixteen, one for each MIDI key from 0 to 127. From the outside it is one instrument on a track,
 shown as a four-by-four grid that scrolls through the banks. Inside, a pad is a branch: a device
-chain with a Sampler by default, any instrument or effect after it, its own level, pan, mute and
-solo, the MIDI key and velocity range it plays, a choke group and an optional outgoing note. A kit
-also has up to four shared effect **returns**; each pad has a post-fader send to each return.
+chain with optional MIDI effects before its instrument (a Sampler by default), audio effects
+after it, its own level, pan, mute and solo, the MIDI key and velocity range it plays, a choke
+group and an optional outgoing note. A pad can layer another pad's chain in a nested instrument
+group. A kit also has up to four shared effect **returns**; each pad has a post-fader send to
+each return.
 
 The design reuses the group engine, device paths, project storage and per-device sample binding
 instead of adding a second sample engine. A pad can therefore hold a Sampler, another instrument
@@ -56,9 +58,10 @@ manuals and our own sets, and the shortcuts below are Suhina's own.
 
 `DeviceGroup` gains `returns: Vec<ReturnChain>`, at most `MAX_RETURNS` (4), only on a drum kit.
 Each `ReturnChain` has a `name`, linear `volume` (default 1.0), `mute` (default false) and an
-effect chain `devices`. A return holds built-in effects, `.sd` effects and effect groups; an
-instrument, a MIDI effect, a plug-in or a nested instrument is refused before playback. Returns
-never feed one another or another pad's chain, so no routing loop can form. Toml-like optional
+effect chain `devices`. A return holds effects: built-in effects, `.sd` effects, effect plug-ins,
+Faust effects and effect groups; an instrument, a MIDI effect or a nested drum kit is refused
+before playback. Returns never feed one another or another pad's chain, so no routing loop can
+form. Toml-like optional
 `extensions` stay on the return as on branches. A return device is addressed in a device path as
 branch `128 + return_index`: with the kit at path `0`, return 0's first device is `"0/128/0"`.
 `device.add`, `device.setParam`, `device.remove` and the other path commands work on return
@@ -89,7 +92,8 @@ Before a block runs, the group copies the notes to each branch:
 - A pad hears a note-on only when its key and velocity ranges contain it. Every other event
   (`Off`, `AllNotesOff`, controllers, pitch bend, pressure, scale and channel) reaches every
   branch, so a note-off never hangs when ranges overlap or a pad's range changes while a note
-  sounds.
+  sounds. A pad's leading MIDI effects run over its routed events before its instrument; a pad
+  with no instrument after its MIDI effects is refused.
 - With `out_note`, the pad sends its instrument that note instead of the incoming key, for both
   note-on and note-off. The trigger key range and Sampler root stay as they are (unlike
   `pad.setNote`); the Sampler pitches its sample from its root to the outgoing note, and layered
@@ -144,7 +148,8 @@ Every edit is one undo step and is shared by the UI, CLI and MCP:
 | Command | What it does |
 |---|---|
 | `device.addDrumKit {track, position?, name?}` | Adds a kit with 128 pads, one for each MIDI key from 0 up; each pad holds a Sampler whose root is the pad's note and which plays one-shot. The kit goes after the MIDI effects that lead the chain, as an instrument does; `position` puts it elsewhere (still subject to the chain rules). On the track itself it takes the instrument's place, keeping the effects after it, and the result's `replaced` names it. |
-| `pad.setNote {track, device, pad, key}` | Makes the pad play exactly `key`. A Sampler first on the pad whose root was the old note follows it, so its sample keeps its pitch. |
+| `pad.setNote {track, device, pad, key, gesture?}` | Makes the pad play exactly `key`. A Sampler on the pad whose root was the old note follows it, so its sample keeps its pitch; `gesture` joins a drag. |
+| `pad.setVelocityRange {track, device, pad, low, high, gesture?}` | Sets the velocities the pad plays, from 1 to 127 with low at most high; `gesture` joins a drag. |
 | `pad.setChoke {track, device, pad, choke}` | Puts the pad in choke group 1 … 16, or takes it out with 0. |
 | `pad.setOutNote {track, device, pad, note?}` | Sets the outgoing note sent to the pad's instrument (0 … 127), or leaves it out/`null` for pass-through. Takes a `gesture` for a drag. |
 | `pad.addReturn {track, device, name?}` | Adds an empty shared return (at most 4); every pad gains a send to it at 0. |
@@ -153,10 +158,11 @@ Every edit is one undo step and is shared by the UI, CLI and MCP:
 | `pad.setReturnVolume {track, device, return, db}` | Sets a return's output gain in dB (at most +6, below −150 silent); `gesture` joins a drag. |
 | `pad.setReturnMute {track, device, return, mute}` | Mutes or unmutes a return; its effects keep running. |
 | `pad.setSend {track, device, pad, return, amount}` | Sets a pad's post-fader send to a return, 0 (dry) to 1; `gesture` joins a drag. |
-| `pad.loadSample {track, device, pad, path}` | Loads a sample into the pad's Sampler in one undo step. An empty pad first gets a Sampler at the pad's note with one-shot playback; a pad whose first device is another instrument is refused. |
+| `pad.loadSample {track, device, pad, path}` | Loads a sample into the pad's Sampler in one undo step. An empty pad first gets a Sampler at the pad's note with one-shot playback after any leading MIDI effects; a pad whose instrument is not a Sampler is refused. |
 | `pad.clear {track, device, pad}` | Removes the pad's devices in one undo step; its note, ranges, choke group, outgoing note and level stay. |
 | `pad.move {track, device, pad, to, destinationKey?}` | Moves the pad's chain, name, level, pan, mute, solo, ranges, choke group, outgoing note and sends to an empty or untouched pad in one undo step. On an empty pad the source note travels unless `destinationKey` is true; on an untouched pad the chain takes the destination's key and its Sampler root follows it. The source becomes an empty pad at its own index and default note. Device ids and macro mappings stay with the devices. |
 | `pad.copy {track, device, pad, to, destinationKey?}` | Copies the same pad settings, sends and chain to an empty or untouched pad in one undo step, with new device ids; the destination is retuned on an untouched pad or when `destinationKey` is true. A configured destination, including a cleared pad with edited settings, is refused. |
+| `pad.layer {track, device, pad, to}` | Moves the source pad's device chain into a nested `Layers` instrument group on the destination pad, alongside the destination's chain, in one undo step. The destination pad keeps its key, velocity range, choke, outgoing note, level, pan, mute, solo, name and sends, which apply to all layers; each layer keeps its chain (MIDI effects, instrument, effects and automation) and the source pad's name, while the source pad's own settings are dropped. A Sampler on the source whose root followed its key follows the destination key. The source becomes an empty pad at its own index and default note. Layering onto a pad that already has a `Layers` group as its only device adds a branch there, up to 16 layers. An empty source or destination is refused. |
 | `pad.swap {track, device, pad, to}` | Swaps two pads' chains, names, levels, pans, mute, solo, velocity ranges, choke groups, outgoing notes and sends in one undo step. Each slot keeps its key range; a Sampler root that followed its old key follows the destination key. |
 | `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute`, `branch.setSolo` | The pad's name, level, pan, mute and solo, as for a branch. |
 
@@ -171,13 +177,14 @@ path. Return devices are addressed after the pads (`"0/128/0"` is return 0's fir
 
 **Dropping devices on a pad.** An instrument dropped on an empty or untouched pad inserts there
 (and replaces an untouched silent Sampler, keeping the pad's key/note and siblings); an effect
-dropped on a pad with an instrument appends after it. A pad with a configured chain refuses a
-replacing instrument, and an effect on a pad with no instrument is refused. The drag label says
-`Insert`, `Replace Sampler`, `Add`, or the reason it is refused before the drop commits. Stale
-targets and invalid drops leave the project unchanged.
+dropped on a pad with an instrument appends after it; a MIDI effect dropped on a pad goes among
+the MIDI effects leading its chain, before the instrument. A pad with a configured chain refuses
+a replacing instrument, and an effect or MIDI effect on a pad with no instrument is refused. The
+drag label says `Insert`, `Replace Sampler`, `Add`, or the reason it is refused before the drop
+commits. Stale targets and invalid drops leave the project unchanged.
 
 **Auditioning a replacement sample.** `pad.beginSampleReplace {track, device, pad}` enters a
-temporary replacement session on a pad whose first device is a Sampler or empty and returns a
+temporary replacement session on a pad whose instrument after any leading MIDI effects is a Sampler, or an empty pad, and returns a
 `token`. `pad.previewSample {track, device, pad, path, token?}` decodes a candidate and loads it
 into the pad's Sampler temporarily through the whole chain, without an undo entry; the token
 refuses a stale decode after the audition moved on. The preview is heard beside the project: it
@@ -196,14 +203,17 @@ A drum kit's panel in the device area is a four-column grid of 34 px pads inside
 group panel. Four rows are visible at a time; a row of eight bank buttons jumps a bank, and the
 wheel over the grid and its scroll bar move through the 128 pads. Each pad shows its number, its
 note in the accent color, and its sound: the sample's file name, "Drop a sample" for a Sampler
-with no source, "Empty" for a pad with no device, or another instrument's name; its `[selected]`
+with no source, "Empty" for a pad with no device, another instrument's name, or a layered pad's
+layer count ("2 layers"); its `[selected]`
 state follows the branch whose chain the detail area shows. Clicking a pad selects it, sounds it, and shows its chain after
 the panel. Dragging a pad moves its chain onto an empty or untouched pad (onto the destination
-slot's key), drops it to swap with an occupied pad, and with Cmd/Ctrl held copies it to an empty
-or untouched pad; copy never silently overwrites configured edits, including a cleared pad whose
-settings were edited. A single undo step covers each gesture. The right-click
-menu mutes, solos, picks a choke group, edits the outgoing note (with a Note slider and Same as
-trigger), starts sample replacement, and still carries the device preset menu.
+slot's key), drops it to swap with an occupied pad, with Cmd/Ctrl held copies it to an empty or
+untouched pad, and with Alt (Option on macOS) held layers it onto another configured pad. Copy
+never silently overwrites configured edits, including a cleared pad whose settings were edited.
+A single undo step covers each gesture. The right-click menu mutes, solos, picks a choke group,
+edits the trigger note, velocity range and outgoing note (with Note, Low and High sliders and
+Same as trigger), starts sample replacement, clears the pad's chain, and still carries the
+device preset menu.
 
 A sample dragged from the browser, the sample map or the operating system onto a pad:
 
@@ -216,7 +226,7 @@ A sample dragged from the browser, the sample map or the operating system onto a
   worker and previewed through `pad.previewSample` instead; the panel shows an audition bar with
   **Accept** and **Cancel** for the selected pad.
 
-A pad whose first device is another instrument is left alone; its own instrument and effects are
+A pad whose first instrument after any leading MIDI effects is not a Sampler is left alone; its own instrument and effects are
 edited in its chain. A drum kit inside another group is filled from the Sampler panel its pad
 shows, because the pad drop addresses a kit on the track.
 
@@ -297,10 +307,13 @@ confirm its original key is heard.
 
 - A kit's returns are internal to the kit; sending a pad's output to a track return is still the
   track's send. At most four returns, each holding effects (no instruments, MIDI effects or
-  plug-ins), and returns never feed one another.
-- The pad key and velocity ranges, velocity range and outgoing note are project data and
-  commands; the panel edits outgoing note, choke group and mixer controls, while `pad.setNote`
-  and files cover key ranges and the velocity range has no panel editor yet.
+  nested drum kits), and returns never feed one another.
+- The pad key range, velocity range and outgoing note are project data and commands; the panel
+  edits the trigger note (one key), velocity range, outgoing note, choke group, pad clear and
+  mixer controls. A pad chain holds MIDI effects before its instrument; a pad without an
+  instrument after its MIDI effects is refused. A return holds effect plug-ins as well as
+  built-in, `.sd` and Faust effects; it still refuses instruments, MIDI effects and nested drum
+  kits.
 - Importing a Live Set's Drum Rack onto a kit is #101; this spec gives the device it maps onto.
 - The kit's pads hold Samplers by default. The sampler zones (#739) are independent and not a
   dependency.
@@ -315,10 +328,11 @@ confirm its original key is heard.
   distinguishes fresh pads from configured chains and zero-send pads; `velocity_step` is shared
   by the model and engine; return devices are inner devices whose mappings follow copies and
   removal.
-- Project file and presets: a drum kit with returns, sends and outgoing notes round-trips; old
-  kits without those fields load with sends off and pass-through notes; a kit preset saves and
-  adds back samples, returns, sends and outgoing notes, and reports missing samples; preset file
-  bounds are checked.
+- Project file and presets: a drum kit with returns, sends, outgoing notes, MIDI effects before
+  a pad instrument and a nested layered pad round-trips; old kits without those fields load with
+  sends off and pass-through notes; a kit preset saves and adds back samples, returns, sends,
+  outgoing notes, MIDI effects and layered pads, reports missing samples, and keeps a missing
+  instrument's role after its MIDI effects; preset file bounds are checked.
 - Engine: notes reach only the pad whose range holds them; velocities, layered pads, choke
   groups, MIDI channel markers, quiet positive velocities and overflow are covered; outgoing
   notes map note-on, note-off, channel and choke and two triggers to one outgoing pitch; mapping
@@ -334,7 +348,11 @@ confirm its original key is heard.
   rejects bad send/return routing.
 - Session: `device.addDrumKit` creates 128 silent Samplers; pad commands, returns, sends,
   outgoing notes, move/copy/swap (cross-bank, effects, choke, identity, mappings, one undo/redo),
-  preset round trips and undo work; invalid commands change nothing. Sample replacement previews
+  preset round trips and undo work; MIDI effects before pad instruments (and in instrument-group
+  branches), pad layering (including reused `Layers` groups, Sampler roots, nested kits keeping
+  their roots, and undo), velocity range edits and effect plug-ins in returns (including deferred
+  send/wait plug-ins, arrival while playing and carry-over through graph edits) work; invalid
+  commands change nothing. Sample replacement previews
   beside the project, cancels without undo or saved-project change, accepts as one undo step,
   preserves effects/routing/note/choke/siblings, refuses frozen tracks, unreadable files, stale
   tokens and removed targets without touching unrelated devices.
@@ -351,5 +369,7 @@ confirm its original key is heard.
   from the panel; envelope edits and resets keep nested device paths for two sibling Samplers;
   pad controller bank sync maps first/last banks, releases on bank change/focus loss and turns off;
   MIDI follow selects/reveals matching pads, handles banks, layers, velocity ranges, unassigned
-  keys, track input routing, rapid notes and switches off without changing the selection.
+  keys, track input routing, rapid notes and switches off without changing the selection; the pad
+  menu edits the trigger note and velocity range, Alt-drag layers pads, layered pads show their
+  layer count, MIDI effects do not hide a pad's sound, and Clear pad removes the chain.
 - Pad-controller hardware check: the manual MIDI controller steps above.

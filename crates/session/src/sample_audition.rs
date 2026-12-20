@@ -108,7 +108,7 @@ impl SampleAudition {
 }
 
 /// `pad.beginSampleReplace {track, device, pad}`: enters a temporary replacement session on a
-/// pad whose first device is a Sampler or empty. Returns the token and the current sample of
+/// pad whose instrument after any leading MIDI effects is a Sampler, or an empty pad. Returns the token and the current sample of
 /// the target.
 pub(crate) fn begin(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let (track, kit, path, pad) = target_path(session, params)?;
@@ -124,13 +124,14 @@ pub(crate) fn begin(session: &mut Session, params: &Value) -> Result<Value, Comm
     let channel = session.project.channel_of_track(track).ok_or("the track has no mixer channel")?;
     let device = suhina_model::device_at(&channel.devices, &path).ok_or("the device is missing")?;
     let branch = device.as_group().and_then(|g| g.branches.get(pad)).ok_or("the pad is missing")?.clone();
-    match branch.devices.first() {
+    let slot = crate::device_groups::pad_instrument_index(&branch);
+    match branch.devices.get(slot) {
         None => {}
         Some(d) if matches!(&d.kind, DeviceKind::Builtin(id) if id == "sampler") => {}
-        Some(_) => return Err("sample replacement needs a pad whose first device is a Sampler or empty".into()),
+        Some(_) => return Err("sample replacement needs a pad whose instrument is a Sampler, or an empty pad".into()),
     }
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed).max(1);
-    let sample = branch.devices.first().and_then(Device::sample_file).map(str::to_owned);
+    let sample = branch.devices.get(slot).and_then(Device::sample_file).map(str::to_owned);
     let current = branch.clone();
     session.sample_audition = Some(SampleAudition { track, kit, pad, token, original: branch, current, path: None });
     Ok(json!({ "token": token, "track": track.0, "pad": pad, "sample": sample, "path": Value::Null }))
@@ -191,17 +192,18 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
         return Err("the pad changed while the sample was being prepared; nothing was replaced".into());
     }
     let mut branch = audition.original.clone();
-    match branch.devices.first() {
+    let slot = crate::device_groups::pad_instrument_index(&branch);
+    match branch.devices.get(slot) {
         None => {
             let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
             sampler.params =
                 vec![DeviceParam::new("root", f64::from(branch.key_low)), DeviceParam::new("playback", 1.0)];
-            branch.devices.push(sampler);
+            branch.devices.insert(slot, sampler);
         }
         Some(first) if matches!(&first.kind, DeviceKind::Builtin(id) if id == "sampler") => {}
-        Some(_) => return Err("sample replacement needs a pad whose first device is a Sampler or empty".into()),
+        Some(_) => return Err("sample replacement needs a pad whose instrument is a Sampler, or an empty pad".into()),
     }
-    let device = branch.devices.first_mut().ok_or("the pad has no device")?;
+    let device = branch.devices.get_mut(slot).ok_or("the pad has no device")?;
     let bpm = crate::devices::load_sampler_sample(device, &path, &audio, fallback);
     // The preview lives beside the project, not in it: it is heard through the engine overlay
     // and saved or undone only when accepted.
@@ -317,7 +319,7 @@ pub(crate) fn state(session: &mut Session, _: &Value) -> Result<Value, CommandEr
             "pad": a.pad,
             "token": a.token,
             "path": a.path.as_ref().map(|p| p.display().to_string()),
-            "sample": a.current.devices.first().and_then(Device::sample_file),
+            "sample": a.current.devices.get(crate::device_groups::pad_instrument_index(&a.current)).and_then(Device::sample_file),
         }),
         None => json!({ "active": false }),
     })

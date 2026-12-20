@@ -1831,3 +1831,45 @@ fn a_return_mute_takes_effect_at_its_aligned_output() {
     let diff = max_diff(&out[region.clone()], &reference[region]);
     assert!(diff < 5e-3, "the muted return adds nothing after its alignment delay: diff {diff}");
 }
+
+#[test]
+fn a_pad_midi_effect_runs_before_its_instrument() {
+    let pool = noise_pool();
+    let pitched = kit_pads(|i, pad| {
+        if i == 0 {
+            pad.devices = vec![device("pitch", &[("pitch", 7.0)]), device("fm-synth", &[])];
+        }
+    });
+    let plain = kit_pads(|i, pad| {
+        if i == 7 {
+            pad.devices = vec![device("fm-synth", &[])];
+        }
+    });
+    let with_effect = play_kit(&pool, vec![note(0.0, 0.4, 0)], 0.4, pitched);
+    let reference = play_kit(&pool, vec![note(0.0, 0.4, 7)], 0.4, plain);
+    assert!(peak(&reference) > 0.01);
+    let diff = max_diff(&with_effect, &reference);
+    assert!(diff < 1e-5, "the pad's Pitch effect transposes its instrument: diff {diff}");
+}
+
+#[test]
+fn a_layered_pad_plays_every_layer_in_its_instrument_group() {
+    let pool = noise_pool();
+    let single = kit_pads(|i, pad| {
+        if i == 0 {
+            pad.devices = vec![one_shot()];
+        }
+    });
+    let layered = kit_pads(|i, pad| {
+        if i == 0 {
+            let layers = DeviceGroup::with_branches(vec![branch(vec![one_shot()]), branch(vec![one_shot()])]);
+            pad.devices = vec![Device::group("Layers", layers)];
+        }
+    });
+    let one = play_kit(&pool, vec![note(0.0, 0.2, 0)], 0.2, single);
+    let both = play_kit(&pool, vec![note(0.0, 0.2, 0)], 0.2, layered);
+    assert!(peak(&one) > 0.01);
+    let expected = scaled(&one, 2.0);
+    let diff = max_diff(&both, &expected);
+    assert!(diff < 1e-4, "both layers sum on the pad: diff {diff}");
+}

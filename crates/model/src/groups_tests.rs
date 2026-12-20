@@ -375,4 +375,13 @@ fn a_return_refuses_instruments_and_midi_effects() {
     lost.mark_missing_instrument();
     assert_eq!(returns(vec![lost]), vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]);
     assert_eq!(returns(vec![builtin("utility")]), vec![]);
+    // Hosted effect plug-ins are effects; a hosted instrument is still refused.
+    let effect = Device::new("Verb", DeviceKind::Vst3 { id: "0123456789ABCDEF0123456789ABCDEF".into() });
+    assert_eq!(returns(vec![effect.clone()]), vec![]);
+    let mut instrument = Device::new("Synth", DeviceKind::Clap { id: "com.example.synth".into() });
+    instrument.mark_external_instrument();
+    assert_eq!(
+        returns(vec![instrument]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
 }

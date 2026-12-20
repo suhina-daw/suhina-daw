@@ -99,23 +99,27 @@ A group is either an **effect group** or an **instrument group**; it is never bo
 
 - An *effect group* holds only effects (nested effect groups included). It can sit anywhere an
   effect can.
-- An *instrument group* has an instrument (or an instrument group) as the first device of every
-  branch that is not empty, and effects after it. It counts as the track's instrument: it must be
-  first in the chain, one per track, and only on a track that plays notes, exactly the rules
-  `device.add` applies to an instrument today. Every branch gets the track's notes as events at
-  their frames, so the instruments are layered. There is no dry signal in an instrument group, so
-  `mix` is fixed at 1 and not shown. Identified notes and their per-note expression are not routed
-  into a group yet: a group's instruments receive the occurrence's ordinary note events, so a
-  Faust instrument inside a group plays without per-note pitch, pressure or timbre.
+- An *instrument group* has, in every branch that is not empty, optional MIDI effects first, then
+  an instrument (or an instrument group), then effects. It counts as the track's instrument: it
+  must be first in the chain, one per track, and only on a track that plays notes, exactly the
+  rules `device.add` applies to an instrument today. Every branch gets the track's notes as events
+  at their frames, so the instruments are layered and each branch's MIDI effects transform its
+  copy first. There is no dry signal in an instrument group, so `mix` is fixed at 1 and not shown.
+  Identified notes and their per-note expression are not routed into a group yet: a group's
+  instruments receive the occurrence's ordinary note events, so a Faust instrument inside a group
+  plays without per-note pitch, pressure or timbre.
 
 `device.duplicateMany`, `device.paste` and the group commands check these rules on the whole chain
 after the edit, and a refused edit changes nothing. A MIDI effect, built-in or `.sd`, leads the
-chain and goes only on a track that plays notes. A chain that already breaks the rules (a
-project an earlier build left so, [#1673](https://github.com/suhina-daw/suhina-daw/issues/1673))
+chain and goes only on a track that plays notes; an instrument group branch may also lead with
+MIDI effects before its instrument. An effect group holds no MIDI effects. A chain that already
+breaks the rules (a project an earlier build left so, [#1673](https://github.com/suhina-daw/suhina-daw/issues/1673))
 can be repaired an edit at a time: an edit that leaves no more faults than the chain had is not
 refused, one that adds one is. A fault is a MIDI effect after the chain's start, a MIDI effect or
-instrument on a track that plays no notes, an instrument after the first, an effect before the
-instrument, or a group that breaks the group rules.
+instrument on a track that plays no notes, an instrument after the first, a MIDI effect after an
+instrument or in an effect group, a branch of an instrument group without its instrument after
+any leading MIDI effects, an effect before the instrument, or a group that breaks the group
+rules.
 
 Splitting notes between branches by key or velocity (a bass on the low keys, a pad on the high
 ones) is built for every group's branches: an ordinary branch keeps the full key and velocity
@@ -411,7 +415,7 @@ is branch 1 of the group at 2, before its device 3. `track.devices` lists a grou
 | `device.addGroup` | edit | `track`; `position` (path, optional, default last); `name` (text, optional) | Adds an empty effect group with one empty branch (a passthrough). |
 | `device.move` | edit | `track`; `device` (path); `to` (path): the position to move it before | Moves a device within a track: along the chain, between branches, into or out of a group. Macro mappings follow the device; a mapping whose device leaves its group is removed. |
 | `device.duplicate` | edit | `track`; `device` (path) | Copies a device (a group with everything in it) next to itself. Plug-in copies start with the state the original has now. |
-| `device.duplicateMany` | edit | `track`; `devices` (paths) | Copies several devices, in their order, after the last of them. Refused, changing nothing, when the chain's rules would not hold for the result (a second instrument, a MIDI effect after the instrument or an effect, an instrument or a MIDI effect on a track that plays no notes, a MIDI effect in a group). |
+| `device.duplicateMany` | edit | `track`; `devices` (paths) | Copies several devices, in their order, after the last of them. Refused, changing nothing, when the chain's rules would not hold for the result (a second instrument, a MIDI effect after the instrument or an effect, an instrument or a MIDI effect on a track that plays no notes, a MIDI effect after an instrument or in an effect group). |
 | `device.paste` | edit | `track`; `position` (path, optional, default last) | Puts the devices `device.copy` took into a chain. Refused, changing nothing, on the same rules as `device.duplicateMany`. |
 | `branch.add` | edit | `track`; `device` (path): a group; `position` (integer, optional, default last); `name` (text, optional) | Adds an empty branch. |
 | `branch.remove` | edit | `track`; `device`; `branch` (integer) | Removes a branch with its devices and their mappings. The last branch cannot be removed. |
@@ -439,7 +443,7 @@ uses device paths when these commands land; the command list itself is generated
   branch buffer, runs the branches, delays, scales and sums them; nothing allocates, locks or
   waits on the audio thread (AGENTS.md rule 3).
 - Events are split at their frames as now (ADR 0004 › 5 and 8): an instrument group hands each
-  event to every branch's instrument.
+  event to every branch, whose leading MIDI effects transform it before its instrument.
 - A graph swap (ADR 0005) hands running devices to the new graph when the same devices sit at the
   same place; the identity a chain compares (`Chain::ids`) becomes the device's path plus its id,
   so editing one branch keeps the others' devices, tails and notes running.

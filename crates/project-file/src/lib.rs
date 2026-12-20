@@ -749,7 +749,7 @@ fn check_project_returns(project: &Project) -> Result<(), ProjectFileError> {
 
 /// Refuses non-effect devices inside the returns of any group in `device`, including nested
 /// groups. The session checks the same roles before playback; project files and presets need it
-/// while reading because returns allow built-in effects, `.sd` effects and effect groups only.
+/// while reading because returns allow effects, effect groups and effect plug-ins only.
 fn check_returns(device: &Device, at: &str) -> Result<(), ProjectFileError> {
     let Some(group) = device.as_group() else { return Ok(()) };
     for (r, ret) in group.returns.iter().enumerate() {
@@ -757,7 +757,7 @@ fn check_returns(device: &Device, at: &str) -> Result<(), ProjectFileError> {
             let path = format!("{at}.returns[{r}].devices[{i}]");
             if !return_device_is_effect(inner) {
                 return Err(format!(
-                    "{path}: a drum kit return holds effects only; instruments, MIDI effects and plug-ins stay on pads or the track"
+                    "{path}: a drum kit return holds effects only; instruments and MIDI effects stay on pads or the track"
                 )
                 .into());
             }
@@ -773,8 +773,8 @@ fn check_returns(device: &Device, at: &str) -> Result<(), ProjectFileError> {
 }
 
 /// Whether `device` is an effect a return may hold: a built-in effect, an `.sd` effect, an
-/// effect group, or a foreign placeholder (which runs as an effect); instruments, MIDI effects,
-/// plug-ins and Faust devices are refused.
+/// effect group, a foreign placeholder, a Faust effect or a hosted effect plug-in; instruments
+/// and MIDI effects are refused.
 fn return_device_is_effect(device: &Device) -> bool {
     match &device.kind {
         DeviceKind::Builtin(id) => {
@@ -793,13 +793,13 @@ fn return_device_is_effect(device: &Device) -> bool {
                 && group.returns.is_empty()
                 && group.branches.iter().flat_map(|b| &b.devices).all(return_device_is_effect)
         }
-        DeviceKind::Foreign { .. } => !device.instrument,
-        DeviceKind::Faust { .. }
+        DeviceKind::Foreign { .. }
+        | DeviceKind::Faust { .. }
         | DeviceKind::Clap { .. }
         | DeviceKind::Vst3 { .. }
         | DeviceKind::Vst2 { .. }
         | DeviceKind::Au { .. }
-        | DeviceKind::Au3 { .. } => false,
+        | DeviceKind::Au3 { .. } => !device.instrument,
     }
 }
 

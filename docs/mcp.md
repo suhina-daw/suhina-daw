@@ -444,7 +444,7 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   `device.duplicateMany {track, devices}` and `device.paste {track, position?}` refuse the edit and
   leave the project unchanged when the resulting chain would have a second instrument, a MIDI effect
   after an instrument or an audio effect, an instrument or MIDI effect on a track that plays no
-  notes, or a MIDI effect in a group.
+  notes, or a MIDI effect after an instrument or in an effect group.
   `branch.add`, `branch.remove`, `branch.duplicate`, `branch.rename`, `branch.setVolume {db}`,
   `branch.setPan`, `branch.setMute` and `branch.setSolo` take the group's path as `device` and the
   `branch` index. Each is one undo step. A group whose branches start with an instrument is the
@@ -464,10 +464,14 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   `pad.move {track, device, pad, to, destinationKey?}`, `pad.copy {track, device, pad, to, destinationKey?}` and
   `pad.swap {track, device, pad, to}` move, copy or swap its chain and settings (an untouched pad
   is retuned to its key, and `destinationKey` retunes onto a cleared pad too; configured pads are
-  never overwritten by copy; a swap keeps each slot's key). `pad.setOutNote {track, device, pad, note?}` sets an optional per-pad outgoing note
-  (pass-through when omitted). Shared effect returns are managed with `pad.addReturn`,
-  `pad.removeReturn`, `pad.renameReturn`, `pad.setReturnVolume`, `pad.setReturnMute` and
-  `pad.setSend {track, device, pad, return, amount}` (up to four post-fader sends per pad); a
+  never overwritten by copy; a swap keeps each slot's key), and `pad.layer {track, device, pad, to}`
+  layers a pad's chain onto another in a nested `Layers` instrument group. A pad may lead with
+  MIDI effects before its instrument (`device.add` at `"0/pad/0"`), and `pad.setVelocityRange
+  {track, device, pad, low, high}` sets the velocities it plays. `pad.setOutNote {track, device,
+  pad, note?}` sets an optional per-pad outgoing note (pass-through when omitted). Shared effect
+  returns are managed with `pad.addReturn`, `pad.removeReturn`, `pad.renameReturn`,
+  `pad.setReturnVolume`, `pad.setReturnMute` and `pad.setSend {track, device, pad, return, amount}`
+  (up to four post-fader sends per pad; returns hold built-in, `.sd`, Faust and plug-in effects); a
   return's devices use path branch `128 + return` such as `"0/128/0"`.
   `pad.beginSampleReplace`, `pad.previewSample`, `pad.acceptSampleReplace`,
   `pad.cancelSampleReplace` and `pad.sampleReplaceState` audition a replacement sample through the

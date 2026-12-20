@@ -463,6 +463,10 @@ pub(crate) struct GroupSlot {
     /// return latency; empty when the group has no returns.
     direct: Vec<f32>,
     direct_delay: Delay,
+    /// Whether the current span's pads have been summed into the returns and the return chains
+    /// started. A return with a hosted plug-in can leave the group waiting after `finish`; the
+    /// next `finish` applies its delay and mixes once the answers are in.
+    returns_started: bool,
     midi_scratch: Vec<(usize, NoteEvent)>,
 }
 
@@ -674,6 +678,7 @@ impl SlotFactory<'_> {
             dry_delay: Delay::new(if instrument { 0 } else { latency.min(cap) as usize }),
             direct: if has_returns { vec![0.0; MAX_BLOCK * 2] } else { Vec::new() },
             direct_delay: Delay::new(if has_returns { return_latency.min(cap) as usize } else { 0 }),
+            returns_started: false,
             midi_scratch: Vec::with_capacity(MAX_EVENTS),
         };
         Some(Built {
@@ -1128,13 +1133,18 @@ impl GroupSlot {
         }
         let run = Span { from, to, context, sample_rate, deadline, capture };
         self.begin(buffer, pending, &run);
-        while self.is_waiting() {
-            let until = self.limit(deadline).unwrap_or_else(crate::clock::now);
-            if self.answered(until, deadline) {
-                self.resume(&run);
+        loop {
+            while self.is_waiting() {
+                let until = self.limit(deadline).unwrap_or_else(crate::clock::now);
+                if self.answered(until, deadline) {
+                    self.resume(&run);
+                }
+            }
+            self.finish(buffer, &run);
+            if !self.is_waiting() {
+                break;
             }
         }
-        self.finish(buffer, &run);
     }
 
     /// Starts every branch without waiting, including those inside nested groups. Their
@@ -1144,6 +1154,7 @@ impl GroupSlot {
         if to <= from {
             return;
         }
+        self.returns_started = false;
         let Self { branches, active, zones, processed, midi_scratch, dry, dry_delay, .. } = self;
         let Some(input) = buffer.get(from * 2..to * 2) else { return };
         let Some(dry) = dry.get_mut(from * 2..to * 2) else { return };
@@ -1165,15 +1176,26 @@ impl GroupSlot {
         *processed = processed.saturating_add(ran);
     }
 
-    /// Takes ready answers and advances their branches, without waiting for the others.
+    /// Takes ready answers and advances their branches and returns, without waiting for the
+    /// others.
     pub(crate) fn resume(&mut self, run: &Span<'_>) {
-        for index in 0..self.active.len() {
-            let Some(&branch_index) = self.active.get(index) else { continue };
-            let Some(branch) = self.branches.get_mut(branch_index) else { continue };
+        let Self { branches, active, returns, midi_scratch, .. } = self;
+        for index in 0..active.len() {
+            let Some(&branch_index) = active.get(index) else { continue };
+            let Some(branch) = branches.get_mut(branch_index) else { continue };
             if branch.out.is_some() && branch.answered(crate::clock::now(), run.deadline) {
                 branch.collect(run);
                 if branch.out.is_none() {
-                    branch.advance(&mut self.midi_scratch, run);
+                    branch.advance(midi_scratch, run);
+                }
+            }
+        }
+        for ret in returns.iter_mut() {
+            let branch = &mut ret.run;
+            if branch.out.is_some() && branch.answered(crate::clock::now(), run.deadline) {
+                branch.collect(run);
+                if branch.out.is_none() {
+                    branch.advance(midi_scratch, run);
                 }
             }
         }
@@ -1181,32 +1203,42 @@ impl GroupSlot {
 
     pub(crate) fn is_waiting(&self) -> bool {
         self.active.iter().any(|&index| self.branches.get(index).is_some_and(|b| b.out.is_some()))
+            || self.returns.iter().any(|ret| ret.run.out.is_some())
     }
 
-    /// Whether any branch can advance. A wait is bounded by `until`, even through nested
-    /// groups, so a worker can return to its other chains and newly queued jobs.
+    /// Whether any branch or return can advance. A wait is bounded by `until`, even through
+    /// nested groups, so a worker can return to its other chains and newly queued jobs.
     pub(crate) fn answered(&mut self, until: Instant, deadline: Option<Instant>) -> bool {
+        if !self.is_waiting() {
+            return true;
+        }
         let now = crate::clock::now();
-        if !self.is_waiting()
-            || self.active.iter().any(|&index| {
-                self.branches.get_mut(index).is_some_and(|b| b.out.is_some() && b.answered(now, deadline))
-            })
+        let Self { branches, active, returns, .. } = self;
+        if active
+            .iter()
+            .any(|&index| branches.get_mut(index).is_some_and(|b| b.out.is_some() && b.answered(now, deadline)))
+            || returns.iter_mut().any(|ret| ret.run.out.is_some() && ret.run.answered(now, deadline))
         {
             return true;
         }
         if until > now {
-            wait_for_branches(&mut self.branches, &self.active, now, deadline, until);
+            wait_for_branches(branches, active, returns, now, deadline, until);
             let now = crate::clock::now();
-            return self.active.iter().any(|&index| {
-                self.branches.get_mut(index).is_some_and(|b| b.out.is_some() && b.answered(now, deadline))
-            });
+            return active
+                .iter()
+                .any(|&index| branches.get_mut(index).is_some_and(|b| b.out.is_some() && b.answered(now, deadline)))
+                || returns.iter_mut().any(|ret| ret.run.out.is_some() && ret.run.answered(now, deadline));
         }
         false
     }
 
     /// The earliest outstanding leaf's limit; offline, each send has its own timeout.
     pub(crate) fn limit(&self, deadline: Option<Instant>) -> Option<Instant> {
-        self.active.iter().filter_map(|&index| self.branches.get(index)?.limit(deadline)).min()
+        self.active
+            .iter()
+            .filter_map(|&index| self.branches.get(index)?.limit(deadline))
+            .chain(self.returns.iter().filter_map(|ret| ret.run.limit(deadline)))
+            .min()
     }
 
     /// Appends every outstanding leaf's watch, or returns `None` when any cannot be watched
@@ -1215,6 +1247,13 @@ impl GroupSlot {
         let mut written = 0;
         for &index in &self.active {
             let branch = self.branches.get(index)?;
+            if branch.out.is_none() {
+                continue;
+            }
+            written += branch.watches(watches.get_mut(written..)?)?;
+        }
+        for ret in &self.returns {
+            let branch = &ret.run;
             if branch.out.is_none() {
                 continue;
             }
@@ -1262,53 +1301,64 @@ impl GroupSlot {
             }
             return;
         }
-        let Self { branches, active, returns, direct, direct_delay, mix, gain, midi_scratch, .. } = self;
+        let Self { branches, active, returns, direct, direct_delay, mix, gain, midi_scratch, returns_started, .. } =
+            self;
         let Some(direct_span) = direct.get_mut(from * 2..to * 2) else { return };
-        direct_span.fill(0.0);
-        for ret in returns.iter_mut() {
-            if let Some(src) = ret.run.buffer.get_mut(from * 2..to * 2) {
-                src.fill(0.0);
-            }
-        }
-        // Align the pads, take each pad post-fader, sum them into the direct output and each
-        // return's input through its send.
-        for &index in active.iter() {
-            let Some(branch) = branches.get_mut(index) else { continue };
-            let BranchRun { buffer, delay, left, right, sends, .. } = branch;
-            let Some(span) = buffer.get_mut(from * 2..to * 2) else { continue };
-            delay.run(span);
-            for frame in 0..(to - from) {
-                let (gl, gr) = (left.next(), right.next());
-                let l = span[frame * 2] * gl;
-                let r = span[frame * 2 + 1] * gr;
-                span[frame * 2] = l;
-                span[frame * 2 + 1] = r;
-                if let Some(d) = direct_span.get_mut(frame * 2..frame * 2 + 2) {
-                    d[0] += l;
-                    d[1] += r;
-                }
-                for (return_index, ret) in returns.iter_mut().enumerate() {
-                    let Some(send) = sends.get_mut(return_index) else { continue };
-                    let amount = send.next();
-                    if amount == 0.0 {
-                        continue;
-                    }
-                    let at = (from + frame) * 2;
-                    if let Some(dst) = ret.run.buffer.get_mut(at..at + 2) {
-                        dst[0] += l * amount;
-                        dst[1] += r * amount;
-                    }
+        if !*returns_started {
+            direct_span.fill(0.0);
+            for ret in returns.iter_mut() {
+                if let Some(src) = ret.run.buffer.get_mut(from * 2..to * 2) {
+                    src.fill(0.0);
                 }
             }
+            // Align the pads, take each pad post-fader, sum them into the direct output and each
+            // return's input through its send.
+            for &index in active.iter() {
+                let Some(branch) = branches.get_mut(index) else { continue };
+                let BranchRun { buffer, delay, left, right, sends, .. } = branch;
+                let Some(span) = buffer.get_mut(from * 2..to * 2) else { continue };
+                delay.run(span);
+                for frame in 0..(to - from) {
+                    let (gl, gr) = (left.next(), right.next());
+                    let l = span[frame * 2] * gl;
+                    let r = span[frame * 2 + 1] * gr;
+                    span[frame * 2] = l;
+                    span[frame * 2 + 1] = r;
+                    if let Some(d) = direct_span.get_mut(frame * 2..frame * 2 + 2) {
+                        d[0] += l;
+                        d[1] += r;
+                    }
+                    for (return_index, ret) in returns.iter_mut().enumerate() {
+                        let Some(send) = sends.get_mut(return_index) else { continue };
+                        let amount = send.next();
+                        if amount == 0.0 {
+                            continue;
+                        }
+                        let at = (from + frame) * 2;
+                        if let Some(dst) = ret.run.buffer.get_mut(at..at + 2) {
+                            dst[0] += l * amount;
+                            dst[1] += r * amount;
+                        }
+                    }
+                }
+            }
+            // Each return chain starts over its input. A hosted plug-in there can leave it waiting;
+            // the group then waits like a branch and calls `finish` again once the answers arrive.
+            for ret in returns.iter_mut() {
+                ret.run.at = 0;
+                ret.run.out = None;
+                ret.run.caught_up = None;
+                ret.run.events.clear();
+                ret.run.advance(midi_scratch, run);
+            }
+            *returns_started = true;
         }
-        // Each return chain runs over its input, takes its own gain and mute, then waits for the
-        // longest return's latency to line up with the pads.
+        if returns.iter().any(|ret| ret.run.out.is_some()) {
+            return;
+        }
+        // Each return takes its own gain and mute, then waits for the longest return's latency to
+        // line up with the pads.
         for ret in returns.iter_mut() {
-            ret.run.at = 0;
-            ret.run.out = None;
-            ret.run.caught_up = None;
-            ret.run.events.clear();
-            ret.run.advance(midi_scratch, run);
             if let Some(span) = ret.run.buffer.get_mut(from * 2..to * 2) {
                 ret.run.delay.run(span);
                 for frame in 0..(to - from) {
@@ -1348,13 +1398,25 @@ pub(crate) struct PluginSlots<'a> {
     len: usize,
 }
 
-/// One list being walked: slots, or a group's branches.
+/// One list being walked: slots, or a group's branches and shared returns.
 enum Frame<'a> {
     Slots(std::slice::IterMut<'a, DeviceSlot>),
-    Branches(std::slice::IterMut<'a, BranchRun>),
+    Group { branches: std::slice::IterMut<'a, BranchRun>, returns: std::slice::IterMut<'a, ReturnRun> },
 }
 
-/// Lists walked at once at most: the chain's slots, then branches and slots for each group.
+/// What a frame yielded: a device slot to return, a group to descend into, or a branch/return
+/// whose slots are next.
+enum Step<'a> {
+    Plugin(&'a mut PluginSlot),
+    Group(&'a mut GroupSlot),
+    Branch(&'a mut BranchRun),
+    Return(&'a mut ReturnRun),
+    Continue,
+    Done,
+}
+
+/// Lists walked at once at most: the chain's slots, then a group and branch/return slots for
+/// each depth.
 const STACK: usize = 2 + 2 * suhina_model::MAX_DEVICE_GROUP_DEPTH;
 
 impl<'a> PluginSlots<'a> {
@@ -1379,16 +1441,30 @@ impl<'a> Iterator for PluginSlots<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let top = self.len.checked_sub(1)?;
-            let next = match self.stack.get_mut(top)?.as_mut()? {
-                Frame::Slots(slots) => slots.next().map(Ok),
-                Frame::Branches(branches) => branches.next().map(Err),
+            let step = match self.stack.get_mut(top)?.as_mut()? {
+                Frame::Slots(slots) => match slots.next() {
+                    Some(DeviceSlot::Plugin(plugin)) => Step::Plugin(plugin),
+                    Some(DeviceSlot::Group(group)) => Step::Group(group),
+                    Some(_) => Step::Continue,
+                    None => Step::Done,
+                },
+                Frame::Group { branches, returns } => match branches.next() {
+                    Some(branch) => Step::Branch(branch),
+                    None => match returns.next() {
+                        Some(ret) => Step::Return(ret),
+                        None => Step::Done,
+                    },
+                },
             };
-            match next {
-                Some(Ok(DeviceSlot::Plugin(plugin))) => return Some(plugin),
-                Some(Ok(DeviceSlot::Group(group))) => self.push(Frame::Branches(group.branches.iter_mut())),
-                Some(Ok(_)) => {}
-                Some(Err(branch)) => self.push(Frame::Slots(branch.slots.iter_mut())),
-                None => {
+            match step {
+                Step::Plugin(plugin) => return Some(plugin),
+                Step::Group(group) => {
+                    self.push(Frame::Group { branches: group.branches.iter_mut(), returns: group.returns.iter_mut() })
+                }
+                Step::Branch(branch) => self.push(Frame::Slots(branch.slots.iter_mut())),
+                Step::Return(ret) => self.push(Frame::Slots(ret.run.slots.iter_mut())),
+                Step::Continue => {}
+                Step::Done => {
                     if let Some(frame) = self.stack.get_mut(top) {
                         *frame = None;
                     }
@@ -1483,6 +1559,10 @@ impl BranchRun {
                         return;
                     }
                     group.finish(buffer, run);
+                    if group.is_waiting() {
+                        *out = Some(BranchOut::Group { slot: *at });
+                        return;
+                    }
                 }
                 DeviceSlot::Plugin(plugin) => {
                     let now = crate::clock::now();
@@ -1569,6 +1649,10 @@ impl BranchRun {
                     return;
                 }
                 group.finish(&mut self.buffer, run);
+                if group.is_waiting() {
+                    self.out = Some(out);
+                    return;
+                }
             }
             self.at = slot + 1;
             return;
@@ -1610,6 +1694,7 @@ impl BranchRun {
 fn wait_for_branches(
     branches: &mut [BranchRun],
     active: &[usize],
+    returns: &mut [ReturnRun],
     now: Instant,
     deadline: Option<Instant>,
     mut until: Instant,
@@ -1630,6 +1715,19 @@ fn wait_for_branches(
             until = until.min(limit);
         }
     }
+    for ret in returns.iter() {
+        let branch = &ret.run;
+        if branch.out.is_none() {
+            continue;
+        }
+        match watches.get_mut(watched..).and_then(|room| branch.watches(room)) {
+            Some(count) => watched += count,
+            None => all_watched = false,
+        }
+        if let Some(limit) = branch.limit(deadline) {
+            until = until.min(limit);
+        }
+    }
     if watched > 0 && all_watched {
         suhina_ipc::wait_any(watches.get(..watched).unwrap_or_default(), until);
         return;
@@ -1638,5 +1736,9 @@ fn wait_for_branches(
         && let Some(branch) = branches.get_mut(index)
     {
         branch.answered(until.min(now + ANSWER_SLICE), deadline);
+        return;
+    }
+    if let Some(ret) = returns.iter_mut().find(|ret| ret.run.out.is_some()) {
+        ret.run.answered(until.min(now + ANSWER_SLICE), deadline);
     }
 }

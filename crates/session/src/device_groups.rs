@@ -132,6 +132,30 @@ impl Session {
         let device = suhina_model::device_at(&channel.devices, path)?;
         Some(kind_of(self, device) == Kind::Instrument)
     }
+
+    /// Whether the device at `path` on `track` is a MIDI effect, or `None` when it is not there.
+    pub fn device_is_midi_effect(&self, track: suhina_model::TrackId, path: &[usize]) -> Option<bool> {
+        let channel = self.project.channel_of_track(track)?;
+        let device = suhina_model::device_at(&channel.devices, path)?;
+        Some(kind_of(self, device) == Kind::MidiEffect)
+    }
+}
+
+/// Whether `device` is a MIDI effect, from the model alone (no plug-in catalog needed).
+pub(crate) fn device_is_midi_effect(device: &Device) -> bool {
+    match &device.kind {
+        DeviceKind::Builtin(id) => suhina_device_registry::info(id).is_some_and(|info| info.role == Role::MidiEffect),
+        DeviceKind::Sd => {
+            crate::devices::sd_graph(device).is_ok_and(|graph| graph.role == suhina_device_sdk::DeviceRole::MidiEffect)
+        }
+        _ => false,
+    }
+}
+
+/// Where the first non-MIDI-effect device of a pad chain is: the pad's instrument slot when the
+/// chain has one, or its length for an empty chain (or a chain of MIDI effects only).
+pub(crate) fn pad_instrument_index(branch: &Branch) -> usize {
+    branch.devices.iter().take_while(|device| device_is_midi_effect(device)).count()
 }
 
 /// What a device is to the rules of a chain.
@@ -181,7 +205,10 @@ pub(crate) fn kind_of(session: &Session, device: &Device) -> Kind {
             if group.drum_kit {
                 return Kind::Instrument;
             }
-            let starts = group.branches.iter().filter_map(|b| b.devices.first());
+            let starts = group
+                .branches
+                .iter()
+                .filter_map(|b| b.devices.iter().find(|d| kind_of(session, d) != Kind::MidiEffect));
             if starts.into_iter().any(|d| kind_of(session, d) == Kind::Instrument) {
                 Kind::Instrument
             } else {
@@ -200,8 +227,9 @@ pub(crate) fn kind_of(session: &Session, device: &Device) -> Kind {
 
 /// Checks the rules of a chain (`docs/spec/device-groups.md` › Instruments in a group): on the
 /// track, MIDI effects first, then at most one instrument (a device or an instrument group),
-/// then effects; in a group, no MIDI effects, and either no instrument at all (an effect group)
-/// or an instrument first in every branch that is not empty and none after it.
+/// then effects; in a group, either no instrument at all and effects only (an effect group), or
+/// an instrument group whose branches lead with optional MIDI effects, then an instrument, then
+/// effects and no further instrument.
 pub(crate) fn check_chain(session: &Session, devices: &[Device], plays_notes: bool) -> Result<(), CommandError> {
     let kinds: Vec<Kind> = devices.iter().map(|d| kind_of(session, d)).collect();
     let midi = kinds.iter().take_while(|k| **k == Kind::MidiEffect).count();
@@ -272,20 +300,6 @@ fn check_group(session: &Session, group: &DeviceGroup) -> Result<(), CommandErro
                 return Err("a return holds effects only; instruments and MIDI effects stay on pads".into());
             }
         }
-        let hosted = suhina_model::walk_devices(&ret.devices).into_iter().any(|(_, device)| {
-            matches!(
-                device.kind,
-                DeviceKind::Clap { .. }
-                    | DeviceKind::Vst3 { .. }
-                    | DeviceKind::Vst2 { .. }
-                    | DeviceKind::Au { .. }
-                    | DeviceKind::Au3 { .. }
-                    | DeviceKind::Faust { .. }
-            )
-        });
-        if hosted {
-            return Err("a return holds built-in effects and .sd effects; plug-ins go on pads".into());
-        }
     }
     for branch in &group.branches {
         if branch.sends.len() > group.returns.len() {
@@ -295,24 +309,33 @@ fn check_group(session: &Session, group: &DeviceGroup) -> Result<(), CommandErro
             return Err("a pad's send must be from 0 to 1".into());
         }
     }
-    // A drum kit is an instrument group: a pad that holds a device starts with its instrument.
-    let mut instrument_group = group.drum_kit;
+    let instrument_group = group.drum_kit
+        || group.branches.iter().flat_map(|b| &b.devices).any(|device| kind_of(session, device) == Kind::Instrument);
     for branch in &group.branches {
-        for (index, device) in branch.devices.iter().enumerate() {
-            match kind_of(session, device) {
-                Kind::MidiEffect => return Err("a MIDI effect cannot go into a device group".into()),
-                Kind::Instrument if index > 0 => {
-                    return Err("in a device group an instrument goes first in its branch".into());
-                }
-                Kind::Instrument => instrument_group = true,
-                Kind::Effect => {}
-            }
+        let kinds: Vec<Kind> = branch.devices.iter().map(|device| kind_of(session, device)).collect();
+        let midi = kinds.iter().take_while(|kind| **kind == Kind::MidiEffect).count();
+        if kinds.iter().skip(midi).any(|kind| *kind == Kind::MidiEffect) {
+            return Err("MIDI effects go first in a branch's chain".into());
         }
-    }
-    if instrument_group
-        && group.branches.iter().filter_map(|b| b.devices.first()).any(|d| kind_of(session, d) != Kind::Instrument)
-    {
-        return Err("an instrument group has an instrument first in every branch that is not empty".into());
+        if !instrument_group {
+            if midi > 0 {
+                return Err("a MIDI effect goes in an instrument group".into());
+            }
+            continue;
+        }
+        let rest = &kinds[midi..];
+        if rest.is_empty() {
+            if !branch.devices.is_empty() {
+                return Err("an instrument goes after a branch's MIDI effects".into());
+            }
+            continue;
+        }
+        if rest[0] != Kind::Instrument {
+            return Err("an instrument group has an instrument first in every branch that is not empty".into());
+        }
+        if rest[1..].contains(&Kind::Instrument) {
+            return Err("in a device group an instrument goes first in its branch".into());
+        }
     }
     for inner in group
         .branches
@@ -714,18 +737,31 @@ fn fresh_sampler(key: u8) -> Device {
     sampler
 }
 
-/// A Sampler first on `pad` whose root was `old` follows the pad's new note `new`, so its sample
-/// keeps its pitch.
+/// Every Sampler in `devices` (inside nested groups too) whose root was `old` follows the pad's
+/// new note `new`, so its sample keeps its pitch.
+fn follow_note_devices(devices: &mut [Device], old: u8, new: u8) {
+    for device in devices {
+        match &mut device.kind {
+            DeviceKind::Builtin(id) if id == "sampler" => match device.params.iter_mut().find(|p| p.id == "root") {
+                Some(root) if root.value == f64::from(old) => root.value = f64::from(new),
+                None if old == 60 => device.params.push(DeviceParam::new("root", f64::from(new))),
+                _ => {}
+            },
+            DeviceKind::Group(group) if !group.drum_kit => {
+                for branch in &mut group.branches {
+                    follow_note_devices(&mut branch.devices, old, new);
+                }
+                for ret in &mut group.returns {
+                    follow_note_devices(&mut ret.devices, old, new);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn follow_pad_note(pad: &mut Branch, old: u8, new: u8) {
-    let Some(device) = pad.devices.first_mut() else { return };
-    if !matches!(&device.kind, DeviceKind::Builtin(id) if id == "sampler") {
-        return;
-    }
-    match device.params.iter_mut().find(|p| p.id == "root") {
-        Some(root) if root.value == f64::from(old) => root.value = f64::from(new),
-        None if old == 60 => device.params.push(DeviceParam::new("root", f64::from(new))),
-        _ => {}
-    }
+    follow_note_devices(&mut pad.devices, old, new);
 }
 
 /// `pad.setNote {track, device, pad, key}`: the one note the pad plays. A Sampler on the pad
@@ -744,6 +780,29 @@ pub(crate) fn pad_set_note(session: &mut Session, params: &Value) -> Result<Valu
         pad.key_high = key;
         follow_pad_note(pad, old, key);
         Ok(json!({ "pad": index, "key": key }))
+    })
+}
+
+/// `pad.setVelocityRange {track, device, pad, low, high}`: the velocity range the pad plays, from 1
+/// to 127.
+pub(crate) fn pad_set_velocity_range(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let low = Args::new(params).index("low", "from 1 to 127")?;
+    let high = Args::new(params).index("high", "from 1 to 127")?;
+    if !(1..=127).contains(&low) {
+        return Err("low must be from 1 to 127".into());
+    }
+    if !(1..=127).contains(&high) {
+        return Err("high must be from 1 to 127".into());
+    }
+    if high < low {
+        return Err("high must be at least low".into());
+    }
+    edit_group(session, params, |group| {
+        let index = pad_index(group, params)?;
+        let pad = group.branches.get_mut(index).ok_or("the pad is missing")?;
+        pad.velocity_low = low as u8;
+        pad.velocity_high = high as u8;
+        Ok(json!({ "pad": index, "velocity_low": low, "velocity_high": high }))
     })
 }
 
@@ -780,7 +839,7 @@ pub(crate) fn pad_set_out_note(session: &mut Session, params: &Value) -> Result<
 
 /// `pad.loadSample {track, device, pad, path}`: loads a sample into a pad's Sampler in one
 /// undo step. An empty pad first gets a Sampler with the pad's note as its root and one-shot
-/// playback; a pad whose first device is another instrument is refused.
+/// playback after any leading MIDI effects; a pad whose instrument is not a Sampler is refused.
 pub(crate) fn pad_load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
     let path = crate::files::absolute(Path::new(path));
@@ -793,21 +852,22 @@ pub(crate) fn pad_load_sample(session: &mut Session, params: &Value) -> Result<V
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let pad = group.branches.get_mut(index).ok_or("the pad is missing")?;
-        match pad.devices.first() {
+        let slot = pad_instrument_index(pad);
+        match pad.devices.get_mut(slot) {
             None => {
                 let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
                 sampler.params =
                     vec![DeviceParam::new("root", f64::from(pad.key_low)), DeviceParam::new("playback", 1.0)];
-                pad.devices.push(sampler);
+                pad.devices.insert(slot, sampler);
             }
             Some(first) if matches!(&first.kind, DeviceKind::Builtin(id) if id == "sampler") => {}
-            Some(_) => return Err("the pad's first device is not a Sampler".into()),
+            Some(_) => return Err("the pad's first instrument is not a Sampler".into()),
         }
-        let device = pad.devices.first_mut().ok_or("the pad has no device")?;
+        let device = pad.devices.get_mut(slot).ok_or("the pad has no device")?;
         let bpm = crate::devices::load_sampler_sample(device, &path, &audio, fallback);
         let mut at = group_path.clone();
         at.push(index);
-        at.push(0);
+        at.push(slot);
         Ok(json!({
             "track": track.0,
             "pad": index,
@@ -937,6 +997,54 @@ pub(crate) fn pad_copy(session: &mut Session, params: &Value) -> Result<Value, C
         }
         group.branches[to] = source;
         Ok(json!({ "pad": index, "to": to }))
+    })
+}
+
+/// `pad.layer {track, device, pad, to}`: moves the source pad's device chain into a nested
+/// instrument group on the destination pad, alongside the destination's chain. The destination
+/// pad keeps its key, velocity range, choke group, outgoing note, level, pan, mute, solo, name
+/// and sends, which apply to every layer; the source becomes an empty pad at its own index and
+/// default note.
+pub(crate) fn pad_layer(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    edit_group(session, params, |group| {
+        let index = pad_index(group, params)?;
+        let to = pad_destination(group, params)?;
+        if to == index {
+            return Err("a pad cannot layer onto itself".into());
+        }
+        let source = group.branches.get(index).ok_or("the pad is missing")?.clone();
+        if source.devices.is_empty() {
+            return Err("the source pad has no devices to layer".into());
+        }
+        let destination = group.branches.get(to).ok_or("the pad is missing")?.clone();
+        if destination.devices.is_empty() {
+            return Err("the destination pad is empty; move the chain there instead".into());
+        }
+        let mut source = source;
+        let old_key = source.key_low;
+        follow_pad_note(&mut source, old_key, destination.key_low);
+        let source_layer = Branch { devices: source.devices, ..Branch::new(source.name.clone()) };
+        let destination_devices = match destination.devices.as_slice() {
+            [device]
+                if device.name == "Layers"
+                    && device.as_group().is_some_and(|g| !g.drum_kit && g.returns.is_empty()) =>
+            {
+                let mut device = device.clone();
+                let layers = device.as_group_mut().ok_or("the pad's layer group is missing")?;
+                if layers.branches.len() >= MAX_BRANCHES {
+                    return Err(format!("a pad holds at most {MAX_BRANCHES} layers").into());
+                }
+                layers.branches.push(source_layer);
+                vec![device]
+            }
+            _ => {
+                let target_layer = Branch { devices: destination.devices, ..Branch::new(destination.name) };
+                vec![Device::group("Layers", DeviceGroup::with_branches(vec![target_layer, source_layer]))]
+            }
+        };
+        group.branches[to].devices = destination_devices;
+        group.branches[index] = Branch::pad(format!("Pad {}", index + 1), index as u8);
+        Ok(json!({ "pad": index, "to": to, "layered": true }))
     })
 }
 

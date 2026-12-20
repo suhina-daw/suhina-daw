@@ -9,6 +9,28 @@ use std::collections::HashMap;
 use super::*;
 use suhina_engine::model::DeviceId;
 
+/// Whether `device` is a MIDI effect, from the model alone (no session or plug-in catalog needed).
+fn model_midi_effect(device: &suhina_engine::model::Device) -> bool {
+    match &device.kind {
+        suhina_engine::model::DeviceKind::Builtin(id) => {
+            suhina_device_registry::info(id).is_some_and(|info| info.role == suhina_device_api::Role::MidiEffect)
+        }
+        suhina_engine::model::DeviceKind::Sd => device
+            .state
+            .as_deref()
+            .and_then(|state| std::str::from_utf8(state).ok())
+            .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok())
+            .is_some_and(|graph| graph.role == suhina_device_sdk::DeviceRole::MidiEffect),
+        _ => false,
+    }
+}
+
+/// The index of a pad chain's first non-MIDI device: its instrument slot, or its length when the
+/// chain is empty or holds MIDI effects only.
+fn pad_instrument_slot(branch: &suhina_engine::model::Branch) -> usize {
+    branch.devices.iter().take_while(|device| model_midi_effect(device)).count()
+}
+
 /// The kit and Sampler a pending drop targets. A decoded drop is applied only when these are
 /// still where the plan found them; replacing the kit while its samples decode must not load
 /// them into the replacement.
@@ -27,7 +49,8 @@ impl DropGuard {
         let kit = suhina_engine::model::device_at(&channel.devices, &[device])?;
         let group = kit.as_group()?;
         let branch = group.branches.get(pad)?;
-        let sampler = branch.devices.first().and_then(|first| {
+        let slot = pad_instrument_slot(branch);
+        let sampler = branch.devices.get(slot).and_then(|first| {
             matches!(&first.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "sampler").then_some(first.id)
         });
         if !branch.devices.is_empty() && sampler.is_none() {
@@ -62,7 +85,10 @@ impl DropGuard {
             return false;
         };
         match sampler {
-            Some(sampler) => branch.devices.first().is_some_and(|first| first.id == sampler),
+            Some(sampler) => {
+                let slot = pad_instrument_slot(branch);
+                branch.devices.get(slot).is_some_and(|first| first.id == sampler)
+            }
             None => branch.devices.is_empty(),
         }
     }
@@ -71,6 +97,7 @@ impl DropGuard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PadItemRole {
     Instrument,
+    MidiEffect,
     Effect,
 }
 
@@ -82,10 +109,10 @@ thread_local! {
 }
 
 fn device_role(id: &str) -> Option<PadItemRole> {
-    suhina_device_registry::info(id).and_then(|info| match info.role {
-        suhina_device_api::Role::Instrument => Some(PadItemRole::Instrument),
-        suhina_device_api::Role::Effect => Some(PadItemRole::Effect),
-        suhina_device_api::Role::MidiEffect => None,
+    suhina_device_registry::info(id).map(|info| match info.role {
+        suhina_device_api::Role::Instrument => PadItemRole::Instrument,
+        suhina_device_api::Role::Effect => PadItemRole::Effect,
+        suhina_device_api::Role::MidiEffect => PadItemRole::MidiEffect,
     })
 }
 
@@ -106,10 +133,10 @@ fn cached_file_role(path: &Path, read: impl FnOnce(&Path) -> Option<PadItemRole>
 }
 
 fn sd_role(path: &Path) -> Option<PadItemRole> {
-    suhina_device_sdk::DeviceGraph::read_file(path).ok().and_then(|graph| match graph.role {
-        suhina_device_sdk::DeviceRole::Instrument => Some(PadItemRole::Instrument),
-        suhina_device_sdk::DeviceRole::Effect => Some(PadItemRole::Effect),
-        suhina_device_sdk::DeviceRole::MidiEffect => None,
+    suhina_device_sdk::DeviceGraph::read_file(path).ok().map(|graph| match graph.role {
+        suhina_device_sdk::DeviceRole::Instrument => PadItemRole::Instrument,
+        suhina_device_sdk::DeviceRole::Effect => PadItemRole::Effect,
+        suhina_device_sdk::DeviceRole::MidiEffect => PadItemRole::MidiEffect,
     })
 }
 
@@ -759,10 +786,21 @@ impl App {
         match role? {
             PadItemRole::Instrument => (!branch.devices.is_empty() && !branch.is_unused_pad(pad))
                 .then(|| format!("Pad {} has a configured chain; clear it first", pad + 1)),
+            PadItemRole::MidiEffect => {
+                let slot = pad_instrument_slot(branch);
+                if branch.devices.is_empty()
+                    || !session.device_is_instrument(track, &[device, pad, slot]).unwrap_or(false)
+                {
+                    Some(format!("Add an instrument to Pad {} before a MIDI effect", pad + 1))
+                } else {
+                    None
+                }
+            }
             PadItemRole::Effect => {
+                let slot = pad_instrument_slot(branch);
                 if branch.devices.is_empty() {
                     Some(format!("Add an instrument to Pad {} before an effect", pad + 1))
-                } else if !session.device_is_instrument(track, &[device, pad, 0]).unwrap_or(false) {
+                } else if !session.device_is_instrument(track, &[device, pad, slot]).unwrap_or(false) {
                     Some(format!("Pad {} has no instrument for an effect", pad + 1))
                 } else {
                     None
@@ -1164,7 +1202,8 @@ impl App {
                     let Some(sample_path) = sample.path() else { break };
                     // A pad holding another instrument keeps it; a Sampler or an empty pad takes
                     // the sample in one command, so an empty-pad drop is one undo step.
-                    if branch.devices.first().is_some_and(
+                    let slot = pad_instrument_slot(branch);
+                    if branch.devices.get(slot).is_some_and(
                         |first| !matches!(&first.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "sampler"),
                     ) {
                         break;
@@ -1220,9 +1259,22 @@ impl App {
                     };
                     return Some(drop::DropPlan { commands: vec![(id, params)], samples: Vec::new(), label });
                 }
-                PadItemRole::Effect => {
+                PadItemRole::MidiEffect => {
+                    let slot = pad_instrument_slot(branch);
                     if branch.devices.is_empty()
-                        || !self.session()?.device_is_instrument(track, &[device, pad, 0]).unwrap_or(false)
+                        || !self.session()?.device_is_instrument(track, &[device, pad, slot]).unwrap_or(false)
+                    {
+                        return None;
+                    }
+                    params["track"] = json!(track.0);
+                    params["position"] = json!(format!("{device}/{pad}/{slot}"));
+                    let label = format!("Add {} to Pad {}", item.name, pad + 1);
+                    return Some(drop::DropPlan { commands: vec![(id, params)], samples: Vec::new(), label });
+                }
+                PadItemRole::Effect => {
+                    let slot = pad_instrument_slot(branch);
+                    if branch.devices.is_empty()
+                        || !self.session()?.device_is_instrument(track, &[device, pad, slot]).unwrap_or(false)
                     {
                         return None;
                     }

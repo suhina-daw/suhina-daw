@@ -101,7 +101,10 @@ pub fn group_preset_sample_files(path: &Path) -> Result<Vec<PathBuf>, CommandErr
 /// Keep that role on the loaded device so the kit can load without the plug-in.
 fn mark_missing_pad_instruments(device: &mut Device, session: &Session) {
     fn mark_branch(devices: &mut [Device], session: &Session) {
-        let Some(first) = devices.first_mut() else { return };
+        let Some(slot) = devices.iter().position(|device| !crate::device_groups::device_is_midi_effect(device)) else {
+            return;
+        };
+        let Some(first) = devices.get_mut(slot) else { return };
         if matches!(
             first.kind,
             DeviceKind::Clap { .. }

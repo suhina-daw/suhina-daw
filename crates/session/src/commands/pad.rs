@@ -9,9 +9,24 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "pad.setNote",
         label: "Set the note a drum kit's pad plays; a Sampler on the pad follows when its root was the old note",
-        params: &[TRACK, GROUP, PAD, param("key", ParamType::Integer, "the MIDI note, from 0 to 127")],
+        params: &[TRACK, GROUP, PAD, param("key", ParamType::Integer, "the MIDI note, from 0 to 127"), GESTURE],
         kind: CommandKind::EDIT,
         run: device_groups::pad_set_note,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "pad.setVelocityRange",
+        label: "Set the MIDI velocities a drum kit pad plays, from 1 to 127",
+        params: &[
+            TRACK,
+            GROUP,
+            PAD,
+            param("low", ParamType::Integer, "the lowest velocity, from 1 to 127"),
+            param("high", ParamType::Integer, "the highest velocity, from low to 127"),
+            GESTURE,
+        ],
+        kind: CommandKind::EDIT,
+        run: device_groups::pad_set_velocity_range,
         policy: Policy::DEFAULT,
     },
     CommandSpec {
@@ -87,6 +102,19 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         ],
         kind: CommandKind::EDIT,
         run: device_groups::pad_copy,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "pad.layer",
+        label: "Layer a drum kit pad's chain onto another pad in a nested instrument group in one undo step; the source becomes empty",
+        params: &[
+            TRACK,
+            GROUP,
+            PAD,
+            param("to", ParamType::Integer, "the pad to layer onto, from 0, as in track.devices"),
+        ],
+        kind: CommandKind::EDIT,
+        run: device_groups::pad_layer,
         policy: Policy::DEFAULT,
     },
     CommandSpec {

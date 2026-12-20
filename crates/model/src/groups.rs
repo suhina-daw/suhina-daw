@@ -536,20 +536,13 @@ pub fn walk_devices(devices: &[Device]) -> Vec<(Vec<usize>, &Device)> {
     out
 }
 
-/// Whether a device is one a drum kit's return must not hold: a hosted or marked instrument,
-/// or one of the built-in instruments and MIDI effects.
+/// Whether a device is one a drum kit's return must not hold: a marked instrument, one of the
+/// built-in instruments and MIDI effects, or a nested drum kit. Hosted effect plug-ins are
+/// effects unless their stored role says instrument.
 fn held_as_instrument(d: &Device) -> bool {
     d.instrument
-        || matches!(
-            d.kind,
-            DeviceKind::Clap { .. }
-                | DeviceKind::Vst3 { .. }
-                | DeviceKind::Vst2 { .. }
-                | DeviceKind::Au { .. }
-                | DeviceKind::Au3 { .. }
-                | DeviceKind::Faust { .. }
-        )
         || matches!(&d.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "fm-synth" | "instrument" | "subtractive" | "pitch"))
+        || matches!(&d.kind, DeviceKind::Group(group) if group.drum_kit)
 }
 
 /// Every problem with the device groups among `channel`'s `devices`, as validation errors.

@@ -3288,6 +3288,38 @@ fn a_multi_item_pad_drop_names_samples() {
 }
 
 #[test]
+fn a_midi_effect_drop_on_a_pad_goes_before_its_instrument() {
+    use crate::interaction::drop::{BrowserItem, DropTarget, ItemKind};
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let pitch =
+        BrowserItem { key: "device:pitch".into(), name: "Pitch".into(), kind: ItemKind::MidiEffect, plugin: false };
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 37 };
+    let plan = app.plan_drop(std::slice::from_ref(&pitch), target.clone(), false).unwrap();
+    assert_eq!(plan.label, "Add Pitch to Pad 38");
+    assert_eq!(plan.commands[0].0, "device.add");
+    assert_eq!(plan.commands[0].1["id"], "pitch");
+    assert_eq!(plan.commands[0].1["position"], "0/37/0");
+    app.drop_items(std::slice::from_ref(&pitch), target.clone(), false);
+    let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert_eq!(group.branches[37].devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Pitch", "Sampler"]);
+    // A second MIDI effect goes after the first, still before the instrument.
+    let plan = app.plan_drop(std::slice::from_ref(&pitch), target.clone(), false).unwrap();
+    assert_eq!(plan.commands[0].1["position"], "0/37/1");
+    // An empty pad needs an instrument first, and says so.
+    app.projects.session_mut(None).unwrap().execute("pad.clear", &json!({"track":1,"device":0,"pad":38})).unwrap();
+    let empty = DropTarget::Pad { track: TrackId(1), device: 0, pad: 38 };
+    assert!(app.plan_drop(std::slice::from_ref(&pitch), empty.clone(), false).is_none());
+    assert_eq!(
+        app.drop_refusal_label(std::slice::from_ref(&pitch), &empty).as_deref(),
+        Some("Add an instrument to Pad 39 before a MIDI effect")
+    );
+}
+
+#[test]
 fn preset_voices_files_and_sdk_instruments_drop_on_pad_targets() {
     use crate::interaction::drop::{BrowserItem, DropTarget, ItemKind};
     let dir = std::env::temp_dir().join(format!("suhina-ui-pad-roles-{}", std::process::id()));
@@ -3744,6 +3776,128 @@ fn follow_and_bank_sync_keep_a_visible_controller_hold_playing() {
     harness.ctx.data_mut(|d| d.insert_temp(scroll_id, 0usize));
     harness.run();
     assert!(live.held_pad_notes().is_empty(), "an actual bank change releases the hold");
+}
+
+#[test]
+fn option_dragging_a_pad_layers_it_and_clear_pad_menu_clears_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session.execute("device.add", &json!({"track":1,"position":"0/0/0","id":"fm-synth"})).unwrap();
+    session.execute("device.add", &json!({"track":1,"position":"0/2/0","id":"fm-synth"})).unwrap();
+    let before = session.project().clone();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_max_steps(20)
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let from = harness.get_by_label("Pad 1 C-2 (FM Synth)").rect().center();
+    let to = harness.get_by_label_contains("Pad 3 ").rect().center();
+    harness.hover_at(from);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(from + (to - from) * 0.5);
+    harness.run();
+    harness.hover_at(to);
+    harness.run();
+    harness.drop_at(to);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run();
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[0].devices.is_empty(), "the source pad is emptied");
+    let layers = group.branches[2].devices[0].as_group().expect("a nested Layers group");
+    assert_eq!(layers.branches.len(), 2);
+    assert_eq!(layers.branches[0].devices[0].name, "FM Synth");
+    assert_eq!(layers.branches[1].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[2].key_low, 2, "the destination keeps its key");
+    assert!(harness.query_by_label("Pad 3 D-2 (2 layers)").is_some(), "the pad shows its layer count");
+    // One undo step restores both pads.
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
+    let after_undo = harness.state().session().unwrap().project().clone();
+    assert_eq!(after_undo.channels[0].devices, before.channels[0].devices, "both pads restored");
+    assert_eq!(after_undo.tracks, before.tracks);
+    let mut expected = before;
+    expected.next_id = after_undo.next_id;
+    assert_eq!(after_undo, expected);
+    // A MIDI effect in front of the instrument does not hide the pad's sound.
+    harness
+        .state_mut()
+        .projects
+        .session_mut(None)
+        .unwrap()
+        .execute("device.add", &json!({"track":1,"id":"pitch","position":"0/2/0"}))
+        .unwrap();
+    harness.run();
+    assert!(harness.query_by_label("Pad 3 D-2 (FM Synth)").is_some());
+    // The pad menu edits the trigger note and velocity range, then clears the pad.
+    harness.get_by_label_contains("Pad 3 ").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Trigger note").is_some());
+    assert!(harness.query_by_label("Velocity range").is_some());
+    harness.get_by_label("Trigger note").hover();
+    harness.run();
+    click_slider_rail(&mut harness, "Note", 0.5);
+    let key = {
+        let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+        assert_ne!((group.branches[2].key_low, group.branches[2].key_high), (2, 2), "the trigger note moved");
+        assert_eq!(group.branches[2].key_low, group.branches[2].key_high);
+        group.branches[2].key_low
+    };
+    assert!((63..=65).contains(&key), "the slider set the key under the pointer: {key}");
+    harness.get_by_label_contains("Pad 3 ").click_secondary();
+    harness.run();
+    harness.get_by_label("Velocity range").hover();
+    harness.run();
+    click_slider_rail(&mut harness, "Low", 0.25);
+    let low = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().branches[2]
+        .velocity_low;
+    assert!((30..=35).contains(&low), "the Low slider set the velocity floor: {low}");
+    harness.get_by_label_contains("Pad 3 ").click_secondary();
+    harness.run();
+    harness.get_by_label("Velocity range").hover();
+    harness.run();
+    click_slider_rail(&mut harness, "High", 0.5);
+    let branch =
+        harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().branches[2].clone();
+    assert!(
+        branch.velocity_high < 127 && branch.velocity_high >= branch.velocity_low,
+        "{:?}",
+        (branch.velocity_low, branch.velocity_high)
+    );
+    harness.get_by_label_contains("Pad 3 ").click_secondary();
+    harness.run();
+    harness.get_by_label("Clear pad").click();
+    harness.run();
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[2].devices.is_empty(), "Clear pad removes the chain in one step");
+}
+
+/// Clicks a menu slider's rail at `along` (0 to 1) and runs the frame.
+fn click_slider_rail(harness: &mut egui_kittest::Harness<'_, App>, name: &str, along: f32) {
+    use egui_kittest::kittest::Queryable;
+    let rail = harness.get_by_label(name).rect();
+    let at = egui::pos2(rail.left() + 4.0 + along * (rail.width() - 8.0), rail.center().y);
+    harness.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.run();
+    harness.run();
 }
 
 #[test]

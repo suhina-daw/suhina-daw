@@ -1039,6 +1039,10 @@ impl Chain {
                         return true;
                     }
                     group.finish(buffer, &span);
+                    if group.is_waiting() {
+                        *waiting = Some(*stage);
+                        return true;
+                    }
                     *stage += 1;
                 }
                 DeviceSlot::MidiDevice(device) => {
@@ -1187,7 +1191,11 @@ impl Chain {
                 self.waiting = Some(index);
             } else {
                 group.finish(&mut self.buffer, &span);
-                self.stage = index + 1;
+                if group.is_waiting() {
+                    self.waiting = Some(index);
+                } else {
+                    self.stage = index + 1;
+                }
             }
             return;
         }

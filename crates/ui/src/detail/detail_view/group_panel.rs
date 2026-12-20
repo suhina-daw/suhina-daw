@@ -1169,6 +1169,7 @@ fn drum_pads(
     };
     let target_pad = drag.as_ref().and(pointer).and_then(pad_under);
     let copy = ui.input(|i| i.modifiers.command);
+    let layer = ui.input(|i| i.modifiers.alt);
     for row in first..(first + visible_rows) {
         for column in 0..columns {
             let index = row * DRUM_COLUMNS + column;
@@ -1180,10 +1181,17 @@ fn drum_pads(
                 ),
                 Vec2::new(cell_width, DRUM_PAD_ROW),
             );
-            let sound = match branch.devices.first() {
-                None => "Empty".to_string(),
+            let sound = match branch.devices.iter().find(|device| !device.midi_effect) {
+                None if branch.devices.is_empty() => "Empty".to_string(),
+                None => branch.devices.first().map(|device| device.name.clone()).unwrap_or_default(),
                 Some(first) if first.theme_id == "sampler" && !first.has_sample => "Drop a sample".to_string(),
-                Some(first) => first.name.rsplit(" · ").next().unwrap_or_default().to_string(),
+                Some(first) => match &first.group {
+                    Some(group) if first.name == "Layers" && !group.drum_kit => match group.branches.len() {
+                        1 => "1 layer".to_string(),
+                        count => format!("{count} layers"),
+                    },
+                    _ => first.name.rsplit(" · ").next().unwrap_or_default().to_string(),
+                },
             };
             let note = if branch.key_low == branch.key_high {
                 crate::interaction::key_name::key_name(branch.key_low)
@@ -1247,6 +1255,68 @@ fn drum_pads(
                     }
                 });
                 crate::kit::menu::separator(ui);
+                crate::kit::menu::submenu(ui, "Trigger note", branch.key_low != index as u8 || branch.key_high != index as u8, |ui| {
+                    let mut value = f32::from(branch.key_low);
+                    let response = crate::kit::menu::slider(ui, "Note", &mut value, 0.0..=127.0, 1.0, |v| {
+                        crate::interaction::key_name::key_name(v.round() as u8)
+                    });
+                    if response.changed() {
+                        actions.push(Action::new(
+                            "pad.setNote",
+                            json!({
+                                "track": track.0, "device": at, "pad": index,
+                                "key": value.round() as u8,
+                                "gesture": commands::gesture(format_args!("pad-note:{}:{at}:{index}", track.0)),
+                            }),
+                        ));
+                    }
+                });
+                crate::kit::menu::submenu(
+                    ui,
+                    "Velocity range",
+                    branch.velocity_low != 1 || branch.velocity_high != 127,
+                    |ui| {
+                        let mut low = f32::from(branch.velocity_low);
+                        let low_response = crate::kit::menu::slider(
+                            ui,
+                            "Low",
+                            &mut low,
+                            1.0..=f32::from(branch.velocity_high),
+                            1.0,
+                            |v| format!("{}", v.round()),
+                        );
+                        if low_response.changed() {
+                            actions.push(Action::new(
+                                "pad.setVelocityRange",
+                                json!({
+                                    "track": track.0, "device": at, "pad": index,
+                                    "low": low.round() as u8, "high": branch.velocity_high,
+                                    "gesture": commands::gesture(format_args!("pad-velocity-low:{}:{at}:{index}", track.0)),
+                                }),
+                            ));
+                        }
+                        let mut high = f32::from(branch.velocity_high);
+                        let high_response = crate::kit::menu::slider(
+                            ui,
+                            "High",
+                            &mut high,
+                            f32::from(branch.velocity_low)..=127.0,
+                            1.0,
+                            |v| format!("{}", v.round()),
+                        );
+                        if high_response.changed() {
+                            actions.push(Action::new(
+                                "pad.setVelocityRange",
+                                json!({
+                                    "track": track.0, "device": at, "pad": index,
+                                    "low": branch.velocity_low, "high": high.round() as u8,
+                                    "gesture": commands::gesture(format_args!("pad-velocity-high:{}:{at}:{index}", track.0)),
+                                }),
+                            ));
+                        }
+                    },
+                );
+                crate::kit::menu::separator(ui);
                 crate::kit::menu::submenu(ui, "Outgoing note", branch.out_note.is_some(), |ui| {
                     if crate::kit::menu::item(ui, "Same as trigger", branch.out_note.is_none()).clicked() {
                         actions.push(Action::new(
@@ -1277,6 +1347,10 @@ fn drum_pads(
                         "pad.beginSampleReplace",
                         json!({ "track": track.0, "device": at, "pad": index }),
                     ));
+                    ui.close();
+                }
+                if crate::kit::menu::entry(ui, "Clear pad", None, !branch.devices.is_empty()).clicked() {
+                    actions.push(Action::new("pad.clear", json!({ "track": track.0, "device": at, "pad": index })));
                     ui.close();
                 }
             });
@@ -1327,7 +1401,12 @@ fn drum_pads(
                 && target_pad == Some(index)
                 && index != drag.pad
             {
-                let allowed = !copy || branch.unused_pad || branch.empty_untouched_pad;
+                let allowed = if layer {
+                    group.branches.get(drag.pad).is_some_and(|source| !source.devices.is_empty())
+                        && !branch.devices.is_empty()
+                } else {
+                    !copy || branch.unused_pad || branch.empty_untouched_pad
+                };
                 painter.rect_stroke(
                     cell,
                     3.0,
@@ -1368,7 +1447,11 @@ fn drum_pads(
         {
             let untouched = branch.unused_pad || branch.empty_untouched_pad;
             let mut params = json!({ "track": track.0, "device": drag.device, "pad": drag.pad, "to": target });
-            let id = if copy {
+            let can_layer = group.branches.get(drag.pad).is_some_and(|source| !source.devices.is_empty())
+                && !branch.devices.is_empty();
+            let id = if layer {
+                can_layer.then_some("pad.layer")
+            } else if copy {
                 untouched.then_some("pad.copy")
             } else if untouched {
                 Some("pad.move")
@@ -1376,7 +1459,7 @@ fn drum_pads(
                 Some("pad.swap")
             };
             if let Some(id) = id {
-                if id != "pad.swap" {
+                if id != "pad.swap" && id != "pad.layer" {
                     params["destinationKey"] = json!(true);
                 }
                 actions.push(Action::new(id, params));

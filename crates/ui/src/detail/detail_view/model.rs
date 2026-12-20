@@ -41,6 +41,9 @@ pub struct DeviceBox {
     /// A built-in effect, instrument or MIDI effect: its values one preset saves
     /// (`device.savePreset`, [docs/spec/nam-amp-and-cab.md] › Presets).
     pub is_builtin: bool,
+    /// A MIDI effect (built-in or `.sd`): it changes notes before the pad's instrument and a pad
+    /// shows the instrument's sound after it.
+    pub midi_effect: bool,
     /// A Faust device: its `.dsp` source can be edited (`device.faustSource`).
     pub faust: bool,
     /// For a device group: its settings and branches.
@@ -992,11 +995,24 @@ pub(super) fn device_box(
         }
         _ => (Vec::new(), Vec::new(), Vec::new(), None),
     };
+    let midi_effect = match &d.kind {
+        DeviceKind::Builtin(id) => {
+            suhina_device_registry::info(id).is_some_and(|info| info.role == suhina_device_api::Role::MidiEffect)
+        }
+        DeviceKind::Sd => d
+            .state
+            .as_deref()
+            .and_then(|state| std::str::from_utf8(state).ok())
+            .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok())
+            .is_some_and(|graph| graph.role == suhina_device_sdk::DeviceRole::MidiEffect),
+        _ => false,
+    };
     DeviceBox {
         index: path.last().copied().unwrap_or(0),
         at: DeviceAt(path.to_vec()),
         id: d.id,
         is_builtin: matches!(d.kind, DeviceKind::Builtin(_)),
+        midi_effect,
         faust: matches!(d.kind, DeviceKind::Faust { .. }),
         group: d.as_group().map(|g| group_box(g, d, path, id, plugins)),
         name: device_display_name(d),

@@ -2087,6 +2087,7 @@ fn a_kit_preset_with_a_missing_instrument_plugin_in_a_pad_still_loads() {
         .map(|i| {
             let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
             if i == 0 {
+                pad.devices.push(Device::new("Pitch", DeviceKind::Builtin("pitch".into())));
                 pad.devices.push(plugin.clone());
             }
             pad
@@ -2103,6 +2104,7 @@ fn a_kit_preset_with_a_missing_instrument_plugin_in_a_pad_still_loads() {
     assert_eq!(loaded["missing_plugins"], json!(["Lost Synth"]));
     let channel = session.project().track(TrackId(track as u32)).and_then(|t| t.channel).unwrap();
     let group = session.project().channel(channel).unwrap().devices[0].as_group().unwrap();
-    assert!(group.branches[0].devices[0].instrument, "the missing first device keeps its instrument role");
+    assert_eq!(group.branches[0].devices[0].name, "Pitch", "the MIDI effect stays before the instrument");
+    assert!(group.branches[0].devices[1].instrument, "the missing instrument after a MIDI effect keeps its role");
     let _ = std::fs::remove_dir_all(&dir);
 }

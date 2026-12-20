@@ -1545,6 +1545,21 @@ fn a_drum_kit_survives_a_round_trip() {
         group.branches[1].velocity_low = 20;
         group.branches[1].velocity_high = 100;
         group.branches[2].key_high = 4;
+        group.branches[2].devices = vec![
+            Device::new("Pitch", DeviceKind::Builtin("pitch".into())),
+            Device::new("FM Synth", DeviceKind::Builtin("fm-synth".into())),
+        ];
+        let layers = DeviceGroup::with_branches(vec![
+            Branch {
+                devices: vec![Device::new("Sampler", DeviceKind::Builtin("sampler".into()))],
+                ..Branch::new("Pad 4")
+            },
+            Branch {
+                devices: vec![Device::new("FM Synth", DeviceKind::Builtin("fm-synth".into()))],
+                ..Branch::new("Pad 5")
+            },
+        ]);
+        group.branches[3].devices = vec![Device::group("Layers", layers)];
     }
     let mut channel = Channel::new(ChannelId(1), "Drums");
     channel.devices = vec![kit];
@@ -1562,6 +1577,10 @@ fn a_drum_kit_survives_a_round_trip() {
     assert_eq!(kind["branches"][0]["key_high"], serde_json::json!(0));
     assert_eq!(kind["branches"][0]["choke"], serde_json::Value::Null);
     assert_eq!(kind["branches"][1]["choke"], serde_json::json!(1));
+    assert_eq!(kind["branches"][2]["devices"][0]["name"], serde_json::json!("Pitch"));
+    assert_eq!(kind["branches"][2]["devices"][1]["name"], serde_json::json!("FM Synth"));
+    assert_eq!(kind["branches"][3]["devices"][0]["kind"]["type"], serde_json::json!("group"));
+    assert_eq!(kind["branches"][3]["devices"][0]["kind"]["branches"].as_array().unwrap().len(), 2);
     assert_eq!(from_json(&written), Ok(project));
 }
 
@@ -1656,6 +1675,40 @@ fn a_kit_preset_strips_sidechain_keys_and_refuses_instruments_in_returns() {
     channel.devices = vec![bad];
     let project = Project { channels: vec![channel], ..Project::default() };
     assert!(from_json(&to_json(&project)).is_err());
+}
+
+#[test]
+fn a_kit_return_accepts_an_effect_plugin_and_refuses_an_instrument_plugin() {
+    let pads: Vec<Branch> =
+        (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    let effect = Device::new("Verb", DeviceKind::Vst3 { id: "0123456789ABCDEF0123456789ABCDEF".into() });
+    if let Some(group) = kit.as_group_mut() {
+        group
+            .returns
+            .push(suhina_model::ReturnChain { devices: vec![effect], ..suhina_model::ReturnChain::new("Hall") });
+    }
+    let bytes = group_preset_json(&kit, "Verb Return").unwrap();
+    let read = read_group_preset(&bytes).unwrap().unwrap().device;
+    assert_eq!(read.as_group().unwrap().returns[0].devices[0].name, "Verb");
+    let mut channel = Channel::new(ChannelId(1), "Drums");
+    channel.devices = vec![kit];
+    let project = Project { channels: vec![channel], ..Project::default() };
+    assert!(from_json(&to_json(&project)).is_ok(), "a project round-trips an effect plug-in in a return");
+
+    let mut bad = Device::drum_kit(
+        "Kit",
+        (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect(),
+    );
+    let mut instrument = Device::new("Synth", DeviceKind::Clap { id: "com.example.synth".into() });
+    instrument.mark_external_instrument();
+    if let Some(group) = bad.as_group_mut() {
+        group
+            .returns
+            .push(suhina_model::ReturnChain { devices: vec![instrument], ..suhina_model::ReturnChain::new("Hall") });
+    }
+    let bytes = group_preset_json(&bad, "Bad Return").unwrap();
+    assert!(read_group_preset(&bytes).is_err(), "a return refuses an instrument plug-in");
 }
 
 #[test]
