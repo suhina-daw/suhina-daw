@@ -3164,7 +3164,7 @@ pub(crate) fn show_scaled(
                 scale: stretch.min_elem(),
                 ground: canvas_ground(canvas, &loaded, control.bounds),
             };
-            super::instrument_analysis::show(ui, bounds, look, (track, device), at, actions);
+            super::instrument_analysis::show(ui, bounds, look, track, at, actions);
             continue;
         }
         if matches!(control.widget, Some(Widget::SampleFile)) {
@@ -3174,7 +3174,7 @@ pub(crate) fn show_scaled(
                 scale: stretch.min_elem(),
                 ground: None,
             };
-            super::instrument_analysis::sample_file(ui, bounds, look, sample_source_id(track, device));
+            super::instrument_analysis::sample_file(ui, bounds, look, sample_source_id_at(track, &at.0));
             continue;
         }
         if matches!(control.widget, Some(Widget::DeviceSwitch)) {

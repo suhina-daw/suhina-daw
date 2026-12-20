@@ -188,14 +188,7 @@ pub(crate) fn sample_file(ui: &mut Ui, bounds: Rect, look: Look, source: Id) {
 /// Draw the reserved SDK sample-analysis region: at its right the root the analysis suggests,
 /// with Accept and Again, and fitting a model from the sample; a fitted model's result, while it
 /// waits for acceptance, over the whole region. Parameters remain in their usual SDK controls.
-pub(crate) fn show(
-    ui: &mut Ui,
-    bounds: Rect,
-    look: Look,
-    (track, device): (TrackId, usize),
-    at: &DeviceAt,
-    actions: &mut Vec<Action>,
-) {
+pub(crate) fn show(ui: &mut Ui, bounds: Rect, look: Look, track: TrackId, at: &DeviceAt, actions: &mut Vec<Action>) {
     let snapshot = ui.ctx().data(|data| data.get_temp::<Snapshot>(snapshot_id())).unwrap_or_default();
     let view =
         snapshot.view.as_ref().filter(|_| snapshot.target.as_ref().is_some_and(|(t, path)| *t == track && path == at));
@@ -203,7 +196,7 @@ pub(crate) fn show(
     let device_value = view.map_or_else(|| at.value(), |v| json!({"id":v.device.0}));
     let has_sample = ui
         .ctx()
-        .data(|data| data.get_temp::<String>(super::device_canvas::sample_source_id(track, device).with("name")))
+        .data(|data| data.get_temp::<String>(super::device_canvas::sample_source_id_at(track, &at.0).with("name")))
         .is_none_or(|name| !name.is_empty());
     let s = look.scale;
     let place =
