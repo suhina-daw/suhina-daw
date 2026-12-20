@@ -511,3 +511,65 @@ fn a_suhina_project_saves_a_dawproject_copy_beside_itself() {
     assert!(!session.has_unsaved_changes());
     let _clean = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_external_reference_is_found_beside_the_package_and_not_outside_it() {
+    use suhina_model::{
+        AudioRegion, Channel, ChannelId, ChannelRole, Clip, ClipContent, ContentId, ContentKinds, ContentLane,
+        LaneData, Project, Track, TrackId,
+    };
+
+    let dir = folder("external");
+    let outside = dir.join("outside.wav");
+    std::fs::write(&outside, b"not read").unwrap();
+    let package_dir = dir.join("package");
+    std::fs::create_dir_all(&package_dir).unwrap();
+    let region = |file: &str| {
+        LaneData::Audio(AudioRegion {
+            file: file.into(),
+            absolute_file: None,
+            sample_rate: Some(48_000),
+            channels: Some(2),
+            duration_seconds: Some(1.0),
+            stream: None,
+        })
+    };
+    let mut project = Project::default();
+    let mut master = Channel::new(ChannelId(1), "Main");
+    master.role = ChannelRole::Master;
+    project.channels.push(master);
+    project.channels.push(Channel::new(ChannelId(2), "Audio"));
+    project.tracks.push(Track {
+        content: ContentKinds { notes: false, audio: true },
+        channel: Some(ChannelId(2)),
+        ..Track::new(TrackId(1), "Audio")
+    });
+    let mut clips = Vec::new();
+    for (id, file) in [(1, "beside.wav"), (2, "../outside.wav")] {
+        project.contents.push(ClipContent {
+            id: ContentId(id),
+            name: file.into(),
+            length: 2.0,
+            lanes: vec![ContentLane { target: None, data: region(file) }].into(),
+            extensions: Default::default(),
+            scale: None,
+            linked: false,
+        });
+        clips.push(Clip::new(ContentId(id), 0.0, 2.0));
+    }
+    project.arrangement.lanes.push(suhina_model::ArrangementLane {
+        id: Default::default(),
+        name: String::new(),
+        track: Some(TrackId(1)),
+        clips,
+    });
+    // Neither file is there when the package is written, so both stay external references.
+    let file = package_dir.join("Out.dawproject");
+    suhina_dawproject::write_file(&file, &project, Some(&package_dir)).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(package_dir.join("beside.wav"), b"not read").unwrap();
+
+    let (opened, _) = Session::open(&file).unwrap_or_else(|e| panic!("{e}"));
+    let missing: Vec<String> = opened.missing_files().into_iter().map(|m| m.file).collect();
+    assert_eq!(missing, vec!["../outside.wav".to_string()], "only the file outside the package is missing");
+    let _clean = std::fs::remove_dir_all(&dir);
+}
