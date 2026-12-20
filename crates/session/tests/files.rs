@@ -2077,3 +2077,32 @@ fn a_kit_preset_reports_a_sample_path_that_is_not_a_file() {
     assert_eq!(loaded["missing"], json!([not_a_file.display().to_string()]));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_kit_preset_with_a_missing_instrument_plugin_in_a_pad_still_loads() {
+    let dir = temp_dir("kit-missing-instrument");
+    let mut plugin = Device::new("Lost Synth", DeviceKind::Vst3 { id: "0123456789abcdef0123456789abcdef".into() });
+    plugin.params.clear();
+    let pads = (0..MAX_DRUM_PADS)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            if i == 0 {
+                pad.devices.push(plugin.clone());
+            }
+            pad
+        })
+        .collect();
+    let preset = dir.join("Lost.drum-kit.preset.suhina");
+    let bytes = suhina_project_file::group_preset_json(&Device::drum_kit("Kit", pads), "Lost").unwrap();
+    std::fs::write(&preset, bytes).unwrap();
+    let mut session = Session::new(blank_project());
+    session.set_library_base(dir.clone());
+    let track = run(&mut session, "track.add", json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    let loaded =
+        run(&mut session, "device.add", json!({ "track": track, "preset": preset.display().to_string() })).unwrap();
+    assert_eq!(loaded["missing_plugins"], json!(["Lost Synth"]));
+    let channel = session.project().track(TrackId(track as u32)).and_then(|t| t.channel).unwrap();
+    let group = session.project().channel(channel).unwrap().devices[0].as_group().unwrap();
+    assert!(group.branches[0].devices[0].instrument, "the missing first device keeps its instrument role");
+    let _ = std::fs::remove_dir_all(&dir);
+}

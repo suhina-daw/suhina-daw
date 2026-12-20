@@ -536,6 +536,8 @@ pub enum Recent {
     /// The built-in device, plug-in, `.sd` or `.dsp` file, or preset the command added (`id`,
     /// `device`, `sd`, `faust`, `preset`).
     Device,
+    /// The default drum kit, which `device.addDrumKit` adds.
+    Kit,
     /// The `.sd` or `.dsp` file at `path`.
     SdFile,
     /// The plug-in named by `plugin`.

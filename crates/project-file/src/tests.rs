@@ -2766,3 +2766,23 @@ fn drum_kit_returns_and_sends_round_trip_and_old_kits_load_dry() {
     assert!(group.returns.is_empty());
     assert!(group.branches.iter().all(|b| b.sends.is_empty()));
 }
+
+#[test]
+fn a_missing_instrument_placeholder_is_refused_in_a_return() {
+    let pads: Vec<Branch> =
+        (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    let mut lost = Device::new("Lost", DeviceKind::Foreign { format: "flp".into(), id: "Lost".into() });
+    lost.mark_missing_instrument();
+    if let Some(group) = kit.as_group_mut() {
+        group
+            .returns
+            .push(suhina_model::ReturnChain { devices: vec![lost], ..suhina_model::ReturnChain::new("Return 1") });
+    }
+    let bytes = group_preset_json(&kit, "Bad Return").unwrap();
+    assert!(read_group_preset(&bytes).is_err(), "a return refuses a missing instrument placeholder");
+    let mut channel = Channel::new(ChannelId(1), "Drums");
+    channel.devices = vec![kit];
+    let project = Project { channels: vec![channel], ..Project::default() };
+    assert!(from_json(&to_json(&project)).is_err());
+}

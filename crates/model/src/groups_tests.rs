@@ -346,3 +346,33 @@ fn mappings_follow_their_devices_through_a_copy_and_new_ids() {
     assert_ne!(id_of(&devices[2]), id_of(&devices[1]));
     assert_eq!(project.validate(), Ok(()));
 }
+
+#[test]
+fn a_return_refuses_instruments_and_midi_effects() {
+    let returns = |devices: Vec<Device>| {
+        let mut kit = Device::drum_kit(
+            "Kit",
+            (0..MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect(),
+        );
+        if let Some(group) = kit.as_group_mut() {
+            group.returns.push(ReturnChain { devices, ..ReturnChain::new("Fx") });
+        }
+        errors(vec![kit])
+    };
+    assert_eq!(
+        returns(vec![builtin("sampler")]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
+    assert_eq!(
+        returns(vec![builtin("fm-synth")]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
+    assert_eq!(
+        returns(vec![builtin("pitch")]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
+    let mut lost = Device::new("Lost", DeviceKind::Foreign { format: "flp".into(), id: "Lost".into() });
+    lost.mark_missing_instrument();
+    assert_eq!(returns(vec![lost]), vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]);
+    assert_eq!(returns(vec![builtin("utility")]), vec![]);
+}

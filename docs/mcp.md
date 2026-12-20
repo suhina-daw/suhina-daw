@@ -461,10 +461,10 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   `device.loadSample` at the pad's path (`"0/1/0"` is the second pad's Sampler), or with
   `pad.loadSample {track, device, pad, path}`, which adds the Sampler on an empty pad and loads
   it in one undo step. `pad.clear {track, device, pad}` removes a pad's devices;
-  `pad.move {track, device, pad, to}`, `pad.copy {track, device, pad, to}` and
+  `pad.move {track, device, pad, to, destinationKey?}`, `pad.copy {track, device, pad, to, destinationKey?}` and
   `pad.swap {track, device, pad, to}` move, copy or swap its chain and settings (an untouched pad
-  is retuned to its key; configured pads are never overwritten by copy; a swap keeps each slot's
-  key). `pad.setOutNote {track, device, pad, note?}` sets an optional per-pad outgoing note
+  is retuned to its key, and `destinationKey` retunes onto a cleared pad too; configured pads are
+  never overwritten by copy; a swap keeps each slot's key). `pad.setOutNote {track, device, pad, note?}` sets an optional per-pad outgoing note
   (pass-through when omitted). Shared effect returns are managed with `pad.addReturn`,
   `pad.removeReturn`, `pad.renameReturn`, `pad.setReturnVolume`, `pad.setReturnMute` and
   `pad.setSend {track, device, pad, return, amount}` (up to four post-fader sends per pad); a

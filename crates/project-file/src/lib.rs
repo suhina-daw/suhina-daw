@@ -793,7 +793,7 @@ fn return_device_is_effect(device: &Device) -> bool {
                 && group.returns.is_empty()
                 && group.branches.iter().flat_map(|b| &b.devices).all(return_device_is_effect)
         }
-        DeviceKind::Foreign { .. } => true,
+        DeviceKind::Foreign { .. } => !device.instrument,
         DeviceKind::Faust { .. }
         | DeviceKind::Clap { .. }
         | DeviceKind::Vst3 { .. }

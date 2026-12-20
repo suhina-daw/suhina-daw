@@ -3,6 +3,7 @@
 
 //! Device groups through the commands (docs/spec/device-groups.md › Commands): device paths,
 //! grouping, ungrouping, moving, duplicating, branches, the instrument rules and undo.
+#![allow(clippy::unwrap_used, clippy::panic)] // test helpers outside #[test] functions and fixtures
 
 use serde_json::json;
 use suhina_model::*;
@@ -1145,4 +1146,165 @@ impl ProjectBranches for Project {
     fn branches_at(&self, index: usize) -> Branch {
         self.channels[0].devices[index].as_group().unwrap().branches[0].clone()
     }
+}
+
+#[test]
+fn moving_and_copying_to_a_slot_can_take_its_key_and_protects_configured_empty_pads() {
+    let folder = std::env::temp_dir().join(format!("suhina-pad-slot-key-{}", std::process::id()));
+    let file = sample_wav(&folder, "kick.wav");
+    let mut session = Session::new(project(true));
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 0, "path": file })).unwrap();
+    // A round trip through an untouched pad restores slot 0's key and the Sampler root.
+    run(&mut session, "pad.move", json!({ "track": 1, "device": 0, "pad": 0, "to": 2, "destinationKey": true }))
+        .unwrap();
+    let group = devices(&session)[0].as_group().unwrap().clone();
+    assert_eq!(
+        (
+            group.branches[2].key_low,
+            group.branches[2].devices[0].params.iter().find(|p| p.id == "root").map(|p| p.value)
+        ),
+        (2, Some(2.0))
+    );
+    run(&mut session, "pad.move", json!({ "track": 1, "device": 0, "pad": 2, "to": 0, "destinationKey": true }))
+        .unwrap();
+    let group = devices(&session)[0].as_group().unwrap().clone();
+    assert_eq!(
+        (
+            group.branches[0].key_low,
+            group.branches[0].devices[0].params.iter().find(|p| p.id == "root").map(|p| p.value)
+        ),
+        (0, Some(0.0))
+    );
+    assert!(group.branches[2].is_empty_untouched_pad(2));
+    // A copy takes the destination slot's key too; the source stays.
+    run(&mut session, "pad.copy", json!({ "track": 1, "device": 0, "pad": 0, "to": 3, "destinationKey": true }))
+        .unwrap();
+    let group = devices(&session)[0].as_group().unwrap().clone();
+    assert_eq!(
+        (
+            group.branches[3].key_low,
+            group.branches[3].devices[0].params.iter().find(|p| p.id == "root").map(|p| p.value)
+        ),
+        (3, Some(3.0))
+    );
+    assert_eq!(
+        (
+            group.branches[0].key_low,
+            group.branches[0].devices[0].params.iter().find(|p| p.id == "root").map(|p| p.value)
+        ),
+        (0, Some(0.0))
+    );
+    std::fs::remove_file(&file).unwrap();
+    // A cleared pad keeps the original command's contract: its source key travels.
+    run(&mut session, "pad.clear", json!({ "track": 1, "device": 0, "pad": 5 })).unwrap();
+    run(&mut session, "pad.move", json!({ "track": 1, "device": 0, "pad": 3, "to": 5 })).unwrap();
+    let group = devices(&session)[0].as_group().unwrap().clone();
+    assert_eq!(group.branches[5].key_low, 3, "without destinationKey the moved pad keeps its key");
+    // A cleared pad with edited settings is configured: copy and move refuse it rather than
+    // overwrite the edits.
+    run(&mut session, "pad.clear", json!({ "track": 1, "device": 0, "pad": 4 })).unwrap();
+    run(&mut session, "branch.rename", json!({ "track": 1, "device": 0, "branch": 4, "name": "Edited" })).unwrap();
+    let before = session.project().clone();
+    assert!(
+        run(&mut session, "pad.copy", json!({ "track": 1, "device": 0, "pad": 0, "to": 4 })).is_err(),
+        "a configured empty destination refuses a copy"
+    );
+    assert!(
+        run(&mut session, "pad.move", json!({ "track": 1, "device": 0, "pad": 0, "to": 4 })).is_err(),
+        "a configured empty destination refuses a move"
+    );
+    assert_eq!(session.project(), &before);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+fn render_session(session: &mut Session) -> suhina_engine::Renderer {
+    let mut renderer = suhina_engine::Renderer::stopped(
+        session.project(),
+        &suhina_engine::AudioPool::default(),
+        48_000,
+        suhina_session::devices(),
+    )
+    .unwrap_or_else(|e| panic!("renderer: {e:?}"));
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    renderer
+}
+
+fn rendered_peak(renderer: &mut suhina_engine::Renderer, blocks_count: usize) -> f32 {
+    let mut peak = 0.0f32;
+    let mut block = vec![0.0f32; 512 * 2];
+    for _ in 0..blocks_count {
+        block.fill(0.0);
+        renderer.process(&mut block);
+        peak = peak.max(block.iter().fold(0.0f32, |m, s| m.max(s.abs())));
+    }
+    peak
+}
+
+#[test]
+fn a_replacement_preview_drop_auditions_while_stopped_and_a_failed_one_stays_silent() {
+    let folder = std::env::temp_dir().join(format!("suhina-audition-drop-{}", std::process::id()));
+    let candidate = sample_wav(&folder, "candidate.wav");
+    let mut session = Session::new(project(true));
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    let mut renderer = render_session(&mut session);
+    let started = run(&mut session, "pad.beginSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).unwrap();
+    run(
+        &mut session,
+        "pad.previewSample",
+        json!({ "track": 1, "device": 0, "pad": 0, "path": candidate.display().to_string(), "token": started["token"] }),
+    )
+    .unwrap();
+    assert!(rendered_peak(&mut renderer, 5) > 0.001, "the previewed candidate sounds while the transport is stopped");
+
+    // A failed or stale candidate starts no audition and leaves the output silent.
+    let mut other = Session::new(project(true));
+    run(&mut other, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    let mut other_renderer = render_session(&mut other);
+    let started = run(&mut other, "pad.beginSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).unwrap();
+    assert!(
+        run(
+            &mut other,
+            "pad.previewSample",
+            json!({ "track": 1, "device": 0, "pad": 0, "path": folder.join("missing.wav").display().to_string(), "token": started["token"] }),
+        )
+        .is_err()
+    );
+    assert!(rendered_peak(&mut other_renderer, 5) < 1e-6);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn rejecting_a_changed_audition_target_removes_its_preview_from_playback() {
+    let folder = std::env::temp_dir().join(format!("suhina-audition-stale-{}", std::process::id()));
+    let candidate = sample_wav(&folder, "candidate.wav");
+    let mut session = Session::new(project(true));
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    let mut renderer = render_session(&mut session);
+    let started = run(&mut session, "pad.beginSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).unwrap();
+    run(
+        &mut session,
+        "pad.previewSample",
+        json!({ "track": 1, "device": 0, "pad": 0, "path": candidate.display().to_string(), "token": started["token"] }),
+    )
+    .unwrap();
+    // Let the audition's bounded preview note and short sample finish.
+    let _ = rendered_peak(&mut renderer, 25);
+    // A live mixer edit changes the pad branch while the preview overlay remains in playback.
+    run(&mut session, "branch.setPan", json!({ "track": 1, "device": 0, "branch": 0, "pan": 0.25 })).unwrap();
+    assert!(
+        run(&mut session, "pad.acceptSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).is_err(),
+        "the changed pad makes the audition stale"
+    );
+    assert!(session.sample_replacement().is_none());
+    assert_eq!(
+        session.project().channels[0].devices[0].as_group().unwrap().branches[0].pan,
+        0.25,
+        "the pan edit stays"
+    );
+    let _ = rendered_peak(&mut renderer, 2);
+    // Triggering the (originally silent) pad now plays the project, not the rejected candidate.
+    run(&mut session, "preview.noteOn", json!({ "track": 1, "key": 0, "velocity": 100, "length": 0.5 })).unwrap();
+    assert!(rendered_peak(&mut renderer, 8) < 1e-6, "the rejected preview is no longer heard");
+    let _ = std::fs::remove_dir_all(&folder);
 }

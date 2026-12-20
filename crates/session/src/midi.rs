@@ -464,7 +464,8 @@ fn map_pad_controller(routing: &mut Routing, source: LiveSource, event: LiveEven
             (LiveEvent::NoteOff { key: mapped }, Some(mapped))
         }
         LiveEvent::AllNotesOff => {
-            routing.pad_held.clear();
+            // Only this source's notes are let go; other ports and channels keep their hold.
+            routing.pad_held.retain(|&(held, _, _)| held != source);
             (event, None)
         }
         _ => (event, None),
@@ -496,6 +497,25 @@ fn release_pad_notes_matching(routing: &mut Routing, release: impl Fn(LiveSource
             let _ = sender.send_from(source, event);
         }
     }
+}
+
+/// The port ids whose ordinary live connections close in this sync: ports that vanished,
+/// re-enumerated, were turned off, or were taken over by a running program.
+fn lost_pad_ports<'a>(
+    open: impl Iterator<Item = &'a str>,
+    port_names: &[String],
+    off: &BTreeSet<String>,
+    stale: &BTreeSet<String>,
+    taken: &BTreeSet<String>,
+) -> Vec<u64> {
+    open.filter(|name| {
+        !port_names.iter().any(|port| port == *name)
+            || off.contains(*name)
+            || stale.contains(*name)
+            || taken.contains(*name)
+    })
+    .map(suhina_engine::port_id)
+    .collect()
 }
 
 /// Finishes the capture buffer `next` replaces, when it is another one: its held keys and pedals
@@ -644,19 +664,7 @@ impl MidiInputs {
             .filter(|(p, id)| self.out_ids.get(p).is_some_and(|held| held != id))
             .map(|(p, _)| p.clone())
             .collect();
-        // A MIDI input port that vanished, re-enumerated or was turned off drops the mapped
-        // controller notes it held, so a disconnected pad controller cannot leave a note
-        // sounding (#1901); notes held on unaffected ports keep sounding.
         let stale: BTreeSet<String> = returned.union(&renumbered).cloned().collect();
-        let lost: Vec<u64> = self
-            .open
-            .iter()
-            .filter(|(name, _)| !port_names.contains(name) || self.off.contains(name) || stale.contains(name))
-            .map(|(name, _)| suhina_engine::port_id(name))
-            .collect();
-        if !lost.is_empty() {
-            self.input.release_pad_notes_for(&lost);
-        }
         // The tracks' output ports follow the ports there are; one that came back or
         // re-enumerated is opened again.
         let reopened: Vec<String> = returned_outs.union(&renumbered_outs).cloned().collect();
@@ -678,6 +686,16 @@ impl MidiInputs {
             taken.extend(inputs.iter().cloned());
             taken.extend(outs.iter().cloned());
             matched.push((claim.id, inputs, outs));
+        }
+        // A MIDI input port that vanished, re-enumerated, was turned off or was taken by a
+        // running program drops the mapped controller notes it held, so a disconnected pad
+        // controller cannot leave a note sounding (#1901); notes held on unaffected ports keep
+        // sounding. A claimed port closes its ordinary connection below and its program does not
+        // feed this live input.
+        let lost =
+            lost_pad_ports(self.open.iter().map(|(name, _)| name.as_str()), &port_names, &self.off, &stale, &taken);
+        if !lost.is_empty() {
+            self.input.release_pad_notes_for(&lost);
         }
         let mut notices = track_notices;
         // A returned or re-enumerated port's stale entries go first: its old connection died

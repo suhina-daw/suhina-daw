@@ -96,6 +96,38 @@ pub fn group_preset_sample_files(path: &Path) -> Result<Vec<PathBuf>, CommandErr
     Ok(files)
 }
 
+/// A missing plug-in at the start of a pad (or of an instrument-leading group inside one) was
+/// an instrument when the preset was saved: the pad's chain rule requires an instrument first.
+/// Keep that role on the loaded device so the kit can load without the plug-in.
+fn mark_missing_pad_instruments(device: &mut Device, session: &Session) {
+    fn mark_branch(devices: &mut [Device], session: &Session) {
+        let Some(first) = devices.first_mut() else { return };
+        if matches!(
+            first.kind,
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
+        ) {
+            let installed =
+                session.plugins.env().is_some_and(|env| crate::plugins::device_plugin(&env.catalog, first).is_some());
+            if !installed {
+                first.instrument = true;
+            }
+        } else if let Some(group) = first.as_group_mut() {
+            for branch in &mut group.branches {
+                mark_branch(&mut branch.devices, session);
+            }
+        }
+    }
+    if let Some(group) = device.as_group_mut() {
+        for branch in &mut group.branches {
+            mark_branch(&mut branch.devices, session);
+        }
+    }
+}
+
 impl Session {
     /// The files a drum kit preset's file-backed built-in devices read (a NAM model or a cab
     /// IR), resolved as [`Session::sync_device_files`] resolves them: a library-relative path
@@ -148,6 +180,14 @@ pub(crate) fn save(session: &mut Session, params: &Value) -> Result<Value, Comma
     // relative to itself still opens from another project ([`Session::loaded_path`]).
     let mut saved = device.copied();
     suhina_model::visit_devices_mut(std::slice::from_mut(&mut saved), &mut |inner| {
+        // Keep a hosted instrument's role in the preset even when the open project did not
+        // record it, so loading on a machine without the plug-in still knows it is an instrument.
+        if session.plugins.env().is_some_and(|env| {
+            crate::plugins::device_plugin(&env.catalog, inner)
+                .is_some_and(|(found, _)| crate::is_instrument(found.plugin))
+        }) {
+            inner.instrument = true;
+        }
         // A key names a channel of the source project; it does not travel between projects.
         // Leaving it in would make the saved kit fail to load elsewhere.
         inner.inputs.clear();
@@ -209,6 +249,7 @@ pub(crate) fn add(
     let suhina_project_file::GroupPreset { name: preset_name, mut device } = preset;
     let name = device.name.clone();
     device = device.copied();
+    mark_missing_pad_instruments(&mut device, session);
     let missing = resolve_samples(session, &mut device);
     let (at, replaced) = device_groups::insert_instrument(session, params, device.clone())?;
     let mut missing_plugins: Vec<String> = suhina_model::walk_devices(std::slice::from_ref(&device))

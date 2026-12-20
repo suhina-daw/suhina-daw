@@ -187,3 +187,30 @@ fn an_output_that_could_not_be_opened_is_not_listed_open() {
     assert_eq!(listed[0]["sent"], serde_json::json!(true));
     assert_eq!(listed[0]["open"], serde_json::json!(false));
 }
+
+#[test]
+fn all_notes_off_from_one_source_keeps_another_sources_mapped_pad_held() {
+    let input = LiveInput::default();
+    let bank: [u8; 16] = std::array::from_fn(|i| i as u8);
+    input.set_pad_bank(Some(bank));
+    let pads = LiveSource { port: suhina_engine::port_id("Pads"), channel: 0 };
+    let keys = LiveSource { port: suhina_engine::port_id("Keys"), channel: 0 };
+    input.send_from(pads, LiveEvent::NoteOn { key: 36, velocity: 0.5 });
+    input.send_from(keys, LiveEvent::NoteOn { key: 40, velocity: 0.5 });
+    assert_eq!(input.held_pad_notes(), [0, 4]);
+    input.send_from(keys, LiveEvent::AllNotesOff);
+    assert_eq!(input.held_pad_notes(), [0], "only the source that sent AllNotesOff lets go");
+    input.set_pad_bank(None);
+    assert!(input.held_pad_notes().is_empty(), "the other source's held pad still releases on bank change");
+}
+
+#[test]
+fn a_port_claimed_by_a_program_is_released_from_the_live_pad_mapping() {
+    let ports = vec!["Pads".to_string(), "Keys".to_string()];
+    let off = BTreeSet::new();
+    let stale = BTreeSet::new();
+    let taken: BTreeSet<String> = ["Pads".to_string()].into_iter().collect();
+    let lost = lost_pad_ports(["Pads", "Keys"].into_iter(), &ports, &off, &stale, &taken);
+    assert_eq!(lost, [suhina_engine::port_id("Pads")], "only the claimed port closes its live connection");
+    assert!(lost_pad_ports(["Keys"].into_iter(), &ports, &off, &stale, &taken).is_empty());
+}

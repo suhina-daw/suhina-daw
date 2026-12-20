@@ -3869,7 +3869,7 @@ impl App {
         // overwritten by the previous project's pick nor mistaken for this frame's click.
         self.follow_active(ui.ctx());
         self.publish_sample_replacement(ui.ctx());
-        self.sync_pad_controller(ui.ctx());
+        self.sync_pad_controller(ui.ctx(), false);
         self.follow_midi_pads(ui.ctx());
         self.frame_trace.mark("follow project");
         // A selection a command from the CLI, MCP or a surface program made moves the window:
@@ -4810,7 +4810,7 @@ impl App {
             self.system_drag(ui, items, dropped);
         }
         self.frame_trace.mark("views");
-        self.sync_pad_controller(ui.ctx());
+        self.sync_pad_controller(ui.ctx(), true);
         self.carry_clip(ui);
         suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
         self.frame_trace.mark("drags");

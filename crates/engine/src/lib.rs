@@ -1343,6 +1343,13 @@ impl Renderer {
         self.graph.chains.iter().map(Chain::processed_group_branches).sum()
     }
 
+    /// How many active branches preparation visited, for deterministic tests of empty pads
+    /// being skipped by block preparation as well as processing.
+    #[cfg(test)]
+    pub(crate) fn visited_group_branches(&self) -> u64 {
+        self.graph.chains.iter().map(Chain::visited_group_branches).sum()
+    }
+
     /// The blocks this render's plug-ins did not answer in time (offline, past
     /// [`OFFLINE_TIMEOUT`]): what a mixdown's file would otherwise wait whole timeouts for.
     /// Never allocates.
@@ -1355,15 +1362,15 @@ impl Renderer {
     fn publish_plugin_misses(&mut self) {
         let (mut total, mut blocked, mut worst) = (0u64, 0u64, (0u64, 0u64));
         let mut worst_trip = 0u32;
-        for chain in &mut self.graph.chains {
-            for slot in chain.plugin_slots() {
+        for chain in &self.graph.chains {
+            chain.visit_plugins(&mut |slot| {
                 total += slot.missed;
                 blocked += slot.busy;
                 worst_trip = worst_trip.max(slot.longest_us);
                 if slot.missed > worst.1 {
                     worst = (slot.key, slot.missed);
                 }
-            }
+            });
         }
         // Blocks a chain came back from a render worker late (ADR 0038 › 3), and the track that
         // missed most.

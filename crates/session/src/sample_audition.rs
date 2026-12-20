@@ -163,7 +163,11 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
             return Err("the sample replacement targets another pad".into());
         }
         if !target_is_original(session, a) {
+            let audible = a.path.is_some();
             session.sample_audition = None;
+            if audible {
+                session.update_player(None)?;
+            }
             return Err("the pad changed while the sample was being prepared; nothing was replaced".into());
         }
         (a.token, a.track, a.kit, a.pad)
@@ -179,7 +183,11 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
         return Err("the sample preview is stale: the replacement changed while the file decoded".into());
     }
     if !target_is_original(session, &audition) {
+        let audible = audition.path.is_some();
         session.sample_audition = None;
+        if audible {
+            session.update_player(None)?;
+        }
         return Err("the pad changed while the sample was being prepared; nothing was replaced".into());
     }
     let mut branch = audition.original.clone();
@@ -201,6 +209,14 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
     audition.path = Some(path.clone());
     session.sample_audition = Some(audition);
     session.update_player(None)?;
+    let audition = session.sample_audition.as_ref().map(|audition| {
+        let branch = &audition.current;
+        let midi = 100u8.max(branch.velocity_low).min(branch.velocity_high);
+        (audition.track, branch.key_low, midi)
+    });
+    if let Some((track, key, midi)) = audition {
+        let _ = crate::preview::audition_note(session, track, key, midi, 0.5);
+    }
     Ok(json!({
         "path": path.display().to_string(),
         "frames": audio.frames(),
@@ -225,7 +241,11 @@ pub(crate) fn accept(session: &mut Session, params: &Value) -> Result<Value, Com
         return Err("the sample replacement targets another pad".into());
     }
     if !target_is_original(session, &audition) {
+        let audible = audition.path.is_some();
         session.sample_audition = None;
+        if audible {
+            session.update_player(None)?;
+        }
         return Err("the pad changed while the sample was being auditioned; nothing was accepted".into());
     }
     let Some(path) = audition.path.clone() else {

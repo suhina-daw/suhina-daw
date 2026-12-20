@@ -21,6 +21,8 @@
 //! most 2 s). Each branch is delayed by what it lacks of the group's, the dry signal by the
 //! group's, so all of them line up, and the group reports its latency to the chain it is in.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::time::Instant;
 
 use suhina_device_api::{NoteEvent, ProcessContext, Role};
@@ -167,13 +169,14 @@ impl Default for HeldOut {
 
 impl HeldOut {
     fn record(&mut self, incoming: u8, outgoing: u8) {
-        if self.entries[..self.len].contains(&(incoming, outgoing)) {
-            return;
-        }
         if let Some(slot) = self.entries.get_mut(self.len) {
             *slot = (incoming, outgoing);
             self.len += 1;
         }
+    }
+
+    fn holds_outgoing(&self, outgoing: u8) -> bool {
+        self.entries[..self.len].iter().any(|&(_, held)| held == outgoing)
     }
 
     fn take(&mut self, incoming: u8) -> Option<u8> {
@@ -235,12 +238,14 @@ pub(crate) fn route_events(
                 }
             }
             NoteEvent::Off { key, velocity } => {
-                let outgoing = held.take(key).unwrap_or_else(|| zone.out_note.unwrap_or(key));
-                push_marked(out, frame, NoteEvent::Off { key: outgoing, velocity }, marker);
+                if let Some(outgoing) = release_key(zone, held, key) {
+                    push_marked(out, frame, NoteEvent::Off { key: outgoing, velocity }, marker);
+                }
             }
             NoteEvent::On { key, velocity } if velocity <= 0.0 => {
-                let outgoing = held.take(key).unwrap_or_else(|| zone.out_note.unwrap_or(key));
-                push_marked(out, frame, NoteEvent::Off { key: outgoing, velocity: 0.0 }, marker);
+                if let Some(outgoing) = release_key(zone, held, key) {
+                    push_marked(out, frame, NoteEvent::Off { key: outgoing, velocity: 0.0 }, marker);
+                }
             }
             NoteEvent::AllNotesOff => {
                 held.clear();
@@ -251,6 +256,20 @@ pub(crate) fn route_events(
             }
         }
     }
+}
+
+/// The outgoing pitch a release for `key` takes: the pitch its held trigger started, or the
+/// branch's fallback for a key this pad plays but never recorded. An unrelated key does not
+/// release an active mapped pitch.
+fn release_key(zone: Zone, held: &mut HeldOut, key: u8) -> Option<u8> {
+    if let Some(outgoing) = held.take(key) {
+        return Some(outgoing);
+    }
+    if key < zone.key_low || key > zone.key_high {
+        return None;
+    }
+    let fallback = zone.out_note.unwrap_or(key);
+    (!held.holds_outgoing(fallback)).then_some(fallback)
 }
 
 /// Pushes `event` for `zone`, with the [`NoteEvent::Channel`] marker that belongs to it, when
@@ -268,12 +287,12 @@ fn push_marked(out: &mut Vec<(usize, NoteEvent)>, frame: usize, event: NoteEvent
 }
 
 /// The sends of a stored branch, padded to the fixed return slots.
-fn sends_of(branch: &suhina_model::Branch) -> [f32; suhina_model::MAX_RETURNS] {
-    let mut sends = [0.0; suhina_model::MAX_RETURNS];
-    for (slot, &amount) in sends.iter_mut().zip(&branch.sends) {
+fn sends_of(branch: &suhina_model::Branch, sample_rate: u32) -> [Smoothed; suhina_model::MAX_RETURNS] {
+    let mut amounts = [0.0f32; suhina_model::MAX_RETURNS];
+    for (slot, &amount) in amounts.iter_mut().zip(&branch.sends) {
         *slot = if amount.is_finite() { amount.clamp(0.0, 1.0) as f32 } else { 0.0 };
     }
-    sends
+    std::array::from_fn(|index| Smoothed::new(amounts[index], sample_rate))
 }
 
 /// One branch of a running group.
@@ -304,8 +323,8 @@ pub(crate) struct BranchRun {
     mix: BranchMix,
     /// The keys and velocities it plays, and its choke group (`docs/spec/drum-kit.md`).
     zone: Zone,
-    /// Post-fader sends to the group's returns, by return index.
-    sends: [f32; suhina_model::MAX_RETURNS],
+    /// Post-fader sends to the group's returns, by return index, smoothed like gains.
+    sends: [Smoothed; suhina_model::MAX_RETURNS],
     /// Outgoing notes this branch is holding, by incoming trigger key.
     held_out: HeldOut,
     /// The identities of the branch's devices, in order, so a graph swap can match a branch
@@ -426,6 +445,9 @@ pub(crate) struct GroupSlot {
     zones: Vec<Zone>,
     /// Branch spans processed since this group was built; deterministic instrumentation.
     processed: u64,
+    /// Active branch visits during block preparation (tests only).
+    #[cfg(test)]
+    visits: Cell<u64>,
     /// Whether this group is a drum kit.
     pub(crate) drum_kit: bool,
     mix: Smoothed,
@@ -448,7 +470,7 @@ pub(crate) struct GroupSlot {
 /// key by its device id: edits inside it (a pad sample, a branch identity) are adopted by the
 /// nested group itself, not treated as a different device in the enclosing branch.
 fn branch_device_identity(device: &suhina_model::Device, built: &str) -> String {
-    if matches!(device.kind, suhina_model::DeviceKind::Group(_)) && device.id.is_some() {
+    if device.enabled && matches!(device.kind, suhina_model::DeviceKind::Group(_)) && device.id.is_some() {
         format!("group#{}", device.id.0)
     } else {
         format!("{built}#{}", device.id.0)
@@ -502,7 +524,7 @@ impl SlotFactory<'_> {
                 right: Smoothed::new(0.0, self.sample_rate),
                 mix: BranchMix { volume: branch.volume, pan: branch.pan, mute: branch.mute, solo: branch.solo },
                 zone,
-                sends: sends_of(branch),
+                sends: sends_of(branch, self.sample_rate),
                 held_out: HeldOut::default(),
                 identity: String::new(),
                 latency: 0,
@@ -542,15 +564,11 @@ impl SlotFactory<'_> {
                 }
             } else {
                 for device in &branch.devices {
-                    if matches!(device.kind, suhina_model::DeviceKind::Group(_)) && device.id.is_some() {
-                        identity.push(format!("group#{}", device.id.0));
-                        continue;
-                    }
                     let id = match &device.kind {
                         suhina_model::DeviceKind::Builtin(id) => id.as_str(),
                         _ => "device",
                     };
-                    identity.push(format!("{id}#{}", device.id.0));
+                    identity.push(branch_device_identity(device, id));
                 }
             }
             run.identity = identity.join(",");
@@ -568,7 +586,8 @@ impl SlotFactory<'_> {
         let cap = self.sample_rate.saturating_mul(crate::MAX_LATENCY_SECONDS);
         let (latency, delays) = compensation(branches.iter().map(|b| b.latency), cap);
         for (branch, delay) in branches.iter_mut().zip(delays) {
-            branch.delay = Delay::new(delay as usize);
+            // An empty pad runs no span, so it needs no alignment delay storage either.
+            branch.delay = Delay::new(if branch.buffer.is_empty() { 0 } else { delay as usize });
         }
         // Shared returns are built like branches, fed by the pads' sends. Their longest latency
         // delays the rest of the group so returns and pads line up.
@@ -590,7 +609,7 @@ impl SlotFactory<'_> {
                     right: Smoothed::new(0.0, self.sample_rate),
                     mix: BranchMix { volume: ret.volume, pan: 0.0, mute: ret.mute, solo: false },
                     zone: Zone::FULL,
-                    sends: [0.0; suhina_model::MAX_RETURNS],
+                    sends: [Smoothed::new(0.0, self.sample_rate); suhina_model::MAX_RETURNS],
                     held_out: HeldOut::default(),
                     identity: String::new(),
                     latency: 0,
@@ -616,7 +635,7 @@ impl SlotFactory<'_> {
                         run.slots.push(built.slot);
                         run.positions.push(i);
                         run.keys.push(crate::spectrum::device_key(&inner));
-                        identity.push(format!("{}#{}", built.id, device.id.0));
+                        identity.push(branch_device_identity(device, &built.id));
                         run.ids.push(built.id);
                         run.values.push(built.values);
                         run.sample_slices.push(built.slices);
@@ -643,6 +662,8 @@ impl SlotFactory<'_> {
             active,
             zones,
             processed: 0,
+            #[cfg(test)]
+            visits: Cell::new(0),
             drum_kit: group.drum_kit,
             // An instrument group has no dry signal.
             mix: Smoothed::new(if instrument { 1.0 } else { mix as f32 }, self.sample_rate),
@@ -874,8 +895,8 @@ impl GroupSlot {
             return;
         }
         let Some(run) = self.branches.get_mut(pad) else { return };
-        let Some(slot) = run.sends.get_mut(return_index) else { return };
-        *slot = value.clamp(0.0, 1.0) as f32;
+        let Some(send) = run.sends.get_mut(return_index) else { return };
+        send.target = value.clamp(0.0, 1.0) as f32;
     }
 
     /// The running pad (or ordinary group branch) or shared return at `branch`: a drum kit's
@@ -946,7 +967,10 @@ impl GroupSlot {
 
     /// Plans device lanes at the time of their input, including the outer chain's input delay.
     pub(crate) fn plan(&mut self, songs: &crate::plugin::SongHistory, input: u32, frames: usize) {
-        for branch in &mut self.branches {
+        for &index in &self.active {
+            let Some(branch) = self.branches.get_mut(index) else { continue };
+            #[cfg(test)]
+            self.visits.set(self.visits.get().saturating_add(1));
             branch.lanes.plan_delayed(songs, input, frames);
             for slot in &mut branch.slots {
                 if let DeviceSlot::Group(group) = slot {
@@ -964,9 +988,44 @@ impl GroupSlot {
         }
     }
 
+    /// How many active branches preparation visited; test instrumentation.
+    #[cfg(test)]
+    pub(crate) fn visited_branches(&self) -> u64 {
+        self.visits.get()
+    }
+
     /// Its parameter values, in [`GROUP_PARAMS`] order.
     pub(crate) fn values(&self) -> &[f64] {
         &self.values
+    }
+
+    /// Hands each plug-in slot the active pads and returns hold to `visit`, skipping inactive
+    /// pads. Never allocates.
+    pub(crate) fn visit_plugins_mut(&mut self, visit: &mut dyn FnMut(&mut PluginSlot)) {
+        for &index in &self.active {
+            if let Some(branch) = self.branches.get_mut(index) {
+                #[cfg(test)]
+                self.visits.set(self.visits.get().saturating_add(1));
+                branch.visit_plugins_mut(visit);
+            }
+        }
+        for ret in &mut self.returns {
+            ret.run.visit_plugins_mut(visit);
+        }
+    }
+
+    /// [`Self::visit_plugins_mut`], sharing the slots for reading.
+    pub(crate) fn visit_plugins(&self, visit: &mut dyn FnMut(&PluginSlot)) {
+        for &index in &self.active {
+            if let Some(branch) = self.branches.get(index) {
+                #[cfg(test)]
+                self.visits.set(self.visits.get().saturating_add(1));
+                branch.visit_plugins(visit);
+            }
+        }
+        for ret in &self.returns {
+            ret.run.visit_plugins(visit);
+        }
     }
 
     /// Whether this running group can take `fresh`'s edit in place: the same kind and count
@@ -1013,7 +1072,10 @@ impl GroupSlot {
                 let new = &mut fresh.branches[target];
                 running.left.target = new.left.target;
                 running.right.target = new.right.target;
-                running.sends = new.sends;
+                running.mix = new.mix;
+                for (running_send, new_send) in running.sends.iter_mut().zip(&new.sends) {
+                    running_send.target = new_send.target;
+                }
                 running.zone = self.zones.get(target).copied().unwrap_or(new.zone);
                 adopt_branch_run(running, new);
             }
@@ -1033,6 +1095,7 @@ impl GroupSlot {
                 if running.identity == new.identity {
                     running.run.left.target = new.run.left.target;
                     running.run.right.target = new.run.right.target;
+                    running.run.mix = new.run.mix;
                     adopt_branch_run(&mut running.run, &mut new.run);
                 } else {
                     std::mem::swap(running, new);
@@ -1211,24 +1274,29 @@ impl GroupSlot {
         // return's input through its send.
         for &index in active.iter() {
             let Some(branch) = branches.get_mut(index) else { continue };
-            let Some(span) = branch.buffer.get_mut(from * 2..to * 2) else { continue };
-            branch.delay.run(span);
+            let BranchRun { buffer, delay, left, right, sends, .. } = branch;
+            let Some(span) = buffer.get_mut(from * 2..to * 2) else { continue };
+            delay.run(span);
             for frame in 0..(to - from) {
-                let (gl, gr) = (branch.left.next(), branch.right.next());
-                span[frame * 2] *= gl;
-                span[frame * 2 + 1] *= gr;
-            }
-            for (d, s) in direct_span.iter_mut().zip(span.iter()) {
-                *d += *s;
-            }
-            for (r, ret) in returns.iter_mut().enumerate() {
-                let amount = branch.sends.get(r).copied().unwrap_or(0.0);
-                if amount == 0.0 {
-                    continue;
+                let (gl, gr) = (left.next(), right.next());
+                let l = span[frame * 2] * gl;
+                let r = span[frame * 2 + 1] * gr;
+                span[frame * 2] = l;
+                span[frame * 2 + 1] = r;
+                if let Some(d) = direct_span.get_mut(frame * 2..frame * 2 + 2) {
+                    d[0] += l;
+                    d[1] += r;
                 }
-                if let Some(dst) = ret.run.buffer.get_mut(from * 2..to * 2) {
-                    for (d, s) in dst.iter_mut().zip(span.iter()) {
-                        *d += *s * amount;
+                for (return_index, ret) in returns.iter_mut().enumerate() {
+                    let Some(send) = sends.get_mut(return_index) else { continue };
+                    let amount = send.next();
+                    if amount == 0.0 {
+                        continue;
+                    }
+                    let at = (from + frame) * 2;
+                    if let Some(dst) = ret.run.buffer.get_mut(at..at + 2) {
+                        dst[0] += l * amount;
+                        dst[1] += r * amount;
                     }
                 }
             }
@@ -1242,12 +1310,12 @@ impl GroupSlot {
             ret.run.events.clear();
             ret.run.advance(midi_scratch, run);
             if let Some(span) = ret.run.buffer.get_mut(from * 2..to * 2) {
+                ret.run.delay.run(span);
                 for frame in 0..(to - from) {
                     let (gl, gr) = (ret.run.left.next(), ret.run.right.next());
                     span[frame * 2] *= gl;
                     span[frame * 2 + 1] *= gr;
                 }
-                ret.run.delay.run(span);
             }
         }
         direct_delay.run(direct_span);
@@ -1349,6 +1417,26 @@ pub(crate) struct Span<'a> {
 const MAX_WATCHED: usize = 64;
 
 impl BranchRun {
+    fn visit_plugins_mut(&mut self, visit: &mut dyn FnMut(&mut PluginSlot)) {
+        for slot in &mut self.slots {
+            match slot {
+                DeviceSlot::Plugin(plugin) => visit(plugin),
+                DeviceSlot::Group(group) => group.visit_plugins_mut(visit),
+                _ => {}
+            }
+        }
+    }
+
+    fn visit_plugins(&self, visit: &mut dyn FnMut(&PluginSlot)) {
+        for slot in &self.slots {
+            match slot {
+                DeviceSlot::Plugin(plugin) => visit(plugin),
+                DeviceSlot::Group(group) => group.visit_plugins(visit),
+                _ => {}
+            }
+        }
+    }
+
     /// Runs the branch's slots over the span from its next slot, as far as it can without
     /// waiting: built-in devices, MIDI effects and groups run here; at a plug-in that takes the
     /// block without waiting, the block goes out and this returns, for [`BranchRun::answered`]

@@ -3,6 +3,9 @@
 
 //! Drags and drops: files from the system, items from the browser, devices, and clips carried between the views.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use super::*;
 use suhina_engine::model::DeviceId;
 
@@ -71,39 +74,110 @@ enum PadItemRole {
     Effect,
 }
 
+thread_local! {
+    /// Roles read from file contents (`.sd` graphs, Faust sources, presets whose names do not
+    /// carry their device), so hover planning reads each file at most once.
+    static FILE_PAD_ROLES: RefCell<HashMap<PathBuf, Option<PadItemRole>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn device_role(id: &str) -> Option<PadItemRole> {
+    suhina_device_registry::info(id).and_then(|info| match info.role {
+        suhina_device_api::Role::Instrument => Some(PadItemRole::Instrument),
+        suhina_device_api::Role::Effect => Some(PadItemRole::Effect),
+        suhina_device_api::Role::MidiEffect => None,
+    })
+}
+
+fn cached_file_role(path: &Path, read: impl FnOnce(&Path) -> Option<PadItemRole>) -> Option<PadItemRole> {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(role) = FILE_PAD_ROLES.with(|cache| cache.borrow().get(&path).copied()) {
+        return role;
+    }
+    let role = read(&path);
+    FILE_PAD_ROLES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 1024 {
+            cache.clear();
+        }
+        cache.insert(path, role);
+    });
+    role
+}
+
+fn sd_role(path: &Path) -> Option<PadItemRole> {
+    suhina_device_sdk::DeviceGraph::read_file(path).ok().and_then(|graph| match graph.role {
+        suhina_device_sdk::DeviceRole::Instrument => Some(PadItemRole::Instrument),
+        suhina_device_sdk::DeviceRole::Effect => Some(PadItemRole::Effect),
+        suhina_device_sdk::DeviceRole::MidiEffect => None,
+    })
+}
+
+fn faust_role(path: &Path) -> Option<PadItemRole> {
+    suhina_session::faust_instrument(path)
+        .ok()
+        .map(|instrument| if instrument { PadItemRole::Instrument } else { PadItemRole::Effect })
+}
+
+fn preset_role(path: &Path) -> Option<PadItemRole> {
+    let name = path.file_name()?.to_string_lossy();
+    if name.ends_with(".drum-kit.preset.suhina") || name.ends_with(".syx") {
+        return Some(PadItemRole::Instrument);
+    }
+    // Suhina's saved user presets end with the device id before `.preset.suhina`.
+    if let Some(stem) = name.strip_suffix(".preset.suhina")
+        && let Some((_, id)) = stem.rsplit_once('.')
+        && let Some(role) = device_role(id)
+    {
+        return Some(role);
+    }
+    cached_file_role(path, |path| {
+        let metadata = std::fs::metadata(path).ok()?;
+        if metadata.len() > suhina_device_registry::MAX_PRESET_BYTES as u64 {
+            return None;
+        }
+        let data = std::fs::read(path).ok()?;
+        let preset = suhina_device_registry::preset(&data, 1).ok()?;
+        device_role(preset.device)
+    })
+}
+
 fn pad_item_role(item: &BrowserItem) -> Option<PadItemRole> {
-    let role = |id: &str| {
-        suhina_device_registry::info(id).and_then(|info| match info.role {
-            suhina_device_api::Role::Instrument => Some(PadItemRole::Instrument),
-            suhina_device_api::Role::Effect => Some(PadItemRole::Effect),
-            suhina_device_api::Role::MidiEffect => None,
-        })
-    };
     match item.item()? {
-        suhina_library::Item::Device(id) if id != "drum-kit" => role(&id),
+        suhina_library::Item::Device(id) if id == "drum-kit" => Some(PadItemRole::Instrument),
+        suhina_library::Item::Device(id) => device_role(&id),
         suhina_library::Item::Stock(key) => {
-            suhina_device_registry::stock_preset(&key).and_then(|stock| role(stock.preset.device))
+            suhina_device_registry::stock_preset(&key).and_then(|stock| device_role(stock.preset.device))
         }
         suhina_library::Item::Plugin(_) => match item.kind {
             drop::ItemKind::Instrument => Some(PadItemRole::Instrument),
             drop::ItemKind::Effect | drop::ItemKind::AudioEffect => Some(PadItemRole::Effect),
             _ => None,
         },
-        suhina_library::Item::File(path) => match item.kind {
-            drop::ItemKind::Instrument => Some(PadItemRole::Instrument),
-            drop::ItemKind::Effect | drop::ItemKind::AudioEffect => Some(PadItemRole::Effect),
-            _ if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sd") || e.eq_ignore_ascii_case("dsp")) => {
-                Some(PadItemRole::Effect)
+        // Multi-voice preset banks are DX7 banks for the FM synth instrument.
+        suhina_library::Item::Voice(..) => Some(PadItemRole::Instrument),
+        suhina_library::Item::File(path) => {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sd")) {
+                cached_file_role(&path, sd_role)
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dsp")) {
+                cached_file_role(&path, faust_role)
+            } else if item.kind == drop::ItemKind::Preset {
+                preset_role(&path)
+            } else {
+                match item.kind {
+                    drop::ItemKind::Instrument => Some(PadItemRole::Instrument),
+                    drop::ItemKind::Effect | drop::ItemKind::AudioEffect => Some(PadItemRole::Effect),
+                    _ => None,
+                }
             }
-            _ => None,
-        },
-        _ => None,
+        }
     }
 }
 
 fn pad_device_command(item: &BrowserItem) -> Option<(&'static str, serde_json::Value)> {
     match item.item()? {
-        suhina_library::Item::Device(id) if id != "drum-kit" => Some(("device.add", json!({ "id": id }))),
+        suhina_library::Item::Device(id) if id == "drum-kit" => Some(("device.addDrumKit", json!({}))),
+        suhina_library::Item::Device(id) => Some(("device.add", json!({ "id": id }))),
         suhina_library::Item::Plugin(spec) => Some(("device.addPlugin", json!({ "plugin": spec }))),
         suhina_library::Item::Stock(key) => Some(("device.add", json!({ "stock": key }))),
         suhina_library::Item::Voice(path, voice) => {
@@ -118,7 +192,6 @@ fn pad_device_command(item: &BrowserItem) -> Option<(&'static str, serde_json::V
                 Some(("device.add", json!({ "preset": path.display().to_string() })))
             }
         }
-        _ => None,
     }
 }
 
@@ -669,7 +742,9 @@ impl App {
     pub(super) fn drop_refusal_label(&self, items: &[BrowserItem], target: &DropTarget) -> Option<String> {
         let DropTarget::Pad { track, device, pad } = *target else { return None };
         if items.len() != 1 {
-            return Some(format!("Drop one device on Pad {}", pad + 1));
+            let what =
+                if items.iter().all(|item| item.kind == drop::ItemKind::Sample) { "one sample" } else { "one item" };
+            return Some(format!("Drop {what} on Pad {}", pad + 1));
         }
         let item = &items[0];
         let role = pad_item_role(item);

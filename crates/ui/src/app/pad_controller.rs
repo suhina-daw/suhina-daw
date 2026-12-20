@@ -25,7 +25,9 @@ impl App {
 
     /// Publishes the visible drum kit bank to the live MIDI input, releasing held mapped notes
     /// when the bank changes, the setting is off, no kit is visible or focus is lost.
-    pub(super) fn sync_pad_controller(&mut self, ctx: &egui::Context) {
+    /// `current_pass_only` is the call after the views draw: it accepts only a kit panel painted
+    /// in this pass, so hiding or collapsing the panel releases its held notes at once.
+    pub(super) fn sync_pad_controller(&mut self, ctx: &egui::Context, current_pass_only: bool) {
         let live = self.projects.live_input();
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
             live.release_pad_notes();
@@ -33,7 +35,7 @@ impl App {
         let keys = if self.settings.pad_controller_sync {
             let pass = ctx.cumulative_pass_nr();
             crate::detail::detail_view::pad_bank_view(ctx)
-                .filter(|view| view.pass + 1 >= pass)
+                .filter(|view| if current_pass_only { view.pass == pass } else { view.pass + 1 >= pass })
                 .filter(|view| {
                     self.session().is_some_and(|session| {
                         let project = session.project();
@@ -63,38 +65,49 @@ impl App {
     /// lowest matching pad wins when pads are layered, unassigned keys change nothing, and the
     /// grid scrolls to the bank holding the pad. Note-off, playback and preview never select.
     pub(super) fn follow_midi_pads(&mut self, ctx: &egui::Context) {
+        if self.settings.pad_follow_midi {
+            // A live note arrives on the MIDI thread without an egui event, so while follow is
+            // on keep a frame coming to read it; an idle window would otherwise miss it.
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
         let events = self.projects.live_input().drain_observed();
         if !self.settings.pad_follow_midi || events.is_empty() {
             return;
         }
-        let target = (|| -> Option<(TrackId, Vec<usize>, usize)> {
+        let pass = ctx.cumulative_pass_nr();
+        let devices_showing = self.detail_open && self.detail_showing == crate::detail::detail_view::Showing::Devices;
+        let bank_view = devices_showing
+            .then(|| crate::detail::detail_view::pad_bank_view(ctx).filter(|view| view.pass + 1 >= pass))
+            .flatten();
+        let target = (|| -> Option<(TrackId, Vec<usize>, usize, suhina_engine::model::DeviceId)> {
             let session = self.session()?;
             let project = session.project();
-            let pass = ctx.cumulative_pass_nr();
-            let visible =
-                crate::detail::detail_view::pad_bank_view(ctx).filter(|view| view.pass + 1 >= pass).and_then(|view| {
-                    let channel = project.channel_of_track(view.track)?;
-                    let (path, _) = suhina_engine::model::walk_devices(&channel.devices)
-                        .into_iter()
-                        .find(|(_, d)| d.id == view.kit && d.id.is_some())?;
-                    let device = suhina_engine::model::device_at(&channel.devices, &path)?;
-                    device.as_group()?.drum_kit.then_some((view.track, path))
-                });
+            let visible = bank_view.as_ref().and_then(|view| {
+                let channel = project.channel_of_track(view.track)?;
+                let (path, _) = suhina_engine::model::walk_devices(&channel.devices)
+                    .into_iter()
+                    .find(|(_, d)| d.id == view.kit && d.id.is_some())?;
+                let device = suhina_engine::model::device_at(&channel.devices, &path)?;
+                device.as_group()?.drum_kit.then_some((view.track, path, view.kit))
+            });
             let kit = visible.or_else(|| {
                 let track = self.selected_track()?;
                 let channel = project.channel_of_track(track)?;
                 suhina_engine::model::walk_devices(&channel.devices)
                     .into_iter()
                     .find(|(_, d)| d.as_group().is_some_and(|g| g.drum_kit))
-                    .map(|(path, _)| (track, path))
+                    .map(|(path, d)| (track, path, d.id))
             });
-            let (track, path) = kit?;
+            let (track, path, kit) = kit?;
             let channel = project.channel_of_track(track)?;
             let group = suhina_engine::model::device_at(&channel.devices, &path)?.as_group()?;
             let mut matched = None;
             for observed in events {
                 // Port 0 is the computer keyboard and other in-app sends, not a MIDI input.
                 if observed.source.port == 0 {
+                    continue;
+                }
+                if !session.track_hears_live(track, observed.source) {
                     continue;
                 }
                 if let LiveEvent::NoteOn { key, velocity } = observed.event
@@ -109,9 +122,9 @@ impl App {
                     }
                 }
             }
-            matched.map(|pad| (track, path, pad))
+            matched.map(|pad| (track, path, pad, kit))
         })();
-        let Some((track, path, pad)) = target else { return };
+        let Some((track, path, pad, kit)) = target else { return };
         let at = detail_view::DeviceAt(path.clone());
         if self.selected_track() != Some(track) {
             self.arrangement.select_one(track);
@@ -124,7 +137,14 @@ impl App {
             self.device_picks = vec![(track, at.clone())];
             self.run(&Action::new("device.select", json!({ "track": track.0, "device": at.value() })));
         }
-        crate::detail::detail_view::reveal_pad_bank(ctx, track, &at, pad);
+        if !self.detail_open || self.detail_showing != crate::detail::detail_view::Showing::Devices {
+            self.show_devices();
+        }
+        // Keep the current scroll when the pad is already visible, so following a note does
+        // not change the visible bank and release the controller note that played it.
+        let pad_visible =
+            bank_view.as_ref().is_some_and(|view| view.track == track && view.kit == kit && view.pads.contains(&pad));
+        crate::detail::detail_view::reveal_pad_bank(ctx, track, &at, pad, pad_visible);
         ctx.request_repaint();
     }
 }

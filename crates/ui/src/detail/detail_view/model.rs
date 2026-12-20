@@ -145,6 +145,8 @@ pub struct BranchBox {
     pub sends: Vec<f64>,
     /// A fresh drum kit pad no user edit or sample has touched.
     pub unused_pad: bool,
+    /// A cleared pad whose settings are still a fresh slot's: a pad gesture may use it.
+    pub empty_untouched_pad: bool,
     pub devices: Vec<DeviceBox>,
 }
 
@@ -1193,6 +1195,7 @@ pub(super) fn group_box(
                 out_note: branch.out_note,
                 sends: (0..group.returns.len()).map(|r| branch.sends.get(r).copied().unwrap_or(0.0)).collect(),
                 unused_pad: branch.is_unused_pad(b),
+                empty_untouched_pad: branch.is_empty_untouched_pad(b),
                 devices: branch
                     .devices
                     .iter()

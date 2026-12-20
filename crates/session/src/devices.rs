@@ -1302,7 +1302,7 @@ pub(crate) const MAX_FAUST_SOURCE_BYTES: usize = 1024 * 1024;
 
 /// Whether a Faust source declares itself an instrument: `declare role "instrument";` in its
 /// text (`docs/spec/faust-devices.md`). Comments are ignored; a file is capped at 1 MiB.
-pub(crate) fn faust_instrument(path: &std::path::Path) -> Result<bool, CommandError> {
+pub fn faust_instrument(path: &std::path::Path) -> Result<bool, CommandError> {
     Ok(faust_instrument_text(&faust_text(path)?))
 }
 
@@ -3417,7 +3417,7 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
         .ok_or_else(|| format!("no plug-in {name:?} in the catalog; plugin.list lists them"))?
         .clone();
     let instrument = crate::is_instrument(&plugin);
-    let device = Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin));
+    let device = Device { instrument, ..Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin)) };
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
         return Ok(json!({
             "device": value, "name": plugin.name, "vendor": plugin.vendor, "format": plugin.format(), "instrument": instrument,

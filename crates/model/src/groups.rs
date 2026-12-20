@@ -326,30 +326,39 @@ impl Branch {
         (self.velocity_low..=self.velocity_high).contains(&velocity_step(velocity))
     }
 
+    /// Whether the pad's own settings are exactly those of a fresh pad at `index`.
+    fn untouched_settings(&self, index: usize) -> Option<u8> {
+        if index >= MAX_DRUM_PADS {
+            return None;
+        }
+        let key = u8::try_from(index).ok()?;
+        (self.name == format!("Pad {}", index + 1)
+            && self.volume == 1.0
+            && self.pan == 0.0
+            && !self.mute
+            && !self.solo
+            && self.key_low == key
+            && self.key_high == key
+            && self.velocity_low == 1
+            && self.velocity_high == 127
+            && self.choke == 0
+            && self.out_note.is_none()
+            && self.sends.iter().all(|s| *s == 0.0)
+            && self.extensions == Extensions::default())
+        .then_some(key)
+    }
+
+    /// Whether this is pad `index` cleared and never otherwise touched: no devices, and no edited
+    /// setting.
+    pub fn is_empty_untouched_pad(&self, index: usize) -> bool {
+        self.untouched_settings(index).is_some() && self.devices.is_empty()
+    }
+
     /// Whether this is pad `index` exactly as a new drum kit made it: no sample, no edited
     /// setting and no effect, so a gesture may replace it without losing work. A pad the user
     /// configured, even with its silent Sampler, is not unused.
     pub fn is_unused_pad(&self, index: usize) -> bool {
-        if index >= MAX_DRUM_PADS {
-            return false;
-        }
-        let Ok(key) = u8::try_from(index) else { return false };
-        if self.name != format!("Pad {}", index + 1)
-            || self.volume != 1.0
-            || self.pan != 0.0
-            || self.mute
-            || self.solo
-            || self.key_low != key
-            || self.key_high != key
-            || self.velocity_low != 1
-            || self.velocity_high != 127
-            || self.choke != 0
-            || self.out_note.is_some()
-            || self.sends.iter().any(|s| *s != 0.0)
-            || self.extensions != Extensions::default()
-        {
-            return false;
-        }
+        let Some(key) = self.untouched_settings(index) else { return false };
         let [device] = self.devices.as_slice() else { return false };
         matches!(&device.kind, DeviceKind::Builtin(id) if id == "sampler")
             && device.name == "Sampler"
@@ -527,6 +536,22 @@ pub fn walk_devices(devices: &[Device]) -> Vec<(Vec<usize>, &Device)> {
     out
 }
 
+/// Whether a device is one a drum kit's return must not hold: a hosted or marked instrument,
+/// or one of the built-in instruments and MIDI effects.
+fn held_as_instrument(d: &Device) -> bool {
+    d.instrument
+        || matches!(
+            d.kind,
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
+        )
+        || matches!(&d.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "fm-synth" | "instrument" | "subtractive" | "pitch"))
+}
+
 /// Every problem with the device groups among `channel`'s `devices`, as validation errors.
 pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &mut Vec<ValidationError>) {
     if count_devices(devices) > MAX_DEVICES {
@@ -567,21 +592,14 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
         if group.branches.iter().any(bad_range) {
             errors.push(at(|c, d| ValidationError::BadBranchRange { channel: c, device: d }));
         }
-        let hosted = |d: &Device| {
-            matches!(
-                d.kind,
-                DeviceKind::Clap { .. }
-                    | DeviceKind::Vst3 { .. }
-                    | DeviceKind::Vst2 { .. }
-                    | DeviceKind::Au { .. }
-                    | DeviceKind::Au3 { .. }
-                    | DeviceKind::Faust { .. }
-            )
-        };
         let bad_returns = !group.drum_kit && !group.returns.is_empty()
             || group.returns.len() > MAX_RETURNS
             || group.returns.iter().any(|r| {
-                !r.volume.is_finite() || r.volume < 0.0 || walk_devices(&r.devices).iter().any(|(_, d)| hosted(d))
+                !r.volume.is_finite()
+                    || r.volume < 0.0
+                    || walk_devices(&r.devices)
+                        .iter()
+                        .any(|(_, d)| held_as_instrument(d) || matches!(&d.kind, DeviceKind::Group(g) if g.drum_kit))
             });
         if bad_returns {
             errors.push(at(|c, d| ValidationError::GroupReturns { channel: c, device: d }));

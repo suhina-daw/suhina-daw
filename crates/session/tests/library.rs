@@ -194,6 +194,27 @@ fn what_is_added_to_a_project_becomes_recent() {
 }
 
 #[test]
+fn the_drum_kit_becomes_recent_as_an_instrument() {
+    let settings = temp("kit-recent-settings");
+    let mut p = projects(&settings);
+    let added = run(&mut p, "track.add", json!({ "device": "drum-kit" })).unwrap();
+    let recent = run(&mut p, "library.recent", json!({})).unwrap();
+    assert_eq!(recent["instruments"], json!(["device:drum-kit"]));
+    assert_eq!(recent["plugins"], json!([]), "a drum kit is never recorded as a plug-in");
+    // Adding a kit to a track through device.addDrumKit records it too.
+    let settings2 = temp("kit-recent-settings-2");
+    let mut other = projects(&settings2);
+    let track = run(&mut other, "track.add", json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    run(&mut other, "device.addDrumKit", json!({ "track": track })).unwrap();
+    let recent = run(&mut other, "library.recent", json!({})).unwrap();
+    assert_eq!(recent["instruments"], json!(["device:drum-kit"]));
+    assert_eq!(recent["plugins"], json!([]));
+    let _ = added;
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&settings2);
+}
+
+#[test]
 fn faust_devices_become_recent_by_their_role() {
     let settings = temp("faust-recent-settings");
     let sources = temp("faust-recent-sources");

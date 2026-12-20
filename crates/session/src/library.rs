@@ -6,6 +6,7 @@
 //! pins, recent items and color tags. They belong to Suhina, not to one project, so they run
 //! on [`Projects`] like the `plugin.*` commands, and never change a project.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -1020,7 +1021,14 @@ pub fn file_info(path: &Path, item: &Item) -> Result<Value, CommandError> {
             out["tracks"] = json!(tracks);
         }
         FileKind::Preset => {
-            let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            // Read at most the group-preset cap plus one byte, so an oversized file is refused
+            // by `read_group_preset` without being loaded whole.
+            let mut data = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| {
+                    file.take((suhina_project_file::MAX_GROUP_PRESET_BYTES as u64) + 1).read_to_end(&mut data)
+                })
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             // A drum kit preset is a group preset, not the device format `preset_voices`
             // reads; its metadata is the kit itself.
             if let Some(kit) =
@@ -1431,7 +1439,9 @@ pub(crate) fn record_use(library: &mut Library, recent: crate::Recent, params: &
         let _ = library.record(group, &item);
     };
     let device = |record: &mut dyn FnMut(Group, String), id: &str| {
-        if let Some(info) = suhina_device_registry::info(id) {
+        if id == "drum-kit" {
+            record(Group::Instruments, "device:drum-kit".to_string());
+        } else if let Some(info) = suhina_device_registry::info(id) {
             let group = if info.role == Role::Instrument { Group::Instruments } else { Group::Effects };
             record(group, format!("device:{id}"));
         }
@@ -1478,12 +1488,15 @@ pub(crate) fn record_use(library: &mut Library, recent: crate::Recent, params: &
             } else if let Some(id) =
                 Args::new(params).value("id").or_else(|| Args::new(params).value("device")).and_then(Value::as_str)
             {
-                if suhina_device_registry::info(id).is_some() {
+                if id == "drum-kit" || suhina_device_registry::info(id).is_some() {
                     device(&mut record, id);
                 } else if id == Args::new(params).raw_str("device").unwrap_or("") {
                     record(Group::Plugins, format!("plugin:{id}"));
                 }
             }
+        }
+        crate::Recent::Kit => {
+            record(Group::Instruments, "device:drum-kit".to_string());
         }
         crate::Recent::SdFile => {
             if let Some(path) = Args::new(params).raw_str("path") {

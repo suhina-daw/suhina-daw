@@ -117,7 +117,7 @@ pub use commands::{
     parse_quantization,
 };
 pub use demo::{demo_project, grouped_project};
-pub use devices::{VALUE_EDITS, reads_a_key};
+pub use devices::{VALUE_EDITS, faust_instrument, reads_a_key};
 pub use export::{ExportData, ExportGather, export_from};
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
@@ -1156,6 +1156,24 @@ impl Session {
 
     pub fn is_armed(&self, track: suhina_model::TrackId) -> bool {
         self.live.armed.contains(&track) && self.project.tracks.iter().any(|t| t.id == track)
+    }
+
+    /// Whether live input from `source` is heard on `track`: the track is monitored from its
+    /// controller (armed under Auto, always under In) and its MIDI input port and channel take
+    /// the source, as the engine routes live notes.
+    pub fn track_hears_live(&self, track: suhina_model::TrackId, source: suhina_engine::LiveSource) -> bool {
+        let Some(t) = self.project.track(track) else { return false };
+        let armed = self.is_armed(track);
+        let monitored = if !t.content.notes {
+            armed
+        } else {
+            match t.midi_input.monitor {
+                suhina_model::Monitor::Auto => armed,
+                suhina_model::Monitor::In => true,
+                suhina_model::Monitor::Off => false,
+            }
+        };
+        monitored && live_filter(&self.project, track).takes(source)
     }
 
     /// The selected track (`docs/spec/selection.md`, #1679): what the window, controllers,

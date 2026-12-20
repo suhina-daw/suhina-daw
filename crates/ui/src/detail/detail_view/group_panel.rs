@@ -33,6 +33,8 @@ pub(super) const DRUM_VIEWPORT: f32 =
 pub(super) const DRUM_HEIGHT: f32 = DRUM_BANK_ROW + DRUM_PAD_GAP + DRUM_VIEWPORT;
 /// Rows of the kit's collapsible pad mixer and its return controls below the pad grid.
 pub(super) const DRUM_MIXER_ROW: f32 = 18.0;
+/// The most pad strips the mixer's bounded viewport shows at once; the rest scroll.
+const DRUM_MIXER_VISIBLE_PADS: usize = 8;
 pub(super) const DRUM_RETURN_ROW: f32 = 18.0;
 pub(super) const DRUM_SECTION_GAP: f32 = 4.0;
 
@@ -85,13 +87,16 @@ pub(crate) fn pad_bank_view(ctx: &egui::Context) -> Option<PadBankView> {
     ctx.data(|d| d.get_temp::<PadBankView>(pad_bank_view_id()))
 }
 
-/// Selects pad `pad` on the kit at `at` and reveals the bank that holds it: the grid scrolls to
-/// the first row of its 4-row bank, and the detail area shows its chain. No note is played.
-pub(crate) fn reveal_pad_bank(ctx: &egui::Context, track: TrackId, at: &DeviceAt, pad: usize) {
+/// Selects pad `pad` on the kit at `at`; when the pad is not already visible (`keep_scroll`
+/// false), reveals the bank that holds it by scrolling to the first row of its 4-row bank. No
+/// note is played.
+pub(crate) fn reveal_pad_bank(ctx: &egui::Context, track: TrackId, at: &DeviceAt, pad: usize, keep_scroll: bool) {
     ctx.data_mut(|d| {
         d.insert_temp(Id::unique(("group-branch", track.0, at)), pad);
-        let row = (pad / DRUM_COLUMNS) / DRUM_VISIBLE_ROWS * DRUM_VISIBLE_ROWS;
-        d.insert_temp(Id::unique(("drum-scroll", track.0, at)), row);
+        if !keep_scroll {
+            let row = (pad / DRUM_COLUMNS) / DRUM_VISIBLE_ROWS * DRUM_VISIBLE_ROWS;
+            d.insert_temp(Id::unique(("drum-scroll", track.0, at)), row);
+        }
     });
 }
 
@@ -132,7 +137,7 @@ fn kit_extra_height(ui: &Ui, track: TrackId, device: &DeviceBox, group: &GroupBo
                 .count()
         };
         let sends = if group.returns.is_empty() { 0.0 } else { DRUM_MIXER_ROW };
-        height += pads as f32 * (DRUM_MIXER_ROW + sends);
+        height += pads.min(DRUM_MIXER_VISIBLE_PADS) as f32 * (DRUM_MIXER_ROW + sends);
     }
     height
 }
@@ -837,10 +842,38 @@ fn kit_returns_and_mixer(
         ui.data_mut(|d| d.insert_temp(Id::unique(("drum-mixer-empty", track.0, &device.at)), !show_empty));
     }
     *y += DRUM_MIXER_ROW;
-    for (index, branch) in group.branches.iter().enumerate() {
-        if !show_empty && (branch.unused_pad || branch.devices.is_empty()) && index != shown {
-            continue;
+    let listed: Vec<usize> = group
+        .branches
+        .iter()
+        .enumerate()
+        .filter(|(index, branch)| show_empty || ((!branch.unused_pad && !branch.devices.is_empty()) || *index == shown))
+        .map(|(index, _)| index)
+        .collect();
+    let sends_height = if group.returns.is_empty() { 0.0 } else { DRUM_MIXER_ROW };
+    let strip_height = DRUM_MIXER_ROW + sends_height;
+    let visible = listed.len().min(DRUM_MIXER_VISIBLE_PADS);
+    let viewport = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, visible as f32 * strip_height));
+    let scroll_id = Id::unique(("drum-mixer-scroll", track.0, &device.at));
+    let max_start = listed.len().saturating_sub(visible);
+    let mut start = ui.data(|d| d.get_temp::<usize>(scroll_id)).unwrap_or(0).min(max_start);
+    if visible > 0
+        && let Some(pointer) = ui.ctx().pointer_latest_pos()
+        && viewport.contains(pointer)
+    {
+        let delta = ui.input(|i| i.smooth_scroll_delta.y);
+        if delta != 0.0 {
+            let fraction_id = scroll_id.with("wheel");
+            let accumulated = ui.data(|d| d.get_temp::<f32>(fraction_id)).unwrap_or(0.0) + delta;
+            let change = (accumulated / strip_height.max(1.0)).trunc() as isize;
+            start = (start as isize - change).clamp(0, max_start as isize) as usize;
+            ui.data_mut(|d| d.insert_temp(fraction_id, accumulated - change as f32 * strip_height));
+            ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            ui.ctx().request_repaint();
         }
+    }
+    ui.data_mut(|d| d.insert_temp(scroll_id, start));
+    for &index in listed.iter().skip(start).take(visible) {
+        let Some(branch) = group.branches.get(index) else { continue };
         let row = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, DRUM_MIXER_ROW - 2.0));
         *y += DRUM_MIXER_ROW;
         let solo = Rect::from_min_size(Pos2::new(row.right() - 16.0, row.top()), Vec2::new(16.0, row.height()));
@@ -994,6 +1027,15 @@ fn kit_returns_and_mixer(
             }
         }
     }
+    if visible > 0 {
+        let mut offset = start as f32 * strip_height;
+        let content = listed.len() as f32 * strip_height;
+        crate::kit::scroll::vertical_bar(ui, viewport, scroll_id.with("bar"), content, &mut offset);
+        let next = (offset / strip_height.max(1.0)).round().clamp(0.0, max_start as f32) as usize;
+        if next != start {
+            ui.data_mut(|d| d.insert_temp(scroll_id, next));
+        }
+    }
 }
 
 /// A pad drag in progress: the kit, the pad it started on, and the track it lives on.
@@ -1042,7 +1084,10 @@ fn drum_pads(
     let tab_width = ((bank_area.width() - tab_gap * banks.saturating_sub(1) as f32) / banks as f32).max(1.0);
     let dim = super::hint_ink();
     let pointer = ui.ctx().pointer_latest_pos();
-    let drag = ui.ctx().data(|d| d.get_temp::<PadDrag>(pad_drag_id()));
+    // A drag belongs to the kit panel it started on: another visible kit grid must not switch
+    // banks or consume its release.
+    let mut drag =
+        ui.ctx().data(|d| d.get_temp::<PadDrag>(pad_drag_id())).filter(|drag| drag.track == track && drag.device == at);
     for bank in 0..banks {
         let tab = Rect::from_min_size(
             Pos2::new(bank_area.left() + bank as f32 * (tab_width + tab_gap), bank_area.top()),
@@ -1122,8 +1167,7 @@ fn drum_pads(
         }
         None
     };
-    let target_pad =
-        drag.as_ref().and_then(|drag| pointer.filter(|_| drag.track == track && drag.device == at).and_then(pad_under));
+    let target_pad = drag.as_ref().and(pointer).and_then(pad_under);
     let copy = ui.input(|i| i.modifiers.command);
     for row in first..(first + visible_rows) {
         for column in 0..columns {
@@ -1283,7 +1327,7 @@ fn drum_pads(
                 && target_pad == Some(index)
                 && index != drag.pad
             {
-                let allowed = !copy || branch.unused_pad || branch.devices.is_empty();
+                let allowed = !copy || branch.unused_pad || branch.empty_untouched_pad;
                 painter.rect_stroke(
                     cell,
                     3.0,
@@ -1315,30 +1359,30 @@ fn drum_pads(
     }
     // The drop may have scrolled the source pad out of the grid (a bank tab hovered or the
     // wheel turned), so release comes from the pointer, not the source pad's response.
-    let released = if !ui.input(|i| i.pointer.primary_down()) { drag } else { None };
+    let released = if !ui.input(|i| i.pointer.primary_down()) { drag.take() } else { None };
     if let Some(drag) = released {
         ui.ctx().data_mut(|d| d.remove::<PadDrag>(pad_drag_id()));
         if let Some(target) = pointer.and_then(pad_under)
             && target != drag.pad
             && let Some(branch) = group.branches.get(target)
         {
-            let unused = branch.unused_pad || branch.devices.is_empty();
-            let params = json!({ "track": track.0, "device": drag.device, "pad": drag.pad, "to": target });
+            let untouched = branch.unused_pad || branch.empty_untouched_pad;
+            let mut params = json!({ "track": track.0, "device": drag.device, "pad": drag.pad, "to": target });
             let id = if copy {
-                unused.then_some("pad.copy")
-            } else if unused {
+                untouched.then_some("pad.copy")
+            } else if untouched {
                 Some("pad.move")
             } else {
                 Some("pad.swap")
             };
             if let Some(id) = id {
+                if id != "pad.swap" {
+                    params["destinationKey"] = json!(true);
+                }
                 actions.push(Action::new(id, params));
                 ui.data_mut(|d| d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), target));
             }
         }
-    }
-    if !ui.input(|i| i.pointer.primary_down()) {
-        ui.ctx().data_mut(|d| d.remove::<PadDrag>(pad_drag_id()));
     }
     // The pads are drawn where they are, so the bar is the one a list of rows gets.
     let mut offset = first as f32 * step;

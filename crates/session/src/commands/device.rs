@@ -205,7 +205,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[DEVICE_TRACK, POSITION, optional("name", ParamType::Text, "the kit's name (default Drum Kit)")],
         kind: CommandKind::EDIT,
         run: device_groups::add_drum_kit,
-        policy: Policy::DEFAULT,
+        policy: Policy { after: After::Recent(Recent::Kit), ..Policy::DEFAULT },
     },
     CommandSpec {
         id: "device.move",

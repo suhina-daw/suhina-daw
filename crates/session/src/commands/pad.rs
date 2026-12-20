@@ -61,6 +61,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             GROUP,
             PAD,
             param("to", ParamType::Integer, "the pad to move to, from 0, as in track.devices"),
+            optional(
+                "destinationKey",
+                ParamType::Bool,
+                "true: give the pad the destination slot's key even when the destination is a cleared pad",
+            ),
         ],
         kind: CommandKind::EDIT,
         run: device_groups::pad_move,
@@ -74,6 +79,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             GROUP,
             PAD,
             param("to", ParamType::Integer, "the pad to copy to, from 0, as in track.devices"),
+            optional(
+                "destinationKey",
+                ParamType::Bool,
+                "true: give the copy the destination slot's key even when the destination is a cleared pad",
+            ),
         ],
         kind: CommandKind::EDIT,
         run: device_groups::pad_copy,

@@ -131,7 +131,8 @@ and return tails keep running when all pads are cleared or silent.
 
 A pad's volume and pan scale its output as a branch's do; its mute and solo are the group's branch
 rules. A return's mute and volume are its own; returns are not pads and do not take part in pad
-soloing. A pad's send is taken after its branch gains, so muting a pad silences its sends too.
+soloing. A pad's send is taken after its branch gains, so muting a pad silences its sends too. A
+live send change ramps like the pad's gains instead of stepping at a block boundary.
 
 The group is an instrument: it has no dry signal, its mix is fixed at 1, and it reports the
 latency of its slowest path like any group.
@@ -154,8 +155,8 @@ Every edit is one undo step and is shared by the UI, CLI and MCP:
 | `pad.setSend {track, device, pad, return, amount}` | Sets a pad's post-fader send to a return, 0 (dry) to 1; `gesture` joins a drag. |
 | `pad.loadSample {track, device, pad, path}` | Loads a sample into the pad's Sampler in one undo step. An empty pad first gets a Sampler at the pad's note with one-shot playback; a pad whose first device is another instrument is refused. |
 | `pad.clear {track, device, pad}` | Removes the pad's devices in one undo step; its note, ranges, choke group, outgoing note and level stay. |
-| `pad.move {track, device, pad, to}` | Moves the pad's chain, name, level, pan, mute, solo, ranges, choke group, outgoing note and sends to an empty or untouched pad in one undo step. On an empty pad the source note travels; on an untouched pad the chain takes the destination's key and its Sampler root follows it. The source becomes an empty pad at its own index and default note. Device ids and macro mappings stay with the devices. |
-| `pad.copy {track, device, pad, to}` | Copies the same pad settings, sends and chain to an empty or untouched pad in one undo step, with new device ids; the destination is retuned on an untouched pad. A configured destination is refused. |
+| `pad.move {track, device, pad, to, destinationKey?}` | Moves the pad's chain, name, level, pan, mute, solo, ranges, choke group, outgoing note and sends to an empty or untouched pad in one undo step. On an empty pad the source note travels unless `destinationKey` is true; on an untouched pad the chain takes the destination's key and its Sampler root follows it. The source becomes an empty pad at its own index and default note. Device ids and macro mappings stay with the devices. |
+| `pad.copy {track, device, pad, to, destinationKey?}` | Copies the same pad settings, sends and chain to an empty or untouched pad in one undo step, with new device ids; the destination is retuned on an untouched pad or when `destinationKey` is true. A configured destination, including a cleared pad with edited settings, is refused. |
 | `pad.swap {track, device, pad, to}` | Swaps two pads' chains, names, levels, pans, mute, solo, velocity ranges, choke groups, outgoing notes and sends in one undo step. Each slot keeps its key range; a Sampler root that followed its old key follows the destination key. |
 | `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute`, `branch.setSolo` | The pad's name, level, pan, mute and solo, as for a branch. |
 
@@ -197,9 +198,10 @@ wheel over the grid and its scroll bar move through the 128 pads. Each pad shows
 note in the accent color, and its sound: the sample's file name, "Drop a sample" for a Sampler
 with no source, "Empty" for a pad with no device, or another instrument's name; its `[selected]`
 state follows the branch whose chain the detail area shows. Clicking a pad selects it, sounds it, and shows its chain after
-the panel. Dragging a pad moves its chain onto an empty or untouched pad, drops it to swap with
-an occupied pad, and with Cmd/Ctrl held copies it to an empty or untouched pad; copy never
-silently overwrites configured edits. A single undo step covers each gesture. The right-click
+the panel. Dragging a pad moves its chain onto an empty or untouched pad (onto the destination
+slot's key), drops it to swap with an occupied pad, and with Cmd/Ctrl held copies it to an empty
+or untouched pad; copy never silently overwrites configured edits, including a cleared pad whose
+settings were edited. A single undo step covers each gesture. The right-click
 menu mutes, solos, picks a choke group, edits the outgoing note (with a Note slider and Same as
 trigger), starts sample replacement, and still carries the device preset menu.
 
@@ -267,14 +269,18 @@ Two settings under **Settings › MIDI** are off until enabled:
   computer keyboard) retain their original notes. A note-on held while the bank changes is
   released on its original mapped key before the mapping changes; losing window focus, closing
   the kit panel or turning the setting off releases held mapped notes; a MIDI port that
-  vanishes, re-enumerates or is turned off releases the notes it held too, without cutting other
-  ports' notes, so no stuck note remains. MIDI capture stores the mapped keys and their releases.
+  vanishes, re-enumerates, is turned off or is claimed by a running program releases the notes it
+  held too, without cutting other ports' notes, so no stuck note remains. MIDI capture stores the
+  mapped keys and their releases.
   The controller mapping is one 16-note range on any MIDI port/channel; a controller that sends
   other note ranges uses its own note settings or the mapping commands.
 - **Follow MIDI notes** (`pad_follow_midi`): a live MIDI note-on selects the track and drum kit
-  showing its pad and scrolls the grid to that pad's bank, without playing the note again. Among
-  layered pads sharing a key and velocity range, the lowest pad index is the stable choice; pads
-  are matched with their key and velocity ranges; an unassigned key changes nothing. Only live
+  showing its pad and scrolls the grid to that pad's bank when the pad is not already visible
+  (a visible pad keeps the grid's current rows), without playing the note again. Only notes the
+  kit's track hears are followed: the track must be monitored from its controller and its MIDI
+  input port and channel must take the source, so a note routed to another track changes nothing.
+  Among layered pads sharing a key and velocity range, the lowest pad index is the stable choice;
+  pads are matched with their key and velocity ranges; an unassigned key changes nothing. Only live
   input from the MIDI inputs (or `midi.play`) is followed: playback and `preview.noteOn` never
   move the selection, and note-off events do nothing. With follow off the current selection stays
   put.
@@ -321,10 +327,11 @@ confirm its original key is heard.
   last pad, sixteen for sixteen padded pads, keep zero/one/sixteen after graph swaps and undo/redo,
   keep a moved playing pad's tail, and assert no allocation on the render thread during active-set
   swaps. Send/return renders cover independent pad sends with dry pads, post-fader send, tails,
-  return mute, pad mute and solo, dry output, return latency alignment (including return
-  automation after a delayed pad), live parameter messages to return devices, groups inside
-  returns, pad sends and return volume, an outgoing-note change releasing held triggers, and
-  validation rejects bad send/return routing.
+  return mute at its aligned output, pad mute and solo, dry output, return latency alignment
+  (including return automation after a delayed pad), live parameter messages to return devices,
+  groups inside returns, pad sends and return volume, a send ramp under a held tone, return mix
+  adoption after a graph swap, an outgoing-note change releasing held triggers, and validation
+  rejects bad send/return routing.
 - Session: `device.addDrumKit` creates 128 silent Samplers; pad commands, returns, sends,
   outgoing notes, move/copy/swap (cross-bank, effects, choke, identity, mappings, one undo/redo),
   preset round trips and undo work; invalid commands change nothing. Sample replacement previews
@@ -344,5 +351,5 @@ confirm its original key is heard.
   from the panel; envelope edits and resets keep nested device paths for two sibling Samplers;
   pad controller bank sync maps first/last banks, releases on bank change/focus loss and turns off;
   MIDI follow selects/reveals matching pads, handles banks, layers, velocity ranges, unassigned
-  keys, rapid notes and switches off without changing the selection.
+  keys, track input routing, rapid notes and switches off without changing the selection.
 - Pad-controller hardware check: the manual MIDI controller steps above.

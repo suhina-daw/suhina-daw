@@ -3662,4 +3662,68 @@ fn envelope_edits_and_resets_keep_the_selected_nested_device_path() {
     for action in a.iter().chain(&b).filter(|a| a.params["param"] == "decay") {
         assert!(action.params["gesture"].as_str().is_some_and(|g| g.contains("0/37/0") || g.contains("0/40/0")));
     }
+
+    for (id, value) in [
+        ("filter_attack", 0.1),
+        ("filter_decay", 0.2),
+        ("filter_sustain", 0.6),
+        ("filter_release", 0.3),
+        ("pitch_attack", 0.1),
+        ("pitch_decay", 0.2),
+        ("pitch_env", 12.),
+    ] {
+        parameters.iter_mut().find(|p| p.id == id).unwrap().value = value;
+    }
+    // Dispatch drag, reset and undo against a real session with two sibling Sampler pads.
+    let mut session = suhina_session::Session::new(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids(),
+    );
+    session.execute("device.addDrumKit", &serde_json::json!({ "track": 1 })).unwrap();
+    let param = |session: &suhina_session::Session, branch: usize, id: &str| -> Option<f64> {
+        session.project().channels[0].devices[0].as_group().unwrap().branches[branch].devices[0]
+            .params
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.value)
+    };
+    let dispatch = |session: &mut suhina_session::Session, actions: &[Action]| {
+        let mut gesture = None;
+        for action in actions.iter().filter(|a| a.id == "device.setParam") {
+            session.execute(action.id, &action.params).unwrap();
+            gesture = action.params["gesture"].as_str().map(str::to_owned);
+        }
+        if let Some(gesture) = gesture {
+            session.execute("history.endGesture", &serde_json::json!({ "gesture": gesture })).unwrap();
+        }
+    };
+    for (control_id, param_id, stage) in
+        [("AMP_envelope", "decay", 2), ("FILTER_envelope", "filter_decay", 2), ("PITCH_envelope", "pitch_decay", 2)]
+    {
+        let control = canvas.controls.iter().find(|c| c.id == control_id).unwrap();
+        let [x, y, w, h] = control.bounds;
+        let adsr = control_id != "PITCH_envelope";
+        let plot = EnvelopePlot::new(
+            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)),
+            [0.1, 0.2, if adsr { 0.6 } else { 0.625 }, 0.3],
+            if adsr { 30. } else { 20. },
+            adsr,
+        );
+        let start = plot.points[stage] + Vec2::new(3., 1.);
+        let end = Pos2::new(plot.x(0.6) + 3., plot.points[stage].y + 1.);
+        let drag = pointer_gesture_at(&canvas, &parameters, &first, start, Some(end), 1);
+        dispatch(&mut session, &drag);
+        let dragged = param(&session, 37, param_id);
+        assert!(dragged.is_some(), "{param_id} moved on the selected sibling");
+        assert_eq!(param(&session, 40, param_id), None, "the other sibling is untouched");
+        let reset = pointer_gesture_at(&canvas, &parameters, &first, start, None, 2);
+        dispatch(&mut session, &reset);
+        let default = parameters.iter().find(|p| p.id == param_id).unwrap().default;
+        assert!((param(&session, 37, param_id).unwrap() - default).abs() < 1e-9, "{param_id} reset to default");
+        assert_eq!(param(&session, 40, param_id), None, "reset leaves the other sibling untouched");
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(param(&session, 37, param_id), dragged, "{param_id}: one undo takes back the reset");
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(param(&session, 37, param_id), None, "{param_id}: undo takes back the drag");
+        assert_eq!(param(&session, 40, param_id), None);
+    }
 }

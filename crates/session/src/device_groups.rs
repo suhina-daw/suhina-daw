@@ -168,8 +168,12 @@ pub(crate) fn kind_of(session: &Session, device: &Device) -> Kind {
         | DeviceKind::Vst2 { .. }
         | DeviceKind::Au { .. }
         | DeviceKind::Au3 { .. } => {
-            let found = session.plugins.env().and_then(|env| crate::plugins::device_plugin(&env.catalog, device));
-            if found.is_some_and(|(m, _)| crate::is_instrument(m.plugin)) { Kind::Instrument } else { Kind::Effect }
+            if device.instrument {
+                Kind::Instrument
+            } else {
+                let found = session.plugins.env().and_then(|env| crate::plugins::device_plugin(&env.catalog, device));
+                if found.is_some_and(|(m, _)| crate::is_instrument(m.plugin)) { Kind::Instrument } else { Kind::Effect }
+            }
         }
         DeviceKind::Group(group) => {
             // A drum kit is an instrument even while its pads are empty: it takes the track's
@@ -184,7 +188,13 @@ pub(crate) fn kind_of(session: &Session, device: &Device) -> Kind {
                 Kind::Effect
             }
         }
-        DeviceKind::Foreign { .. } => Kind::Effect,
+        DeviceKind::Foreign { .. } => {
+            if device.instrument {
+                Kind::Instrument
+            } else {
+                Kind::Effect
+            }
+        }
     }
 }
 
@@ -488,6 +498,22 @@ pub(crate) fn insert_instrument(
             None => (Vec::new(), middle),
         };
         if !parent.is_empty() {
+            // As `insert_into_group`: an instrument dropped on an untouched pad replaces its
+            // silent default Sampler instead of starting a second instrument in the branch.
+            if index == 0
+                && parent.len() >= 2
+                && let Some((&branch_index, group_path)) = parent.split_last()
+                && device_at(devices, group_path).and_then(Device::as_group).is_some_and(|group| group.drum_kit)
+                && let Some(branch) = device_at_mut(devices, group_path)
+                    .and_then(Device::as_group_mut)
+                    .and_then(|group| group.branches.get_mut(branch_index))
+                && branch.is_unused_pad(branch_index)
+            {
+                branch.devices = vec![device.clone()];
+                let mut path = parent;
+                path.push(0);
+                return Ok((path_value(&path), None));
+            }
             let list = container_mut(devices, &parent).ok_or("the position is missing")?;
             list.insert(index, device.clone());
             let mut path = parent;
@@ -522,7 +548,7 @@ pub(crate) fn add_drum_kit(session: &mut Session, params: &Value) -> Result<Valu
         })
         .collect();
     let (at, replaced) = insert_instrument(session, params, Device::drum_kit(name.clone(), pads))?;
-    Ok(json!({ "device": at, "name": name, "pads": MAX_DRUM_PADS, "replaced": replaced }))
+    Ok(json!({ "device": at, "id": "drum-kit", "name": name, "pads": MAX_DRUM_PADS, "replaced": replaced }))
 }
 
 /// `device.move {track, device, to}`: moves a device before the position `to`, along the chain,
@@ -821,17 +847,17 @@ fn pad_source(group: &DeviceGroup, index: usize) -> Result<&Branch, CommandError
     Ok(pad)
 }
 
-/// Where a pad gesture may put a chain: a cleared pad (devices removed), an untouched fresh pad,
-/// or a configured pad (which a move may only swap with).
+/// Where a pad gesture may put a chain: a cleared, untouched pad, an untouched fresh pad with
+/// its Sampler, or a configured pad (which a move may only swap with).
 enum PadPlace {
-    Empty,
+    EmptyUntouched,
     Unused,
     Configured,
 }
 
 fn pad_place(pad: &Branch, to: usize) -> PadPlace {
     if pad.devices.is_empty() {
-        PadPlace::Empty
+        if pad.is_empty_untouched_pad(to) { PadPlace::EmptyUntouched } else { PadPlace::Configured }
     } else if pad.is_unused_pad(to) {
         PadPlace::Unused
     } else {
@@ -853,6 +879,7 @@ fn retune_pad(pad: &mut Branch, old_key: u8, new_key: u8) {
 /// key and its Sampler root follows it. The source becomes an empty pad at its own index and
 /// default note.
 pub(crate) fn pad_move(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let destination_key = Args::new(params).opt_bool("destinationKey")?.unwrap_or(false);
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let to = pad_destination(group, params)?;
@@ -864,8 +891,8 @@ pub(crate) fn pad_move(session: &mut Session, params: &Value) -> Result<Value, C
         let mut moved = source;
         let place = pad_place(&destination, to);
         match place {
-            PadPlace::Empty => {}
-            PadPlace::Unused => {
+            PadPlace::EmptyUntouched if !destination_key => {}
+            PadPlace::EmptyUntouched | PadPlace::Unused => {
                 let old = moved.key_low;
                 let key = destination.key_low;
                 retune_pad(&mut moved, old, key);
@@ -885,6 +912,7 @@ pub(crate) fn pad_move(session: &mut Session, params: &Value) -> Result<Value, C
 /// plays on the destination's key, with its Sampler root following it; a configured pad is
 /// never overwritten.
 pub(crate) fn pad_copy(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let destination_key = Args::new(params).opt_bool("destinationKey")?.unwrap_or(false);
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let to = pad_destination(group, params)?;
@@ -894,8 +922,8 @@ pub(crate) fn pad_copy(session: &mut Session, params: &Value) -> Result<Value, C
         let mut source = pad_source(group, index)?.clone();
         let destination = group.branches.get(to).ok_or("the pad is missing")?.clone();
         match pad_place(&destination, to) {
-            PadPlace::Empty => {}
-            PadPlace::Unused => {
+            PadPlace::EmptyUntouched if !destination_key => {}
+            PadPlace::EmptyUntouched | PadPlace::Unused => {
                 let old = source.key_low;
                 let key = destination.key_low;
                 retune_pad(&mut source, old, key);

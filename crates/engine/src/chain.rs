@@ -388,6 +388,23 @@ impl Chain {
         count(&self.slots)
     }
 
+    /// How many active branches preparation visited; test instrumentation.
+    #[cfg(test)]
+    pub(crate) fn visited_group_branches(&self) -> u64 {
+        fn count(slots: &[DeviceSlot]) -> u64 {
+            slots
+                .iter()
+                .map(|slot| match slot {
+                    DeviceSlot::Group(group) => {
+                        group.visited_branches() + group.branches.iter().map(|branch| count(&branch.slots)).sum::<u64>()
+                    }
+                    _ => 0,
+                })
+                .sum()
+        }
+        count(&self.slots)
+    }
+
     /// Drops compensation audio left by the previous active period.
     pub(crate) fn clear_suspended_delays(&mut self) {
         self.delay.clear();
@@ -875,17 +892,40 @@ impl Chain {
         self.deadline = deadline;
     }
 
+    /// Hands every running plug-in slot in this chain, including those in active group
+    /// branches, to `visit`. Never allocates.
+    fn visit_plugins_mut(&mut self, visit: &mut dyn FnMut(&mut PluginSlot)) {
+        for slot in &mut self.slots {
+            match slot {
+                DeviceSlot::Plugin(plugin) => visit(plugin),
+                DeviceSlot::Group(group) => group.visit_plugins_mut(visit),
+                _ => {}
+            }
+        }
+    }
+
+    /// [`Self::visit_plugins_mut`], sharing the slots for reading.
+    pub(crate) fn visit_plugins(&self, visit: &mut dyn FnMut(&PluginSlot)) {
+        for slot in &self.slots {
+            match slot {
+                DeviceSlot::Plugin(plugin) => visit(plugin),
+                DeviceSlot::Group(group) => group.visit_plugins(visit),
+                _ => {}
+            }
+        }
+    }
+
     /// Tells the chain's plug-ins where the song is as the block starts
     /// ([`PluginProcessor::transport`]): each the song of the sound it hears, as late as the
     /// chain's input and the devices before it, read from the blocks played
     /// ([`crate::plugin::SongHistory`]). Never allocates.
     pub(crate) fn transport(&mut self, songs: &crate::plugin::SongHistory) {
         let input = self.input_latency;
-        for slot in self.plugin_slots() {
+        self.visit_plugins_mut(&mut |slot| {
             if let Some(processor) = slot.processor.as_mut() {
                 processor.transport(&songs.heard(input.saturating_add(slot.song_delay)));
             }
-        }
+        });
     }
 
     /// Plans device automation at the time represented by each device's input audio. Call
@@ -893,9 +933,9 @@ impl Chain {
     pub(crate) fn automate(&mut self, songs: &crate::plugin::SongHistory, frames: usize) {
         let frames = frames.min(MAX_BLOCK);
         let input = self.input_latency;
-        for slot in self.plugin_slots() {
+        self.visit_plugins_mut(&mut |slot| {
             slot.params.plan_delayed(songs, input.saturating_add(slot.song_delay), frames);
-        }
+        });
         self.device_lanes.plan_delayed(songs, input, frames);
         for slot in &mut self.slots {
             if let DeviceSlot::Group(group) = slot {
@@ -2057,8 +2097,10 @@ impl Chain {
     }
 
     /// Blocks its plug-ins did not answer in time, so far. Never allocates.
-    pub(crate) fn plugin_misses(&mut self) -> u64 {
-        self.plugin_slots().map(|slot| slot.missed).sum()
+    pub(crate) fn plugin_misses(&self) -> u64 {
+        let mut total = 0u64;
+        self.visit_plugins(&mut |slot| total += slot.missed);
+        total
     }
 
     /// Blocks its plug-ins did not answer in time, for tests.

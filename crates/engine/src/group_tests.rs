@@ -1359,15 +1359,25 @@ fn a_changed_outgoing_note_releases_the_earlier_mapping() {
     let mut zone = Zone::of(&pad);
     let mut held = HeldOut::default();
     let mut out = Vec::new();
-    route_events(zone, &[zone], &[(0, NoteEvent::On { key: 36, velocity: 1.0 })], &mut held, &mut out);
-    // Edit the outgoing note while key 36 is still held, then retrigger it.
+    route_events(
+        zone,
+        &[zone],
+        &[(0, NoteEvent::On { key: 36, velocity: 1.0 }), (0, NoteEvent::On { key: 36, velocity: 1.0 })],
+        &mut held,
+        &mut out,
+    );
+    // Edit the outgoing note while both key 36 triggers are held, then retrigger it.
     pad.out_note = Some(62);
     zone = Zone::of(&pad);
     route_events(zone, &[zone], &[(1, NoteEvent::On { key: 36, velocity: 1.0 })], &mut held, &mut out);
     route_events(
         zone,
         &[zone],
-        &[(2, NoteEvent::Off { key: 36, velocity: 0.5 }), (3, NoteEvent::Off { key: 36, velocity: 0.5 })],
+        &[
+            (2, NoteEvent::Off { key: 36, velocity: 0.5 }),
+            (3, NoteEvent::On { key: 36, velocity: 0.0 }),
+            (4, NoteEvent::Off { key: 36, velocity: 0.5 }),
+        ],
         &mut held,
         &mut out,
     );
@@ -1378,7 +1388,55 @@ fn a_changed_outgoing_note_releases_the_earlier_mapping() {
             _ => None,
         })
         .collect();
-    assert_eq!(offs, vec![60, 62], "both the old and the new outgoing notes are released");
+    assert_eq!(offs, vec![60, 60, 62], "each accepted occurrence releases its own pitch, old then new");
+}
+
+#[test]
+fn an_unrelated_release_does_not_end_an_active_outgoing_mapping() {
+    use crate::group::{HeldOut, Zone, route_events};
+    use suhina_device_api::NoteEvent;
+    let mut pad = Branch::pad("Pad", 36);
+    pad.out_note = Some(60);
+    let zone = Zone::of(&pad);
+    let mut held = HeldOut::default();
+    let mut out = Vec::new();
+    route_events(zone, &[zone], &[(0, NoteEvent::On { key: 36, velocity: 1.0 })], &mut held, &mut out);
+    out.clear();
+    // A tap on another pad's key (outside this pad's range) and an unmatched release inside its
+    // range both leave the active mapped voice alone.
+    route_events(
+        zone,
+        &[zone],
+        &[(1, NoteEvent::Off { key: 37, velocity: 0.5 }), (2, NoteEvent::Off { key: 36, velocity: 0.5 })],
+        &mut held,
+        &mut out,
+    );
+    assert!(!out.iter().any(|(_, event)| matches!(event, NoteEvent::Off { key: 37, .. })));
+    let offs: Vec<_> = out
+        .iter()
+        .filter_map(|(_, event)| match event {
+            NoteEvent::Off { key, .. } => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offs, vec![60], "only the held trigger's own release ends note 60");
+    // After the hold is over, a release this pad plays still follows its outgoing note.
+    let mut out = Vec::new();
+    route_events(
+        zone,
+        &[zone],
+        &[(3, NoteEvent::Off { key: 36, velocity: 0.0 }), (4, NoteEvent::Off { key: 37, velocity: 0.0 })],
+        &mut held,
+        &mut out,
+    );
+    let offs: Vec<_> = out
+        .iter()
+        .filter_map(|(_, event)| match event {
+            NoteEvent::Off { key, .. } => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offs, vec![60], "an in-range unmatched release follows the outgoing note; an unrelated key does not");
 }
 
 #[test]
@@ -1500,4 +1558,276 @@ fn pad_sends_and_return_volume_move_without_a_new_graph() {
     out.extend(blocks(&mut renderer, 20, 512));
     let region = 35 * 512 * 2..40 * 512 * 2;
     assert!(max_diff(&out[region.clone()], &half[region]) < 1e-4, "the return volume moved while playing");
+}
+
+#[test]
+fn a_send_change_ramps_instead_of_stepping_under_a_held_tone() {
+    use crate::{MIXER_PAD_SEND, pad_send_param};
+    let mut pool = noise_pool();
+    pool.files.insert(
+        "dc.wav".into(),
+        std::sync::Arc::new(crate::AudioData { sample_rate: SR, channels: 1, samples: vec![0.25; SR as usize] }),
+    );
+    let kit = |send: f64| {
+        let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+        let mut sampler = device("sampler", &[("playback", 1.0), ("release", 0.01), ("root", 0.0)]);
+        sampler.set_sample_file("dc.wav");
+        pads[0].devices = vec![sampler];
+        pads[0].sends = vec![send];
+        kit_with_returns(pads, vec![("Fx", vec![device("utility", &[("gain", 0.0)])])])
+    };
+    let project_for = |send: f64| project(vec![note(0.0, 2.0, 0)], 2.0, vec![kit(send)]);
+    let play = |p: &Project| {
+        Renderer::build(
+            p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap_or_else(|e| panic!("send ramp renderer: {e:?}"))
+    };
+    let dry = blocks(&mut play(&project_for(0.0)), 20, 512);
+    let wet = blocks(&mut play(&project_for(1.0)), 20, 512);
+    let mut renderer = play(&project_for(0.0));
+    let mut controller = renderer.controller();
+    let mut out = blocks(&mut renderer, 5, 512);
+    controller.set_device_param(TrackId(1), MIXER_PAD_SEND, pad_send_param(0, 0, 0), 1.0).unwrap();
+    out.extend(blocks(&mut renderer, 15, 512));
+    let before = 4 * 512 * 2..5 * 512 * 2;
+    assert!(max_diff(&out[before], &dry[4 * 512 * 2..5 * 512 * 2]) < 1e-5, "dry before the send moves");
+    let at = 5 * 512 * 2;
+    let full = wet[at] - dry[at];
+    assert!(full > 0.05, "the held tone reaches the return: {full}");
+    let first = out[at] - dry[at];
+    assert!(first > 0.0 && first < full * 0.02, "the send ramps instead of stepping: {first} of {full}");
+    let reached = at + 15 * 512 * 2 - 2;
+    assert!(max_diff(&out[reached..], &wet[reached..]) < 1e-5, "the send reaches its target");
+}
+
+#[test]
+fn a_nested_instrument_group_toggles_off_and_on_while_playing() {
+    let pool = noise_pool();
+    let mut pads: Vec<Branch> = kit_pads(|_, pad| pad.devices.push(device("sampler", &[])));
+    pads[0].devices = vec![one_shot()];
+    let outer = |enabled: bool| {
+        let mut nested = Device::drum_kit("Kit", pads.clone());
+        nested.enabled = enabled;
+        Device::group(
+            "Outer",
+            DeviceGroup::with_branches(vec![Branch { devices: vec![nested], ..Branch::new("Branch") }]),
+        )
+    };
+    let project_for = |enabled: bool| {
+        let mut p = project(vec![note(0.0, 0.2, 0), note(0.5, 4.0, 0)], 2.0, vec![outer(enabled)]);
+        p.assign_ids().unwrap();
+        p
+    };
+    let build = |p: &Project| {
+        Renderer::build(
+            p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap_or_else(|e| panic!("nested kit renderer: {e:?}"))
+    };
+    let enabled = project_for(true);
+    let disabled = project_for(false);
+    let mut renderer = build(&enabled);
+    let mut controller = renderer.controller();
+    let before = blocks(&mut renderer, 5, 480);
+    assert!(peak(&before) > 0.01, "the nested kit sounds while enabled");
+    controller.update(&disabled).unwrap_or_else(|e| panic!("{e}"));
+    // The block in progress finishes on the old graph before the swap applies.
+    let _ = blocks(&mut renderer, 1, 480);
+    let off = blocks(&mut renderer, 5, 480);
+    assert!(peak(&off) < 1e-4, "disabling the nested instrument group silences it");
+    controller.update(&enabled).unwrap_or_else(|e| panic!("{e}"));
+    let back = blocks(&mut renderer, 20, 480);
+    assert!(peak(&back) > 0.01, "re-enabling it restores the sound on the next note");
+}
+
+#[test]
+fn a_live_return_volume_after_a_graph_swap_uses_the_adopted_mix() {
+    use crate::{BranchValue, MIXER_BRANCH, branch_param};
+    let pool = noise_pool();
+    let kit = |mute: bool, volume: f64| {
+        let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+        pads[0].devices.push(one_shot());
+        pads[0].sends = vec![1.0];
+        let mut device = kit_with_returns(pads, vec![("Fx", vec![device("utility", &[("gain", 0.0)])])]);
+        if let DeviceKind::Group(group) = &mut device.kind {
+            group.returns[0].mute = mute;
+            group.returns[0].volume = volume;
+        }
+        device
+    };
+    let project_for = |mute: bool, volume: f64| project(vec![note(0.0, 1.0, 0)], 1.0, vec![kit(mute, volume)]);
+    let play = |p: &Project| {
+        Renderer::build(
+            p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap()
+    };
+    let half = project_for(false, 0.5);
+    let reference = blocks(&mut play(&half), 30, 512);
+    let unmuted = project_for(false, 1.0);
+    let mut renderer = play(&project_for(true, 1.0));
+    let mut controller = renderer.controller();
+    let _ = blocks(&mut renderer, 5, 512);
+    controller.update(&unmuted).unwrap_or_else(|e| panic!("{e}"));
+    let _ = blocks(&mut renderer, 5, 512);
+    controller
+        .set_device_param(
+            TrackId(1),
+            MIXER_BRANCH,
+            branch_param(0, suhina_model::MAX_DRUM_PADS, BranchValue::Volume),
+            0.5,
+        )
+        .unwrap();
+    let out = blocks(&mut renderer, 20, 512);
+    let region = 10 * 512 * 2..15 * 512 * 2;
+    let expected = 20 * 512 * 2..25 * 512 * 2;
+    assert!(
+        max_diff(&out[region], &reference[expected]) < 1e-4,
+        "the live return volume used the adopted unmuted mix: {}",
+        max_diff(&out[10 * 512 * 2..15 * 512 * 2], &reference[20 * 512 * 2..25 * 512 * 2])
+    );
+}
+
+#[test]
+fn a_return_groups_tail_survives_an_edit_inside_it() {
+    let mut pool = noise_pool();
+    let samples: Vec<f32> = (0..1_200).map(|i| (i as f32 * 0.2).sin() * 0.5).collect();
+    pool.files
+        .insert("short.wav".into(), std::sync::Arc::new(crate::AudioData { sample_rate: SR, channels: 1, samples }));
+    let short = || {
+        let mut sampler = device("sampler", &[("playback", 1.0), ("release", 0.01), ("root", 0.0)]);
+        sampler.set_sample_file("short.wav");
+        sampler
+    };
+    let pads = || {
+        let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+        pads[0].devices = vec![short()];
+        pads[0].sends = vec![1.0];
+        pads
+    };
+    let project_for = |extra: bool| {
+        let mut muted = branch(vec![device("utility", &[])]);
+        muted.mute = true;
+        if extra {
+            muted.devices.push(half());
+        }
+        let return_group =
+            Device::group("Fx", DeviceGroup::with_branches(vec![branch(vec![device("reverb", &[])]), muted]));
+        let mut p = project(
+            vec![note(0.0, 0.05, 0)],
+            1.0,
+            vec![kit_with_returns(pads(), vec![("Return", vec![return_group])])],
+        );
+        p.assign_ids().unwrap();
+        p
+    };
+    let build = |p: &Project| {
+        Renderer::build(
+            p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap_or_else(|e| panic!("return group renderer: {e:?}"))
+    };
+    let original = project_for(false);
+    let edited = project_for(true);
+    let reference = blocks(&mut build(&original), 20, 480);
+    let mut renderer = build(&original);
+    let mut controller = renderer.controller();
+    let mut out = blocks(&mut renderer, 5, 480);
+    assert!(peak(&out) > 0.01 || peak(&reference[5 * 480 * 2..]) > 0.01, "the return tail rings");
+    controller.update(&edited).unwrap_or_else(|e| panic!("{e}"));
+    out.extend(blocks(&mut renderer, 15, 480));
+    let at = 5 * 480 * 2;
+    assert!(peak(&reference[at..]) > 1e-4, "the reference tail is still ringing after the edit");
+    let diff = max_diff(&out[at..], &reference[at..]);
+    assert!(diff < 1e-5, "the return effect group kept its tail through the edit: diff {diff}");
+}
+
+#[test]
+fn block_preparation_visits_only_active_pads() {
+    let pool = noise_pool();
+    let visits = |active: usize| {
+        let pads = kit_pads(|i, pad| {
+            if i < active {
+                pad.devices.push(sampler());
+            }
+        });
+        let project = project(vec![], 1.0, vec![Device::drum_kit("Kit", pads)]);
+        let mut renderer = Renderer::stopped(&project, &pool, SR, suhina_device_registry::factory())
+            .unwrap_or_else(|e| panic!("kit renderer: {e:?}"));
+        let mut block = vec![0.0f32; 512 * 2];
+        renderer.process(&mut block);
+        renderer.visited_group_branches()
+    };
+    let none = visits(0);
+    let one = visits(1);
+    assert_eq!(none, 0, "an empty kit visits no branches in preparation");
+    assert!(one > 0);
+    assert_eq!(visits(16), one * 16, "preparation scales with active pads, not all 128");
+    assert_eq!(visits(128), one * 128);
+}
+
+#[test]
+fn a_return_mute_takes_effect_at_its_aligned_output() {
+    use crate::{BranchValue, MIXER_BRANCH, branch_param};
+    let mut pool = noise_pool();
+    pool.files.insert(
+        "dc.wav".into(),
+        std::sync::Arc::new(crate::AudioData { sample_rate: SR, channels: 1, samples: vec![0.25; SR as usize] }),
+    );
+    let pads = || {
+        let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+        let mut sampler = device("sampler", &[("playback", 1.0), ("release", 0.01), ("root", 0.0)]);
+        sampler.set_sample_file("dc.wav");
+        pads[0].devices = vec![sampler];
+        pads[0].sends = vec![1.0, 0.0];
+        pads
+    };
+    let slow: Vec<Device> = (0..100).map(|_| device("overdrive", &[])).collect();
+    let kit = |mute: bool| {
+        let mut device = kit_with_returns(pads(), vec![("Fast", vec![]), ("Slow", slow.to_vec())]);
+        if let DeviceKind::Group(group) = &mut device.kind {
+            group.returns[0].mute = mute;
+        }
+        device
+    };
+    let project_for = |mute: bool| project(vec![note(0.0, 2.0, 0)], 2.0, vec![kit(mute)]);
+    let play = |p: &Project| {
+        Renderer::build(
+            p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap_or_else(|e| panic!("return mute renderer: {e:?}"))
+    };
+    let reference = blocks(&mut play(&project_for(true)), 30, 512);
+    let mut renderer = play(&project_for(false));
+    let mut controller = renderer.controller();
+    let mut out = blocks(&mut renderer, 12, 512);
+    controller
+        .set_device_param(
+            TrackId(1),
+            MIXER_BRANCH,
+            branch_param(0, suhina_model::MAX_DRUM_PADS, BranchValue::Mute),
+            1.0,
+        )
+        .unwrap();
+    out.extend(blocks(&mut renderer, 18, 512));
+    let region = 15 * 512 * 2..18 * 512 * 2;
+    assert!(peak(&out[region.clone()]) > 0.01 || peak(&reference[region.clone()]) > 0.01);
+    let diff = max_diff(&out[region.clone()], &reference[region]);
+    assert!(diff < 5e-3, "the muted return adds nothing after its alignment delay: diff {diff}");
 }
