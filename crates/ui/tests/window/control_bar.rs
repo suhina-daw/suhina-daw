@@ -129,6 +129,9 @@ fn the_view_switch_is_the_last_control_at_the_right_with_the_cpu_and_ram_left_of
     let cpu = harness.get_by_label_contains("CPU load").rect();
     let arrangement = harness.get_by_label("Arrangement view").rect();
     let session = harness.get_by_label("Launcher view").rect();
+    assert!(session.right() < arrangement.left());
+    assert_eq!(session.width(), arrangement.width());
+    assert!((24.0..=36.0).contains(&session.width()));
     let switch_left = arrangement.left().min(session.left());
     let switch_right = arrangement.right().max(session.right());
     assert!(ram.right() <= cpu.left(), "RAM {ram:?} left of CPU {cpu:?}");
