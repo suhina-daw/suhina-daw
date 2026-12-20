@@ -631,6 +631,8 @@ fn show_lanes(
             state.gesture.begin(Gesture::RulerSelect { from: ruler_beat(raw, grid, free), kept: None });
         }
     }
+    // The drag owns horizontal navigation through its release frame. Vertical scrolling stays live.
+    let ruler_zoom = matches!(state.gesture.get(), Some(Gesture::RulerZoom { .. }));
     if let Some(&Gesture::RulerZoom { origin, width, scroll }) = state.gesture.get() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         if let Some(pointer) = ui.ctx().pointer_latest_pos() {
@@ -654,7 +656,7 @@ fn show_lanes(
             || (sends.iter().any(|rect| rect.contains(pointer)) && ui.input(|i| i.modifiers.shift))
             || state.zoom_area.is_some_and(|rect| rect.contains(pointer));
         let zoom = ui.input(|i| i.zoom_delta());
-        if zoom != 1.0 && time.contains(pointer) && !over_field {
+        if !ruler_zoom && zoom != 1.0 && time.contains(pointer) && !over_field {
             // The width that shows the project whole, its last clip and the tail after it.
             let whole = (timeline.end + TAIL_BARS * bar_beats).max(1.0);
             let fits = time.width() / whole as f32;
@@ -684,7 +686,7 @@ fn show_lanes(
         } else {
             // Track controls have their own horizontal send navigation. Only the
             // timeline owns horizontal arrangement scrolling; vertical lanes stay linked.
-            if time.contains(pointer) {
+            if !ruler_zoom && time.contains(pointer) {
                 state.scroll.x -= wheel.x;
             }
             state.scroll.y -= wheel.y;

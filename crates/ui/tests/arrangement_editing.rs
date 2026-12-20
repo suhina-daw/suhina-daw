@@ -291,6 +291,22 @@ fn vertical_ruler_drag_zooms_about_the_press_and_reverses() {
     let after = harness.get_by_label(label).rect();
     assert!(after.width() > before.width() * 1.4);
     assert!((after.center().x - at.x).abs() < 2.0);
+    // Inspect the very next frame: later frames restore the press baseline and hide a jump.
+    for event in [
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-8.0, 0.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        },
+        egui::Event::Zoom(1.25),
+    ] {
+        harness.input_mut().events.push(event);
+        harness.step();
+        let during = harness.get_by_label(label).rect();
+        assert_eq!(during.x_range(), after.x_range());
+    }
     harness.hover_at(at);
     harness.run();
     harness.drop_at(at);
