@@ -206,6 +206,8 @@ impl Renderer {
         let (retired_envelopes_producer, retired_envelopes) = RingBuffer::new(RETIRED_ENVELOPES);
         self.swap.envelopes = Some(envelope_consumer);
         self.swap.retired_envelopes = Some(retired_envelopes_producer);
+        // A staged graph belongs to the previous controller and its sequence counters.
+        self.swap.pending = None;
         self.swap.incoming = Some(incoming);
         self.swap.retired = Some(retired_producer);
         self.swap.params = Some(param_consumer);
@@ -367,7 +369,12 @@ impl Renderer {
             if change.seq <= self.swap.mixer_through
                 && matches!(
                     change.device,
-                    crate::MIXER_VOLUME | crate::MIXER_PAN | crate::MIXER_SEND | crate::MIXER_CROSSFADE
+                    crate::MIXER_VOLUME
+                        | crate::MIXER_PAN
+                        | crate::MIXER_SEND
+                        | crate::MIXER_CROSSFADE
+                        | crate::MIXER_BRANCH
+                        | crate::MIXER_NESTED
                 )
             {
                 continue;

@@ -655,3 +655,44 @@ fn a_group_keeps_its_message_address_when_an_edit_renumbers_it() {
     let after = blocks(&mut renderer, 10, 480);
     assert!(peak(&after) < 1e-4, "{}", peak(&after));
 }
+
+fn group_for_queued_edits() -> (Project, Renderer) {
+    let devices = vec![group(vec![branch(vec![device("utility", &[])])], &[])];
+    let project = project(vec![note(0.0, 8.0, 69)], 8.0, devices);
+    let renderer =
+        Renderer::build(&project, RenderInputs::new(suhina_device_registry::factory()), SR, RenderOptions::PLAYING)
+            .unwrap();
+    (project, renderer)
+}
+
+#[test]
+fn queued_group_edits_do_not_override_an_undo_graph() {
+    use crate::{BranchValue, MIXER_BRANCH, MIXER_NESTED, branch_param, nested_param};
+    let gain = suhina_device_registry::info("utility").and_then(|info| info.param_index("gain")).unwrap();
+    for (device, param, value) in [
+        (MIXER_BRANCH, branch_param(0, 0, BranchValue::Mute), 1.0),
+        (MIXER_NESTED, nested_param(0, 0, 0, gain), -120.0),
+    ] {
+        let (project, mut renderer) = group_for_queued_edits();
+        let mut controller = renderer.controller();
+        controller.set_device_param(TrackId(1), device, param, value).unwrap();
+        controller.update(&project).unwrap();
+        renderer.receive_swap();
+        renderer.apply_swap();
+        renderer.receive_params();
+        let output = blocks(&mut renderer, 30, 480);
+        assert!(peak(&output[20 * 960..]) > 0.01, "stale edit on {device}");
+    }
+}
+
+#[test]
+fn replacing_a_controller_discards_its_pending_graph() {
+    let (project, mut renderer) = group_for_queued_edits();
+    let mut controller = renderer.controller();
+    controller.set_device_param(TrackId(1), crate::MIXER_PAN, 0, 0.5).unwrap();
+    controller.update(&project).unwrap();
+    renderer.receive_swap();
+    assert!(renderer.swap_at().is_some());
+    let _replacement = renderer.controller();
+    assert!(renderer.swap_at().is_none());
+}
