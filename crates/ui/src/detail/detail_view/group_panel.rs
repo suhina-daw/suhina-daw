@@ -469,7 +469,7 @@ pub(super) fn group_panel(
             actions,
         );
         y += DRUM_HEIGHT + DRUM_SECTION_GAP;
-        kit_returns_and_mixer(ui, painter, track, device, group, shown, left, width, &mut y, actions);
+        kit_returns_and_mixer(ui, painter, track, device, group, left, width, &mut y, actions);
     } else {
         for (index, branch) in group.branches.iter().enumerate() {
             let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, BRANCH_ROW - 2.0));
@@ -650,13 +650,13 @@ fn kit_returns_and_mixer(
     track: TrackId,
     device: &DeviceBox,
     group: &GroupBox,
-    shown: usize,
     left: f32,
     width: f32,
     y: &mut f32,
     actions: &mut Vec<Action>,
 ) {
     let at = device.at.value();
+    let shown = shown_branch(ui, track, &device.at, group.branches.len());
     // Temporary sample replacement controls, while this kit has one (#1900).
     if let Some(replacing) = sample_replacement_view(ui.ctx()).filter(|r| r.track == track && r.kit == device.id) {
         let row = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, DRUM_MIXER_ROW - 2.0));
@@ -856,6 +856,29 @@ fn kit_returns_and_mixer(
     let scroll_id = Id::unique(("drum-mixer-scroll", track.0, &device.at));
     let max_start = listed.len().saturating_sub(visible);
     let mut start = ui.data(|d| d.get_temp::<usize>(scroll_id)).unwrap_or(0).min(max_start);
+    // A pad selected on the grid, by MIDI follow or by a pad controller brings an open mixer to
+    // its strip, with the least scroll that shows it. The grid clears this id when it selects a
+    // pad, so clicking the already selected pad follows too. Manual mixer input keeps the
+    // viewport where the user put it, and Show empty pads is never turned on for an empty pad.
+    let followed_id = Id::unique(("drum-mixer-selected", track.0, &device.at));
+    let followed = ui.data(|d| d.get_temp::<usize>(followed_id));
+    if followed != Some(shown) {
+        let pointer_over_mixer = ui.ctx().pointer_latest_pos().is_some_and(|pointer| viewport.contains(pointer));
+        let manual_input = pointer_over_mixer
+            && ui.input(|i| i.pointer.any_down() || i.pointer.any_released() || i.smooth_scroll_delta.y != 0.0);
+        if !manual_input
+            && visible > 0
+            && let Some(position) = listed.iter().position(|&index| index == shown)
+        {
+            if position < start {
+                start = position;
+            } else if position >= start + visible {
+                start = position + 1 - visible;
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(followed_id, shown));
+    }
+    start = start.min(max_start);
     if visible > 0
         && let Some(pointer) = ui.ctx().pointer_latest_pos()
         && viewport.contains(pointer)
@@ -1224,7 +1247,11 @@ fn drum_pads(
                 });
             }
             if response.clicked() {
-                ui.data_mut(|d| d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index));
+                ui.data_mut(|d| {
+                    d.insert_temp(Id::unique(("group-branch", track.0, &device.at)), index);
+                    // Let an open pad mixer scroll to this pad's strip, even when it was selected.
+                    d.remove::<usize>(Id::unique(("drum-mixer-selected", track.0, &device.at)));
+                });
                 // Hear the pad as it is picked, as a slice sounds when its waveform is clicked.
                 // Its own velocity range must accept the audition note.
                 let velocity = 100u8.clamp(branch.velocity_low, branch.velocity_high);

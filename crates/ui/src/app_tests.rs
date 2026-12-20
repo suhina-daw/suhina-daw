@@ -3467,6 +3467,8 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     harness.get_by_label("Mix pad 81 Pad 81").click();
     harness.run();
     let at = detail_view::DeviceAt(vec![0]);
+    let mixer_start =
+        |ctx: &egui::Context| ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-mixer-scroll", 1, &at))));
     let branch = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("group-branch", 1, &at))));
     assert_eq!(branch, Some(80));
     let scroll = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
@@ -3484,6 +3486,13 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     harness.run();
     let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
     assert!(group.branches[80].sends[0] > 0.0, "dragging right raises the send: {:?}", group.branches[80].sends);
+    // Selecting an empty pad at the top does not switch on Show empty pads; its own strip is
+    // still listed because a selected pad is included by default.
+    let empty_pad = format!("Pad 82 {} (Drop a sample)", crate::interaction::key_name::key_name(81));
+    harness.get_by_label(&empty_pad).click();
+    harness.run();
+    assert!(harness.query_by_label("Show empty pads in the mixer").is_some());
+    assert!(harness.query_by_label("Mix pad 82 Pad 82").is_some());
     // Show empty pads lists them without renumbering pad addresses: pad 2 is pad index 1.
     harness.get_by_label("Show empty pads in the mixer").click();
     harness.run();
@@ -3506,6 +3515,8 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     }
     harness.run_steps(2);
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some(), "scrolling reaches pad 128");
+    let mixer_before = mixer_start(&harness.ctx);
+    assert_eq!(mixer_before, Some(120), "the wheel scrolled to the last eight strips");
     // Editing a control on the empty slot selects its pad and reveals its bank.
     let send_rect = harness.get_by_label("S1 25%").rect();
     let start = send_rect.center();
@@ -3522,12 +3533,44 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     let scroll = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
     assert_eq!(scroll, Some(28), "editing a mixer row reveals its bank");
     assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid shows bank 8");
+    assert_eq!(mixer_start(&harness.ctx), mixer_before, "dragging a mixer control leaves its scroll alone");
     harness.get_by_label("Mute pad 128").click();
     harness.run();
     assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid stays on bank 8");
     let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
     assert!(group.branches[127].mute);
     assert!(group.branches[127].sends[0] > 0.25, "dragging right raises pad 128's send");
+    // Manual mixer scrolling is left alone until the top grid selects a pad; selecting Pad 128
+    // again (even though it is already selected) brings its strip back into view.
+    let over = harness.get_by_label("Mix pad 128 Pad 128").rect().center();
+    harness.hover_at(over);
+    harness.run();
+    for _ in 0..40 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, 200.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+    assert_eq!(mixer_start(&harness.ctx), Some(0), "manual scrolling moves the mixer off the selected pad");
+    harness.run();
+    assert_eq!(mixer_start(&harness.ctx), Some(0), "an unchanged selection does not pull the mixer back");
+    harness.get_by_label("Pad 128 G8 (Drop a sample)").click();
+    harness.run();
+    assert_eq!(mixer_start(&harness.ctx), Some(120), "selecting a top pad reveals its mixer strip");
+    assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some());
+    // Selecting a different pad in another bank moves the mixer to that strip instead.
+    harness.get_by_label("Show bank 1").click();
+    harness.run();
+    harness.get_by_label("Pad 1 C-2 (FM Synth)").click();
+    harness.run();
+    assert_eq!(mixer_start(&harness.ctx), Some(0));
+    assert!(harness.query_by_label("Mix pad 1 Pad 1").is_some());
+    assert!(harness.query_by_label("Mix pad 128 Pad 128").is_none(), "the mixer left the last bank");
 }
 
 #[test]

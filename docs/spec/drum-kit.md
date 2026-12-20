@@ -237,9 +237,11 @@ opens a compact mixer listing populated pads (untouched/empty pads hidden by def
 level, pan, M and S, plus a send slider for every return. Every control runs the existing
 `branch.set*`, `pad.setSend` and return commands, so the grid, mixer, automation and device panel
 read one source of truth. Clicking a mixer row or changing any of its controls selects its pad's
-chain and scrolls the grid to show its bank; mute, solo, level and pan update everywhere. The
-detail area opens taller for a kit panel up to the room there is (or scrolls in the stacked
-layout).
+chain and scrolls the grid to show its bank; selecting a pad in the top grid (or through MIDI
+follow or a pad controller) scrolls an open pad mixer to its strip when the strip is listed, by
+the least scroll needed, without turning on Show empty pads or moving the mixer under manual
+scrolling or a control drag; mute, solo, level and pan update everywhere. The detail area opens
+taller for a kit panel up to the room there is (or scrolls in the stacked layout).
 
 The panel keeps the group header (switch, name, Gain and remove). Mix is hidden for a drum kit
 because an instrument group has no dry signal.
@@ -366,11 +368,13 @@ confirm its original key is heard.
   and empty-pad behavior and undo; a map selection fills consecutive pads;
   kit-preset drops decode on the worker and cancel on changed targets; pad mixer folds, hides
   empty slots without renumbering, keeps selection/mute/solo/pan/level consistent with branch
-  commands and automation, and drags sends; replacement mode previews drops and accepts/cancels
-  from the panel; envelope edits and resets keep nested device paths for two sibling Samplers;
-  pad controller bank sync maps first/last banks, releases on bank change/focus loss and turns off;
-  MIDI follow selects/reveals matching pads, handles banks, layers, velocity ranges, unassigned
-  keys, track input routing, rapid notes and switches off without changing the selection; the pad
-  menu edits the trigger note and velocity range, Alt-drag layers pads, layered pads show their
-  layer count, MIDI effects do not hide a pad's sound, and Clear pad removes the chain.
+  commands and automation, drags sends, and follows a grid selection when its strip is listed
+  without changing Show empty pads or overriding manual scrolling; replacement mode previews drops
+  and accepts/cancels from the panel; envelope edits and resets keep nested device paths for two
+  sibling Samplers; pad controller bank sync maps first/last banks, releases on bank change/focus
+  loss and turns off; MIDI follow selects/reveals matching pads, handles banks, layers, velocity
+  ranges, unassigned keys, track input routing, rapid notes and switches off without changing the
+  selection; the pad menu edits the trigger note and velocity range, Alt-drag layers pads, layered
+  pads show their layer count, MIDI effects do not hide a pad's sound, and Clear pad removes the
+  chain.
 - Pad-controller hardware check: the manual MIDI controller steps above.
