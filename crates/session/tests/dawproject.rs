@@ -545,7 +545,11 @@ fn an_external_reference_is_found_beside_the_package_and_not_outside_it() {
         ..Track::new(TrackId(1), "Audio")
     });
     let mut clips = Vec::new();
-    for (id, file) in [(1, "beside.wav"), (2, "../outside.wav")] {
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let absolute = elsewhere.join("trusted.wav");
+    let absolute_name = absolute.display().to_string();
+    for (id, file) in [(1, "beside.wav"), (2, "../outside.wav"), (3, absolute_name.as_str())] {
         project.contents.push(ClipContent {
             id: ContentId(id),
             name: file.into(),
@@ -567,9 +571,17 @@ fn an_external_reference_is_found_beside_the_package_and_not_outside_it() {
     let file = package_dir.join("Out.dawproject");
     suhina_dawproject::write_file(&file, &project, Some(&package_dir)).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(package_dir.join("beside.wav"), b"not read").unwrap();
+    std::fs::write(&absolute, b"not read").unwrap();
 
-    let (opened, _) = Session::open(&file).unwrap_or_else(|e| panic!("{e}"));
-    let missing: Vec<String> = opened.missing_files().into_iter().map(|m| m.file).collect();
-    assert_eq!(missing, vec!["../outside.wav".to_string()], "only the file outside the package is missing");
+    let (mut opened, _) = Session::open(&file).unwrap_or_else(|e| panic!("{e}"));
+    let missing = |session: &Session| -> Vec<String> { session.missing_files().into_iter().map(|m| m.file).collect() };
+    assert_eq!(
+        missing(&opened),
+        vec!["../outside.wav".to_string(), absolute_name.clone()],
+        "only the files outside the package, none of them trusted, are missing"
+    );
+    // The person trusts the absolute file: it is found, and the one with parent steps still is not.
+    opened.set_trusted(suhina_media::Trusted { files: [absolute].into(), ..Default::default() });
+    assert_eq!(missing(&opened), vec!["../outside.wav".to_string()]);
     let _clean = std::fs::remove_dir_all(&dir);
 }
