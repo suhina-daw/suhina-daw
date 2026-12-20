@@ -2239,3 +2239,140 @@ fn a_full_plug_in_queue_hands_a_processor_back_and_takes_it_after_a_block() {
     let silent = heard.iter().filter(|songs| songs.lock().unwrap().is_empty()).count();
     assert_eq!(silent, 0, "{silent} of {COUNT} plug-ins were never run");
 }
+
+/// A drum kit with one FM Synth pad sending `send` into a return holding one VST3 plug-in.
+fn drum_kit_with_return_plugin(send: f64) -> Device {
+    let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    pads[0].devices = vec![device("fm-synth", &[])];
+    pads[0].sends = vec![send];
+    let mut kit = Device::drum_kit("Kit", pads);
+    if let DeviceKind::Group(group) = &mut kit.kind {
+        group.returns = vec![ReturnChain { devices: vec![plug(vst3())], ..ReturnChain::new("Fx") }];
+    }
+    kit
+}
+
+/// A hosted effect plug-in that only answers through `send`/`wait`, as a real host process does.
+struct DeferredGain {
+    gain: f32,
+    pending: Vec<f32>,
+    sends: Arc<AtomicUsize>,
+    waits: Arc<AtomicUsize>,
+}
+
+impl DeferredGain {
+    fn new(gain: f32) -> Self {
+        Self { gain, pending: Vec::with_capacity(1024 * 2), sends: Arc::default(), waits: Arc::default() }
+    }
+}
+
+impl PluginProcessor for DeferredGain {
+    fn process(&mut self, _: &mut [f32], _: &[(usize, NoteEvent)], _: Duration) -> bool {
+        false
+    }
+
+    fn send(&mut self, buffer: &[f32], _: &[(usize, NoteEvent)], _: Duration) -> Sent {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        self.pending.clear();
+        self.pending.extend(buffer.iter().map(|sample| sample * self.gain));
+        Sent::Out
+    }
+
+    fn wait(&mut self, buffer: &mut [f32], _: Duration) -> bool {
+        self.waits.fetch_add(1, Ordering::SeqCst);
+        if buffer.len() != self.pending.len() {
+            return false;
+        }
+        buffer.copy_from_slice(&self.pending);
+        true
+    }
+}
+
+#[test]
+fn an_effect_plugin_in_a_drum_kit_return_runs_over_the_pads_sends() {
+    let render = |send: f64| {
+        let p = project(vec![note(0.0, 0.3, 0)], 0.4, vec![drum_kit_with_return_plugin(send)]);
+        let plugins = plugins(&p, vec![(Stand::new(Behavior::Gain(0.5)), EFFECT)]);
+        render_offline_from(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins),
+            SR,
+            512,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("return plug-in render: {e:?}"))
+    };
+    let dry = render(0.0);
+    let wet = render(1.0);
+    assert!(peak(&dry) > 0.01);
+    let expected: Vec<f32> = dry.iter().map(|s| s * 1.5).collect();
+    let diff = max_diff(&wet, &expected);
+    assert!(diff < 1e-4, "the return plug-in halves the sent pad sound: diff {diff}");
+}
+
+#[test]
+fn a_deferred_effect_plugin_in_a_drum_kit_return_is_waited_for() {
+    let p = project(vec![note(0.0, 0.3, 0)], 0.4, vec![drum_kit_with_return_plugin(1.0)]);
+    let dry_p = project(vec![note(0.0, 0.3, 0)], 0.4, vec![drum_kit_with_return_plugin(0.0)]);
+    let dry = render_offline_from(
+        &dry_p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        512,
+        None,
+    )
+    .unwrap();
+    assert!(peak(&dry) > 0.01);
+    let key = plugin_devices(&p)[0].key;
+    let deferred = DeferredGain::new(0.5);
+    let (sends, waits) = (Arc::clone(&deferred.sends), Arc::clone(&deferred.waits));
+    let mut plugins = Plugins::new();
+    plugins.insert(key, EFFECT, Box::new(deferred));
+    let wet = render_offline_from(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins),
+        SR,
+        512,
+        None,
+    )
+    .unwrap();
+    assert!(sends.load(Ordering::SeqCst) > 0, "the return plug-in received blocks");
+    assert!(waits.load(Ordering::SeqCst) > 0, "the group waited for the return plug-in");
+    let expected: Vec<f32> = dry.iter().map(|s| s * 1.5).collect();
+    let diff = max_diff(&wet, &expected);
+    assert!(diff < 1e-4, "the return plug-in halves the sent pad sound: diff {diff}");
+}
+
+#[test]
+fn a_drum_kit_return_plugin_arrives_and_survives_an_edit() {
+    let p = project(vec![note(0.0, 4.0, 0)], 4.0, vec![drum_kit_with_return_plugin(1.0)]);
+    let key = plugin_devices(&p)[0].key;
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let mut info = std::collections::HashMap::new();
+    info.insert(key, EFFECT);
+    controller.set_plugin_info(info);
+    let deferred = DeferredGain::new(0.0);
+    let (sends, waits) = (Arc::clone(&deferred.sends), Arc::clone(&deferred.waits));
+    controller.send_plugin(key, Box::new(deferred)).unwrap();
+    blocks(&mut renderer, 2, 480);
+    controller.update(&p).unwrap();
+    blocks(&mut renderer, 4, 480);
+    assert!(sends.load(Ordering::SeqCst) > 0, "the return plug-in received blocks");
+    assert!(waits.load(Ordering::SeqCst) > 0, "the group waited for the return plug-in");
+    let (sent_before, waited_before) = (sends.load(Ordering::SeqCst), waits.load(Ordering::SeqCst));
+
+    // A device added before the kit swaps the graph and carries the running return plug-in.
+    let mut edited = p.clone();
+    edited.channels[0].devices.insert(0, device("utility", &[]));
+    controller.update(&edited).unwrap();
+    blocks(&mut renderer, 4, 480);
+    assert!(sends.load(Ordering::SeqCst) > sent_before, "the carried return plug-in kept running");
+    assert!(waits.load(Ordering::SeqCst) > waited_before, "and kept being waited for");
+}

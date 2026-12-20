@@ -246,6 +246,22 @@ pub(crate) static ROWS: &[Entry] = &[
         &["auto_arm"],
         |cx, r| cx.on_off(r, |s| &mut s.auto_arm),
     ),
+    row(
+        Page::Midi,
+        "Drum pads",
+        "Pad controller follows bank",
+        "A supported 4 by 4 pad controller (notes 36 to 51) plays the drum pads in the visible bank while other MIDI notes keep their keys",
+        &["pad_controller_sync"],
+        |cx, r| cx.on_off(r, |s| &mut s.pad_controller_sync),
+    ),
+    row(
+        Page::Midi,
+        "Drum pads",
+        "Follow MIDI notes",
+        "Playing a live MIDI note selects its drum pad and reveals its bank, without retriggering the note",
+        &["pad_follow_midi"],
+        |cx, r| cx.on_off(r, |s| &mut s.pad_follow_midi),
+    ),
     block(
         Page::Plugins,
         "Actions",

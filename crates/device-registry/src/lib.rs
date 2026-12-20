@@ -1332,6 +1332,25 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
     Ok((Preset { device: &info.id, name: name.to_string(), params, file }, tags))
 }
 
+/// Checks and trims a preset's name, which is also its file's: the characters a Windows file
+/// name refuses and the reserved device names are refused here, where the message says why — at
+/// the write they would fail only as a file the filesystem would not take
+/// ([ADR 0014] › 5, the review). A drum kit preset names its file the same way.
+pub fn check_preset_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a preset has a name".into());
+    }
+    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.trim_matches('.') != name
+        || name.chars().any(char::is_control)
+        || name.split('.').next().is_some_and(|stem| RESERVED_FILE_NAMES.contains(&stem.to_ascii_uppercase().as_str()))
+    {
+        return Err(format!("{name:?} is not a preset file's name"));
+    }
+    Ok(name)
+}
+
 /// Writes `device`'s values as a preset file's JSON: one name, the file its device selects (for a
 /// device that runs one, [`ADR 0036`] › **A preset may name a file**) and every declared
 /// parameter with the given value. The tags come from the device's presets alone; a saved preset
@@ -1344,20 +1363,7 @@ pub fn write_preset_file(
 ) -> Result<Vec<u8>, String> {
     let info =
         info(device).ok_or_else(|| format!("no built-in effect or instrument {device:?}; device.list lists them"))?;
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("a preset has a name".into());
-    }
-    // The name is the file's stem: the characters a Windows file name refuses and the reserved
-    // device names are refused here, where the message says why — at the write they would fail
-    // only as a file the filesystem would not take ([ADR 0014] › 5, the review).
-    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        || name.trim_matches('.') != name
-        || name.chars().any(char::is_control)
-        || name.split('.').next().is_some_and(|stem| RESERVED_FILE_NAMES.contains(&stem.to_ascii_uppercase().as_str()))
-    {
-        return Err(format!("{name:?} is not a preset file's name"));
-    }
+    let name = check_preset_name(name)?;
     // A shipped file's key is the running device's own (load_builtin_file refuses another), and
     // a device that runs no file names none at all. The file a preset carries is a shipped key
     // or a library-relative path ([ADR 0014] › Amendment, the review): a state naming a file

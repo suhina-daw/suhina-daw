@@ -158,10 +158,14 @@ pub fn system_file(path: &Path) -> Option<BrowserItem> {
 }
 
 /// Where a drag from the browser can land, as the view under the pointer says.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DropTarget {
-    /// Replace a sampler source, without creating a clip or a track.
-    Sampler { track: TrackId, device: usize },
+    /// Replace a sampler source, without creating a clip or a track. `device` is its path on the
+    /// track: a Sampler inside a group is named by the path, as the device commands name it.
+    Sampler { track: TrackId, device: Vec<usize> },
+    /// A drum kit's pad on the track: a sample dropped there fills its Sampler (adding one to
+    /// an empty pad). A kit inside a group is filled from the Sampler panel its pad shows.
+    Pad { track: TrackId, device: usize, pad: usize },
     /// An arrangement lane, at a beat (already snapped).
     Lane { track: TrackId, beat: f64 },
     /// A clip slot (scene from 0).
@@ -378,6 +382,15 @@ fn spread(count: &str, files: usize, separate: bool, track: &str) -> String {
 /// The commands a drop of `items` on `target` runs. `separate` is Ctrl held, already flipped
 /// by the setting; `warp` the stretch mode for samples with a tempo; `stack` whether
 /// arrangement clips may stack. `None` when nothing can land there.
+/// A device path as the device commands take it: a top-level index as a number, a nested one as
+/// text such as `"2/1/0"`.
+fn device_param(path: &[usize]) -> Value {
+    match path {
+        [index] => json!(index),
+        _ => json!(path.iter().map(ToString::to_string).collect::<Vec<_>>().join("/")),
+    }
+}
+
 pub fn plan(
     items: &[BrowserItem],
     target: DropTarget,
@@ -386,7 +399,11 @@ pub fn plan(
     stack: bool,
     track_name: &dyn Fn(TrackId) -> String,
 ) -> Option<DropPlan> {
-    if let DropTarget::Sampler { track, device } = target {
+    // A drum kit's pad is filled by `app::plan_drop`, which knows whether it holds a Sampler.
+    if matches!(&target, DropTarget::Pad { .. }) {
+        return None;
+    }
+    if let DropTarget::Sampler { track, device } = &target {
         let [sample] = items else { return None };
         if sample.kind != ItemKind::Sample {
             return None;
@@ -395,7 +412,7 @@ pub fn plan(
         return Some(DropPlan {
             commands: vec![(
                 "device.loadSample",
-                json!({"track": track.0, "device": device, "path": path.display().to_string()}),
+                json!({"track": track.0, "device": device_param(device), "path": path.display().to_string()}),
             )],
             samples: vec![path],
             label: "Replace sampler source".into(),
@@ -413,19 +430,21 @@ pub fn plan(
         let paths: Vec<String> = files.iter().filter_map(|i| i.path()).map(|p| p.display().to_string()).collect();
         let mut params = json!({ "paths": paths, "separate": separate, "warp": warp });
         let count = if files.len() == 1 { "a clip".to_string() } else { format!("{} clips", files.len()) };
-        match target {
+        match &target {
             DropTarget::Lane { track, beat } => {
                 params["track"] = json!(track.0);
                 params["start"] = json!(beat);
                 params["stack"] = json!(stack);
-                label.push(spread(&count, files.len(), separate, &track_name(track)));
+                label.push(spread(&count, files.len(), separate, &track_name(*track)));
             }
             DropTarget::Slot { track, scene } => {
                 params["track"] = json!(track.0);
                 params["scene"] = json!(scene);
-                label.push(spread(&count, files.len(), separate, &track_name(track)));
+                label.push(spread(&count, files.len(), separate, &track_name(*track)));
             }
-            DropTarget::Track(_) | DropTarget::Chain(_) | DropTarget::Sampler { .. } => return None,
+            DropTarget::Track(_) | DropTarget::Chain(_) | DropTarget::Sampler { .. } | DropTarget::Pad { .. } => {
+                return None;
+            }
             DropTarget::NewTracks { beat, scene } => {
                 match (beat, scene) {
                     (_, Some(scene)) => params["scene"] = json!(scene),
@@ -446,7 +465,7 @@ pub fn plan(
     for device in devices {
         let item = device.item()?;
         let mut params = json!({});
-        let id: &'static str = match (&item, target) {
+        let id: &'static str = match (&item, &target) {
             (Item::Voice(path, voice), _) => {
                 params["preset"] = json!(path.display().to_string());
                 params["voice"] = json!(voice);
@@ -464,6 +483,7 @@ pub fn plan(
                     "device.add"
                 }
             }
+            (Item::Device(id), _) if id.as_str() == "drum-kit" => "device.addDrumKit",
             (Item::Device(id), _) => {
                 params["id"] = json!(id);
                 "device.add"
@@ -477,17 +497,25 @@ pub fn plan(
                 "device.add"
             }
         };
-        match target {
+        match &target {
             DropTarget::Lane { track, .. }
             | DropTarget::Slot { track, .. }
             | DropTarget::Track(track)
             | DropTarget::Chain(track)
-            | DropTarget::Sampler { track, .. } => {
+            | DropTarget::Sampler { track, .. }
+            | DropTarget::Pad { track, .. } => {
                 params["track"] = json!(track.0);
                 commands.push((id, params));
-                label.push(format!("Add {} to {}", device.name, track_name(track)));
+                label.push(format!("Add {} to {}", device.name, track_name(*track)));
             }
             DropTarget::NewTracks { .. } => {
+                // A new track with the kit: `track.add` makes the MIDI track and its default
+                // kit when `device` names `drum-kit`.
+                if id == "device.addDrumKit" {
+                    commands.push(("track.add", json!({ "device": "drum-kit" })));
+                    label.push("New MIDI track with Drum Kit".into());
+                    continue;
+                }
                 // A new track with the device: `track.add` takes the same names.
                 let mut add = json!({});
                 if let Some(path) = params.get("path") {

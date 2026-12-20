@@ -404,7 +404,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             optional(
                 "preset",
                 ParamType::Path(PathKind::File),
-                "a preset file for the device (a device preset, or DX7 voice data for the FM synth)",
+                "a preset file for the device (a device preset, DX7 voice data for the FM synth, or a drum kit preset, which makes a MIDI track)",
             ),
             optional(
                 "stock",

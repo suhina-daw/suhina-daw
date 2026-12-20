@@ -488,7 +488,9 @@ impl App {
                     let gap = (laid.top() - main.bottom()).max(0.0);
                     (area.height() - above.min(area.height() - least) - gap).max(least)
                 } else if track_devices {
-                    self.device_row_height().min((area.height() - MIN_VIEW).max(least))
+                    let panels = detail_view::shown_panel_height(ui.ctx());
+                    let around = insets.devices - shown_device;
+                    self.device_row_height().max(panels + around).min((area.height() - MIN_VIEW).max(least))
                 } else {
                     self.detail_height
                 }
@@ -766,13 +768,14 @@ impl App {
                 else {
                     continue;
                 };
-                for (index, device) in channel.devices.iter().enumerate() {
+                for (path, device) in suhina_engine::model::walk_devices(&channel.devices) {
                     if device.sample_file().is_none()
                         && !matches!(&device.kind, suhina_engine::model::DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument"))
                     {
                         continue;
                     }
-                    let id = crate::detail::device_canvas::sample_source_id(track.id, index);
+                    let index = path.first().copied().unwrap_or(0);
+                    let id = crate::detail::device_canvas::sample_source_id_at(track.id, &path);
                     ui.ctx().data_mut(|d| {
                         let version = (self.projects.active(), self.revision);
                         if d.get_temp::<(Option<ProjectId>, u64)>(id.with("manual-revision")) == Some(version) {
@@ -812,8 +815,9 @@ impl App {
                                 .unwrap_or_default(),
                         )
                     });
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(id.with("recording"), session.recording_sampler(track.id, index)));
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(id.with("recording"), session.recording_sampler(track.id, device.id))
+                    });
                     if let Some(data) = device.sample_file().and_then(|file| session.audio().files.get(file)) {
                         ui.ctx().data_mut(|d| d.insert_temp(id, data.clone()));
                     } else {

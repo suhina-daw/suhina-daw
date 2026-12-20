@@ -941,6 +941,23 @@ impl BrowserState {
             Role::Effect => ItemKind::Effect,
             Role::MidiEffect => ItemKind::MidiEffect,
         };
+        // A drum kit is a device group with a pad grid, not a registry entry: its row runs
+        // `device.addDrumKit` on the track it lands on.
+        if role == Role::Instrument {
+            let item = BrowserItem {
+                key: "device:drum-kit".into(),
+                name: "Drum Kit".into(),
+                kind: ItemKind::Instrument,
+                plugin: false,
+            };
+            let has_presets = user.get("drum-kit").is_some_and(|presets| !presets.is_empty());
+            let open = has_presets && self.open.contains(&item.key);
+            let parent = item.key.clone();
+            rows.push(Row { item, depth: 1, opens: has_presets, open, context: None, columns: None, node: None });
+            if open {
+                stock_rows_of("drum-kit", &parent, 2, user, rows);
+            }
+        }
         for info in suhina_device_registry::DEVICES.iter().filter(|info| info.role == role) {
             let item =
                 BrowserItem { key: format!("device:{}", info.id), name: info.name.to_string(), kind, plugin: false };

@@ -82,8 +82,9 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   splitter along the window's right edge as a row keeps its splitter along the bottom. With the devices in a row, Settings › Devices › **Devices beside piano
   roll** (off by default, `stack_in_piano_roll`) does the same: **Devices** opens the column
   beside the editor instead of putting the chain in its place. The MIDI clip retains its resizable detail area in both tabs. A device row alone has
-  two states: open at 200 logical pixels or closed. Dragging the splitter down past half that(
-  )height closes it, dragging it up opens it whole; no height in between cuts its panels.
+  two states: open at 200 logical pixels (more for a drum kit panel whose grid, returns and mixer
+  need the room) or closed. Dragging the splitter down past half that height closes
+  it, dragging it up opens it whole; no height in between cuts its panels.
   The panels in the row are one height, the tallest's, at least a compact panel's and at most the
   area's, with their contents at the top; a panel the theme gives a height (`.device { height }`)
   keeps it, and a plug-in's embedded editor takes the area's height (#1238).
@@ -127,7 +128,7 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   The switch is window state, like Shift+Tab: not a command, not an undo step, not saved. It
   lasts while the same clip stays selected; a **double-click on a clip** shows its editor again (one
   click only selects it). While the devices show, the piano roll's keys and Ctrl+U do nothing
-  (there are no notes on screen), the splitter's least height is the device panels' compact height, 200 px, as with a clip (the height dragged freely is for a clip's view and the devices reached from it; a track's devices, reached by clicking the track, are open at a compact panel's height or closed, never between: a drag on the splitter past half that height closes or opens the area, and a double-click closes it; a plug-in's editor embedded in the chain gets its full height, taking the view's least room when it needs to), and nothing
+  (there are no notes on screen), the splitter's least height is the device panels' compact height, 200 px, as with a clip (the height dragged freely is for a clip's view and the devices reached from it; a track's devices, reached by clicking the track, are open at a compact panel's height (or a drum kit panel's, taller to show its grid, returns and mixer) or closed, never between: a drag on the splitter past half that height closes or opens the area, and a double-click closes it; a plug-in's editor embedded in the chain gets its full height, taking the view's least room when it needs to), and nothing
   is pulled to the top.
 - **Built ([#505](https://github.com/suhina-daw/suhina-daw/issues/505)):** a **double-click on a
   ordinary track** shows its devices: on an Arrangement track header ([arrangement

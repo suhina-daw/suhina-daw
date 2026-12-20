@@ -261,7 +261,10 @@ The Record and Stop controls on a Sampler's waveform run `device.recordSample`: 
 armed with an audio input chosen, and the project saved. The take goes through the same writer
 into the instrument's source, with no clip. It starts and stops at the current arrangement beat,
 not on the launch quantisation. Loading the finished take is one undo step, and undo keeps the
-WAV file.
+WAV file. Inside a device group, such as a Sampler on a drum kit pad, `device` is the full device
+path (`"0/37/0"` is the Sampler on pad 38); the take remembers that Sampler's device identity, so
+`record.state` names it in `into.device`, a pad moved while the take runs carries the recording
+with it, and a removed or unrelated Sampler never receives the take.
 
 ## The count-in
 

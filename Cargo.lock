@@ -6318,6 +6318,8 @@ dependencies = [
  "suhina-engine",
  "suhina-library",
  "suhina-media",
+ "suhina-model",
+ "suhina-project-file",
  "suhina-session",
  "tokio",
 ]
@@ -6769,6 +6771,9 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "serde_json",
+ "suhina-device-api",
+ "suhina-device-registry",
+ "suhina-device-sdk",
  "suhina-fs",
  "suhina-model",
  "suhina-test-support",

@@ -27,7 +27,8 @@ The MIDI layer hands every open input port's notes to the active project's engin
 project's capture buffer (`crates/session/src/capture.rs`):
 
 - a key down and up become one note, with the velocity and the live-clock times it was played
-  at;
+  at; while a drum kit's pad controller bank sync maps a controller note to the visible bank, the
+  captured note is the mapped key the engine played, and a bank-change release closes it;
 - the buffer of each project is filled only while that project is active, and a taken buffer is
   empty again;
 - when another project takes the MIDI input, the old project's held keys are finished at that
