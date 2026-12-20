@@ -104,6 +104,8 @@ pub(crate) struct SwapState {
     /// The last parameter messages, oldest overwritten first.
     recent: Vec<ParamChange>,
     recent_next: usize,
+    /// Mixer messages through this sequence are already represented by the active graph.
+    mixer_through: u64,
     plugins: Option<Consumer<(u64, Processor)>>,
     retired_plugins: Option<Producer<Processor>>,
     /// Processors whose slot no graph has had yet; allocated with room for `PLUGIN_QUEUE`.
@@ -209,6 +211,7 @@ impl Renderer {
         self.swap.params = Some(param_consumer);
         self.swap.recent = Vec::with_capacity(RECENT_PARAMS);
         self.swap.recent_next = 0;
+        self.swap.mixer_through = 0;
         self.swap.plugins = Some(plugin_consumer);
         self.swap.retired_plugins = Some(retired_plugins_producer);
         self.swap.parked = Vec::with_capacity(PLUGIN_QUEUE);
@@ -359,6 +362,16 @@ impl Renderer {
     pub(crate) fn receive_params(&mut self) {
         let Some(consumer) = self.swap.params.as_mut() else { return };
         while let Ok(change) = consumer.pop() {
+            // If edit and undo both arrived between callbacks, a newer graph can
+            // precede the old fader message. Do not replay it over the undo.
+            if change.seq <= self.swap.mixer_through
+                && matches!(
+                    change.device,
+                    crate::MIXER_VOLUME | crate::MIXER_PAN | crate::MIXER_SEND | crate::MIXER_CROSSFADE
+                )
+            {
+                continue;
+            }
             apply_param(&mut self.graph, change);
             let recent = &mut self.swap.recent;
             if recent.len() < RECENT_PARAMS {
@@ -422,6 +435,7 @@ impl Renderer {
         let Some(swap) = self.swap.pending.take() else { return };
         let old_time = self.time();
         let param_seq = swap.param_seq;
+        self.swap.mixer_through = param_seq;
         let envelope_seq = swap.envelope_seq;
         let mut old = std::mem::replace(&mut self.graph, swap.graph);
         // The new chains hear the implicit tones as the old did (#1384).
