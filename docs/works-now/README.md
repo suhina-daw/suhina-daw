@@ -15,7 +15,8 @@ docs/works-now/<section>/<name>.md
   lines indented by two spaces, no blank lines and no headings.
 - A link is written as it will read in `ROADMAP.md`, from the repository root:
   `[spec](docs/spec/drum-kit.md)`, not `../../spec/drum-kit.md`. `python scripts/docs.py check`
-  follows the file's links from there.
+  follows the file's links from there. Nothing links to one of these files or to a section folder:
+  both are deleted by the fold.
 
 After the merge, [`docs-generated.yml`](../../.github/workflows/docs-generated.yml) adds each file
 to the end of its section on `next` and deletes it (`python scripts/works_now.py fold`). CI checks

@@ -294,7 +294,8 @@ def link_source(path: Path) -> Path:
 
 def check_links(files: list[str]) -> int:
     """Relative links in the tracked Markdown files point at a tracked file or folder, and an
-    #anchor at a heading in it. A works-now fragment's links are followed from ROADMAP.md."""
+    #anchor at a heading in it. A works-now fragment's links are followed from ROADMAP.md, and no
+    file links to a fragment or its section folder: the fold deletes both."""
     tracked = set(files)
     folders = {parent.as_posix() for f in files for parent in Path(f).parents}
     # The generated files are rewritten on main after the merge, so a link they still hold to a
@@ -302,6 +303,7 @@ def check_links(files: list[str]) -> int:
     generated = {path.relative_to(ROOT).as_posix() for path, _ in GENERATED}
     cache: dict[Path, set[str]] = {}
     errors = 0
+    works_now = DOCS / WORKS_NOW
     for rel in files:
         if not rel.endswith(".md") or rel.startswith("third_party/") or rel in generated:
             continue
@@ -318,6 +320,12 @@ def check_links(files: list[str]) -> int:
                 dest_rel = dest.relative_to(ROOT).as_posix()
             except ValueError:
                 print(f"::error file={rel},line={number}::BROKEN_LINK: {target} leaves the repository{hint}")
+                errors += 1
+                continue
+            # Everything under docs/works-now/ but its README is gone after the next fold
+            # (scripts/works_now.py), whichever file the link is in.
+            if file_part and works_now in dest.parents and dest != works_now / "README.md":
+                print(f"::error file={rel},line={number}::BROKEN_LINK: {target}: a works-now bullet is deleted once it is folded into ROADMAP.md, and its section folder with it; link to ROADMAP.md or to the document itself")
                 errors += 1
                 continue
             if file_part and dest_rel not in tracked and dest_rel.rstrip("/") not in folders:

@@ -85,6 +85,18 @@ class Links(unittest.TestCase):
         self.add(FRAGMENT, "- a kit ([site](https://example.invalid/x.md))\n")
         self.assertEqual(self.check(), (0, ""))
 
+    def test_no_link_to_a_fragment_or_its_section_folder(self):
+        # The fold copies the link into ROADMAP.md and deletes what it points at.
+        self.add("docs/works-now/m2/b.md", "- another bullet\n")
+        self.add(FRAGMENT, "- like [b](docs/works-now/m2/b.md) in [m2](docs/works-now/m2/),\n  see [how](docs/works-now/README.md)\n")
+        self.add("docs/guide.md", "# Guide\n\n[b](works-now/m2/b.md), [how](works-now/README.md), [folder](works-now/)\n")
+        errors, out = self.check()
+        self.assertEqual(errors, 3)
+        self.assertIn(f"file={FRAGMENT},line=1::BROKEN_LINK: docs/works-now/m2/b.md: a works-now bullet is deleted", out)
+        self.assertIn(f"file={FRAGMENT},line=1::BROKEN_LINK: docs/works-now/m2/: a works-now bullet is deleted", out)
+        self.assertIn("file=docs/guide.md,line=3::BROKEN_LINK: works-now/m2/b.md: a works-now bullet is deleted", out)
+        self.assertNotIn("README.md", out)
+
     def test_other_files_link_from_their_own_folder(self):
         # The folder's README is a file of its own, not a fragment, and so is a document.
         self.add("docs/guide.md", "# Guide\n\n[spec](spec/drum-kit.md), [wrong](docs/spec/drum-kit.md)\n")
