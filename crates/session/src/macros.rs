@@ -112,6 +112,31 @@ pub(crate) fn refuse_mapped(session: &Session, params: &Value) -> Result<(), Com
     }
 }
 
+/// The refusal for a command that writes device parameters directly (loading a sample, changing
+/// a pad's note): `what` would set one of `params` of the device at `path` while a macro maps it.
+pub(crate) fn refuse_direct_write(
+    devices: &[Device],
+    path: &[usize],
+    params: &[&str],
+    what: &str,
+) -> Result<(), CommandError> {
+    let plugin = device_at(devices, path).is_some_and(|d| is_plugin(&d.kind));
+    let mapped = mapped_params(devices, path);
+    for param in params {
+        if let Some(m) = find_mapped(&mapped, param, plugin) {
+            return Err(format!(
+                "{what} would set {param}, which follows macro {} ({:?}) of the device group {:?} at {}; macro.unmap frees it",
+                m.number,
+                m.name,
+                m.group_name,
+                path_value(&m.group)
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// Sets every parameter macro `number` (1 … 8) of the group at `group` maps, for the macro at
 /// `value` (0 … 1). Returns the messages a playing engine takes for them, or `None` when one of
 /// them needs a new graph. A mapping whose parameter cannot be set (a plug-in that is not

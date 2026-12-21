@@ -275,7 +275,17 @@ fn a_plugin_parameter_written_two_ways_is_one_parameter() {
     };
     let mut plugin = builtin("utility");
     plugin.kind = DeviceKind::Clap { id: "test:clap-delay".into() };
-    assert_eq!(mapped(plugin), vec![ValidationError::MappedTwice { channel: ChannelId(1), device: vec![0] }]);
+    let twice = || vec![ValidationError::MappedTwice { channel: ChannelId(1), device: vec![0] }];
+    assert_eq!(mapped(plugin.clone()), twice());
+    for kind in [
+        DeviceKind::Au { id: "aufx/lpas/appl".into() },
+        DeviceKind::Au3 { id: "au3:aufx/lpas/appl".into() },
+        DeviceKind::Faust { path: "gain.dsp".into() },
+    ] {
+        let mut hosted = plugin.clone();
+        hosted.kind = kind;
+        assert_eq!(mapped(hosted), twice());
+    }
     let mut sd = builtin("utility");
     sd.kind = DeviceKind::Sd;
     assert_eq!(mapped(sd), vec![]);

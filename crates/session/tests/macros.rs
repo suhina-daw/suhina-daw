@@ -475,6 +475,80 @@ fn a_linked_pair_keeps_each_macros_target() {
 }
 
 #[test]
+fn loading_a_sample_refuses_to_overwrite_a_mapped_parameter() {
+    let folder = crate::temp_dir::TempDir::new("macro-sample-load");
+    let file = folder.join("sample.wav");
+    suhina_test_support::write_wav(&file, 48_000, 1, suhina_test_support::WavFormat::Float32, &[0.25; 4_800]);
+    let mut s = session_with(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
+    map(&mut s, 1, "warp_beats", 0.5, 0.5);
+    let before = s.project().clone();
+    let error =
+        run(&mut s, "device.loadSample", json!({ "track": 1, "device": "0/0/0", "path": file.display().to_string() }))
+            .unwrap_err();
+    assert!(error.contains("warp_beats") && error.contains("macro 1"), "{error}");
+    assert_eq!(s.project(), &before);
+
+    let mut s = session_with(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
+    map(&mut s, 1, "source_bpm", 0.5, 0.5);
+    let before = s.project().clone();
+    let error =
+        run(&mut s, "device.loadSample", json!({ "track": 1, "device": "0/0/0", "path": file.display().to_string() }))
+            .unwrap_err();
+    assert!(error.contains("source_bpm") && error.contains("macro 1"), "{error}");
+    assert_eq!(s.project(), &before);
+    // Unmapped, the sample loads; a mapped sampler can also be checked through a pad command.
+    run(&mut s, "macro.unmap", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "source_bpm" }))
+        .unwrap();
+    run(&mut s, "device.loadSample", json!({ "track": 1, "device": "0/0/0", "path": file.display().to_string() }))
+        .unwrap();
+}
+
+#[test]
+fn a_pad_load_and_note_change_refuse_to_overwrite_mapped_parameters() {
+    let folder = crate::temp_dir::TempDir::new("macro-pad-load");
+    let file = folder.join("sample.wav");
+    suhina_test_support::write_wav(&file, 48_000, 1, suhina_test_support::WavFormat::Float32, &[0.25; 4_800]);
+    let drum_kit = || {
+        let project = Project {
+            tracks: vec![Track {
+                content: ContentKinds { notes: true, audio: false },
+                channel: Some(ChannelId(1)),
+                ..Track::new(TrackId(1), "T")
+            }],
+            channels: vec![Channel::new(ChannelId(1), "C1")],
+            ..Project::default()
+        };
+        let mut s = Session::new(project);
+        run(&mut s, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+        s
+    };
+    let mut s = drum_kit();
+    map(&mut s, 1, "warp_beats", 0.5, 0.5);
+    let before = s.project().clone();
+    let error =
+        run(&mut s, "pad.loadSample", json!({ "track": 1, "device": 0, "pad": 0, "path": file.display().to_string() }))
+            .unwrap_err();
+    assert!(error.contains("warp_beats") && error.contains("macro 1"), "{error}");
+    assert_eq!(s.project(), &before);
+    let started = run(&mut s, "pad.beginSampleReplace", json!({ "track": 1, "device": 0, "pad": 0 })).unwrap();
+    let error = run(
+        &mut s,
+        "pad.previewSample",
+        json!({ "track": 1, "device": 0, "pad": 0, "path": file.display().to_string(), "token": started["token"] }),
+    )
+    .unwrap_err();
+    assert!(error.contains("warp_beats") && error.contains("macro 1"), "{error}");
+    assert_eq!(s.project(), &before);
+
+    let mut s = drum_kit();
+    map(&mut s, 1, "root", 0.0, 1.0);
+    let before = s.project().clone();
+    let error = run(&mut s, "pad.setNote", json!({ "track": 1, "device": 0, "pad": 0, "key": 40 })).unwrap_err();
+    assert!(error.contains("root") && error.contains("macro 1"), "{error}");
+    assert_eq!(s.project(), &before);
+}
+
+#[test]
 fn the_eq_audition_is_not_mappable() {
     let mut s = session_with(Device::new("EQ", DeviceKind::Builtin("eq".into())));
     for param in ["audition", "auditionLevel", "auditionKind"] {

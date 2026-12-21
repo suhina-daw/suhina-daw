@@ -1158,15 +1158,14 @@ impl EnvelopePlot {
 }
 
 /// An envelope's points, each dragging the parameters it stands for, on the device at `at` on
-/// `track` (`device` is its index, for the points' ids), inside a device group too; a right-click
-/// on a point maps or unmaps them (`macro_map`).
+/// `track`, inside a device group too; a right-click on a point maps or unmaps them (`macro_map`).
 #[allow(clippy::too_many_arguments)] // the control, where it is drawn and what dispatches for it
 fn envelope(
     ui: &mut egui::Ui,
     bounds: Rect,
     control: &CustomControl,
     parameters: &[GraphParameter],
-    (track, device, at): (TrackId, usize, &crate::detail::detail_view::DeviceAt),
+    (track, at): (TrackId, &crate::detail::detail_view::DeviceAt),
     actions: &mut Vec<Action>,
     style: Option<&crate::kit::element::Computed>,
 ) {
@@ -1198,7 +1197,7 @@ fn envelope(
             .min_by(|i, j| plot.points[*i].distance_sq(pos).total_cmp(&plot.points[*j].distance_sq(pos)))
     });
     for index in 1..count {
-        let id = ui.scope_id().with(("sd-envelope", track.0, device, &control.id, index));
+        let id = ui.scope_id().with(("sd-envelope", track.0, &at.0, &control.id, index));
         let state_id = id.with("press");
         let state = ui.ctx().data(|data| data.get_temp::<([f64; 4], [f64; 4])>(state_id));
         let sense = if nearest == Some(index) || state.is_some() {
@@ -3047,7 +3046,7 @@ pub(crate) fn show(
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
             let from = actions.len();
-            envelope(ui, bounds, control, parameters, (track, device, at), actions, style.as_ref());
+            envelope(ui, bounds, control, parameters, (track, at), actions, style.as_ref());
             let bound: Vec<(&str, &str)> = match &control.widget {
                 Some(Widget::Envelope { attack, decay, level, release }) => {
                     [Some(attack), Some(decay), Some(level), release.as_ref()]

@@ -645,7 +645,15 @@ fn same_param(a: &str, b: &str, plugin: bool) -> bool {
 
 /// Whether `kind` is a plug-in, whose parameters are numbers.
 fn is_plugin(kind: &DeviceKind) -> bool {
-    matches!(kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. })
+    matches!(
+        kind,
+        DeviceKind::Clap { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. }
+    )
 }
 
 #[cfg(test)]

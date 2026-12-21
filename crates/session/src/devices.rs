@@ -99,6 +99,31 @@ pub(crate) fn load_sampler_sample(
     bpm
 }
 
+/// Refuses loading a sample into `device` at `path` when one of the parameters the load would
+/// rewrite is mapped to a macro.
+pub(crate) fn refuse_mapped_sample_load(
+    devices: &[Device],
+    path: &[usize],
+    device: &Device,
+) -> Result<(), CommandError> {
+    let DeviceKind::Builtin(id) = &device.kind else { return Ok(()) };
+    let mut ids: Vec<&str> = Vec::new();
+    match id.as_str() {
+        "sampler" => {
+            ids.extend(["warp_beats", "source_bpm", "warp_tempo"]);
+            for param in &device.params {
+                let slice = param.id.strip_prefix("slice_").is_some_and(|suffix| suffix.parse::<u8>().is_ok());
+                if (param.id == "first_beat" || slice) && !ids.contains(&param.id.as_str()) {
+                    ids.push(&param.id);
+                }
+            }
+        }
+        "instrument" => ids.push("source"),
+        _ => return Ok(()),
+    }
+    crate::macros::refuse_direct_write(devices, path, &ids, "loading a sample")
+}
+
 pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
     let path = crate::files::absolute(std::path::Path::new(path));
@@ -109,6 +134,9 @@ pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value
         let sdk = device.kind == DeviceKind::Sd && device.sample_file().is_some();
         if !sdk && !matches!(&device.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument")) {
             return Err("loadSample needs a Sampler, Instrument or an SDK graph with a sample binding".into());
+        }
+        if !sdk {
+            refuse_mapped_sample_load(&channel.devices, &target, device)?;
         }
         (target, sdk)
     };
@@ -3191,7 +3219,14 @@ pub(crate) fn values_of(session: &mut Session, params: &Value) -> Result<DeviceV
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
-    let inside = matches!(device.kind, DeviceKind::Group(_)).then(|| device.kind.clone());
+    // Only a group macro can change parameters of the devices inside it; a group's own Mix,
+    // Gain or other parameter needs only its own values kept.
+    let touches_macro = matches!(device.kind, DeviceKind::Group(_))
+        && (Args::new(params).raw_str("param").and_then(crate::macros::macro_number).is_some()
+            || Args::new(params).value("ids").and_then(Value::as_array).is_some_and(|ids| {
+                ids.iter().filter_map(Value::as_str).any(|id| crate::macros::macro_number(id).is_some())
+            }));
+    let inside = touches_macro.then(|| device.kind.clone());
     Ok((device.params.clone(), device.automation.clone(), inside))
 }
 

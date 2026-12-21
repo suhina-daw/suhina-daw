@@ -202,6 +202,10 @@ a device inside the group (at any depth) and a range on that parameter's travel:
   project keeps the macro's value and sends it back to the plug-in. A switch or a list of choices
   moved in the editor keeps the plug-in's step until the macro moves, since the plug-in rounds
   the macro's value to a step of its own.
+- Commands that write a device's parameters directly—loading a sample into a Sampler or
+  Instrument, or changing a pad's note and moving, copying, layering or swapping a pad whose
+  Sampler root follows the note—are refused when a parameter they would overwrite is mapped,
+  naming the macro.
 
 Applying a macro:
 

@@ -459,7 +459,9 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   nested group's `macro.N` too, or a running plug-in's number), and `min`/`max` the part of its
   0..1 travel the macro sweeps (`min > max` inverts it). The parameter is set for the macro's value
   at once and follows it from then on; `device.setParam` on it is refused with a message that names
-  the macro, and a second mapping of it is refused. `macro.unmap {track, device, macro, target,
+  the macro, and a second mapping of it is refused. Commands that rewrite a parameter directly
+  (loading a sample, changing a pad's note or retuning a pad) are refused when a parameter they
+  would overwrite is mapped. `macro.unmap {track, device, macro, target,
   param}` frees it with its current value, `macro.rename {track, device, macro, name}` renames a
   macro, and `macro.list {track, device}` reads each macro's name, value and mappings with the
   targets' names and current values. Each edit is one undo step.
