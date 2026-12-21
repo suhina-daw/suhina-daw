@@ -109,13 +109,14 @@ impl SlotFactory<'_> {
                 .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok())
                 .is_some_and(|graph| graph.role == suhina_device_sdk::DeviceRole::Instrument),
             DeviceKind::Group(group) if depth < suhina_model::MAX_DEVICE_GROUP_DEPTH => {
-                group.branches.iter().enumerate().take(suhina_model::MAX_BRANCHES).any(|(b, branch)| {
-                    branch.devices.iter().enumerate().any(|(i, device)| {
-                        let mut inner = path.to_vec();
-                        inner.extend([b, i]);
-                        self.instrument(device, depth + 1, &inner)
+                group.drum_kit
+                    || group.branches.iter().enumerate().take(suhina_model::MAX_DRUM_PADS).any(|(b, branch)| {
+                        branch.devices.iter().enumerate().any(|(i, device)| {
+                            let mut inner = path.to_vec();
+                            inner.extend([b, i]);
+                            self.instrument(device, depth + 1, &inner)
+                        })
                     })
-                })
             }
             DeviceKind::Clap { .. }
             | DeviceKind::Vst2 { .. }

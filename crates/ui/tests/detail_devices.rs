@@ -10,7 +10,7 @@
 
 use egui::{Key, Modifiers, Pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use suhina_engine::model::{Device, DeviceKind, DeviceParam, Extensions, Project, TrackId};
 use suhina_session::Session;
 use suhina_ui::demo::demo_project;
@@ -805,6 +805,220 @@ fn an_expanded_panel_opens_from_the_header_and_edits_the_same_parameters() {
     harness.get_by_label("Remove Big Gain").click();
     harness.run();
     assert!(harness.query_by_label("Close expanded panel").is_none());
+}
+
+/// Subtractive's Parameter Map button opens the full editor numbered with controller dials;
+/// clicking a parameter and typing a number reorders it, named configurations can be saved and
+/// chosen from the dropdown, and edits update the chosen configuration.
+#[test]
+fn subtectives_parameter_mapping_mode_edits_its_controller_dial_map() {
+    let mut project = project();
+    let synth =
+        Device { name: "Subtractive".into(), kind: DeviceKind::Builtin("subtractive".into()), ..device("Subtractive") };
+    project.channels[0].devices = vec![synth];
+    let base = std::env::temp_dir().join(format!("suhina-ui-parameter-maps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut harness = arrangement();
+    harness.state_mut().set_library_base(base.clone());
+    harness.state_mut().set_session(Session::new(project), &[]);
+    harness.run();
+    open_clip(&mut harness, CLIP);
+    harness.get_by_label("Show Devices").click();
+    harness.run();
+    let state = |harness: &Harness<'static, App>| project_now(harness).channels[0].devices[0].parameter_map_state();
+    let mapped = |harness: &Harness<'static, App>| {
+        state(harness)
+            .map(|state| state.current)
+            .unwrap_or_else(|| suhina_device_registry::dial_candidates("subtractive"))
+    };
+    harness.get_by_label("Map parameters for Subtractive").click();
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_some(), "mapping opens the full editor");
+    assert!(harness.query_by_label("Finish parameter mapping for Subtractive").is_some());
+    // Closing the expanded panel from the compact header leaves mapping mode too.
+    harness.get_by_label("Close Subtractive's expanded panel").click();
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_none());
+    assert!(harness.query_by_label("Map parameter Frequency").is_none(), "the compact overlay is off again");
+    harness.get_by_label("Map parameters for Subtractive").click();
+    harness.run();
+    assert!(harness.query_by_label("Finish parameter mapping for Subtractive").is_some());
+    let click_control = |harness: &mut Harness<'static, App>, name: &str, compact: bool| {
+        let label = format!("Map parameter {name}");
+        let rects: Vec<egui::Rect> = harness.get_all_by_label(&label).map(|node| node.rect()).collect();
+        assert_eq!(rects.len(), 2, "the compact and expanded panels both show {label}: {rects:?}");
+        let at = rects
+            .iter()
+            .map(|rect| rect.center())
+            .min_by(|a, b| {
+                let order = a.y.total_cmp(&b.y);
+                if compact { order.reverse() } else { order }
+            })
+            .unwrap();
+        press_at(harness, at);
+    };
+    // The compact panel mirrors the numbers and can be clicked and typed in directly too.
+    click_control(&mut harness, "Frequency", true);
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("Mapped").accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "a mapped parameter starts enabled"
+    );
+    assert!(harness.get_by_label("Dial order").is_focused(), "clicking a parameter focuses its order field");
+    harness.get_by_label("Dial order").type_text("2");
+    harness.run();
+    assert_eq!(mapped(&harness)[1], "filter_freq", "compact panel click and typed order apply");
+    // Type directly in the expanded panel: no click on the order field is needed.
+    click_control(&mut harness, "Frequency", false);
+    harness.run();
+    harness.get_by_label("Dial order").type_text("1");
+    harness.run();
+    let reordered = mapped(&harness);
+    assert_eq!(reordered.first().map(String::as_str), Some("filter_freq"), "{reordered:?}");
+    assert_eq!(reordered.len(), 54, "{reordered:?}");
+    harness.get_by_label("Mapped").click();
+    harness.run();
+    let without = mapped(&harness);
+    assert!(!without.iter().any(|id| id == "filter_freq"), "{without:?}");
+    assert_eq!(without.len(), 53, "{without:?}");
+    assert_eq!(harness.get_by_label("Mapped").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+    harness.get_by_label("Mapped").click();
+    harness.run();
+    let again = mapped(&harness);
+    assert_eq!(again.len(), 54, "{again:?}");
+    assert_eq!(again.last().map(String::as_str), Some("filter_freq"), "enabling adds it at the end");
+
+    // Save the current mapping under a name and find it in the configuration dropdown.
+    harness.get_by_label("Mapping configuration name").click();
+    harness.run();
+    harness.get_by_label("Mapping configuration name").type_text("Live");
+    harness.run();
+    harness.get_by_label("Save mapping configuration").click();
+    harness.run();
+    let saved = state(&harness).unwrap();
+    assert_eq!(saved.active.as_deref(), Some("Live"));
+    assert_eq!(saved.configs.len(), 1);
+    assert_eq!(saved.configs[0].0, "Live");
+    assert_eq!(saved.configs[0].1, again);
+    assert!(harness.query_by_label("Mapping configuration: Live").is_some());
+    assert!(
+        !harness.get_by_label("Delete mapping configuration").accesskit_node().is_disabled(),
+        "Delete is enabled while a saved configuration is active"
+    );
+    assert!(
+        harness.get_by_label("Save mapping configuration").accesskit_node().is_disabled(),
+        "Save is inactive until a parameter changes"
+    );
+
+    // Changing a mapped parameter activates Save and leaves the saved configuration intact
+    // until Save is pressed; saving with no new name overrides the chosen configuration.
+    click_control(&mut harness, "Resonance", false);
+    harness.run();
+    harness.get_by_label("Dial order").type_text("1");
+    harness.run();
+    let edited = state(&harness).unwrap();
+    assert_eq!(edited.active.as_deref(), Some("Live"));
+    assert_eq!(edited.current[0], "filter_res");
+    assert_eq!(edited.configs[0].1, again, "the saved configuration waits for Save");
+    assert!(
+        !harness.get_by_label("Save mapping configuration").accesskit_node().is_disabled(),
+        "changing a parameter activates Save"
+    );
+    harness.get_by_label("Save mapping configuration").click();
+    harness.run();
+    let saved_over = state(&harness).unwrap();
+    assert_eq!(saved_over.active.as_deref(), Some("Live"));
+    assert_eq!(saved_over.configs[0].1.first().map(String::as_str), Some("filter_res"));
+    assert!(
+        harness.get_by_label("Save mapping configuration").accesskit_node().is_disabled(),
+        "Save is inactive again once the configuration matches the map"
+    );
+    harness.get_by_label("Mapping configuration: Live").click();
+    harness.run();
+    harness.get_by_label("Default").click();
+    harness.run();
+    let default = state(&harness).unwrap();
+    assert_eq!(default.active, None);
+    assert_eq!(default.current[0], "osc1_oct", "Default is the panel order");
+    assert_eq!(default.configs.len(), 1, "saved configurations stay");
+    assert_eq!(default.configs[0].1.first().map(String::as_str), Some("filter_res"));
+    click_control(&mut harness, "Frequency", false);
+    harness.run();
+    harness.get_by_label("Dial order").type_text("1");
+    harness.run();
+    assert!(
+        !harness.get_by_label("Save mapping configuration").accesskit_node().is_disabled(),
+        "changing an unsaved mapping activates Save too"
+    );
+    harness.get_by_label("Mapping configuration name").click();
+    harness.run();
+    harness.get_by_label("Mapping configuration name").type_text("Studio");
+    harness.run();
+    harness.get_by_label("Save mapping configuration").click();
+    harness.run();
+    let both = state(&harness).unwrap();
+    assert_eq!(both.active.as_deref(), Some("Studio"));
+    assert_eq!(both.configs.len(), 2);
+    assert_eq!(both.current[0], "filter_freq");
+    // Choosing Live from the dropdown restores its order; Studio still has its own.
+    harness.get_by_label("Mapping configuration: Studio").click();
+    harness.run();
+    harness.get_by_label("Live").click();
+    harness.run();
+    let live = state(&harness).unwrap();
+    assert_eq!(live.active.as_deref(), Some("Live"));
+    assert_eq!(live.current[0], "filter_res");
+    harness.get_by_label("Mapping configuration: Live").click();
+    harness.run();
+    harness.get_by_label("Studio").click();
+    harness.run();
+    assert_eq!(mapped(&harness)[0], "filter_freq");
+    harness.get_by_label("Finish parameter mapping for Subtractive").click();
+    harness.run();
+    assert!(harness.query_by_label("Map parameter Frequency").is_none());
+    harness.get_by_label("Close expanded panel").click();
+    harness.run();
+    // Reopened fully expanded, Parameter Map numbers every expanded control too.
+    harness.get_by_label("Expand Subtractive").click();
+    harness.run();
+    harness.get_by_label("Map parameters for Subtractive").click();
+    harness.run();
+    assert!(harness.query_by_label("Map parameter Filter Freq Mod 1 Amount").is_some());
+    assert!(harness.query_by_label("Map parameter Mix").is_none(), "toggles and choices are not dials");
+    assert!(harness.query_by_label("Mapping configuration: Studio").is_some(), "configurations persist");
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(base.join("Parameter Maps").join("subtractive.json")).unwrap())
+            .unwrap();
+    let names: Vec<&str> = on_disk["maps"].as_array().unwrap().iter().filter_map(|map| map["name"].as_str()).collect();
+    assert_eq!(names, ["Live", "Studio"], "{on_disk}");
+    assert_eq!(on_disk["maps"][0]["parameters"][0], "filter_res", "{on_disk}");
+    assert_eq!(on_disk["maps"][1]["parameters"][0], "filter_freq", "{on_disk}");
+    // Deleting the active saved configuration removes it from the device and library file but
+    // keeps the current map as Custom.
+    harness.get_by_label("Delete mapping configuration").click();
+    harness.run();
+    assert!(harness.query_by_label("Mapping configuration: Custom").is_some());
+    let deleted = state(&harness).unwrap();
+    assert_eq!(deleted.active, None);
+    assert_eq!(deleted.configs.len(), 1);
+    assert_eq!(deleted.configs[0].0, "Live");
+    assert_eq!(deleted.current[0], "filter_freq", "the current map stays as Custom");
+    assert!(harness.get_by_label("Delete mapping configuration").accesskit_node().is_disabled());
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(base.join("Parameter Maps").join("subtractive.json")).unwrap())
+            .unwrap();
+    let names: Vec<&str> = on_disk["maps"].as_array().unwrap().iter().filter_map(|map| map["name"].as_str()).collect();
+    assert_eq!(names, ["Live"], "deleting removes the entry from the library file: {on_disk}");
+    // Undo restores the deleted configuration and file.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(state(&harness).unwrap().configs.len(), 2, "undo restores the deleted config");
+    assert!(harness.query_by_label("Mapping configuration: Studio").is_some());
+    harness.get_by_label("Finish parameter mapping for Subtractive").click();
+    harness.run();
+    harness.get_by_label("Close expanded panel").click();
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// The compact panel stays drawn under an expanded one, and both have a Level dial per operator:

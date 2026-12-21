@@ -64,6 +64,8 @@ GENERATED = (
     (INDEX, "This index"),
     (DOCS / "commands.md", "Every command with its kind and parameters, from the command registry"),
 )
+# The folder under docs/ of ROADMAP bullets waiting to be folded in (scripts/works_now.py).
+WORKS_NOW = "works-now"
 REQUIRED = ("description", "read_when", "type", "status", "last_verified")
 TYPES = ("system", "decision", "spec", "howto", "plan")
 STATUSES = ("current", "draft", "planned", "superseded")
@@ -150,7 +152,7 @@ def parse(path: Path) -> Doc:
 def documents() -> list[Doc]:
     generated = {path for path, _ in GENERATED}
     # docs/works-now/ holds ROADMAP bullets waiting to be folded in (scripts/works_now.py), not documents.
-    works_now = DOCS / "works-now"
+    works_now = DOCS / WORKS_NOW
     paths = sorted(p for p in DOCS.rglob("*.md") if p not in generated and works_now not in p.parents)
     return [parse(p) for p in paths]
 
@@ -281,9 +283,19 @@ def links(path: Path):
             yield number, target
 
 
+def link_source(path: Path) -> Path:
+    """The file the links in `path` are followed from: the file itself, except for a works-now
+    fragment (docs/works-now/<section>/<name>.md). Its lines are copied into ROADMAP.md as they
+    are (scripts/works_now.py fold), so its links are read from there."""
+    if path.parent.parent == DOCS / WORKS_NOW:
+        return ROOT / "ROADMAP.md"
+    return path
+
+
 def check_links(files: list[str]) -> int:
     """Relative links in the tracked Markdown files point at a tracked file or folder, and an
-    #anchor at a heading in it."""
+    #anchor at a heading in it. A works-now fragment's links are followed from ROADMAP.md, and no
+    file links to a fragment or its section folder: the fold deletes both."""
     tracked = set(files)
     folders = {parent.as_posix() for f in files for parent in Path(f).parents}
     # The generated files are rewritten on main after the merge, so a link they still hold to a
@@ -291,30 +303,40 @@ def check_links(files: list[str]) -> int:
     generated = {path.relative_to(ROOT).as_posix() for path, _ in GENERATED}
     cache: dict[Path, set[str]] = {}
     errors = 0
+    works_now = DOCS / WORKS_NOW
     for rel in files:
         if not rel.endswith(".md") or rel.startswith("third_party/") or rel in generated:
             continue
         source = ROOT / rel
         if not source.exists():
             continue
+        base = link_source(source)
+        # Said after an error in a fragment, where the path that works beside the file is the wrong one.
+        hint = "" if base == source else " (this bullet is folded into ROADMAP.md: write its links from the repository root, as docs/spec/x.md)"
         for number, target in links(source):
             file_part, _, anchor = target.partition("#")
-            dest = source if not file_part else (source.parent / file_part).resolve()
+            dest = base if not file_part else (base.parent / file_part).resolve()
             try:
                 dest_rel = dest.relative_to(ROOT).as_posix()
             except ValueError:
-                print(f"::error file={rel},line={number}::BROKEN_LINK: {target} leaves the repository")
+                print(f"::error file={rel},line={number}::BROKEN_LINK: {target} leaves the repository{hint}")
+                errors += 1
+                continue
+            # Everything under docs/works-now/ but its README is gone after the next fold
+            # (scripts/works_now.py), whichever file the link is in.
+            if file_part and works_now in dest.parents and dest != works_now / "README.md":
+                print(f"::error file={rel},line={number}::BROKEN_LINK: {target}: a works-now bullet is deleted once it is folded into ROADMAP.md, and its section folder with it; link to ROADMAP.md or to the document itself")
                 errors += 1
                 continue
             if file_part and dest_rel not in tracked and dest_rel.rstrip("/") not in folders:
-                print(f"::error file={rel},line={number}::BROKEN_LINK: {target}: no such file in the repository")
+                print(f"::error file={rel},line={number}::BROKEN_LINK: {target}: no such file in the repository{hint}")
                 errors += 1
                 continue
             if anchor and dest.suffix == ".md":
                 if dest not in cache:
                     cache[dest] = anchors(dest)
                 if anchor.lower() not in cache[dest]:
-                    print(f"::error file={rel},line={number}::BROKEN_ANCHOR: {target}: no heading with that anchor")
+                    print(f"::error file={rel},line={number}::BROKEN_ANCHOR: {target}: no heading with that anchor{hint}")
                     errors += 1
     return errors
 

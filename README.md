@@ -102,7 +102,8 @@ What comes next, and in what order: [`ROADMAP.md`](ROADMAP.md) and
 - **Editing.** A piano roll with scales, chords and quantize; automation lanes under each track;
   take lanes and comping for recorded audio; real-time time-stretching that follows warp markers and
   the song's tempo.
-- **Instruments and effects.** FM Synth (six operators, reads DX7 voices), Sampler (sample, slice
+- **Instruments and effects.** FM Synth (six operators, reads DX7 voices), Subtractive (two
+  oscillators, sub oscillator, 24 dB low-pass, two LFOs, envelopes, modulation matrix and MPE), Sampler (sample, slice
   and grain playback), EQ, Compressor, Multiband, Limiter, Delay, Reverb, Saturator, Overdrive,
   Vinyl Distortion, DJ EQ, Auto Pan, Utility, NAM Amp Modeler, NAM Cab Loader and the Pitch MIDI
   effect. Every change to a control is one undo step, and automation can take it over.

@@ -392,6 +392,11 @@ pub struct LauncherMonitor {
     pub(crate) running: AtomicBool,
     beat: AtomicU64,
     tempo: AtomicU64,
+    /// The arrangement playhead's beat, read from the project's tempo map, and the tempo there:
+    /// a scene tempo takes the launcher clock off the map but not the arrangement. Written with
+    /// the playhead in `SwapState::publish_position`.
+    pub(crate) arrangement_beat: AtomicU64,
+    pub(crate) arrangement_tempo: AtomicU64,
     /// Columns the playing graph has (at most the room below).
     columns: AtomicUsize,
     /// Counts the audio thread's publications of the columns: odd while their tracks, states
@@ -489,6 +494,8 @@ impl LauncherMonitor {
             running: AtomicBool::new(false),
             beat: AtomicU64::new(0f64.to_bits()),
             tempo: AtomicU64::new(tempo.to_bits()),
+            arrangement_beat: AtomicU64::new(0f64.to_bits()),
+            arrangement_tempo: AtomicU64::new(tempo.to_bits()),
             columns: AtomicUsize::new(count),
             columns_published: AtomicU64::new(0),
             tracks: (0..room).map(|i| AtomicU32::new(columns.get(i).map_or(0, |track| track.0))).collect(),
@@ -547,10 +554,18 @@ impl LauncherMonitor {
         self.running.load(Ordering::Relaxed)
     }
 
-    /// The playhead, in beats: where the transport started (the play start marker) plus the
-    /// beats played since. While stopped it is at the marker.
+    /// The launcher clock's playhead, in beats: where the transport started (the play start
+    /// marker) plus the beats played since on the launcher's clock. While stopped it is at the
+    /// marker. A scene's tempo can take it off the project's tempo map; [`Self::arrangement_beat`]
+    /// is the arrangement playhead's beat.
     pub fn beat(&self) -> f64 {
         f64::from_bits(self.beat.load(Ordering::Relaxed))
+    }
+
+    /// The arrangement playhead's beat, through the project's tempo map. While stopped it is at
+    /// the play start marker.
+    pub fn arrangement_beat(&self) -> f64 {
+        f64::from_bits(self.arrangement_beat.load(Ordering::Relaxed))
     }
 
     /// Where the transport starts from, in beats: the play start marker.
@@ -558,8 +573,14 @@ impl LauncherMonitor {
         f64::from_bits(self.start_beat.load(Ordering::Relaxed))
     }
 
+    /// The tempo playing on the launcher clock.
     pub fn tempo_bpm(&self) -> f64 {
         f64::from_bits(self.tempo.load(Ordering::Relaxed))
+    }
+
+    /// The tempo of the project's tempo map at the arrangement playhead.
+    pub fn arrangement_tempo_bpm(&self) -> f64 {
+        f64::from_bits(self.arrangement_tempo.load(Ordering::Relaxed))
     }
 
     /// The bars playing: the project's meter while the clock follows the tempo map, or the

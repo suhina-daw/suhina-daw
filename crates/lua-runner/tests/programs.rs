@@ -513,16 +513,30 @@ fn the_shipped_apc40_script_follows_a_moved_track() {
         },
         "the moved track's strip LEDs",
     );
+    // Selecting a track and moving a fader run the same commands the window uses. The looks
+    // answer commands still queued from the track move (its changed grid reports the window) as
+    // they wait for selection and volume, so neither press queues behind an unanswered command.
+    let selected_second = |f: &Fixture| {
+        f.projects
+            .active()
+            .and_then(|id| f.projects.get(id))
+            .and_then(|s| s.selected_track())
+            .is_some_and(|track| u64::from(track.0) == second)
+    };
+    let volume_of_second = |f: &Fixture| -> Option<f64> {
+        let session = f.projects.active().and_then(|id| f.projects.get(id))?;
+        let project = session.project();
+        let channel = project.tracks.iter().find(|t| u64::from(t.id.0) == second)?.channel?;
+        project.channels.iter().find(|c| c.id == channel).map(|c| c.volume)
+    };
     fixture.midi.play("APC in", 1, &[0x90, 51, 127]);
-    fixture.peek(
-        |e| matches!(e, programs::Event::Command { id, params, .. } if id == "track.select" && params["track"] == json!(second)),
-    );
-    fixture.projects.poll_plugins();
+    fixture.pump_until(selected_second, "the moved track selected");
     fixture.midi.play("APC in", 1, &[0xB0, 7, 127]);
-    fixture.peek(
-        |e| matches!(e, programs::Event::Command { id, params, .. } if id == "track.setVolume" && params["tracks"][0] == json!(second)),
+    let top = 10f64.powf(6.0 / 20.0);
+    fixture.pump_until(
+        |f| volume_of_second(f).is_some_and(|volume| (volume - top).abs() < 1e-9),
+        "the moved track's fader at the top",
     );
-    fixture.projects.poll_plugins();
 }
 
 /// Quitting turns a controller dark: the host sends every note and controller off before the
@@ -569,8 +583,14 @@ fn the_shipped_launchkey_script_enters_daw_mode_and_runs_the_transport() {
     );
     // The first state-driven light: the fader buttons only leave off once `project.tracks`
     // has arrived, so the subscriptions (and the `surface.setWindow` they cause) have been
-    // through a look before a button is pressed.
+    // through a look before a button is pressed. The window itself is the observable that the
+    // command the state handler waits on has been dispatched, so no button press can queue
+    // behind an unanswered command and wait on itself.
     fixture.pump_until(|f| written_contains(f, [0xB0, 0x25, 0x07]), "the first fader button's dim red");
+    fixture.pump_until(
+        |f| f.projects.control_surface_windows().iter().any(|w| w.id == "launchkey-61-mk4"),
+        "the window report",
+    );
     // Play and Stop are the buttons' own Control Changes on channel 1 (B0h).
     fixture.midi.play("APC in", 1, &[0xB0, 0x73, 0x7F]);
     fixture.peek(|e| matches!(e, programs::Event::Command { id, .. } if id == "transport.play"));

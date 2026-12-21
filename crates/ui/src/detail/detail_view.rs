@@ -42,6 +42,9 @@ use self::clip_properties::*;
 pub use self::configure::*;
 pub use self::expanded::*;
 use self::group_panel::*;
+pub(crate) use self::group_panel::{
+    SampleReplacementView, pad_bank_view, reveal_pad_bank, set_sample_replacement_view,
+};
 pub use self::midi_panel::MidiTools;
 #[cfg(test)]
 pub(crate) use self::midi_panel::{ToolsSpacing, tools_spacing};
@@ -235,7 +238,7 @@ fn chain_panels(
                 let [top, right, bottom, left] = group_element(device, lit).enter().insets();
                 return (
                     GROUP_WIDTH + left + right,
-                    group_height(group, [top, right, bottom, left]),
+                    group_height(ui, chain.track, device, group, [top, right, bottom, left]),
                     false,
                     top + bottom,
                 );
@@ -305,6 +308,16 @@ fn chain_panels(
     // height the user set, as before the boxes had insets.
     let needs = boxes.iter().filter(|(_, _, own, _)| !own).map(|(.., insets)| *insets).fold(0.0, f32::max);
     ui.data_mut(|d| d.insert_temp(shown_device_extra_id(), needs));
+    // Only a drum kit's panel raises the detail area above the compact row height: its grid,
+    // returns and mixer need the room, while an ordinary tall group still scrolls or clips in
+    // the height the user set (#1336).
+    let panel_height = entries
+        .iter()
+        .zip(&boxes)
+        .filter(|(device, (_, _, own, _))| !own && device.group.as_ref().is_some_and(|group| group.drum_kit))
+        .map(|(_, (_, height, ..))| *height)
+        .fold(0.0, f32::max);
+    ui.data_mut(|d| d.insert_temp(shown_panel_height_id(), panel_height));
     // The panels, then the slot after the last one that takes a dropped effect (#1487 L11).
     let total = boxes.iter().map(|(w, ..)| w + 1.0).sum::<f32>() + APPEND_SLOT;
     let scroll_id = Id::unique(("chain-scroll", chain.track.0));
@@ -684,6 +697,17 @@ fn shown_device_extra_id() -> Id {
     Id::unique("detail-device-extra")
 }
 
+/// The tallest drum kit panel a track's device chain shows this frame, for the detail area to
+/// open tall enough for the kit's pad grid, mixer and returns while the devices are shown.
+fn shown_panel_height_id() -> Id {
+    Id::unique("detail-panel-height")
+}
+
+/// The tallest panel of the chain shown last frame, if a chain drew one; read once per frame.
+pub fn shown_panel_height(ctx: &egui::Context) -> f32 {
+    ctx.data_mut(|d| d.remove_temp::<f32>(shown_panel_height_id())).unwrap_or(0.0)
+}
+
 /// What the panels of the devices shown last frame add above and below a compact one, if they
 /// add more than a plain `device` panel does (`insets`, from [`box_insets`]). Reading takes the
 /// value: only a frame that shows a chain with devices leaves one, so an empty chain, a clip
@@ -1031,8 +1055,10 @@ fn chain_stack_in(
         if let Some(group) = &device.group {
             let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
             let insets = group_element(device, lit).enter().insets();
-            let rect =
-                Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), group_height(group, insets)));
+            let rect = Rect::from_min_size(
+                Pos2::new(area.left(), y),
+                Vec2::new(area.width(), group_height(ui, chain.track, device, group, insets)),
+            );
             y = rect.bottom() + 1.0;
             if rect.top() > visible.bottom() || rect.bottom() < visible.top() {
                 continue;
@@ -1532,6 +1558,7 @@ fn device_panel(
             .on_hover_text(&label);
         if response.clicked() {
             if open {
+                crate::detail::device_mapping::exit(ui.ctx(), track, &device.at);
                 close_expanded(ui.ctx());
             } else {
                 open_expanded(ui.ctx(), track, device.at.clone());
@@ -1544,6 +1571,12 @@ fn device_panel(
             painter.line_segment([corner, corner + Vec2::new(4.0 * x, 0.0)], egui::Stroke::new(1.2, ink));
             painter.line_segment([corner, corner + Vec2::new(0.0, 4.0 * y)], egui::Stroke::new(1.2, ink));
         }
+    }
+    let expanded_here = expanded(ui.ctx()).is_some_and(|(t, at)| t == track && at == device.at);
+    if !device.map_candidates.is_empty() && !expanded_here {
+        let button =
+            crate::detail::device_mapping::launch_button(ui, painter, kind_right, header.center().y, track, device);
+        kind_right = button.left() - 4.0;
     }
     // A device that reads a key (sidechain) has a Sidechain button beside its X, and a chevron
     // beside that with the same choices as Sidechain in its menu (`docs/spec/sidechain.md` ›
@@ -1694,12 +1727,20 @@ fn device_panel(
     let kind = count.as_deref().unwrap_or(&device.kind);
     let kind_width = widgets::text_width(ui, kind, theme::ui_font(theme::TEXT_TINY));
     // What a canvas's device widgets read: the device's own state (its name, whether it
-    // runs, the file it is set) and, for a file-backing device, the folders' lists.
+    // runs, the file it is set) and, for a file-backing device, the folders' lists. While
+    // parameter mapping is on, the compact panel mirrors the expanded map overlay in a darker accent.
+    let mapping_active =
+        !device.map_candidates.is_empty() && crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at);
     let state = crate::detail::device_widgets::PanelState {
         name: device.name.clone(),
         enabled: device.enabled,
         file: device.file.as_deref().unwrap_or(""),
         lists: Some(nam),
+        mapping: mapping_active.then_some(crate::detail::device_widgets::DeviceMapping {
+            candidates: &device.map_candidates,
+            mapped: &device.mapped_dials,
+            compact: true,
+        }),
     };
     // The header's controls are the device's, not inside its header element.
     drop(header_el);

@@ -211,6 +211,10 @@ pub const MIXER_CROSSFADE: usize = usize::MAX - 4;
 /// parameter; the value is the parameter's. The playing graph takes it without a new graph (an
 /// EQ's Audition, which no project holds, reaches a grouped EQ this way).
 pub const MIXER_NESTED: usize = usize::MAX - 5;
+/// The device index of a parameter message that moves a drum kit pad's post-fader send
+/// ([`Controller::set_device_param`]): the parameter is [`pad_send_param`], the value the send's
+/// new linear level (0 to 1); the playing graph takes it without a new graph.
+pub const MIXER_PAD_SEND: usize = usize::MAX - 6;
 
 /// The crossfader's equal-power gain for a track on `assign` at `value` (0 at A, 1 at B). An
 /// assign of off, or no assign, is heard at unity.
@@ -244,6 +248,21 @@ pub fn branch_param(group: usize, branch: usize, value: BranchValue) -> usize {
 
 const BRANCH_PARAM_BRANCHES: usize = 4 * 1024;
 const BRANCH_PARAM_GROUPS: usize = 1 << 20;
+
+/// The parameter of a [`MIXER_PAD_SEND`] message: the group's number ([`group_number`]), the pad
+/// and the return index.
+pub fn pad_send_param(group: usize, pad: usize, return_index: usize) -> usize {
+    (group.min(BRANCH_PARAM_GROUPS - 1) << 9)
+        | (pad.min(suhina_model::MAX_DRUM_PADS - 1) << 2)
+        | return_index.min(suhina_model::MAX_RETURNS - 1)
+}
+
+/// The group, pad and return a [`MIXER_PAD_SEND`] parameter names; `None` for one no
+/// [`pad_send_param`] gives.
+pub(crate) fn pad_send_of_param(param: usize) -> Option<(usize, usize, usize)> {
+    let group = param >> 9;
+    (group < BRANCH_PARAM_GROUPS).then_some((group, (param >> 2) & 0x7f, param & 3))
+}
 
 /// The parameter of a [`MIXER_NESTED`] message: parameter `param` of the device at index `device`
 /// in branch `branch` of the group numbered `group` ([`group_number`]). Each part is held to its
@@ -294,10 +313,17 @@ pub fn group_number(devices: &[suhina_model::Device], path: &[usize]) -> Option<
     let group = devices.get(first)?.as_group()?;
     let Some((&branch, inner)) = rest.split_first() else { return Some(number) };
     number += 1;
-    for before in group.branches.get(..branch)? {
+    for before in group.branches.iter().take(branch.min(suhina_model::MAX_DRUM_PADS)) {
         number += count_groups(&before.devices);
     }
-    Some(number + group_number(&group.branches.get(branch)?.devices, inner)?)
+    if branch >= suhina_model::MAX_DRUM_PADS {
+        for r in 0..branch - suhina_model::MAX_DRUM_PADS {
+            if let Some(ret) = group.returns.get(r) {
+                number += count_groups(&ret.devices);
+            }
+        }
+    }
+    Some(number + group_number(group.branch_devices(branch)?, inner)?)
 }
 
 /// How many groups `devices` hold, those inside groups too.
@@ -305,7 +331,10 @@ pub(crate) fn count_groups(devices: &[suhina_model::Device]) -> usize {
     devices
         .iter()
         .filter_map(suhina_model::Device::as_group)
-        .map(|group| 1 + group.branches.iter().map(|b| count_groups(&b.devices)).sum::<usize>())
+        .map(|group| {
+            1 + group.branches.iter().map(|b| count_groups(&b.devices)).sum::<usize>()
+                + group.returns.iter().map(|r| count_groups(&r.devices)).sum::<usize>()
+        })
         .sum()
 }
 
@@ -780,9 +809,12 @@ struct Declick {
 }
 
 impl Declick {
-    /// Corrects `frames` (interleaved stereo) for a step still being eased, and remembers their
-    /// last frames and how far the sound moves. Never allocates.
+    /// Corrects the complete frames of `frames` (interleaved stereo) for a step still being
+    /// eased, and remembers their last frames and how far the sound moves. An odd trailing
+    /// sample is left alone, as it is not a whole frame. Never allocates.
     fn ease(&mut self, frames: &mut [f32]) {
+        let whole = frames.len() & !1;
+        let frames = &mut frames[..whole];
         if self.pending && frames.len() >= 2 {
             self.pending = false;
             // Where the old sound was heading: on along its last slope.
@@ -1306,6 +1338,20 @@ impl Renderer {
         self.underruns_before + self.graph.ahead.underruns()
     }
 
+    /// How many device-group branch spans the current graph has processed, for deterministic
+    /// tests of empty pads being skipped.
+    #[cfg(test)]
+    pub(crate) fn processed_group_branches(&self) -> u64 {
+        self.graph.chains.iter().map(Chain::processed_group_branches).sum()
+    }
+
+    /// How many active branches preparation visited, for deterministic tests of empty pads
+    /// being skipped by block preparation as well as processing.
+    #[cfg(test)]
+    pub(crate) fn visited_group_branches(&self) -> u64 {
+        self.graph.chains.iter().map(Chain::visited_group_branches).sum()
+    }
+
     /// The blocks this render's plug-ins did not answer in time (offline, past
     /// [`OFFLINE_TIMEOUT`]): what a mixdown's file would otherwise wait whole timeouts for.
     /// Never allocates.
@@ -1318,15 +1364,15 @@ impl Renderer {
     fn publish_plugin_misses(&mut self) {
         let (mut total, mut blocked, mut worst) = (0u64, 0u64, (0u64, 0u64));
         let mut worst_trip = 0u32;
-        for chain in &mut self.graph.chains {
-            for slot in chain.plugin_slots() {
+        for chain in &self.graph.chains {
+            chain.visit_plugins(&mut |slot| {
                 total += slot.missed;
                 blocked += slot.busy;
                 worst_trip = worst_trip.max(slot.longest_us);
                 if slot.missed > worst.1 {
                     worst = (slot.key, slot.missed);
                 }
-            }
+            });
         }
         // Blocks a chain came back from a render worker late (ADR 0038 › 3), and the track that
         // missed most.
@@ -1386,8 +1432,9 @@ impl Renderer {
     }
 
     /// Renders the next `out.len() / 2` frames of interleaved stereo into `out`, overwriting it.
-    /// Commands from a [`Controller`] are applied first. Never allocates. The cue bus is
-    /// rendered too but not given out; see [`Renderer::process_with_cue`].
+    /// An odd trailing sample is left alone, as it is not a whole frame. Commands from a
+    /// [`Controller`] are applied first. Never allocates. The cue bus is rendered too but not
+    /// given out; see [`Renderer::process_with_cue`].
     pub fn process(&mut self, out: &mut [f32]) {
         self.process_parts(out, None);
     }
@@ -1400,6 +1447,9 @@ impl Renderer {
     }
 
     fn process_parts(&mut self, out: &mut [f32], cue: Option<&mut [f32]>) {
+        if out.len() < 2 {
+            return;
+        }
         // The CPU load is measured only in real time: an offline render runs flat out.
         let measured = if self.offline { None } else { Some(Instant::now()) };
         // The device needs this whole batch at one instant. Splitting it into
@@ -1472,6 +1522,9 @@ impl Renderer {
             // A count-in that has counted its beats starts the transport on this frame.
             self.end_count_in();
             let frames = (out.len() / 2).min(MAX_BLOCK);
+            if frames == 0 {
+                break;
+            }
             self.wait_to_start(frames as u64);
             let frames = self.frames_to_loop_end().map_or(frames, |to_end| frames.min(to_end.max(1)));
             let frames = self.frames_to_count_in_end().map_or(frames, |to_end| frames.min(to_end.max(1)));
@@ -1571,16 +1624,21 @@ impl Renderer {
         self.preview.begin(&self.graph.chains);
         // This block's audio input, and which tracks hear it: In always, Auto while armed.
         self.input.read(frames);
-        // Where this block is, for what is recorded in it: the beats of its first frame.
-        let beats_per_frame =
-            crate::tempo::beats_per_frame(self.graph.launcher.tempo_bpm(), f64::from(self.sample_rate));
+        // Where this block is, for what is recorded in it: the beats of its first frame. The
+        // launcher clock and the arrangement beat can run at different rates while a scene tempo
+        // plays, so each has its own.
         let arrangement_beat = crate::tempo::beat_at(&self.graph.tempo, self.time());
+        let arrangement_beats_per_frame =
+            crate::tempo::beats_per_frame(self.graph.tempo.bpm_at(arrangement_beat), f64::from(self.sample_rate));
+        let clock_beats_per_frame =
+            crate::tempo::beats_per_frame(self.graph.launcher.tempo_bpm(), f64::from(self.sample_rate));
         self.recorder.begin(
             self.transport.running,
             self.transport.position,
             self.graph.launcher.beat(),
             arrangement_beat,
-            beats_per_frame,
+            clock_beats_per_frame,
+            arrangement_beats_per_frame,
             self.live.delay(),
             self.input.waiting(),
             self.input.frames_consumed(),

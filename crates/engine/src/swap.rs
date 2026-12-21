@@ -669,15 +669,19 @@ impl Renderer {
     pub(crate) fn publish_position(&self) {
         let monitor = &self.graph.launcher.monitor;
         let (loop_start, loop_end) = self.loop_frames().unwrap_or((0, 0));
+        let arrangement = self.time();
+        let arrangement_beat = crate::tempo::beat_at(&self.graph.tempo, arrangement);
         monitor.published.fetch_add(1, Ordering::AcqRel);
         monitor.position.store(self.transport.position, Ordering::Release);
-        monitor.arrangement.store(self.time(), Ordering::Release);
+        monitor.arrangement.store(arrangement, Ordering::Release);
         monitor.loop_start.store(loop_start, Ordering::Release);
         monitor.loop_end.store(loop_end, Ordering::Release);
         monitor.frames_per_beat.store(self.graph.tempo.start_per_beat().to_bits(), Ordering::Release);
         monitor.published.fetch_add(1, Ordering::AcqRel);
         monitor.stretch_underruns.store(self.stretch_underruns(), Ordering::Relaxed);
         monitor.start_beat.store(self.transport.start_beat.to_bits(), Ordering::Relaxed);
+        monitor.arrangement_beat.store(arrangement_beat.to_bits(), Ordering::Relaxed);
+        monitor.arrangement_tempo.store(self.graph.tempo.bpm_at(arrangement_beat).to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -831,6 +835,10 @@ fn apply_param(graph: &mut Graph, change: ParamChange) {
         } else if change.device == crate::MIXER_NESTED {
             let (group, branch, device, param) = crate::nested_of_param(change.param);
             chain.set_nested_param(group, branch, device, param, change.value);
+        } else if change.device == crate::MIXER_PAD_SEND
+            && let Some((group, pad, return_index)) = crate::pad_send_of_param(change.param)
+        {
+            chain.set_live_pad_send(group, pad, return_index, change.value);
         } else {
             chain.set_param(change.device, change.param, change.value);
         }
