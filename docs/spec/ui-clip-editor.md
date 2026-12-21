@@ -3,7 +3,7 @@ description: Functional spec of the MIDI clip editor (piano roll): layout, toolb
 read_when: piano roll, clip editor, velocity range, rolled velocity, note.setVelocityRange, select next note, step through notes, Ctrl+arrow selection, grow selection, keyboard selection, join notes, fit to time range, crop clip, split clip, set 1.1.1 here, clip.setOrigin, right-click menu, context menu, invert selection, toolbar, toolbar size, toolbar icons, tool icons, draw tool, paint tool, erase tool, slice tool, mute tool, muted note, note.setMuted, MIDI tools, note tools, Notes tab, Transform tab, keep chords together, clip panel, transpose, humanise, humanize, fit to scale, invert, reverse, legato, stretch, randomise velocity, ramp velocity, B key, number keys choose a tool, right button and wheel, Shift and Draw, pulled to the top, maximise piano roll, piano roll grid value, grid menu, adaptive grid, fixed grid, snap to grid, snap off, triplet grid, narrow grid, widen grid, Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, MIDI editor, note editing, draw notes, select notes, move notes, resize notes, velocity lane, velocity, grid, snapping, Alt off-grid, zoom, detail area height, scale highlighting, fold, ghost notes, quantise, quantize, inline quantise, clip column, selection info, slice, glue, chords, strum, playable keyboard, key column plays, preview.noteOn, preview.noteOff, note.add, note.delete, note.move, note.resize, note.setVelocity, note.split, note.list, note.quantize, Ctrl+U, note.copy, note.cut, note.paste, note.duplicate, copy paste notes, arrow keys, select all notes, keymap preset, Draw-first, Select-first, Mouse-first, mouse switches, duplicate key, workflow mode, workflow menu, Custom mode, double-click, double-click adds a note, double-click deletes a note, triple click, least height, short detail area, close the piano roll, hide editor, close button, collapse the detail area, notes in view, centred notes, ruler, loop row, loop region, loop handles, loop start, loop end, clip loop, start marker, end marker, clip length, clip offset, clip.setLoop, clip.setLength, clip.double, clip.setStart, ruler drag zoom, ruler scroll, zoom to selection, zoom to clip, Z, Shift+Z, notes outside the loop, shaded notes, left edge, resize the start, startBy, Ctrl+drag copies, copy by dragging, Alt+drag velocity, velocity line, draw a line in the velocity lane, velocities, velocity lane height, lane top edge, audition, hear notes while editing, preview.noteOn keys, ghost menu, ghost notes of other clips, notes of other clips, playing together, write a bass line against the chords, faint notes behind, Scale menu, clip scale, clip.setScale, clip.scale, project.setDefaultScale, default scale, scale rows, key column mark, Fold, Fold to scale, folded rows, MPE, pitch bend per note, note expression, note.setExpression, pitch curve, bend points
 type: spec
 status: draft
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 covers:
   - crates/ui/src/detail/piano_roll.rs
   - crates/ui/src/detail/piano_roll_grid.rs
@@ -106,7 +106,9 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   its own), asked to take the room there as the piano roll does (`fit_editor`; a plug-in that
   lets its editor be resized takes it within its limits, one of a fixed size is cut off at the
   edges), and the detail area does not grow for it. **Float** above it takes it out to a window of its own; the area then says so, with
-  **Dock**, which brings it back, and **Close editor**. Its keys are its own while it has the
+  **Dock**, which brings it back, and **Close editor**. On the track's **ARA** tab, drag
+  the top divider to resize the bottom panel, even with no editor embedded. Each host's
+  header has its own **Float** or **Dock** button. Its keys are its own while it has the
   keyboard: a click in it gives it the keyboard, so Ctrl+Z there undoes the plug-in's edit, not
   Suhina's last step. The plug-in is told which clip is selected, so its editor shows that
   clip, and selecting another clip on the track shows that one. The editor opens on its own the
@@ -1177,14 +1179,14 @@ clip scales) and is saved with the project; a clip has none until one is set.
   clips keep theirs, and one undo takes back both. A shared pattern stays one content.
 - **The project's default scale** (`project.setDefaultScale`, also in `project.info`) is the
   scale a new MIDI clip takes: one `clip.create` makes, a recorded take and a MIDI file dropped
-  on a track. Clips that exist keep theirs; a new audio clip has none. There is no control for it
-  in the window yet; agents and the CLI set it. Settings' **Default scale** is apart from it: it is
-  only what a clip's switch turns on.
+  on a track. Clips that exist keep theirs; a new audio clip has none. The control bar's **Scale**
+  field shows and sets it ([the control bar](ui-session-view.md#window-regions)), and each project
+  tab has its own. Settings' **Default scale** is apart from it: it is only what a clip's switch
+  turns on.
 - **Fit to scale** (`note.fitToScale`, › Note tools) fits to the clip's own scale when the
   call names neither a root nor a scale; the Notes tab's button fits to the clip's scale, and for
   a clip with none sets one first (the panel's Scale sets it too, › Clip column).
-- **Later:** drawing that snaps to the nearest key of the scale (a toggle); a control for the
-  default scale;
+- **Later:** drawing that snaps to the nearest key of the scale (a toggle);
   reading a Live Set clip's scale where the file has one.
 
 ## Ghost notes

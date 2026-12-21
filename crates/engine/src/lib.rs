@@ -513,6 +513,8 @@ struct HostedClip {
     column: u32,
     /// 1 + the index of the track's chain.
     bus: u32,
+    /// The slot of the clip host that plays it, among the chain's leading clip hosts.
+    host: usize,
 }
 
 /// A note with its position resolved to sample frames and its mix resolved from the channel.
@@ -1700,6 +1702,7 @@ impl Renderer {
         };
         self.songs.record(song, frames);
         for chain in &mut self.graph.chains {
+            chain.prepare_host_gains(frames, self.transport.running);
             chain.transport(&self.songs);
             chain.automate(&self.songs, frames);
             chain.automate_mix(&self.songs, frames);
@@ -1953,29 +1956,44 @@ impl Renderer {
     }
 
     /// Sets the gains the clip hosts' output takes over the block of `frames` frames starting at
-    /// frame `block_start`: each playing ARA clip's gain and fades (#990). Never allocates.
+    /// frame `block_start`: each playing ARA clip's gain and fades (#990), read at the source
+    /// frame the host's delayed output came from. Never allocates.
     fn host_gains(&mut self, frames: usize, block_start: u64) {
         let time_start = block_start - self.transport.origin + self.transport.time_at_origin;
-        let time_end = time_start + frames as u64;
+        let time_end = time_start.saturating_add(frames as u64);
         let launcher = &self.graph.launcher;
         let chains = &mut self.graph.chains;
         for clip in &self.graph.hosted {
             if clip.start >= time_end {
                 break;
             }
-            if clip.end <= time_start {
+            let Some(chain) = bus_chain(chains, clip.bus) else { continue };
+            let latency = u64::from(chain.ara_stage_latency());
+            // The host output in this block comes from this range of clip source frames: plugin
+            // latency plus alignment delay `latency` frames.
+            let block_source_start = i128::from(time_start) - i128::from(latency);
+            let block_source_end = i128::from(time_end) - i128::from(latency);
+            let from = i128::from(clip.start).max(block_source_start).max(0);
+            let to = i128::from(clip.end).min(block_source_end);
+            if to <= from {
                 continue;
             }
-            let Some(chain) = bus_chain(chains, clip.bus) else { continue };
-            for frame in clip.start.max(time_start)..clip.end.min(time_end) {
-                let at = (frame - time_start) as usize;
-                let (left, right) = if launcher.overrides_at(clip.column, frame - time_start + block_start) {
+            let max_block = frames.min(crate::MAX_BLOCK);
+            for source in from as u64..to as u64 {
+                let Some(output) = source.checked_add(latency) else { continue };
+                let Some(since_start) = output.checked_sub(time_start) else { continue };
+                let Some(at) = usize::try_from(since_start).ok() else { continue };
+                if at >= max_block {
+                    continue;
+                }
+                let position = since_start.saturating_add(block_start);
+                let (left, right) = if launcher.overrides_at(clip.column, position) {
                     (0.0, 0.0)
                 } else {
-                    let fade = clip.fades.gain((frame - clip.start) as f64, (clip.end - frame) as f64);
+                    let fade = clip.fades.gain((source - clip.start) as f64, (clip.end - source) as f64);
                     (clip.gain_left * fade, clip.gain_right * fade)
                 };
-                chain.set_host_gain(at, left, right);
+                chain.set_host_gain(clip.host, at, left, right);
             }
         }
     }

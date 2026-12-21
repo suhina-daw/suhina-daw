@@ -51,10 +51,12 @@ impl RateMode {
     }
 }
 
-/// Beats that pass in one frame at `tempo` (beats per minute) and `sample_rate`.
+/// Beats that pass in one frame at `tempo` (beats per minute) and `sample_rate`. A tempo that
+/// is not positive or not finite uses 120 BPM; a sample rate that is not usable uses 48 kHz.
 #[inline]
 pub fn beats_per_frame(tempo: f64, sample_rate: f64) -> f64 {
-    tempo / 60.0 / sample_rate
+    let tempo = if tempo.is_finite() && tempo > 0.0 { tempo } else { 120.0 };
+    tempo / 60.0 / crate::usable_sample_rate(sample_rate)
 }
 
 /// Shortest cycle a synced clock divides by, in beats, so a zero length cannot divide by zero.
@@ -75,10 +77,11 @@ impl LfoClock {
     /// A clock at `tempo` and `sample_rate` whose cycle is `cycle_beats` long when synced, or runs
     /// at `hertz` when that is `None`.
     pub fn new(tempo: f64, sample_rate: f64, cycle_beats: Option<f64>, hertz: f64) -> Self {
+        let sample_rate = crate::usable_sample_rate(sample_rate);
         Self {
             beats_per_frame: beats_per_frame(tempo, sample_rate),
             cycle_beats: cycle_beats.map(|beats| beats.max(SHORTEST_CYCLE)),
-            hertz,
+            hertz: if hertz.is_finite() { hertz } else { 0.0 },
             sample_rate,
             song_beat: None,
         }
@@ -166,5 +169,19 @@ mod tests {
         let clock = LfoClock::new(120.0, 48_000.0, Some(0.0), 0.0).following(true, 1.0);
         assert!(clock.cycles_per_frame().is_finite());
         assert!(clock.song_cycles(10).is_some_and(f64::is_finite));
+    }
+
+    #[test]
+    fn invalid_rates_and_tempos_never_make_nan() {
+        for tempo in [f64::NAN, f64::INFINITY, 0.0, -120.0] {
+            for sample_rate in [0.0, -1.0, f64::NAN, 500.0] {
+                assert!(beats_per_frame(tempo, sample_rate).is_finite(), "{tempo}, {sample_rate}");
+                let synced = LfoClock::new(tempo, sample_rate, Some(1.0), 1.0).following(true, 3.0);
+                assert!(synced.cycles_per_frame().is_finite());
+                assert!(synced.song_cycles(0).is_some_and(f64::is_finite));
+                let free = LfoClock::new(tempo, sample_rate, None, f64::NAN);
+                assert!(free.cycles_per_frame().is_finite());
+            }
+        }
     }
 }

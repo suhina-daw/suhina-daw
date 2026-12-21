@@ -813,6 +813,7 @@ mod refused_tests {
             "midi.setInput",
             "plugin.setHosting",
             "plugin.setEnabled",
+            "plugin.setAraEnabled",
             "plugin.setOwned",
             "plugin.setFolderEnabled",
             "plugin.scan",

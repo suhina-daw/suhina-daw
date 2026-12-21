@@ -385,7 +385,15 @@ fn the_mock_s_embedded_editor_opens_and_takes_its_placement() {
     }
     let (width, height) = plugin.open_editor_embedded(parent.id()).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((width, height), EDITOR_SIZE, "the size the rect declared");
-    let placement = suhina_plugins::Placement { x: 0, y: 0, clip_x: 0, clip_y: 0, clip_width: 100, clip_height: 100 };
+    let placement = suhina_plugins::Placement {
+        x: 0,
+        y: 0,
+        clip_x: 0,
+        clip_y: 0,
+        clip_width: 100,
+        clip_height: 100,
+        menus: [[0; 4]; 4],
+    };
     assert!(plugin.place_editor(placement).unwrap_or_else(|e| panic!("{e}")), "the placement went out");
     assert!(plugin.fit_editor(EDITOR_SIZE.0, EDITOR_SIZE.1).unwrap_or_else(|e| panic!("{e}")), "the fit went out");
     plugin.close_editor().unwrap_or_else(|e| panic!("{e}"));

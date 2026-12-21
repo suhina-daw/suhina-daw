@@ -1514,3 +1514,17 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   A newer deb or Flatpak is installed by hand, the same way; an AppImage updates itself from inside
   Suhina.
 
+- **The project's default scale in the control bar** ([#1867](https://github.com/suhina-daw/suhina-daw/issues/1867)):
+  the **Scale** field after the time signature shows the active project's default scale ("C major",
+  "F# blues" or *No scale*). A click opens **Root** and **Mode** submenus and **No scale**; each
+  pick runs `project.setDefaultScale`, one undo step, and each project tab keeps its own. New MIDI
+  clips take it and control surfaces sync to it; a clip's own Scale and Settings' **Default scale**
+  are apart from it.
+
+- Clips of one audio track can play through different ARA plug-ins (one clip in a pitch editor,
+  the next in a pitch corrector's ARA mode): an audio clip's menu has **ARA ›**, which lists every
+  installed plug-in that edits clips and plays the clip through the one picked, and each such
+  plug-in is a clip host of its own at the front of the chain. A track with clip hosts shows
+  **ARA** and **Devices** tabs on the device area's left edge, and `device.setAra` turns a plug-in
+  in the chain into a clip host and back, its ARA edits kept.
+

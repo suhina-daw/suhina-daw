@@ -36,6 +36,61 @@ fn linear_stages_keep_sample_timing_repeated_release_and_retrigger() {
 }
 
 #[test]
+fn linear_overflows_tiny_sustain_and_low_level_releases_do_not_stall() {
+    // A positive finite rate whose product with the stage time overflows still moves.
+    let s = LinearEnvelopeSettings { attack: 60.0, decay: 60.0, sustain: 0.5, release: 60.0 };
+    let mut e = LinearEnvelope::default();
+    e.start();
+    assert!(e.next(&s, f64::MAX) > 0.0);
+    let mut normal = LinearEnvelope::default();
+    let fast = LinearEnvelopeSettings { attack: 0.0, decay: 0.0, sustain: 0.5, release: 0.0 };
+    normal.start();
+    assert_eq!(normal.next(&fast, 48_000.0), 1.0);
+    assert_eq!(normal.next(&fast, 48_000.0), 0.5);
+    normal.release();
+    e = normal;
+    assert_eq!(e.next(&LinearEnvelopeSettings { release: 60.0, ..fast }, f64::MAX), 0.0);
+    assert!(e.is_done());
+
+    // A sustain just below 1 must not leave Decay stuck at 1 from rounding.
+    let near_one = f64::from_bits(1.0f64.to_bits() - 1);
+    let s = LinearEnvelopeSettings { attack: 0.0, decay: 0.2, sustain: near_one, release: 0.2 };
+    let mut e = LinearEnvelope::default();
+    e.start();
+    assert_eq!(e.next(&s, 48_000.0), 1.0);
+    let held = e.next(&s, 48_000.0);
+    assert!(e.is_sustaining(), "held {held}");
+    assert!(held >= near_one && held <= 1.0);
+
+    // Release keeps the captured level's time: a 1e-13 level with a 10 s release lasts 10 s.
+    let low = 1e-13;
+    let s = LinearEnvelopeSettings { attack: 0.0, decay: 0.0, sustain: low, release: 10.0 };
+    let mut e = LinearEnvelope::default();
+    e.start();
+    e.next(&s, 48_000.0);
+    e.next(&s, 48_000.0);
+    e.release();
+    let mut frames = 0usize;
+    while !e.is_done() {
+        e.next(&s, 48_000.0);
+        frames += 1;
+        assert!(frames <= 480_001, "release did not finish at its captured time");
+    }
+    assert!(frames.abs_diff(480_000) <= 1, "{frames} frames for 10 s");
+
+    // Raising Sustain above a level still decaying holds that level instead of jumping up.
+    let s = LinearEnvelopeSettings { attack: 0.0, decay: 1.0, sustain: 0.0, release: 0.2 };
+    let mut e = LinearEnvelope::default();
+    e.start();
+    e.next(&s, 48_000.0); // peak 1, enter Decay
+    let falling = e.next(&s, 48_000.0);
+    assert!(falling < 1.0 && falling > 0.0, "{falling}");
+    let raised = e.next(&LinearEnvelopeSettings { sustain: 1.0, ..s }, 48_000.0);
+    assert_eq!(raised, falling, "raising Sustain does not jump the level");
+    assert!(e.is_sustaining());
+}
+
+#[test]
 fn linear_zero_duration_still_advances_only_one_stage_per_sample() {
     let mut e = LinearEnvelope::default();
     let s = LinearEnvelopeSettings { attack: 0.0, decay: 0.0, sustain: 0.25, release: 0.0 };
