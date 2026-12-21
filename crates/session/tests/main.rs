@@ -10,6 +10,7 @@
 mod audio;
 mod audio_input;
 mod automation;
+mod capture;
 mod clip_ara;
 mod clip_audio;
 mod clip_automation;
@@ -36,6 +37,7 @@ mod instrument;
 mod launch_mappings;
 mod launch_settings;
 mod launcher;
+mod launcher_order;
 mod library;
 mod main_channel;
 mod meters;

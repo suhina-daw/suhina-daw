@@ -6,7 +6,7 @@ arrangement suhina-meadow 9f7bec72c23312f9
 arrangement-scrolled suhina-meadow 5d5f96a596299dca
 browser suhina-meadow 62923100e8cf783e
 browser-plug-ins suhina-meadow 96e5f26b2cd98476
-browser-search suhina-meadow c7b602acdebb8f54
+browser-search suhina-meadow 2b843d470e1582c2
 clip-audio suhina-meadow bf4b7f860ee1d557
 clip-midi suhina-meadow bf16367960455214
 color-menu-saved suhina-meadow 6e1e31cf1aad2a79
@@ -28,6 +28,7 @@ expanded-instrument-model suhina-meadow 1cc638ff9e96e547
 expanded-instrument-sample suhina-meadow 3b91a069b8da6aa0
 expanded-multiband suhina-meadow 051b2eac7a0b54d5
 expanded-reverb suhina-meadow 56625cae46e29710
+expanded-subtractive suhina-meadow 1f4babe94b80b71d
 expanded-vinyl-distortion suhina-meadow 333afe62c6b96517
 export-dialog suhina-meadow 09cf085cedd2cc04
 grid-menu suhina-meadow 867309b74aebaeec
@@ -44,7 +45,7 @@ new-theme-dialog suhina-meadow 1cc3d666622b8667
 piano-roll suhina-meadow cac71b32098ff848
 project-dialog suhina-meadow 931561fdaab50153
 quantize-menu suhina-meadow 9976ad25bd86a93d
-quick-add suhina-meadow e95add14be1767a5
+quick-add suhina-meadow aead63ac694e5fea
 sample-map suhina-meadow fe20d41511a23781
 save-dialog suhina-meadow b9b41c7852fe3b7b
 settings suhina-meadow 23b86030eef7b266
@@ -53,10 +54,10 @@ settings-appearance suhina-meadow 27946e900c9d2fa7
 settings-audio suhina-meadow dd6cf12f10a6532e
 settings-browser suhina-meadow 9e8d54961bf7846e
 settings-devices suhina-meadow c71b93faf69e92e6
-settings-keys suhina-meadow 424d65c4fc753569
+settings-keys suhina-meadow d09e07e1218df769
 settings-launcher suhina-meadow 288db8928a0f6bf1
 settings-menu suhina-meadow 164ac8e7e8b70f72
-settings-midi suhina-meadow 28b9828ed0e29d3e
+settings-midi suhina-meadow 4e543ee5713f4586
 settings-plug-ins suhina-meadow 816e9c478517885f
 settings-themes suhina-meadow 77e3f6018a4ba75a
 start-panel suhina-meadow c1c079429bf1ca64

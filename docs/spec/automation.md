@@ -3,7 +3,7 @@ description: Automation envelopes - lanes of points over the arrangement for a t
 read_when: automation, envelope, curve family, Bezier, volume fader, fader law, volume taper, volume smoothing, Taper, VolumeTaper, Curve, CurveDrag, curve split, curve drag, automation lane, automation lanes view, show automation, automation.movePoints, automation.deletePoints, select points, breakpoint, automation point, curve, automation.addPoint, automation.movePoint, automation.deletePoint, automation.clear, automation.setEnabled, automation.list, device.setAutomation, automation off, re-enable automation, volume automation, pan automation, mute automation, device parameter automation, AutomationLane, AutomationPoint, MixLanes, DeviceLanes, Envelope
 type: spec
 status: current
-last_verified: 2026-12-09
+last_verified: 2026-12-17
 covers:
   - crates/model/src/automation.rs
   - crates/engine/src/automation.rs
@@ -265,7 +265,8 @@ priming, stopped playback, nested branches and the remaining limits.
   ([PDC timing contract](plugin-delay-compensation.md) › Mixer automation). While stopped, the
   gains are the lanes' values at the play start marker.
 - **Mute and solo**: a mute lane decides the channel's mute while it plays (a muted channel with a
-  mute lane sounds where the lane says 0). Solo is not automated.
+  mute lane sounds where the lane says 0). Solo is not automated. A mute lane silences the
+  channel's sends and its cue as well as its own output.
 
 A corner of a lane that falls between two steps (64 frames for device and plug-in parameters,
 16 for the mixer) is cut across that step (at most 1.3 ms early or late in shape, not in time: a

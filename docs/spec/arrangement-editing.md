@@ -3,7 +3,7 @@ description: How arrangement clips behave when moved (along a lane, to another t
 read_when: start marker, clip offset, loop start, moving clips, clip.move, overlapping clips, clip stacking, trimming, splitting, clip.split, split at playhead, cut a clip, consolidate, clip.consolidate, join clips, render a range, bounce, allow sample stacking, allow MIDI stacking, fades, fade-in, fade-out, clip.setFades, fade handles, fade shape, fade curve, curve handle, inShape, outShape, inCurve, outCurve, linear, equal_power, fast, slow, s_curve, FadeShape, FadeCurve, play position, play start marker, ruler click, transport.setPosition, stop returns, playhead, grid, grid lines, snapping, snap to grid, launcher.setQuantization, quantisation, Alt, off the grid, markers, locators, marker row, marker.add, marker.move, marker.rename, marker.delete, marker.jump, project.markers, fold, folded group, unfold, group triangle, group lane, volume, pan, mute, solo, mixer controls, knob, the wheel over a value, deselect, click on empty space, clip note preview, short lane
 type: spec
 status: draft
-last_verified: 2026-12-08
+last_verified: 2026-12-16
 covers:
   - crates/session/src/commands.rs
   - crates/session/src/colors.rs
@@ -151,6 +151,11 @@ straight note value doubles (`1/16` to `1/8` to `1/4`) up to the beat; a triplet
 goes straight to the beat, so lines stay on the bar; from the beat it goes to the bar, then 2, 4,
 8 bars and so on. A value of a bar or more is never drawn finer than it is. So with `1/16`, zoomed
 in, a beat has four lines; zoomed out, lines fall on beats, then on bars.
+
+A surface can zoom too: `view.zoomHorizontalIn` and `view.zoomHorizontalOut` queue the
+Arrangement's timeline zoom around the playhead, and `view.zoomVerticalIn` and
+`view.zoomVerticalOut` change the selected track's lane height, as the Launchkey's Transport
+encoders do.
 
 **Zoom range.** Ctrl and the wheel zoom between 4 000 points a beat and 1 point a beat, or further
 out when the project needs it: always far enough to see it whole, from its start to its last
@@ -929,6 +934,9 @@ At narrow header widths, lanes at least 40 px tall place the name and automation
 compact track-on, solo, cue, arm and volume controls. The meter stays separate at the right edge.
 Pan and sends reappear when the header is widened. Group indentation compresses when necessary
 to keep those controls usable, including at the 160 px minimum header width.
+
+Every command that changes the track order keeps each track's Launcher column with it
+([clip launching](clip-launching.md#tracks-and-columns)).
 
 | Command | Does |
 |---|---|

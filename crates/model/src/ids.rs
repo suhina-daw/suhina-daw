@@ -44,6 +44,9 @@ fn fill_device_ids(
             for branch in &mut group.branches {
                 fill_device_ids(&mut branch.devices, counter, seen, &mut inner)?;
             }
+            for ret in &mut group.returns {
+                fill_device_ids(&mut ret.devices, counter, seen, &mut inner)?;
+            }
             group.resolve_mappings(&inner);
             renumbered.extend(inner);
         }

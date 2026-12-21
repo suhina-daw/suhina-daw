@@ -686,7 +686,8 @@ pub(crate) fn show(
     // The expanded strip draws in the foreground layer (`detail_view/expanded.rs`); the compact
     // panel of a device whose strip is open lists its bands instead of a second display.
     let strip = ui.layer_id().order == egui::Order::Foreground;
-    let strip_open = !strip && super::detail_view::expanded(ui.ctx()).is_some_and(|(t, a)| t == track && a == *at);
+    let strip_open =
+        !strip && super::detail_view::expanded_shown(ui.ctx()).is_some_and(|(t, a)| t == track && a == *at);
     // Freeze held down holds the analyser for as long as it is: its settings set it again in
     // every frame they see it held.
     let freeze_held = std::mem::take(&mut panel.state.freeze_held);

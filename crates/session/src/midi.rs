@@ -283,11 +283,46 @@ impl RawSink for ProgramSink {
 }
 
 /// Where the open MIDI ports send what they play: the live-note queue of the active project's
-/// engine, or nowhere while no project plays. Called on the MIDI driver's thread (never the
-/// audio thread), so it may lock.
+/// engine, or nowhere while no project plays, and the active project's capture buffer
+/// (`clip.capture`), picked together so one project's note never reaches another's engine.
+/// Called on the MIDI driver's thread (never the audio thread), so it may lock.
 #[derive(Debug, Default)]
 pub struct LiveInput {
-    sender: Mutex<Option<LiveSender>>,
+    routing: Mutex<Routing>,
+}
+
+/// One live event as the window sees it (#1902): its source, the event as the controller sent
+/// it, and the key the visible drum pad bank mapped it to, if the bank sync mapped it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObservedMidi {
+    pub source: LiveSource,
+    pub event: LiveEvent,
+    pub mapped: Option<u8>,
+}
+
+/// The visible 4 by 4 pad bank's controller mapping (#1901): controller notes 36–51 play these
+/// sixteen keys, in reading order. `None` while no kit is shown or the mapping is off.
+pub type PadBankKeys = [u8; 16];
+
+/// Controller pad note range mapped to the visible bank.
+pub const PAD_CONTROLLER_NOTES: std::ops::RangeInclusive<u8> = 36..=51;
+/// How many live events the window can still read; older ones are dropped when more arrive.
+const OBSERVED_CAP: usize = 512;
+
+/// The two destinations of a note: the engine that plays and the buffer that captures it. One
+/// lock over both makes a delivery see a single project's pair, and lets a handoff wait for a
+/// delivery in flight.
+#[derive(Debug, Default)]
+struct Routing {
+    sender: Option<LiveSender>,
+    /// The notes played since the active project last captured; `None` while no project is open.
+    capture: Option<Arc<crate::capture::Capture>>,
+    /// The keys the visible 4x4 pad bank maps controller pads 36–51 to.
+    pad_bank: Option<PadBankKeys>,
+    /// Mapped controller notes held now: (source, incoming controller key, key sent to engine).
+    pad_held: Vec<(LiveSource, u8, u8)>,
+    /// Recent live events for the window's pad follow (#1902).
+    observed: std::collections::VecDeque<ObservedMidi>,
 }
 
 impl LiveInput {
@@ -305,30 +340,191 @@ impl LiveInput {
 
     /// Sends `event` from `source`, played at `time` on the live clock
     /// ([`suhina_engine::live_now`]; 0 for no time), to the engine that plays now: it sounds a
-    /// fixed delay after that time, so notes keep their spacing (#269). Returns false when it
-    /// went nowhere.
+    /// fixed delay after that time, so notes keep their spacing (#269). It also goes to the
+    /// active project's capture buffer. Returns false when it went nowhere.
     pub fn send_at(&self, source: LiveSource, event: LiveEvent, time: u64) -> bool {
-        self.lock().as_mut().is_some_and(|sender| sender.send_at(source, event, time))
+        // One lock for both destinations, held until the note is written: a project handoff
+        // waits for it, so a late callback cannot capture into one project and play in another.
+        let mut routing = self.lock();
+        let (sent_event, mapped) = map_pad_controller(&mut routing, source, event);
+        if let Some(capture) = routing.capture.as_ref() {
+            capture.record(source, sent_event, time);
+        }
+        if routing.observed.len() >= OBSERVED_CAP {
+            routing.observed.pop_front();
+        }
+        routing.observed.push_back(ObservedMidi { source, event, mapped });
+        routing.sender.as_mut().is_some_and(|sender| sender.send_at(source, sent_event, time))
     }
 
-    /// Notes go to `sender` from now on.
-    pub(crate) fn connect(&self, sender: LiveSender) {
-        *self.lock() = Some(sender);
+    /// Sets the keys controller pad notes 36–51 play, in the visible 4 by 4 bank, or `None`
+    /// when no kit bank is shown or bank sync is off. Any held mapped notes are released when
+    /// the bank changes, so a note started on one bank never hangs or releases on another.
+    pub fn set_pad_bank(&self, bank: Option<PadBankKeys>) {
+        let mut routing = self.lock();
+        if routing.pad_bank == bank {
+            return;
+        }
+        release_pad_notes_matching(&mut routing, |_| true);
+        routing.pad_bank = bank;
+    }
+
+    /// Releases every mapped controller note held now, leaving the bank mapping in place.
+    pub fn release_pad_notes(&self) {
+        let mut routing = self.lock();
+        release_pad_notes_matching(&mut routing, |_| true);
+    }
+
+    /// Releases the mapped controller notes held from the given port ids only, leaving notes
+    /// from other ports sounding.
+    pub fn release_pad_notes_for(&self, ports: &[u64]) {
+        let mut routing = self.lock();
+        release_pad_notes_matching(&mut routing, |source| ports.contains(&source.port));
+    }
+
+    /// The visible bank the mapped controller pads play now, if bank sync is active.
+    pub fn pad_bank(&self) -> Option<PadBankKeys> {
+        self.lock().pad_bank
+    }
+
+    /// The mapped controller keys sent to the engine and not yet released (diagnostics, tests).
+    pub fn held_pad_notes(&self) -> Vec<u8> {
+        self.lock().pad_held.iter().map(|&(_, _, mapped)| mapped).collect()
+    }
+
+    /// Takes what the MIDI inputs played since the last call, oldest first, for pad follow
+    /// (#1902). Playback and preview notes never come through here.
+    pub fn drain_observed(&self) -> Vec<ObservedMidi> {
+        let mut routing = self.lock();
+        routing.observed.drain(..).collect()
+    }
+
+    /// Records the ports' notes into `capture` from now on, or into none. Replacing one project's
+    /// buffer with another's finishes the old one's held keys and pedals, so a key held across a
+    /// project switch is not stretched through the time away.
+    pub(crate) fn set_capture(&self, capture: Option<Arc<crate::capture::Capture>>) {
+        let mut routing = self.lock();
+        finish_replaced(&mut routing, capture.as_ref());
+        routing.capture = capture;
+    }
+
+    /// Sets the capture buffer and, when `sender` is given, the engine, under one lock: a project
+    /// switch cannot leave one project's buffer beside another's engine.
+    pub(crate) fn route(&self, capture: Option<Arc<crate::capture::Capture>>, sender: Option<LiveSender>) {
+        let mut routing = self.lock();
+        finish_replaced(&mut routing, capture.as_ref());
+        routing.capture = capture;
+        if sender.is_some() {
+            routing.sender = sender;
+        }
     }
 
     /// Disconnects the active project without discarding its sending endpoint.
     pub(crate) fn disconnect(&self) -> Option<LiveSender> {
-        self.lock().take()
+        let mut routing = self.lock();
+        release_pad_notes_matching(&mut routing, |_| true);
+        routing.pad_bank = None;
+        routing.sender.take()
     }
 
     /// Whether an engine takes the notes now.
     pub fn is_connected(&self) -> bool {
-        self.lock().as_ref().is_some_and(LiveSender::is_connected)
+        self.lock().sender.as_ref().is_some_and(LiveSender::is_connected)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<LiveSender>> {
-        // A thread that panicked while sending left nothing half done: the sender is whole.
-        self.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Routing> {
+        // A thread that panicked while sending left nothing half done: the routing is whole.
+        self.routing.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Maps a controller pad note through the visible bank, keeping the held mapping for its
+/// note-off; notes outside 36–51 and all non-note events keep their original meaning.
+fn map_pad_controller(routing: &mut Routing, source: LiveSource, event: LiveEvent) -> (LiveEvent, Option<u8>) {
+    // Unknown/in-app sources (port 0, the computer keyboard) are not a mapped controller input.
+    if source.port == 0 {
+        return (event, None);
+    }
+    let Some(bank) = routing.pad_bank else { return (event, None) };
+    let slot =
+        |key: u8| PAD_CONTROLLER_NOTES.contains(&key).then(|| bank[usize::from(key - *PAD_CONTROLLER_NOTES.start())]);
+    match event {
+        LiveEvent::NoteOn { key, velocity } if velocity > 0.0 && slot(key).is_some() => {
+            let mapped = slot(key).unwrap_or(key);
+            routing.pad_held.retain(|&(s, k, _)| !(s == source && k == key));
+            routing.pad_held.push((source, key, mapped));
+            (LiveEvent::NoteOn { key: mapped, velocity }, Some(mapped))
+        }
+        LiveEvent::NoteOn { key, velocity: _ } if slot(key).is_some() => {
+            let mapped = take_held(routing, source, key).unwrap_or_else(|| slot(key).unwrap_or(key));
+            (LiveEvent::NoteOff { key: mapped }, Some(mapped))
+        }
+        LiveEvent::NoteOff { key } if slot(key).is_some() => {
+            let mapped = take_held(routing, source, key).unwrap_or_else(|| slot(key).unwrap_or(key));
+            (LiveEvent::NoteOff { key: mapped }, Some(mapped))
+        }
+        LiveEvent::AllNotesOff => {
+            // Only this source's notes are let go; other ports and channels keep their hold.
+            routing.pad_held.retain(|&(held, _, _)| held != source);
+            (event, None)
+        }
+        _ => (event, None),
+    }
+}
+
+fn take_held(routing: &mut Routing, source: LiveSource, key: u8) -> Option<u8> {
+    routing.pad_held.iter().position(|&(s, k, _)| s == source && k == key).map(|index| routing.pad_held.remove(index).2)
+}
+
+/// Sends a note-off for every mapped controller note held, through the engine it started on
+/// and the capture buffer, releasing only the notes `release` selects.
+fn release_pad_notes_matching(routing: &mut Routing, release: impl Fn(LiveSource) -> bool) {
+    let capture = routing.capture.clone();
+    let mut sender = routing.sender.as_mut();
+    let mut index = 0;
+    while index < routing.pad_held.len() {
+        let (source, _, mapped) = routing.pad_held[index];
+        if !release(source) {
+            index += 1;
+            continue;
+        }
+        routing.pad_held.remove(index);
+        let event = LiveEvent::NoteOff { key: mapped };
+        if let Some(capture) = capture.as_ref() {
+            capture.record(source, event, 0);
+        }
+        if let Some(sender) = sender.as_mut() {
+            let _ = sender.send_from(source, event);
+        }
+    }
+}
+
+/// The port ids whose ordinary live connections close in this sync: ports that vanished,
+/// re-enumerated, were turned off, or were taken over by a running program.
+fn lost_pad_ports<'a>(
+    open: impl Iterator<Item = &'a str>,
+    port_names: &[String],
+    off: &BTreeSet<String>,
+    stale: &BTreeSet<String>,
+    taken: &BTreeSet<String>,
+) -> Vec<u64> {
+    open.filter(|name| {
+        !port_names.iter().any(|port| port == *name)
+            || off.contains(*name)
+            || stale.contains(*name)
+            || taken.contains(*name)
+    })
+    .map(suhina_engine::port_id)
+    .collect()
+}
+
+/// Finishes the capture buffer `next` replaces, when it is another one: its held keys and pedals
+/// close at once rather than waiting through the time another project has the input.
+fn finish_replaced(routing: &mut Routing, next: Option<&Arc<crate::capture::Capture>>) {
+    if let Some(old) = routing.capture.as_ref()
+        && next.is_none_or(|new| !Arc::ptr_eq(old, new))
+    {
+        old.finish(0);
     }
 }
 
@@ -468,6 +664,7 @@ impl MidiInputs {
             .filter(|(p, id)| self.out_ids.get(p).is_some_and(|held| held != id))
             .map(|(p, _)| p.clone())
             .collect();
+        let stale: BTreeSet<String> = returned.union(&renumbered).cloned().collect();
         // The tracks' output ports follow the ports there are; one that came back or
         // re-enumerated is opened again.
         let reopened: Vec<String> = returned_outs.union(&renumbered_outs).cloned().collect();
@@ -490,10 +687,19 @@ impl MidiInputs {
             taken.extend(outs.iter().cloned());
             matched.push((claim.id, inputs, outs));
         }
+        // A MIDI input port that vanished, re-enumerated, was turned off or was taken by a
+        // running program drops the mapped controller notes it held, so a disconnected pad
+        // controller cannot leave a note sounding (#1901); notes held on unaffected ports keep
+        // sounding. A claimed port closes its ordinary connection below and its program does not
+        // feed this live input.
+        let lost =
+            lost_pad_ports(self.open.iter().map(|(name, _)| name.as_str()), &port_names, &self.off, &stale, &taken);
+        if !lost.is_empty() {
+            self.input.release_pad_notes_for(&lost);
+        }
         let mut notices = track_notices;
         // A returned or re-enumerated port's stale entries go first: its old connection died
         // with the device either way.
-        let stale: BTreeSet<String> = returned.union(&renumbered).cloned().collect();
         let stale_outs: BTreeSet<String> = returned_outs.union(&renumbered_outs).cloned().collect();
         self.raw.retain(|(name, ..)| !stale.contains(name));
         self.outs.retain(|(name, ..)| !stale_outs.contains(name) && !stale.contains(name));
@@ -724,6 +930,19 @@ static MIDI_COMMANDS: &[CommandSpec<Projects>] = &[
         run: set_input,
         policy: Policy { agents: Agents::NotWhenAttached(Agents::SETTINGS), ..Policy::DEFAULT },
     },
+    CommandSpec {
+        id: "midi.play",
+        label: "Play a live note event from a surface program into the playing project: a note on or off, or all notes off; the armed tracks hear it and the capture buffer keeps it, and played is false when no engine took it",
+        params: &[
+            param("kind", ParamType::Text, "noteOn, noteOff or allNotesOff"),
+            optional("key", ParamType::Integer, "the MIDI key, 0 to 127, for noteOn and noteOff"),
+            optional("velocity", ParamType::Integer, "the velocity, 1 to 127, for noteOn (default 100)"),
+            optional("channel", ParamType::Integer, "the MIDI channel, 0 to 15 (default 0)"),
+        ],
+        kind: CommandKind::on(crate::commands::Target::Audio, crate::commands::Effect::Change),
+        run: play,
+        policy: Policy::DEFAULT,
+    },
 ];
 
 /// The commands for the MIDI inputs.
@@ -740,6 +959,51 @@ fn inputs(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
         result["notices"] = json!(notices);
     }
     Ok(result)
+}
+
+/// `midi.play`: a note a surface program takes from its own port and gives to the engine, so a
+/// controller layout the program claims (the Launchkey's DAW Drum pads, say) still plays and
+/// records through the armed tracks. The source port is above every system port, so the notes
+/// are the program's own and do not read as a physical input.
+fn play(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
+    let kind = Args::new(params).text("kind")?;
+    // A whole number may arrive as `36` or `36.0`; a fraction is still refused.
+    let whole = |name: &str| -> Result<Option<usize>, CommandError> {
+        let Some(value) = Args::new(params).value(name) else { return Ok(None) };
+        let number = value
+            .as_u64()
+            .or_else(|| value.as_f64().filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0).map(|n| n as u64))
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| format!("{name} must be a whole number"))?;
+        Ok(Some(number))
+    };
+    let channel = match whole("channel")? {
+        None => 0,
+        Some(channel) if channel <= 15 => channel,
+        Some(_) => return Err("channel must be 0 to 15".into()),
+    };
+    let key = |what: &str| -> Result<u8, CommandError> {
+        match whole("key")? {
+            Some(key) if key <= 127 => Ok(key as u8),
+            Some(_) => Err(format!("key must be 0 to 127 for {what}").into()),
+            None => Err(format!("key is needed for {what}").into()),
+        }
+    };
+    let event = match kind {
+        "noteOn" => {
+            let velocity = whole("velocity")?.unwrap_or(100);
+            if !(1..=127).contains(&velocity) {
+                return Err("velocity must be 1 to 127".into());
+            }
+            LiveEvent::NoteOn { key: key("noteOn")?, velocity: velocity as f32 / 127.0 }
+        }
+        "noteOff" => LiveEvent::NoteOff { key: key("noteOff")? },
+        "allNotesOff" => LiveEvent::AllNotesOff,
+        _ => return Err("kind must be noteOn, noteOff or allNotesOff".into()),
+    };
+    let source = LiveSource { port: u64::MAX, channel: channel as u8 };
+    let played = projects.midi_mut().input.send_at(source, event, 0);
+    Ok(json!({ "played": played, "kind": kind }))
 }
 
 fn set_input(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {

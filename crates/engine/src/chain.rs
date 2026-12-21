@@ -408,6 +408,41 @@ pub(crate) fn device_identity(
 }
 
 impl Chain {
+    /// How many branch spans the groups in this chain have processed; test instrumentation.
+    #[cfg(test)]
+    pub(crate) fn processed_group_branches(&self) -> u64 {
+        fn count(slots: &[DeviceSlot]) -> u64 {
+            slots
+                .iter()
+                .map(|slot| match slot {
+                    DeviceSlot::Group(group) => {
+                        group.processed_branches()
+                            + group.branches.iter().map(|branch| count(&branch.slots)).sum::<u64>()
+                    }
+                    _ => 0,
+                })
+                .sum()
+        }
+        count(&self.slots)
+    }
+
+    /// How many active branches preparation visited; test instrumentation.
+    #[cfg(test)]
+    pub(crate) fn visited_group_branches(&self) -> u64 {
+        fn count(slots: &[DeviceSlot]) -> u64 {
+            slots
+                .iter()
+                .map(|slot| match slot {
+                    DeviceSlot::Group(group) => {
+                        group.visited_branches() + group.branches.iter().map(|branch| count(&branch.slots)).sum::<u64>()
+                    }
+                    _ => 0,
+                })
+                .sum()
+        }
+        count(&self.slots)
+    }
+
     /// Drops compensation audio left by the previous active period.
     pub(crate) fn clear_suspended_delays(&mut self) {
         self.delay.clear();
@@ -893,17 +928,40 @@ impl Chain {
         self.deadline = deadline;
     }
 
+    /// Hands every running plug-in slot in this chain, including those in active group
+    /// branches, to `visit`. Never allocates.
+    fn visit_plugins_mut(&mut self, visit: &mut dyn FnMut(&mut PluginSlot)) {
+        for slot in &mut self.slots {
+            match slot {
+                DeviceSlot::Plugin(plugin) => visit(plugin),
+                DeviceSlot::Group(group) => group.visit_plugins_mut(visit),
+                _ => {}
+            }
+        }
+    }
+
+    /// [`Self::visit_plugins_mut`], sharing the slots for reading.
+    pub(crate) fn visit_plugins(&self, visit: &mut dyn FnMut(&PluginSlot)) {
+        for slot in &self.slots {
+            match slot {
+                DeviceSlot::Plugin(plugin) => visit(plugin),
+                DeviceSlot::Group(group) => group.visit_plugins(visit),
+                _ => {}
+            }
+        }
+    }
+
     /// Tells the chain's plug-ins where the song is as the block starts
     /// ([`PluginProcessor::transport`]): each the song of the sound it hears, as late as the
     /// chain's input and the devices before it, read from the blocks played
     /// ([`crate::plugin::SongHistory`]). Never allocates.
     pub(crate) fn transport(&mut self, songs: &crate::plugin::SongHistory) {
         let input = self.input_latency;
-        for slot in self.plugin_slots() {
+        self.visit_plugins_mut(&mut |slot| {
             if let Some(processor) = slot.processor.as_mut() {
                 processor.transport(&songs.heard(input.saturating_add(slot.song_delay)));
             }
-        }
+        });
     }
 
     /// Plans device automation at the time represented by each device's input audio. Call
@@ -911,9 +969,9 @@ impl Chain {
     pub(crate) fn automate(&mut self, songs: &crate::plugin::SongHistory, frames: usize) {
         let frames = frames.min(MAX_BLOCK);
         let input = self.input_latency;
-        for slot in self.plugin_slots() {
+        self.visit_plugins_mut(&mut |slot| {
             slot.params.plan_delayed(songs, input.saturating_add(slot.song_delay), frames);
-        }
+        });
         self.device_lanes.plan_delayed(songs, input, frames);
         for slot in &mut self.slots {
             if let DeviceSlot::Group(group) = slot {
@@ -1002,23 +1060,24 @@ impl Chain {
                     *stage += 1;
                 }
                 DeviceSlot::Group(group) => {
-                    group.begin(
-                        buffer,
-                        pending,
-                        &crate::group::Span {
-                            from,
-                            to,
-                            context,
-                            sample_rate: *sample_rate,
-                            deadline: *deadline,
-                            capture: capture.as_ref(),
-                        },
-                    );
+                    let span = crate::group::Span {
+                        from,
+                        to,
+                        context,
+                        sample_rate: *sample_rate,
+                        deadline: *deadline,
+                        capture: capture.as_ref(),
+                    };
+                    group.begin(buffer, pending, &span);
                     if group.is_waiting() {
                         *waiting = Some(*stage);
                         return true;
                     }
-                    group.finish(buffer, from, to);
+                    group.finish(buffer, &span);
+                    if group.is_waiting() {
+                        *waiting = Some(*stage);
+                        return true;
+                    }
                     *stage += 1;
                 }
                 DeviceSlot::MidiDevice(device) => {
@@ -1154,19 +1213,24 @@ impl Chain {
                 spectrum,
                 running: self.context.playing,
             });
-            group.resume(&crate::group::Span {
+            let span = crate::group::Span {
                 from,
                 to,
                 context: &self.context,
                 sample_rate: self.sample_rate,
                 deadline: self.deadline,
                 capture: capture.as_ref(),
-            });
+            };
+            group.resume(&span);
             if group.is_waiting() {
                 self.waiting = Some(index);
             } else {
-                group.finish(&mut self.buffer, from, to);
-                self.stage = index + 1;
+                group.finish(&mut self.buffer, &span);
+                if group.is_waiting() {
+                    self.waiting = Some(index);
+                } else {
+                    self.stage = index + 1;
+                }
             }
             return;
         }
@@ -1813,10 +1877,12 @@ impl Chain {
             for (frame, ([l, r], [cl, cr])) in
                 cue.as_chunks_mut::<2>().0.iter_mut().zip(buffer.as_chunks::<2>().0).enumerate()
             {
+                // The cue hears the channel's lanes after its own devices, volume and pan.
+                let (lane_left, lane_right) = self.mix.as_ref().map_or((1.0, 1.0), |mix| mix.gains(frame));
                 // The pan is (1, 1) unless the chain applies it live.
                 let fader = live.at(frame);
-                *l += cl * cue_left * fader * pan.0.at(frame);
-                *r += cr * cue_right * fader * pan.1.at(frame);
+                *l += cl * cue_left * lane_left * fader * pan.0.at(frame);
+                *r += cr * cue_right * lane_right * fader * pan.1.at(frame);
             }
         }
     }
@@ -1849,6 +1915,14 @@ impl Chain {
     pub(crate) fn set_live_branch(&mut self, group: usize, branch: usize, what: crate::BranchValue, value: f64) {
         if let Some(group) = crate::group::find_group(&mut self.slots, group) {
             group.set_branch(branch, what, value);
+        }
+    }
+
+    /// Moves a drum kit pad's send to a return, as a [`crate::MIXER_PAD_SEND`] message does.
+    /// Never allocates.
+    pub(crate) fn set_live_pad_send(&mut self, group: usize, pad: usize, return_index: usize, value: f64) {
+        if let Some(group) = crate::group::find_group(&mut self.slots, group) {
+            group.set_pad_send(pad, return_index, value);
         }
     }
 
@@ -1999,7 +2073,13 @@ impl Chain {
         for position in 0..self.slots.len() {
             let (Some(&id), Some(what)) = (self.device_ids.get(position), self.ids.get(position)) else { continue };
             let j = if id.is_some() {
-                old.device_ids.iter().zip(&old.ids).position(|(&d, w)| d == id && w == what)
+                let is_group = |slots: &[DeviceSlot], at: usize| matches!(slots.get(at), Some(DeviceSlot::Group(_)));
+                let this_group = is_group(&self.slots, position);
+                old.device_ids
+                    .iter()
+                    .zip(&old.ids)
+                    .enumerate()
+                    .position(|(j, (&d, w))| d == id && (w == what || (this_group && is_group(&old.slots, j))))
             } else {
                 // A slot the chain adds itself (the sine tones after MIDI effects) has no id: it
                 // is the same one when it is in the same place.
@@ -2028,6 +2108,14 @@ impl Chain {
     /// Spectral decides its delay when it is built) gives its place to `fresh`, whose delay the
     /// chain was compensated for ([`keeps_latency`]). Never allocates.
     fn settle(&mut self, position: usize, fresh: &mut DeviceSlot) {
+        if let (Some(DeviceSlot::Group(running)), DeviceSlot::Group(new_group)) = (self.slots.get(position), &*fresh)
+            && !running.can_adopt(new_group)
+        {
+            if let Some(slot) = self.slots.get_mut(position) {
+                std::mem::swap(slot, fresh);
+            }
+            return;
+        }
         let lanes = &self.device_lanes;
         let (Some(slot), Some(values)) = (self.slots.get_mut(position), self.params.get(position)) else { return };
         match (&mut *slot, &mut *fresh) {
@@ -2075,8 +2163,10 @@ impl Chain {
     }
 
     /// Blocks its plug-ins did not answer in time, so far. Never allocates.
-    pub(crate) fn plugin_misses(&mut self) -> u64 {
-        self.plugin_slots().map(|slot| slot.missed).sum()
+    pub(crate) fn plugin_misses(&self) -> u64 {
+        let mut total = 0u64;
+        self.visit_plugins(&mut |slot| total += slot.missed);
+        total
     }
 
     /// Blocks its plug-ins did not answer in time, for tests.

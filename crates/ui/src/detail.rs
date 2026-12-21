@@ -8,6 +8,7 @@ pub mod audio_editor;
 pub(crate) mod compressor_display;
 pub mod detail_view;
 pub(crate) mod device_canvas;
+pub(crate) mod device_mapping;
 pub(crate) mod device_widgets;
 pub(crate) mod eq_curve;
 pub mod follow_view;

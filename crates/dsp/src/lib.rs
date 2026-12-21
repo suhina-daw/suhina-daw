@@ -40,6 +40,7 @@ pub mod iir_oversample;
 pub mod lfo;
 pub mod modal;
 pub mod multimode;
+pub mod oscillator;
 pub mod oversample;
 pub mod pan;
 pub mod resampler;
@@ -48,6 +49,7 @@ pub mod smooth;
 pub mod spectral_dynamics;
 pub mod svf;
 pub mod sync;
+pub mod synth_filter;
 pub mod trim_delay;
 
 pub use analyser::Analyser;

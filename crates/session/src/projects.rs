@@ -5,6 +5,7 @@
 //! unless a caller names another; only the active project plays (ADR 0007).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -413,6 +414,7 @@ impl Projects {
                                 && gesture.is_some()
                                 && kept_gesture.as_deref() == gesture.as_deref()
                                 && takes_gesture(id)
+                                && same_parameters(kept_params, params)
                                 && same_target(id, kept_params, params)
                         }
                         _ => false,
@@ -516,9 +518,11 @@ impl Projects {
     /// running programs' business is [`Self::poll_programs`], called ahead of this from the
     /// frame.
     fn poll_midi(&mut self) -> Vec<String> {
-        if let Some(sender) = self.session_mut(None).ok().and_then(Session::take_live_input) {
-            self.devices.midi.input.connect(sender);
-        }
+        // The buffer and the engine are picked together: a note from the driver's thread sees
+        // one project's pair, never one project's capture beside another's engine.
+        let capture = self.active_capture();
+        let sender = self.session_mut(None).ok().and_then(Session::take_live_input);
+        self.devices.midi.input.route(capture, sender);
         // The tracks' MIDI output (docs/spec/midi-output.md): the new player's queue, and the
         // ports the active project's tracks send to, opened as soon as one is chosen.
         if let Some(receiver) = self.session_mut(None).ok().and_then(Session::take_midi_out) {
@@ -728,7 +732,10 @@ impl Projects {
         let Some(system) = self.devices.audio.clone() else { return Ok(None) };
         let choice = self.devices.output_choice.clone();
         let Ok(session) = self.session_mut(None) else { return Ok(None) };
-        let Some(transport) = session.player().map(crate::audio::Transport::of) else {
+        let metronome = session.live.metronome.0;
+        let Some(transport) =
+            session.player().map(|player| crate::audio::Transport::of(player, metronome)).transpose()?
+        else {
             return if session.sync.output_open_failed { self.open_output(None) } else { Ok(None) };
         };
         let began = std::time::Instant::now();
@@ -808,6 +815,7 @@ impl Projects {
         // Opening a project is an active-project change like a tab switch: even a reading that
         // matches the previous project's must reach the surface programs again.
         self.extensions.forget_subscription_values();
+        self.sync_capture();
         Ok(id)
     }
 
@@ -991,6 +999,7 @@ impl Projects {
                 self.activate(next)?;
             }
         }
+        self.sync_capture();
         Ok(closed.session)
     }
 
@@ -1001,6 +1010,7 @@ impl Projects {
         self.devices.idle = None;
         self.preview = None;
         self.tabs.active = None;
+        self.devices.midi.input.set_capture(None);
         self.tabs.open.drain(..).filter_map(|o| Some((o.name, let_go(o.session)?))).collect()
     }
 
@@ -1560,7 +1570,20 @@ impl Projects {
         // A surface program's subscriptions follow the active project: the first look after
         // the switch pushes each reading again, even one that reads the same as before.
         self.extensions.forget_subscription_values();
+        self.sync_capture();
         Ok(())
+    }
+
+    /// Points the MIDI input's capture buffer at the active project, so `clip.capture` sees what
+    /// was played there since its last capture, and at none while no project is open.
+    fn sync_capture(&mut self) {
+        let capture = self.active_capture();
+        self.devices.midi.input.set_capture(capture);
+    }
+
+    /// The active project's capture buffer, or none while no project is open.
+    fn active_capture(&self) -> Option<Arc<crate::capture::Capture>> {
+        self.tabs.active.and_then(|id| self.get(id)).map(Session::capture_sink)
     }
 
     fn suspend_active(&mut self) -> Result<(), CommandError> {
@@ -1775,6 +1798,21 @@ fn stream_target(id: &str, params: &Value) -> Value {
     copy
 }
 
+/// Whether two calls give the same parameter names, whatever their values: a call that leaves
+/// an optional value out does not stand for one that sets it, so a loop's `enabled` is not
+/// dropped when a later call only moves its ends.
+fn same_parameters(a: &Value, b: &Value) -> bool {
+    let names = |value: &Value| -> Vec<String> {
+        let mut names: Vec<String> = value
+            .as_object()
+            .map(|object| object.keys().filter(|name| *name != "gesture").cloned().collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    names(a) == names(b)
+}
+
 /// Whether two calls act on the same target: the parameters but the gesture and the values
 /// the calls set, so one drag's values stand for each other and a drag on another track does
 /// not.
@@ -1796,6 +1834,17 @@ mod tests {
         assert!(projects.extensions.subscription_value_is_remembered("apc40-mkii", 1));
         projects.add(Session::new(suhina_model::Project::default()), None).unwrap();
         assert!(!projects.extensions.subscription_value_is_remembered("apc40-mkii", 1));
+    }
+
+    /// A call that leaves an optional value out is another stream from one that sets it: a
+    /// loop's later end move keeps the earlier call's `enabled` rather than coalescing it away.
+    #[test]
+    fn a_partial_call_does_not_stand_for_one_that_sets_every_value() {
+        let full = json!({ "start": 0, "end": 8, "enabled": true });
+        let moved = json!({ "start": 1, "end": 8 });
+        assert!(!same_parameters(&full, &moved));
+        assert!(same_parameters(&full, &json!({ "start": 1, "end": 8, "enabled": false })));
+        assert!(same_target("transport.setLoop", &full, &moved), "the calls still act on the loop");
     }
 
     /// A window whose surface program is no longer running is dropped; nothing draws an

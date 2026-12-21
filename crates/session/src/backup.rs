@@ -113,6 +113,9 @@ pub(crate) struct SessionBackups {
     pub(crate) backed_at: u64,
     /// Confirmed plug-in state changes at the last backup, independent of project commands.
     pub(crate) plugin_revision: u64,
+    /// The change counters of snapshots the writer is still writing. A revision on this list is
+    /// not queued again; a later revision may be.
+    pub(crate) pending: Vec<(u64, u64)>,
     /// When the interval last started: the project opened or last backed up.
     pub(crate) since: Instant,
     /// Backups written to the settings folder, while the project had no file of its own.
@@ -122,7 +125,14 @@ pub(crate) struct SessionBackups {
 
 impl Default for SessionBackups {
     fn default() -> Self {
-        Self { backed_at: 0, plugin_revision: 0, since: Instant::now(), in_settings: Vec::new(), last: None }
+        Self {
+            backed_at: 0,
+            plugin_revision: 0,
+            pending: Vec::new(),
+            since: Instant::now(),
+            in_settings: Vec::new(),
+            last: None,
+        }
     }
 }
 
@@ -214,13 +224,13 @@ impl Backups {
         self.folder.as_ref().map(|f| f.join(JOURNAL))
     }
 
-    fn send(&mut self, message: Message) {
+    fn send(&mut self, message: Message) -> bool {
         if self.writer.is_none() {
             match Writer::start(self.journal()) {
                 Ok(writer) => self.writer = Some(writer),
                 Err(e) => {
                     self.note(format!("backups cannot be written: {e}"));
-                    return;
+                    return false;
                 }
             }
         }
@@ -229,13 +239,15 @@ impl Backups {
         {
             self.writer = None;
             self.note("the backup thread stopped; backups start again with the next one".into());
+            return false;
         }
+        true
     }
 
     /// Waits up to `timeout` until the backup thread has done everything sent to it.
     fn flush(&mut self, timeout: Duration) -> bool {
         let (done, wait) = mpsc::channel();
-        self.send(Message::Flush(done));
+        let _ = self.send(Message::Flush(done));
         wait.recv_timeout(timeout).is_ok()
     }
 }
@@ -275,6 +287,10 @@ struct Job {
     folder: PathBuf,
     snapshot: Project,
     clean_up: bool,
+    /// The change counters the snapshot was taken at; a backup counts as done only once the
+    /// writer has written it.
+    changes: u64,
+    plugin_revision: u64,
 }
 
 /// A backup the thread finished, or why it could not.
@@ -282,6 +298,8 @@ struct Done {
     project: u32,
     result: Result<Backup, String>,
     in_settings: bool,
+    changes: u64,
+    plugin_revision: u64,
 }
 
 struct Writer {
@@ -313,7 +331,13 @@ impl Writer {
                             save_journal(journal.as_deref(), &entries);
                         }
                         let in_settings = job.file.is_none();
-                        let _gone = done.send(Done { project: job.project, result, in_settings });
+                        let _gone = done.send(Done {
+                            project: job.project,
+                            result,
+                            in_settings,
+                            changes: job.changes,
+                            plugin_revision: job.plugin_revision,
+                        });
                     }
                     Message::Forget { run, project } => {
                         let before = entries.len();
@@ -534,16 +558,22 @@ impl Projects {
     /// Whether project `id` has changes that are neither saved nor backed up.
     pub fn backup_due(&self, id: ProjectId) -> bool {
         self.get(id).is_some_and(|s| {
-            s.has_unsaved_changes()
-                && (s.history.changes != s.backup.backed_at || s.plugins.edits.revision() != s.backup.plugin_revision)
+            let revision = (s.history.changes, s.plugins.edits.revision());
+            !s.backup.pending.contains(&revision)
+                && s.has_unsaved_changes()
+                && (s.history.changes != s.backup.backed_at || revision.1 != s.backup.plugin_revision)
         })
     }
 
     /// Sends a backup of project `id` to the backup thread when it has changes that are not
-    /// backed up yet. Returns whether one was sent.
+    /// backed up yet. Returns whether one was sent, or is already being written.
     pub fn back_up(&mut self, id: ProjectId) -> Result<bool, CommandError> {
         // What finished meanwhile, so nothing piles up where nobody ticks (the CLI, MCP).
         self.take_finished();
+        let current = self.get(id).map(|s| (s.history.changes, s.plugins.edits.revision())).ok_or("no such project")?;
+        if self.get(id).is_some_and(|s| s.backup.pending.contains(&current)) {
+            return Ok(true);
+        }
         if !self.backup_due(id) {
             return Ok(false);
         }
@@ -552,11 +582,24 @@ impl Projects {
         let (clean_up, run) = (self.backups.clean_up, self.backups.run.clone());
         let session = self.get_mut(id).ok_or("no such project")?;
         let file = session.source().map(Path::to_path_buf);
+        let changes = session.history.changes;
+        let plugin_revision = session.plugins.edits.revision();
         let snapshot = session.snapshot(&folder);
-        session.backup.backed_at = session.history.changes;
-        session.backup.plugin_revision = session.plugins.edits.revision();
         session.backup.since = Instant::now();
-        self.backups.send(Message::Write(Box::new(Job { run, project: id.0, file, name, folder, snapshot, clean_up })));
+        let sent = self.backups.send(Message::Write(Box::new(Job {
+            run,
+            project: id.0,
+            file,
+            name,
+            folder,
+            snapshot,
+            clean_up,
+            changes,
+            plugin_revision,
+        })));
+        if sent && let Some(session) = self.get_mut(id) {
+            session.backup.pending.push((changes, plugin_revision));
+        }
         Ok(true)
     }
 
@@ -613,9 +656,14 @@ impl Projects {
             None => Vec::new(),
         };
         for done in finished {
+            if let Some(session) = self.get_mut(ProjectId(done.project)) {
+                session.backup.pending.retain(|pending| *pending != (done.changes, done.plugin_revision));
+            }
             match done.result {
                 Ok(backup) => {
                     if let Some(session) = self.get_mut(ProjectId(done.project)) {
+                        session.backup.backed_at = done.changes;
+                        session.backup.plugin_revision = done.plugin_revision;
                         if done.in_settings && session.backup.in_settings.len() < MAX_ENTRIES {
                             session.backup.in_settings.push(backup.path.clone());
                         }

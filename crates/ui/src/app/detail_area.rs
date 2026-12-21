@@ -72,6 +72,18 @@ impl App {
         }
     }
 
+    /// Publishes the detail area's state for a controller's Detail View and Clip/Device View
+    /// LEDs, at the end of the frame after its actions and detail changes have settled.
+    pub(super) fn publish_view_state(&mut self) {
+        let state = suhina_session::ViewState {
+            detail_open: self.detail_open,
+            detail_devices: self.detail_open && self.detail_showing == detail_view::Showing::Devices,
+        };
+        if let Ok(session) = self.projects.session_mut(None) {
+            session.set_view_state(state);
+        }
+    }
+
     /// Opens the selected clip's editor as a double-click on the clip does (the next frame shows
     /// it, opening a hidden detail area). For tests, whose frames are too far apart for a double-click.
     pub fn open_selected_clip(&mut self) {
@@ -79,6 +91,36 @@ impl App {
             View::Arrangement => self.arrangement.clip_opened = true,
             View::Session => self.view.clip_opened = true,
         }
+    }
+
+    /// Shows the selected clip in its editor, switching to the view it sits in and opening the
+    /// detail area when it was hidden (`view.clip`): a Launcher clip opens in the Launcher, an
+    /// arrangement clip in the Arrangement.
+    pub(super) fn show_clip_editor(&mut self) {
+        let Some((track, clip)) = self.session().and_then(Session::selected_clip) else { return };
+        let Some(place) = self.session().and_then(|session| session.project().clip_place(clip)) else { return };
+        match place {
+            suhina_engine::model::ClipPlace::Slot { column, slot } => {
+                let Some(slot_track) = self
+                    .session()
+                    .and_then(|session| session.project().launcher.columns.get(column).map(|column| column.track))
+                else {
+                    return;
+                };
+                self.shown = View::Session;
+                self.view.select_slot(slot_track, slot);
+                self.view.clip_opened = true;
+            }
+            suhina_engine::model::ClipPlace::Lane { .. } => {
+                self.shown = View::Arrangement;
+                self.arrangement.select_clip(track, clip);
+                self.arrangement.clip_opened = true;
+            }
+        }
+        self.show_editor();
+        self.detail_showing = detail_view::Showing::Clip;
+        self.track_devices = false;
+        self.clip_opened = true;
     }
 
     /// Selects `track` (Main too) and shows its devices, opening the detail area: after a device
@@ -742,7 +784,9 @@ impl App {
                     let gap = (laid.top() - main.bottom()).max(0.0);
                     (area.height() - above.min(area.height() - least) - gap).max(least)
                 } else if track_devices {
-                    self.device_row_height().min((area.height() - MIN_VIEW).max(least))
+                    let panels = detail_view::shown_panel_height(ui.ctx());
+                    let around = insets.devices - shown_device;
+                    self.device_row_height().max(panels + around).min((area.height() - MIN_VIEW).max(least))
                 } else {
                     self.detail_height
                 }
@@ -1001,7 +1045,12 @@ impl App {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(if moved { 33 } else { 100 }));
             }
         }
-        self.expanded_panel = detail_view::expanded_device(ui.ctx(), &shown);
+        let expanded = detail_view::expanded_device(ui.ctx(), &shown);
+        detail_view::note_expanded_shown(
+            ui.ctx(),
+            expanded.as_ref().map(|(track, device)| (*track, device.at.clone())),
+        );
+        self.expanded_panel = expanded;
         if let Some(session) = self.session() {
             for channel in session.project().channels.iter().filter(|channel| {
                 session
@@ -1015,13 +1064,14 @@ impl App {
                 else {
                     continue;
                 };
-                for (index, device) in channel.devices.iter().enumerate() {
+                for (path, device) in suhina_engine::model::walk_devices(&channel.devices) {
                     if device.sample_file().is_none()
                         && !matches!(&device.kind, suhina_engine::model::DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument"))
                     {
                         continue;
                     }
-                    let id = crate::detail::device_canvas::sample_source_id(track.id, index);
+                    let index = path.first().copied().unwrap_or(0);
+                    let id = crate::detail::device_canvas::sample_source_id_at(track.id, &path);
                     ui.ctx().data_mut(|d| {
                         let version = (self.projects.active(), self.revision);
                         if d.get_temp::<(Option<ProjectId>, u64)>(id.with("manual-revision")) == Some(version) {
@@ -1061,8 +1111,9 @@ impl App {
                                 .unwrap_or_default(),
                         )
                     });
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(id.with("recording"), session.recording_sampler(track.id, index)));
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(id.with("recording"), session.recording_sampler(track.id, device.id))
+                    });
                     if let Some(data) = device.sample_file().and_then(|file| session.audio().files.get(file)) {
                         ui.ctx().data_mut(|d| d.insert_temp(id, data.clone()));
                     } else {
@@ -1902,11 +1953,11 @@ impl App {
     /// piano roll's playhead for a launcher clip, whose placement starts at the launch.
     pub(super) fn slot_playhead(&self, track: TrackId, scene: usize) -> Option<f64> {
         let monitor = self.session()?.player()?.monitor();
-        let column = self.session()?.project().launcher.columns.iter().position(|c| c.track == track)?;
-        if !monitor.running() || monitor.column(column)?.playing != Some(scene) {
+        let column = monitor.track_status(track)?;
+        if !monitor.running() || column.status.playing != Some(scene) {
             return None;
         }
-        monitor.elapsed_beats(column)
+        column.elapsed_beats
     }
 
     /// The piano roll's state: its zoom, scroll and selected notes.

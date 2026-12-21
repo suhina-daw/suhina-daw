@@ -193,6 +193,27 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
     let faust = Args::new(params).opt_text("faust")?;
     let stock = Args::new(params).opt_text("stock")?;
     let file = Args::new(params).opt_text("file")?;
+    let drum_kit = device == Some("drum-kit");
+    if preset.is_some() && stock.is_some() {
+        return Err("name a preset file or a stock preset, not both".into());
+    }
+    if drum_kit && (preset.is_some() || stock.is_some() || sd.is_some() || faust.is_some() || file.is_some()) {
+        return Err("a drum kit takes no preset, stock preset, .sd or Faust source, or file".into());
+    }
+    // A drum kit preset is a device group, not one device's values; the group reader says
+    // whether the file is one, and the track it makes is a MIDI track.
+    let group_preset = match preset {
+        Some(path) => crate::group_presets::read(Path::new(path))?,
+        None => None,
+    };
+    if group_preset.is_some() {
+        let has = |name: &str| params.get(name).is_some_and(|value| !value.is_null());
+        if ["device", "stock", "sd", "faust", "file", "voice", "sample"].iter().any(|name| has(name)) {
+            return Err(
+                "a drum kit preset takes no device, stock preset, .sd or Faust source, file, voice or sample".into()
+            );
+        }
+    }
     if faust.is_some() {
         let has = |name: &str| params.get(name).is_some_and(|value| !value.is_null());
         if ["stock", "file", "sample", "voice"].iter().any(|name| has(name)) {
@@ -200,16 +221,20 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
         }
     }
     // A preset's own values, for what it is for and, in a file that names it, what it is called.
-    let preset_values = match (preset, stock) {
-        (Some(_), Some(_)) => return Err("name a preset file or a stock preset, not both".into()),
-        (Some(path), None) => Some(crate::devices::read_preset(Path::new(path), 1)?),
-        (None, Some(key)) => Some(
-            suhina_device_registry::stock_preset(key)
-                .ok_or_else(|| format!("no stock preset {key:?}; library.search lists them"))?
-                .preset
-                .clone(),
-        ),
-        (None, None) => None,
+    let preset_values = if group_preset.is_some() {
+        None
+    } else {
+        match (preset, stock) {
+            (Some(_), Some(_)) => return Err("name a preset file or a stock preset, not both".into()),
+            (Some(path), None) => Some(crate::devices::read_preset(Path::new(path), 1)?),
+            (None, Some(key)) => Some(
+                suhina_device_registry::stock_preset(key)
+                    .ok_or_else(|| format!("no stock preset {key:?}; library.search lists them"))?
+                    .preset
+                    .clone(),
+            ),
+            (None, None) => None,
+        }
     };
     // A file-backed device only runs a file; a plug-in and an .sd graph do not.
     if file.is_some() && sd.is_some() {
@@ -222,25 +247,28 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
         return Err("a plug-in does not run a file".into());
     }
     // What the device is decides the kind when none is given.
-    let device_role = match (device, preset, sd, faust) {
-        _ if preset_values.is_some() => {
-            preset_values.as_ref().and_then(|p| suhina_device_registry::info(p.device)).map(|info| info.role)
-        }
-        (_, Some(_), None, None) => None,
-        (_, _, Some(path), None) => {
-            let graph = suhina_device_sdk::DeviceGraph::read_file(Path::new(path)).map_err(|e| e.to_string())?;
-            Some(match graph.role {
-                suhina_device_sdk::DeviceRole::Effect => Role::Effect,
-                suhina_device_sdk::DeviceRole::Instrument | suhina_device_sdk::DeviceRole::MidiEffect => {
-                    Role::Instrument
-                }
-            })
-        }
-        (_, _, None, Some(path)) => {
-            Some(if crate::devices::faust_instrument(Path::new(path))? { Role::Instrument } else { Role::Effect })
-        }
-        (Some(id), None, None, None) => {
-            match suhina_device_registry::info(id) {
+    let device_role = if group_preset.is_some() {
+        Some(Role::Instrument)
+    } else {
+        match (device, preset, sd, faust) {
+            _ if preset_values.is_some() => {
+                preset_values.as_ref().and_then(|p| suhina_device_registry::info(p.device)).map(|info| info.role)
+            }
+            (_, Some(_), None, None) => None,
+            (_, _, Some(path), None) => {
+                let graph = suhina_device_sdk::DeviceGraph::read_file(Path::new(path)).map_err(|e| e.to_string())?;
+                Some(match graph.role {
+                    suhina_device_sdk::DeviceRole::Effect => Role::Effect,
+                    suhina_device_sdk::DeviceRole::Instrument | suhina_device_sdk::DeviceRole::MidiEffect => {
+                        Role::Instrument
+                    }
+                })
+            }
+            (_, _, None, Some(path)) => {
+                Some(if crate::devices::faust_instrument(Path::new(path))? { Role::Instrument } else { Role::Effect })
+            }
+            (Some("drum-kit"), None, None, None) => Some(Role::Instrument),
+            (Some(id), None, None, None) => match suhina_device_registry::info(id) {
                 Some(info) => Some(info.role),
                 None => {
                     let env = session
@@ -253,10 +281,10 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
                     )?;
                     Some(if crate::is_instrument(plugin) { Role::Instrument } else { Role::Effect })
                 }
-            }
+            },
+            (None, None, None, None) => None,
+            _ => return Err("name one device, preset, .sd or .dsp source, not several".into()),
         }
-        (None, None, None, None) => None,
-        _ => return Err("name one device, preset, .sd or .dsp source, not several".into()),
     };
     let kind = match Args::new(params).opt_text("kind")? {
         Some(k) => TrackKind::parse(k).ok_or("kind must be audio or midi")?,
@@ -279,9 +307,11 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
     let name = match Args::new(params).opt_text("name")? {
         Some(n) => n.to_string(),
         None => match (device, preset, sd, faust) {
+            _ if group_preset.is_some() => group_preset.as_ref().map_or_else(String::new, |p| p.name.clone()),
             _ if stock.is_some() || preset.is_some_and(|path| suhina_model::is_preset_file(Path::new(path))) => {
                 preset_values.as_ref().map_or_else(String::new, |p| p.name.clone())
             }
+            _ if drum_kit => "Drum Kit".to_string(),
             (_, Some(path), _, _) | (_, _, Some(path), _) | (_, _, _, Some(path)) => file_stem(Path::new(path)),
             (Some(id), None, None, None) => suhina_device_registry::info(id).map_or_else(
                 // By its id, its name or its spec, as the kind was found above: a plug-in from the
@@ -310,7 +340,8 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
             .ok_or_else(|| format!("count must be a whole number from 1 to {MAX_INSERT}"))?,
     };
     if count > 1 {
-        if device.is_some() || preset_values.is_some() || sd.is_some() || faust.is_some() || file.is_some() {
+        if device.is_some() || preset.is_some() || stock.is_some() || sd.is_some() || faust.is_some() || file.is_some()
+        {
             return Err("count adds empty tracks; leave out device, preset, stock, sd, faust and file".into());
         }
         let input = session.default_input();
@@ -330,7 +361,15 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
     let input = session.default_input();
     let track = insert_track(&mut session.project, kind, &name, after, input)?;
     let mut added = Value::Null;
-    if device.is_some() || preset_values.is_some() || sd.is_some() || faust.is_some() || file.is_some() {
+    if drum_kit {
+        added = crate::device_groups::add_drum_kit(session, &json!({ "track": track.0, "name": &name }))?;
+    } else if device.is_some()
+        || preset.is_some()
+        || stock.is_some()
+        || sd.is_some()
+        || faust.is_some()
+        || file.is_some()
+    {
         let mut device_params = json!({ "track": track.0 });
         if let Some(path) = preset {
             device_params["preset"] = json!(path);
@@ -689,6 +728,15 @@ pub(crate) fn create_clip(session: &mut Session, params: &Value) -> Result<Value
     {
         done["index"] = json!(index);
     }
+    // A clip made in the slot the session has selected becomes the selection, even when the
+    // slot's earlier clip was deleted or moved away (the empty-slot flag no longer adopts it,
+    // so undo cannot bring a removed clip's selection back).
+    if let Some(scene) = scene
+        && session.selected_slot() == Some((track, scene))
+        && let Some(id) = id
+    {
+        session.selection.select_clip(&session.project, id);
+    }
     Ok(done)
 }
 
@@ -779,12 +827,13 @@ pub(crate) fn place_clip(
                 }
             };
             let stack = stack && !p.takes_cover(track, at, at + length);
-            let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+            let mut clips = std::mem::take(&mut p.arrangement.lanes[lane].clips);
             if !stack {
-                make_room(&mut lane.clips, at, at + length);
+                make_room(p, &mut clips, at, at + length);
             }
-            lane.clips.push(clip);
-            lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            clips.push(clip);
+            clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            p.arrangement.lanes[lane].clips = clips;
             Ok(json!({ "clip": clip_id.0, "track": track.0, "start": at, "name": source.name, "length": length }))
         }
     }

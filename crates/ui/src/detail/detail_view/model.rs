@@ -41,6 +41,9 @@ pub struct DeviceBox {
     /// A built-in effect, instrument or MIDI effect: its values one preset saves
     /// (`device.savePreset`, [docs/spec/nam-amp-and-cab.md] › Presets).
     pub is_builtin: bool,
+    /// A MIDI effect (built-in or `.sd`): it changes notes before the pad's instrument and a pad
+    /// shows the instrument's sound after it.
+    pub midi_effect: bool,
     /// A Faust device: its `.dsp` source can be edited (`device.faustSource`).
     pub faust: bool,
     /// For a device group: its settings and branches.
@@ -63,6 +66,8 @@ pub struct DeviceBox {
     pub list_tall: bool,
     /// The file's path, when the device runs one.
     pub file: Option<String>,
+    /// A Sampler with a source loaded; a Sampler without one is silent and says so on a pad.
+    pub has_sample: bool,
     pub graph: Option<GraphBox>,
     /// For a plug-in: where it stands, while the project plays.
     pub plugin: Option<PluginBox>,
@@ -74,6 +79,16 @@ pub struct DeviceBox {
     /// plug-ins on a track), and whether it holds a saved state of its own, which does not carry
     /// over to its ARA form.
     pub ara: Option<AraSwitch>,
+    /// The dial-capable parameter ids of a built-in device that supports controller parameter
+    /// mapping, in its default panel order; empty for other devices.
+    pub map_candidates: Vec<String>,
+    /// The enabled controller-dial ids in the device's current mapped order (the panel's order
+    /// when it has no map yet); empty for devices without mapping.
+    pub mapped_dials: Vec<String>,
+    /// Named saved controller-dial configurations, in save order, each with its enabled ids.
+    pub map_configs: Vec<(String, Vec<String>)>,
+    /// The saved configuration currently chosen, when the current map belongs to one.
+    pub map_active: Option<String>,
 }
 
 /// A device's sidechain choices: the key it reads, and the tracks that can give one.
@@ -104,6 +119,20 @@ pub struct GroupBox {
     pub mix: f64,
     pub gain_db: f64,
     pub branches: Vec<BranchBox>,
+    /// A drum kit's shared effect returns, by index.
+    pub returns: Vec<ReturnBox>,
+    /// A drum kit: shown as a pad grid, each branch a pad with a key range and a choke group.
+    pub drum_kit: bool,
+}
+
+/// A shared effect return of a drum kit, as the kit's panel shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReturnBox {
+    pub name: String,
+    pub volume_db: f64,
+    pub mute: bool,
+    /// The names of the return's devices, for the row.
+    pub devices: Vec<String>,
 }
 
 /// One branch of a device group.
@@ -114,6 +143,18 @@ pub struct BranchBox {
     pub pan: f64,
     pub mute: bool,
     pub solo: bool,
+    pub key_low: u8,
+    pub key_high: u8,
+    pub velocity_low: u8,
+    pub velocity_high: u8,
+    pub choke: u8,
+    pub out_note: Option<u8>,
+    /// Post-fader sends into the kit's returns, by return index.
+    pub sends: Vec<f64>,
+    /// A fresh drum kit pad no user edit or sample has touched.
+    pub unused_pad: bool,
+    /// A cleared pad whose settings are still a fresh slot's: a pad gesture may use it.
+    pub empty_untouched_pad: bool,
     pub devices: Vec<DeviceBox>,
 }
 
@@ -966,14 +1007,50 @@ pub(super) fn device_box(
             | DeviceKind::Faust { .. }
     )
     .then(|| plugins(id, path));
+    let (map_candidates, mapped_dials, map_configs, map_active) = match &d.kind {
+        DeviceKind::Builtin(id) if suhina_device_registry::parameter_map_supported(id) => {
+            let candidates = suhina_device_registry::dial_candidates(id);
+            let state = d.parameter_map_state();
+            let mapped = match &state {
+                Some(state) => suhina_device_registry::mapped_dials(&candidates, &state.current),
+                None => candidates.clone(),
+            };
+            let active = state.as_ref().and_then(|state| state.active.clone());
+            let configs = state
+                .map(|state| {
+                    state
+                        .configs
+                        .into_iter()
+                        .map(|(name, ids)| (name, suhina_device_registry::mapped_dials(&candidates, &ids)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (candidates, mapped, configs, active)
+        }
+        _ => (Vec::new(), Vec::new(), Vec::new(), None),
+    };
+    let midi_effect = match &d.kind {
+        DeviceKind::Builtin(id) => {
+            suhina_device_registry::info(id).is_some_and(|info| info.role == suhina_device_api::Role::MidiEffect)
+        }
+        DeviceKind::Sd => d
+            .state
+            .as_deref()
+            .and_then(|state| std::str::from_utf8(state).ok())
+            .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok())
+            .is_some_and(|graph| graph.role == suhina_device_sdk::DeviceRole::MidiEffect),
+        _ => false,
+    };
     DeviceBox {
         index: path.last().copied().unwrap_or(0),
         at: DeviceAt(path.to_vec()),
         id: d.id,
         is_builtin: matches!(d.kind, DeviceKind::Builtin(_)),
+        midi_effect,
         faust: matches!(d.kind, DeviceKind::Faust { .. }),
         group: d.as_group().map(|g| group_box(g, d, path, id, plugins)),
         name: device_display_name(d),
+        has_sample: d.sample_file().is_some(),
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),
             DeviceKind::Sd => "sd".into(),
@@ -1089,6 +1166,10 @@ pub(super) fn device_box(
         .then_some(AraSwitch { host: d.clip_host, has_state: d.state.is_some(), clips: Vec::new() }),
         plugin: report.map(PluginBox::from_report),
         sidechain: None,
+        map_candidates,
+        mapped_dials,
+        map_configs,
+        map_active,
     }
 }
 
@@ -1138,6 +1219,17 @@ pub(super) fn group_box(
     GroupBox {
         mix: values.first().copied().unwrap_or(1.0),
         gain_db: values.get(1).copied().unwrap_or(0.0),
+        drum_kit: group.drum_kit,
+        returns: group
+            .returns
+            .iter()
+            .map(|ret| ReturnBox {
+                name: ret.name.clone(),
+                volume_db: gain_to_db(ret.volume),
+                mute: ret.mute,
+                devices: ret.devices.iter().map(|d| d.name.clone()).collect(),
+            })
+            .collect(),
         branches: group
             .branches
             .iter()
@@ -1148,6 +1240,15 @@ pub(super) fn group_box(
                 pan: branch.pan,
                 mute: branch.mute,
                 solo: branch.solo,
+                key_low: branch.key_low,
+                key_high: branch.key_high,
+                velocity_low: branch.velocity_low,
+                velocity_high: branch.velocity_high,
+                choke: branch.choke,
+                out_note: branch.out_note,
+                sends: (0..group.returns.len()).map(|r| branch.sends.get(r).copied().unwrap_or(0.0)).collect(),
+                unused_pad: branch.is_unused_pad(b),
+                empty_untouched_pad: branch.is_empty_untouched_pad(b),
                 devices: branch
                     .devices
                     .iter()

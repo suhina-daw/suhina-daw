@@ -2322,3 +2322,28 @@ fn a_modes_settings_change_its_sound() {
         assert!(differ > 0.01, "{mode:?}: {a:?} and {b:?} sound the same");
     }
 }
+
+/// A caller that hands over a buffer with an odd sample count gets the whole frames rendered
+/// and the trailing sample left alone, rather than a loop that never makes progress.
+#[test]
+fn an_odd_length_buffer_does_not_hang() {
+    let mut renderer =
+        Renderer::new(&Project::default(), SR, suhina_device_registry::factory()).expect("an empty project renders");
+    let mut out = [0.0f32; 3];
+    renderer.process(&mut out);
+    assert_eq!(out, [0.0; 3]);
+}
+
+/// The trailing sample of an odd buffer is not part of a frame: it must not enter the declick
+/// history and turn into a transient on the next graph swap.
+#[test]
+fn an_odd_trailing_sample_is_not_part_of_the_declick_history() {
+    let mut declick = Declick::default();
+    let mut odd = [0.0, 0.0, 0.0, 0.0, 1.0];
+    declick.ease(&mut odd);
+    assert_eq!(odd, [0.0, 0.0, 0.0, 0.0, 1.0], "the trailing sample is left alone");
+    declick.pending = true;
+    let mut next = [0.0; 4];
+    declick.ease(&mut next);
+    assert_eq!(next, [0.0; 4], "the trailing sample does not ease a step into the next block");
+}

@@ -3,7 +3,7 @@ description: The MCP server for agents: tools, file roots, errors and how to run
 read_when: MCP, agents, attach, mcp --attach, agents in the app, live agent edits, allow agent, audio output, MIDI input, arm, record, recording, count-in, audio device, buffer size, ASIO, project_open, command_run, file roots, rmcp, suhina-cli mcp, several projects, project id, plug-in commands, device commands, library commands, add samples, track.add, clip.addFiles, preview, preview.noteOn, preview.noteOff, note.split, mute a note, note.setMuted, note.humanize, note.fitToScale, note.invert, note.reverse, note.legato, note.stretch, note.randomizeVelocity, note.rampVelocity, MIDI tools, note.setVelocityRange, velocity range, note.join, note.fitToTime, clip.crop, clip.setOrigin
 type: system
 status: current
-last_verified: 2026-12-08
+last_verified: 2026-12-20
 covers:
   - crates/automation/src/server.rs
   - crates/automation/src/workspace.rs
@@ -444,12 +444,46 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   `device.duplicateMany {track, devices}` and `device.paste {track, position?}` refuse the edit and
   leave the project unchanged when the resulting chain would have a second instrument, a MIDI effect
   after an instrument or an audio effect, an instrument or MIDI effect on a track that plays no
-  notes, or a MIDI effect in a group.
+  notes, or a MIDI effect after an instrument or in an effect group.
   `branch.add`, `branch.remove`, `branch.duplicate`, `branch.rename`, `branch.setVolume {db}`,
   `branch.setPan`, `branch.setMute` and `branch.setSolo` take the group's path as `device` and the
   `branch` index. Each is one undo step. A group whose branches start with an instrument is the
   track's instrument and goes first; an effect group goes anywhere an effect can. Automation of a
   device inside a group is refused until the engine plays it.
+
+- **Drum kits.** `device.addDrumKit {track, position?, name?}` adds a drum kit: a device group
+  (`drum_kit: true`) with 128 pads, one for each MIDI key from 0 up in eight banks of sixteen,
+  each a branch holding a Sampler at its note ([spec](spec/drum-kit.md)). `pad.setNote {track, device, pad, key}` moves a pad's note and
+  `pad.setChoke {track, device, pad, choke}` puts it in choke group 1 … 16 (0 is off); a pad's
+  `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute` and `branch.setSolo` work
+  as for any branch. `track.devices` lists the kit's `branches` with `key_low`, `key_high`,
+  `velocity_low`, `velocity_high` and `choke`. A Sampler's sample is loaded with
+  `device.loadSample` at the pad's path (`"0/1/0"` is the second pad's Sampler), or with
+  `pad.loadSample {track, device, pad, path}`, which adds the Sampler on an empty pad and loads
+  it in one undo step. `pad.clear {track, device, pad}` removes a pad's devices;
+  `pad.move {track, device, pad, to, destinationKey?}`, `pad.copy {track, device, pad, to, destinationKey?}` and
+  `pad.swap {track, device, pad, to}` move, copy or swap its chain and settings (an untouched pad
+  is retuned to its key, and `destinationKey` retunes onto a cleared pad too; configured pads are
+  never overwritten by copy; a swap keeps each slot's key), and `pad.layer {track, device, pad, to}`
+  layers a pad's chain onto another in a nested `Layers` instrument group. A pad may lead with
+  MIDI effects before its instrument (`device.add` at `"0/pad/0"`), and `pad.setVelocityRange
+  {track, device, pad, low, high}` sets the velocities it plays. `pad.setOutNote {track, device,
+  pad, note?}` sets an optional per-pad outgoing note (pass-through when omitted). Shared effect
+  returns are managed with `pad.addReturn`, `pad.removeReturn`, `pad.renameReturn`,
+  `pad.setReturnVolume`, `pad.setReturnMute` and `pad.setSend {track, device, pad, return, amount}`
+  (up to four post-fader sends per pad; returns hold built-in, `.sd`, Faust and plug-in effects); a
+  return's devices use path branch `128 + return` such as `"0/128/0"`.
+  `pad.beginSampleReplace`, `pad.previewSample`, `pad.acceptSampleReplace`,
+  `pad.cancelSampleReplace` and `pad.sampleReplaceState` audition a replacement sample through the
+  chain, accept it as one undo step or cancel it without an undo entry; a token refuses stale
+  decodes. The panel also lets a sample be dropped on a pad, through `pad.loadSample` (or
+  `pad.previewSample` during replacement), and an instrument or effect dropped on a pad is routed
+  through `device.add` at the pad's path. Settings › MIDI has opt-in **Pad controller follows
+  bank** (notes 36–51 play the visible 16-pad bank) and **Follow MIDI notes** (a live MIDI note
+  selects and reveals its pad). `device.savePreset {track, device, name}` saves a kit
+  under `Presets/drum-kit/`; `device.add {preset}` or `track.add {preset}` brings it back, and the
+  result names any sample files it could not read. The preset's embedded sample, Faust and
+  file-backed device paths are confined to the agent's read root, like the preset file itself.
 
 - **Automation.** `automation.addPoint`, `automation.movePoint`, `automation.deletePoint`,
   `automation.movePoints`, `automation.deletePoints` (several points of one lane in one undo

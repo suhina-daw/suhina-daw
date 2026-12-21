@@ -976,6 +976,43 @@ fn a_device_opens_on_its_presets_and_each_row_adds_what_it_names() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A drum kit's saved preset lists under Drum Kit in the browser, as a device's does
+/// (`device.savePreset`, docs/spec/drum-kit.md › Presets).
+#[test]
+fn a_drum_kit_preset_lists_under_the_drum_kit() {
+    let (settings, folder) = (temp("kit-preset-settings"), temp("kit-preset"));
+    pack(&folder);
+    let mut app = App::new();
+    let mut library = Library::new(Some(settings.clone()));
+    library.add_folder(&folder).unwrap();
+    app.set_file_library(library);
+    let library_base = temp("kit-preset-library");
+    let mut session = Session::new(demo_project());
+    session.set_library_base(library_base.clone());
+    let track = session.project().tracks.iter().find(|t| t.name == "Drums").unwrap().id;
+    session.execute("device.addDrumKit", &json!({ "track": track.0, "position": 0 })).unwrap();
+    session.execute("device.savePreset", &json!({ "track": track.0, "device": 0, "name": "My Kit" })).unwrap();
+    app.set_library_base(library_base.clone());
+    app.set_session(session, &[]);
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .with_max_steps(20)
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    theme::install(&harness.ctx);
+    harness.run();
+    harness.get_by_label(&row("Instruments")).click();
+    harness.run();
+    let chevron = chevron_of(&harness, &row("Drum Kit"));
+    click_at(&mut harness, chevron);
+    harness.run();
+    assert!(harness.query_by_label(&row("My Kit")).is_some(), "the kit's own preset is listed");
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&library_base);
+}
+
 /// The library's own presets (`device.savePreset` wrote them) list beside the stock ones under
 /// their device, and a row of theirs adds its preset file onto a track (`docs/decisions/
 /// 0036-library-and-shipped-content.md` › 5).
