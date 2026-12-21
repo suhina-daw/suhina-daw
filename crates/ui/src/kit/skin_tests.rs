@@ -9,10 +9,10 @@ fn svg_symbols_keep_aspect_ratio_while_surface_artwork_stretches() {
     for (width, height) in [(32, 16), (16, 32)] {
         let symbol = raster_artwork(svg, Color32::WHITE, width, height, true).unwrap();
         let surface = raster_artwork(svg, Color32::WHITE, width, height, false).unwrap();
-        let lit = symbol.pixels.iter().filter(|p| p.a() > 0).count();
+        let lit = symbol.pixels().iter().filter(|p| p.a() > 0).count();
         assert_eq!(lit, 16 * 16);
-        assert!(surface.pixels.iter().all(|p| p.a() == 255));
-        assert_eq!(symbol.pixels[0].a(), 0);
+        assert!(surface.pixels().iter().all(|p| p.a() == 255));
+        assert_eq!(symbol.pixels()[0].a(), 0);
     }
 }
 
@@ -41,7 +41,7 @@ fn png_roles_reuse_pixels_until_a_live_edit_changes_the_source() {
         });
         let expected = if frame == 2 { Color32::from_rgb(40, 160, 80) } else { Color32::from_rgb(20, 80, 160) };
         let found = output.textures_delta.set.values().flat_map(|d| d.iter()).any(|delta| match &delta.image {
-            egui::ImageData::Color(image) => image.pixels.iter().all(|pixel| *pixel == expected),
+            egui::ImageData::Color(image) => image.pixels().iter().all(|pixel| *pixel == expected),
         });
         output.textures_delta.clear();
         assert_eq!(found, frame != 1, "warm draws reuse the same PNG; live edits publish new pixels");
@@ -109,7 +109,7 @@ fn inherited_svg_renders_missing_roles_while_theme_artwork_overrides_one_role() 
         .values()
         .flat_map(|deltas| deltas.iter())
         .map(|delta| match &delta.image {
-            egui::ImageData::Color(image) => image.pixels[14 * 28 + 14],
+            egui::ImageData::Color(image) => image.pixels()[14 * 28 + 14],
         })
         .collect();
     for color in [Color32::BLUE, Color32::GREEN, Color32::RED] {
@@ -144,13 +144,13 @@ fn svg_states_publish_distinct_pixels_and_reuse_cached_textures() {
         .set
         .values()
         .flat_map(|deltas| deltas.iter())
-        .filter(|delta| delta.image.size() == [16, 16])
+        .filter(|delta| delta.image.resolution() == [16, 16])
         .collect();
     assert_eq!(images.len(), 2, "a repeated state should reuse its texture");
     let pixels: Vec<_> = images
         .iter()
         .map(|delta| match &delta.image {
-            egui::ImageData::Color(image) => image.pixels[8 * 16 + 8],
+            egui::ImageData::Color(image) => image.pixels()[8 * 16 + 8],
         })
         .collect();
     assert!(pixels.contains(&Color32::RED));
@@ -249,7 +249,7 @@ fn artwork_takes_the_theme_s_variables() {
 fn svg_text_draws_with_the_bundled_font() {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><text x="2" y="16" font-size="16" fill="#ff0000">Hi</text></svg>"##;
     let image = super::raster_artwork(svg, Color32::WHITE, 40, 20, false).unwrap();
-    assert!(image.pixels.iter().any(|p| p.to_array()[0] > 200 && p.a() > 200), "the text should be drawn");
+    assert!(image.pixels().iter().any(|p| p.to_array()[0] > 200 && p.a() > 200), "the text should be drawn");
 }
 
 #[test]
@@ -343,10 +343,10 @@ fn default_artwork_takes_its_color_from_current_color() {
         .map(|delta| match &delta.image {
             egui::ImageData::Color(image) => image.clone(),
         })
-        .find(|image| image.size == [22, 22])
+        .find(|image| image.resolution() == [22, 22])
         .expect("the knob's body is rastered");
     output.textures_delta.clear();
-    let center = image.pixels[image.width() * (image.height() / 2) + image.width() / 2];
+    let center = image.pixels()[image.width() * (image.height() / 2) + image.width() / 2];
     let [r, g, b, _] = center.to_srgba_unmultiplied();
     assert!(r > 200 && g < 60 && b < 60, "{center:?}");
 }
@@ -401,7 +401,7 @@ fn shared_raster_cache_reuses_artwork_shares_sources_and_bounds_bytes() {
     let blue = cache.raster(SourceRef::Shared(&svg), hash, Color32::from_rgb(30, 60, 220), [16, 16], false).unwrap();
     assert!(Arc::ptr_eq(&red_a, &red_b), "identical artwork rasters share one ColorImage");
     assert!(!Arc::ptr_eq(&red_a, &blue), "different inks and sizes stay distinct");
-    assert_ne!(red_a.pixels[0], blue.pixels[0]);
+    assert_ne!(red_a.pixels()[0], blue.pixels()[0]);
     let state = cache.0.lock().unwrap();
     assert_eq!(state.sources.len(), 1, "the source text is retained once across sizes and inks");
     let stored_source = state.sources.values().next().unwrap();

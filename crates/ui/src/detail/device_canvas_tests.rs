@@ -167,7 +167,7 @@ fn sdk_knob_and_button_use_theme_svg_without_changing_parameter_commands() {
         .values()
         .flat_map(|d| d.iter())
         .flat_map(|delta| match &delta.image {
-            egui::ImageData::Color(image) => image.pixels.iter().copied(),
+            egui::ImageData::Color(image) => image.pixels().iter().copied(),
         })
         .collect();
     assert!(colors.contains(&Color32::from_rgb(0x12, 0xAB, 0x34)));
@@ -2876,7 +2876,7 @@ fn drawn_with(
         )
     });
     let painted = output.textures_delta.set.values().flat_map(|deltas| deltas.iter()).any(|delta| match &delta.image {
-        egui::ImageData::Color(image) => image.pixels.contains(&color),
+        egui::ImageData::Color(image) => image.pixels().contains(&color),
     });
     output.textures_delta.clear();
     crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
@@ -2988,7 +2988,7 @@ fn button_drawn_with(style: Option<&str>, on: bool, fill: Color32, colors: &[(&s
     crate::kit::skin::configure(&crate::kit::skin::Skin::default());
     crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
     let artwork = output.textures_delta.set.values().flat_map(|deltas| deltas.iter()).any(|delta| match &delta.image {
-        egui::ImageData::Color(image) => image.pixels.contains(&Color32::from_rgb(0xE0, 0x10, 0x20)),
+        egui::ImageData::Color(image) => image.pixels().contains(&Color32::from_rgb(0xE0, 0x10, 0x20)),
     });
     output.textures_delta.clear();
     (artwork, filled(&output.shapes, fill))
