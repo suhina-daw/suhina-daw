@@ -1722,3 +1722,28 @@ fn the_ara_tab_can_be_dragged_up_and_back_down_without_an_embedded_editor() {
     let down = drag(&mut h, "Detail area splitter", Vec2::new(0.0, 40.0)).unwrap().top();
     assert!(up < before - 50.0 && down > up + 30.0, "{before} -> {up} -> {down}");
 }
+
+#[test]
+fn the_ara_tab_shows_each_clip_hosts_panel_and_clip_count() {
+    use suhina_engine::model::{Device, DeviceKind};
+    let mut project = demo_project();
+    for name in ["Tune", "Pitch"] {
+        project.channels[0]
+            .devices
+            .insert(0, Device { clip_host: true, ..Device::new(name, DeviceKind::Builtin("utility".into())) });
+    }
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    let mut h = window(app);
+    h.get_by_label("Launcher view").click();
+    h.run();
+    h.get_by_label("Track Drums").click();
+    h.run();
+    h.get_by_label("ARA tab").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Device Tune").is_some(), "both hosts' panels show");
+    assert!(h.query_by_label("Device Pitch").is_some());
+    h.get_by_label("Tune: No clips");
+    h.get_by_label("Pitch: No clips");
+}

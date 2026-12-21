@@ -361,3 +361,47 @@ fn an_unconfirmed_vst3_insert_stays_an_insert() {
     assert!(error.contains("does not edit clips"), "{error}");
     assert_eq!(s.project(), &before);
 }
+
+/// A legacy archive-bound device (no `clip_host`, not marked as an insert) can still be
+/// switched off with `device.setAra on: false` and on again: off marks it an insert, on makes
+/// it a clip host again.
+#[test]
+fn a_legacy_archive_bound_device_switches_off_and_on_again() {
+    let mut project = vox().project().clone();
+    project.channels[0].devices.clear();
+    let mut legacy = Device::new("Tune", DeviceKind::Vst3 { id: TUNE.1.into() });
+    legacy.state = Some(suhina_plugins::protocol::wrap_ara_state(Vec::new(), Some(("doc".into(), vec![1]))).into());
+    project.channels[0].devices.push(legacy);
+    project.assign_ids().unwrap();
+    let mut s = Session::new(project);
+    s.rack_mut().set_env(env_of(&[TUNE]));
+    let off = run(&mut s, "device.setAra", json!({ "track": 1, "device": 0, "on": false })).unwrap();
+    assert_eq!(off["changed"], json!(true), "{off}");
+    let device = &s.project().channels[0].devices[0];
+    assert!(!device.clip_host && device.is_ara_insert(), "marked as an insert, edits kept");
+    let again = run(&mut s, "device.setAra", json!({ "track": 1, "device": 0, "on": false })).unwrap();
+    assert_eq!(again["changed"], json!(false));
+    run(&mut s, "device.setAra", json!({ "track": 1, "device": 0, "on": true })).unwrap();
+    let device = &s.project().channels[0].devices[0];
+    assert!(device.clip_host && !device.is_ara_insert());
+    assert_eq!(flags(&s), [true, true]);
+}
+
+/// Stage render and live preview are engine commands too, not only window actions.
+#[test]
+fn stage_render_and_preview_are_engine_commands() {
+    let all = suhina_session::all_commands();
+    let ids: Vec<&str> = all.as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(ids.contains(&"clip.renderAra"), "{ids:?}");
+    assert!(ids.contains(&"clip.listenAra"));
+    let mut s = session();
+    let ended = run(&mut s, "clip.listenAra", json!({ "clips": [{ "track": 1, "index": 0 }], "on": false })).unwrap();
+    assert_eq!(ended["listening"], json!(false));
+    let preview = run(&mut s, "clip.listenAra", json!({ "clips": [{ "track": 1, "index": 0 }] }));
+    assert!(preview.unwrap_err().contains("no audio engine"), "a transport command needs the engine first");
+    let render = run(&mut s, "clip.renderAra", json!({ "clips": [{ "track": 1, "index": 0 }] }));
+    assert!(render.unwrap_err().contains("no ARA editor"));
+    let two =
+        run(&mut s, "clip.renderAra", json!({ "clips": [{ "track": 1, "index": 0 }, { "track": 1, "index": 1 }] }));
+    assert!(two.unwrap_err().contains("Select one clip"));
+}

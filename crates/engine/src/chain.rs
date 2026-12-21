@@ -299,16 +299,23 @@ pub(crate) struct AraHost {
     bypass: Vec<f32>,
     align: Vec<Delay>,
     bypass_delay: Delay,
+    /// The parallel stage latency, in frames: host output and bypass sound are this late.
+    latency: u32,
+    /// Each host's plug-in key and reported latency, in slot order: a graph swap keeps the
+    /// alignment delays only while this layout stays the same.
+    layout: Vec<(u64, u32)>,
 }
 
 impl AraHost {
-    fn new(align: Vec<u32>, bypass_delay: usize) -> Self {
+    fn new(align: Vec<u32>, bypass_delay: usize, latency: u32, layout: Vec<(u64, u32)>) -> Self {
         Self {
             env: (0..align.len()).map(|_| vec![1.0; MAX_BLOCK * 2]).collect(),
             sum: vec![0.0; MAX_BLOCK * 2],
             bypass: vec![0.0; MAX_BLOCK * 2],
             align: align.into_iter().map(|frames| Delay::new(frames as usize)).collect(),
             bypass_delay: Delay::new(bypass_delay),
+            latency,
+            layout,
         }
     }
 
@@ -317,10 +324,15 @@ impl AraHost {
         self.env.len()
     }
 
+    /// The parallel stage latency, in frames.
+    pub(crate) fn latency(&self) -> u32 {
+        self.latency
+    }
+
     /// Takes the alignment delays of `old` when it has the same hosts, so a graph swap keeps
     /// their buffered audio; a changed host layout or latency starts them afresh.
     fn adopt(&mut self, old: &mut Self) {
-        if self.env.len() != old.env.len() {
+        if self.layout != old.layout {
             return;
         }
         for (new, old) in self.align.iter_mut().zip(&mut old.align) {
@@ -359,7 +371,7 @@ fn after_host(ara: &mut Option<AraHost>, buffer: &mut [f32], from: usize, to: us
     let Some(host) = ara else { return };
     let last = host.hosts().saturating_sub(1);
     let span = from * 2..to * 2;
-    let AraHost { env, sum, bypass, align, bypass_delay } = host;
+    let AraHost { env, sum, bypass, align, bypass_delay, .. } = host;
     let (Some(out), Some(env), Some(sum), Some(bypass)) = (
         buffer.get_mut(span.clone()),
         env.get(index).and_then(|e| e.get(span.clone())),
@@ -616,6 +628,15 @@ impl Chain {
         // latency once, as does the bypass signal for clips that go past the hosts.
         let hosts = host_slots(&channel.devices, &positions, &slots);
         let host_latencies: Vec<u32> = latencies.iter().take(hosts).copied().collect();
+        let host_layout: Vec<(u64, u32)> = slots
+            .iter()
+            .take(hosts)
+            .zip(&host_latencies)
+            .filter_map(|(slot, &latency)| match slot {
+                DeviceSlot::Plugin(plugin) => Some((plugin.key, latency)),
+                _ => None,
+            })
+            .collect();
         let cap = sample_rate.saturating_mul(crate::MAX_LATENCY_SECONDS);
         let (host_latency, host_align) = crate::group::compensation(host_latencies.iter().copied(), cap);
         let mut latency = host_latency;
@@ -627,7 +648,8 @@ impl Chain {
                 latency = latency.saturating_add(slot_latency);
             }
         }
-        let ara = (hosts > 0).then(|| AraHost::new(host_align, host_latency.min(cap) as usize));
+        let ara =
+            (hosts > 0).then(|| AraHost::new(host_align, host_latency.min(cap) as usize, host_latency, host_layout));
         (!slots.is_empty()).then(|| Self {
             ara,
             track,
@@ -1316,6 +1338,11 @@ impl Chain {
             Some(DeviceSlot::Plugin(plugin)) if plugin.enabled => Some(slot),
             _ => None,
         }
+    }
+
+    /// The parallel clip-host stage's latency in frames, 0 without clip hosts.
+    pub(crate) fn ara_stage_latency(&self) -> u32 {
+        self.ara.as_ref().map_or(0, AraHost::latency)
     }
 
     /// Adds a frame of a clip that does not play through a clip host at `frame` of the block:
@@ -2787,6 +2814,37 @@ impl LiveVolume {
 #[cfg(test)]
 #[path = "chain_wait_tests.rs"]
 mod wait_tests;
+
+#[cfg(test)]
+mod ara_adopt_tests {
+    use super::*;
+
+    /// Alignment tails move only between the same plug-in hosts in the same slots.
+    #[test]
+    fn adopt_keeps_alignment_only_for_the_same_host_layout() {
+        let make = |layout: Vec<(u64, u32)>| AraHost::new(vec![8, 8, 0], 8, 8, layout);
+        let fill = |host: &mut AraHost| {
+            let mut sound = [1.0f32; 16];
+            host.align[0].run(&mut sound);
+        };
+        let layout = vec![(1, 0), (2, 0), (3, 8)];
+        let mut old = make(layout.clone());
+        fill(&mut old);
+        let mut same = make(layout);
+        same.adopt(&mut old);
+        let mut out = [0.0f32; 2];
+        same.align[0].run(&mut out);
+        assert_eq!(out, [1.0, 1.0], "the same host layout keeps its buffered tail");
+
+        let mut old = make(vec![(1, 0), (2, 0), (3, 8)]);
+        fill(&mut old);
+        let mut reordered = make(vec![(2, 0), (1, 0), (3, 8)]);
+        reordered.adopt(&mut old);
+        let mut out = [0.0f32; 2];
+        reordered.align[0].run(&mut out);
+        assert_eq!(out, [0.0, 0.0], "reordered hosts start their alignment afresh");
+    }
+}
 
 #[cfg(test)]
 mod live_volume_tests {

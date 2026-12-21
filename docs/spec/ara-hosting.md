@@ -72,7 +72,9 @@ track's, so the plug-in is no longer one of the track's effects:
   If three consecutive snapshots all differ in the component alone, use the nonempty
   ARA archive, controller state, exposed and hidden settings and edit revisions instead
   of the unstable component bytes. Other components must match byte for byte.
-  Only explicit commands publish a WAV and change the downstream input.
+  Only explicit commands publish a WAV and change the downstream input: **Render this stage**
+  and **Listen live** in the window, and `clip.renderAra` and `clip.listenAra` through
+  `Session::execute` for scripts, CLI and MCP.
   An explicit render reads the editor's state and settings on a thread of the rack's own
   while the window keeps drawing (**Preparing**): an embedded editor's host that is being
   placed waits for the window's thread, so a window that waited for the host would stand
@@ -88,8 +90,10 @@ track's, so the plug-in is no longer one of the track's effects:
   once per track and serve several clips. Both the clip editor and Devices › ARA show
   the selected clip's stages first, then the track's other editors. A tab for another
   clip selects that clip. A host without clips has no render target. The tab menu opens above the
-  editor. On Windows, plug-in protocol 22 carries up to four menu rectangles. The host
-  excludes only those pixels from the editor window. Other hosts retain a rectangular viewport. The editor stays visible during a divider drag. Suhina limits intermediate size
+  editor. Since plug-in protocol 22, on Windows, `place_editor` carries up to four menu
+  rectangles; the host excludes only those pixels from the editor window. Other hosts retain a
+  rectangular viewport. From protocol 23 the host reports `ara_changed` when an edit invalidates
+  a speculative render. The editor stays visible during a divider drag. Suhina limits intermediate size
   requests while the plug-in catches up and sends the final size on release.
   The toolbar names the opening editor before the host reads the source state, then shows
   render progress, WAV saving and the destination editor's analysis. While a host loads or after it crashes,
@@ -129,7 +133,8 @@ track's, so the plug-in is no longer one of the track's effects:
   hosted clip even when there are no ordinary clips, before adding the device tail and latency.
 - **The device area** of a track with clip hosts has **ARA** and **Devices** tabs on its left
   edge. **Devices** shows the ordinary chain first. **ARA** shows the clip hosts and a clip
-  count in each header. Hover the count for the assigned clips' names and start beats.
+  count in each header. Hover the count for the assigned clips' names and start beats. Its
+  panels sit in a row above the selected stage's toolbar and editor.
 - **An insert becomes a clip host, and back** (`device.setAra {track, device, on}`, the **ARA**
   button in the header of a plug-in that edits clips, lit while it is a clip host; its hover says
   that what an insert holds, such as audio it took in, does not carry over). On, the

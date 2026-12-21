@@ -44,9 +44,10 @@ pub(crate) fn keep_legacy_owners(before: &Project, project: &mut Project) {
             .and_then(|c| c.devices.iter().find(|d| d.clip_host))
             .map(|d| d.id);
         if first != old {
+            let owner = old.or(first);
             for clip in &mut lane.clips {
                 if clip.ara == Some(DeviceId::NONE) {
-                    clip.ara = old;
+                    clip.ara = owner;
                 }
             }
         }
@@ -174,12 +175,10 @@ pub(crate) fn legacy_host(session: &Session, track: TrackId) -> Option<usize> {
         return None;
     }
     session.ara_device(track).or_else(|| {
-        p.channel_of_track(track)?.devices.iter().position(|device| {
-            crate::devices::is_plugin(&device.kind)
-                && !device.clip_host
-                && !device.is_ara_insert()
-                && device.state.as_deref().is_some_and(suhina_plugins::protocol::carries_ara_archive)
-        })
+        p.channel_of_track(track)?
+            .devices
+            .iter()
+            .position(|device| crate::devices::is_plugin(&device.kind) && crate::ara::legacy_archive_bound(device))
     })
 }
 

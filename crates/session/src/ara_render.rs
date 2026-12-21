@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use suhina_engine::{AudioData, AudioPool};
-use suhina_model::{AudioRegion, Clip, ClipId, ContentId, ContentLane, DeviceId, LaneData, Project, TrackId};
+use suhina_model::{
+    AudioRegion, Clip, ClipId, ContentId, ContentLane, DeviceId, GainPoint, LaneData, Project, TrackId, envelope_db_at,
+};
 use suhina_plugins::{Event, offline};
 
 /// An ARA editor's edit as it gave it ([`Session::read_ara_editor`]): its state and its
@@ -39,6 +41,15 @@ pub struct AraRenderJob {
     next: String,
 }
 
+/// The project, audio and plug-in revision a render was prepared from, so installation can
+/// refuse a result whose timing, sources or edit changed during the worker render.
+struct RenderSnapshot {
+    project: Project,
+    audio: AudioPool,
+    key: u64,
+    stamp: Option<(u64, u64, u64)>,
+}
+
 /// A finished intermediate file. Its samples can go straight into the audio pool.
 pub struct AraRender {
     track: TrackId,
@@ -47,6 +58,7 @@ pub struct AraRender {
     next: String,
     path: PathBuf,
     data: AudioData,
+    snapshot: Option<RenderSnapshot>,
 }
 
 impl Session {
@@ -441,21 +453,38 @@ impl AraRenderJob {
         (!cancel.load(Ordering::Relaxed)).then_some(AraCache { job: self, samples })
     }
 
-    pub fn render_cached(self, cache: Option<AraCache>, mut progress: impl FnMut(u8)) -> Result<AraRender, String> {
+    pub fn render_cached(self, cache: Option<AraCache>, progress: impl FnMut(u8)) -> Result<AraRender, String> {
+        self.render_cached_cancellable(cache, None, progress)
+    }
+
+    /// [`Self::render_cached`], ending the offline render when `cancel` is set (a project change
+    /// or close during the worker render).
+    pub fn render_cached_cancellable(
+        self,
+        cache: Option<AraCache>,
+        cancel: Option<Arc<AtomicBool>>,
+        mut progress: impl FnMut(u8),
+    ) -> Result<AraRender, String> {
         if self.reader.is_some() {
             return Err("A speculative render cannot be applied directly".into());
+        }
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("The ARA render was cancelled".into());
         }
         let samples = if let Some(cached) = cache.filter(|c| self.same_input(&c.job)) {
             suhina_plugins::trace!("ARA stage cache hit");
             progress(100);
             cached.samples
         } else {
-            self.process(None, |n| {
+            self.process(cancel.clone(), |n| {
                 progress(n);
-                true
+                !cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
             })?
         };
-        self.save(samples)
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("The ARA render was cancelled".into());
+        }
+        self.save(samples, cancel.as_deref())
     }
 
     fn process(&self, cancel: Option<Arc<AtomicBool>>, progress: impl FnMut(u8) -> bool) -> Result<Vec<f32>, String> {
@@ -533,22 +562,242 @@ impl AraRenderJob {
         Ok(samples)
     }
 
-    fn save(self, samples: Vec<f32>) -> Result<AraRender, String> {
-        std::fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
-        let path = crate::editing::free_path(&self.folder, &format!("ARA clip {}", self.clip.id.0))
+    fn save(self, samples: Vec<f32>, cancel: Option<&AtomicBool>) -> Result<AraRender, String> {
+        let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+        if cancelled() {
+            return Err("The ARA render was cancelled".into());
+        }
+        let AraRenderJob { project, audio, key, stamp, folder, rate, track, clip, host, next, .. } = self;
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let path = crate::editing::free_path(&folder, &format!("ARA clip {}", clip.id.0))
             .map_err(|e| e.message().to_owned())?;
+        if cancelled() {
+            return Err("The ARA render was cancelled".into());
+        }
         use suhina_media::write::{AudioFileSpec, WriteMode, write_audio_file};
-        write_audio_file(&path, &samples, &AudioFileSpec::float_wav(self.rate), WriteMode::Export { overwrite: false })
+        write_audio_file(&path, &samples, &AudioFileSpec::float_wav(rate), WriteMode::Export { overwrite: false })
             .map_err(|e| e.to_string())?;
         Ok(AraRender {
-            track: self.track,
-            clip: self.clip,
-            host: self.host,
-            next: self.next,
+            track,
+            clip,
+            host,
+            next,
             path,
-            data: AudioData { sample_rate: self.rate, channels: 2, samples },
+            data: AudioData { sample_rate: rate, channels: 2, samples },
+            snapshot: Some(RenderSnapshot { project, audio, key, stamp }),
         })
     }
+}
+
+/// The part of `curve` between two time fractions `from..to` of its segment, or a straight line
+/// when the curve cannot be split that way; the levels at the ends stay those the envelope has.
+fn curve_part(curve: suhina_model::automation::Curve, from: f64, to: f64) -> suhina_model::automation::Curve {
+    let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
+    if to <= from {
+        return suhina_model::automation::Curve::STRAIGHT;
+    }
+    if from <= 1e-12 && to >= 1.0 - 1e-12 {
+        return curve;
+    }
+    let mut curve = curve;
+    let mut from = from;
+    if to < 1.0 - 1e-12 {
+        let Some(split) = curve.split(to) else { return suhina_model::automation::Curve::STRAIGHT };
+        curve = split.before;
+        from = if to > 0.0 { from / to } else { 0.0 };
+    }
+    if from > 1e-12 {
+        let Some(split) = curve.split(from) else { return suhina_model::automation::Curve::STRAIGHT };
+        curve = split.after;
+    }
+    curve
+}
+
+/// The curve between two beats of the envelope `points`, whose values at the ends are the
+/// envelope's own.
+fn curve_between(points: &[GainPoint], from: (f64, f64), to: (f64, f64)) -> suhina_model::automation::Curve {
+    if (from.1 - to.1).abs() < 1e-12 {
+        return suhina_model::automation::Curve::STRAIGHT;
+    }
+    let (a, b) = (from.0, to.0);
+    let index = points.partition_point(|p| p.beat <= a);
+    let prev = index.checked_sub(1).and_then(|i| points.get(i));
+    let next = points.get(index);
+    (|| {
+        let (prev, next) = (prev?, next?);
+        if next.beat <= prev.beat || a < prev.beat - 1e-12 || b > next.beat + 1e-12 {
+            return None;
+        }
+        let span = next.beat - prev.beat;
+        let ta = ((a - prev.beat) / span).clamp(0.0, 1.0);
+        let tb = ((b - prev.beat) / span).clamp(0.0, 1.0);
+        Some(curve_part(prev.curve, ta, tb))
+    })()
+    .unwrap_or(suhina_model::automation::Curve::STRAIGHT)
+}
+
+/// The envelope `points` over the beat span `from..to`, with boundary points at both ends and
+/// every original point inside kept.
+fn envelope_slice(points: &[GainPoint], from: f64, to: f64) -> Vec<GainPoint> {
+    if !from.is_finite() || !to.is_finite() || to <= from {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(points.len() + 2);
+    out.push(GainPoint {
+        beat: from,
+        db: envelope_db_at(points, from),
+        curve: suhina_model::automation::Curve::STRAIGHT,
+    });
+    for point in points.iter().filter(|p| p.beat > from && p.beat < to) {
+        out.push(*point);
+    }
+    out.push(GainPoint { beat: to, db: envelope_db_at(points, to), curve: suhina_model::automation::Curve::STRAIGHT });
+    for index in 0..out.len().saturating_sub(1) {
+        let Some(&a) = out.get(index) else { continue };
+        let Some(&b) = out.get(index + 1) else { continue };
+        let curve = curve_between(points, (a.beat, a.db), (b.beat, b.db));
+        if let Some(slot) = out.get_mut(index) {
+            slot.curve = curve;
+        }
+    }
+    out
+}
+
+/// The gain envelope a fresh print needs: the WAV starts at the clip's old play position, so its
+/// content beats run from 0 with no loop. The old envelope's levels at every time since the clip
+/// start are kept, including every pass through a loop.
+fn rebase_envelope(clip: &Clip) -> Vec<GainPoint> {
+    let points = clip.audio.envelope_points();
+    if points.is_empty() {
+        return points;
+    }
+    let new_rate = {
+        let rate = 2f64.powf(clip.audio.transpose / 12.0);
+        if rate.is_finite() && rate > 0.0 { rate } else { 1.0 }
+    };
+    let old_rate = if clip.audio.warped { 1.0 } else { new_rate };
+    let ratio = old_rate / new_rate;
+    if !(ratio.is_finite() && ratio > 0.0) {
+        return points;
+    }
+    let loop_range = clip
+        .loop_range
+        .filter(|r| r.start.is_finite() && r.end.is_finite() && r.end > r.start)
+        .map(|r| (r.start, r.end));
+    let old_offset = match loop_range {
+        Some((start, end)) if clip.offset >= end => start,
+        _ => clip.offset,
+    };
+    let Some((start, end)) = loop_range else {
+        return points.into_iter().map(|p| GainPoint { beat: (p.beat - old_offset) / ratio, ..p }).collect();
+    };
+    let max_beat = clip.length * new_rate;
+    let mut out: Vec<GainPoint> = Vec::new();
+    let mut z0 = 0.0f64;
+    let mut old_start = old_offset;
+    while z0 < max_beat - 1e-9 && out.len() < suhina_model::MAX_GAIN_POINTS {
+        if old_start >= end {
+            old_start = start;
+            if old_start >= end {
+                break;
+            }
+        }
+        let span = (end - old_start) / ratio;
+        if !span.is_finite() || span <= 1e-9 {
+            break;
+        }
+        let z1 = (z0 + span).min(max_beat);
+        let old_end = old_start + (z1 - z0) * ratio;
+        let slice = envelope_slice(&points, old_start, old_end.min(end));
+        for point in slice {
+            if out.len() >= suhina_model::MAX_GAIN_POINTS {
+                break;
+            }
+            out.push(GainPoint { beat: z0 + (point.beat - old_start) / ratio, db: point.db, curve: point.curve });
+        }
+        z0 = z1;
+        old_start = start;
+    }
+    out
+}
+
+/// `clip.renderAra {clips, device?, plugin?}`: render one clip's selected ARA stage now, on the
+/// calling thread, for a script, CLI or MCP caller; the window's own path keeps its background
+/// progress display and uses the same render and install code.
+pub(crate) fn render_ara_command(
+    session: &mut Session,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, CommandError> {
+    let clips = crate::commands::clip_list(&session.project, params)?;
+    let &[(track, index)] = clips.as_slice() else { return Err("Select one clip to render".into()) };
+    let clip = session
+        .project
+        .arrangement
+        .lanes
+        .iter()
+        .find(|l| l.track == Some(track))
+        .and_then(|l| l.clips.get(index))
+        .ok_or("the clip is missing")?;
+    let clip_id = clip.id;
+    let device = match crate::commands::Args::new(params).value("device") {
+        None => None,
+        Some(value) => {
+            Some(value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("device must be a whole number")?)
+        }
+    };
+    let next = crate::commands::Args::new(params).raw_str("plugin").map(str::to_string);
+    let answer = session.read_ara_editor(track, clip_id, device)?.ok_or("The ARA editor is busy; try again")?;
+    let capture = answer
+        .recv()
+        .map_err(|_| CommandError::new("The ARA editor did not give its edit; try again".into()))?
+        .ok_or("The ARA editor did not give its edit; try again")?;
+    let next_spec = next.clone().unwrap_or_default();
+    let job = session.prepare_ara_render(track, clip_id, device, next_spec.clone(), capture)?;
+    let render = job.render().map_err(CommandError::new)?;
+    let mut action = serde_json::json!({"clips": [{"clip": clip_id.0}], "on": true});
+    if let Some(spec) = next {
+        action["plugin"] = serde_json::json!(spec);
+    }
+    session.pending_ara_render = Some(render);
+    let result = crate::clip_ara::set_ara(session, &action);
+    session.pending_ara_render = None;
+    let result = result?;
+    Ok(serde_json::json!({"rendered": true, "clip": clip_id.0, "result": result}))
+}
+
+/// `clip.listenAra {clips, device?, on?}`: preview a rendered stage live, or end the preview
+/// (`on: false`), through the engine's player rather than a window-only action.
+pub(crate) fn listen_ara_command(
+    session: &mut Session,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, CommandError> {
+    let on = match crate::commands::Args::new(params).value("on") {
+        None => true,
+        Some(value) => value.as_bool().ok_or("on must be true or false")?,
+    };
+    if !on {
+        session.listen_ara(None)?;
+        return Ok(serde_json::json!({"listening": false}));
+    }
+    // A transport command: without an audio engine it refuses before looking at the clip.
+    session.player_mut()?;
+    let clips = crate::commands::clip_list(&session.project, params)?;
+    let &[(track, index)] = clips.as_slice() else { return Err("Select one clip to listen to".into()) };
+    let clip = session
+        .project
+        .arrangement
+        .lanes
+        .iter()
+        .find(|l| l.track == Some(track))
+        .and_then(|l| l.clips.get(index))
+        .ok_or("the clip is missing")?;
+    let clip_id = clip.id;
+    let device = match crate::commands::Args::new(params).value("device") {
+        None => session.clip_ara_device(track, clip_id).ok_or("the clip has no ARA editor")?,
+        Some(value) => value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("device must be a whole number")?,
+    };
+    session.listen_ara(Some((track, clip_id, device)))?;
+    Ok(serde_json::json!({"listening": true, "clip": clip_id.0, "device": device}))
 }
 
 impl Projects {
@@ -573,11 +822,39 @@ impl AraRender {
         wanted: Option<&str>,
     ) -> Result<(), CommandError> {
         let [(track, index)] = clips else { return Err("Select one clip to render".into()) };
-        let p = &mut session.project;
-        let current = p.arrangement.lanes.iter().find(|l| l.track == Some(*track)).and_then(|l| l.clips.get(*index));
-        if *track != self.track || current != Some(&self.clip) || wanted.unwrap_or_default() != self.next {
-            return Err("The clip changed during the ARA render. Render it again".into());
+        {
+            let p = &session.project;
+            let current =
+                p.arrangement.lanes.iter().find(|l| l.track == Some(*track)).and_then(|l| l.clips.get(*index));
+            if *track != self.track || current != Some(&self.clip) || wanted.unwrap_or_default() != self.next {
+                return Err("The clip changed during the ARA render. Render it again".into());
+            }
+            if let Some(snapshot) = &self.snapshot {
+                if p.transport != snapshot.project.transport {
+                    return Err(
+                        "The project tempo or time signature changed during the ARA render. Render it again".into()
+                    );
+                }
+                if session.plugins.ara_stamp(snapshot.key) != snapshot.stamp {
+                    return Err("The ARA editor changed during the render. Render it again".into());
+                }
+                let at = |project: &Project| {
+                    project
+                        .channel_of_track(self.track)
+                        .and_then(|channel| channel.devices.iter().position(|device| device.id == self.host))
+                };
+                let (Some(before_at), Some(now_at)) = (at(&snapshot.project), at(p)) else {
+                    return Err("The ARA editor changed during the render. Render it again".into());
+                };
+                let before = crate::ara::Layout::of(&snapshot.project, &snapshot.audio, self.track, before_at);
+                let now = crate::ara::Layout::of(p, session.audio(), self.track, now_at);
+                if before != now || !before.same_sources(&snapshot.audio, session.audio()) {
+                    return Err("The clip's source or timing changed during the ARA render. Render it again".into());
+                }
+            }
         }
+        let envelope = rebase_envelope(&self.clip);
+        let p = &mut session.project;
         let key = crate::files::absolute(&self.path).display().to_string();
         let region = AudioRegion {
             file: key.clone(),
@@ -597,6 +874,7 @@ impl AraRender {
             }
             let target = p.contents.iter_mut().find(|c| c.id == output).ok_or("Missing intermediate source")?;
             target.lanes = vec![ContentLane { target: None, data: LaneData::Audio(region) }].into();
+            crate::ara::mark_render_content(target);
             let clip = p.clip_mut(self.clip.id).ok_or("Missing clip")?;
             for (index, stage) in clip.audio.ara_stages.iter_mut().enumerate().skip(at) {
                 stage.stale = index > at;
@@ -611,6 +889,7 @@ impl AraRender {
         content.linked = false;
         content.length = self.clip.length;
         content.lanes = vec![ContentLane { target: None, data: LaneData::Audio(region) }].into();
+        crate::ara::mark_render_content(&mut content);
         let passes = crate::ara::source_passes(&self.clip, p.transport.tempo_bpm);
         let clip = p.clip_mut(self.clip.id).ok_or("Missing clip")?;
         clip.audio.ara_stages.push(suhina_model::AraStage {
@@ -626,6 +905,7 @@ impl AraRender {
         clip.audio.warped = false;
         clip.audio.warp_markers.clear();
         clip.audio.tempo_source = None;
+        clip.audio.gain_envelope = envelope;
         p.contents.push(content);
         session.add_audio(key, self.data);
         Ok(())

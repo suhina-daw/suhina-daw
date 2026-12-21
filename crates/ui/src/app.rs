@@ -157,6 +157,7 @@ enum AraWork {
 
 struct RenderingAra {
     progress: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     source: String,
     destination: Option<String>,
     project: ProjectId,
@@ -1224,6 +1225,8 @@ impl App {
     /// Opens `session` in a new tab or in place of the active project, and makes it active.
     /// Returns its id, or `None` when no more projects can be open (the status bar says why).
     pub fn open_project(&mut self, session: Session, warnings: &[String], how: OpenAs) -> Option<ProjectId> {
+        // A render belongs to the project being replaced; let it stop before its folder goes.
+        self.cancel_ara_render();
         let mut replaced = None;
         if how == OpenAs::Replace
             && let Some(active) = self.projects.active()
@@ -1523,6 +1526,7 @@ impl App {
     /// Every project was answered for: their backups are written, and they are let go of while
     /// the window says so ([`closing_dialog`]); it closes once they are, or after [`QUIT_WAIT`].
     fn start_quitting(&mut self, ctx: &egui::Context) {
+        self.cancel_ara_render();
         // A DAWproject copy already being packaged finishes before the process goes; its
         // temporary file is renamed whole or not at all.
         if let Some(worker) = self.save_worker.take() {
@@ -3527,6 +3531,13 @@ impl App {
             if let Err(e) = self.projects.execute(action.id, &action.params) {
                 self.status = Status::Error(e.message().to_owned());
             }
+            // A switch or close leaves the render's project in the background; stop it rather
+            // than let it finish into the new project's status or write after a close.
+            if self.rendering_ara.as_ref().is_some_and(|job| {
+                self.projects.active() != Some(job.project) || self.projects.get(job.project).is_none()
+            }) {
+                self.cancel_ara_render();
+            }
             return;
         }
         // Playing stops a sample previewing in the browser: the two would play over each other.
@@ -4602,20 +4613,26 @@ impl App {
                     (Some(_), View::Arrangement) => {
                         // The installed plug-ins that edit clips: an audio clip's menu offers
                         // to open it in each (ADR 0033 › Amendment: several ARA plug-ins on a
-                        // track).
-                        self.arrangement.ara_plugins = self.session().map_or_else(Vec::new, Session::ara_plugins);
+                        // track). Kept until the catalog or project changes.
+                        let ara_menu_key = self.session().map(|s| (s.ara_plugins_revision(), s.change_count()));
+                        if self.arrangement.ara_menu_key != ara_menu_key {
+                            self.arrangement.ara_plugins = self.session().map_or_else(Vec::new, Session::ara_plugins);
+                            self.arrangement.ara_in_use.clear();
+                            if let Some(session) = self.projects.active().and_then(|id| self.projects.get(id)) {
+                                for track in &session.project().tracks {
+                                    for device in session.project().clip_hosts(track.id) {
+                                        if let Some(spec) = session.device_spec(track.id, device) {
+                                            self.arrangement.ara_in_use.push((track.id, spec));
+                                        }
+                                    }
+                                }
+                            }
+                            self.arrangement.ara_menu_key = ara_menu_key;
+                        }
                         // What the plug-ins on tracks with open lanes listed, for the lanes'
                         // parameter chooser (#1205); read before the session is borrowed.
                         let plugin_lists = self.plugin_lists_for_lanes();
                         if let Some(session) = self.projects.active().and_then(|id| self.projects.get(id)) {
-                            self.arrangement.ara_in_use.clear();
-                            for track in &session.project().tracks {
-                                for device in session.project().clip_hosts(track.id) {
-                                    if let Some(spec) = session.device_spec(track.id, device) {
-                                        self.arrangement.ara_in_use.push((track.id, spec));
-                                    }
-                                }
-                            }
                             self.arrangement.stack_audio = self.settings.sample_stacking;
                             self.arrangement.stack_midi = self.settings.midi_stacking;
                             self.arrangement.double_click_does_nothing = !self.settings.view.double_click_clip;
@@ -4693,21 +4710,31 @@ impl App {
                             self.frame_trace.mark("lane values");
                             for lane in &mut timeline.lanes {
                                 lane.frozen = session.freeze_state(lane.track);
-                                let track = lane.track;
-                                for clip in &mut lane.clips {
-                                    clip.ara_spec = session.project().clip(clip.id).and_then(|c| {
-                                        let at = session.project().clip_host_of(track, c).or_else(|| {
-                                            let last = c.audio.ara_stages.last()?;
-                                            session
-                                                .project()
-                                                .channel_of_track(track)?
-                                                .devices
-                                                .iter()
-                                                .position(|d| d.clip_host && d.id == last.host)
-                                        })?;
-                                        session.device_spec(track, at)
-                                    });
+                            }
+                            let plugin_revision = session.ara_plugins_revision();
+                            if rebuilt || timeline.ara_specs_revision != Some(plugin_revision) {
+                                let clips: std::collections::HashMap<_, _> = session
+                                    .project()
+                                    .arrangement
+                                    .lanes
+                                    .iter()
+                                    .flat_map(|lane| &lane.clips)
+                                    .map(|clip| (clip.id, clip))
+                                    .collect();
+                                for lane in &mut timeline.lanes {
+                                    let track = lane.track;
+                                    for clip in &mut lane.clips {
+                                        clip.ara_spec = clips.get(&clip.id).and_then(|c| {
+                                            let at = crate::arrangement::timeline::ara_host_index(
+                                                session.project(),
+                                                track,
+                                                c,
+                                            )?;
+                                            session.device_spec(track, at)
+                                        });
+                                    }
                                 }
+                                timeline.ara_specs_revision = Some(plugin_revision);
                             }
                             timeline.recording_spans = session.arrangement_recording_spans();
                             timeline.midi_ports = self.projects.midi_ports().to_vec();

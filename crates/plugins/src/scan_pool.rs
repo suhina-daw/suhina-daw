@@ -150,7 +150,20 @@ impl Worker {
         }
         let deadline = Instant::now() + timeout;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
+            // A plug-in that keeps printing lines would otherwise keep the receive loop in the
+            // `Ok` arm forever, never seeing Stop or the timeout.
+            if progress.stopped() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return Err(STOPPED.into());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return Err(hung_message(timeout));
+            }
+            let left = deadline.saturating_duration_since(now);
             match self.lines.recv_timeout(left.min(STOP_CHECK)) {
                 Ok(line) => {
                     let Some(answer) = scan_answer_in(&line) else { continue };
@@ -159,17 +172,7 @@ impl Worker {
                         return Ok(parse_scan(&value, file));
                     }
                 }
-                Err(RecvTimeoutError::Timeout) if progress.stopped() => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    return Err(STOPPED.into());
-                }
-                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
-                Err(RecvTimeoutError::Timeout) => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    return Err(hung_message(timeout));
-                }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err(self.ended("crashed while loading")),
             }
         }
@@ -237,6 +240,10 @@ fn scan_pass(
                         return;
                     }
                     let Some(index) = queue.lock().ok().and_then(|mut q| q.pop_front()) else { return };
+                    // Stop may have arrived between the check above and taking this file.
+                    if progress.stopped() {
+                        return;
+                    }
                     let Some(file) = files.get(index) else { continue };
                     progress.started(Path::new(file), retry);
                     let scanned = if file.contains('\n') {
@@ -308,12 +315,17 @@ pub(crate) fn scan_files_with_progress(
     // A first failure the stopped scan did not read again stays unread: its first result was
     // not final ([`ScanProgress::finished`]), and the next scan reads it.
     let second = scan_pass(host, &again, 1, timeout, progress, true);
+    let mut retried = Vec::new();
     for (&index, scanned) in failed.iter().zip(second) {
+        // Stopped before or during the retry: the file was not read twice.
+        if scanned.is_some() {
+            retried.push(index);
+        }
         if let Some(slot) = results.get_mut(index) {
             *slot = scanned;
         }
     }
-    (results, failed)
+    (results, retried)
 }
 
 /// `normal`, or [`SHELL_TIMEOUT`] for a shell.
@@ -338,6 +350,19 @@ mod tests {
     #[test]
     fn stopping_ends_a_read_in_progress() {
         let mut worker = Worker::spawn(Command::new("sort")).unwrap_or_else(|e| panic!("{e}"));
+        let progress = ScanProgress::default();
+        progress.stop();
+        assert_eq!(worker.read("x", Duration::from_secs(3600), &progress), Err(STOPPED.to_string()));
+    }
+
+    /// A worker that keeps printing lines still notices Stop (and its deadline) instead of
+    /// staying in the receive loop forever.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_ends_a_noisy_worker() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "while :; do echo noisy; done"]);
+        let mut worker = Worker::spawn(command).unwrap_or_else(|e| panic!("{e}"));
         let progress = ScanProgress::default();
         progress.stop();
         assert_eq!(worker.read("x", Duration::from_secs(3600), &progress), Err(STOPPED.to_string()));

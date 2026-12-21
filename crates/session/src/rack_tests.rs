@@ -332,6 +332,39 @@ fn a_plug_in_restarted_with_its_state_waits_for_a_lent_control_half() {
     assert!(!rack.instances.contains_key(&2) && !rack.rebinding.contains(&2));
 }
 
+/// Replacing the catalog environment marks the ARA plug-in menu cache stale; the same
+/// environment does not.
+#[test]
+fn replacing_the_catalog_environment_advances_the_ara_plugins_revision() {
+    let mut rack = Rack::default();
+    let start = rack.ara_plugins_revision();
+    let env = std::sync::Arc::new(PluginEnv::new(Catalog::new(), PathBuf::from("host")));
+    rack.set_env(env.clone());
+    let after = rack.ara_plugins_revision();
+    assert_ne!(after, start);
+    rack.set_env(env);
+    assert_eq!(rack.ara_plugins_revision(), after);
+}
+
+/// A save during a restart reads the last state the removed instance had; the stop worker's
+/// newer answer replaces it when it comes.
+#[test]
+fn restarting_keeps_the_last_read_state_until_the_stop_answers() {
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    let before = SavedState::from(vec![1, 2]);
+    instance.last_state = Some(before.clone());
+    rack.instances.insert(1, instance);
+    rack.restart_with_state(1);
+    assert_eq!(rack.known_states().get(&1), Some(&before));
+    let after = SavedState::from(vec![3, 4]);
+    rack.returned_sender
+        .send(Returned { key: 1, generation: 0, control: None, done: Done::Stopped(Some(after.clone())) })
+        .unwrap();
+    rack.take_returned(&mut Vec::new());
+    assert_eq!(rack.kept.get(&1), Some(&after), "the stop's newer state wins");
+}
+
 #[test]
 fn a_failed_listing_is_tried_again_as_seldom_as_a_good_one() {
     let now = Instant::now();

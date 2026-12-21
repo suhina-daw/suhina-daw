@@ -475,6 +475,7 @@ impl Shared {
             let Some(index) = self.source_ids.iter().position(|id| id == &described.id) else { continue };
             let source = self.host.sources.get(index).ok_or("Missing ARA render source")?;
             let reference = *self.sources.get(index).ok_or("Missing ARA source reference")?;
+            let key = std::ptr::from_ref::<Source>(source) as usize;
             let replacement = {
                 let old = source.audio.read().map_err(|_| "The ARA source is unavailable")?;
                 if old.address() == described.address {
@@ -507,6 +508,12 @@ impl Shared {
             // SAFETY: the same live source, access suspended above; its readers see the new
             // mapping when access resumes.
             unsafe { enable(dc.reference, reference, 1) };
+            // The samples behind this source changed: ask for its analysis again and clear the
+            // progress it had, as for an archive restored over an earlier analysis.
+            self.analysis_asked.borrow_mut().retain(|asked| *asked != reference);
+            if let Ok(mut analysis) = self.host.analysis.lock() {
+                analysis.retain(|(source, _, _)| *source != key);
+            }
         }
         if self.host.set_context(document)
             && !self.context.is_null()

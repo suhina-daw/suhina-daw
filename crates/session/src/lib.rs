@@ -1531,25 +1531,22 @@ impl Session {
         Some((chosen.name.clone(), chosen.spec()))
     }
 
+    /// Changes whenever the plug-in catalog or the plug-ins found to edit clips changes.
+    pub fn ara_plugins_revision(&self) -> u64 {
+        self.plugins.ara_plugins_revision()
+    }
+
     /// The installed plug-ins that edit clips (ARA), by name and spec, as a clip's menu lists them
     /// (ADR 0033 › Amendment: several ARA plug-ins on a track): the ones the scan marked and the
     /// ones a host found to, by name; when there are none, [`Session::ara_plugin`]'s Melodyne.
     /// Plug-ins of the same display name carry their format and vendor to tell them apart.
     pub fn ara_plugins(&self) -> Vec<(String, String)> {
         let Some(env) = self.plugins.env() else { return Vec::new() };
-        let mut found: Vec<(String, String, String, String, Option<String>)> = env
+        let mut found: Vec<(String, String, String, String, Option<std::path::PathBuf>)> = env
             .catalog
             .plugins()
             .filter(|p| p.ara || self.plugins.found_to_edit_clips(&p.spec()))
-            .map(|p| {
-                (
-                    p.name.clone(),
-                    p.spec(),
-                    p.format().to_uppercase(),
-                    p.vendor.clone(),
-                    Some(p.path.display().to_string()),
-                )
-            })
+            .map(|p| (p.name.clone(), p.spec(), p.format().to_uppercase(), p.vendor.clone(), Some(p.path.clone())))
             .collect();
         if found.is_empty()
             && let Some((name, spec)) = self.ara_plugin()
@@ -1561,7 +1558,7 @@ impl Session {
             let vendor = plugin.map(|p| p.vendor.clone()).unwrap_or_default();
             found.push((name, spec, format, vendor, None));
         }
-        found.sort_by(|a, b| (a.0.to_lowercase(), &a.1).cmp(&(b.0.to_lowercase(), &b.1)));
+        found.sort_by_cached_key(|(name, spec, ..)| (name.to_lowercase(), spec.clone()));
         found.dedup_by(|a, b| a.1 == b.1);
         let mut counts = std::collections::HashMap::new();
         for (name, ..) in &found {
@@ -1577,11 +1574,14 @@ impl Session {
                     if !seen.insert(label.clone()) {
                         let file = path
                             .as_deref()
-                            .and_then(|path| std::path::Path::new(path).file_name())
+                            .and_then(std::path::Path::file_name)
                             .and_then(|name| name.to_str())
-                            .unwrap_or(&spec);
+                            .unwrap_or(spec.as_str());
                         label = format!("{name} ({detail} · {file})");
-                        seen.insert(label.clone());
+                        if !seen.insert(label.clone()) {
+                            label = format!("{name} ({detail} · {spec})");
+                            seen.insert(label.clone());
+                        }
                     }
                     label
                 } else {

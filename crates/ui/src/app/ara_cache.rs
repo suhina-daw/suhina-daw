@@ -41,7 +41,6 @@ pub(super) struct Cache {
     since: Option<Instant>,
     work: Option<Work>,
     outdated: bool,
-    retiring: Option<Work>,
 }
 
 impl Cache {
@@ -51,7 +50,6 @@ impl Cache {
         });
         if let Some(work) = self.work.take() {
             work.cancel.store(true, Ordering::Relaxed);
-            self.retiring = Some(work);
         }
         self.target = target;
         self.since = target.map(|_| now);
@@ -124,13 +122,6 @@ impl App {
         let cache = &mut self.ara_cache;
         if cache.target != target {
             cache.reset(target, now);
-        }
-        if let Some(work) = &cache.retiring {
-            if matches!(work.result.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-                ctx.request_repaint_after(Duration::from_millis(100));
-                return;
-            }
-            cache.retiring = None;
         }
         let Some(t) = target else { return };
         if let Some(work) = &cache.work {

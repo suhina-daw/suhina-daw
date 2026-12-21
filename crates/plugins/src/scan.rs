@@ -163,7 +163,8 @@ const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 /// The saved catalog's format. A catalog saved in another one is dropped and everything is read
 /// again, except one saved in 2 or 3, which is read (2: plug-ins list what they replace; 3: entries
 /// keep when they were last read, and a file that holds no plug-ins is kept as such; 4: a VST3
-/// plug-in says whether it supports ARA, so the VST3 files of an older catalog are read again).
+/// plug-in says whether it supports ARA, so the VST3 files of an older catalog are read again;
+/// 5: ambiguous ARA marks from 4 are cleared and those VST3 files are read again).
 const CATALOG_VERSION: u64 = 5;
 /// How often a later scan tries again a file that hung: a hang costs its whole timeout each
 /// time, so a plug-in that always hangs slows down one scan a day, not every scan.
@@ -638,12 +639,21 @@ pub fn scan_file(host: &Path, file: &str, timeout: Duration) -> Scanned {
     }
 }
 
-/// The Audio Units macOS has registered, read with `suhina-plugin-host --scan-au`. Each one
+/// Reads the Audio Units macOS has registered with `suhina-plugin-host --scan-au`. Each one
 /// gets an `au:<type>/<subtype>/<manufacturer>` entry of its own (an `au3:` one for AUv3), so
-/// the manager can scan one again and a project keeps the component it names. An answer that is missing or cannot be
-/// read leaves the catalog as it was: a later scan asks again.
+/// the manager can scan one again and a project keeps the component it names. Stops the child
+/// when `progress` is stopped. `Err(())` means the scan was stopped (the catalog keeps what it
+/// knew); `Ok(None)` an answer that is missing or cannot be read leaves the catalog as it was: a
+/// later scan asks again.
 #[cfg(target_os = "macos")]
-fn scan_audio_units(host: &Path, timeout: Duration) -> Option<Vec<Entry>> {
+fn scan_audio_units_cancellable(
+    host: &Path,
+    timeout: Duration,
+    progress: Option<&ScanProgress>,
+) -> Result<Option<Vec<Entry>>, ()> {
+    if progress.is_some_and(ScanProgress::stopped) {
+        return Err(());
+    }
     let child = crate::host_command(host)
         .arg("--scan-au")
         .stdin(Stdio::null())
@@ -652,7 +662,7 @@ fn scan_audio_units(host: &Path, timeout: Duration) -> Option<Vec<Entry>> {
         .spawn();
     let mut child = match child {
         Ok(child) => child,
-        Err(_) => return None,
+        Err(_) => return Ok(None),
     };
     let reader = child.stdout.take().map(|stdout| {
         std::thread::spawn(move || {
@@ -663,6 +673,11 @@ fn scan_audio_units(host: &Path, timeout: Duration) -> Option<Vec<Entry>> {
     });
     let deadline = Instant::now() + timeout;
     let status = loop {
+        if progress.is_some_and(ScanProgress::stopped) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(());
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
@@ -674,12 +689,15 @@ fn scan_audio_units(host: &Path, timeout: Duration) -> Option<Vec<Entry>> {
         }
     };
     let output = reader.and_then(|r| r.join().ok()).unwrap_or_default();
-    if !status.is_some_and(|status| status.success()) {
-        return None;
+    if progress.is_some_and(ScanProgress::stopped) {
+        return Err(());
     }
-    let value = output.lines().rev().find_map(scan_answer_in)?;
-    let value = serde_json::from_str::<Value>(value).ok()?;
-    Some(audio_unit_entries(&value))
+    if !status.is_some_and(|status| status.success()) {
+        return Ok(None);
+    }
+    let Some(value) = output.lines().rev().find_map(scan_answer_in) else { return Ok(None) };
+    let Some(value) = serde_json::from_str::<Value>(value).ok() else { return Ok(None) };
+    Ok(Some(audio_unit_entries(&value)))
 }
 
 /// The registry scan's JSON as one catalog entry per Audio Unit.
@@ -729,8 +747,12 @@ fn audio_unit_entries(value: &Value) -> Vec<Entry> {
 
 /// Audio Units are a macOS format: elsewhere there is no registry to ask.
 #[cfg(not(target_os = "macos"))]
-fn scan_audio_units(_host: &Path, _timeout: Duration) -> Option<Vec<Entry>> {
-    Some(Vec::new())
+fn scan_audio_units_cancellable(
+    _host: &Path,
+    _timeout: Duration,
+    progress: Option<&ScanProgress>,
+) -> Result<Option<Vec<Entry>>, ()> {
+    if progress.is_some_and(ScanProgress::stopped) { Err(()) } else { Ok(Some(Vec::new())) }
 }
 
 /// Why [`scan_file`] gave up on a file: its process did not answer within `timeout` and was
@@ -1035,8 +1057,10 @@ impl Catalog {
         let now = now();
         let files = find_files_of(folders);
         let mut report = Report::default();
-        // Stopped while the folders were walked: the catalog stays as it was.
+        // Stopped while the folders were walked: the catalog stays as it was, with the number of
+        // files found recorded as not read.
         if progress.stopped() {
+            progress.begin(files.len());
             return report;
         }
         self.entries.retain(|e| {
@@ -1080,23 +1104,39 @@ impl Catalog {
     /// source. When the host does not answer the previous entries stay, and a failed
     /// `au:registry` row says so until the next scan.
     pub fn scan_audio_units(&mut self, host: &Path, timeout: Duration) -> Report {
+        let progress = ScanProgress::default();
+        self.scan_audio_units_with_progress(host, timeout, &progress)
+    }
+
+    /// [`Self::scan_audio_units`], ending the registry query when `progress` is stopped; a stopped
+    /// scan leaves the Audio Unit entries as they were and adds no failure row.
+    pub fn scan_audio_units_with_progress(
+        &mut self,
+        host: &Path,
+        timeout: Duration,
+        progress: &ScanProgress,
+    ) -> Report {
         let mut report = Report::default();
-        if let Some(entries) = scan_audio_units(host, timeout) {
-            self.forget_audio_units();
-            self.take_in(entries, &mut report);
-        } else {
-            let path = PathBuf::from(AU_REGISTRY_PATH);
-            let reason = format!("the Audio Unit registry scan did not answer within {} s", timeout.as_secs());
-            self.entries.retain(|entry| entry.path != path);
-            report.failed.push((path.clone(), reason.clone()));
-            self.entries.push(Entry {
-                path,
-                bundle: None,
-                modified: 0,
-                size: 0,
-                scanned: Scanned::Failed(reason),
-                tried: 0,
-            });
+        match scan_audio_units_cancellable(host, timeout, Some(progress)) {
+            Ok(Some(entries)) => {
+                self.forget_audio_units();
+                self.take_in(entries, &mut report);
+            }
+            Ok(None) => {
+                let path = PathBuf::from(AU_REGISTRY_PATH);
+                let reason = format!("the Audio Unit registry scan did not answer within {} s", timeout.as_secs());
+                self.entries.retain(|entry| entry.path != path);
+                report.failed.push((path.clone(), reason.clone()));
+                self.entries.push(Entry {
+                    path,
+                    bundle: None,
+                    modified: 0,
+                    size: 0,
+                    scanned: Scanned::Failed(reason),
+                    tried: 0,
+                });
+            }
+            Err(()) => {}
         }
         report
     }
@@ -1136,7 +1176,10 @@ impl Catalog {
                 .iter()
                 .any(|entry| is_audio_unit_path(&entry.path) && entry.bundle.as_deref() == Some(file));
         if audio_unit {
-            return Ok(self.scan_audio_units(host, timeout.max(AU_SCAN_TIMEOUT)));
+            if progress.stopped() {
+                return Ok(Report::default());
+            }
+            return Ok(self.scan_audio_units_with_progress(host, timeout.max(AU_SCAN_TIMEOUT), progress));
         }
         if !self.entries.iter().any(|e| e.path == file) {
             return Err(format!("{} is not in the plug-in catalog", file.display()));

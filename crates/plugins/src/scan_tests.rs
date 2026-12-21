@@ -473,5 +473,21 @@ fn a_stopped_rescan_keeps_the_catalog() {
     );
     assert!(report.read.is_empty() && report.removed.is_empty(), "{report:?}");
     assert_eq!(catalog, before);
+    assert_eq!(progress.snapshot().total, 1, "the found file is recorded as not read");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Stop during the Audio Unit registry stage keeps the catalog's units and records no failure.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_stopped_registry_scan_keeps_its_audio_units_and_adds_no_failure() {
+    let mut catalog = Catalog::new();
+    let path = PathBuf::from("au:aufx/lpas/appl");
+    catalog.insert(path.clone(), vec![PluginInfo { path, ..plugin("aufx/lpas/appl") }]);
+    let before = catalog.clone();
+    let progress = ScanProgress::default();
+    progress.stop();
+    let report = catalog.scan_audio_units_with_progress(Path::new("/no/such-host"), Duration::from_secs(1), &progress);
+    assert!(report.failed.is_empty() && report.read.is_empty(), "{report:?}");
+    assert_eq!(catalog, before);
 }

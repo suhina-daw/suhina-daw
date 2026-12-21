@@ -1768,17 +1768,33 @@ fn remove_at(devices: &mut Vec<Device>, path: &[usize]) -> Option<Device> {
     (index < list.len()).then(|| list.remove(index))
 }
 
+/// Drops the printed stages owned by the removed devices from every clip, keeping the printed
+/// WAVs in place: a later refresh can replace a print. The content a removed stage produced is
+/// still marked as a render so a downstream editor keeps its source identity.
+fn scrub_removed_hosts(project: &mut suhina_model::Project, hosts: &[suhina_model::DeviceId]) {
+    let mut outputs: Vec<suhina_model::ContentId> = Vec::new();
+    for clip in project.arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips) {
+        for (at, stage) in clip.audio.ara_stages.iter().enumerate() {
+            if hosts.contains(&stage.host) {
+                let output = clip.audio.ara_stages.get(at + 1).map_or(clip.content, |next| next.input);
+                if !outputs.contains(&output) {
+                    outputs.push(output);
+                }
+            }
+        }
+        clip.audio.ara_stages.retain(|stage| !hosts.contains(&stage.host));
+    }
+    for id in outputs {
+        crate::ara::mark_render_content_id(project, id);
+    }
+}
+
 pub(crate) fn remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let removed = remove_at(&mut channel.devices, &path).ok_or("the device is missing")?;
     let remaining = channel.devices.len();
-    if removed.clip_host {
-        // Keep the printed audio in place. A later refresh can replace that print.
-        for clip in session.project.arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips) {
-            clip.audio.ara_stages.retain(|stage| stage.host != removed.id);
-        }
-    }
+    scrub_removed_hosts(&mut session.project, &[removed.id]);
     Ok(json!({ "removed": removed.name, "devices": remaining }))
 }
 
@@ -1809,9 +1825,18 @@ fn device_list(devices: &[Device], params: &Value) -> Result<Vec<Vec<usize>>, Co
 pub(crate) fn remove_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let channel = device_channel(session, params)?;
     let paths = device_list(&channel.devices, params)?;
-    let removed: Vec<String> =
-        paths.iter().filter_map(|p| remove_at(&mut channel.devices, p)).map(|d| d.name).collect();
-    Ok(json!({ "removed": removed, "devices": channel.devices.len() }))
+    let mut hosts = Vec::new();
+    let removed: Vec<String> = paths
+        .iter()
+        .filter_map(|p| remove_at(&mut channel.devices, p))
+        .map(|d| {
+            hosts.push(d.id);
+            d.name
+        })
+        .collect();
+    let devices = channel.devices.len();
+    scrub_removed_hosts(&mut session.project, &hosts);
+    Ok(json!({ "removed": removed, "devices": devices }))
 }
 
 /// `device.copy {track, devices}`: copies devices, with their parameters, automation and a
@@ -2018,7 +2043,9 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
     };
     let mut at = at;
     let device = channel.devices.get(at).ok_or("the device is missing")?.clone();
-    if device.clip_host == on {
+    // An archive-bound device from before clip hosts is bound although its mark is off: an
+    // explicit `on: false` must still make it an insert (`suhina/araInsert`).
+    if device.clip_host == on && (on || !crate::ara::legacy_archive_bound(&device)) {
         return Ok(json!({ "device": at, "on": on, "changed": false }));
     }
     if on {
@@ -2089,6 +2116,7 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
         .filter(|c| {
             if on {
                 p.clip_host_of(track, c).is_none_or(|host| host == to)
+                    && !c.audio.ara_stages.iter().any(|stage| stage.host == id)
                     && crate::clip_ara::plays_audio(p, track, c.content)
             } else {
                 c.ara == Some(id) || (was_first_host && c.ara == Some(suhina_model::DeviceId::NONE))

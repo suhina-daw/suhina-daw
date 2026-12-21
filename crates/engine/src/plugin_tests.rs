@@ -1735,6 +1735,52 @@ fn a_disabled_clip_host_does_not_hide_the_hosts_after_it() {
     }
 }
 
+/// A clip host's gain and fades follow the source frames its delayed output came from, so a
+/// latency host keeps the whole clip and its envelope in time instead of shifting or cutting it.
+#[test]
+fn a_latency_host_keeps_its_clip_gain_fades_and_tail() {
+    const LATENCY: u32 = 128;
+    let host = Device { clip_host: true, ..plug(vst3()) };
+    let (mut p, pool) = hosted_project(0.5, vec![host], true, false);
+    let clip = &mut p.arrangement.lanes[0].clips[0];
+    clip.fade_in = 0.25;
+    clip.fade_out = 0.25;
+    clip.audio.gain = 0.5;
+    let info = |latency| PluginSlotInfo { latency, ..EFFECT };
+    let reference = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory())
+                .with_plugins(plugins(&p, vec![(Stand::new(Behavior::RenderSpan(0, BEAT)), info(0))])),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![(Stand::new(Behavior::RenderSpan(LATENCY as usize, BEAT + LATENCY as usize)), info(LATENCY))],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let latency = LATENCY as usize;
+    assert!(out[..latency].iter().all(|s| s.abs() < 1e-6), "nothing before the host's latency");
+    for source in [16, BEAT / 4, BEAT / 2, BEAT - 2000, BEAT - 64] {
+        let want = reference[source];
+        let got = out[source + latency];
+        assert!((got - want).abs() < 1e-5, "source {source}: {got} vs {want}");
+    }
+    assert!(reference[BEAT - 64] > 1e-4, "the last latency frames are still audible");
+}
+
 /// Parallel clip hosts do not delay each other's song position, line their outputs and the clips
 /// going past them up to the longest host latency, and report that parallel latency downstream.
 #[test]
@@ -1746,6 +1792,8 @@ fn parallel_clip_hosts_share_one_latency_timeline_and_song_position() {
     let (mut p, pool) = hosted_project(0.5, vec![first, second], true, true);
     p.assign_ids().unwrap();
     p.arrangement.lanes[0].clips[0].ara = Some(p.channels[0].devices[0].id);
+    // A shorter first clip leaves silence before the bypass clip, so its delayed start is visible.
+    p.arrangement.lanes[0].clips[0].length = 0.5;
     // The second clip has no ARA host: it goes past the hosts as the bypass signal.
     let info = |latency| PluginSlotInfo { latency, ..EFFECT };
     let a = Stand::new(Behavior::RenderSpan(SHORT as usize, BEAT + SHORT as usize));

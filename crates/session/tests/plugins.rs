@@ -503,6 +503,40 @@ fn ara_plugin_labels_keep_same_name_editors_apart() {
     assert!(labels.contains(&("Echo (CLAP · Vendor B)".to_owned(), second.spec())), "{labels:?}");
 }
 
+/// Two entries with the same name, format, vendor and file basename still get different menu
+/// labels: the spec is the final discriminator.
+#[test]
+fn ara_plugin_labels_resolve_identical_names_and_files() {
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+    let (_, dir) = projects("ara-label-collision");
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let entry = |folder: &str, id: &str| PluginInfo {
+        path: PathBuf::from(folder).join("Echo.vst3"),
+        id: id.into(),
+        name: "Echo".into(),
+        vendor: "Vendor".into(),
+        version: "1".into(),
+        features: vec!["Fx".into()],
+        replaces: Vec::new(),
+        ara: true,
+    };
+    let first = entry("one", "10112233445566778899AABBCCDDEEFF");
+    let second = entry("two", "20112233445566778899AABBCCDDEEFF");
+    let mut catalog = Catalog::new();
+    catalog.insert(first.path.clone(), vec![first.clone()]);
+    catalog.insert(second.path.clone(), vec![second.clone()]);
+    std::fs::write(settings.join("plugin-catalog.json"), catalog.to_json()).unwrap();
+    let mut p = Projects::with_library(Library::new(Some(settings), dir.join("no-such-host")));
+    let mut session = Session::new(Project::default());
+    session.rack_mut().set_env(p.plugin_env());
+    let labels = session.ara_plugins();
+    assert_eq!(labels.len(), 2);
+    assert_ne!(labels[0].0, labels[1].0, "the labels stay distinct: {labels:?}");
+    assert_eq!(labels[0].1, first.spec());
+    assert_eq!(labels[1].1, second.spec());
+}
+
 #[test]
 fn disabling_one_shell_editor_keeps_its_insert_and_the_other_editor() {
     use suhina_plugins::scan::{Catalog, PluginInfo};

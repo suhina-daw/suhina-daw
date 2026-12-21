@@ -141,7 +141,7 @@ fn with_ara_tabs<'a>(
     }
     let tabs = Rect::from_min_size(area.min, Vec2::new(ARA_TABS_WIDTH, area.height()));
     let rest = Rect::from_min_max(Pos2::new(tabs.right() + 1.0, area.top()), area.max);
-    let key = Id::unique(("ara-tab-shown", chain.track.0));
+    let key = Id::unique(("ara-tab-shown", list_project(ui.ctx()), chain.track.0));
     let mut ara = ara_tab_shown(ui.ctx(), chain.track);
     if let Some(picked) = ara_tabs(ui, painter, tabs, chain.track, ara) {
         ara = picked;
@@ -156,7 +156,13 @@ fn with_ara_tabs<'a>(
 
 /// The layout uses the same tab as the row when deciding whether its height is adjustable.
 pub(crate) fn ara_tab_shown(ctx: &egui::Context, track: TrackId) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(Id::unique(("ara-tab-shown", track.0)))).unwrap_or(false)
+    ctx.data(|d| d.get_temp::<bool>(Id::unique(("ara-tab-shown", list_project(ctx), track.0)))).unwrap_or(false)
+}
+
+/// The project whose detail panels are drawn (0 outside a project): temp state that belongs to a
+/// track is kept apart across projects that reuse the same track id.
+fn list_project(ctx: &egui::Context) -> u32 {
+    ctx.data(|d| d.get_temp::<u32>(list_project_id())).unwrap_or(0)
 }
 
 /// The devices of `chain` in `area`; a frozen track's under a veil that takes every click, with a
@@ -210,7 +216,24 @@ fn chain_panels(
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
     let (area, shown, ara_only) = with_ara_tabs(ui, painter, area, chain);
-    let chain: &Chain = &shown;
+    chain_panels_in(ui, painter, area, &shown, selected, actions, places, ara_only, true)
+}
+
+/// The clipped panels themselves, with the tabs already decided and `ara_only` telling whether
+/// the list shows just the clip hosts (so drops stay after them). `embedded` places an embedded
+/// editor in its panel; the ARA tab's host strip shows the panels above the editor instead.
+#[allow(clippy::too_many_arguments)]
+fn chain_panels_in(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    area: Rect,
+    chain: &Chain,
+    selected: &[(TrackId, DeviceAt)],
+    actions: &mut Vec<Action>,
+    places: &mut Vec<EditorPlace>,
+    ara_only: bool,
+    embedded: bool,
+) -> Picked {
     let host_floor = ara_only.then(|| chain.devices.iter().map(|d| d.index.saturating_add(1)).max().unwrap_or(0));
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet: drop audio effects here", chain.name));
@@ -248,7 +271,11 @@ fn chain_panels(
                 );
             }
             // An editor embedded in the panel is placed for devices on the track itself.
-            let editor = device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top());
+            let editor = if embedded {
+                device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top())
+            } else {
+                None
+            };
             let authored_width = device.graph.as_ref().map_or(DEVICE_WIDTH, |graph| {
                 // The stock controls in columns of a compact panel's width, right of the canvas
                 // when there is one; wider where an `.sd` file places its controls further out.
@@ -362,7 +389,11 @@ fn chain_panels(
     for (device, (width, height, own, _)) in entries.iter().zip(boxes) {
         // A folded device shows no editor: an embedded one is hidden while it is folded.
         let folded = chain.collapsed.contains(&device.id);
-        let editor = device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top() && !folded);
+        let editor = if embedded {
+            device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top() && !folded)
+        } else {
+            None
+        };
         // A panel with its editor embedded takes the area's whole height, and the editor is
         // fitted to it (#689).
         let shown_height = match (editor, own) {
@@ -2027,11 +2058,34 @@ mod styled_gallery;
 #[path = "../../../device-sdk/examples/orbit_filter.rs"]
 mod custom_panel;
 
-/// The Devices view keeps its vertical switch but shares the clip editor's toolbar.
-pub(crate) fn ara_track_area(ui: &mut Ui, chain: &Chain, device: usize, actions: &mut Vec<Action>) -> Rect {
+/// The Devices view keeps its vertical switch but shares the clip editor's toolbar. The ARA tab
+/// shows the track's clip-host panels in a row at the top (with their headers, counts and
+/// controls), then the selected stage's toolbar and editor below. Returns the room left for the
+/// toolbar and editor, and what the host panels picked.
+pub(crate) fn ara_track_area(
+    ui: &mut Ui,
+    chain: &Chain,
+    device: usize,
+    selected: &[(TrackId, DeviceAt)],
+    actions: &mut Vec<Action>,
+    places: &mut Vec<EditorPlace>,
+) -> (Rect, Picked) {
     let area = ui.available_rect_before_wrap();
     let painter = ui.painter_at(area);
-    let (mut rest, _, _) = with_ara_tabs(ui, &painter, area, chain);
+    let (mut rest, shown, ara_only) = with_ara_tabs(ui, &painter, area, chain);
+    let mut picked = Picked::default();
+    if ara_only && !shown.devices.is_empty() {
+        // The host panels are a compact row; their embedded editors stay in the selected
+        // editor's place below (so a panel never places a second native window).
+        let strip = Rect::from_min_max(
+            rest.min,
+            Pos2::new(rest.right(), (rest.top() + device_row_height()).min(rest.bottom())),
+        );
+        if strip.height() > 0.0 {
+            picked = chain_panels_in(ui, &painter, strip, &shown, selected, actions, places, true, false);
+            rest.set_top((strip.bottom() + 1.0).min(rest.bottom()));
+        }
+    }
     if rest.width() > 400.0
         && let Some(host) = chain.hosts.iter().find(|h| h.index == device)
     {
@@ -2051,7 +2105,7 @@ pub(crate) fn ara_track_area(ui: &mut Ui, chain: &Chain, device: usize, actions:
         );
         rest.set_right(button.left());
     }
-    rest
+    (rest, picked)
 }
 
 #[derive(Default)]
@@ -2159,8 +2213,12 @@ pub(crate) fn show_ara_steps(
         limit = listen.left();
     }
     let width = ((limit - area.left() - PAD * 2.0) / steps.len() as f32).clamp(1.0, 198.0);
-    let order_key =
-        Id::unique(("ara-tab-order", track.0, steps.iter().map(|(i, name, _)| (*i, name)).collect::<Vec<_>>()));
+    let order_key = Id::unique((
+        "ara-tab-order",
+        list_project(ui.ctx()),
+        track.0,
+        steps.iter().map(|(i, name, _)| (*i, name)).collect::<Vec<_>>(),
+    ));
     let mut order = ui.data(|d| d.get_temp::<Vec<usize>>(order_key)).unwrap_or_else(|| (0..steps.len()).collect());
     let mut moved = None;
     for (slot, &i) in order.iter().enumerate() {

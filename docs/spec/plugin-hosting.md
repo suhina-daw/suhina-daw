@@ -624,7 +624,7 @@ The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it 
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
 and a file settled as `incompatible` before the 32-bit host was there is read again (and one
 read through it, once it is gone).
-The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
+The catalog (format 5: VST3 ARA marks, the ambiguous ones from format 4 cleared) keeps when each file was last read; a catalog in format 2 is read
 as it is. A failure's reason is kept to its first line (a loader can list every path it
 tried).
 - Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format

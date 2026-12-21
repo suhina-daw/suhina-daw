@@ -782,6 +782,9 @@ pub struct Rack {
     /// [`Rack::take_ara_learned`] for the catalog.
     ara_plugins: std::collections::HashSet<String>,
     ara_learned: Vec<String>,
+    /// Counts changes to the catalog environment and the learned ARA plug-ins, so the window
+    /// can cache [`Session::ara_plugins`] until they change.
+    ara_plugins_revision: u64,
     /// The plug-ins (by spec) `clip.setAra` made a clip host although neither the catalog nor a
     /// host says they support ARA (`Session::ara_plugin`'s Melodyne): their devices keep the mark
     /// until a host answers, by loading one or refusing it ([`crate::clip_ara::drop_false_hosts`]).
@@ -837,6 +840,7 @@ impl Default for Rack {
             ara_plugins: std::collections::HashSet::new(),
             ara_awaited: std::collections::HashSet::new(),
             ara_learned: Vec::new(),
+            ara_plugins_revision: 0,
             carries: Vec::new(),
             next_carry: 0,
             steps_sent: Default::default(),
@@ -854,6 +858,12 @@ impl Rack {
         }
         self.instances.retain(|_, i| !matches!(i.status, PluginStatus::Missing | PluginStatus::Failed(_)));
         self.env = Some(env);
+        self.ara_plugins_revision = self.ara_plugins_revision.wrapping_add(1);
+    }
+
+    /// Changes whenever the catalog environment or the plug-ins known to edit clips changes.
+    pub fn ara_plugins_revision(&self) -> u64 {
+        self.ara_plugins_revision
     }
 
     /// The plug-ins (by spec) found to edit clips over ARA since the last call although the
@@ -1228,6 +1238,10 @@ impl Rack {
     /// editor opens again with it.
     fn restart_with_state(&mut self, key: u64) {
         let Some(instance) = self.instances.remove(&key) else { return };
+        // A save before the stop worker returns must not fall back to an older project state.
+        if let Some(state) = instance.control.as_ref().and_then(Plugin::last_state).or(instance.last_state.as_ref()) {
+            self.kept.insert(key, state.clone());
+        }
         if instance.editor_open {
             self.reopen_after_rebind.insert(key);
         }
@@ -1931,6 +1945,9 @@ impl Rack {
                 && let Some(device) = device
                 && ((instance.ara_layout.is_some()
                     && self.env.as_ref().is_some_and(|env| !env.catalog.ara_enabled(&instance.spec)))
+                    || (crate::ara::legacy_archive_bound(device)
+                        && instance.ara_layout.is_none()
+                        && self.env.as_ref().is_some_and(|env| env.catalog.ara_enabled(&instance.spec)))
                     || ((device.clip_host || device.is_ara_insert())
                         && device.clip_host != instance.ara_layout.is_some()))
             {
@@ -2115,6 +2132,7 @@ impl Rack {
                         && self.ara_plugins.insert(instance.spec.clone())
                     {
                         self.ara_learned.push(instance.spec.clone());
+                        self.ara_plugins_revision = self.ara_plugins_revision.wrapping_add(1);
                     }
                     self.ara_awaited.remove(&instance.spec);
                     // A restarted plug-in has a new instance number: placements go to it, again.

@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use suhina_model::{Clip, ClipContent, Device, TrackId};
+use suhina_model::{Clip, ClipContent, Device, DeviceId, DeviceKind, TrackId};
 
 use crate::notes::NoteClipboard;
 
@@ -26,6 +26,11 @@ pub(crate) struct Clipboards {
     pub(crate) slots: Vec<(usize, usize)>,
     /// Devices copied for `device.paste`, with their state as it was then.
     pub(crate) devices: Vec<Device>,
+    /// The printed stages' input contents for the copied clips, for `clip.paste`.
+    pub(crate) ara_contents: Vec<ClipContent>,
+    /// The ARA plug-in devices the copied clips play through, by id, name and kind, for remapping
+    /// their hosts on another track or project.
+    pub(crate) ara_hosts: Vec<(DeviceId, String, DeviceKind)>,
     /// Notes copied from a MIDI clip, for `note.paste`.
     pub(crate) notes: Option<NoteClipboard>,
     /// Whole tracks copied for `track.paste` (#919).

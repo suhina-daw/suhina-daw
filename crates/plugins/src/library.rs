@@ -636,7 +636,7 @@ impl Library {
             // Stopped: the registry is not asked, and the units stay as the catalog knew them.
         } else if audio_units_on(self.standard, listed_au, au_on) {
             progress.stage(crate::scan::ScanStage::AudioUnits);
-            let au = self.catalog.scan_audio_units(&self.host, AU_SCAN_TIMEOUT);
+            let au = self.catalog.scan_audio_units_with_progress(&self.host, AU_SCAN_TIMEOUT, progress);
             // The registry's own rows count in the report too: its units are what a Mac scan
             // found, and a registry that did not answer is a failure, not a silent empty list.
             report.read.extend(au.read);
