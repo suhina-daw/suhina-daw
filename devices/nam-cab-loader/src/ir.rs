@@ -42,14 +42,23 @@ fn float64_wav(data: &[u8]) -> Result<Option<Float64Wav<'_>>, String> {
     if data.len() < 12 || data.get(..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WAVE") {
         return Ok(None);
     }
+    let Some(riff_size) = le_u32(data, 4) else { return Ok(None) };
+    let Some(riff_end) = (riff_size as usize).checked_add(8) else {
+        return Err("not a wav file (chunk too large)".into());
+    };
+    // Chunks live in the declared RIFF container; bytes after it are not part of the file.
+    let limit = riff_end.min(data.len());
     let mut at = 12usize;
     let mut format: Option<(bool, u16, u32, u16, u16)> = None;
     let mut samples: Option<&[u8]> = None;
-    while at.checked_add(8).is_some_and(|end| end <= data.len()) {
+    while at.checked_add(8).is_some_and(|end| end <= limit) {
         let Some(id) = data.get(at..at + 4) else { break };
         let Some(size) = le_u32(data, at + 4).map(|size| size as usize) else { break };
         let Some(start) = at.checked_add(8) else { break };
         let Some(end) = start.checked_add(size) else { return Err("not a wav file (chunk too large)".into()) };
+        if end > limit {
+            return Ok(None);
+        }
         let Some(chunk) = data.get(start..end) else { return Ok(None) };
         if id == b"fmt " {
             let Some(tag) = le_u16(chunk, 0) else { return Ok(None) };
@@ -73,7 +82,7 @@ fn float64_wav(data: &[u8]) -> Result<Option<Float64Wav<'_>>, String> {
             samples = Some(chunk);
         }
         let Some(next) = end.checked_add(size & 1) else { break };
-        if next > data.len() {
+        if next > limit {
             break;
         }
         at = next;

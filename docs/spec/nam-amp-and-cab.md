@@ -170,7 +170,8 @@ which run hostile parameter values, hostile buffers, every block size and 8…38
   `suhina-device-nam-amp-modeler::model` reads and parses `.nam` files (`serde_json` on capped
   bytes; the parse and the running model's construction are off the audio thread), and
   `suhina-device-nam-cab-loader::ir` reads and decodes `.wav` IRs (hound, as the audio pool's
-  wav path does). File sizes are capped: a `.nam` at 256 MiB and a `.wav` at 64 MiB are the
+  wav path does, with its own reader for 64-bit float files that hound does not decode). File
+  sizes are capped: a `.nam` at 256 MiB and a `.wav` at 64 MiB are the
   largest read; larger, unreadable, malformed or unsupported files fail with a message that
   names what went wrong. A `.wav` IR is read as 16/24/32-bit PCM or 32/64-bit float with one or
   two channels and a sample rate in Suhina's 8–384 kHz range; a file outside those limits is

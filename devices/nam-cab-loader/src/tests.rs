@@ -290,6 +290,58 @@ fn a_64_bit_float_ir_decodes_for_both_float_headers() {
 }
 
 #[test]
+fn a_malformed_64_bit_float_ir_is_refused() {
+    for extensible in [false, true] {
+        let fmt_len = if extensible { 40u32 } else { 16 };
+        // A data chunk outside the declared RIFF container.
+        let mut wav = float64_wav(48_000, &[0.5, -0.25], extensible);
+        wav[4..8].copy_from_slice(&(12 + fmt_len).to_le_bytes());
+        let error = super::ir::read_bytes(&wav, 48_000).expect_err("data outside the container is refused");
+        assert!(error.contains("missing data"), "extensible {extensible}: {error}");
+
+        // A float64 fmt chunk without a data chunk.
+        let mut wav = float64_wav(48_000, &[], extensible);
+        wav.truncate((20 + fmt_len) as usize);
+        wav[4..8].copy_from_slice(&(12 + fmt_len).to_le_bytes());
+        let error = super::ir::read_bytes(&wav, 48_000).expect_err("missing data is refused");
+        assert!(error.contains("missing data"), "extensible {extensible}: {error}");
+    }
+
+    // A data chunk that claims more bytes than the container holds.
+    let mut wav = float64_wav(48_000, &[0.5], false);
+    wav[40..44].copy_from_slice(&16u32.to_le_bytes());
+    wav[4..8].copy_from_slice(&(36u32 + 16).to_le_bytes());
+    assert!(super::ir::read_bytes(&wav, 48_000).is_err());
+
+    // A block alignment that does not match 64-bit mono samples.
+    let mut wav = float64_wav(48_000, &[0.5], false);
+    wav[32..34].copy_from_slice(&4u16.to_le_bytes());
+    assert!(super::ir::read_bytes(&wav, 48_000).is_err());
+
+    // Out-of-range rates and channel counts on the 64-bit path.
+    for rate in [0u32, 7_999, 384_001] {
+        let error = super::ir::read_bytes(&float64_wav(rate, &[0.5], false), 48_000).expect_err("bad rate refused");
+        assert!(error.contains("sample rate"), "rate {rate}: {error}");
+    }
+    for (channels, block_align) in [(0u16, 0u16), (3u16, 24u16)] {
+        let mut wav = float64_wav(48_000, &[0.5], false);
+        wav[22..24].copy_from_slice(&channels.to_le_bytes());
+        wav[32..34].copy_from_slice(&block_align.to_le_bytes());
+        wav[28..32].copy_from_slice(&(48_000u32 * u32::from(block_align)).to_le_bytes());
+        let error = super::ir::read_bytes(&wav, 48_000).expect_err("bad channels refused");
+        assert!(error.contains("channels"), "channels {channels}: {error}");
+    }
+    for rate in [8_000u32, 384_000] {
+        assert!(super::ir::read_bytes(&float64_wav(rate, &[0.5], false), rate).is_ok(), "rate {rate}");
+    }
+
+    // More frames than the convolver holds.
+    let long = vec![0.0f64; suhina_dsp::convolver::MAX_FRAMES + 1];
+    let error = super::ir::read_bytes(&float64_wav(48_000, &long, false), 48_000).expect_err("too long refused");
+    assert!(error.contains("frames"), "{error}");
+}
+
+#[test]
 fn a_mismatched_ir_is_resampled_when_the_loader_is_made_or_prepared() {
     let mut data = vec![0.0f32; 441];
     data[440] = 1.0;

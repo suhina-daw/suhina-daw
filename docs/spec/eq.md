@@ -258,9 +258,8 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     the powers rather than of the dB, so the dips between close tones (a dense mix, a rich
     harmonic series) do not pull it down and make every tone over them stand out; the bin and
     the two next to it on each side (a tone's main lobe) left out. The reference is the mean of
-    the two sides, or where they differ by more than 12 dB (a cliff in the spectrum) the louder
-    side less 12 dB, so a steep slope never reads as a peak. At a spectrum's edge the one side
-    there is decides.
+    the two sides, but held no more than 12 dB below the louder side (a cliff in the spectrum),
+    so a steep slope never reads as a peak. At a spectrum's edge the one side there is decides.
   - *Threshold* is the band's own level, not a bin's: the power of the bins of its placement (or
     of the key), each weighed by how much of it the band holds (or, with a free detector, by how
     much of it the free range hears: a 2nd-order high pass's power at Detector Low times a

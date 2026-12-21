@@ -920,8 +920,8 @@ impl SpectralDynamics {
             let below = mean(&self.sums, below_lo, k.saturating_sub(GAP_BINS));
             let above_hi = ((k as f64 * reach).ceil() as usize).min(bins);
             let above = mean(&self.sums, (k + GAP_BINS + 1).min(bins), above_hi);
-            // The mean of the two sides in dB (their powers' geometric mean), or where they differ
-            // by more than CLIFF_DB the louder side less it, so a slope never reads as a peak.
+            // The mean of the two sides in dB (their powers' geometric mean), held no more than
+            // CLIFF_DB below the louder side, so a slope or cliff never reads as a peak.
             let reference = match (below, above) {
                 (Some(b), Some(a)) => reference_power(b, a, cliff),
                 (Some(one), None) | (None, Some(one)) => one,
@@ -1109,11 +1109,10 @@ impl SpectralDynamics {
 }
 
 /// The reference power of a bin whose two neighbourhood sides have powers `below` and `above`:
-/// their geometric mean, or when they differ by more than [`CLIFF_DB`] the louder side less that
-/// much, with `cliff` = `10^(-CLIFF_DB / 10)`.
+/// their geometric mean, held no more than [`CLIFF_DB`] below the louder side, with `cliff` =
+/// `10^(-CLIFF_DB / 10)`.
 fn reference_power(below: f64, above: f64, cliff: f64) -> f64 {
-    let (loud, quiet) = if below >= above { (below, above) } else { (above, below) };
-    if loud * cliff > quiet { loud * cliff } else { (below * above).sqrt() }
+    (below * above).sqrt().max(below.max(above) * cliff)
 }
 
 /// How much a bin rising `rise` dB over its reference stands out, 0 to 1: not at all under

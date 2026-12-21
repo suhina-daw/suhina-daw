@@ -536,13 +536,14 @@ fn turning_a_band_off_before_its_analysis_leaves_its_cut_clear() {
 }
 
 #[test]
-fn a_cliff_uses_twelve_db_of_side_spread() {
+fn a_cliff_holds_the_reference_twelve_db_below_the_louder_side() {
     let cliff = 10f64.powf(-CLIFF_DB / 10.0);
-    for spread in [6.0, 12.0, 15.0, 24.0, 30.0] {
+    for spread in [6.0, 12.0, 15.0, 24.0, 30.0, 36.0] {
         let loud = 1.0f64;
         let quiet = 10f64.powf(-spread / 10.0);
         let got = reference_power(quiet, loud, cliff);
-        let want = 10f64.powf((if spread > CLIFF_DB { -CLIFF_DB } else { -spread / 2.0 }) / 10.0);
+        // The mean is used unless it would lie more than 12 dB below the louder side.
+        let want = 10f64.powf((-spread / 2.0).max(-CLIFF_DB) / 10.0);
         assert!((10.0 * (got / want).log10()).abs() < 1e-9, "spread {spread}: {got} against {want}");
     }
 }
