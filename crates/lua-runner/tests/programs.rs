@@ -480,6 +480,65 @@ fn the_shipped_apc40_script_puts_each_strip_button_on_its_command() {
     assert_eq!(tracks[0]["armed"], json!(true), "{tracks}");
 }
 
+/// Moving a track moves its strip on the hardware: the moved track's activator LED moves from
+/// the second strip to the first, and the first strip's select and fader control the moved
+/// track.
+#[test]
+fn the_shipped_apc40_script_follows_a_moved_track() {
+    let mut fixture = Fixture::claiming("apc40-mkii", include_str!("../../../packs/apc40-mkii/script.lua"));
+    let tracks = fixture.projects.execute("project.tracks", &json!({})).expect("tracks read");
+    let second = tracks[1]["id"].as_u64().expect("the second track's id");
+    fixture
+        .projects
+        .execute("track.setMute", &json!({ "tracks": [second], "mute": true }))
+        .expect("the second track mutes");
+    fixture.start();
+    fixture.expect(|e| *e == programs::Event::Running, "running");
+    let mode = [0xF0, 0x47, 0x7F, 0x29, 0x60, 0x00, 0x04, 0x41];
+    fixture.pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.starts_with(&mode)), "the mode message");
+    fixture.pump_until(
+        |f| {
+            let written = f.midi.written_for("APC out");
+            written.iter().any(|m| m.as_slice() == [0x91, 50, 0])
+                && written.iter().any(|m| m.as_slice() == [0x90, 50, 127])
+        },
+        "the muted second strip's activator LED",
+    );
+    fixture.projects.execute("track.move", &json!({ "track": second, "to": 0 })).expect("the track moves");
+    fixture.pump_until(
+        |f| {
+            let written = f.midi.written_for("APC out");
+            written.iter().any(|m| m.as_slice() == [0x90, 50, 0])
+                && written.iter().any(|m| m.as_slice() == [0x91, 50, 127])
+        },
+        "the moved track's strip LEDs",
+    );
+    // Selecting a track and moving a fader run the same commands the window uses. The looks
+    // answer commands still queued from the track move (its changed grid reports the window) as
+    // they wait for selection and volume, so neither press queues behind an unanswered command.
+    let selected_second = |f: &Fixture| {
+        f.projects
+            .active()
+            .and_then(|id| f.projects.get(id))
+            .and_then(|s| s.selected_track())
+            .is_some_and(|track| u64::from(track.0) == second)
+    };
+    let volume_of_second = |f: &Fixture| -> Option<f64> {
+        let session = f.projects.active().and_then(|id| f.projects.get(id))?;
+        let project = session.project();
+        let channel = project.tracks.iter().find(|t| u64::from(t.id.0) == second)?.channel?;
+        project.channels.iter().find(|c| c.id == channel).map(|c| c.volume)
+    };
+    fixture.midi.play("APC in", 1, &[0x90, 51, 127]);
+    fixture.pump_until(selected_second, "the moved track selected");
+    fixture.midi.play("APC in", 1, &[0xB0, 7, 127]);
+    let top = 10f64.powf(6.0 / 20.0);
+    fixture.pump_until(
+        |f| volume_of_second(f).is_some_and(|volume| (volume - top).abs() < 1e-9),
+        "the moved track's fader at the top",
+    );
+}
+
 /// Quitting turns a controller dark: the host sends every note and controller off before the
 /// claimed output closes, so the APC40's last LEDs do not stay lit after Suhina is gone.
 #[test]
@@ -497,6 +556,74 @@ fn quitting_turns_the_claimed_controllers_lights_off() {
     let reset = &written[before..];
     assert!(reset.iter().any(|m| m.as_slice() == [0x90, 50, 0]), "the activator's LED is off: {reset:?}");
     assert!(reset.iter().any(|m| m.as_slice() == [0xB0, 0, 0]), "the first controller is zeroed: {reset:?}");
+}
+
+/// The shipped Launchkey 61 MK4 script through the real supervisor: it enters DAW mode and
+/// sets the device's modes when the claimed ports open, and its transport buttons dispatch
+/// the commands the window and the CLI run. The rest of the surface is covered by the
+/// stand-in in `launchkey_61_mk4.rs`.
+#[test]
+fn the_shipped_launchkey_script_enters_daw_mode_and_runs_the_transport() {
+    let mut fixture = Fixture::claiming("launchkey-61-mk4", include_str!("../../../packs/launchkey-61-mk4/script.lua"));
+    fixture.start();
+    fixture.expect(|e| *e == programs::Event::Running, "running");
+    let daw_mode = [0x9F, 0x0C, 0x7F];
+    fixture
+        .pump_until(|f| f.midi.written_for("APC out").iter().any(|m| m.as_slice() == daw_mode), "the DAW mode message");
+    fixture.pump_until(|f| written_contains(f, [0xB6, 0x1E, 0x02]), "the Plugin encoder mode");
+    // The two-line track screen is configured on the controller's own SysEx header.
+    fixture.pump_until(
+        |f| {
+            f.midi
+                .written_for("APC out")
+                .iter()
+                .any(|m| m.starts_with(&[0xF0, 0x00, 0x20, 0x29, 0x02, 0x14, 0x04, 0x20, 0x61]))
+        },
+        "the screen's name/value display",
+    );
+    // The first state-driven light: the fader buttons only leave off once `project.tracks`
+    // has arrived, so the subscriptions (and the `surface.setWindow` they cause) have been
+    // through a look before a button is pressed. The window itself is the observable that the
+    // command the state handler waits on has been dispatched, so no button press can queue
+    // behind an unanswered command and wait on itself.
+    fixture.pump_until(|f| written_contains(f, [0xB0, 0x25, 0x07]), "the first fader button's dim red");
+    fixture.pump_until(
+        |f| f.projects.control_surface_windows().iter().any(|w| w.id == "launchkey-61-mk4"),
+        "the window report",
+    );
+    // Play and Stop are the buttons' own Control Changes on channel 1 (B0h).
+    fixture.midi.play("APC in", 1, &[0xB0, 0x73, 0x7F]);
+    fixture.peek(|e| matches!(e, programs::Event::Command { id, .. } if id == "transport.play"));
+    fixture.projects.poll_plugins();
+    fixture.midi.play("APC in", 1, &[0xB0, 0x74, 0x7F]);
+    fixture.peek(|e| matches!(e, programs::Event::Command { id, .. } if id == "transport.stop"));
+    fixture.projects.poll_plugins();
+    // Pad Bank down (6Bh) moves the two-row Launcher window one scene down, through the same
+    // command the window and the CLI use.
+    fixture.midi.play("APC in", 1, &[0xB0, 0x6B, 0x7F]);
+    fixture.peek(|e| matches!(e, programs::Event::Command { id, params, .. } if id == "surface.setWindow" && params["scene"] == json!(1)));
+    fixture.projects.poll_plugins();
+}
+
+/// Quitting the Launchkey's program writes its own reset before the claimed output closes:
+/// every LED off and DAW mode left, so the surface is dark and standalone when Suhina is gone.
+#[test]
+fn quitting_the_launchkey_program_leaves_daw_mode_and_turns_the_surface_off() {
+    let mut fixture = Fixture::claiming("launchkey-61-mk4", include_str!("../../../packs/launchkey-61-mk4/script.lua"));
+    fixture.start();
+    fixture.expect(|e| *e == programs::Event::Running, "running");
+    // Wait past the startup lights: the last lower-row pad's off message, so the pad reset the
+    // quit writes cannot be mistaken for startup's.
+    fixture.pump_until(
+        |f| f.midi.written_for("APC out").iter().any(|m| m.as_slice() == [0x90, 0x77, 0x00]),
+        "the startup pad reset",
+    );
+    let before = fixture.midi.written_for("APC out").len();
+    assert!(fixture.projects.close_all(std::time::Duration::MAX), "every project was let go");
+    let written = fixture.midi.written_for("APC out");
+    let reset = &written[before..];
+    assert!(reset.iter().any(|m| m.as_slice() == [0x9F, 0x0C, 0x00]), "DAW mode is left: {reset:?}");
+    assert!(reset.iter().any(|m| m.as_slice() == [0x90, 0x60, 0x00]), "the first pad's light is off: {reset:?}");
 }
 
 /// A program that registers no reset gets the device-safe one: notes off and the channel-mode
@@ -1042,7 +1169,7 @@ fn a_fader_storm_through_the_pipeline_lands_at_its_last_value() {
     }
     // The pipeline is done when the last CC's value marker comes out on the output port: the
     // script sends it after its command came back, so the newest value has landed. What
-    // landed is the oracle: CC 99 is -60 + 99/127 of the fader's range, -8.6 dB — a queue
+    // landed is the oracle: CC 99 is the volume law at 99/127 of the travel, -2.8 dB — a queue
     // check could not be waited on, being drained by the very look that writes it out. The
     // storm's byte 99 plays twice (values 35 and 99), so the marker is waited for twice:
     // the second is the last handler's, and the handlers run in the messages' order, so
@@ -1053,7 +1180,7 @@ fn a_fader_storm_through_the_pipeline_lands_at_its_last_value() {
     fixture.pump_until(|f| markers(f) >= 1, "the last CC's marker");
     fixture.pump_until(|f| markers(f) >= 2, "the last CC's marker again");
     let tracks = fixture.projects.execute("project.tracks", &json!({})).expect("read");
-    assert_eq!(tracks[0]["volume_db"], json!(-8.6), "{tracks}");
+    assert_eq!(tracks[0]["volume_db"], json!(-2.8), "{tracks}");
 }
 
 /// A controller's command wakes the window when it queues, the way the plug-in host wakes it
@@ -1076,13 +1203,13 @@ fn a_programs_command_wakes_the_window() {
     let before = woken.load(std::sync::atomic::Ordering::Relaxed);
     fixture.midi.play("APC in", 1, &[0xB0, 0x07, 64]);
     // The pipeline is done when the value marker comes out on the output port: the script
-    // sends it after its command came back, so the volume has landed. CC 64 is -60 + 64/127
-    // of the fader's range, -26.8 dB. The landed volume is the oracle: the runner's marker
+    // sends it after its command came back, so the volume has landed. CC 64 is the volume law
+    // at 64/127 of the travel, -13.8 dB. The landed volume is the oracle: the runner's marker
     // for the command is drained by the very look that writes it out, so a queue check would
     // depend on the order the threads ran in; the wait itself is on the supervisor's signal.
     fixture.pump_until(|f| written_contains(f, [0xB1, 64, 1]), "the CC's marker");
     let tracks = fixture.projects.execute("project.tracks", &json!({})).expect("read");
-    assert_eq!(tracks[0]["volume_db"], json!(-26.8), "{tracks}");
+    assert_eq!(tracks[0]["volume_db"], json!(-13.8), "{tracks}");
     let after = woken.load(std::sync::atomic::Ordering::Relaxed);
     assert!(after > before, "the command's queueing woke no frame");
 }
@@ -1090,6 +1217,13 @@ fn a_programs_command_wakes_the_window() {
 /// The fader through the pipeline: each CC of one gesture runs the volume command and marks
 /// its value back, so a test can wait for the storm's last one.
 const SCRIPT_FADER_PIPELINE: &str = r#"
+local function volume_db(value)
+    if value <= 0 then return "-inf" end
+    local position = value / 127
+    local db = 40 * position - 34
+    if position < 0.4 then db = db - 207 * (0.4 - position) * (0.4 - position) end
+    return math.floor(db * 10 + 0.5) / 10
+end
 suhina.on_port_message(function(bytes, port, timestamp)
     local message = suhina.midi.parse(bytes)
     if message ~= nil and message.kind == "cc" and message.controller == 7 then
@@ -1097,8 +1231,7 @@ suhina.on_port_message(function(bytes, port, timestamp)
         -- The entry marker (controller 0) says the handler ran; the value marker (after the
         -- command) says the command came back.
         suhina.send("APC out", suhina.midi.cc(1, 0, 1))
-        local db = "-inf"
-        if value > 0 then db = math.floor((-60 + (value / 127) * 66) * 10) / 10 end
+        local db = volume_db(value)
         local ok, err = suhina.command("track.setVolume", { tracks = { 1 }, db = db }, "apc40-mkii volume")
         suhina.send("APC out", suhina.midi.cc(1, value, ok and 1 or 0))
     end

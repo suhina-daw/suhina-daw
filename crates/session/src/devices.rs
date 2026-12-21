@@ -5,6 +5,8 @@
 //! switching them, and setting their parameters. Each edit is one undo step, and a playing
 //! engine hears it at once: a chain that keeps its devices keeps playing (held notes, tails).
 
+use std::path::{Path, PathBuf};
+
 use serde_json::{Value, json};
 use suhina_device_api::{DeviceInfo, ParamKind, Role, Unit};
 use suhina_engine::param_id;
@@ -24,9 +26,9 @@ fn source_tempo(path: &std::path::Path, audio: &suhina_engine::AudioData, fallba
 }
 
 fn initial_sampler_tempo(session: &mut Session, params: &Value, detect: bool) -> Result<Option<f64>, CommandError> {
-    let channel = device_channel(session, params)?;
-    let index = device_index(channel.devices.len(), params)?;
-    let device = channel.devices.get(index).ok_or("device is missing")?;
+    let channel = device_channel_read(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at(&channel.devices, &path).ok_or("device is missing")?;
     if !matches!(&device.kind, DeviceKind::Builtin(id) if id == "sampler")
         || (!detect && device.params.iter().any(|p| p.id == "source_bpm"))
     {
@@ -49,62 +51,32 @@ fn initial_sampler_tempo(session: &mut Session, params: &Value, detect: bool) ->
     Ok(Some(bpm))
 }
 
-pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
-    let path = crate::files::absolute(std::path::Path::new(path));
-    let channel = device_channel(session, params)?;
-    let index = device_index(channel.devices.len(), params)?;
-    let sdk = channel.devices.get(index).is_some_and(|d| d.kind == DeviceKind::Sd && d.sample_file().is_some());
-    if !sdk
-        && !channel.devices.get(index).is_some_and(
-            |d| matches!(&d.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument")),
-        )
-    {
-        return Err("loadSample needs a Sampler, Instrument or an SDK graph with a sample binding".into());
-    }
-    let audio = session.decoded_audio(&path)?;
+/// Decodes and validates a sample: at least two frames, 1 to 32 channels and a sample rate
+/// from 1000 to 384000 Hz. Shared by `device.loadSample` and `pad.loadSample`.
+pub(crate) fn decoded_sample(
+    session: &mut Session,
+    path: &std::path::Path,
+) -> Result<std::sync::Arc<suhina_engine::AudioData>, CommandError> {
+    let audio = session.decoded_audio(path)?;
     if audio.frames() < 2 || !(1..=32).contains(&audio.channels) || !(1000..=384000).contains(&audio.sample_rate) {
         return Err("sample needs at least two frames, 1..32 channels and a sample rate of 1000..384000 Hz".into());
     }
-    if let Some(device) = device_channel(session, params)?.devices.get_mut(index)
-        && matches!(&device.kind, DeviceKind::Builtin(id) if id == "instrument")
-    {
-        device.set_sample_file(&path.display().to_string());
-        device.clear_sample_edits();
-        if let Some(source) = device.params.iter_mut().find(|param| param.id == "source") {
-            source.value = 1.0;
-        } else {
-            device.params.push(DeviceParam::new("source", 1.0));
-        }
-        let off = crate::automation::override_lane(&mut device.automation, |lane| lane.param == "source");
-        return Ok(with_override(
-            json!({"device":index,"path":path.display().to_string(),"frames":audio.frames(),"source":"sample"}),
-            off,
-        ));
-    }
-    if sdk {
-        let asset =
-            suhina_device_sdk::sample_resource::SampleAsset::new(audio.clone(), audio.sample_rate, audio.channels)
-                .map_err(|e| e.to_string())?;
-        let graph = sd_graph(device_channel(session, params)?.devices.get(index).ok_or("device is missing")?)?;
-        if graph.role != suhina_device_sdk::DeviceRole::MidiEffect {
-            let mut samples = suhina_device_sdk::sample_resource::PreparedSamples::default();
-            samples.insert("sample", std::sync::Arc::new(asset)).map_err(|e| e.to_string())?;
-            suhina_device_registry::compile_graph_with_samples(&graph, 48000., &samples).map_err(|e| e.to_string())?;
-        }
-        device_channel(session, params)?
-            .devices
-            .get_mut(index)
-            .ok_or("device is missing")?
-            .set_sample_file(&path.display().to_string());
-        return Ok(json!({"device":index,"path":path.display().to_string(),"frames":audio.frames()}));
-    }
+    Ok(audio)
+}
+
+/// Loads `path` into a Sampler as a fresh source: the sample's file and timing parameters,
+/// with the slice map reset. The caller sets a new Sampler's root and one-shot playback.
+/// Returns the source BPM (0 when the file has no tempo).
+pub(crate) fn load_sampler_sample(
+    device: &mut Device,
+    path: &std::path::Path,
+    audio: &suhina_engine::AudioData,
+    fallback: f64,
+) -> f64 {
     let file = path.display().to_string();
-    let fallback = session.player().map_or(session.project().transport.tempo_bpm, |p| p.monitor().tempo_bpm());
-    let bpm = source_tempo(&path, &audio, 0.);
+    let bpm = source_tempo(path, audio, 0.);
     let beats = (audio.frames() as f64 / f64::from(audio.sample_rate) * if bpm > 0. { bpm } else { fallback } / 60.)
         .clamp(0.25, 1024.);
-    let device = device_channel(session, params)?.devices.get_mut(index).ok_or("device is missing")?;
     device.set_sample_file(&file);
     device.clear_sample_edits();
     for param in &mut device.params {
@@ -124,7 +96,69 @@ pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value
             device.params.push(DeviceParam::new(id, value));
         }
     }
-    Ok(json!({"device": index, "path": file, "frames": audio.frames(), "source_bpm": bpm}))
+    bpm
+}
+
+pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
+    let path = crate::files::absolute(std::path::Path::new(path));
+    let (target, sdk) = {
+        let channel = device_channel_read(session, params)?;
+        let target = device_path(&channel.devices, params, "device")?;
+        let device = device_at(&channel.devices, &target).ok_or("device is missing")?;
+        let sdk = device.kind == DeviceKind::Sd && device.sample_file().is_some();
+        if !sdk && !matches!(&device.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument")) {
+            return Err("loadSample needs a Sampler, Instrument or an SDK graph with a sample binding".into());
+        }
+        (target, sdk)
+    };
+    let audio = decoded_sample(session, &path)?;
+    {
+        let channel = device_channel(session, params)?;
+        if let Some(device) = device_at_mut(&mut channel.devices, &target)
+            && matches!(&device.kind, DeviceKind::Builtin(id) if id == "instrument")
+        {
+            device.set_sample_file(&path.display().to_string());
+            device.clear_sample_edits();
+            if let Some(source) = device.params.iter_mut().find(|param| param.id == "source") {
+                source.value = 1.0;
+            } else {
+                device.params.push(DeviceParam::new("source", 1.0));
+            }
+            let off = crate::automation::override_lane(&mut device.automation, |lane| lane.param == "source");
+            return Ok(with_override(
+                json!({"device":path_value(&target),"path":path.display().to_string(),"frames":audio.frames(),"source":"sample"}),
+                off,
+            ));
+        }
+    }
+    if sdk {
+        let asset =
+            suhina_device_sdk::sample_resource::SampleAsset::new(audio.clone(), audio.sample_rate, audio.channels)
+                .map_err(|e| e.to_string())?;
+        let graph =
+            sd_graph(device_at(&device_channel_read(session, params)?.devices, &target).ok_or("device is missing")?)?;
+        if graph.role != suhina_device_sdk::DeviceRole::MidiEffect {
+            let mut samples = suhina_device_sdk::sample_resource::PreparedSamples::default();
+            samples.insert("sample", std::sync::Arc::new(asset)).map_err(|e| e.to_string())?;
+            suhina_device_registry::compile_graph_with_samples(&graph, 48000., &samples).map_err(|e| e.to_string())?;
+        }
+        let channel = device_channel(session, params)?;
+        device_at_mut(&mut channel.devices, &target)
+            .ok_or("device is missing")?
+            .set_sample_file(&path.display().to_string());
+        return Ok(json!({"device":path_value(&target),"path":path.display().to_string(),"frames":audio.frames()}));
+    }
+    let fallback = session.player().map_or(session.project().transport.tempo_bpm, |p| p.monitor().tempo_bpm());
+    let channel = device_channel(session, params)?;
+    let device = device_at_mut(&mut channel.devices, &target).ok_or("device is missing")?;
+    let bpm = load_sampler_sample(device, &path, &audio, fallback);
+    Ok(json!({
+        "device": path_value(&target),
+        "path": path.display().to_string(),
+        "frames": audio.frames(),
+        "source_bpm": bpm,
+    }))
 }
 
 pub(crate) fn set_sample_slices(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -318,9 +352,15 @@ pub(crate) fn follow_instruments(session: &mut Session, before: &suhina_model::P
 /// name ("# Bass"). Runs after `device.add`, in the same undo step; a name the user chose stays.
 pub(crate) fn follow_preset(session: &mut Session, params: &Value, result: &Value) {
     let (Some(preset), Some(id)) = (result["preset"].as_str(), result["id"].as_str()) else { return };
-    let Some(info) = suhina_device_registry::info(id).filter(|i| i.role == Role::Instrument) else { return };
+    let device_name = if id == "drum-kit" {
+        let Some(name) = result["name"].as_str() else { return };
+        name.to_owned()
+    } else {
+        let Some(info) = suhina_device_registry::info(id).filter(|i| i.role == Role::Instrument) else { return };
+        info.name.to_string()
+    };
     let Ok(track) = crate::commands::track_id(&session.project, params) else { return };
-    let (from, to) = (suhina_model::names::new_track_name(&info.name), suhina_model::names::new_track_name(preset));
+    let (from, to) = (suhina_model::names::new_track_name(&device_name), suhina_model::names::new_track_name(preset));
     if preset.trim().is_empty() || !session.project.track(track).is_some_and(|t| t.name == from) {
         return;
     }
@@ -567,9 +607,12 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
     let (kind, id) = match &device.kind {
         DeviceKind::Builtin(id) => ("builtin", Some(id.clone())),
         DeviceKind::Sd => ("sd", None),
+        DeviceKind::Faust { path } => ("faust", Some(path.clone())),
         DeviceKind::Clap { id } => ("clap", Some(id.clone())),
         DeviceKind::Vst3 { id } => ("vst3", Some(id.clone())),
         DeviceKind::Vst2 { id } => ("vst2", Some(id.to_string())),
+        DeviceKind::Au { id } => ("au", Some(id.clone())),
+        DeviceKind::Au3 { id } => ("au3", Some(id.clone())),
         DeviceKind::Group(_) => ("group", None),
         _ => ("other", None),
     };
@@ -655,10 +698,25 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
     });
     // The dials a controller's knobs take, in the device's compact panel, with the page and
     // operator the panel shows (the hidden parameters) and the current model; a generated panel
-    // follows its parameter order.
+    // follows its parameter order. A device with a persisted parameter map uses its enabled
+    // parameters in their mapped order instead.
+    let map_state = device.parameter_map_state();
+    let parameter_map = map_state.as_ref().map(|state| state.current.clone());
     let dials = info.map(|info| {
         let values: Vec<(String, f64)> = device.params.iter().map(|p| (p.id.clone(), p.value)).collect();
-        suhina_device_registry::dials_with(&info.id, &values)
+        suhina_device_registry::dials_with_map(&info.id, &values, parameter_map.as_deref())
+    });
+    // The panel's switches and lists, which a controller's encoders can turn too: a dial's own
+    // panel draws a knob, but a switch is still a control the Launchkey's Plugin mode reaches.
+    let switches = info.map(|info| {
+        info.params
+            .iter()
+            .filter(|p| matches!(p.kind, ParamKind::Toggle | ParamKind::Choice(_)))
+            // The EQ's audition controls belong to `device.audition`; the encoder would report
+            // an error rather than turn one.
+            .filter(|p| !(info.id == "eq" && suhina_model::EQ_PASSING.contains(&p.id.as_ref())))
+            .map(|p| json!(p.id))
+            .collect::<Vec<Value>>()
     });
     let mut value = json!({
         "index": path.last().copied().unwrap_or(0),
@@ -669,10 +727,19 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
         "name": device.name,
         "kind": kind,
         "id": id,
-        "role": graph.as_ref().map(|graph| role_of_sd(graph.role)).or(info.map(|info| info.role)).map(role_name),
+        "role": graph
+            .as_ref()
+            .map(|graph| role_of_sd(graph.role))
+            .or(info.map(|info| info.role))
+            .map(role_name)
+            .or_else(|| {
+                matches!(&device.kind, DeviceKind::Faust { .. })
+                    .then_some(if device.instrument { "instrument" } else { "effect" })
+            }),
         "enabled": device.enabled,
         "known": kind != "builtin" || info.is_some(),
         "params": params,
+        "switches": switches,
         "nodes": graph.as_ref().map(|graph| graph.ordered_nodes().iter().filter(|node| node.visible).map(|node| {
             let kind = node.kind.info().name;
             json!({ "id": node.id, "kind": kind })
@@ -680,6 +747,21 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
     });
     if let Some(points) = device.sample_slices() {
         value["sample_slices"] = json!(points);
+    }
+    if let Some(state) = &map_state {
+        value["parameter_map"] = json!(state.current);
+        if let Some(active) = &state.active {
+            value["parameter_map_active"] = json!(active);
+        }
+        if !state.configs.is_empty() {
+            value["parameter_map_configs"] = json!(
+                state
+                    .configs
+                    .iter()
+                    .map(|(name, parameters)| json!({ "name": name, "parameters": parameters }))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
     if let Some(edits) = device.sample_edit_data().and_then(suhina_device_api::sample_edits::SampleEdits::decode) {
         value["sample_edits"] = json!({"version":1,"pins":edits.pins(),"suppressed":edits.suppressed()});
@@ -712,20 +794,24 @@ pub(crate) fn device_json(path: &[usize], device: &Device) -> Value {
 /// to a device reads it with `device.read`, so the device section keeps its live values while
 /// the selection moves elsewhere.
 pub(crate) fn device_entry(session: &mut Session, track: suhina_model::TrackId, path: &[usize]) -> Option<Value> {
-    let device = session
-        .project
-        .channel_of_track(track)
-        .and_then(|channel| suhina_model::device_at(&channel.devices, path))
-        .cloned()?;
+    let (device, previous, next) = {
+        let channel = session.project.channel_of_track(track)?;
+        let device = suhina_model::device_at(&channel.devices, path).cloned()?;
+        let (previous, next) = crate::selection::device_neighbors(&channel.devices, path);
+        (device, previous, next)
+    };
     let mut entry = device_json(path, &device);
+    entry["previous"] = json!(previous);
+    entry["next"] = json!(next);
     if is_plugin(&device.kind) {
         session.list_plugin_params_at(track, path);
         if let Some(report) = session.plugin_report_at(track, path)
             && let Some(list) = report.params.as_deref()
         {
-            let (params, dials) = plugin_panel_params(&device, list);
+            let (params, dials, switches) = plugin_panel_params(&device, list);
             entry["params"] = params;
             entry["dials"] = dials;
+            entry["switches"] = switches;
         }
     }
     Some(entry)
@@ -801,7 +887,7 @@ pub(crate) fn read_device(session: &mut Session, params: &Value) -> Result<Value
 /// project keeps for it or the one the plug-in listed. A switch is left out of `dials`, as a
 /// built-in's is; a slider — stepped or a list too — is a dial, because that is what the panel
 /// draws (#1679). The panel's cap of [`suhina_device_sdk::MAX_PARAMETERS`] holds here too.
-pub(crate) fn plugin_panel_params(device: &Device, list: &[suhina_plugins::ParamInfo]) -> (Value, Value) {
+pub(crate) fn plugin_panel_params(device: &Device, list: &[suhina_plugins::ParamInfo]) -> (Value, Value, Value) {
     let shown: Vec<&suhina_plugins::ParamInfo> = list
         .iter()
         .filter(|p| !p.hidden && !p.read_only && p.min < p.max)
@@ -809,13 +895,16 @@ pub(crate) fn plugin_panel_params(device: &Device, list: &[suhina_plugins::Param
         .collect();
     let mut params = Vec::with_capacity(shown.len());
     let mut dials = Vec::new();
+    let mut switches = Vec::new();
     for p in shown {
         // The engine keeps the last value a duplicate parameter id carries, so the reading
         // shows that one too.
         let stored = device.params.iter().rev().find(|stored| param_id(&stored.id) == Some(p.id));
         let value = stored.map_or(p.value, |stored| stored.value).clamp(p.min, p.max);
         let toggle = p.steps == 1 && p.min == 0.0 && p.max == 1.0;
-        if !toggle {
+        if toggle {
+            switches.push(json!(p.id));
+        } else {
             dials.push(json!(p.id));
         }
         params.push(json!({
@@ -836,7 +925,7 @@ pub(crate) fn plugin_panel_params(device: &Device, list: &[suhina_plugins::Param
             "kind": if toggle { "toggle" } else { "continuous" },
         }));
     }
-    (Value::Array(params), Value::Array(dials))
+    (Value::Array(params), Value::Array(dials), Value::Array(switches))
 }
 
 /// A linear gain in dB, silence as -150.
@@ -939,7 +1028,15 @@ pub(crate) fn set_key_enabled(session: &mut Session, params: &Value) -> Result<V
 }
 
 pub(crate) fn is_plugin(kind: &DeviceKind) -> bool {
-    matches!(kind, DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. })
+    matches!(
+        kind,
+        DeviceKind::Clap { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. }
+    )
 }
 
 /// The `device` index parameter, checked against the track's devices.
@@ -956,6 +1053,18 @@ pub(crate) fn device_index(len: usize, params: &Value) -> Result<usize, CommandE
 }
 
 pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    // A drum kit preset is a device group, not one built-in device: it takes the group path and
+    // its own chain rules.
+    if let Some(path) = Args::new(params).value("preset").and_then(Value::as_str)
+        && let Some(preset) = crate::group_presets::read(std::path::Path::new(path))?
+    {
+        for name in ["id", "stock", "voice", "file", "sample"] {
+            if Args::new(params).value(name).is_some() {
+                return Err(format!("a drum kit preset takes no {name}").into());
+            }
+        }
+        return crate::group_presets::add(session, params, preset);
+    }
     let preset = match Args::new(params).value("preset") {
         None => None,
         Some(v) => {
@@ -1039,11 +1148,14 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
             Some(state_text)
         }
     };
-    let device = Device {
+    let mut device = Device {
         params: params_of_preset,
         state: state.as_deref().map(|state| state.as_bytes().into()),
         ..Device::new(&*info.name, DeviceKind::Builtin(info.id.to_string()))
     };
+    if let Some(base) = session.library_base().map(Path::to_path_buf) {
+        load_parameter_maps_from_disk(&base, &mut device);
+    }
     let with_file_result = |mut out: Value| {
         if let Some(missing) = &file_missing {
             out["file_missing"] = json!(missing);
@@ -1185,6 +1297,426 @@ pub(crate) fn add_sd(session: &mut Session, params: &Value) -> Result<Value, Com
     }))
 }
 
+/// A Faust source is at most this large: the commands and the host share the limit.
+pub(crate) const MAX_FAUST_SOURCE_BYTES: usize = 1024 * 1024;
+
+/// Whether a Faust source declares itself an instrument: `declare role "instrument";` in its
+/// text (`docs/spec/faust-devices.md`). Comments are ignored; a file is capped at 1 MiB.
+pub fn faust_instrument(path: &std::path::Path) -> Result<bool, CommandError> {
+    Ok(faust_instrument_text(&faust_text(path)?))
+}
+
+/// The text of a Faust source, with the size limit the commands and the host share. The file is
+/// read through the limit, not checked and then read whole: a file that grows, or is not a plain
+/// file at all, cannot make this wait or read without bound.
+pub(crate) fn faust_text(path: &std::path::Path) -> Result<String, CommandError> {
+    let bytes = suhina_fs::read_plain(path, MAX_FAUST_SOURCE_BYTES).map_err(|error| match error {
+        suhina_fs::ReadError::TooLarge(_) => "a .dsp source is at most 1 MiB".to_string(),
+        other => other.message(path, MAX_FAUST_SOURCE_BYTES),
+    })?;
+    String::from_utf8(bytes).map_err(|_| format!("{}: the source is not UTF-8 text", path.display()).into())
+}
+
+/// The metadata a Faust source declares: the standard `declare` lines, when present.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FaustMetadata {
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub license: String,
+    pub copyright: String,
+    pub description: String,
+    /// Whether a `declare role` says the program is an instrument; `None` with no role.
+    pub role: Option<bool>,
+}
+
+impl FaustMetadata {
+    /// The metadata as the source editor shows it: absent fields are `null`.
+    pub(crate) fn json(&self) -> Value {
+        let value = |text: &str| if text.is_empty() { Value::Null } else { Value::String(text.to_owned()) };
+        json!({
+            "name": value(&self.name),
+            "author": value(&self.author),
+            "version": value(&self.version),
+            "license": value(&self.license),
+            "copyright": value(&self.copyright),
+            "description": value(&self.description),
+            "role": if self.role.unwrap_or(false) { "instrument" } else { "effect" },
+        })
+    }
+
+    fn set(&mut self, key: &str, value: String) {
+        match key {
+            "name" => self.name = value,
+            "author" => self.author = value,
+            "version" => self.version = value,
+            "license" => self.license = value,
+            "copyright" => self.copyright = value,
+            "description" => self.description = value,
+            "role" => self.role = Some(value.eq_ignore_ascii_case("instrument")),
+            _ => {}
+        }
+    }
+}
+
+/// One token of a Faust source, for its metadata declarations. Comments are already spaces
+/// (see [`faust_without_comments`]); a string is one token, so words inside it are not declarations.
+enum FaustToken<'a> {
+    Word(&'a str),
+    Text(&'a str),
+    Punct,
+}
+
+/// The words, strings and punctuation of `code`, in order.
+fn faust_tokens(code: &str) -> Vec<FaustToken<'_>> {
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while at < code.len() {
+        let Some(ch) = code[at..].chars().next() else { break };
+        if ch.is_whitespace() || ch == '\u{feff}' {
+            at += ch.len_utf8();
+            continue;
+        }
+        if ch == '"' {
+            let start = at;
+            at += ch.len_utf8();
+            while at < code.len() {
+                let Some(inner) = code[at..].chars().next() else { break };
+                if inner == '\\' {
+                    at += inner.len_utf8();
+                    if let Some(escaped) = code[at..].chars().next() {
+                        at += escaped.len_utf8();
+                    }
+                } else if inner == '"' {
+                    at += inner.len_utf8();
+                    break;
+                } else {
+                    at += inner.len_utf8();
+                }
+            }
+            tokens.push(FaustToken::Text(&code[start..at]));
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' {
+            let start = at;
+            while at < code.len() {
+                let Some(inner) = code[at..].chars().next() else { break };
+                if inner.is_ascii_alphanumeric() || inner == '_' || inner == '$' {
+                    at += inner.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            tokens.push(FaustToken::Word(&code[start..at]));
+            continue;
+        }
+        tokens.push(FaustToken::Punct);
+        at += ch.len_utf8();
+    }
+    tokens
+}
+
+/// A declaration's value without its quotes and escapes.
+fn faust_declaration_value(token: &str) -> String {
+    let inner = token.strip_prefix('"').and_then(|text| text.strip_suffix('"')).unwrap_or(token);
+    let mut value = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => value.push('\n'),
+                Some('t') => value.push('\t'),
+                Some(other) => value.push(other),
+                None => {}
+            }
+        } else {
+            value.push(ch);
+        }
+    }
+    value
+}
+
+/// The standard metadata a Faust source declares. A declaration may use any whitespace between
+/// its words, and may follow another statement on the same line; a string never declares one.
+pub(crate) fn faust_metadata(text: &str) -> FaustMetadata {
+    let code = faust_without_comments(text);
+    let tokens = faust_tokens(&code);
+    let mut metadata = FaustMetadata::default();
+    let mut at = 0;
+    while at < tokens.len() {
+        if !matches!(tokens.get(at), Some(FaustToken::Word("declare"))) {
+            at += 1;
+            continue;
+        }
+        let Some(FaustToken::Word(key)) = tokens.get(at + 1) else {
+            at += 1;
+            continue;
+        };
+        let value = match tokens.get(at + 2) {
+            Some(FaustToken::Word(value) | FaustToken::Text(value)) => faust_declaration_value(value),
+            _ => String::new(),
+        };
+        if !value.is_empty() {
+            metadata.set(key, value);
+        }
+        at += 3;
+    }
+    metadata
+}
+
+/// Whether `text`, a Faust source, declares itself an instrument; comments are ignored.
+pub(crate) fn faust_instrument_text(text: &str) -> bool {
+    faust_metadata(text).role.unwrap_or(false)
+}
+
+/// `text` with `//` and `/* ... */` comments replaced by spaces, keeping its lines. A string keeps
+/// its text, so a comment marker inside one is not a comment.
+fn faust_without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some(escaped) = chars.next() {
+                    out.push(escaped);
+                }
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                out.push_str("  ");
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                    out.push(' ');
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                out.push_str("  ");
+                let mut previous = '\0';
+                for next in chars.by_ref() {
+                    out.push(if next == '\n' { '\n' } else { ' ' });
+                    if previous == '*' && next == '/' {
+                        break;
+                    }
+                    previous = next;
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Adds a Faust device: the `.dsp` source is the device, and the plug-in host
+/// compiles it when the track loads (ADR 0043). Its parameters are reported once it runs.
+pub(crate) fn add_faust(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let given = Args::new(params).raw_str("path").ok_or("path must be a .dsp file")?;
+    let path = std::path::Path::new(given);
+    if !path.is_file() {
+        return Err(format!("{}: no such file", path.display()).into());
+    }
+    if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dsp")) {
+        return Err("a Faust device runs a .dsp file".into());
+    }
+    let source = faust_text(path)?;
+    let metadata = faust_metadata(&source);
+    let instrument = metadata.role.unwrap_or(false);
+    let file_name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "Faust".into());
+    let declared = metadata.name.trim();
+    let name = if declared.is_empty() { file_name } else { declared.chars().take(MAX_DEVICE_NAME).collect() };
+    let path = crate::files::absolute(path);
+    let device =
+        Device { instrument, ..Device::new(name.clone(), DeviceKind::Faust { path: path.display().to_string() }) };
+    if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
+        return Ok(json!({ "device": value, "name": name, "kind": "faust", "instrument": instrument }));
+    }
+    if instrument {
+        let track = track_or_main_id(&session.project, params)?;
+        // Main (no track of its own) and returns play no notes either.
+        if !session.project.track(track).is_some_and(|t| t.content.notes) {
+            return Err("an instrument goes on a MIDI track".into());
+        }
+        let replaced = instrument_in(session, params)?;
+        let channel = device_channel(session, params)?;
+        if suhina_model::count_devices(&channel.devices) >= MAX_DEVICES && replaced.is_none() {
+            return Err(format!("a track holds at most {MAX_DEVICES} devices").into());
+        }
+        let midi_prefix = midi_prefix(&channel.devices);
+        let position = match Args::new(params).value("position") {
+            None => midi_prefix,
+            Some(value) => value
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n <= channel.devices.len())
+                .ok_or_else(|| format!("position must be from 0 to {}", channel.devices.len()))?,
+        };
+        if position != midi_prefix {
+            return Err(format!(
+                "an instrument goes after the track's {midi_prefix} MIDI effects (position {midi_prefix})"
+            )
+            .into());
+        }
+        let position = take_out(&mut channel.devices, replaced.as_ref(), position);
+        channel.devices.insert(position, device);
+        return Ok(json!({
+            "device": position, "name": name, "kind": "faust", "instrument": true,
+            "replaced": replaced.map(|(_, name)| name),
+        }));
+    }
+    let first_effect = first_effect_position(session, params)?;
+    let channel = device_channel(session, params)?;
+    if suhina_model::count_devices(&channel.devices) >= MAX_DEVICES {
+        return Err(format!("a track holds at most {MAX_DEVICES} devices").into());
+    }
+    let position = match Args::new(params).value("position") {
+        None => channel.devices.len(),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n <= channel.devices.len())
+            .ok_or_else(|| format!("position must be from 0 to {}", channel.devices.len()))?,
+    };
+    check_effect_position(first_effect, channel.devices.len(), position)?;
+    channel.devices.insert(position, device);
+    Ok(json!({ "device": position, "name": name, "kind": "faust", "instrument": false }))
+}
+
+/// The source of a Faust device, for the editor.
+pub(crate) fn faust_source(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let channel = device_channel_read(session, params)?;
+    let at = device_path(&channel.devices, params, "device")?;
+    let device = device_at(&channel.devices, &at).ok_or("the device is missing")?;
+    let DeviceKind::Faust { path } = &device.kind else {
+        return Err("device.faustSource reads Faust devices only".into());
+    };
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("the source path is relative; remove the device and add the .dsp again".into());
+    }
+    let source = faust_text(std::path::Path::new(path))?;
+    let metadata = faust_metadata(&source);
+    Ok(json!({
+        "id": device.id.0,
+        "path": path,
+        "source": source,
+        "name": device.name,
+        "metadata": metadata.json(),
+    }))
+}
+
+/// Writes a Faust device's source, then restarts the running device when the plug-in host is
+/// open. The role is fixed for a device's life: changing effect to instrument would change where
+/// notes go, so the editor asks for the device to be added again instead.
+pub(crate) fn set_faust_source(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let source = Args::new(params).raw_str("source").ok_or("source must be the .dsp text")?;
+    if source.len() > MAX_FAUST_SOURCE_BYTES {
+        return Err("a .dsp source is at most 1 MiB".into());
+    }
+    let id = match Args::new(params).value("id") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .ok_or("id must be a device id read with the source")?,
+        ),
+    };
+    let channel = device_channel(session, params)?;
+    let at = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &at).ok_or("the device is missing")?;
+    let DeviceKind::Faust { path } = &device.kind else {
+        return Err("device.setFaustSource writes Faust devices only".into());
+    };
+    if let Some(id) = id
+        && device.id.0 != id
+    {
+        return Err("the device changed since its source was read; reopen the source editor".into());
+    }
+    let device_id = device.id.0;
+    let path = path.clone();
+    if !std::path::Path::new(&path).is_absolute() {
+        return Err("the source path is relative; remove the device and add the .dsp again".into());
+    }
+    let metadata = faust_metadata(source);
+    if metadata.role.unwrap_or(false) != device.instrument {
+        return Err("the role changed: remove the device and add the .dsp again".into());
+    }
+    // Saving the text the file already holds changes nothing: the running program keeps its
+    // state and no restart is asked for.
+    if faust_text(std::path::Path::new(&path)).is_ok_and(|current| current == source) {
+        return Ok(json!({
+            "id": device_id,
+            "path": path,
+            "saved": false,
+            "restarted": false,
+            "unchanged": true,
+            "metadata": metadata.json(),
+        }));
+    }
+    // Save beside the source and rename it into place: a full disk or an interrupted write
+    // leaves the old source as it was. A symlinked source keeps its link.
+    let target = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone().into());
+    suhina_fs::write_atomic(&target, source).map_err(|e| format!("{path}: {e}"))?;
+    // Every device that names this source shares the file: all of them lose the state that
+    // belonged to the old text, and every running one restarts, not only the device edited.
+    let same = |candidate: &str| {
+        std::fs::canonicalize(candidate)
+            .map_or_else(|_| std::path::Path::new(candidate) == target, |real| real == target)
+    };
+    for channel in &mut session.project.channels {
+        let paths: Vec<Vec<usize>> = suhina_model::walk_devices(&channel.devices)
+            .into_iter()
+            .filter(|(_, device)| matches!(&device.kind, DeviceKind::Faust { path } if same(path)))
+            .map(|(path, _)| path)
+            .collect();
+        for path in paths {
+            if let Some(device) = device_at_mut(&mut channel.devices, &path) {
+                device.state = None;
+            }
+        }
+    }
+    let keys: Vec<u64> = suhina_engine::plugin_devices(&session.project)
+        .into_iter()
+        .filter(|found| {
+            session
+                .project
+                .channels
+                .iter()
+                .find(|channel| channel.id == found.channel)
+                .and_then(|channel| device_at(&channel.devices, &found.path))
+                .is_some_and(|device| matches!(&device.kind, DeviceKind::Faust { path } if same(path)))
+        })
+        .map(|found| found.key)
+        .collect();
+    let mut restarted = false;
+    for key in keys {
+        let _ = session.plugins.forget_state(key);
+        if session.plugins.env().is_some() && session.plugins.restart(key).is_ok() {
+            restarted = true;
+        }
+    }
+    Ok(json!({
+        "id": device_id,
+        "path": path,
+        "saved": true,
+        "restarted": restarted,
+        "metadata": metadata.json(),
+    }))
+}
+
 pub(crate) fn update_sd(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let path = Args::new(params).raw_str("path").ok_or("path must be the newer .sd device file")?;
     let channel = device_channel(session, params)?;
@@ -1236,11 +1768,34 @@ fn remove_at(devices: &mut Vec<Device>, path: &[usize]) -> Option<Device> {
     (index < list.len()).then(|| list.remove(index))
 }
 
+/// Drops the printed stages owned by the removed devices from every clip, keeping the printed
+/// WAVs in place: a later refresh can replace a print. The content a removed stage produced is
+/// still marked as a render so a downstream editor keeps its source identity.
+fn scrub_removed_hosts(project: &mut suhina_model::Project, hosts: &[suhina_model::DeviceId]) {
+    let mut outputs: Vec<suhina_model::ContentId> = Vec::new();
+    for clip in project.arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips) {
+        for (at, stage) in clip.audio.ara_stages.iter().enumerate() {
+            if hosts.contains(&stage.host) {
+                let output = clip.audio.ara_stages.get(at + 1).map_or(clip.content, |next| next.input);
+                if !outputs.contains(&output) {
+                    outputs.push(output);
+                }
+            }
+        }
+        clip.audio.ara_stages.retain(|stage| !hosts.contains(&stage.host));
+    }
+    for id in outputs {
+        crate::ara::mark_render_content_id(project, id);
+    }
+}
+
 pub(crate) fn remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let removed = remove_at(&mut channel.devices, &path).ok_or("the device is missing")?;
-    Ok(json!({ "removed": removed.name, "devices": channel.devices.len() }))
+    let remaining = channel.devices.len();
+    scrub_removed_hosts(&mut session.project, &[removed.id]);
+    Ok(json!({ "removed": removed.name, "devices": remaining }))
 }
 
 /// The device paths `params.devices` names among `devices`, each once and none inside another
@@ -1270,9 +1825,18 @@ fn device_list(devices: &[Device], params: &Value) -> Result<Vec<Vec<usize>>, Co
 pub(crate) fn remove_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let channel = device_channel(session, params)?;
     let paths = device_list(&channel.devices, params)?;
-    let removed: Vec<String> =
-        paths.iter().filter_map(|p| remove_at(&mut channel.devices, p)).map(|d| d.name).collect();
-    Ok(json!({ "removed": removed, "devices": channel.devices.len() }))
+    let mut hosts = Vec::new();
+    let removed: Vec<String> = paths
+        .iter()
+        .filter_map(|p| remove_at(&mut channel.devices, p))
+        .map(|d| {
+            hosts.push(d.id);
+            d.name
+        })
+        .collect();
+    let devices = channel.devices.len();
+    scrub_removed_hosts(&mut session.project, &hosts);
+    Ok(json!({ "removed": removed, "devices": devices }))
 }
 
 /// `device.copy {track, devices}`: copies devices, with their parameters, automation and a
@@ -1460,6 +2024,118 @@ pub(crate) fn set_enabled(session: &mut Session, params: &Value) -> Result<Value
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
     device.enabled = enabled;
     Ok(json!({ "device": path_value(&path), "enabled": enabled }))
+}
+
+/// `device.setAra {track, device, on}` (ADR 0033 › Amendment: several ARA plug-ins on a track):
+/// the plug-in device becomes one of its track's clip hosts, after the others and before every
+/// other device, and the track's audio clips that play through no ARA plug-in play through it;
+/// off, it is an insert again at the end of the chain, the clips that played through it play as
+/// they are, and its ARA edits stay in its state, unbound ([`Device::ARA_INSERT`]), for when it is
+/// switched on again. On is refused for a device in a group, an instrument and a plug-in that
+/// cannot edit clips (neither the scan nor a running host confirmed ARA). One undo step.
+pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let on = Args::new(params).bool("on")?;
+    let track = track_or_main_id(&session.project, params)?;
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let &[at] = path.as_slice() else {
+        return Err("a device in a group does not edit clips; take it out of the group first".into());
+    };
+    let mut at = at;
+    let device = channel.devices.get(at).ok_or("the device is missing")?.clone();
+    // An archive-bound device from before clip hosts is bound although its mark is off: an
+    // explicit `on: false` must still make it an insert (`suhina/araInsert`).
+    if device.clip_host == on && (on || !crate::ara::legacy_archive_bound(&device)) {
+        return Ok(json!({ "device": at, "on": on, "changed": false }));
+    }
+    if on {
+        if channel.devices.iter().any(|d| d.clip_host && d.kind == device.kind) {
+            return Err(format!("{} already edits clips on this track", device.name).into());
+        }
+        if !is_plugin(&device.kind) || device.instrument {
+            return Err(format!("{} does not edit clips over ARA; only an effect plug-in can", device.name).into());
+        }
+        let env = session.plugins.env().ok_or("no plug-in catalog is open; plugin.scan looks for installed ones")?;
+        let plugin = crate::plugins::device_plugin(&env.catalog, &device).map(|(found, _)| found.plugin.clone());
+        let Some(plugin) = plugin else {
+            return Err(format!("{} is not installed", device.name).into());
+        };
+        let spec = plugin.spec();
+        let known = plugin.ara || session.plugins.found_to_edit_clips(&spec);
+        if !known {
+            return Err(format!("{} does not edit clips over ARA", device.name).into());
+        }
+        // A different device becomes the first explicit host beside an old archive-bound editor:
+        // name that editor's clips to it first, then follow it on the track.
+        if crate::clip_ara::legacy_host(session, track).is_some_and(|legacy| legacy != at) {
+            crate::clip_ara::adopt_legacy_host(session, track);
+            let channel = device_channel(session, params)?;
+            at = channel
+                .devices
+                .iter()
+                .position(|d| device.id.is_some() && d.id == device.id)
+                .or_else(|| channel.devices.iter().position(|d| d.kind == device.kind && d.name == device.name))
+                .ok_or("the device is missing")?;
+            if channel.devices.iter().any(|d| d.clip_host && d.kind == device.kind && d.id != device.id) {
+                return Err(format!("{} already edits clips on this track", device.name).into());
+            }
+        }
+    }
+    let channel = device_channel(session, params)?;
+    let was_first_host = !on && channel.devices.iter().position(|d| d.clip_host) == Some(at);
+    let mut moved = channel.devices.remove(at);
+    moved.clip_host = on;
+    moved.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Device::ARA_INSERT));
+    let to = if on {
+        channel.devices.iter().filter(|d| d.clip_host).count()
+    } else {
+        moved.extensions.0.push(suhina_model::Extension {
+            format: "suhina".into(),
+            key: Device::ARA_INSERT.into(),
+            data: Vec::new(),
+        });
+        channel.devices.len()
+    };
+    let id = moved.id;
+    channel.devices.insert(to, moved);
+    session.project.assign_ids()?;
+    let id = if id.is_some() {
+        id
+    } else {
+        session.project.channel_of_track(track).and_then(|c| c.devices.get(to)).map_or(id, |d| d.id)
+    };
+    let p = &session.project;
+    // On: the track's audio clips that play through no ARA plug-in play through it. Off: the clips
+    // that played through it play as they are.
+    let changed: Vec<suhina_model::ClipId> = p
+        .arrangement
+        .lanes
+        .iter()
+        .filter(|l| l.track == Some(track))
+        .flat_map(|l| &l.clips)
+        .filter(|c| {
+            if on {
+                p.clip_host_of(track, c).is_none_or(|host| host == to)
+                    && !c.audio.ara_stages.iter().any(|stage| stage.host == id)
+                    && crate::clip_ara::plays_audio(p, track, c.content)
+            } else {
+                c.ara == Some(id) || (was_first_host && c.ara == Some(suhina_model::DeviceId::NONE))
+            }
+        })
+        .map(|c| c.id)
+        .collect();
+    for clip in session
+        .project
+        .arrangement
+        .lanes
+        .iter_mut()
+        .filter(|l| l.track == Some(track))
+        .flat_map(|l| l.clips.iter_mut())
+        .filter(|c| changed.contains(&c.id))
+    {
+        clip.ara = on.then_some(id);
+    }
+    Ok(json!({ "device": to, "on": on, "changed": true, "clips": changed.len() }))
 }
 
 /// The longest name `device.rename` takes, in characters.
@@ -1719,6 +2395,14 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     // padding writes the same file a plain typing of it replaces.
     let name = Args::new(params).text("name")?;
     let name = name.trim();
+    let is_kit = {
+        let channel = device_channel_read(session, params)?;
+        let path = device_path(&channel.devices, params, "device")?;
+        device_at(&channel.devices, &path).is_some_and(|device| device.as_group().is_some_and(|group| group.drum_kit))
+    };
+    if is_kit {
+        return crate::group_presets::save(session, params);
+    }
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
@@ -1889,7 +2573,9 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
     let mut off = false;
     let mut all_live = true;
     for (param_index, id, value) in edits {
-        match device.params.iter_mut().find(|p| p.id == id) {
+        // A project may hold duplicate ids; the reading and engine keep the last, so the edit
+        // must reach that one.
+        match device.params.iter_mut().rev().find(|p| p.id == id) {
             Some(stored) => stored.value = value,
             None => device.params.push(DeviceParam::new(id.clone(), value)),
         }
@@ -1946,6 +2632,359 @@ pub(crate) fn set_params(session: &mut Session, params: &Value) -> Result<Value,
     }
     session.sync.param_edits = if new_graph { Vec::new() } else { messages };
     Ok(json!({ "params": set }))
+}
+
+const PARAMETER_MAPS_FOLDER: &str = "Parameter Maps";
+const PARAMETER_MAPS_VERSION: u64 = 1;
+const MAX_PARAMETER_MAPS_BYTES: usize = 512 * 1024;
+
+fn parameter_maps_path(base: &Path, id: &str) -> PathBuf {
+    base.join(PARAMETER_MAPS_FOLDER).join(format!("{id}.json"))
+}
+
+/// Reads a device's named parameter-map configurations from its JSON bytes. `None` when they
+/// are not a valid version-1 parameter-map file for this device: more than 32 maps, invalid or
+/// duplicate names, or parameter lists with unknown or repeated ids are refused whole so a save
+/// never overwrites entries the reader would drop.
+fn parse_parameter_maps_file(bytes: &[u8], id: &str, candidates: &[String]) -> Option<Vec<(String, Vec<String>)>> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    if value.get("version")?.as_u64()? != PARAMETER_MAPS_VERSION || value.get("device")?.as_str()? != id {
+        return None;
+    }
+    let maps = value.get("maps")?.as_array()?;
+    if maps.len() > suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+        return None;
+    }
+    let mut configs: Vec<(String, Vec<String>)> = Vec::with_capacity(maps.len());
+    for map in maps {
+        let name = map.get("name").and_then(Value::as_str)?;
+        suhina_model::validate_parameter_map_name(name).ok()?;
+        if configs.iter().any(|(saved, _)| saved == name) {
+            return None;
+        }
+        let parameters = map.get("parameters").and_then(Value::as_array)?;
+        let ids = parameters
+            .iter()
+            .map(|parameter| parameter.as_str().map(str::to_owned))
+            .collect::<Option<Vec<String>>>()?;
+        let mapped = suhina_device_registry::mapped_dials(candidates, &ids);
+        if mapped.len() != ids.len() {
+            return None;
+        }
+        configs.push((name.to_owned(), mapped));
+    }
+    Some(configs)
+}
+
+/// Reads a device's named parameter-map configurations from its JSON file. `None` when the file
+/// is missing or not a valid version-1 parameter-map file for this device.
+fn read_parameter_maps_file(path: &Path, id: &str, candidates: &[String]) -> Option<Vec<(String, Vec<String>)>> {
+    let bytes = suhina_fs::read_plain(path, MAX_PARAMETER_MAPS_BYTES).ok()?;
+    parse_parameter_maps_file(&bytes, id, candidates)
+}
+
+fn parameter_maps_contents(id: &str, configs: &[(String, Vec<String>)]) -> Result<Vec<u8>, CommandError> {
+    let maps: Vec<Value> =
+        configs.iter().map(|(name, parameters)| json!({ "name": name, "parameters": parameters })).collect();
+    let mut text = serde_json::to_string_pretty(&json!({
+        "version": PARAMETER_MAPS_VERSION,
+        "device": id,
+        "maps": maps,
+    }))
+    .map_err(|e| CommandError::new(e.to_string()))?;
+    text.push('\n');
+    Ok(text.into_bytes())
+}
+
+fn load_parameter_maps_from_disk(base: &Path, device: &mut Device) {
+    let DeviceKind::Builtin(id) = &device.kind else { return };
+    if !suhina_device_registry::parameter_map_supported(id) {
+        return;
+    }
+    let id = id.clone();
+    let candidates = suhina_device_registry::dial_candidates(&id);
+    let path = parameter_maps_path(base, &id);
+    let Some(disk) = read_parameter_maps_file(&path, &id, &candidates) else { return };
+    // Library configurations win on same-name conflicts; keep configurations the project
+    // carries that the library lacks, without exceeding the device's bounded list.
+    let mut configs = disk;
+    for (saved_name, ids) in device.parameter_map_state().map(|state| state.configs).unwrap_or_default() {
+        if !configs.iter().any(|(name, _)| *name == saved_name) {
+            configs.push((saved_name, ids));
+        }
+    }
+    if configs.len() > suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+        return;
+    }
+    let _ = device.replace_parameter_map_configs(configs, &candidates);
+}
+
+/// Loads every device's named custom-dial map configurations from the library's JSON files,
+/// replacing the named configuration list while keeping each device's current map.
+pub(crate) fn sync_parameter_maps(session: &mut Session) {
+    let Some(base) = session.library_base().map(Path::to_path_buf) else { return };
+    for channel in &mut session.project.channels {
+        suhina_model::visit_devices_mut(&mut channel.devices, &mut |device| {
+            load_parameter_maps_from_disk(&base, device)
+        });
+    }
+}
+
+/// `device.setParameterMap`: replaces a built-in device's controller-dial map with the enabled
+/// parameter ids in `parameters`, in that order. A parameter left out is disabled; ids are
+/// validated against that device's dial candidates and duplicates are refused.
+pub(crate) fn set_parameter_map(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let requested = Args::new(params).texts("parameters", suhina_model::MAX_PARAMETER_MAP)?;
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
+    let id = id.clone();
+    if !suhina_device_registry::parameter_map_supported(&id) {
+        return Err(format!("{} has no parameter map yet", device.name).into());
+    }
+    let candidates = suhina_device_registry::dial_candidates(&id);
+    let mut mapped: Vec<String> = Vec::with_capacity(requested.len());
+    for parameter in requested {
+        if !candidates.iter().any(|candidate| candidate == parameter) {
+            return Err(format!("{parameter:?} is not a controller dial of {}", device.name).into());
+        }
+        if mapped.iter().any(|seen| seen == parameter) {
+            return Err(format!("{parameter:?} appears twice in the parameter map").into());
+        }
+        mapped.push(parameter.to_owned());
+    }
+    device.set_parameter_map(&mapped)?;
+    let dials = suhina_device_registry::mapped_dials(&candidates, &mapped);
+    Ok(json!({ "device": path_value(&path), "parameters": mapped, "dials": dials }))
+}
+
+/// `device.saveParameterMap`: saves the device's current controller-dial map (or the default panel
+/// order when it has not been mapped yet) under `name`, overwriting any saved configuration with
+/// that name, and makes that named configuration active.
+pub(crate) fn save_parameter_map_config(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let name = Args::new(params).text("name")?;
+    if name.eq_ignore_ascii_case("default") || name.eq_ignore_ascii_case("custom") {
+        return Err("Default and Custom are reserved parameter map configuration names".into());
+    }
+    if name.len() > suhina_model::MAX_PARAMETER_MAP_NAME_BYTES {
+        return Err("a parameter map configuration name is at most 64 bytes".into());
+    }
+    suhina_model::validate_parameter_map_name(name)?;
+    let base = session.library_base().ok_or("the library's folder is not set")?.to_path_buf();
+    let (path_on_disk, device_path, current, dials, before, after) = {
+        let channel = device_channel(session, params)?;
+        let path = device_path(&channel.devices, params, "device")?;
+        let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+        let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
+        let id = id.clone();
+        if !suhina_device_registry::parameter_map_supported(&id) {
+            return Err(format!("{} has no parameter map yet", device.name).into());
+        }
+        let candidates = suhina_device_registry::dial_candidates(&id);
+        let current = device.parameter_map_state().map_or_else(|| candidates.clone(), |state| state.current);
+        let path_on_disk = parameter_maps_path(&base, &id);
+        let before = match suhina_fs::read_plain(&path_on_disk, MAX_PARAMETER_MAPS_BYTES) {
+            Ok(bytes) => Some(bytes),
+            Err(suhina_fs::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.message(&path_on_disk, MAX_PARAMETER_MAPS_BYTES).into()),
+        };
+        let disk = match before.as_deref() {
+            None => Vec::new(),
+            Some(bytes) => parse_parameter_maps_file(bytes, &id, &candidates).ok_or_else(|| {
+                format!("{} is not a readable parameter map file for this device", path_on_disk.display())
+            })?,
+        };
+        // Start from the library file so its configurations win same-name conflicts, then keep
+        // configurations only the project carries; never silently drop one to fit the limit.
+        let mut configs = disk;
+        for (saved_name, ids) in device.parameter_map_state().map(|state| state.configs).unwrap_or_default() {
+            if !configs.iter().any(|(name, _)| *name == saved_name) {
+                configs.push((saved_name, ids));
+            }
+        }
+        if configs.len() > suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+            return Err(format!(
+                "merging the project's and {} would hold more than 32 parameter map configurations",
+                path_on_disk.display()
+            )
+            .into());
+        }
+        if let Some((_, saved)) = configs.iter_mut().find(|(saved, _)| *saved == name) {
+            saved.clone_from(&current);
+        } else {
+            if configs.len() >= suhina_model::MAX_PARAMETER_MAP_CONFIGS {
+                return Err(format!("{} holds 32 parameter map configurations already", path_on_disk.display()).into());
+            }
+            configs.push((name.to_owned(), current.clone()));
+        }
+        // Validate the merged file as the reader will see it before changing the project or
+        // writing the library: a project-only configuration can carry an unknown dial id or the
+        // merged JSON can exceed the file limit.
+        for (saved_name, ids) in &configs {
+            if let Some(unknown) = ids.iter().find(|parameter| !candidates.contains(parameter)) {
+                return Err(format!(
+                    "the configurations merged into {} would save {unknown:?} from {saved_name:?}, which is not a controller dial of this device",
+                    path_on_disk.display()
+                )
+                .into());
+            }
+        }
+        let after = parameter_maps_contents(&id, &configs)?;
+        if after.len() > MAX_PARAMETER_MAPS_BYTES {
+            return Err(format!(
+                "the merged parameter map file for {} would be {} bytes, larger than the {} byte limit",
+                path_on_disk.display(),
+                after.len(),
+                MAX_PARAMETER_MAPS_BYTES
+            )
+            .into());
+        }
+        if parse_parameter_maps_file(&after, &id, &candidates).is_none() {
+            return Err(format!(
+                "the configurations merged into {} cannot be read back; the library file was left unchanged",
+                path_on_disk.display()
+            )
+            .into());
+        }
+        device.replace_parameter_map_configs(configs, &candidates)?;
+        device.save_parameter_map_config(name, &current)?;
+        let dials = suhina_device_registry::mapped_dials(&candidates, &current);
+        (path_on_disk, path_value(&path), current, dials, before, after)
+    };
+    session.stage_disk_change(crate::history::DiskChange { path: path_on_disk.clone(), before, after });
+    Ok(json!({
+        "device": device_path,
+        "name": name,
+        "parameters": current,
+        "dials": dials,
+        "file": path_on_disk.display().to_string(),
+    }))
+}
+
+/// `device.deleteParameterMap`: deletes a saved controller-dial map configuration from the device
+/// and its library file, keeping the current map as Custom when the deleted configuration was
+/// active. Project-only configurations are removed from the device without creating a library
+/// file; a library file holding only project entries is kept as a readable empty map list.
+pub(crate) fn delete_parameter_map_config(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let name = Args::new(params).text("name")?;
+    if name.eq_ignore_ascii_case("default") || name.eq_ignore_ascii_case("custom") {
+        return Err("Default and Custom are reserved parameter map configuration names".into());
+    }
+    if name.len() > suhina_model::MAX_PARAMETER_MAP_NAME_BYTES {
+        return Err("a parameter map configuration name is at most 64 bytes".into());
+    }
+    suhina_model::validate_parameter_map_name(name)?;
+    let base = session.library_base().ok_or("the library's folder is not set")?.to_path_buf();
+    let (path_on_disk, device_path, current, dials, active, disk_change) = {
+        let channel = device_channel(session, params)?;
+        let path = device_path(&channel.devices, params, "device")?;
+        let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+        let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
+        let id = id.clone();
+        if !suhina_device_registry::parameter_map_supported(&id) {
+            return Err(format!("{} has no parameter map yet", device.name).into());
+        }
+        let candidates = suhina_device_registry::dial_candidates(&id);
+        let has_config =
+            device.parameter_map_state().is_some_and(|state| state.configs.iter().any(|(saved, _)| saved == name));
+        if !has_config {
+            return Err(format!("no saved parameter map configuration is named {name:?}").into());
+        }
+        let path_on_disk = parameter_maps_path(&base, &id);
+        let before = match suhina_fs::read_plain(&path_on_disk, MAX_PARAMETER_MAPS_BYTES) {
+            Ok(bytes) => Some(bytes),
+            Err(suhina_fs::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.message(&path_on_disk, MAX_PARAMETER_MAPS_BYTES).into()),
+        };
+        let mut disk_change = None;
+        if let Some(bytes) = &before {
+            let mut configs = parse_parameter_maps_file(bytes, &id, &candidates).ok_or_else(|| {
+                format!("{} is not a readable parameter map file for this device", path_on_disk.display())
+            })?;
+            let before_len = configs.len();
+            configs.retain(|(saved, _)| saved != name);
+            if configs.len() != before_len {
+                let after = parameter_maps_contents(&id, &configs)?;
+                if after.len() > MAX_PARAMETER_MAPS_BYTES {
+                    return Err(format!(
+                        "the remaining parameter map configurations for {} would be {} bytes, larger than the {} byte limit",
+                        path_on_disk.display(),
+                        after.len(),
+                        MAX_PARAMETER_MAPS_BYTES
+                    )
+                    .into());
+                }
+                if parse_parameter_maps_file(&after, &id, &candidates).is_none() {
+                    return Err(format!(
+                        "the remaining configurations for {} cannot be read back; the library file was left unchanged",
+                        path_on_disk.display()
+                    )
+                    .into());
+                }
+                disk_change = Some((bytes.clone(), after));
+            }
+        }
+        device.delete_parameter_map_config(name, &candidates)?;
+        let state = device.parameter_map_state();
+        let current = state.as_ref().map_or_else(|| candidates.clone(), |state| state.current.clone());
+        let active = state.and_then(|state| state.active);
+        let dials = suhina_device_registry::mapped_dials(&candidates, &current);
+        (path_on_disk, path_value(&path), current, dials, active, disk_change)
+    };
+    if let Some((before, after)) = disk_change {
+        session.stage_disk_change(crate::history::DiskChange {
+            path: path_on_disk.clone(),
+            before: Some(before),
+            after,
+        });
+    }
+    let mut result = json!({
+        "device": device_path,
+        "name": name,
+        "deleted": true,
+        "parameters": current,
+        "dials": dials,
+        "file": path_on_disk.display().to_string(),
+    });
+    if let Some(active) = active {
+        result["parameter_map_active"] = json!(active);
+    }
+    Ok(result)
+}
+
+/// `device.selectParameterMap`: chooses a saved controller-dial configuration, or restores the
+/// default panel order when `name` is omitted. Saved configurations stay saved.
+pub(crate) fn select_parameter_map_config(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let name = Args::new(params).opt_text("name")?;
+    let base = session.library_base().map(Path::to_path_buf);
+    let channel = device_channel(session, params)?;
+    let path = device_path(&channel.devices, params, "device")?;
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no parameter map".into()) };
+    let id = id.clone();
+    if !suhina_device_registry::parameter_map_supported(&id) {
+        return Err(format!("{} has no parameter map yet", device.name).into());
+    }
+    let candidates = suhina_device_registry::dial_candidates(&id);
+    if let Some(base) = &base {
+        // Refresh only the selected device from the library; unrelated frozen devices must not
+        // change and reject this edit.
+        load_parameter_maps_from_disk(base, device);
+    }
+    device.activate_parameter_map_config(name, &candidates)?;
+    let state = device.parameter_map_state();
+    let current = state.as_ref().map_or_else(|| candidates.clone(), |state| state.current.clone());
+    let dials = suhina_device_registry::mapped_dials(&candidates, &current);
+    let mut result = json!({
+        "device": path_value(&path),
+        "parameters": current,
+        "dials": dials,
+    });
+    if let Some(active) = state.and_then(|state| state.active) {
+        result["parameter_map_active"] = json!(active);
+    }
+    Ok(result)
 }
 
 /// Where a playing engine takes a device's parameter as a message: by its index on the chain's top
@@ -2212,6 +3251,20 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
 /// Most parameters moved in plug-ins' editors kept for the window between two frames.
 const MAX_TOUCHED: usize = 64;
 
+/// Whether a parameter change a plug-in reports is the user's when its lane's recent values
+/// include it: the AUv3 host reports only the unit's editor moves, having already dropped the
+/// engine's scheduled values and the unit's own sync, so a value inside the lane's last two
+/// beats is still a move by hand there. Other hosts report their own modulation too, and their
+/// values are matched against the lane.
+fn au3_editor_reports_by_hand(device: &Device) -> bool {
+    matches!(device.kind, DeviceKind::Au3 { .. })
+}
+
+/// The value the project keeps for parameter `id` of `device`.
+fn stored_param_value(device: &Device, id: u32) -> Option<f64> {
+    device.params.iter().rev().find(|p| param_id(&p.id) == Some(id)).map(|p| p.value)
+}
+
 /// The parameters of `edits` the user moved by hand (not a value a lane sent and the plug-in
 /// reported back), by track, the device's place on the track's own chain and the parameter id,
 /// for their lanes to show them (#1205). A plug-in inside a device group, or on no track, has
@@ -2227,9 +3280,12 @@ pub(crate) fn touched_by_hand(
     for (key, id, value) in edits {
         let Some(found) = devices.iter().find(|d| d.key == *key) else { continue };
         let (Some(track), [index]) = (found.track, found.path.as_slice()) else { continue };
-        let echo = plugin_device(project, &devices, *key)
-            .and_then(|device| playing_lane(device, *id))
-            .is_some_and(|lane| lane_sent(lane, *value, at, echo_of(stepped, *key, *id)));
+        let Some(device) = plugin_device(project, &devices, *key) else { continue };
+        if au3_editor_reports_by_hand(device) && stored_param_value(device, *id) == Some(*value) {
+            continue;
+        }
+        let echo = !au3_editor_reports_by_hand(device)
+            && playing_lane(device, *id).is_some_and(|lane| lane_sent(lane, *value, at, echo_of(stepped, *key, *id)));
         if !echo && !touched.contains(&(track, *index, *id)) {
             touched.push((track, *index, *id));
         }
@@ -2303,9 +3359,12 @@ fn turns_lanes_off(
 ) -> bool {
     let devices = suhina_engine::plugin_devices(project);
     edits.iter().any(|(key, id, value)| {
-        plugin_device(project, &devices, *key)
-            .and_then(|device| playing_lane(device, *id))
-            .is_some_and(|lane| !lane_sent(lane, *value, at, echo_of(stepped, *key, *id)))
+        let Some(device) = plugin_device(project, &devices, *key) else { return false };
+        if au3_editor_reports_by_hand(device) && stored_param_value(device, *id) == Some(*value) {
+            return false;
+        }
+        let Some(lane) = playing_lane(device, *id) else { return false };
+        au3_editor_reports_by_hand(device) || !lane_sent(lane, *value, at, echo_of(stepped, *key, *id))
     })
 }
 
@@ -2330,7 +3389,10 @@ pub(crate) fn take_in_param_edits(
         };
         let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &device.path) else { continue };
         let echo = echo_of(stepped, *key, *id);
-        let by_hand = playing_lane(device, *id).is_some_and(|lane| !lane_sent(lane, *value, at, echo));
+        let stored = stored_param_value(device, *id);
+        let by_hand = !(au3_editor_reports_by_hand(device) && stored == Some(*value))
+            && playing_lane(device, *id)
+                .is_some_and(|lane| au3_editor_reports_by_hand(device) || !lane_sent(lane, *value, at, echo));
         if by_hand {
             off |= crate::automation::override_lane(&mut device.automation, |l| param_id(&l.param) == Some(*id));
         }
@@ -2498,8 +3560,11 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
         .or_else(|| env.catalog.plugins().find(|p| p.spec() == name))
         .ok_or_else(|| format!("no plug-in {name:?} in the catalog; plugin.list lists them"))?
         .clone();
+    if params["clip_host"] == true && !env.catalog.ara_enabled(&plugin.spec()) {
+        return Err("ARA is disabled for this plug-in".into());
+    }
     let instrument = crate::is_instrument(&plugin);
-    let device = Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin));
+    let device = Device { instrument, ..Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin)) };
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
         return Ok(json!({
             "device": value, "name": plugin.name, "vendor": plugin.vendor, "format": plugin.format(), "instrument": instrument,
@@ -2542,15 +3607,21 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
     // A plug-in put in a chain is an insert there, even one that supports ARA (ADR 0033,
     // amendment: an ARA plug-in in a chain is an insert). Only a clip host, which `clip.setAra`
     // adds (#990), is bound to the clips: it plays them from their files, so a device before it
-    // would not be heard, and it goes first wherever it was asked for. A VST3 plug-in the scan
+    // would not be heard, and it goes after the chain's other clip hosts, before every other
+    // device, wherever it was asked for (ADR 0033, amendment: several ARA plug-ins on a track).
+    // A VST3 plug-in the scan
     // did not mark (`Session::ara_plugin`'s Melodyne) can be one too: the host binds it, which
     // teaches the catalog, or refuses the load with why.
     let may_edit_clips = plugin.ara || plugin.plugin_format() == suhina_plugins::scan::PluginFormat::Vst3;
     let clip_host = may_edit_clips && Args::new(params).value("clip_host").and_then(Value::as_bool) == Some(true);
-    let moved_first = clip_host && Args::new(params).has("position") && position != 0;
-    let position = if clip_host { 0 } else { position };
+    let hosts = channel.devices.iter().filter(|d| d.clip_host).count();
+    if clip_host && let Some(at) = channel.devices.iter().position(|d| d.clip_host && d.kind == device.kind) {
+        return Ok(json!({"device": at, "clip_host": true, "ara": plugin.ara, "changed": false}));
+    }
+    let moved_first = clip_host && Args::new(params).has("position") && position != hosts;
+    let position = if clip_host { hosts } else { position };
     let position = take_out(&mut channel.devices, replaced.as_ref(), position);
-    channel.devices.insert(position, device);
+    channel.devices.insert(position, Device { clip_host, ..device });
     let result = json!({
         "device": position,
         "name": plugin.name,
@@ -2562,14 +3633,8 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
         "moved_first": moved_first,
         "replaced": replaced.map(|(_, name)| name),
     });
-    if clip_host {
-        if !plugin.ara {
-            session.plugins.await_ara(plugin.spec());
-        }
-        let track = track_or_main_id(&session.project, params)?;
-        if let Some(first) = session.project.channel_of_track_mut(track).and_then(|c| c.devices.first_mut()) {
-            first.clip_host = true;
-        }
+    if clip_host && !plugin.ara {
+        session.plugins.await_ara(plugin.spec());
     }
     Ok(result)
 }

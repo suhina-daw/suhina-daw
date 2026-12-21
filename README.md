@@ -102,7 +102,8 @@ What comes next, and in what order: [`ROADMAP.md`](ROADMAP.md) and
 - **Editing.** A piano roll with scales, chords and quantize; automation lanes under each track;
   take lanes and comping for recorded audio; real-time time-stretching that follows warp markers and
   the song's tempo.
-- **Instruments and effects.** FM Synth (six operators, reads DX7 voices), Sampler (sample, slice
+- **Instruments and effects.** FM Synth (six operators, reads DX7 voices), Subtractive (two
+  oscillators, sub oscillator, 24 dB low-pass, two LFOs, envelopes, modulation matrix and MPE), Sampler (sample, slice
   and grain playback), EQ, Compressor, Multiband, Limiter, Delay, Reverb, Saturator, Overdrive,
   Vinyl Distortion, DJ EQ, Auto Pan, Utility, NAM Amp Modeler, NAM Cab Loader and the Pitch MIDI
   effect. Every change to a control is one undo step, and automation can take it over.
@@ -154,6 +155,15 @@ host is the process plug-ins run in: keep the three in one folder. On macOS the 
 on [Discord](https://discord.gg/rgwp4DDNsU) or in the
 [issues](https://github.com/suhina-daw/suhina-daw/issues). The binaries are not signed yet,
 so macOS and Windows warn before running them. On Linux they need the ALSA library (`libasound2`).
+Each platform also has installers beside the packages: `suhina-…-windows-x86_64-setup.exe`
+(for you alone with no administrator rights, or for all users in Program Files), `Suhina-…-macos-universal.dmg` (drag Suhina to
+Applications), and for Linux `suhina_…_amd64.deb` (`sudo apt install ./suhina_…_amd64.deb`),
+`Suhina-…-x86_64.AppImage` (make it executable and run it) and `Suhina-…-x86_64.flatpak`
+(`flatpak install ./Suhina-…-x86_64.flatpak`). Installed from the setup, the disk image, the deb
+or the Flatpak, Suhina opens `.suhina` projects, which show its icon
+([ADR 0042](docs/decisions/0042-installers.md)); the AppImage registers nothing on the computer.
+The setup, the disk image and the AppImage are updated by Suhina itself; a newer deb or Flatpak is
+downloaded and installed the same way as the first.
 You download a nightly from GitHub only once: after that Suhina checks at each start whether a
 newer nightly is out and says so, *New nightly available*, in a line on the start panel or a bar
 over the open project (not a pop-up). Nothing is installed until you press **Download update

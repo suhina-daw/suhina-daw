@@ -28,6 +28,7 @@ impl Note {
             channel: 0,
             muted: false,
             velocity_range: 0,
+            expression: None,
         }
     }
 }
@@ -99,7 +100,7 @@ impl Clip {
             follow_action: FollowAction::default(),
             launch: LaunchSettings::default(),
             color: None,
-            ara: false,
+            ara: None,
             audio: ClipAudio::default(),
             swing: crate::ClipSwing::default(),
             extensions: Extensions::default(),

@@ -50,6 +50,16 @@ fn every_arrangement_automation_file_imports() {
         "313-re-enabled",
         "314-volume-cleared",
         "315-eq-type",
+        "330-vst3-effect",
+        "331-vst3-effect-gain",
+        "332-vst2-effect",
+        "333-vst2-effect-gain",
+        "334-vst3-instrument",
+        "335-vst3-instrument-volume",
+        "336-simpler",
+        "337-simpler-volume",
+        "338-sampler",
+        "339-sampler-volume",
     ] {
         open(name);
     }
@@ -87,6 +97,29 @@ fn an_eqs_filter_type_becomes_its_type_and_slope_lanes() {
     let types = [(0.0, 2.0), (4.0, 2.0), (4.0, 1.0), (8.0, 1.0), (8.0, 0.0), (12.0, 0.0), (12.0, 0.0), (16.0, 0.0)];
     assert_eq!(points(&eq.automation, "a1Type"), types);
     assert_eq!(points(&eq.automation, "a1Slope"), [(8.0, 6.0), (12.0, 6.0), (12.0, 1.0), (16.0, 1.0)]);
+}
+
+/// The first device with a lane in the set, whichever track it is on.
+fn automated(import: &Import) -> suhina_model::Device {
+    let mut devices = import.project.channels.iter().flat_map(|c| c.devices.iter());
+    devices.find(|d| !d.automation.is_empty()).unwrap().clone()
+}
+
+#[test]
+fn plugin_and_sampler_envelopes_become_the_devices_lanes() {
+    // A VST3 parameter in its own range: only the plug-in can convert it.
+    let gain = open("331-vst3-effect-gain");
+    assert!(gain.project.channels.iter().flat_map(|c| c.devices.iter()).all(|d| d.automation.is_empty()));
+    assert!(gain.warnings.iter().any(|w| w.contains("Gain (in the plug-in's own range")), "{:?}", gain.warnings);
+    let vst2 = automated(&open("333-vst2-effect-gain"));
+    assert_eq!(points(&vst2.automation, "1"), [(0.0, 0.5), (8.0, 0.1000000015)]);
+    let vst3 = automated(&open("335-vst3-instrument-volume"));
+    assert_eq!(points(&vst3.automation, "50797"), [(0.0, 0.7071067691), (8.0, 0.5)]);
+    for (name, end) in [("337-simpler-volume", 8.0), ("339-sampler-volume", 16.0)] {
+        let gain = points(&automated(&open(name)).automation, "gain");
+        assert_eq!(gain.iter().map(|p| p.0).collect::<Vec<_>>(), [0.0, end], "{name}");
+        assert!((gain[0].1 - gain[1].1 - 12.0).abs() < 1e-6, "{name}: {gain:?}");
+    }
 }
 
 #[test]

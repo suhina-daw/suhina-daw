@@ -47,6 +47,28 @@ pub use self::offline::*;
 pub const START_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often the session looks whether its plug-ins still run.
 const HEALTH_EVERY: Duration = Duration::from_millis(250);
+/// How long a plug-in may stay hung (its host leaving blocks unanswered) before the session gives
+/// up on it. A hung host that answers again within this time plays on: an emulator that reboots
+/// its DSP when its ROM is switched, or that warms up after loading, stalls for a second or two
+/// and then keeps up, while `HUNG_AFTER` blocks last only about 21 ms at 32-frame blocks.
+const HUNG_GRACE: Duration = Duration::from_secs(5);
+
+/// Whether a plug-in found hung at `now`, its host having answered `answered` blocks so far
+/// ([`suhina_plugins::Plugin::answered`]), is still given time to answer again. The first hung
+/// look starts [`HUNG_GRACE`], and so does one that finds the host has answered since the last:
+/// it recovered and stalled again between two looks. The grace is up once the plug-in has stayed
+/// hung that long without a single answer.
+fn still_in_grace(hung_since: &mut Option<(Instant, u64)>, answered: u64, now: Instant) -> bool {
+    let since = match *hung_since {
+        Some((since, seen)) if seen == answered => since,
+        _ => {
+            *hung_since = Some((now, answered));
+            now
+        }
+    };
+    now.saturating_duration_since(since) < HUNG_GRACE
+}
+
 /// How often the state of each running plug-in is read, so a restart after a crash gets back
 /// what the user set in its editor (ADR 0006, decision 5).
 const SAVE_EVERY: Duration = Duration::from_secs(30);
@@ -123,6 +145,25 @@ pub enum PluginStatus {
     Failed(String),
 }
 
+/// A plug-in device as the trace lists it ([`Rack::loaded`], [`crate::Session::loaded_plugins`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedPlugin {
+    /// The installed plug-in's name; empty when none was found for the device.
+    pub name: String,
+    /// The installed plug-in it runs (format, file and id); empty when none was found.
+    pub spec: String,
+    /// How the installed plug-in was found for the device (`same`, `same-name`, `newer-version`
+    /// and the like, [`suhina_plugins::matching::How::name`]); empty when none was.
+    pub found: &'static str,
+    /// [`PluginStatus::name`].
+    pub status: &'static str,
+    /// The host process it runs in; `None` while it starts, is lent to a thread of its own, or
+    /// does not run.
+    pub process: Option<u32>,
+    /// The track or channel its device is on, by name.
+    pub place: String,
+}
+
 impl PluginStatus {
     pub fn name(&self) -> &'static str {
         match self {
@@ -173,6 +214,9 @@ pub struct PluginReport {
     /// It is bound to an ARA document of its track's audio clips (ADR 0033), so its editor
     /// edits them.
     pub ara: bool,
+    /// Its plug-in edits clips over ARA: the scan marked it, or a host found it to; its panel
+    /// offers to make it a clip host (`device.setAra`).
+    pub can_edit_clips: bool,
     /// Its parameters as it last listed them, for its generated panel (#679); `None` until it
     /// has, or while it does not run.
     pub params: Option<Arc<[suhina_plugins::ParamInfo]>>,
@@ -365,6 +409,8 @@ struct Instance {
     /// before one is found.
     spec: String,
     parameter_identity_matches: bool,
+    /// The imported lanes' parameters to look for in a plug-in that stands in.
+    imported: Vec<(u32, String)>,
     info: PluginSlotInfo,
     /// `None` while it starts, or while a thread of its own talks to it.
     control: Option<Plugin>,
@@ -381,6 +427,8 @@ struct Instance {
     /// come, 0 to 1, while it runs ([`Rack::ara_activity`]).
     track: Option<suhina_model::TrackId>,
     ara_progress: Option<f32>,
+    ara_revision: u64,
+    param_revision: u64,
     /// How the editor was opened: embedded in the session's window, or in a window of its
     /// own. Set when it is asked to open, so a placement that comes while it opens is kept.
     editor_embedded: bool,
@@ -416,6 +464,13 @@ struct Instance {
     force_floating: bool,
     /// How it keeps up with the engine, while its audio half runs there.
     counts: Option<Arc<BlockCounts>>,
+    /// Its audio half while the engine has no room for it: the engine's queue to the audio
+    /// thread was full when it started, so it waits here and is handed over at a later sync
+    /// ([`Rack::send_waiting`], #1831).
+    unsent: Option<Box<dyn suhina_engine::PluginProcessor>>,
+    /// Since when its host has been hung, while it is, and how many blocks it had answered then
+    /// ([`still_in_grace`]).
+    hung_since: Option<(Instant, u64)>,
     /// Its parameters' ids and ranges (lowest, highest), once listed ([`Rack::params`]).
     ranges: Option<Vec<(u32, f64, f64)>>,
     /// The ids of its parameters that hold (a switch, a list of choices), once listed: the
@@ -463,6 +518,20 @@ struct Instance {
 }
 
 impl Instance {
+    /// Makes it generation `generation`, starting again in a fresh host process ([`Rack::restart`]):
+    /// what was the old process's goes with it.
+    fn restarted(&mut self, generation: u64) {
+        self.generation = generation;
+        self.status = PluginStatus::Loading;
+        // An audio half still waiting for the engine.
+        self.unsent = None;
+        // A hang: the new process gets a grace of its own.
+        self.hung_since = None;
+        // The parameters: the new process may list others, and its panel waits for its own list.
+        self.listed = None;
+        self.list_tried = None;
+    }
+
     /// Whether its parameters are to be listed again for the panel: it runs, no listing is under
     /// way and the last one, answered or not, ended [`LIST_EVERY`] ago or never.
     fn list_due(&self, now: Instant) -> bool {
@@ -558,6 +627,7 @@ impl Instance {
             plugin,
             spec: String::new(),
             parameter_identity_matches: true,
+            imported: Vec::new(),
             info: PluginSlotInfo::default(),
             ranges: None,
             steps: None,
@@ -577,6 +647,8 @@ impl Instance {
             editor_open: false,
             track: None,
             ara_progress: None,
+            ara_revision: 0,
+            param_revision: 0,
             editor_embedded: false,
             editor_size: None,
             placement_wanted: None,
@@ -592,6 +664,8 @@ impl Instance {
             reopen_editor: false,
             force_floating: false,
             counts: None,
+            unsent: None,
+            hung_since: None,
             ara_layout: None,
             ara_sources: Vec::new(),
             ara_changed: None,
@@ -708,6 +782,9 @@ pub struct Rack {
     /// [`Rack::take_ara_learned`] for the catalog.
     ara_plugins: std::collections::HashSet<String>,
     ara_learned: Vec<String>,
+    /// Counts changes to the catalog environment and the learned ARA plug-ins, so the window
+    /// can cache the ARA plug-in list until they change.
+    ara_plugins_revision: u64,
     /// The plug-ins (by spec) `clip.setAra` made a clip host although neither the catalog nor a
     /// host says they support ARA (`Session::ara_plugin`'s Melodyne): their devices keep the mark
     /// until a host answers, by loading one or refusing it ([`crate::clip_ara::drop_false_hosts`]).
@@ -763,6 +840,7 @@ impl Default for Rack {
             ara_plugins: std::collections::HashSet::new(),
             ara_awaited: std::collections::HashSet::new(),
             ara_learned: Vec::new(),
+            ara_plugins_revision: 0,
             carries: Vec::new(),
             next_carry: 0,
             steps_sent: Default::default(),
@@ -780,6 +858,12 @@ impl Rack {
         }
         self.instances.retain(|_, i| !matches!(i.status, PluginStatus::Missing | PluginStatus::Failed(_)));
         self.env = Some(env);
+        self.ara_plugins_revision = self.ara_plugins_revision.wrapping_add(1);
+    }
+
+    /// Changes whenever the catalog environment or the plug-ins known to edit clips changes.
+    pub fn ara_plugins_revision(&self) -> u64 {
+        self.ara_plugins_revision
     }
 
     /// The plug-ins (by spec) found to edit clips over ARA since the last call although the
@@ -791,7 +875,14 @@ impl Rack {
     /// Whether a host found the plug-in `spec` to edit clips over ARA in this session, the
     /// catalog maybe not saying so yet.
     pub(crate) fn found_to_edit_clips(&self, spec: &str) -> bool {
-        self.ara_plugins.contains(spec)
+        self.ara_plugins.contains(spec) && self.env.as_ref().is_none_or(|env| env.catalog.ara_enabled(spec))
+    }
+
+    /// Whether the plug-in `spec` edits clips over ARA: the catalog marks it, or a host found it
+    /// to (ADR 0033).
+    fn can_edit_clips(&self, spec: &str) -> bool {
+        self.found_to_edit_clips(spec)
+            || self.env.as_ref().is_some_and(|env| env.catalog.plugins().any(|p| p.ara && p.spec() == spec))
     }
 
     /// Notes that a device of the plug-in `spec` was made a clip host before anything said it
@@ -832,6 +923,13 @@ impl Rack {
         self.known_states()
     }
 
+    /// A state for the plug-in `key` as if a read had answered it; group preset tests use it
+    /// without a host.
+    #[cfg(test)]
+    pub(crate) fn set_state_for_test(&mut self, key: u64, state: SavedState) {
+        self.kept.insert(key, state);
+    }
+
     /// The plug-ins' states as last read (every [`SAVE_EVERY`] and at each save), without asking
     /// them now: for a backup, which must not hold the window up while a busy plug-in answers.
     pub(crate) fn known_states(&self) -> HashMap<u64, SavedState> {
@@ -845,6 +943,37 @@ impl Rack {
             }
         }
         states
+    }
+
+    /// The plug-in running as the device `key`, for the trace's list of loaded plug-ins: its
+    /// name, the installed plug-in it runs, how that one was found for the device, its status and
+    /// the host process it is in. `None` when the rack has no instance for the device (a project
+    /// that does not play, a frozen track). Never waits for a host.
+    pub fn loaded(&self, key: u64) -> Option<LoadedPlugin> {
+        let instance = self.instances.get(&key)?;
+        let (name, found) = match &instance.plugin {
+            Some((name, _, found)) => (name.clone(), *found),
+            None => (String::new(), ""),
+        };
+        Some(LoadedPlugin {
+            name,
+            spec: instance.spec.clone(),
+            found,
+            status: instance.status.name(),
+            process: instance.control.as_ref().and_then(Plugin::host_process),
+            place: String::new(),
+        })
+    }
+
+    /// How many copies of plug-in states the rack holds and their bytes together, for the trace's
+    /// memory breakdown: the ones kept for stopped plug-ins, each instance's last read, and the
+    /// one its control half keeps for a restart. Each is a buffer of its own.
+    pub fn state_bytes(&self) -> (usize, u64) {
+        let bytes = |state: &SavedState| (state.data.len() + state.controller.as_ref().map_or(0, Vec::len)) as u64;
+        let held = self.kept.values().chain(self.instances.values().flat_map(|instance| {
+            instance.last_state.iter().chain(instance.control.as_ref().and_then(Plugin::last_state))
+        }));
+        held.fold((0, 0), |(count, total), state| (count + 1, total + bytes(state)))
     }
 
     /// Asks every running plug-in for its state, each on a thread of its own, and waits for the
@@ -1093,6 +1222,37 @@ impl Rack {
         // A start still in flight has no processor in the returned renderer and therefore
         // was not reconfigured. Retire its old-generation result and start it at the new rate.
         self.instances.retain(|_, instance| !matches!(instance.status, PluginStatus::Loading));
+        // Neither has one whose audio half still waits here for the engine's queue
+        // ([`Rack::send_waiting`]): it stops, and starts at the new rate once its state is back.
+        let waiting: Vec<u64> =
+            self.instances.iter().filter(|(_, i)| i.unsent.is_some()).map(|(key, _)| *key).collect();
+        for key in waiting {
+            self.restart_with_state(key);
+        }
+    }
+
+    /// Takes plug-in `key` out, to be started again by [`Rack::sync`] once its last state is back
+    /// (`rebinding`): it is stopped here, or, while its control half is lent out (a state read,
+    /// an editor), when that comes back, since [`Rack::take_returned`] stops one whose instance is
+    /// gone. Either way the stop's state reaches `kept` before the new start reads it. An open
+    /// editor opens again with it.
+    fn restart_with_state(&mut self, key: u64) {
+        let Some(instance) = self.instances.remove(&key) else { return };
+        // A save before the stop worker returns must not fall back to an older project state.
+        if let Some(state) = instance.control.as_ref().and_then(Plugin::last_state).or(instance.last_state.as_ref()) {
+            self.kept.insert(key, state.clone());
+        }
+        if instance.editor_open {
+            self.reopen_after_rebind.insert(key);
+        }
+        // A plug-in that runs has its control half here or lent out, and its stop brings the
+        // state; one with none at all brings nothing, so its start waits for nothing.
+        if instance.control.is_some() || instance.status == PluginStatus::Running {
+            self.rebinding.insert(key);
+        }
+        if let Some(control) = instance.control {
+            self.stop(key, control);
+        }
     }
 
     /// Reads `control`'s last state and lets it go, on a thread of its own; the state comes
@@ -1373,6 +1533,7 @@ impl Rack {
 
     /// What is known about the plug-in device `key`.
     pub fn report(&mut self, key: u64) -> Option<PluginReport> {
+        let can_edit_clips = self.instances.get(&key).is_some_and(|i| self.can_edit_clips(&i.spec));
         let instance = self.instances.get_mut(&key)?;
         if let Some(control) = instance.control.as_mut() {
             if control.editor_open() {
@@ -1397,6 +1558,7 @@ impl Rack {
             average_process_us: instance.counts.as_ref().map_or(0, |c| c.average_process_us()),
             state_refused: instance.state_refused.clone(),
             ara: !instance.ara_sources.is_empty(),
+            can_edit_clips,
             params: instance
                 .listed
                 .as_ref()
@@ -1446,7 +1608,11 @@ impl Rack {
     fn slot_info(&self) -> HashMap<u64, PluginSlotInfo> {
         self.instances
             .iter()
-            .filter(|(_, i)| i.status != PluginStatus::Missing)
+            .filter(|(_, i)| {
+                // A clip routed to an empty renderer has no input to pass through.
+                // Keep its source audible until the host is ready, including after a crash.
+                i.status != PluginStatus::Missing && (i.ara_layout.is_none() || i.status == PluginStatus::Running)
+            })
             .map(|(key, i)| (*key, i.info))
             .collect()
     }
@@ -1510,18 +1676,61 @@ impl Rack {
                 continue;
             };
             changed = true;
-            let Some((matched, instrument)) = find(&env.catalog, device) else {
-                missing.push(device.name.clone());
+            let (spec, instrument, group, shown, parameter_identity, imported) = match &device.kind {
+                // A Faust device has no catalog entry: its source is the spec, and every instance
+                // of one source shares a host process.
+                DeviceKind::Faust { path } if std::path::Path::new(path).is_relative() => {
+                    self.instances.insert(
+                        found.key,
+                        Instance::new(
+                            PluginStatus::Failed(
+                                "the source path is relative; remove the device and add the .dsp again".into(),
+                            ),
+                            None,
+                            0,
+                        ),
+                    );
+                    continue;
+                }
+                DeviceKind::Faust { path } => {
+                    let spec = format!("faust:{path}");
+                    (
+                        spec.clone(),
+                        device.instrument,
+                        Some(spec),
+                        (device.name.clone(), "Faust".to_string(), "own process"),
+                        true,
+                        Vec::new(),
+                    )
+                }
+                _ => {
+                    let Some((matched, instrument)) = find(&env.catalog, device) else {
+                        missing.push(device.name.clone());
+                        self.instances.insert(found.key, Instance::new(PluginStatus::Missing, None, 0));
+                        continue;
+                    };
+                    (
+                        matched.plugin.spec(),
+                        instrument,
+                        env.launch_group(&matched),
+                        (matched.plugin.name.clone(), matched.plugin.vendor.clone(), matched.how.name()),
+                        parameter_identity_matches(device, matched.plugin),
+                        imported_parameters(device, matched.plugin),
+                    )
+                }
+            };
+            if device.clip_host && !env.catalog.ara_enabled(&spec) {
+                // Keep the project assignment and stored edits for when the user turns ARA back on.
                 self.instances.insert(found.key, Instance::new(PluginStatus::Missing, None, 0));
                 continue;
-            };
+            }
             let state = self.kept.remove(&found.key).or_else(|| saved_state(device));
             // A clip host, or a device bound to its clips before (its state holds their edits),
             // gets its track's audio clips; any other plug-in is an insert, whatever it supports
             // (ADR 0033, amendment: an ARA plug-in in a chain is an insert).
-            let spec = matched.plugin.spec();
-            let edits_clips = crate::ara::binds_clips(device, state.as_ref());
-            let layout = found.track.filter(|_| edits_clips).map(|t| crate::ara::Layout::of(project, audio, t));
+            let edits_clips = env.catalog.ara_enabled(&spec) && crate::ara::binds_clips(device, state.as_ref());
+            let layout =
+                found.track.filter(|_| edits_clips).map(|t| crate::ara::Layout::of(project, audio, t, found.position));
             let ara = layout.as_ref().and_then(|l| l.document(audio)).map(|(mut document, sources)| {
                 document.document.clone_from(&self.ara_document);
                 (document, sources)
@@ -1529,20 +1738,20 @@ impl Rack {
             let (ara, ara_sources) = ara.map_or((None, Vec::new()), |(document, sources)| (Some(document), sources));
             let launch = Launch {
                 host: env.host.clone(),
-                plugin: matched.plugin.spec(),
+                plugin: spec.clone(),
                 channels: 4,
                 max_frames: MAX_BLOCK_FRAMES as u32,
                 sample_rate: f64::from(sample_rate),
                 timeout: START_TIMEOUT,
-                group: env.launch_group(&matched),
+                group,
                 ara,
             };
             self.next_generation += 1;
             let generation = self.next_generation;
-            let plugin = Some((matched.plugin.name.clone(), matched.plugin.vendor.clone(), matched.how.name()));
-            let mut instance = Instance::new(PluginStatus::Loading, plugin, generation);
+            let mut instance = Instance::new(PluginStatus::Loading, Some(shown), generation);
             instance.spec = spec;
-            instance.parameter_identity_matches = parameter_identity_matches(device, matched.plugin);
+            instance.parameter_identity_matches = parameter_identity;
+            instance.imported = imported;
             if !instance.parameter_identity_matches && !device.automation.is_empty() {
                 notices.push(format!(
                     "{}: imported automation is not played because the replacement has a different parameter identity.",
@@ -1550,7 +1759,11 @@ impl Rack {
                 ));
             }
             instance.track = found.track.filter(|_| edits_clips);
-            instance.info = PluginSlotInfo { instrument, latency: 0 };
+            instance.info = PluginSlotInfo {
+                instrument,
+                note_instances: instrument && matches!(&device.kind, DeviceKind::Faust { .. }),
+                latency: 0,
+            };
             instance.ara_layout = layout;
             instance.ara_sources = ara_sources;
             self.instances.insert(found.key, instance);
@@ -1564,7 +1777,7 @@ impl Rack {
         changed |= self.follow_latencies();
         self.follow_notes(project, &devices);
         self.send_placements();
-        self.watch(&mut notices);
+        changed |= self.watch(&mut notices);
         // The parameters that take steps, from the lists the plug-ins gave as they started
         // (#1205): the engine holds their lanes' values.
         let steps = self.step_map();
@@ -1718,6 +1931,29 @@ impl Rack {
         let mut updates = Vec::new();
         for found in devices {
             let Some(instance) = self.instances.get_mut(&found.key) else { continue };
+            // A device switched to a clip host or back to an insert (`device.setAra`) is loaded
+            // again, bound to its clips or not (ADR 0033 › Amendment: several ARA plug-ins on a
+            // track); its state, with its ARA edits, comes along.
+            let device = project
+                .channels
+                .iter()
+                .find(|c| c.id == found.channel)
+                .and_then(|c| suhina_model::device_at(&c.devices, &found.path));
+            if instance.status == PluginStatus::Running
+                && instance.control.is_some()
+                && found.track.is_some()
+                && let Some(device) = device
+                && ((instance.ara_layout.is_some()
+                    && self.env.as_ref().is_some_and(|env| !env.catalog.ara_enabled(&instance.spec)))
+                    || (crate::ara::legacy_archive_bound(device)
+                        && instance.ara_layout.is_none()
+                        && self.env.as_ref().is_some_and(|env| env.catalog.ara_enabled(&instance.spec)))
+                    || ((device.clip_host || device.is_ara_insert())
+                        && device.clip_host != instance.ara_layout.is_some()))
+            {
+                rebind.push(found.key);
+                continue;
+            }
             let (Some(layout), Some(track)) = (&instance.ara_layout, found.track) else { continue };
             if instance.status != PluginStatus::Running || instance.control.is_none() {
                 continue;
@@ -1726,7 +1962,7 @@ impl Rack {
                 rebind.push(found.key);
                 continue;
             }
-            let now = crate::ara::Layout::of(project, audio, track);
+            let now = crate::ara::Layout::of(project, audio, track, found.position);
             if now == *layout {
                 instance.ara_changed = None;
                 continue;
@@ -1763,14 +1999,7 @@ impl Rack {
         }
         for key in &rebind {
             suhina_plugins::trace!("rack rebinds key {key}");
-            let Some(instance) = self.instances.remove(key) else { continue };
-            if instance.editor_open {
-                self.reopen_after_rebind.insert(*key);
-            }
-            if let Some(control) = instance.control {
-                self.rebinding.insert(*key);
-                self.stop(*key, control);
-            }
+            self.restart_with_state(*key);
         }
         !rebind.is_empty()
     }
@@ -1867,6 +2096,7 @@ impl Rack {
                 self.edits.read(started.key, &state);
                 instance.last_state = Some(state);
             }
+            let unmatched = unmatched_parameters(instance.imported.clone(), started.listed.as_deref());
             if let Some(list) = started.listed {
                 instance.list_done(Some(list), Instant::now());
             }
@@ -1882,15 +2112,18 @@ impl Rack {
                         changed = true;
                     }
                     instance.state_refused = refused;
+                    notices.extend(unmatched_notice(&name, &unmatched));
                     // A plug-in with an ARA document plays its regions at the song's position.
                     let hosted = Hosted::new(audio)
                         .with_parameter_identity(instance.parameter_identity_matches)
+                        .without_parameters(&unmatched)
                         .with_instrument_transport(instance.info.instrument, self.sample_rate);
                     instance.counts = Some(hosted.counts());
-                    match player.send_plugin(started.key, Box::new(hosted)) {
-                        Ok(()) => instance.status = PluginStatus::Running,
-                        Err(e) => instance.status = PluginStatus::Failed(e.message),
-                    }
+                    // It runs from here on. The engine takes its audio half below, or at a later
+                    // sync when its queue is full: that passes, and is no failure to start.
+                    instance.unsent = Some(Box::new(hosted));
+                    instance.status = PluginStatus::Running;
+                    changed |= instance.ara_layout.is_some();
                     // The host found it supports ARA where the catalog did not say so: the
                     // catalog learns it. The device stays as it was loaded: an insert is not
                     // bound to the clips for supporting ARA.
@@ -1899,6 +2132,7 @@ impl Rack {
                         && self.ara_plugins.insert(instance.spec.clone())
                     {
                         self.ara_learned.push(instance.spec.clone());
+                        self.ara_plugins_revision = self.ara_plugins_revision.wrapping_add(1);
                     }
                     self.ara_awaited.remove(&instance.spec);
                     // A restarted plug-in has a new instance number: placements go to it, again.
@@ -1909,9 +2143,7 @@ impl Rack {
                     // Loaded again with its track's new clips: its editor was open, so it opens
                     // again where it was.
                     let wanted = instance.editor_wanted.take() == Some(true);
-                    if (self.reopen_after_rebind.remove(&started.key) || wanted)
-                        && instance.status == PluginStatus::Running
-                    {
+                    if self.reopen_after_rebind.remove(&started.key) || wanted {
                         reopen.push(started.key);
                     }
                 }
@@ -1922,12 +2154,33 @@ impl Rack {
                 }
             }
         }
+        self.send_waiting(player);
         for key in reopen {
             if let Err(e) = self.open_editor(key) {
                 notices.push(format!("the editor did not open again: {}", e.message));
             }
         }
         changed
+    }
+
+    /// Hands the engine the audio halves that wait for it ([`Instance::unsent`]): the ones that
+    /// started since the last sync, and the ones its queue had no room for then. The queue to the
+    /// audio thread holds a fixed number, and a big project's plug-ins finish starting faster
+    /// than the audio thread takes them, so what does not fit stays here for the next sync
+    /// rather than being lost with its plug-in marked as failed (#1831). One whose plug-in no
+    /// longer plays (it crashed meanwhile, or its track rests) is let go instead.
+    fn send_waiting(&mut self, player: &mut Player) {
+        for (key, instance) in &mut self.instances {
+            let Some(processor) = instance.unsent.take() else { continue };
+            if instance.leaving || instance.status != PluginStatus::Running {
+                continue;
+            }
+            if let Err(suhina_engine::PluginNotTaken(processor)) = player.send_plugin(*key, processor) {
+                instance.unsent = Some(processor);
+                suhina_plugins::trace!("rack: the engine's plug-in queue is full; key {key} waits for the next sync");
+                break;
+            }
+        }
     }
 
     /// Takes in the latencies running plug-ins reported since they started (a lookahead the user
@@ -1963,6 +2216,9 @@ impl Rack {
                 (None, Some(watch)) => watch.take_param_edits(),
                 (None, None) => continue,
             };
+            if !taken.is_empty() {
+                instance.param_revision = instance.param_revision.wrapping_add(1);
+            }
             for (id, value) in taken {
                 edits.push((*key, id, value));
             }
@@ -2000,6 +2256,9 @@ impl Rack {
                 shown.push(layout);
             }
             let Some(control) = instance.control.as_mut() else { continue };
+            if let Some(revision) = control.ara_revision() {
+                instance.ara_revision = revision;
+            }
             if let Some(progress) = control.take_ara_analysis() {
                 instance.ara_progress = progress;
             }
@@ -2049,9 +2308,10 @@ impl Rack {
     }
 
     /// Notices plug-ins that crashed or hung, and now and then reads each one's state.
-    fn watch(&mut self, notices: &mut Vec<String>) {
+    fn watch(&mut self, notices: &mut Vec<String>) -> bool {
+        let mut reroute = false;
         if self.checked.elapsed() < HEALTH_EVERY {
-            return;
+            return false;
         }
         self.checked = Instant::now();
         let save = self.saved.elapsed() >= self.save_every;
@@ -2067,6 +2327,7 @@ impl Rack {
             let name = instance.plugin.as_ref().map_or("A plug-in", |p| p.0.as_str());
             match control.health() {
                 Health::Running => {
+                    instance.hung_since = None;
                     // Processing and MIDI can change state even without an editor, and not
                     // every format/plug-in sends dirty notifications. Refresh all states for
                     // backups. Defer an open ARA editor's expensive archive until it closes.
@@ -2079,18 +2340,47 @@ impl Rack {
                     notices
                         .push(format!("{name} crashed; the project plays on without it (restart it from its device)"));
                     instance.status = PluginStatus::Crashed("its host process exited".into());
+                    reroute |= instance.ara_layout.is_some();
                 }
+                Health::Hung if still_in_grace(&mut instance.hung_since, control.answered(), Instant::now()) => {}
                 Health::Hung => {
+                    instance.hung_since = None;
                     notices.push(format!(
                         "{name} stopped answering; the project plays on without it (restart it from its device)"
                     ));
                     instance.status = PluginStatus::Crashed("it stopped answering".into());
+                    reroute |= instance.ara_layout.is_some();
                 }
             }
         }
         // Kept by the control half for a restart; read where waiting does not matter.
         for key in to_save {
             let _busy_then_next_time = self.lend(key, read_state);
+        }
+        reroute
+    }
+
+    /// Forgets the state kept for a plug-in restart, as a Faust source change makes it stale.
+    pub fn forget_state(&mut self, key: u64) -> Result<(), CommandError> {
+        let instance = self.instances.get_mut(&key).ok_or("the device has no plug-in running")?;
+        if let Some(control) = instance.control.as_mut() {
+            control.forget_state();
+        }
+        Ok(())
+    }
+
+    /// Stops the running instances whose launch spec is `spec`, without touching the project:
+    /// the next sync starts the devices that now name another spec (a collected Faust source)
+    /// afresh, with their new path.
+    pub fn forget_spec(&mut self, spec: &str) {
+        let keys: Vec<u64> =
+            self.instances.iter().filter(|(_, instance)| instance.spec == spec).map(|(key, _)| *key).collect();
+        for key in keys {
+            if let Some(instance) = self.instances.remove(&key)
+                && let Some(control) = instance.control
+            {
+                self.stop(key, control);
+            }
         }
     }
 
@@ -2113,11 +2403,7 @@ impl Rack {
             };
         };
         self.next_generation += 1;
-        instance.generation = self.next_generation;
-        instance.status = PluginStatus::Loading;
-        // The new process may list other parameters: its panel waits for its own list.
-        instance.listed = None;
-        instance.list_tried = None;
+        instance.restarted(self.next_generation);
         let (sender, generation) = (self.sender.clone(), self.next_generation);
         let spawned = std::thread::Builder::new().name("suhina-plugin-restart".into()).spawn(move || {
             let mut control = control;
@@ -2177,7 +2463,9 @@ impl Rack {
         if !float {
             instance.force_floating = false;
         }
-        if instance.editor_open && instance.editor_embedded == float {
+        if !instance.editor_open {
+            self.open_editor(key)?;
+        } else if instance.editor_embedded == float {
             self.close_editor(key)?;
             if let Some(instance) = self.instances.get_mut(&key) {
                 instance.reopen_editor = true;
@@ -2217,6 +2505,41 @@ impl Rack {
     /// caller waiting for it to run keeps waiting.
     pub fn reloading(&self, key: u64) -> bool {
         self.rebinding.contains(&key)
+    }
+
+    pub(crate) fn ara_stamp(&self, key: u64) -> Option<(u64, u64, u64)> {
+        let i = self.instances.get(&key)?;
+        (i.status == PluginStatus::Running && i.editor_open && i.ara_progress.is_none() && i.ara_layout.is_some())
+            .then_some((i.generation, i.ara_revision, i.param_revision))
+    }
+
+    pub(crate) fn render_reader(&mut self, key: u64) -> Result<suhina_plugins::RenderReader, CommandError> {
+        Ok(self.running(key)?.render_reader())
+    }
+
+    /// Reads the state and parameters of the plug-in device `key` on a thread of its own and
+    /// sends them on the channel returned (`None` there when it did not answer). The window
+    /// thread never waits for it: a host placing an embedded editor waits for the window's
+    /// thread, which must not be waiting for the host meanwhile. `Ok(None)` while the control
+    /// half is out for other work; ask again on a later frame.
+    pub(crate) fn read_capture(
+        &mut self,
+        key: u64,
+    ) -> Result<Option<Receiver<Option<crate::AraCapture>>>, CommandError> {
+        let instance = self.instances.get(&key).ok_or("the device's plug-in is not running")?;
+        if instance.status == PluginStatus::Running && instance.control.is_none() {
+            return Ok(None);
+        }
+        self.running(key)?;
+        let (send, answer) = mpsc::channel();
+        self.lend(key, move |control| {
+            let state = control.save_state().ok();
+            let params = control.params().ok();
+            let capture = state.clone().zip(params).map(|(state, params)| crate::AraCapture { state, params });
+            let _unheard = send.send(capture);
+            Done::Saved(state)
+        })?;
+        Ok(Some(answer))
     }
 
     /// The state of the plug-in device `key` as its plug-in gives it now, waiting for its
@@ -2380,18 +2703,18 @@ impl Rack {
     }
 
     /// Waits until no plug-in is starting any more, taking each in as it comes (tests, and
-    /// callers that need every plug-in before going on), at most `timeout`.
-    pub fn wait_started(
-        &mut self,
-        project: &Project,
-        audio: &AudioPool,
-        player: &mut Player,
-        timeout: Duration,
-    ) -> Vec<String> {
-        let deadline = Instant::now() + timeout;
+    /// callers that need every plug-in before going on). It blocks on the starts' own reports,
+    /// so a slow machine only makes it take longer (AGENTS.md › Tests are the gate).
+    pub fn wait_started(&mut self, project: &Project, audio: &AudioPool, player: &mut Player) -> Vec<String> {
         let mut notices = self.sync(project, audio, Some(player));
-        while self.instances.values().any(|i| i.status == PluginStatus::Loading) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+        while self.instances.values().any(|i| i.status == PluginStatus::Loading) {
+            // Each start reports on the rack's channel, also one that fails (`spawn_start`,
+            // `Rack::restart`), within its launch's timeout: wait for the next report there, not
+            // on a clock, and leave it on the channel for the sync that takes it in.
+            let Ok(started) = self.receiver.recv() else { break };
+            if self.sender.send(started).is_err() {
+                break;
+            }
             notices.extend(self.sync(project, audio, Some(player)));
         }
         notices
@@ -2437,7 +2760,7 @@ fn spawn_start(sender: Sender<Started>, key: u64, generation: u64, launch: Launc
         launch.ara.as_ref().map_or(0, |a| a.regions.len())
     );
     let spawned = std::thread::Builder::new().name("suhina-plugin-start".into()).spawn(move || {
-        let mut result = start(launch, state).map_err(|e| e.to_string());
+        let mut result = start(launch, state, false, false).map_err(|e| e.to_string());
         suhina_plugins::trace!("rack started key {key} generation {generation}: {:?}", result.as_ref().map(|_| ()));
         let first_state = result.as_mut().ok().and_then(|(plugin, _, _)| plugin.save_state().ok());
         let listed = listed_after_start(&mut result);
@@ -2460,11 +2783,16 @@ fn listed_after_start(
 
 /// Starts the plug-in `launch` names and gives it `state`. A plug-in that refuses the state
 /// still runs, with its own defaults; the reason comes back.
-fn start(launch: Launch, state: Option<SavedState>) -> Result<(Plugin, PluginAudio, Option<String>), PluginError> {
-    let (mut plugin, audio) = Plugin::start(launch)?;
+fn start(
+    launch: Launch,
+    state: Option<SavedState>,
+    render: bool,
+    background: bool,
+) -> Result<(Plugin, PluginAudio, Option<String>), PluginError> {
+    let (mut plugin, audio) = if background { Plugin::start_background(launch)? } else { Plugin::start(launch)? };
     let mut refused = None;
     if let Some(state) = state {
-        match plugin.load_state(state) {
+        match if render { plugin.load_render_state(state) } else { plugin.load_state(state) } {
             Ok(()) => {}
             Err(PluginError::Host(why)) => refused = Some(why),
             Err(other) => return Err(other),

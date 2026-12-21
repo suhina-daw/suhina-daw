@@ -286,3 +286,39 @@ fn option_buttons_that_run_past_the_row_become_a_drop_down() {
     assert!(!buttons_fit(5, past, row), "five long names past the edge");
     assert!(!buttons_fit(6, inside, row), "more than five choices");
 }
+
+#[test]
+fn an_audio_unit_folder_shows_its_format_in_the_scan_locations() {
+    use suhina_plugins::scan::FolderFormat;
+    let ctx = egui::Context::default();
+    motion::set_enabled(&ctx, false);
+    let mut plugins = PluginsView {
+        folders: vec![FolderRow {
+            path: "/Library/Audio/Plug-Ins/Components".into(),
+            format: FolderFormat::Au.name().into(),
+            enabled: true,
+            standard: true,
+        }],
+        ..PluginsView::default()
+    };
+    let page = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+    let mut y = page.top();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.painter().clone();
+        assert!(plugin_folders(ui, &painter, page, &mut y, page.bottom(), &mut plugins).is_none());
+    });
+    let texts: Vec<String> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    output.textures_delta.clear();
+    assert!(texts.iter().any(|text| text == "AU"), "the Audio Unit format is drawn: {texts:?}");
+    assert!(
+        texts.iter().any(|text| text.contains("Library/Audio/Plug-Ins/Components")),
+        "the Component folder is drawn: {texts:?}"
+    );
+}

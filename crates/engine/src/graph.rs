@@ -14,6 +14,9 @@ pub(crate) struct Graph {
     pub(crate) inputs: Vec<input::InputRoute>,
     pub(crate) inputs_heard: Vec<bool>,
     pub(crate) events: Vec<ArrangedNote>,
+    /// The arrangement notes' expression curves ([`chain::mpe`]): prepared here, read on the
+    /// audio thread, freed with the graph.
+    pub(crate) curves: Vec<chain::mpe::CurveChange>,
     pub(crate) audio_events: Vec<ArrangedAudio>,
     /// Warped clips stretched as they play (ADR 0003), rendered ahead and mixed block by block.
     pub(crate) stretch_events: Vec<StretchEvent>,
@@ -156,6 +159,7 @@ impl Graph {
             buffer: vec![0.0; MAX_BLOCK * 2],
         });
         let mut events = Vec::new();
+        let mut curves = chain::mpe::Curves::default();
         let mut audio_events = Vec::new();
         let mut stretch_events = Vec::new();
         let mut stretch_voices = Vec::new();
@@ -193,7 +197,7 @@ impl Graph {
                                 (track, gain_left, gain_right, column, bus, meter),
                                 musical_scale(content.scale),
                                 clip.swing.effective(project.transport.swing),
-                                &mut events,
+                                (&mut events, &mut curves),
                             );
                             if frozen.contains_key(&track) {
                                 let ends = events.drain(before..).map(|e: ArrangedNote| e.end.saturating_add(release));
@@ -207,14 +211,16 @@ impl Graph {
                                 continue;
                             }
                             let gains = (gain_left * AUDIO_HEADROOM, gain_right * AUDIO_HEADROOM);
-                            // A track whose chain has a clip host: its ARA clips are the host's to
-                            // play, at their gains and fades; its other clips go past it (#990).
-                            let has_host = usize::try_from(bus)
-                                .ok()
-                                .and_then(|b| b.checked_sub(1))
-                                .and_then(|i| chains.get(i))
-                                .is_some_and(|c| c.ara.is_some());
-                            if has_host && clip.ara {
+                            // A track whose chain has clip hosts: an ARA clip is its host's to play,
+                            // at its gain and fades; its other clips, and one whose host does not
+                            // run, go past them (#990, ADR 0033 › Amendment: several ARA plug-ins on
+                            // a track).
+                            let chain =
+                                usize::try_from(bus).ok().and_then(|b| b.checked_sub(1)).and_then(|i| chains.get(i));
+                            let has_host = chain.is_some_and(|c| c.ara.is_some());
+                            let host = chain
+                                .and_then(|c| project.clip_host_of(track, clip).and_then(|device| c.host_slot(device)));
+                            if let Some(host) = host {
                                 let gain =
                                     if clip.audio.gain.is_finite() { clip.audio.gain.max(0.0) as f32 } else { 0.0 };
                                 let to_frame = |beats: f64| tempo::frame_of(&tempo, beats);
@@ -226,6 +232,7 @@ impl Graph {
                                     fades: Fades::on(clip, &crate::tempo::TempoClock::of(&tempo), sample_rate),
                                     column,
                                     bus,
+                                    host,
                                 });
                                 continue;
                             }
@@ -294,6 +301,7 @@ impl Graph {
             .iter()
             .map(|a| a.event.end)
             .chain(stretch_events.iter().map(|e: &StretchEvent| e.end))
+            .chain(hosted.iter().map(|clip| clip.end))
             .max()
             .unwrap_or(0)
             .max(notes_end)
@@ -341,6 +349,14 @@ impl Graph {
         let launcher_began = std::time::Instant::now();
         let launcher = ClipLauncher::new(project, audio, sample_rate, &chains, Arc::clone(&tempo));
         let launcher_took = launcher_began.elapsed();
+        // A chain whose notes carry curves plays them as MPE, when it can (`chain::mpe`).
+        let mut chains = chains;
+        let curved = events.iter().filter(|e| !e.curve.is_empty()).map(|e| e.bus).chain(launcher.curved_buses());
+        for bus in curved {
+            if let Some(chain) = bus_chain(&mut chains, bus) {
+                chain.enable_mpe();
+            }
+        }
         let levels_began = std::time::Instant::now();
         let levels = meters::Levels::build(project, &chains);
         let levels_took = levels_began.elapsed();
@@ -368,6 +384,7 @@ impl Graph {
             inputs_heard: vec![false; inputs.len()],
             inputs,
             events,
+            curves: curves.changes,
             audio_events,
             stretch_events,
             hosted,

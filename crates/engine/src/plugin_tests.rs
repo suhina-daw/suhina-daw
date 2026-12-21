@@ -33,6 +33,9 @@ enum Behavior {
     /// Plays 1.0 on both sides for its first this many frames, then silence, whatever comes in:
     /// an ARA renderer playing its regions (#990).
     Render(usize),
+    /// Plays 1.0 on both sides from the first frame to before the second, silence elsewhere: an
+    /// ARA renderer whose region is there.
+    RenderSpan(usize, usize),
 }
 
 struct Stand {
@@ -120,6 +123,12 @@ impl PluginProcessor for Stand {
                     pair.iter_mut().for_each(|s| *s = value);
                 }
             }
+            Behavior::RenderSpan(from, until) => {
+                for (frame, pair) in buffer.chunks_mut(2).enumerate() {
+                    let value = if (from..until).contains(&(self.frames + frame)) { 1.0 } else { 0.0 };
+                    pair.iter_mut().for_each(|s| *s = value);
+                }
+            }
         }
         self.frames += frames;
         true
@@ -145,8 +154,8 @@ fn plugins(project: &Project, stands: Vec<(Stand, PluginSlotInfo)>) -> Plugins {
     plugins
 }
 
-const EFFECT: PluginSlotInfo = PluginSlotInfo { instrument: false, latency: 0 };
-const INSTRUMENT: PluginSlotInfo = PluginSlotInfo { instrument: true, latency: 0 };
+const EFFECT: PluginSlotInfo = PluginSlotInfo { instrument: false, note_instances: false, latency: 0 };
+const INSTRUMENT: PluginSlotInfo = PluginSlotInfo { instrument: true, note_instances: false, latency: 0 };
 
 #[test]
 fn disabled_hosted_instrument_silences_upstream_sound_and_retains_state() {
@@ -1044,7 +1053,7 @@ fn a_plug_in_that_arrived_while_playing_is_handed_over_with_its_slot() {
     .unwrap();
     let mut controller = renderer.controller();
     let mut info = std::collections::HashMap::new();
-    let latency = PluginSlotInfo { instrument: false, latency: 32 };
+    let latency = PluginSlotInfo { instrument: false, note_instances: false, latency: 32 };
     info.insert(key, latency);
     controller.set_plugin_info(info);
     let stand = Stand::new(Behavior::Gain(0.0));
@@ -1365,7 +1374,7 @@ fn a_plug_in_runs_in_a_group_branch_beside_a_dry_one() {
 #[test]
 fn a_plug_ins_latency_is_compensated_inside_its_group() {
     let notes = vec![note(0.0, 2.0, 69)];
-    let delayed = PluginSlotInfo { instrument: false, latency: 64 };
+    let delayed = PluginSlotInfo { instrument: false, note_instances: false, latency: 64 };
     let single = project(notes.clone(), 2.0, vec![device("utility", &[]), plug(vst3())]);
     let reference = render_offline_from(
         &single,
@@ -1484,7 +1493,8 @@ fn hosted_project(level: f32, devices: Vec<Device>, first_ara: bool, second: boo
     p.tracks[0].content = ContentKinds { notes: false, audio: true };
     p.launcher.columns.clear();
     p.contents[0].lanes = vec![ContentLane { target: None, data: LaneData::Audio(AudioRegion::new("dc.wav")) }].into();
-    let clip = |start: f64, ara: bool| Clip { ara, ..Clip::new(ContentId(1), start, 1.0) };
+    let clip =
+        |start: f64, ara: bool| Clip { ara: ara.then_some(DeviceId::NONE), ..Clip::new(ContentId(1), start, 1.0) };
     p.arrangement.lanes[0].clips =
         if second { vec![clip(0.0, first_ara), clip(1.0, false)] } else { vec![clip(0.0, first_ara)] };
     let mut pool = AudioPool::new();
@@ -1500,7 +1510,7 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
     let mut host = plug(vst3());
     host.clip_host = true;
     let (p, pool) = hosted_project(0.5, vec![host.clone()], true, true);
-    let stand = Stand::new(Behavior::Render(BEAT));
+    let stand = Stand::new(Behavior::Render(2 * BEAT));
     let out = render_offline_from(
         &p,
         RenderInputs::from_audio(&pool, suhina_device_registry::factory())
@@ -1528,7 +1538,7 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
     assert!((out[middle] - full[middle]).abs() < 1e-5, "{} vs {}", out[middle], full[middle]);
     // The click guard at the clip's start scales the host's output too.
     assert!(out[0].abs() < 1e-6, "{}", out[0]);
-    // The second beat: the plain clip, past the host (which is silent there).
+    // The second beat: the plain clip, past the host even if it keeps rendering.
     let (plain, plain_pool) = hosted_project(0.5, Vec::new(), false, true);
     let raw = left(
         &render_offline_from(
@@ -1559,6 +1569,306 @@ fn a_clip_host_plays_its_clips_at_their_gains_and_the_others_go_past_it() {
         .unwrap(),
     );
     assert!((off[middle] - raw[middle]).abs() < 1e-5, "{} vs {}", off[middle], raw[middle]);
+}
+
+/// The default export range includes the last edited clip, even when the ordinary audio
+/// ends earlier. Check the duration separately from the device tail (#1732).
+#[test]
+fn the_last_hosted_clip_sets_the_render_length() {
+    let mut host = plug(vst3());
+    host.clip_host = true;
+    let (mut p, pool) = hosted_project(0.5, vec![host], false, true);
+    p.arrangement.lanes[0].clips[1].ara = Some(DeviceId::NONE);
+    let stand = Stand::new(Behavior::RenderSpan(BEAT, BEAT * 2));
+    let out = render_offline_from(
+        &p,
+        RenderInputs::from_audio(&pool, suhina_device_registry::factory())
+            .with_plugins(plugins(&p, vec![(stand, EFFECT)])),
+        SR,
+        512,
+        None,
+    )
+    .unwrap();
+    let samples = left(&out);
+    let tail = (crate::CHAIN_TAIL_SECONDS * f64::from(SR)) as usize;
+    assert_eq!(samples.len(), 2 * BEAT + tail);
+    let first = samples[BEAT / 2];
+    let last = samples[BEAT + BEAT / 2];
+    assert!(first > 0.0 && (last - 2.0 * first).abs() < 1e-5, "{first}, {last}");
+}
+
+/// Two clip hosts lead the chain, each with the clips that name it (ADR 0033 › Amendment: several
+/// ARA plug-ins on a track): two clips of one track play through two hosts, the first beat's
+/// through the first and the second beat's through the second, each at its own clip's gains. Each
+/// erroneously renders both beats, as a plug-in can after a region is reassigned. Only the
+/// renderer assigned to each clip may reach the mix.
+#[test]
+fn two_clips_play_through_two_clip_hosts() {
+    let mut first = plug(vst3());
+    first.clip_host = true;
+    let second = first.clone();
+    let (mut p, pool) = hosted_project(0.5, vec![first, second], true, true);
+    p.assign_ids().unwrap();
+    let (a, b) = (p.channels[0].devices[0].id, p.channels[0].devices[1].id);
+    assert!(a.is_some() && b.is_some() && a != b);
+    p.arrangement.lanes[0].clips[0].ara = Some(a);
+    p.arrangement.lanes[0].clips[1].ara = Some(b);
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                ],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    // Both clips played as they are from a file of 1.0: what each host's 1.0 is scaled to.
+    let (reference, ref_pool) = hosted_project(1.0, Vec::new(), false, true);
+    let full = left(
+        &render_offline_from(
+            &reference,
+            RenderInputs::from_audio(&ref_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    assert_eq!(out.len(), 2 * BEAT + (crate::CHAIN_TAIL_SECONDS * f64::from(SR)) as usize);
+    for at in [BEAT / 2, BEAT + BEAT / 2] {
+        assert!(full[at] > 0.0);
+        assert!((out[at] - full[at]).abs() < 1e-5, "frame {at}: {} vs {}", out[at], full[at]);
+    }
+}
+
+/// A disabled clip host keeps its slot so the host after it still plays its clips, while the
+/// disabled host's own clips play as they are (#990).
+#[test]
+fn a_disabled_clip_host_does_not_hide_the_hosts_after_it() {
+    let (reference, ref_pool) = hosted_project(1.0, Vec::new(), false, true);
+    let full = left(
+        &render_offline_from(
+            &reference,
+            RenderInputs::from_audio(&ref_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let (plain, plain_pool) = hosted_project(0.5, Vec::new(), false, true);
+    let raw = left(
+        &render_offline_from(
+            &plain,
+            RenderInputs::from_audio(&plain_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let (middle, later) = (BEAT / 2, BEAT + BEAT / 2);
+    assert!(full[middle] > 0.0 && raw[middle] > 0.0);
+    // First host disabled, second enabled: the first clip plays as it is, the second through
+    // the enabled host after the disabled one.
+    let first = Device { clip_host: true, enabled: false, ..plug(vst3()) };
+    let second = Device { clip_host: true, ..plug(vst3()) };
+    let (mut p, pool) = hosted_project(0.5, vec![first, second], true, true);
+    p.assign_ids().unwrap();
+    let (first_id, second_id) = (p.channels[0].devices[0].id, p.channels[0].devices[1].id);
+    p.arrangement.lanes[0].clips[0].ara = Some(first_id);
+    p.arrangement.lanes[0].clips[1].ara = Some(second_id);
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                ],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    assert!((out[middle] - raw[middle]).abs() < 1e-5, "the disabled host's clip: {} vs {}", out[middle], raw[middle]);
+    assert!((out[later] - full[later]).abs() < 1e-5, "the enabled host after it: {} vs {}", out[later], full[later]);
+
+    // An enabled host after a disabled middle host still finds its clips.
+    let a = Device { clip_host: true, ..plug(vst3()) };
+    let b = Device { clip_host: true, enabled: false, ..plug(vst3()) };
+    let c = Device { clip_host: true, ..plug(vst3()) };
+    let (mut p, pool) = hosted_project(0.5, vec![a, b, c], true, true);
+    p.assign_ids().unwrap();
+    let (a_id, c_id) = (p.channels[0].devices[0].id, p.channels[0].devices[2].id);
+    p.arrangement.lanes[0].clips[0].ara = Some(a_id);
+    p.arrangement.lanes[0].clips[1].ara = Some(c_id);
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                ],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    for at in [middle, later] {
+        assert!((out[at] - full[at]).abs() < 1e-5, "frame {at}: {} vs {}", out[at], full[at]);
+    }
+}
+
+/// A clip host's gain and fades follow the source frames its delayed output came from, so a
+/// latency host keeps the whole clip and its envelope in time instead of shifting or cutting it.
+#[test]
+fn a_latency_host_keeps_its_clip_gain_fades_and_tail() {
+    const LATENCY: u32 = 128;
+    let host = Device { clip_host: true, ..plug(vst3()) };
+    let (mut p, pool) = hosted_project(0.5, vec![host], true, false);
+    let clip = &mut p.arrangement.lanes[0].clips[0];
+    clip.fade_in = 0.25;
+    clip.fade_out = 0.25;
+    clip.audio.gain = 0.5;
+    let info = |latency| PluginSlotInfo { latency, ..EFFECT };
+    let reference = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory())
+                .with_plugins(plugins(&p, vec![(Stand::new(Behavior::RenderSpan(0, BEAT)), info(0))])),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![(Stand::new(Behavior::RenderSpan(LATENCY as usize, BEAT + LATENCY as usize)), info(LATENCY))],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let latency = LATENCY as usize;
+    assert!(out[..latency].iter().all(|s| s.abs() < 1e-6), "nothing before the host's latency");
+    for source in [16, BEAT / 4, BEAT / 2, BEAT - 2000, BEAT - 64] {
+        let want = reference[source];
+        let got = out[source + latency];
+        assert!((got - want).abs() < 1e-5, "source {source}: {got} vs {want}");
+    }
+    assert!(reference[BEAT - 64] > 1e-4, "the last latency frames are still audible");
+}
+
+/// Parallel clip hosts do not delay each other's song position, line their outputs and the clips
+/// going past them up to the longest host latency, and report that parallel latency downstream.
+#[test]
+fn parallel_clip_hosts_share_one_latency_timeline_and_song_position() {
+    const SHORT: u32 = 64;
+    const LONG: u32 = 128;
+    let first = Device { clip_host: true, ..plug(vst3()) };
+    let second = Device { clip_host: true, ..plug(vst3()) };
+    let (mut p, pool) = hosted_project(0.5, vec![first, second], true, true);
+    p.assign_ids().unwrap();
+    p.arrangement.lanes[0].clips[0].ara = Some(p.channels[0].devices[0].id);
+    // A shorter first clip leaves silence before the bypass clip, so its delayed start is visible.
+    p.arrangement.lanes[0].clips[0].length = 0.5;
+    // The second clip has no ARA host: it goes past the hosts as the bypass signal.
+    let info = |latency| PluginSlotInfo { latency, ..EFFECT };
+    let a = Stand::new(Behavior::RenderSpan(SHORT as usize, BEAT + SHORT as usize));
+    let b = Stand::new(Behavior::Gain(1.0));
+    let (heard_a, heard_b) = (Arc::clone(&a.songs), Arc::clone(&b.songs));
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&pool, suhina_device_registry::factory())
+            .with_plugins(plugins(&p, vec![(a, info(SHORT)), (b, info(LONG))])),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    blocks(&mut renderer, 20, 512);
+    assert_eq!(renderer.latency(), LONG, "the parallel hosts add the longest latency once, not their sum");
+    let (song_a, song_b) = (
+        *heard_a.lock().unwrap().last().expect("the first host is told the song"),
+        *heard_b.lock().unwrap().last().expect("the second host is told the song"),
+    );
+    assert!(song_a.playing && song_b.playing);
+    assert_eq!(song_a.position, song_b.position, "neither host adds its sibling's latency to the song it hears");
+
+    let info = |latency| PluginSlotInfo { latency, ..EFFECT };
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::RenderSpan(SHORT as usize, BEAT + SHORT as usize)), info(SHORT)),
+                    (Stand::new(Behavior::Gain(1.0)), info(LONG)),
+                ],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let (reference, ref_pool) = hosted_project(1.0, Vec::new(), false, true);
+    let full = left(
+        &render_offline_from(
+            &reference,
+            RenderInputs::from_audio(&ref_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let (plain, plain_pool) = hosted_project(0.5, Vec::new(), false, true);
+    let raw = left(
+        &render_offline_from(
+            &plain,
+            RenderInputs::from_audio(&plain_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    // The short host's output waits for the long host's latency, so nothing plays before it.
+    assert!(full[SHORT as usize + 32] > 0.0 && raw[BEAT + 64] > 0.0);
+    assert!(out[SHORT as usize + 32].abs() < 1e-5, "the short host is aligned to the long one");
+    assert!(
+        (out[LONG as usize + 100] - full[LONG as usize + 100]).abs() < 1e-5,
+        "the short host's output plays at the long host's latency"
+    );
+    assert!(out[BEAT + 64].abs() < 1e-5, "the bypass signal waits for the hosts' latency too");
+    assert!(
+        (out[BEAT + LONG as usize + 100] - raw[BEAT + 100]).abs() < 1e-5,
+        "the bypass signal is aligned with the hosts: {} vs {}",
+        out[BEAT + LONG as usize + 100],
+        raw[BEAT + 100]
+    );
 }
 
 #[test]
@@ -1710,6 +2020,68 @@ fn stopping_a_plugin_note_joins_the_delayed_release_without_a_step() {
     }
 }
 
+/// A hosted instrument takes identified notes only when its slot says it does: one with
+/// `note_instances` gets the occurrence id, its expression and its off; one without gets
+/// ordinary-note compatibility and no expression.
+#[test]
+fn identified_notes_reach_a_hosted_instrument_that_takes_them() {
+    use crate::{LaunchCommand, LiveEvent, LiveSource};
+    use suhina_device_api::{NoteExpressionKind, NoteExpressionState, NoteInstanceEvent, NoteInstanceId};
+
+    let id = NoteInstanceId::from_parts(99, 1).unwrap();
+    let on =
+        NoteInstanceEvent::On { key: 60, velocity: 0.5, expression: NoteExpressionState::new(12.0, 0.4, 0.2).unwrap() };
+    let pressure = NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pressure, value: 0.6 };
+    let off = NoteInstanceEvent::Off { key: 60, velocity: 0.5 };
+
+    for note_instances in [false, true] {
+        let mut p = project(Vec::new(), 1., vec![plug(vst3())]);
+        p.assign_ids().unwrap();
+        let stand = Stand::new(Behavior::Instrument);
+        let seen = Arc::clone(&stand.seen);
+        let info = PluginSlotInfo { instrument: true, note_instances, latency: 0 };
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
+                .with_plugins(plugins(&p, vec![(stand, info)])),
+            SR,
+            RenderOptions::STOPPED,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        let mut live = controller.take_live_input().unwrap();
+        controller.send(LaunchCommand::SetArmed { track: TrackId(1), armed: true, input: Default::default() }).unwrap();
+        for event in [on, pressure, off] {
+            assert!(live.send_from(LiveSource { port: 1, channel: 1 }, LiveEvent::Instance { id, event }));
+            blocks(&mut renderer, 2, 64);
+        }
+        let seen = seen.lock().unwrap();
+        let instances: Vec<_> = seen
+            .iter()
+            .filter_map(|(_, event)| matches!(event, NoteEvent::Instance { .. }).then_some(*event))
+            .collect();
+        if note_instances {
+            assert!(
+                matches!(
+                    instances.as_slice(),
+                    [
+                        NoteEvent::Instance { event: NoteInstanceEvent::On { key: 60, .. }, .. },
+                        NoteEvent::Instance {
+                            event: NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pressure, .. },
+                            ..
+                        },
+                        NoteEvent::Instance { event: NoteInstanceEvent::Off { key: 60, .. }, .. }
+                    ]
+                ),
+                "{instances:?}"
+            );
+        } else {
+            assert!(instances.is_empty(), "{instances:?}");
+            assert!(seen.iter().any(|(_, event)| matches!(event, NoteEvent::On { key: 60, .. })));
+        }
+    }
+}
+
 fn diagnostic_slot(processor: Box<dyn PluginProcessor>) -> crate::plugin::PluginSlot {
     crate::plugin::PluginSlot {
         song_delay: 0,
@@ -1717,6 +2089,7 @@ fn diagnostic_slot(processor: Box<dyn PluginProcessor>) -> crate::plugin::Plugin
         key: 1,
         processor: Some(processor),
         instrument: false,
+        note_instances: false,
         latency: 0,
         enabled: true,
         missed: 0,
@@ -2112,4 +2485,204 @@ fn a_latency_reported_later_moves_the_song_the_next_plug_in_is_told() {
     controller.update(&p).unwrap();
     blocks(&mut renderer, 4, 480);
     assert_eq!(gap(&heard_first, &heard_second), u64::from(LATENCY));
+}
+
+/// More plug-ins can finish starting between two blocks than the queue to the audio thread
+/// holds (a big project opening, #1831). The ones it has no room for come back, are sent again
+/// once the audio thread has taken the first, and every one of them plays.
+#[test]
+fn a_full_plug_in_queue_hands_a_processor_back_and_takes_it_after_a_block() {
+    // Five tracks of thirty: a channel holds at most 64 devices.
+    const COUNT: usize = 150;
+    let mut p = project(vec![note(0.0, 8.0, 69)], 8.0, (0..30).map(|_| plug(vst3())).collect());
+    for id in 2..=5 {
+        let (mut track, mut channel) = (p.tracks[0].clone(), p.channels[0].clone());
+        (track.id, track.channel, channel.id) = (TrackId(id), Some(ChannelId(id)), ChannelId(id));
+        let mut lane = p.arrangement.lanes[0].clone();
+        lane.track = Some(TrackId(id));
+        p.tracks.push(track);
+        p.channels.push(channel);
+        p.arrangement.lanes.push(lane);
+    }
+    p.launcher.columns.clear();
+    let keys: Vec<u64> = plugin_devices(&p).iter().map(|d| d.key).collect();
+    assert_eq!(keys.len(), COUNT);
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    controller.set_plugin_info(keys.iter().map(|key| (*key, EFFECT)).collect());
+    controller.update(&p).unwrap();
+    blocks(&mut renderer, 4, 480);
+
+    let mut heard = Vec::new();
+    let mut waiting = Vec::new();
+    for key in &keys {
+        let stand = Stand::new(Behavior::Gain(1.0));
+        heard.push(Arc::clone(&stand.songs));
+        if let Err(crate::PluginNotTaken(back)) = controller.send_plugin(*key, Box::new(stand)) {
+            waiting.push((*key, back));
+        }
+    }
+    assert!(!waiting.is_empty() && waiting.len() < COUNT, "{} of {COUNT} came back", waiting.len());
+    // Each block the audio thread takes what the queue holds, so the rest fit after it.
+    let mut rounds = 0;
+    while !waiting.is_empty() {
+        blocks(&mut renderer, 1, 480);
+        let before = waiting.len();
+        let mut still = Vec::new();
+        for (key, processor) in waiting {
+            if let Err(crate::PluginNotTaken(back)) = controller.send_plugin(key, processor) {
+                still.push((key, back));
+            }
+        }
+        waiting = still;
+        assert!(waiting.len() < before, "a block made no room in the queue");
+        rounds += 1;
+        assert!(rounds <= COUNT, "the queue never emptied");
+    }
+    blocks(&mut renderer, 2, 480);
+    let silent = heard.iter().filter(|songs| songs.lock().unwrap().is_empty()).count();
+    assert_eq!(silent, 0, "{silent} of {COUNT} plug-ins were never run");
+}
+
+/// A drum kit with one FM Synth pad sending `send` into a return holding one VST3 plug-in.
+fn drum_kit_with_return_plugin(send: f64) -> Device {
+    let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    pads[0].devices = vec![device("fm-synth", &[])];
+    pads[0].sends = vec![send];
+    let mut kit = Device::drum_kit("Kit", pads);
+    if let DeviceKind::Group(group) = &mut kit.kind {
+        group.returns = vec![ReturnChain { devices: vec![plug(vst3())], ..ReturnChain::new("Fx") }];
+    }
+    kit
+}
+
+/// A hosted effect plug-in that only answers through `send`/`wait`, as a real host process does.
+struct DeferredGain {
+    gain: f32,
+    pending: Vec<f32>,
+    sends: Arc<AtomicUsize>,
+    waits: Arc<AtomicUsize>,
+}
+
+impl DeferredGain {
+    fn new(gain: f32) -> Self {
+        Self { gain, pending: Vec::with_capacity(1024 * 2), sends: Arc::default(), waits: Arc::default() }
+    }
+}
+
+impl PluginProcessor for DeferredGain {
+    fn process(&mut self, _: &mut [f32], _: &[(usize, NoteEvent)], _: Duration) -> bool {
+        false
+    }
+
+    fn send(&mut self, buffer: &[f32], _: &[(usize, NoteEvent)], _: Duration) -> Sent {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        self.pending.clear();
+        self.pending.extend(buffer.iter().map(|sample| sample * self.gain));
+        Sent::Out
+    }
+
+    fn wait(&mut self, buffer: &mut [f32], _: Duration) -> bool {
+        self.waits.fetch_add(1, Ordering::SeqCst);
+        if buffer.len() != self.pending.len() {
+            return false;
+        }
+        buffer.copy_from_slice(&self.pending);
+        true
+    }
+}
+
+#[test]
+fn an_effect_plugin_in_a_drum_kit_return_runs_over_the_pads_sends() {
+    let render = |send: f64| {
+        let p = project(vec![note(0.0, 0.3, 0)], 0.4, vec![drum_kit_with_return_plugin(send)]);
+        let plugins = plugins(&p, vec![(Stand::new(Behavior::Gain(0.5)), EFFECT)]);
+        render_offline_from(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins),
+            SR,
+            512,
+            None,
+        )
+        .unwrap_or_else(|e| panic!("return plug-in render: {e:?}"))
+    };
+    let dry = render(0.0);
+    let wet = render(1.0);
+    assert!(peak(&dry) > 0.01);
+    let expected: Vec<f32> = dry.iter().map(|s| s * 1.5).collect();
+    let diff = max_diff(&wet, &expected);
+    assert!(diff < 1e-4, "the return plug-in halves the sent pad sound: diff {diff}");
+}
+
+#[test]
+fn a_deferred_effect_plugin_in_a_drum_kit_return_is_waited_for() {
+    let p = project(vec![note(0.0, 0.3, 0)], 0.4, vec![drum_kit_with_return_plugin(1.0)]);
+    let dry_p = project(vec![note(0.0, 0.3, 0)], 0.4, vec![drum_kit_with_return_plugin(0.0)]);
+    let dry = render_offline_from(
+        &dry_p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        512,
+        None,
+    )
+    .unwrap();
+    assert!(peak(&dry) > 0.01);
+    let key = plugin_devices(&p)[0].key;
+    let deferred = DeferredGain::new(0.5);
+    let (sends, waits) = (Arc::clone(&deferred.sends), Arc::clone(&deferred.waits));
+    let mut plugins = Plugins::new();
+    plugins.insert(key, EFFECT, Box::new(deferred));
+    let wet = render_offline_from(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins),
+        SR,
+        512,
+        None,
+    )
+    .unwrap();
+    assert!(sends.load(Ordering::SeqCst) > 0, "the return plug-in received blocks");
+    assert!(waits.load(Ordering::SeqCst) > 0, "the group waited for the return plug-in");
+    let expected: Vec<f32> = dry.iter().map(|s| s * 1.5).collect();
+    let diff = max_diff(&wet, &expected);
+    assert!(diff < 1e-4, "the return plug-in halves the sent pad sound: diff {diff}");
+}
+
+#[test]
+fn a_drum_kit_return_plugin_arrives_and_survives_an_edit() {
+    let p = project(vec![note(0.0, 4.0, 0)], 4.0, vec![drum_kit_with_return_plugin(1.0)]);
+    let key = plugin_devices(&p)[0].key;
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let mut info = std::collections::HashMap::new();
+    info.insert(key, EFFECT);
+    controller.set_plugin_info(info);
+    let deferred = DeferredGain::new(0.0);
+    let (sends, waits) = (Arc::clone(&deferred.sends), Arc::clone(&deferred.waits));
+    controller.send_plugin(key, Box::new(deferred)).unwrap();
+    blocks(&mut renderer, 2, 480);
+    controller.update(&p).unwrap();
+    blocks(&mut renderer, 4, 480);
+    assert!(sends.load(Ordering::SeqCst) > 0, "the return plug-in received blocks");
+    assert!(waits.load(Ordering::SeqCst) > 0, "the group waited for the return plug-in");
+    let (sent_before, waited_before) = (sends.load(Ordering::SeqCst), waits.load(Ordering::SeqCst));
+
+    // A device added before the kit swaps the graph and carries the running return plug-in.
+    let mut edited = p.clone();
+    edited.channels[0].devices.insert(0, device("utility", &[]));
+    controller.update(&edited).unwrap();
+    blocks(&mut renderer, 4, 480);
+    assert!(sends.load(Ordering::SeqCst) > sent_before, "the carried return plug-in kept running");
+    assert!(waits.load(Ordering::SeqCst) > waited_before, "and kept being waited for");
 }

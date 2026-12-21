@@ -66,6 +66,80 @@ fn paths_find_devices_at_every_depth() {
 }
 
 #[test]
+fn a_drum_kit_is_128_pads_that_each_play_their_note() {
+    let mut branch = Branch::pad("Pad 1", 36);
+    assert!(branch.plays(36, 0.5));
+    assert!(!branch.plays(35, 0.5));
+    assert!(!branch.plays(37, 0.5));
+    branch.velocity_low = 20;
+    branch.velocity_high = 100;
+    assert!(branch.plays(36, 20.0 / 127.0));
+    assert!(!branch.plays(36, 19.0 / 127.0));
+    let mut ordinary = Branch::new("B");
+    assert!(ordinary.plays(60, 0.001), "a positive velocity is at least one step");
+    assert!(!ordinary.plays(60, 0.0), "zero is a release");
+    ordinary.velocity_low = 2;
+    assert!(!ordinary.plays(60, 0.001), "a branch above step 1 still filters it");
+    let pads: Vec<Branch> = (0..MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let device = Device::drum_kit("Kit", pads);
+    assert_eq!(errors(vec![device.clone()]), vec![]);
+    assert!(device.as_group().is_some_and(|g| g.drum_kit));
+}
+
+#[test]
+fn a_fresh_pad_is_unused_until_a_setting_or_device_changes() {
+    let fresh = |i: usize| {
+        let key = i as u8;
+        let mut sampler = Device::new("Sampler", DeviceKind::Builtin("sampler".into()));
+        sampler.params = vec![DeviceParam::new("root", f64::from(key)), DeviceParam::new("playback", 1.0)];
+        let mut pad = Branch::pad(format!("Pad {}", i + 1), key);
+        pad.devices.push(sampler);
+        pad
+    };
+    let pad = fresh(5);
+    assert!(pad.is_unused_pad(5));
+    assert!(!pad.is_unused_pad(4), "the index is the pad's place and note");
+    let mut renamed = pad.clone();
+    renamed.name = "Kick".into();
+    assert!(!renamed.is_unused_pad(5));
+    let mut set = pad.clone();
+    set.choke = 1;
+    assert!(!set.is_unused_pad(5));
+    let mut sampled = pad;
+    sampled.devices[0].set_sample_file("kick.wav");
+    assert!(!sampled.is_unused_pad(5), "a loaded Sampler is configured");
+}
+
+#[test]
+fn a_drum_kit_keeps_exactly_128_pads() {
+    let refused = ValidationError::DrumKitPads { channel: ChannelId(1), device: vec![0] };
+    let pads = |n: usize| (0..n).map(|i| Branch::pad(format!("Pad {}", i + 1), (i % 128) as u8)).collect::<Vec<_>>();
+    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(127))]), vec![refused.clone()]);
+    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(129))]), vec![refused]);
+    assert_eq!(errors(vec![Device::drum_kit("Kit", pads(MAX_DRUM_PADS))]), vec![]);
+}
+
+#[test]
+fn branch_key_velocity_and_choke_ranges_are_checked() {
+    let refused = ValidationError::BadBranchRange { channel: ChannelId(1), device: vec![0] };
+    for (low, high, velocity_low, velocity_high, choke) in [
+        (40, 30, 1, 127, 0),
+        (0, 128, 1, 127, 0),
+        (0, 127, 0, 127, 0),
+        (0, 127, 100, 20, 0),
+        (0, 127, 1, 200, 0),
+        (0, 127, 1, 127, MAX_CHOKE_GROUP + 1),
+    ] {
+        let branch = Branch { key_low: low, key_high: high, velocity_low, velocity_high, choke, ..Branch::new("B") };
+        assert_eq!(
+            errors(vec![group(vec![branch])]),
+            vec![refused.clone()],
+            "{low}..{high}, {velocity_low}..{velocity_high}, {choke}"
+        );
+    }
+}
+
+#[test]
 fn branch_counts_outside_one_to_sixteen_are_refused() {
     let at = vec![0];
     let refused = ValidationError::GroupBranches { channel: ChannelId(1), device: at };
@@ -108,7 +182,7 @@ fn groups_nest_four_deep_and_no_deeper() {
 }
 
 #[test]
-fn a_channel_holds_sixty_four_devices_counting_every_depth() {
+fn a_channel_holds_512_devices_counting_every_depth() {
     let full = group(vec![branch((0..MAX_DEVICES - 1).map(|_| builtin("utility")).collect())]);
     assert_eq!(errors(vec![full.clone()]), vec![]);
     assert_eq!(errors(vec![full, builtin("utility")]), vec![ValidationError::TooManyDevices(ChannelId(1))]);
@@ -182,6 +256,56 @@ fn a_parameter_is_mapped_by_one_macro_only() {
 }
 
 #[test]
+fn a_return_device_is_inner_and_its_mapping_follows_a_copy_and_removal() {
+    let mut kit =
+        Device::drum_kit("Kit", (0..MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect());
+    if let DeviceKind::Group(group) = &mut kit.kind {
+        let mut ret = ReturnChain::new("Fx");
+        ret.devices.push(builtin("utility"));
+        group.returns.push(ret);
+        group.macros[0].mappings.push(MacroMapping {
+            device: MappedDevice::Nth(0),
+            param: "gain".into(),
+            min: 0.0,
+            max: 1.0,
+        });
+    }
+    let mut project = project(vec![kit]);
+    project.assign_ids().unwrap();
+    let kit = &project.channels[0].devices[0];
+    let group = kit.as_group().unwrap();
+    let return_id = group.returns[0].devices[0].id;
+    assert!(return_id.is_some());
+    assert_eq!(group.inner_devices()[0].0, vec![MAX_DRUM_PADS as u32, 0]);
+    assert_eq!(group.mapped_path(group.macros[0].mappings[0].device), Some(vec![MAX_DRUM_PADS as u32, 0]));
+    assert_eq!(project.validate(), Ok(()));
+    // A copy's return device gets a new id and the copied mapping follows it.
+    let copy = kit.copied();
+    assert_eq!(copy.as_group().unwrap().macros[0].mappings[0].device, MappedDevice::Nth(0));
+    project.channels[0].devices.push(copy);
+    project.assign_ids().unwrap();
+    for device in &project.channels[0].devices {
+        let group = device.as_group().unwrap();
+        assert_eq!(
+            group.macros[0].mappings[0].device,
+            MappedDevice::Id(group.returns[0].devices[0].id),
+            "{:?}",
+            device.id
+        );
+    }
+    assert_eq!(project.channels[0].devices[0].as_group().unwrap().returns[0].devices[0].id, return_id);
+    assert_ne!(project.channels[0].devices[1].as_group().unwrap().returns[0].devices[0].id, return_id);
+    assert_eq!(project.validate(), Ok(()));
+    // Removing the return device drops its mapping.
+    if let DeviceKind::Group(group) = &mut project.channels[0].devices[0].kind {
+        group.returns.clear();
+    }
+    project.drop_lost_mappings();
+    assert!(project.channels[0].devices[0].as_group().unwrap().macros[0].mappings.is_empty());
+    assert_eq!(project.validate(), Ok(()));
+}
+
+#[test]
 fn group_parameters_are_ordinary_parameters() {
     let mut device = group(vec![branch(vec![])]);
     device.params = vec![DeviceParam::new("mix", 0.5), DeviceParam::new("macro.1", 0.4)];
@@ -221,4 +345,43 @@ fn mappings_follow_their_devices_through_a_copy_and_new_ids() {
     assert_ne!(id_of(&devices[0]), id_of(&devices[1]));
     assert_ne!(id_of(&devices[2]), id_of(&devices[1]));
     assert_eq!(project.validate(), Ok(()));
+}
+
+#[test]
+fn a_return_refuses_instruments_and_midi_effects() {
+    let returns = |devices: Vec<Device>| {
+        let mut kit = Device::drum_kit(
+            "Kit",
+            (0..MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect(),
+        );
+        if let Some(group) = kit.as_group_mut() {
+            group.returns.push(ReturnChain { devices, ..ReturnChain::new("Fx") });
+        }
+        errors(vec![kit])
+    };
+    assert_eq!(
+        returns(vec![builtin("sampler")]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
+    assert_eq!(
+        returns(vec![builtin("fm-synth")]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
+    assert_eq!(
+        returns(vec![builtin("pitch")]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
+    let mut lost = Device::new("Lost", DeviceKind::Foreign { format: "flp".into(), id: "Lost".into() });
+    lost.mark_missing_instrument();
+    assert_eq!(returns(vec![lost]), vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]);
+    assert_eq!(returns(vec![builtin("utility")]), vec![]);
+    // Hosted effect plug-ins are effects; a hosted instrument is still refused.
+    let effect = Device::new("Verb", DeviceKind::Vst3 { id: "0123456789ABCDEF0123456789ABCDEF".into() });
+    assert_eq!(returns(vec![effect.clone()]), vec![]);
+    let mut instrument = Device::new("Synth", DeviceKind::Clap { id: "com.example.synth".into() });
+    instrument.mark_external_instrument();
+    assert_eq!(
+        returns(vec![instrument]),
+        vec![ValidationError::GroupReturns { channel: ChannelId(1), device: vec![0] }]
+    );
 }

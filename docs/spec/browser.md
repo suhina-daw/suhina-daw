@@ -3,7 +3,7 @@ description: How the browser behaves: places, categories, search, the tree, prev
 read_when: browser, quick add, quick-add palette, Ctrl+P, add by name, library, samples, drag from the browser, drop files, preview, audition, search, folders, pinned, recent, color tags, tag folders, tag ids, collapsible sections, section order, track.add, clip.addFiles, library commands, preview.play, MIDI file import, .mid, presets, .syx, .sd, new track, empty area
 type: spec
 status: draft
-last_verified: 2026-12-02
+last_verified: 2026-12-21
 covers:
   - crates/library/**
   - crates/media/src/midi.rs
@@ -184,7 +184,9 @@ into its 32 voices.
 **Selection:** a click selects a row, as soon as the button goes down (so auto-play starts at
 once; a row that is part of a selection of several is selected alone when the button comes up,
 so pressing it to drag them all keeps the selection); Ctrl+click adds or removes a row; Shift+click selects the
-range from the last clicked row. A sample row shows a play button at its left while it is
+range from the last clicked row. A list rebuilt by a search, a category or a tag forgets that
+row, so a Shift-click starts a new range instead of reaching into an older list; opening a
+folder keeps its row, so the anchored range still begins there. A sample row shows a play button at its left while it is
 selected or under the pointer; clicking it previews the sample (a second click stops).
 
 **Double-click or Enter** (in the search field) on an item adds it to the selected track (see
@@ -201,6 +203,18 @@ on Linux: the file or folder in the system's file manager, the file selected the
 desktop's file manager is asked through its `org.freedesktop.FileManager1` service to select it,
 and where none answers its folder is opened with `xdg-open`); Refresh (a folder: lists it again
 from disk).
+
+A **user preset** row — one of the library's own `Presets/<device>/` files (`device.savePreset`'s
+or an Instrument preset's collected form), or a drum kit's `Presets/drum-kit/` preset, not a
+stock preset, a `.syx` bank or voice, or a preset in an added folder — also has **Delete**. The
+first click arms it and names the preset
+("Delete Home Squeeze?"), with **Keep** standing it down; leaving the menu cancels it. The second
+click moves the `.preset.suhina` file, and the sibling `<name>.assets/` folder a collected
+Instrument preset keeps its source in, to the system's Trash (Recycle Bin on Windows, freedesktop
+Trash on Linux), removes the item's pin, recent entries and color tags from `browser.json`, and
+reads the Presets folder again so its row leaves every place without a restart. A project is not
+changed: a device already holding the preset's values keeps them. The status line reports the
+deletion; a refused or failed one changes nothing and says why.
 
 ## Search field keys
 
@@ -395,7 +409,10 @@ is added. Other files are an error in the status bar.
 Built-in instrument, effect and MIDI effect entries come from the device registry, under the
 key `device:<id>`; they are not `.sd` files, and nothing beside the executable is needed for
 them. Their panels are loaded by id ([ADR 0021](../decisions/0021-device-graph-files.md) ›
-Amendment: device panels for built-in devices).
+Amendment: device panels for built-in devices). The **Drum Kit** is the one device a group,
+not a registry entry: `device:drum-kit` is listed beside the instruments in the tree, search
+and quick-add, added with `device.addDrumKit` on a track or `track.add {device: "drum-kit"}` on
+a new one.
 
 | Dropped on | Result |
 |---|---|
@@ -480,10 +497,10 @@ selected track header's.
   Samples (MIDI files among them) and Presets. Each turns on or off; with none on, every kind is
   listed, with some on, only those, in the buttons' order. What they are set to stays for the
   next palette while the window is open.
-- **Format buttons** under the field, while Instruments or Effects is on: VST2, VST3, CLAP. With
-  none on every format is listed; with some on, only plug-ins of those formats, the built-in
-  devices still among them. The formats are one list in the code (`PluginFormat`), so a new one
-  is one more button.
+- **Format buttons** under the field, while Instruments or Effects is on: VST2, VST3, CLAP and,
+  on macOS, AU. With none on every format is listed; with some on, only plug-ins of those
+  formats, the built-in devices still among them. The formats are one list in the code
+  (`PluginFormat`), so a new one is one more button.
 - **On a track that plays no notes** (an audio track, a group, a return, Main) no instrument or
   MIDI effect is listed. Main takes effects as a track does, with its header or strip selected; a
   sample or MIDI file chosen there goes on a new track. **Effects go on the target track only:**
@@ -495,6 +512,11 @@ selected track header's.
 - **Keys:** Up and Down move the lit row, wrapping round; Enter adds the lit item and closes;
   a click on a row adds it and closes; Escape or a click outside closes without changing
   anything. Letting go of a modifier does not close it.
+- **Deleting a user preset:** right-clicking a user preset row offers **Delete**, asking
+  first the way the browser's row menu does: the first click arms it and names the preset,
+  **Keep** or leaving the menu cancels, and the second click moves the preset and its sibling
+  `.assets` folder to the system Trash as `device.deletePreset` does; the row leaves the list
+  at once. Stock presets, `.syx` banks and voices, and presets in added folders have no Delete.
 - **What a choice runs**, each one command and one undo step, so agents and the CLI do the same:
   a device on the target track is `device.add` (built-in) or `device.addPlugin` (plug-in), and
   the detail area shows that track's devices; for an instrument with no target track it is
@@ -510,7 +532,7 @@ selected track header's.
   palette's place on that track when it holds the file (a sample on an audio track, a MIDI file
   on a MIDI track, an empty track taking the file's kind, #945); a track that cannot hold it
   gets a new track right after it. With no target track, a new track after the last regular
-  track. A sample is read on another thread first, as a drop is.
+  track. A sample, or a kit preset's samples, is read on another thread first, as a drop is.
 - **The palette's place:** with the pointer over the Arrangement's lanes when the shortcut is
   pressed, the beat under it, snapped to the grid; anywhere else, the play start marker.
 
@@ -683,12 +705,13 @@ the CLI can do the same.
 | `library.moveTo` | `items`, `folder` | moves files (at most 4096) into a folder that exists, named as `library.copyTo` names copies; their pins, recent places and tags go with them and the folders are read again; returns what was `moved` (from, to), what is `missing`, what was `kept` (in that folder already, or played by an open project) and what `failed`; not to an agent attached to the app (#943) |
 | `library.copyTo` | `items`, `folder` | copies files (at most 4096) into a folder that exists, under their own names or the first numbered one free (`Kick 2.wav`); never overwrites; returns what was `copied` (from, to), what is `missing` and what `failed` (#865) |
 | `library.findFiles` | `names`, `folder?` | finds files by name for missing files: in the folders' index and the active project's folder, or by walking `folder` ([missing files](missing-files.md)) |
+| `device.deletePreset` | `preset` | moves a user preset (a `.preset.suhina` file in the library's `Presets/<device>/` folder, as `library.search` gives it) and its sibling `<name>.assets/` folder to the system Trash; removes its pin, recent entries and tags and reads the Presets folder again; refuses stock presets, `.syx` banks and voices, other files, missing files, files outside `Presets/` and paths carrying `..`; not to an agent (#1870) |
 
 **Project** (on the active project, one undo step each):
 
 | Command | Params | Does |
 |---|---|---|
-| `track.add` | `kind?` (`audio`, `midi`), `name?`, `after?`, `device?`, `sd?`, `preset?`, `stock?`, `voice?` | adds a track with its mixer channel, clip slots for every scene and an Arrangement lane, after track `after` or at the end of the regular tracks; with `device` (a built-in id or a plug-in from `plugin.list`), `sd`, `preset` or `stock` (a stock preset's key), the device too, and `kind` follows from it; `.sd` and built-in instruments and MIDI effects create MIDI tracks |
+| `track.add` | `kind?` (`audio`, `midi`), `name?`, `after?`, `device?`, `sd?`, `preset?`, `stock?`, `voice?` | adds a track with its mixer channel, clip slots for every scene and an Arrangement lane, after track `after` or at the end of the regular tracks; with `device` (a built-in id, `drum-kit` for the default drum kit, or a plug-in from `plugin.list`), `sd`, `preset` or `stock` (a stock preset's key), the device too, and `kind` follows from it; `.sd` and built-in instruments and MIDI effects create MIDI tracks |
 | `clip.addFiles` | `paths`, `track?`, `after?`, `start?`, `scene?`, `separate?`, `stack?`, `warp?` | places samples, MIDI files and Stems files as in *Files*: on `track` (or new tracks when it is missing; a Stems file's group goes into `track` when it is a group); with no `track`, `after` puts the new tracks (not a Stems file's group) right after that track, in its group, instead of after the last regular track; from beat `start` in the Arrangement or from `scene` (from 0) in the Launcher (exactly one of the two); `separate` gives each clip a track; `warp` is the stretch mode for samples with a known tempo (`rhythmic` by default); returns the clips, the new tracks, the Stems groups (`groups`) and what was `skipped` |
 | `device.add` | adds `preset?` and `voice?` (1–32) | the built-in effect or instrument with a preset's values |
 
@@ -715,7 +738,7 @@ the user chooses the browser's folders ([`mcp.md`](../mcp.md)). `library.copyTo`
 | Files in one drop | 256 | the rest are left out |
 | A sample | 2 hours (as when a project loads) | skipped with a message |
 | A MIDI file | 16 MiB, 64 MIDI tracks, 1 000 000 notes | skipped with a message |
-| A preset file | 64 KiB | skipped with a message |
+| A preset file | 64 KiB, a drum kit preset 16 MiB | skipped with a message |
 | Pins | 1 000 | the oldest go |
 | Recent items | 50 per group | the oldest go |
 | Tags | 64 by default, at most 1024 | refused |
@@ -724,8 +747,8 @@ the user chooses the browser's folders ([`mcp.md`](../mcp.md)). `library.copyTo`
 
 ## Not decided yet
 
-- Saving user presets, and presets of `.sd` devices; the format and `.sd` compatibility rules are
-  decided in [ADR 0014](../decisions/0014-stock-presets.md), but only built-in devices' presets
+- Saving presets of `.sd` devices; the format and `.sd` compatibility rules are decided in
+  [ADR 0014](../decisions/0014-stock-presets.md), but only built-in devices' presets and drum kits
   load. An `.sd` preset applies to an existing device with a matching id and role; it does not
   install or create the graph.
 - Presets of plug-ins (CLAP preset discovery, VST3 presets).

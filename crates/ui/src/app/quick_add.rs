@@ -120,12 +120,15 @@ pub(super) struct QuickAdd {
     /// What the search found, only what can be added here; it stays while the next search
     /// looks, so the list does not jump.
     found: Vec<Found>,
-    /// The text and kinds the running or shown search is for.
-    searched: Option<(String, Vec<Kind>)>,
+    /// The text, kinds and library revision the running or shown search is for.
+    searched: Option<(String, Vec<Kind>, u64)>,
     /// A search of a large library still looking, on a thread of its own.
     job: Option<(Arc<AtomicBool>, Receiver<Vec<Found>>)>,
     /// The field still has to take the keyboard.
     focus: bool,
+    /// The user preset whose Delete is armed in a row's right-click menu; leaving the menu
+    /// cancels it.
+    delete_confirm: Option<String>,
 }
 
 /// Whether an item of `kind` (as `library.search` names it) is offered; `notes` is whether the
@@ -166,7 +169,7 @@ pub(super) fn row(found: &Found) -> floating_list::Row {
         Some(format) => format!("Add {} ({})", found.name, format.label()),
         None => format!("Add {}", found.name),
     };
-    floating_list::Row { text: format!("{}\n{}", found.name, kind_label(found)), tag, label }
+    floating_list::Row { text: format!("{}\n{}", found.name, kind_label(found)), tag, label, menu: false }
 }
 
 /// The place a beat is at, as the header names it: `Bar 17`, or `Bar 17.3` between bars.
@@ -270,6 +273,7 @@ impl App {
             searched: None,
             job: None,
             focus: true,
+            delete_confirm: None,
         });
     }
 
@@ -286,8 +290,16 @@ impl App {
     /// Searches again when the field or the kinds changed, and picks up the answer of a search
     /// still looking. What the last search found stays listed meanwhile.
     fn quick_add_search(&mut self, ctx: &egui::Context) {
+        if self.quick_add.is_none() {
+            return;
+        }
+        let revision = {
+            let library = self.projects.file_library_mut();
+            library.poll();
+            library.revision()
+        };
         let Some(palette) = self.quick_add.as_mut() else { return };
-        let wanted = (palette.text.clone(), self.quick_add_filter.kinds.clone());
+        let wanted = (palette.text.clone(), self.quick_add_filter.kinds.clone(), revision);
         if palette.searched.as_ref() != Some(&wanted) {
             palette.searched = Some(wanted);
             if let Some((cancel, _)) = palette.job.take() {
@@ -366,6 +378,7 @@ impl App {
         let enter = take_key(ctx, Key::Enter);
         let (down, up) = floating_list::take_arrow_moves(ctx);
         self.quick_add_search(ctx);
+        let library_base = self.projects.library_base().map(|base| base.to_path_buf());
         let header = {
             let Some(palette) = self.quick_add.as_ref() else { return };
             let target = match palette.track {
@@ -383,8 +396,29 @@ impl App {
         let Some(palette) = self.quick_add.as_mut() else { return };
         // Only what the format buttons keep; the lit row counts among those.
         let listed: Vec<usize> = (0..palette.found.len()).filter(|&i| filter.keeps(&palette.found[i])).collect();
+        let armed_gone = match palette.delete_confirm.as_deref() {
+            Some(key) => !listed.iter().any(|&i| palette.found.get(i).is_some_and(|found| found.item.key() == key)),
+            None => false,
+        };
+        if armed_gone {
+            palette.delete_confirm = None;
+        }
         palette.picked = floating_list::step(palette.picked, listed.len(), down, up);
-        let rows: Vec<floating_list::Row> = listed.iter().map(|&i| row(&palette.found[i])).collect();
+        let rows: Vec<floating_list::Row> = listed
+            .iter()
+            .map(|&i| {
+                let found = &palette.found[i];
+                let mut shown = row(found);
+                shown.menu = matches!(
+                    &found.item,
+                    Item::File(path)
+                        if library_base
+                            .as_deref()
+                            .is_some_and(|base| suhina_session::user_preset(base, path).is_ok())
+                );
+                shown
+            })
+            .collect();
         let searching = palette.job.is_some();
         let field_id = egui::Id::unique("quick-add-field");
         if palette.focus {
@@ -414,7 +448,7 @@ impl App {
             if shows_formats {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Formats").color(hint).size(theme::TEXT_SMALL));
-                    for format in PluginFormat::ALL {
+                    for format in PluginFormat::ALL.into_iter().filter(|format| format.supported()) {
                         if toggle_button(ui, formats.contains(&format), format.label()) {
                             toggle(formats, format);
                         }
@@ -436,6 +470,7 @@ impl App {
         let look =
             floating_list::Look { width: WIDTH, row_height: 34.0, visible_rows: VISIBLE_ROWS, fixed_height: true };
         let picked = (!rows.is_empty()).then_some(palette.picked);
+        let mut pending_delete: Option<String> = None;
         let shown = floating_list::show(
             ctx,
             egui::Id::unique("quick-add"),
@@ -445,7 +480,50 @@ impl App {
             &rows,
             picked,
             down + up > 0,
+            |ui, place| {
+                let Some(&index) = listed.get(place) else { return };
+                let Some(found) = palette.found.get(index) else { return };
+                let key = found.item.key();
+                let confirming = palette.delete_confirm.as_deref() == Some(key.as_str());
+                let label = if confirming { format!("Delete {}?", found.name) } else { "Delete".to_string() };
+                if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+                    if !confirming {
+                        palette.delete_confirm = Some(key);
+                    } else {
+                        palette.delete_confirm = None;
+                        pending_delete = Some(key);
+                        ui.close();
+                    }
+                }
+                if confirming && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+                    palette.delete_confirm = None;
+                }
+            },
         );
+        if shown.menu_closed {
+            palette.delete_confirm = None;
+        }
+        if let Some(key) = pending_delete {
+            match self.projects.execute("device.deletePreset", &json!({ "preset": &key })) {
+                Ok(reply) => {
+                    let name = reply["name"].as_str().map(str::to_owned).unwrap_or_else(|| key.clone());
+                    self.status = Status::Done(format!("Moved preset {name} to the Trash"));
+                    self.browser.relist();
+                    // A search prepared before the deletion still holds the preset: end it and
+                    // search again so its older answer cannot bring the row back.
+                    if let Some((cancel, _)) = palette.job.take() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    palette.searched = None;
+                    palette.found.retain(|found| found.item.key() != key);
+                    palette.picked = palette.picked.min(palette.found.len().saturating_sub(1));
+                }
+                Err(e) => {
+                    suhina_plugins::trace!("device.deletePreset refused {key:?} — {}", e.message());
+                    self.status = Status::Error(e.message().to_owned());
+                }
+            }
+        }
         // A button changed what is listed: the lit row goes back to the top.
         if filter != self.quick_add_filter {
             palette.picked = 0;
@@ -453,8 +531,12 @@ impl App {
         }
         // Keep the keyboard in the field while it is open.
         ctx.memory_mut(|m| m.request_focus(field_id));
-        let clicked_outside =
-            ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.rect.contains(p)));
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !shown.rect.contains(p) && !shown.menu_rect.is_some_and(|menu| menu.contains(p)))
+        });
         let chosen = shown.clicked.or_else(|| enter.then_some(palette.picked).filter(|_| !rows.is_empty()));
         if let Some(place) = chosen.and_then(|place| listed.get(place).copied()) {
             let Some(palette) = self.quick_add.take() else { return };
@@ -489,9 +571,18 @@ impl App {
             self.status = Status::Hint(why);
             return;
         }
+        // A preset file's sample files are decoded on the drop worker before the add runs, as a
+        // drop of the same preset does; a device preset has none.
+        let preset_samples = match (&found.item, found.kind) {
+            (Item::File(path), "preset") => suhina_session::group_preset_sample_files(path).unwrap_or_default(),
+            _ => Vec::new(),
+        };
         // A device: what `device.*` takes on a track and `track.add` on a new one.
         let device = match (&found.item, found.kind) {
             (Item::Plugin(spec), _) => Some(("device.addPlugin", json!({ "plugin": spec }), json!({ "device": spec }))),
+            (Item::Device(id), _) if id == "drum-kit" => {
+                Some(("device.addDrumKit", json!({}), json!({ "device": "drum-kit" })))
+            }
             (Item::Device(id), _) => {
                 // The device starts on the file its folder lists first
                 // ([docs/spec/nam-amp-and-cab.md]), on a track or on a new one as one command.
@@ -528,48 +619,34 @@ impl App {
             (Item::File(_), _) => None,
         };
         if let Some((id, mut params, new_track)) = device {
+            if !preset_samples.is_empty() {
+                let commands = match track {
+                    Some(track) => {
+                        params["track"] = json!(track.0);
+                        vec![(id, params)]
+                    }
+                    None => vec![("track.add", new_track)],
+                };
+                self.decode_then_run_guarded(
+                    preset_samples,
+                    commands,
+                    Vec::new(),
+                    Some(QuickAddDrop { name: found.name.clone(), track }),
+                );
+                return;
+            }
             match track {
                 Some(track) => {
                     params["track"] = json!(track.0);
                     if let Some(added) = self.quick_add_run(id, &params) {
-                        self.show_devices_of(track);
-                        // A preset whose file does not load still adds its device; the add
-                        // says so ([docs/spec/nam-amp-and-cab.md] › the file a device starts on).
-                        match added["file_missing"].as_str() {
-                            Some(missing) => {
-                                self.status = Status::Hint(format!(
-                                    "Added {} to {}; the file did not load: {missing}",
-                                    found.name,
-                                    self.track_name(track)
-                                ))
-                            }
-                            None => {
-                                self.status =
-                                    Status::Done(format!("Added {} to {}", found.name, self.track_name(track)))
-                            }
-                        }
+                        self.finish_quick_add(&found.name, Some(track), &added);
                     }
                 }
                 None => {
                     // A new track with the device, of the kind it needs, as one undo step.
                     let added = self.quick_add_run("track.add", &new_track);
-                    let new = added
-                        .as_ref()
-                        .and_then(|r| r["track"].as_u64())
-                        .and_then(|t| u32::try_from(t).ok())
-                        .map(TrackId);
-                    if let Some(new) = new {
-                        self.show_devices_of(new);
-                        let missing = added.as_ref().and_then(|r| r["device"]["file_missing"].as_str());
-                        match missing {
-                            Some(missing) => {
-                                self.status = Status::Hint(format!(
-                                    "Added {} on a new track; the file did not load: {missing}",
-                                    found.name
-                                ))
-                            }
-                            None => self.status = Status::Done(format!("Added {} on a new track", found.name)),
-                        }
+                    if let Some(added) = added.as_ref() {
+                        self.finish_quick_add(&found.name, None, added);
                     }
                 }
             }
@@ -592,6 +669,48 @@ impl App {
         }
         let samples = if found.kind == "sample" { vec![path.clone()] } else { Vec::new() };
         self.decode_then_run(samples, vec![("clip.addFiles", params)]);
+    }
+
+    /// Finishes a palette choice whose command succeeded, after its samples decoded: selects
+    /// and shows the new track, and says what did not load, as a drop does.
+    pub(super) fn finish_quick_add(&mut self, name: &str, track: Option<TrackId>, result: &Value) {
+        let shown = track.or_else(|| result["track"].as_u64().and_then(|t| u32::try_from(t).ok()).map(TrackId));
+        if let Some(shown) = shown {
+            self.show_devices_of(shown);
+        }
+        let missing = result["file_missing"].as_str().or_else(|| result["device"]["file_missing"].as_str());
+        if let Some(missing) = missing {
+            self.status = Status::Hint(match track {
+                Some(track) => {
+                    format!("Added {name} to {}; the file did not load: {missing}", self.track_name(track))
+                }
+                None => format!("Added {name} on a new track; the file did not load: {missing}"),
+            });
+            return;
+        }
+        let missing_samples: Vec<&str> = result["missing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(result["device"]["missing"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        if let Some(first) = missing_samples.first() {
+            let what = if missing_samples.len() == 1 {
+                format!("a sample did not load: {first}")
+            } else {
+                format!("{} samples did not load, first {first}", missing_samples.len())
+            };
+            self.status = Status::Hint(match track {
+                Some(track) => format!("Added {name} to {}; {what}", self.track_name(track)),
+                None => format!("Added {name} on a new track; {what}"),
+            });
+            return;
+        }
+        self.status = match track {
+            Some(track) => Status::Done(format!("Added {name} to {}", self.track_name(track))),
+            None => Status::Done(format!("Added {name} on a new track")),
+        };
     }
 
     /// Runs one of the palette's commands through the open projects, so what was added becomes

@@ -153,7 +153,7 @@ pub struct ManagerState {
     pub anchor: Option<String>,
     pub shelf: Shelf,
     pub types: TypeFilter,
-    /// The formats ticked (`vst3`, `clap`, `vst2`); none ticked shows every format.
+    /// The formats ticked (`vst3`, `clap`, `vst2`, `au`, `ara`); none ticked shows every format.
     pub formats: Vec<String>,
     pub vendor: Option<String>,
     /// The column widths as dragged, in points; a column with none (or 0) has its width at first.
@@ -349,8 +349,11 @@ struct Line {
     kind: Kind,
     state: State,
     key: String,
-    /// The file's path.
+    /// The file's path, or an Audio Unit's synthetic `au:`/`au3:` name.
     file: String,
+    /// The path **Show in folder** reveals: a real file, or the bundle that installs an Audio
+    /// Unit. `None` for a synthetic Audio Unit path the registry gave no bundle for.
+    reveal: Option<String>,
     cells: [String; COLUMN_COUNT],
 }
 
@@ -363,8 +366,19 @@ fn folder_of(path: &str) -> String {
     std::path::Path::new(path).parent().map(|p| p.display().to_string()).unwrap_or_default()
 }
 
+/// What **Show in folder** reveals for a row: the bundle that installs an Audio Unit, or the
+/// file itself when it is a real path. A synthetic `au:`/`au3:` path with no bundle has none.
+fn reveal_path(file: &str, bundle: Option<&str>) -> Option<String> {
+    bundle
+        .map(str::to_owned)
+        .or_else(|| (!file.starts_with("au:") && !file.starts_with("au3:")).then(|| file.to_string()))
+}
+
 /// The format a file is for, from its extension: a `.vst3` or `.clap` bundle, else a VST2 library.
 fn file_format(path: &str) -> String {
+    if path.starts_with("au:") || path.starts_with("au3:") {
+        return "au".into();
+    }
     let extension =
         std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match extension.as_str() {
@@ -389,12 +403,24 @@ fn all_lines(plugins: &PluginsView) -> Vec<Line> {
             p.file.clone(),
             String::new(),
         ];
-        lines.push(Line { kind: Kind::Plugin(index), state, key: p.spec.clone(), file: p.file.clone(), cells });
+        lines.push(Line {
+            kind: Kind::Plugin(index),
+            state,
+            key: p.spec.clone(),
+            file: p.file.clone(),
+            reveal: reveal_path(&p.file, None),
+            cells,
+        });
     }
-    let others = plugins.failed.iter().enumerate().map(|(i, f)| (Kind::Failed(i), f, State::Failed)).chain(
-        plugins.incompatible.iter().enumerate().map(|(i, f)| (Kind::Incompatible(i), f, State::WrongArchitecture)),
-    );
-    for (kind, (file, why), state) in others {
+    let failed = plugins
+        .failed
+        .iter()
+        .enumerate()
+        .map(|(index, (file, why))| (Kind::Failed(index), file, why, None, State::Failed));
+    let incompatible = plugins.incompatible.iter().enumerate().map(|(index, (file, why, bundle))| {
+        (Kind::Incompatible(index), file, why, bundle.as_deref(), State::WrongArchitecture)
+    });
+    for (kind, file, why, bundle, state) in failed.chain(incompatible) {
         let cells = [
             String::new(),
             file_name(file),
@@ -406,7 +432,14 @@ fn all_lines(plugins: &PluginsView) -> Vec<Line> {
             why.clone(),
             String::new(),
         ];
-        lines.push(Line { kind, state, key: file_key(file), file: file.clone(), cells });
+        lines.push(Line {
+            kind,
+            state,
+            key: file_key(file),
+            file: file.clone(),
+            reveal: reveal_path(file, bundle),
+            cells,
+        });
     }
     lines
 }
@@ -440,6 +473,7 @@ fn kept(line: &Line, plugins: &PluginsView, state: &ManagerState) -> bool {
     let format = state.formats.is_empty() || {
         let format = plugin.map_or_else(|| file_format(&line.file), |p| p.format.to_ascii_lowercase());
         state.formats.contains(&format)
+            || (state.formats.iter().any(|f| f == "ara") && plugin.is_some_and(|p| p.ara || p.ara_disabled))
     };
     let vendor = state.vendor.as_ref().is_none_or(|v| plugin.is_some_and(|p| &p.vendor == v));
     shelf && kind && format && vendor
@@ -828,11 +862,17 @@ fn top_bar(ui: &Ui, painter: &egui::Painter, rect: Rect, plugins: &PluginsView, 
     widgets::text_in(painter, note, Align2::LEFT_CENTER, &count, small.clone(), ink().secondary);
     let mut x = rect.right();
     let busy = plugins.scanning;
-    for (text, label, primary) in [
-        ("Close", "Close the plug-in manager", false),
-        ("Rescan all", "Rescan all plug-ins", false),
-        ("Scan for new", "Scan for plug-ins", true),
-    ] {
+    // While a scan runs, **Stop scan** stands where the two scan buttons were.
+    let buttons: &[(&str, &str, bool)] = if busy {
+        &[("Close", "Close the plug-in manager", false), ("Stop scan", "Stop the plug-in scan", true)]
+    } else {
+        &[
+            ("Close", "Close the plug-in manager", false),
+            ("Rescan all", "Rescan all plug-ins", false),
+            ("Scan for new", "Scan for plug-ins", true),
+        ]
+    };
+    for &(text, label, primary) in buttons {
         let width = widgets::text_width(ui, text, small.clone()) + 28.0;
         x -= width;
         let button = Rect::from_min_size(Pos2::new(x, rect.center().y - 12.0), Vec2::new(width, 24.0));
@@ -841,6 +881,7 @@ fn top_bar(ui: &Ui, painter: &egui::Painter, rect: Rect, plugins: &PluginsView, 
         if widgets::button_with_id(ui, painter, button, id, text, label, primary).clicked() {
             match text {
                 "Close" => out.close = true,
+                "Stop scan" => out.request = Some(PluginRequest::StopScan),
                 _ if busy => {}
                 "Scan for new" => out.request = Some(PluginRequest::Scan { all: false }),
                 _ => out.request = Some(PluginRequest::Scan { all: true }),
@@ -908,7 +949,10 @@ fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut Plugi
     painter.hline(rect.x_range(), y, theme::hairline(ink().line));
     y += 8.0;
     heading(painter, row(&mut y, 18.0), "Format");
-    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2")] {
+    for (format, text) in [("clap", "CLAP"), ("vst3", "VST3"), ("vst2", "VST2"), ("au", "AU"), ("ara", "ARA")]
+        .into_iter()
+        .filter(|(format, _)| *format != "au" || cfg!(target_os = "macos"))
+    {
         let item = row(&mut y, ITEM);
         let hidden = !state.formats.iter().any(|f| f == format);
         let check =
@@ -1469,10 +1513,12 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
                 ui.close();
             }
         }
-        crate::kit::menu::separator(ui);
-        if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
-            asked.show = Some(line.file.clone());
-            ui.close();
+        if let Some(reveal) = &line.reveal {
+            crate::kit::menu::separator(ui);
+            if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
+                asked.show = Some(reveal.clone());
+                ui.close();
+            }
         }
     });
     let disabled = line.state == State::Disabled;
@@ -1832,6 +1878,21 @@ fn selected(
         );
         widgets::text_in(painter, words, Align2::LEFT_CENTER, "Owned", small.clone(), ink().primary);
         y = toggle.bottom() + 12.0;
+        if plugin.ara || plugin.ara_disabled {
+            let toggle = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(36.0, 20.0));
+            let label = format!("ARA: {}", plugin.name);
+            let id = Id::unique(("manager-ara", &plugin.spec));
+            let response = switch(ui, painter, toggle, id, !plugin.ara_disabled, &label, !plugins.scanning);
+            if response.clicked() {
+                out.request = Some(PluginRequest::SetAraEnabled(plugin.spec.clone(), plugin.ara_disabled));
+            }
+            let words = Rect::from_min_max(
+                Pos2::new(toggle.right() + 10.0, toggle.top()),
+                Pos2::new(rect.right(), toggle.bottom()),
+            );
+            widgets::text_in(painter, words, Align2::LEFT_CENTER, "ARA clip editing", small.clone(), ink().primary);
+            y = toggle.bottom() + 12.0;
+        }
         rule(y);
         y += 10.0;
     }
@@ -1867,12 +1928,18 @@ fn selected(
     y += 8.0;
     rule(y);
     y += 12.0;
-    widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, "File location", small, ink().primary);
-    y = wrapped(painter, rect.left(), y + 22.0, rect.width(), &line.file, ink().secondary) + 8.0;
-    let label = format!("Show {} in its folder", file_name(&line.file));
-    let id = Id::unique(("manager-reveal", &line.file));
-    if link(ui, painter, line_at(y, 20.0), id, "Show in folder", &label, Align2::LEFT_CENTER) {
-        out.request = Some(PluginRequest::ShowFile(line.file.clone()));
+    let registered =
+        plugin.is_some_and(|p| p.format == "au") || line.file.starts_with("au:") || line.file.starts_with("au3:");
+    let location_label = if registered { "Registered component" } else { "File location" };
+    let location = line.reveal.as_deref().unwrap_or(&line.file);
+    widgets::text_in(painter, line_at(y, 18.0), Align2::LEFT_CENTER, location_label, small, ink().primary);
+    y = wrapped(painter, rect.left(), y + 22.0, rect.width(), location, ink().secondary) + 8.0;
+    if let Some(reveal) = &line.reveal {
+        let label = format!("Show {} in its folder", file_name(reveal));
+        let id = Id::unique(("manager-reveal", reveal));
+        if link(ui, painter, line_at(y, 20.0), id, "Show in folder", &label, Align2::LEFT_CENTER) {
+            out.request = Some(PluginRequest::ShowFile(reveal.clone()));
+        }
     }
     y += 32.0;
     let (text, label) = match plugin {
@@ -1881,7 +1948,9 @@ fn selected(
     };
     let id = Id::unique(("manager-rescan", &line.file));
     if widgets::button_with_id(ui, painter, line_at(y, 28.0), id, text, &label, false).clicked() && !plugins.scanning {
-        out.request = Some(PluginRequest::ScanFiles(vec![line.file.clone()]));
+        // A plug-in row scans its spec (an AU's synthetic `au:` path); a file row scans its file.
+        let file = if plugin.is_some_and(|p| p.format == "au") { line.key.clone() } else { line.file.clone() };
+        out.request = Some(PluginRequest::ScanFiles(vec![file]));
     }
     y += 40.0;
     rule(y);
@@ -1891,8 +1960,91 @@ fn selected(
     }
 }
 
-/// The status bar: how many plug-ins, shown and picked on the left, the scan on the right.
+fn scan_label(progress: &suhina_plugins::scan::ScanSnapshot) -> (String, Option<f32>) {
+    use suhina_plugins::scan::ScanStage;
+    match progress.stage {
+        ScanStage::Finding => ("Finding plug-ins…".into(), None),
+        ScanStage::AudioUnits => ("Scanning Audio Units…".into(), None),
+        ScanStage::Saving => ("Saving plug-ins…".into(), None),
+        ScanStage::Reading | ScanStage::Retrying if progress.total == 0 => ("Checking catalog…".into(), None),
+        ScanStage::Reading | ScanStage::Retrying => {
+            let action = if progress.stage == ScanStage::Retrying { "Retrying" } else { "Scanning" };
+            let unit = if progress.total == 1 { "file" } else { "files" };
+            (
+                format!("{action}  {} / {} {unit}", progress.completed, progress.total),
+                Some(progress.completed as f32 / progress.total as f32),
+            )
+        }
+    }
+}
+
+/// Where a running scan is, in one line: the stage and count, how many files are left and
+/// failed, the time it has taken, and each file open now with how long it has been open. The
+/// manager's status bar and the Settings page's **Scan** row show it.
+pub(crate) fn scan_detail(progress: &suhina_plugins::scan::ScanSnapshot, elapsed: u64) -> String {
+    let (label, fraction) = scan_label(progress);
+    let mut parts = vec![if progress.stopping { "Stopping…".to_string() } else { label }];
+    if fraction.is_some() {
+        parts.push(format!("{} left", progress.total.saturating_sub(progress.completed)));
+        if progress.failed > 0 {
+            parts.push(format!("{} failed", progress.failed));
+        }
+    }
+    if progress.unchanged > 0 {
+        parts.push(format!("{} unchanged", progress.unchanged));
+    }
+    parts.push(format!("{:02}:{:02}", elapsed / 60, elapsed % 60));
+    let open: Vec<String> = progress
+        .active
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let name = path.file_stem().or_else(|| path.file_name()).unwrap_or_default().to_string_lossy();
+            match progress.active_secs.get(index) {
+                Some(&secs) if secs > 0 => format!("{name} ({secs} s)"),
+                _ => name.into_owned(),
+            }
+        })
+        .collect();
+    if !open.is_empty() {
+        parts.push(format!("Now: {}", open.join(", ")));
+    }
+    parts.join("  ·  ")
+}
+
+/// The file count replaces the selection while the table still shows the old catalog.
+fn scan_bar(painter: &egui::Painter, rect: Rect, plugins: &PluginsView) {
+    let small = theme::ui_font(theme::TEXT_SMALL);
+    let (_, fraction) = scan_label(&plugins.scan_progress);
+    let label = scan_detail(&plugins.scan_progress, plugins.scan_elapsed);
+    let width = (rect.width() * 0.2).min(200.0);
+    let right = rect.right() - 46.0;
+    let track = Rect::from_min_size(Pos2::new(right - width, rect.center().y - 3.0), Vec2::new(width, 6.0));
+    let mut left = rect;
+    left.set_right(track.left() - 12.0);
+    widgets::text_in(painter, left, Align2::LEFT_CENTER, &label, small.clone(), ink().secondary);
+    painter.rect_filled(track, 3.0, ink().line);
+    let mut fill = track;
+    if let Some(done) = fraction {
+        fill.set_width(width * done);
+        let percent = format!(
+            "{}%",
+            (plugins.scan_progress.completed * 100).checked_div(plugins.scan_progress.total).unwrap_or_default()
+        );
+        widgets::text_in(painter, rect, Align2::RIGHT_CENTER, &percent, small, ink().secondary);
+    } else {
+        let phase = painter.ctx().input(|i| (i.time * 3.0).sin() as f32);
+        fill.set_width(width * 0.25);
+        fill = fill.translate(Vec2::new(width * 0.375 * (1.0 + phase), 0.0));
+    }
+    if fill.width() > 0.0 {
+        painter.rect_filled(fill, 3.0, ink().accent);
+    }
+}
 fn status_bar(painter: &egui::Painter, rect: Rect, plugins: &PluginsView, lines: &[Line]) {
+    if plugins.scanning {
+        return scan_bar(painter, rect, plugins);
+    }
     let small = theme::ui_font(theme::TEXT_SMALL);
     let total = plugins.found.len() + plugins.failed.len() + plugins.incompatible.len();
     let mut left = format!("{} plug-ins", plugins.found.len());
@@ -1901,7 +2053,7 @@ fn status_bar(painter: &egui::Painter, rect: Rect, plugins: &PluginsView, lines:
     }
     left += &format!(" · {} selected", plugins.manager.picked.len());
     widgets::text_in(painter, rect, Align2::LEFT_CENTER, &left, small.clone(), ink().secondary);
-    let (word, dot) = if plugins.scanning { ("Scanning…", ink().accent) } else { ("Scan complete", ink().ok) };
+    let (word, dot) = ("Scan complete", ink().ok);
     let width = painter.layout_no_wrap(word.to_string(), small.clone(), ink().secondary).size().x;
     widgets::text_in(painter, rect, Align2::RIGHT_CENTER, word, small, ink().secondary);
     painter.circle_filled(Pos2::new(rect.right() - width - 10.0, rect.center().y), 3.5, dot);

@@ -380,6 +380,18 @@ fn surface_track_runs(
     runs
 }
 
+/// The `control-surface` kind of the surface at `index`: the six base-sheet palette entries in
+/// order, repeating after the sixth.
+fn surface_outline_kind(index: usize) -> &'static str {
+    const KINDS: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
+    KINDS[index % KINDS.len()]
+}
+
+/// A control surface window's outline color: `control-surface[kind]`'s `color`.
+fn surface_outline_color(index: usize) -> Color32 {
+    crate::kit::element::CONTROL_SURFACE.attribute("kind", surface_outline_kind(index)).look().color()
+}
+
 /// Draws the Launcher view in the space left in `ui` and adds what the user asked for to
 /// `actions`. `progress` is how far each column's playing clip is (0 … 1), by column index.
 pub fn show(
@@ -587,9 +599,10 @@ pub fn show(
         let below_headers = Rect::from_min_max(Pos2::new(empty.left(), header.bottom() + 1.0), empty.max);
         empty_space(ui, &painter, below_headers, actions);
     }
-    // Each control surface's window: the slots it shows, outlined in a theme color. The first
-    // (the APC40 MkII) is the theme's recording red, as a controller's ring is; more surfaces
-    // take the accent and the selection color in turn.
+    // Each control surface's window: the slots it shows, outlined by its place among the
+    // surfaces in a six-color palette — red, yellow, blue, green, pink, orange — repeating after
+    // the sixth. The colors are the base sheet's `control-surface[kind]` colors, which themes
+    // may change.
     let slot_painter = painter.with_clip_rect(body.intersect(tracks_clip));
     for (index, surface) in grid.control_surfaces.iter().enumerate() {
         let visible = spans.iter().map(|(column, span)| (column.launcher, *span));
@@ -600,12 +613,7 @@ pub fn show(
         }
         let top = bands.top + surface.scene as f32 * slot_pitch();
         let bottom = top + (scene_end - surface.scene) as f32 * slot_pitch() - 1.0;
-        let color = match index % 3 {
-            0 => crate::kit::element::error_ink(),
-            1 => crate::kit::element::accent_ink(),
-            _ => crate::kit::selection::fill(&crate::kit::element::SESSION.enter())
-                .unwrap_or_else(crate::kit::element::accent_ink),
-        };
+        let color = surface_outline_color(index);
         for x in runs {
             let outline = Rect::from_min_max(Pos2::new(x.min, top), Pos2::new(x.max, bottom));
             slot_painter.rect_stroke(outline.shrink(0.5), 0.0, egui::Stroke::new(2.0, color), StrokeKind::Inside);
@@ -672,7 +680,7 @@ pub fn show(
         // A carried clip, and the block of selected slots it belongs to, drawn as shadows in the
         // slots they would land in: each clip in its color, faded, with its name (#1317).
         if let (Some(DropTarget::Slot { track: to_track, scene: to_scene }), Some((from, block))) =
-            (probe.target, carried)
+            (probe.target.clone(), carried)
         {
             // Counted across the slots' columns as the commands count them (`slot_order`), each
             // drawn in its column's span.
@@ -785,8 +793,8 @@ pub fn show(
     );
     let main_mixer = Rect::from_x_y_ranges(scene_span, mixer.y_range());
     // Main: a click on its header or its strip selects it, so the detail area shows its devices,
-    // and devices dropped there go onto it (#687). Under the strip's own controls, which keep
-    // their clicks.
+    // and devices dropped there go onto it (#687); a double-click also opens a hidden detail area
+    // on them, as a column's does (#1800). Under the strip's own controls, which keep their clicks.
     for (rect, id) in [(header_rect, "session-main-header"), (main_mixer, "session-main-strip")] {
         let response = ui.interact(rect, Id::unique(id), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Select Main"));
@@ -795,6 +803,9 @@ pub fn show(
             state.selected_tracks = vec![TrackId::MAIN];
             state.selected_slot = None;
             state.track_focus = false;
+        }
+        if response.double_clicked() {
+            state.open_devices = Some(TrackId::MAIN);
         }
     }
     if let Some(probe) = state.drop.as_mut()

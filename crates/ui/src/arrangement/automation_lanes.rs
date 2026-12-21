@@ -674,7 +674,12 @@ impl Params {
                             });
                         }
                     }
-                    DeviceKind::Clap { .. } | DeviceKind::Vst3 { .. } | DeviceKind::Vst2 { .. } => {
+                    DeviceKind::Clap { .. }
+                    | DeviceKind::Vst3 { .. }
+                    | DeviceKind::Vst2 { .. }
+                    | DeviceKind::Au { .. }
+                    | DeviceKind::Au3 { .. }
+                    | DeviceKind::Faust { .. } => {
                         params.extend(plugin_params(track, index, device, &plugins));
                     }
                     _ => {}

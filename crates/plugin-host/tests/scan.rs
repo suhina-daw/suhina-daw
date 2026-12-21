@@ -344,15 +344,21 @@ fn the_library_scans_its_folders_and_remembers_across_starts() {
     write(&dir.join("plugins/fake.clap"), "not a plug-in");
     let mut library = Library::new(Some(dir.join("settings")), host()).without_standard_folders();
     assert!(library.add_folder(&dir.join("plugins")).unwrap());
+    let file_reads = |report: &suhina_plugins::scan::Report| {
+        report.read.iter().filter(|path| !path.to_string_lossy().starts_with("au:")).count()
+    };
     let first = library.scan(false).unwrap();
-    assert_eq!((first.read.len(), first.failed.len()), (1, 1));
+    assert_eq!((file_reads(&first), first.failed.len()), (1, 1));
 
     // A new start loads the saved catalog.
     let mut later = Library::new(Some(dir.join("settings")), host()).without_standard_folders();
-    assert_eq!(later.catalog().entries().len(), 1);
+    let files = |catalog: &suhina_plugins::scan::Catalog| {
+        catalog.entries().iter().filter(|entry| !entry.path.to_string_lossy().starts_with("au:")).count()
+    };
+    assert_eq!(files(later.catalog()), 1);
     // Its file failed, so a plain scan tries it again.
-    assert_eq!(later.scan(false).unwrap().read.len(), 1);
-    assert_eq!(later.scan(true).unwrap().read.len(), 1);
+    assert_eq!(file_reads(&later.scan(false).unwrap()), 1);
+    assert_eq!(file_reads(&later.scan(true).unwrap()), 1);
 }
 
 #[test]

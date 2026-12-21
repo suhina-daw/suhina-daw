@@ -45,6 +45,26 @@ impl From<ControlError> for String {
     }
 }
 
+/// A plug-in's processor back from [`crate::Controller::send_plugin`]: the queue to the audio
+/// thread had no room for it (more plug-ins finished starting at once than it holds, or the
+/// audio thread is not rendering). Nothing is wrong with the plug-in: whoever sent it keeps the
+/// processor and sends it again once the audio thread has taken the ones before it (#1831).
+pub struct PluginNotTaken(pub Box<dyn crate::PluginProcessor>);
+
+impl fmt::Debug for PluginNotTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PluginNotTaken")
+    }
+}
+
+impl fmt::Display for PluginNotTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        ControlError::Full("plug-ins").fmt(f)
+    }
+}
+
+impl std::error::Error for PluginNotTaken {}
+
 impl From<crate::RenderError> for ControlError {
     fn from(e: crate::RenderError) -> Self {
         Self::Build(e)
