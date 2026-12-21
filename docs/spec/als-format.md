@@ -797,17 +797,18 @@ Simpler's and Sampler's filter is read as a filter while its switch, type, frequ
 slope or envelope amount is automated, where an open or switched-off one is otherwise no filter at
 all.
 
-Each point of a Simpler or Sampler lane is converted with the device's other values as stored.
-That is right only while two automated parameters act apart, so two that act on each other get
-no lanes and are named in the warning: two that move one of the sampler's parameters (the filter's
-switch and its type both set `filter`), or one that changes what the other converts to (the
-region's `SampleStart` and `SampleLength` together make its `end`). The importer finds such
-pairs by reading the device with both at test values and comparing that with each alone
-(`devices::interacting`). To bound this pairwise work, it checks at most 16 automated
-parameters on one sample player. The count is the sample player's automation targets that have
-both a `Manual` value and a non-empty envelope; it includes targets the sampler mapping does not
-read. At 16 or fewer, pairs are still probed. Above 16, pair probing is skipped and every one of
-those lanes stays in the import warning.
+Each point of a Simpler or Sampler lane is converted with the device's other values as stored. That
+is right only while two automated parameters act apart, so two that act on each other get no lanes
+and are named in the warning: two that move one of the sampler's parameters (the filter's switch and
+its type both set `filter`), or one that changes what the other converts to (the region's
+`SampleStart` and `SampleLength` together make its `end`; the switch of the filter's envelope, the
+glide or the loop takes away what its amount, time or length sets). The importer finds such pairs by
+reading the device with both at test values and comparing that with each alone
+(`devices::interacting`). To bound this pairwise work, it checks at most 16 automated parameters on
+one sample player. The count is the sample player's automation targets that have both a `Manual`
+value and a non-empty envelope; it includes targets the sampler mapping does not read. At 16 or
+fewer, pairs are still probed. Above 16, pair probing is skipped and every one of those lanes stays
+in the import warning.
 
 An event whose `Time` or `Value`
 is not a number, or of another kind, is left out with a warning; a curve whose numbers are not

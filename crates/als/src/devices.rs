@@ -150,7 +150,10 @@ pub(crate) fn interacting(device: Node, automated: &[(Node, Stored)]) -> HashSet
         params
     };
     let mut found = HashSet::new();
-    let Some(stored) = read([None, None]) else { return found };
+    // Read as the probed ones are, without the sample's tempo, or every parameter would seem to
+    // take the tempo away: the probe names the device itself, which is no `Manual` element, so no
+    // value is replaced.
+    let Some(stored) = read([Some((device.id(), Stored::Flag(false))), None]) else { return found };
     // Each parameter alone at each of its test values, read once.
     let alone: Vec<Vec<Option<Vec<DeviceParam>>>> = automated
         .iter()
@@ -186,13 +189,7 @@ fn separate(
 ) -> bool {
     let (Some(one), Some(other), Some(both)) = (one, other, both) else { return false };
     let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
-    // Probe reads omit sample metadata such as source_bpm; compare only parameters every reading has.
-    let readings = [stored, one, other, both];
-    let ids: HashSet<&str> = readings
-        .iter()
-        .flat_map(|params| params.iter().map(|p| p.id.as_str()))
-        .filter(|id| readings.iter().all(|params| params.iter().any(|p| p.id.as_str() == *id)))
-        .collect();
+    let ids: HashSet<&str> = [stored, one, other, both].into_iter().flatten().map(|p| p.id.as_str()).collect();
     ids.into_iter().all(|id| {
         let (given, by_one, by_other) = (find(stored, id), find(one, id), find(other, id));
         let expected = match (by_one != given, by_other != given) {

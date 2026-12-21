@@ -509,6 +509,64 @@ fn a_samplers_parameters_that_act_on_each_other_are_named() {
     assert_eq!(points(lane(&channel(&p, "Audio").devices[0].automation, "start")), [(0.0, 0.0), (8.0, 0.25)]);
 }
 
+/// A switch that adds or takes away the parameter another one drives acts on it: the filter
+/// envelope's, the glide's and the loop's. Both are named and neither has a lane, on a warped
+/// sample too, and a parameter beside them that acts alone keeps its lane.
+#[test]
+fn a_samplers_switch_holds_back_the_parameter_it_takes_away() {
+    let player = warped_sample_player("OriginalSimpler", "true");
+    let switched = |on: &str, off: &str| [boolean("0", on), boolean("8", off)].concat();
+    let moved = |from: &str, to: &str| [float("0", from), float("8", to)].concat();
+    let filter_envelope =
+        format!("<Envelope>{}{}</Envelope></SimplerFilter>", param("IsOn", "true", 710), param("Amount", "12", 711));
+    let glide = format!(
+        "<Globals>{}{}</Globals><Pitch>",
+        param("PortamentoMode", "1", 710),
+        param("PortamentoTime", "100", 711)
+    );
+    let looped = format!("{}{}", param("LoopOn", "true", 710), param("LoopLength", "1", 711));
+    let cases = [
+        (
+            player.replace("</SimplerFilter>", &filter_envelope),
+            switched("true", "false"),
+            moved("12", "24"),
+            ["IsOn", "Amount"],
+            "filter_env",
+        ),
+        (
+            player.replace("<Pitch>", &glide),
+            [choice("0", "1"), choice("8", "0")].concat(),
+            moved("100", "500"),
+            ["PortamentoMode", "PortamentoTime"],
+            "glide",
+        ),
+        (
+            player.replace(&param("LoopOn", "false", 704), &looped),
+            switched("true", "false"),
+            moved("1", "0.5"),
+            ["LoopOn", "LoopLength"],
+            "loop_start",
+        ),
+    ];
+    for (device, switch, value, names, driven) in cases {
+        let gain = envelope(700, &moved("-12", "-24"));
+        let value = envelope(711, &value);
+        // Beside the switch, neither has a lane.
+        let both = [envelope(710, &switch), value.clone(), gain.clone()].concat();
+        let (p, warnings) = import(&set(&device, &both, ""));
+        let imported = &channel(&p, "Audio").devices[0];
+        assert!(!has(imported, driven), "{driven}: {:?}", imported.automation);
+        assert!(has(imported, "gain"), "{driven}: {:?}", imported.automation);
+        for name in names {
+            assert!(warnings.iter().any(|w| w.contains(&format!("OriginalSimpler {name}"))), "{name}: {warnings:?}");
+        }
+        // Without the switch's envelope, the value has its lane.
+        let (p, warnings) = import(&set(&device, &[value, gain].concat(), ""));
+        assert!(warnings.is_empty(), "{driven}: {warnings:?}");
+        assert!(has(&channel(&p, "Audio").devices[0], driven), "{driven}");
+    }
+}
+
 /// An event whose time or value is not a number, or of a kind not known, is left out with a
 /// warning; a curve that cannot be read is straight; an envelope with only its default event
 /// gives no lane.
