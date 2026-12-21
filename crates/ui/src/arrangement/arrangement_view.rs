@@ -30,6 +30,7 @@ use crate::kit::widgets::{self, Action, Drag, VOLUME_RANGE, volume_position};
 use crate::kit::{menu, motion};
 
 mod clip;
+mod elapsed;
 pub(crate) use clip::muted_clip_gray;
 mod header;
 mod header_layout;
@@ -535,6 +536,14 @@ fn show_lanes(
         Rect::from_min_max(Pos2::new(inside.left(), bar.bottom() + 1.0), inside.max)
     } else {
         inside
+    };
+    let mut area = area;
+    let elapsed_strip = if area.height() > 180.0 && timeline.tempo.is_some() {
+        let bottom = area.bottom();
+        area.max.y -= elapsed::HEIGHT;
+        Some(Rect::from_x_y_ranges(area.x_range(), egui::Rangef::new(area.bottom(), bottom)))
+    } else {
+        None
     };
     let painter = ui.painter_at(area);
     // The playhead's look, `playhead { color; width }`, taken before anything else in the view:
@@ -2357,6 +2366,9 @@ fn show_lanes(
         if x >= time.left() && x <= time.right() {
             painter.vline(x, time.y_range(), stroke);
         }
+    }
+    if let Some(strip) = elapsed_strip {
+        elapsed::draw(ui, strip, headers, time, &axis, timeline);
     }
     // With the toolbar on, the view says when it has the focus (the tool keys act on it): a ring
     // over its contents, all round.
