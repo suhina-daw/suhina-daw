@@ -11,6 +11,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/brand/suhina.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // Loading another plug-in-heavy project from the window callback can exhaust
+        // the default Windows main stack. Reserve 16 MiB, committed on demand.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bin=suhina=/STACK:16777216");
+        }
         let icon = icon.to_str().ok_or("the icon's path is not UTF-8")?;
         winresource::WindowsResource::new()
             .set_icon(icon)
