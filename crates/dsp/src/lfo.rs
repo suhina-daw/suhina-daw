@@ -26,8 +26,9 @@ impl Shape {
 }
 
 /// The waveform at `cycles` (any real number; the integer part counts cycles), from -1.0 to 1.0.
-/// Every shape except the saws starts at its center, rising, so a phase offset of a quarter
-/// cycle reaches the top. Non-finite input gives 0.0.
+/// Sine and triangle start at their center, rising, so a phase offset of a quarter cycle reaches
+/// the top. The saws sweep the whole range each cycle, square is high for the first half and low
+/// for the second, and random holds a hash of the cycle number. Non-finite input gives 0.0.
 pub fn wave(shape: Shape, cycles: f64) -> f64 {
     if !cycles.is_finite() {
         return 0.0;
