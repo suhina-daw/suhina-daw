@@ -133,12 +133,35 @@ fn sample_channel_peaks(source: &suhina_engine::AudioData, range: (usize, usize)
     peaks
 }
 
-pub(crate) type SampleTarget = (Rect, TrackId, usize);
+/// A Sampler's waveform under the pointer while a sample is dragged, with the device's path on
+/// the track (a Sampler inside a group is named by the path, not its last step).
+pub(crate) type SampleTarget = (Rect, TrackId, Vec<usize>);
 pub(crate) fn sample_targets_id() -> egui::Id {
     egui::Id::unique("sampler-drop-targets")
 }
+
+/// A drum kit's pad under the pointer while a sample is dragged, with the group's path on the
+/// track and the pad's index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PadTarget {
+    pub rect: Rect,
+    pub track: TrackId,
+    /// The drum kit's index on the track: a nested kit's pads are filled from its Sampler panel.
+    pub device: usize,
+    pub pad: usize,
+}
+pub(crate) fn pad_targets_id() -> egui::Id {
+    egui::Id::unique("drum-pad-drop-targets")
+}
+#[cfg(test)]
 pub(crate) fn sample_source_id(track: TrackId, device: usize) -> egui::Id {
-    egui::Id::unique(("sampler-source", track.0, device))
+    sample_source_id_at(track, &[device])
+}
+
+/// The source id for a Sampler at its full path on the track, so a Sampler inside a drum kit
+/// or another group has a source of its own.
+pub(crate) fn sample_source_id_at(track: TrackId, path: &[usize]) -> egui::Id {
+    egui::Id::unique(("sampler-source", track.0, path))
 }
 
 fn keyboard_owner_id() -> egui::Id {
@@ -322,6 +345,7 @@ fn sample_waveform(
     parameters: &[GraphParameter],
     track: TrackId,
     device: usize,
+    path: &[usize],
     address: serde_json::Value,
     actions: &mut Vec<Action>,
     inline_recording: bool,
@@ -333,10 +357,13 @@ fn sample_waveform(
         // MIDI can start a voice while the transport and read head are idle.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
     }
+    let fallback = [device];
+    let path = if path.is_empty() { &fallback[..] } else { path };
+    let source_id = sample_source_id_at(track, path);
     ui.ctx().data_mut(|data| {
-        data.get_temp_mut_or_default::<Vec<SampleTarget>>(sample_targets_id()).push((visible, track, device))
+        data.get_temp_mut_or_default::<Vec<SampleTarget>>(sample_targets_id()).push((visible, track, path.to_vec()))
     });
-    let source = ui.ctx().data(|data| data.get_temp::<Arc<suhina_engine::AudioData>>(sample_source_id(track, device)));
+    let source = ui.ctx().data(|data| data.get_temp::<Arc<suhina_engine::AudioData>>(source_id));
     let painter = ui.painter_at(visible);
     let mut look = colors();
     let scoped = styled_palette(widget_palette(), style);
@@ -361,7 +388,6 @@ fn sample_waveform(
     // Where a boundary can be moved to, kept off the edges: the values here are rounded to f32.
     let boundary_low = active_start + 1e-6;
     let boundary_high = (active_end - 1e-6).max(boundary_low);
-    let source_id = sample_source_id(track, device);
     let view_id = source_id.with("view");
     let old = ui.ctx().data(|d| d.get_temp::<(Option<Arc<suhina_engine::AudioData>>, SampleView)>(view_id));
     let mut view = old
@@ -979,10 +1005,8 @@ fn sample_waveform(
             look.text_primary,
         );
     }
-    let positions = ui
-        .ctx()
-        .data(|d| d.get_temp::<[Option<f32>; 32]>(sample_source_id(track, device).with("position")))
-        .unwrap_or([None; 32]);
+    let positions =
+        ui.ctx().data(|d| d.get_temp::<[Option<f32>; 32]>(source_id.with("position"))).unwrap_or([None; 32]);
     for position in positions.into_iter().flatten() {
         let x = view.x(f64::from(position.clamp(0., 1.)), field);
         wave_painter.line_segment(
@@ -1041,25 +1065,30 @@ fn sample_waveform(
             ui,
             Rect::from_min_size(bounds.right_bottom() - Vec2::new(324., 24.), Vec2::new(316., 22.)),
             track,
-            device,
+            &address,
+            source_id,
             actions,
         );
     }
 }
-fn sample_recording(ui: &mut egui::Ui, bounds: Rect, track: TrackId, device: usize, actions: &mut Vec<Action>) {
-    let recording =
-        ui.ctx().data(|d| d.get_temp::<bool>(sample_source_id(track, device).with("recording"))).unwrap_or(false);
+fn sample_recording(
+    ui: &mut egui::Ui,
+    bounds: Rect,
+    track: TrackId,
+    address: &serde_json::Value,
+    source_id: egui::Id,
+    actions: &mut Vec<Action>,
+) {
+    let recording = ui.ctx().data(|d| d.get_temp::<bool>(source_id.with("recording"))).unwrap_or(false);
     let (input, channels, armed) = ui
         .ctx()
-        .data(|d| {
-            d.get_temp::<(suhina_engine::model::AudioInput, u16, bool)>(sample_source_id(track, device).with("input"))
-        })
+        .data(|d| d.get_temp::<(suhina_engine::model::AudioInput, u16, bool)>(source_id.with("input")))
         .unwrap_or_default();
     let record_x = bounds.right() - if recording { 152. } else { 78. };
     let menu = Rect::from_min_size(Pos2::new(record_x - 164., bounds.top()), Vec2::new(160., bounds.height()));
     // A dropdown, as the toolbars' are: its words the input, its menu the input's choices.
     let text = format!("Input: {}", crate::interaction::menus::audio_input_text(&input));
-    let id = sample_source_id(track, device).with("input-menu");
+    let id = source_id.with("input-menu");
     let response = crate::kit::widgets::button_area(ui, menu, id, &text);
     // Its ink is picked against the device panel's surface it sits on.
     let surface = crate::kit::style_class::surface_or(colors().panel_background);
@@ -1081,7 +1110,7 @@ fn sample_recording(ui: &mut egui::Ui, bounds: Rect, track: TrackId, device: usi
         // The kit's button, lit (its primary look) while recording; the record dot sits left of
         // its words.
         let words = if on { format!("   {text}") } else { text.to_owned() };
-        let id = sample_source_id(track, device).with(("record-button", on));
+        let id = source_id.with(("record-button", on));
         let response = crate::kit::widgets::button_with_id(ui, ui.painter(), button, id, &words, text, on && recording);
         if on {
             ui.painter().circle_filled(
@@ -1091,7 +1120,7 @@ fn sample_recording(ui: &mut egui::Ui, bounds: Rect, track: TrackId, device: usi
             );
         }
         if response.clicked() {
-            actions.push(Action::new("device.recordSample", json!({"track": track.0, "device": device, "on": on})));
+            actions.push(Action::new("device.recordSample", json!({"track": track.0, "device": address, "on": on})));
         }
     }
 }
@@ -1133,7 +1162,7 @@ fn envelope(
     bounds: Rect,
     control: &CustomControl,
     parameters: &[GraphParameter],
-    target: (TrackId, usize),
+    target: (TrackId, &[usize], &serde_json::Value),
     actions: &mut Vec<Action>,
     style: Option<&crate::kit::element::Computed>,
 ) {
@@ -1252,7 +1281,7 @@ fn envelope(
                 ));
             }
             for (p, value) in edits {
-                actions.push(Action::new("device.setParam", json!({"track":target.0.0,"device":target.1,"param":p.id,"value":if response.double_clicked() { p.default } else { value },"gesture":format!("{}_{}",control.id,index)})));
+                actions.push(Action::new("device.setParam", json!({"track":target.0.0,"device":target.2,"param":p.id,"value":if response.double_clicked() { p.default } else { value },"gesture":format!("envelope:{}:{}:{}_{}", target.0.0, target.2, control.id, index)})));
             }
         }
         if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
@@ -2894,7 +2923,7 @@ pub(crate) fn show(
                 .any(|binding| matches!(binding.parameter.as_str(), "warp" | "warp_mode" | "warp_beats" | "source_bpm"))
             && !ui
                 .ctx()
-                .data(|data| data.get_temp::<Arc<suhina_engine::AudioData>>(sample_source_id(track, device)))
+                .data(|data| data.get_temp::<Arc<suhina_engine::AudioData>>(sample_source_id_at(track, &at.0)))
                 .is_some_and(|source| !source.samples.is_empty())
         {
             continue;
@@ -2952,7 +2981,8 @@ pub(crate) fn show(
             let style = role.style();
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
-            envelope(ui, bounds, control, parameters, (track, device), actions, style.as_ref());
+            let address = at.value();
+            envelope(ui, bounds, control, parameters, (track, &at.0, &address), actions, style.as_ref());
             continue;
         }
         if let Some(Widget::OscillatorScope { wave, shape }) = &control.widget {
@@ -3031,7 +3061,8 @@ pub(crate) fn show(
             continue;
         }
         if matches!(control.widget, Some(Widget::SampleRecording)) {
-            sample_recording(ui, bounds, track, device, actions);
+            let address = at.value();
+            sample_recording(ui, bounds, track, &address, sample_source_id_at(track, &at.0), actions);
             continue;
         }
         if matches!(control.widget, Some(Widget::DeviceSwitch)) {
@@ -3060,6 +3091,7 @@ pub(crate) fn show(
                 parameters,
                 track,
                 device,
+                &at.0,
                 at.value(),
                 actions,
                 !canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::SampleRecording))),

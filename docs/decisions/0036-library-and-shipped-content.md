@@ -4,7 +4,7 @@ read_when: library, Documents Suhina, Suhina pack, factory pack, starter pack, P
 type: decision
 status: accepted
 built: partly
-last_verified: 2026-11-29
+last_verified: 2026-12-21
 ---
 
 # 0036: The library and the shipped content
@@ -94,7 +94,9 @@ and store absolute paths in projects.
    user preset's may name the user's own file. [ADR 0014](0014-stock-presets.md) › Amendment:
    a preset may name a file holds the format's wording; the browser lists the library's presets
    beside the stock ones, and the leftover "user-saved presets in the settings folder" there is
-   this library instead.
+   this library instead. A user preset is the user's to remove: `device.deletePreset` moves the
+   file — and the `<name>.assets/` folder a collected preset keeps its source in — to the
+   system's Trash and forgets its pin, recent places and tags; stock presets stay.
 
 6. **Content by the rule in 1**, and the format's proof first: NAM's own MIT-licensed example
    models go into the tests, so the A1 model format is proven to load through `nam-rs` before

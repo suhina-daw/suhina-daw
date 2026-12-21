@@ -133,6 +133,8 @@ pub struct PluginsView {
     pub incompatible: Vec<(String, String, Option<String>)>,
     /// A scan is running in the background.
     pub scanning: bool,
+    pub scan_progress: suhina_plugins::scan::ScanSnapshot,
+    pub scan_elapsed: u64,
     /// The folder typed into the add field, and the format chosen for it.
     pub new_folder: String,
     pub new_format: suhina_plugins::scan::FolderFormat,
@@ -171,6 +173,7 @@ pub struct PluginRow {
     pub hosting: String,
     /// It edits clips over ARA: its instances share their document's process, never one each.
     pub ara: bool,
+    pub ara_disabled: bool,
 }
 
 /// What the page or the plug-in manager asks the app to do with the plug-in library.
@@ -180,6 +183,8 @@ pub enum PluginRequest {
     Scan {
         all: bool,
     },
+    /// Stop the running scan, keeping what it read so far (**Stop scan**).
+    StopScan,
     AddFolder(String, suhina_plugins::scan::FolderFormat),
     /// The add row with nothing typed: the app shows the system's folder picker.
     PickFolder,
@@ -188,6 +193,7 @@ pub enum PluginRequest {
     SetFolderEnabled(String, bool),
     /// Switch a plug-in (by spec) on or off.
     SetEnabled(String, bool),
+    SetAraEnabled(String, bool),
     /// Switch several plug-ins (by spec) on or off together (#725).
     SetEnabledMany(Vec<String>, bool),
     /// Mark several plug-ins (by spec) as owned, or take the mark away.
@@ -2736,7 +2742,7 @@ fn plugin_actions(
     // Scanning.
     let r = line(y, SETTING_ROW);
     let summary = if plugins.scanning {
-        "Scanning: each file is loaded in a separate process, so a plug-in that crashes is only reported".to_string()
+        crate::settings::plugin_manager::scan_detail(&plugins.scan_progress, plugins.scan_elapsed)
     } else {
         let off = plugins.found.iter().filter(|p| !p.enabled).count();
         let mut summary = format!("{} plug-ins found", plugins.found.len());
@@ -2751,18 +2757,25 @@ fn plugin_actions(
     };
     label(painter, r, "Scan", &summary);
     let buttons = control_rect(r, 2);
-    let half = (buttons.width() - 1.0) / 2.0;
-    for (index, (text, all)) in [("Scan", false), ("Rescan all", true)].into_iter().enumerate() {
-        let cell = Rect::from_min_size(
-            Pos2::new(buttons.left() + index as f32 * (half + 1.0), buttons.top()),
-            Vec2::new(half, buttons.height()),
-        );
-        // Push buttons, `:disabled` while a scan runs.
-        let area = widgets::cell(ui, cell, !plugins.scanning);
-        let response = widgets::button_area(&area, cell, Id::unique(("scan", index)), text);
-        widgets::push_face(&area, painter, cell, &response, (text, widgets::Push::Plain), None);
-        if response.clicked() && !plugins.scanning {
-            request = Some(PluginRequest::Scan { all });
+    // While a scan runs, **Stop scan** takes the place of both scan buttons.
+    if plugins.scanning {
+        let response = widgets::button_area(ui, buttons, Id::unique("stop-scan"), "Stop scan");
+        widgets::push_face(ui, painter, buttons, &response, ("Stop scan", widgets::Push::Plain), None);
+        if response.clicked() {
+            request = Some(PluginRequest::StopScan);
+        }
+    } else {
+        let half = (buttons.width() - 1.0) / 2.0;
+        for (index, (text, all)) in [("Scan", false), ("Rescan all", true)].into_iter().enumerate() {
+            let cell = Rect::from_min_size(
+                Pos2::new(buttons.left() + index as f32 * (half + 1.0), buttons.top()),
+                Vec2::new(half, buttons.height()),
+            );
+            let response = widgets::button_area(ui, cell, Id::unique(("scan", index)), text);
+            widgets::push_face(ui, painter, cell, &response, (text, widgets::Push::Plain), None);
+            if response.clicked() {
+                request = Some(PluginRequest::Scan { all });
+            }
         }
     }
 

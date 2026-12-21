@@ -115,6 +115,21 @@ fn a_moved_files_pin_recent_place_and_tags_go_with_it() {
     assert!(!store.relocate("/a/kick.wav", "/c/kick.wav"), "nothing left to move");
 }
 
+#[test]
+fn forgetting_an_item_clears_its_pin_recent_places_and_tags() {
+    let mut store = Store::default();
+    store.pin("/a/preset.preset.suhina");
+    store.record(Group::Presets, "/a/preset.preset.suhina");
+    let red = store.tags.first().map(|e| e.id()).unwrap_or(0);
+    store.tagged.insert("/a/preset.preset.suhina".into(), vec![red]);
+    assert!(store.forget("/a/preset.preset.suhina"));
+    assert!(store.pins.is_empty());
+    assert!(store.recent.get(&Group::Presets).is_none_or(Vec::is_empty));
+    assert!(!store.tagged.contains_key("/a/preset.preset.suhina"));
+    assert!(!store.forget("/a/preset.preset.suhina"), "nothing left to forget");
+    assert!(!store.forget(""), "an empty key holds nothing");
+}
+
 /// The id of the tag `name`, after `set_tag` ran ([#1254] items refer to the tag by its
 /// id). The store's own ids are handed out in order, so the tests find the tag by its
 /// name where the helper does.

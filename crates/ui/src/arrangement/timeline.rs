@@ -127,8 +127,12 @@ pub struct ClipBox {
     /// The number on its track (from 1) of the take it was comped from, for a part of a comp: it
     /// is named and colored after that take (#989).
     pub take: Option<usize>,
-    /// It plays through its channel's ARA plug-in (#990).
-    pub ara: bool,
+    /// The name of the ARA plug-in it plays through: its channel's clip host it names (#990, ADR
+    /// 0033 › Amendment: several ARA plug-ins on a track).
+    pub ara: Option<String>,
+    /// The spec of that ARA plug-in, as the clip's menu compares it with the installed ones; set
+    /// by the window from the session.
+    pub ara_spec: Option<String>,
     /// A linked copy: its content is linked and another arrangement clip plays it too (#1414).
     pub linked: bool,
     /// What its content holds (its lanes and length), so clips that play the same notes or
@@ -256,6 +260,8 @@ pub struct Timeline {
     pub waveforms: Arc<Waveforms>,
     /// The notes ARA plug-ins found in audio clips, by clip, set by the app every frame (#720).
     pub ara_notes: std::collections::HashMap<ClipId, suhina_session::ClipNotes>,
+    /// The plug-in catalog revision the clips' `ara_spec` fields were filled from.
+    pub ara_specs_revision: Option<u64>,
     /// What an ARA plug-in is doing with a track's audio clips, by track: its name, and how far
     /// its analysis has come (`None` while it loads).
     pub ara_activity: std::collections::HashMap<TrackId, (String, Option<f32>)>,
@@ -566,6 +572,7 @@ impl Timeline {
             recording_spans: Vec::new(),
             stack_rows,
             ara_notes: std::collections::HashMap::new(),
+            ara_specs_revision: None,
             ara_activity: std::collections::HashMap::new(),
             tempo: Some(project.transport.tempo_map(1.0)),
             midi_ports: Vec::new(),
@@ -786,7 +793,13 @@ fn comp_cuts(project: &Project) -> Vec<CompCut> {
             let audio = project
                 .content(left.content)
                 .is_some_and(|c| c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))));
-            if audio && from.is_some() && to.is_some() && from != to && !left.ara && !right.ara {
+            if audio
+                && from.is_some()
+                && to.is_some()
+                && from != to
+                && ara_host_index(project, track, left).is_none()
+                && ara_host_index(project, track, right).is_none()
+            {
                 cuts.push(CompCut {
                     track,
                     left: left.id,
@@ -859,6 +872,28 @@ fn material_key(content: &ClipContent) -> u64 {
     hasher.finish()
 }
 
+/// The index in `track`'s chain of the ARA plug-in that edits `clip`: its named clip host, the
+/// host of its last printed stage, or an archive-bound device from before clips named theirs.
+pub(crate) fn ara_host_index(project: &Project, track: TrackId, clip: &Clip) -> Option<usize> {
+    let devices = &project.channel_of_track(track)?.devices;
+    if let Some(at) = project.clip_host_of(track, clip) {
+        return Some(at);
+    }
+    if let Some(at) =
+        clip.audio.ara_stages.last().and_then(|last| devices.iter().position(|d| d.clip_host && d.id == last.host))
+    {
+        return Some(at);
+    }
+    if !project.clip_hosts(track).is_empty() {
+        return None;
+    }
+    devices.iter().position(|d| {
+        !d.clip_host
+            && !d.is_ara_insert()
+            && d.state.as_deref().is_some_and(suhina_plugins::protocol::carries_ara_archive)
+    })
+}
+
 /// How the view draws `clip`, the `index`th of its lane, on `track`, colored `track_color`.
 fn clip_box(project: &Project, track: TrackId, clip: &Clip, index: usize, track_color: Rgb) -> ClipBox {
     let content = project.content(clip.content);
@@ -890,7 +925,10 @@ fn clip_box(project: &Project, track: TrackId, clip: &Clip, index: usize, track_
         row: 0,
         rows: 1,
         take: None,
-        ara: clip.ara,
+        ara: ara_host_index(project, track, clip)
+            .and_then(|at| project.channel_of_track(track)?.devices.get(at))
+            .map(|d| d.name.clone()),
+        ara_spec: None,
         linked: false,
     }
 }

@@ -227,13 +227,18 @@ impl Session {
             if prepared.spec.id == "device.add" {
                 crate::devices::follow_preset(self, params, &value);
             }
+            crate::clip_ara::check_unique_hosts(before, &self.project)?;
             crate::clip_ara::keep_hosts_first(&mut self.project);
+            crate::clip_ara::keep_legacy_owners(before, &mut self.project);
+            // A clip whose clip host was removed (or is no host now) plays as it is.
+            let tracks: Vec<_> = self.project.tracks.iter().map(|t| t.id).collect();
+            crate::clip_ara::drop_lost_hosts(&mut self.project, &tracks);
         }
         // A lane, clip, scene or device the command added without an id gets one now.
         self.project.assign_ids()?;
         // A macro mapping whose device was removed or left its group goes with it.
         self.project.drop_lost_mappings();
-        if prepared.spec.id.starts_with("device.") {
+        if prepared.spec.id.starts_with("device.") || prepared.spec.id == "pad.loadSample" {
             crate::devices::name_new_devices(&self.project, params, before, &mut value);
         }
         crate::freeze_lock::check(prepared.spec.id, mended.as_ref().unwrap_or(before), &self.project)?;

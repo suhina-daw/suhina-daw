@@ -363,3 +363,58 @@ fn changing_the_held_key_through_the_fallback_does_not_click() {
     across.extend(blocks(&mut renderer, 4, 1024));
     assert!(jump(&across) < loudest * 0.5, "a jump of {} at a level of {loudest}", jump(&across));
 }
+
+#[test]
+fn a_drum_kit_preview_follows_the_pads_outgoing_note_mapping() {
+    let pool = {
+        let mut pool = AudioPool::new();
+        pool.files.insert(
+            "kick.wav".into(),
+            Arc::new(AudioData { sample_rate: SR, channels: 1, samples: vec![0.5; SR as usize] }),
+        );
+        pool
+    };
+    let render = |pads: Vec<Branch>, preview_key: u8| {
+        let p = project(Vec::new(), 1.0, vec![Device::drum_kit("Kit", pads)]);
+        let mut renderer = Renderer::stopped(&p, &pool, SR, suhina_device_registry::factory()).unwrap();
+        let mut controller = renderer.controller();
+        let notes = preview_notes([(0.0, 0.0, preview_key, 1.0)], 120.0, SR, Some(TrackId(1)), None);
+        controller.preview_note_on(notes, 1.0).unwrap();
+        blocks(&mut renderer, 10, 1024)
+    };
+    let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let mut sampler = device("sampler", &[]);
+    sampler.set_sample_file("kick.wav");
+    pads[36].devices.push(sampler);
+    pads[36].out_note = Some(60);
+    let mapped = render(pads, 36);
+    let mut plain: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let mut sampler = device("sampler", &[]);
+    sampler.set_sample_file("kick.wav");
+    plain[36].devices.push(sampler);
+    plain[36].key_low = 60;
+    plain[36].key_high = 60;
+    let direct = render(plain, 60);
+    assert!(peak(&mapped) > 0.01);
+    assert_eq!(mapped, direct, "preview key 36 plays the mapped note 60 exactly");
+}
+
+#[test]
+fn a_drum_kit_pad_previews_through_its_group() {
+    let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let mut sampler = device("sampler", &[]);
+    sampler.set_sample_file("kick.wav");
+    pads[36].devices.push(sampler);
+    let p = project(Vec::new(), 1.0, vec![Device::drum_kit("Kit", pads)]);
+    let mut pool = AudioPool::new();
+    pool.files.insert(
+        "kick.wav".into(),
+        Arc::new(AudioData { sample_rate: SR, channels: 1, samples: vec![0.5; SR as usize] }),
+    );
+    let mut renderer = Renderer::stopped(&p, &pool, SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    let notes = preview_notes([(0.0, 0.0, 36, 1.0)], 120.0, SR, Some(TrackId(1)), None);
+    controller.preview_note_on(notes, 1.0).unwrap();
+    let out = blocks(&mut renderer, 10, 1024);
+    assert!(peak(&out) > 0.01, "the pad on C1 plays through the track's kit");
+}

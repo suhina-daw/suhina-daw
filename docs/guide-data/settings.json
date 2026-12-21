@@ -485,6 +485,56 @@
       "workInProgress": false
     },
     {
+      "id": "Midi/Drum pads/pad_controller_sync",
+      "page": "Midi",
+      "section": "Drum pads",
+      "name": "Pad controller follows bank",
+      "note": "Make a 4 by 4 pad controller play the sixteen drum pads in the bank on screen.",
+      "keys": [
+        "pad_controller_sync"
+      ],
+      "sourceFingerprint": "c8723368b4e48752fc3b0dc689e9c4b8c226da5d6401c368f4bdef62e38cce42",
+      "helpStatus": "reviewed",
+      "description": "This maps MIDI notes 36 to 51 from a connected MIDI controller to the sixteen drum pads of the bank currently shown in a drum kit panel, in reading order. With bank 1 shown, notes 36 to 51 play keys 0 to 15; with bank 8 shown they play keys 112 to 127. Scrolling the grid by a row or changing the bank changes the mapped keys to the ones on screen. Notes outside 36 to 51 and notes from the computer keyboard keep their own pitches.\n\nIf a pad is held while the bank changes, window focus is lost, the kit panel closes, the setting is turned off or the MIDI port goes away, the held mapped notes are released so nothing sticks. A controller that sends another note range keeps its own settings.",
+      "options": [
+        {
+          "name": "On",
+          "description": "Notes 36 to 51 from a MIDI controller play the keys in the visible bank of the drum kit panel."
+        },
+        {
+          "name": "Off",
+          "description": "MIDI notes keep their own key numbers, including notes 36 to 51."
+        }
+      ],
+      "whenToChange": "Turn this on for a 4 by 4 pad controller that sends notes 36 to 51 and you want its pads to follow the drum pad bank on screen. Leave it off to play drum kits from the controller's own note numbers.",
+      "workInProgress": false
+    },
+    {
+      "id": "Midi/Drum pads/pad_follow_midi",
+      "page": "Midi",
+      "section": "Drum pads",
+      "name": "Follow MIDI notes",
+      "note": "Select and reveal the drum pad a live MIDI note plays.",
+      "keys": [
+        "pad_follow_midi"
+      ],
+      "sourceFingerprint": "bff0fd4965a5406be26bf5608d2296786ac05e1f2563de8e6535007c7444c8a0",
+      "helpStatus": "reviewed",
+      "description": "When this is on, a live MIDI note-on chooses the drum pad that would play it: it selects the track and kit, selects the pad so its chain is shown, and scrolls the pad grid to that pad's bank. The note is not played a second time. When several pads are layered on the same key and velocity range, the lowest-numbered pad is selected; pads' velocity ranges are respected, and a key no pad plays leaves the selection unchanged.\n\nOnly notes from MIDI inputs or live playing are followed; playback and previewing notes in the panel never move the selection. Note-off events do nothing, and turning the setting off leaves the current selection where it is.",
+      "options": [
+        {
+          "name": "On",
+          "description": "A live MIDI note selects its drum pad and shows its bank without playing the note again."
+        },
+        {
+          "name": "Off",
+          "description": "Live MIDI notes play the kit without changing the selected track, kit, pad or bank."
+        }
+      ],
+      "whenToChange": "Turn this on when playing a drum kit from a MIDI controller and you want the panel to show the pad you just hit. Leave it off to keep the current selection while playing live.",
+      "workInProgress": false
+    },
+    {
       "id": "Plugins/Actions/Plug-in actions",
       "page": "Plugins",
       "section": "Actions",
@@ -2449,9 +2499,9 @@
         "default_scale_root",
         "default_scale_mode"
       ],
-      "sourceFingerprint": "45eb441da68bbb009599572a68618d2cfe3ae11b2689876f24d0bdea74019cee",
+      "sourceFingerprint": "15dc9bad881f3849550195e171f76b8ab2ae8be9c49a1566ecd79c3f924eb489",
       "helpStatus": "reviewed",
-      "description": "A MIDI clip's scale is set in its clip panel: a switch, the root and the mode. While a clip has no scale, the root and the mode there show this scale, and the switch, or a pick of either, turns it on for the clip. Turning a clip's scale off and on again brings back the scale it had, while Suhina is open.\n\nThis only chooses what a clip starts from: clips that have a scale keep it, and nothing is changed in the project until a clip's switch is used.",
+      "description": "A MIDI clip's scale is set in its clip panel: a switch, the root and the mode. While a clip has no scale, the root and the mode there show this scale, and the switch, or a pick of either, turns it on for the clip. Turning a clip's scale off and on again brings back the scale it had, while Suhina is open.\n\nThis only chooses what a clip starts from: clips that have a scale keep it, and nothing is changed in the project until a clip's switch is used. The project's default scale, which new MIDI clips take and control surfaces sync to, is apart from this: the control bar's Scale field sets it.",
       "options": [
         {
           "name": "Root",

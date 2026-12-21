@@ -47,7 +47,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 26;
+pub const VERSION: u64 = 28;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -120,6 +120,7 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
         return Err(format!("the project is version {version}; this Suhina reads up to version {VERSION}").into());
     }
     let project = read_project(root.get("project").ok_or("the project is missing")?, version)?;
+    check_project_returns(&project)?;
     project.validate().map_err(|errors| {
         let list: Vec<String> = errors.iter().take(5).map(ToString::to_string).collect();
         format!("the project does not hold together: {}", list.join("; "))
@@ -650,7 +651,28 @@ fn group_value(g: &DeviceGroup) -> Value {
                 "solo": b.solo,
                 "devices": b.devices.iter().map(device_value).collect::<Vec<_>>(),
             });
+            // From version 27; left out at the defaults every earlier file has.
+            let defaults =
+                (b.key_low == 0, b.key_high == 127, b.velocity_low == 1, b.velocity_high == 127, b.choke == 0);
+            let (key_low, key_high, velocity_low, velocity_high, choke) = defaults;
             if let Some(map) = out.as_object_mut() {
+                for (key, value, is_default) in [
+                    ("key_low", b.key_low, key_low),
+                    ("key_high", b.key_high, key_high),
+                    ("velocity_low", b.velocity_low, velocity_low),
+                    ("velocity_high", b.velocity_high, velocity_high),
+                    ("choke", b.choke, choke),
+                ] {
+                    if !is_default {
+                        map.insert(key.into(), json!(value));
+                    }
+                }
+                if let Some(note) = b.out_note {
+                    map.insert("out_note".into(), json!(note));
+                }
+                if b.sends.iter().any(|s| *s != 0.0) {
+                    map.insert("sends".into(), json!(b.sends));
+                }
                 with_extensions(map, &b.extensions);
             }
             out
@@ -684,7 +706,252 @@ fn group_value(g: &DeviceGroup) -> Value {
             json!({ "name": m.name, "mappings": mappings })
         })
         .collect();
-    json!({ "type": "group", "branches": branches, "macros": macros })
+    let mut out = json!({ "type": "group", "branches": branches, "macros": macros });
+    if !g.returns.is_empty()
+        && let Some(map) = out.as_object_mut()
+    {
+        let returns: Vec<Value> = g
+            .returns
+            .iter()
+            .map(|r| {
+                let mut map = json!({
+                    "name": r.name,
+                    "volume": number(r.volume),
+                    "mute": r.mute,
+                    "devices": r.devices.iter().map(device_value).collect::<Vec<_>>(),
+                });
+                if let Some(m) = map.as_object_mut() {
+                    with_extensions(m, &r.extensions);
+                }
+                map
+            })
+            .collect();
+        map.insert("returns".into(), Value::Array(returns));
+    }
+    // From version 27: a drum kit; left out for an ordinary group, as every earlier file is.
+    if g.drum_kit
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("drum_kit".into(), Value::Bool(true));
+    }
+    out
+}
+
+/// Refuses any device in a channel that is not an effect inside a drum kit's return.
+fn check_project_returns(project: &Project) -> Result<(), ProjectFileError> {
+    for channel in &project.channels {
+        for (position, device) in channel.devices.iter().enumerate() {
+            check_returns(device, &format!("channel {} device {position}", channel.id.0))?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses non-effect devices inside the returns of any group in `device`, including nested
+/// groups. The session checks the same roles before playback; project files and presets need it
+/// while reading because returns allow effects, effect groups and effect plug-ins only.
+fn check_returns(device: &Device, at: &str) -> Result<(), ProjectFileError> {
+    let Some(group) = device.as_group() else { return Ok(()) };
+    for (r, ret) in group.returns.iter().enumerate() {
+        for (i, inner) in ret.devices.iter().enumerate() {
+            let path = format!("{at}.returns[{r}].devices[{i}]");
+            if !return_device_is_effect(inner) {
+                return Err(format!(
+                    "{path}: a drum kit return holds effects only; instruments and MIDI effects stay on pads or the track"
+                )
+                .into());
+            }
+            check_returns(inner, &path)?;
+        }
+    }
+    for (b, branch) in group.branches.iter().enumerate() {
+        for (i, inner) in branch.devices.iter().enumerate() {
+            check_returns(inner, &format!("{at}.branches[{b}].devices[{i}]"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `device` is an effect a return may hold: a built-in effect, an `.sd` effect, an
+/// effect group, a foreign placeholder, a Faust effect or a hosted effect plug-in; instruments
+/// and MIDI effects are refused.
+fn return_device_is_effect(device: &Device) -> bool {
+    match &device.kind {
+        DeviceKind::Builtin(id) => {
+            suhina_device_registry::info(id).is_none_or(|info| info.role == suhina_device_api::Role::Effect)
+        }
+        DeviceKind::Sd => {
+            let graph = device
+                .state
+                .as_deref()
+                .and_then(|state| std::str::from_utf8(state).ok())
+                .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok());
+            graph.is_none_or(|graph| graph.role == suhina_device_sdk::DeviceRole::Effect)
+        }
+        DeviceKind::Group(group) => {
+            !group.drum_kit
+                && group.returns.is_empty()
+                && group.branches.iter().flat_map(|b| &b.devices).all(return_device_is_effect)
+        }
+        DeviceKind::Foreign { .. }
+        | DeviceKind::Faust { .. }
+        | DeviceKind::Clap { .. }
+        | DeviceKind::Vst3 { .. }
+        | DeviceKind::Vst2 { .. }
+        | DeviceKind::Au { .. }
+        | DeviceKind::Au3 { .. } => !device.instrument,
+    }
+}
+
+/// The format of a drum kit preset ([device groups](device-groups.md) › Presets): the group's
+/// device as a project file writes it, with the kit's name outside it.
+pub const GROUP_PRESET_FORMAT: &str = "suhina-device-group";
+/// Most a drum kit preset may hold: the group preset cap ([device groups](device-groups.md) ›
+/// Presets), large enough for 128 pads and their effects, plug-in state included.
+pub const MAX_GROUP_PRESET_BYTES: usize = 16 * 1024 * 1024;
+
+/// A drum kit as a preset file: `{ format, version: 1, name, author, tags, device }`, the device
+/// written as a project writes it and without the source's ids, so loading it gives the kit new
+/// ones. Only a drum kit is written today; an ordinary group keeps its project place.
+pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, ProjectFileError> {
+    let Some(group) = device.as_group().filter(|group| group.drum_kit) else {
+        return Err("a group preset is saved from a drum kit".into());
+    };
+    if group.branches.len() != suhina_model::MAX_DRUM_PADS {
+        return Err("a drum kit preset has 128 pads".into());
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a preset has a name".into());
+    }
+    let mut device = device.copied();
+    // A sidechain key names a channel of the source project; it does not travel between projects.
+    suhina_model::visit_devices_mut(std::slice::from_mut(&mut device), &mut |inner| inner.inputs.clear());
+    // The states' base64 alone can be larger than the whole preset. Refuse them before building
+    // those strings, rather than after a second oversized allocation.
+    let mut encoded_states = 0usize;
+    for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(&device)) {
+        let Some(state) = &inner.state else { continue };
+        let encoded = state
+            .len()
+            .checked_add(2)
+            .and_then(|n| n.checked_div(3))
+            .and_then(|n| n.checked_mul(4))
+            .unwrap_or(usize::MAX);
+        encoded_states = encoded_states.saturating_add(encoded);
+        if encoded_states > MAX_GROUP_PRESET_BYTES {
+            return Err(ProjectFileError(preset_size_error()));
+        }
+    }
+    let root = json!({
+        "format": GROUP_PRESET_FORMAT,
+        "version": 1,
+        "name": name,
+        "author": "",
+        "tags": [],
+        "device": device_value(&device),
+    });
+    let mut out = CappedWriter::new(MAX_GROUP_PRESET_BYTES);
+    serde_json::to_writer_pretty(&mut out, &root).map_err(|e| {
+        if out.over {
+            ProjectFileError(preset_size_error())
+        } else {
+            ProjectFileError(format!("the preset could not be written: {e}"))
+        }
+    })?;
+    if out.bytes.len() > MAX_GROUP_PRESET_BYTES {
+        return Err(ProjectFileError(preset_size_error()));
+    }
+    Ok(out.bytes)
+}
+
+fn preset_size_error() -> String {
+    format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024))
+}
+
+/// A writer that refuses the byte that would take a preset past [`MAX_GROUP_PRESET_BYTES`],
+/// so serializing a large value never grows a second buffer past the cap.
+struct CappedWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+    over: bool,
+}
+
+impl CappedWriter {
+    fn new(limit: usize) -> Self {
+        Self { bytes: Vec::new(), limit, over: false }
+    }
+}
+
+impl std::io::Write for CappedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(data.len()) > self.limit {
+            self.over = true;
+            return Err(std::io::Error::other("preset too large"));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A drum kit preset read from a file: its root name and its device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupPreset {
+    /// The preset's own name, which names a track a new one is added on.
+    pub name: String,
+    pub device: Device,
+}
+
+/// The drum kit preset in a file, or `None` when the file is another preset: a DX7 voice bank, a
+/// device preset, or anything that is not JSON. A malformed or oversized file that names the
+/// group format is refused; the device is checked as a channel's device is.
+pub fn read_group_preset(data: &[u8]) -> Result<Option<GroupPreset>, ProjectFileError> {
+    let json = data.iter().find(|byte| !byte.is_ascii_whitespace()).is_some_and(|byte| *byte == b'{');
+    if !json {
+        return Ok(None);
+    }
+    if data.len() > MAX_GROUP_PRESET_BYTES {
+        return Err(format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024)).into());
+    }
+    let root: Value =
+        serde_json::from_slice(data).map_err(|e| ProjectFileError(format!("the preset is not JSON: {e}")))?;
+    if root.get("format").and_then(Value::as_str) != Some(GROUP_PRESET_FORMAT) {
+        return Ok(None);
+    }
+    match root.get("version").and_then(Value::as_u64) {
+        Some(1) => {}
+        Some(version) => {
+            return Err(format!("the preset is version {version}; this Suhina reads up to version 1").into());
+        }
+        None => return Err("the preset's version is missing".into()),
+    }
+    let name = root
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or("the preset has no name")?;
+    let value = root.get("device").ok_or("the preset's device is missing")?;
+    let mut device = read_device(value, "device")?;
+    // A sidechain key names a channel of the source project; a preset carries none.
+    suhina_model::visit_devices_mut(std::slice::from_mut(&mut device), &mut |inner| inner.inputs.clear());
+    if !device.as_group().is_some_and(|group| group.drum_kit) {
+        return Err("the preset's device is not a drum kit".into());
+    }
+    check_returns(&device, "device")?;
+    // The model rules the project file checks: 128 pads, eight macros, ranges and mappings.
+    let mut channel = Channel::new(ChannelId(1), "Preset");
+    channel.devices.push(device.clone());
+    let project = Project { channels: vec![channel], ..Project::default() };
+    project.validate().map_err(|errors| {
+        let text = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+        ProjectFileError(format!("the preset does not hold together: {text}"))
+    })?;
+    Ok(Some(GroupPreset { name: name.to_owned(), device }))
 }
 
 fn content_value(c: &ClipContent) -> Value {
@@ -742,6 +1009,12 @@ fn clip_audio_value(a: &ClipAudio) -> Value {
         "warp_markers": a.warp_markers.iter().map(|m| json!({ "time": number(m.time), "audio_time": number(m.audio_time) })).collect::<Vec<_>>(),
     });
     if let Some(map) = out.as_object_mut() {
+        if !a.ara_stages.is_empty() {
+            map.insert("ara_stages".into(),Value::Array(a.ara_stages.iter().map(|stage|json!({
+                "host":stage.host.0, "input":stage.input.0,"stale":stage.stale,
+                "passes":stage.passes.iter().map(|[from,length,offset]|json!({"from":from,"length":length,"offset":offset})).collect::<Vec<_>>()
+            })).collect()));
+        }
         if !a.gain_envelope.is_empty() {
             let points = a.gain_envelope.iter().map(|p| {
                 let mut point = json!({ "beat": number(p.beat), "db": number(p.db) });
@@ -1049,9 +1322,16 @@ fn clip_value(c: &Clip) -> Value {
         if let Some(Rgb(r, g, b)) = c.color {
             map.insert("color".into(), json!(format!("#{r:02X}{g:02X}{b:02X}")));
         }
-        // Only a clip edited by its channel's ARA plug-in says so (#990).
-        if c.ara {
-            map.insert("ara".into(), json!(true));
+        // Only a clip edited by an ARA plug-in names it: its clip host's device id (#990, version
+        // 17), or `true` for a clip from before clips named one, its channel's first clip host.
+        match c.ara {
+            Some(id) if id.is_some() => {
+                map.insert("ara".into(), json!(id.0));
+            }
+            Some(_) => {
+                map.insert("ara".into(), json!(true));
+            }
+            None => {}
         }
         // Only a clip whose audio state is not the starting one carries it: a clip of notes
         // never does.
@@ -1160,6 +1440,21 @@ fn optional_whole<T: TryFrom<u64>>(o: &Obj, key: &str, at: &str) -> Result<Optio
     match o.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => whole(o, key, at).map(Some),
+    }
+}
+
+/// A clip's `ara`: the device id of the clip host it plays through (version 28), `true` for its
+/// channel's first clip host (a file from before clips named theirs), or none.
+fn read_ara(c: &Obj, at: &str) -> Result<Option<DeviceId>, ProjectFileError> {
+    match c.get("ara") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(DeviceId::NONE)),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n != 0 && n != u32::MAX)
+            .map(|n| Some(DeviceId(n)))
+            .ok_or_else(|| ProjectFileError(format!("{at}.ara: expected a device id or true"))),
     }
 }
 
@@ -1991,22 +2286,68 @@ fn read_group(k: &Obj, at: &str) -> Result<DeviceGroup, ProjectFileError> {
         for (j, d) in list(b, "devices", &at)?.iter().enumerate() {
             devices.push(read_device(d, &format!("{at}.devices[{j}]"))?);
         }
+        let whole_or = |key: &str, default: u8| match b.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(_) => whole::<u8>(b, key, &at),
+        };
         branches.push(Branch {
             name: text(b, "name", &at)?,
             volume: float_or(b, "volume", 1.0, &at)?,
             pan: float_or(b, "pan", 0.0, &at)?,
             mute: flag(b, "mute", false, &at)?,
             solo: flag(b, "solo", false, &at)?,
+            // From version 27; earlier files play every key and velocity with no choke.
+            key_low: whole_or("key_low", 0)?,
+            key_high: whole_or("key_high", 127)?,
+            velocity_low: whole_or("velocity_low", 1)?,
+            velocity_high: whole_or("velocity_high", 127)?,
+            choke: whole_or("choke", 0)?,
+            out_note: match b.get("out_note") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(whole::<u8>(b, "out_note", &at)?),
+            },
+            sends: match b.get("sends") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|v| {
+                        v.as_f64()
+                            .filter(|n| n.is_finite())
+                            .ok_or_else(|| ProjectFileError(format!("{at}.sends: expected finite numbers")))
+                    })
+                    .collect::<Result<Vec<f64>, _>>()?,
+                Some(_) => return Err(format!("{at}.sends: expected a list").into()),
+            },
             devices,
             extensions: extensions(b, &at)?,
         });
     }
-    let mut group = DeviceGroup { branches, macros: Vec::new() };
+    let mut returns = Vec::new();
+    for (i, v) in list(k, "returns", at)?.iter().enumerate() {
+        let at = format!("{at}.returns[{i}]");
+        let r = object(v, &at)?;
+        let mut devices = Vec::new();
+        for (j, d) in list(r, "devices", &at)?.iter().enumerate() {
+            devices.push(read_device(d, &format!("{at}.devices[{j}]"))?);
+        }
+        returns.push(suhina_model::ReturnChain {
+            name: text(r, "name", &at)?,
+            volume: float_or(r, "volume", 1.0, &at)?,
+            mute: flag(r, "mute", false, &at)?,
+            devices,
+            extensions: extensions(r, &at)?,
+        });
+    }
+    let mut group = DeviceGroup { branches, returns, macros: Vec::new(), drum_kit: flag(k, "drum_kit", false, at)? };
     for (i, v) in list(k, "macros", at)?.iter().enumerate() {
         let at = format!("{at}.macros[{i}]");
         let m = object(v, &at)?;
+        let entries = list(m, "mappings", &at)?;
+        if entries.len() > suhina_model::MAX_MACRO_MAPPINGS {
+            return Err(format!("{at}.mappings: at most {} mappings a macro", suhina_model::MAX_MACRO_MAPPINGS).into());
+        }
         let mut mappings = Vec::new();
-        for (j, v) in list(m, "mappings", &at)?.iter().enumerate() {
+        for (j, v) in entries.iter().enumerate() {
             let at = format!("{at}.mappings[{j}]");
             let x = object(v, &at)?;
             mappings.push(MacroMapping {
@@ -2183,7 +2524,23 @@ fn read_clip_audio(a: &Map<String, Value>, at: &str) -> Result<ClipAudio, Projec
     if !(gain >= 0.0 && gain <= max_clip_gain() * (1.0 + 1e-9)) {
         return Err(format!("{at}.gain: {gain} is outside 0 to {} (+{CLIP_GAIN_MAX_DB} dB)", max_clip_gain()).into());
     }
-    Ok(ClipAudio {
+    let mut ara_stages = Vec::new();
+    for stage in list(a, "ara_stages", at)? {
+        let stage = object(stage, at)?;
+        let mut passes = Vec::new();
+        for pass in list(stage, "passes", at)? {
+            let pass = object(pass, at)?;
+            passes.push([float(pass, "from", at)?, float(pass, "length", at)?, float(pass, "offset", at)?]);
+        }
+        ara_stages.push(suhina_model::AraStage {
+            host: DeviceId(whole(stage, "host", at)?),
+            input: ContentId(whole(stage, "input", at)?),
+            stale: flag(stage, "stale", false, at)?,
+            passes,
+        });
+    }
+    let audio = ClipAudio {
+        ara_stages,
         gain,
         gain_envelope,
         transpose: float_or(a, "transpose", 0.0, at)?,
@@ -2192,7 +2549,11 @@ fn read_clip_audio(a: &Map<String, Value>, at: &str) -> Result<ClipAudio, Projec
         warp_markers,
         tempo_source,
         warp: read_warp_settings(a, at)?,
-    })
+    };
+    if !audio.ara_stages.is_empty() && !audio.is_valid() {
+        return Err(format!("{at}: invalid ARA stages").into());
+    }
+    Ok(audio)
 }
 
 /// Most warp markers the clips of a file before version 10 are given in all, copied from their
@@ -2259,7 +2620,7 @@ fn read_clip(value: &Value, at: &str, legacy: &Legacy) -> Result<Clip, ProjectFi
         follow_action: read_follow(c, at)?,
         launch: read_launch(c, at)?,
         color: read_color(c.get("color"), at)?,
-        ara: flag(c, "ara", false, at)?,
+        ara: read_ara(c, at)?,
         audio,
         swing: read_swing(c, at)?,
         extensions: extensions(c, at)?,
