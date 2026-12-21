@@ -420,6 +420,8 @@ refused or suspended, never by losing its edits.
   compensation, identified per-note expression, a compact panel with a live peak meter, a full
   expanded editor with per-device controller parameter mapping, and five stock presets.
 
+- User presets can be deleted from the browser and the quick-add palette: a right-click offers **Delete**, which asks once and names the preset before moving the `.preset.suhina` file and the collected `.assets` folder beside it to the system Trash; the preset's pin, recent places and tags are forgotten, while stock presets, `.syx` banks and presets in added folders are left alone.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.

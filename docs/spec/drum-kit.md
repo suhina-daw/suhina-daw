@@ -3,7 +3,7 @@ description: A drum kit in Suhina: 128 pads in eight banks, each a device chain 
 read_when: drum kit, drum pad, pad note, choke group, outgoing note, pad send, shared return, pad mixer, sample replacement, pad controller
 type: spec
 status: draft
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 covers:
   - crates/model/src/groups.rs
   - crates/project-file/src/lib.rs
