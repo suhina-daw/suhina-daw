@@ -3011,6 +3011,31 @@
       "workInProgress": false
     },
     {
+      "id": "Appearance/Window/view_switch",
+      "page": "Appearance",
+      "section": "Window",
+      "name": "View switch",
+      "note": "Show Launcher and Arrangement as text or compact icons in the control bar",
+      "keys": [
+        "view_switch"
+      ],
+      "sourceFingerprint": "a879176db238156fc31423cc8b2e6d984d32595bb6cc4cbeb32718ff1b6f1bf8",
+      "helpStatus": "reviewed",
+      "description": "Choose how the control bar shows Launcher and Arrangement. Text is the default. Tab switches views with either choice.",
+      "options": [
+        {
+          "name": "Text",
+          "description": "Show the Launcher and Arrangement labels."
+        },
+        {
+          "name": "Icons",
+          "description": "Show a grid for Launcher and staggered clips for Arrangement. Hover over either icon to see its name."
+        }
+      ],
+      "whenToChange": "Choose Icons to leave more room for other controls on a narrow screen. Choose Text to keep both view names visible.",
+      "workInProgress": false
+    },
+    {
       "id": "Appearance/Window/menu_bar",
       "page": "Appearance",
       "section": "Window",
