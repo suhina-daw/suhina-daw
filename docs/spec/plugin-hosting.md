@@ -543,9 +543,11 @@ The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it 
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
 and a file settled as `incompatible` before the 32-bit host was there is read again (and one
 read through it, once it is gone).
-The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
-as it is. A failure's reason is kept to its first line (a loader can list every path it
-tried).
+The catalog (format 5) keeps when each file was last read; a catalog in format 2 is read
+as it is. A catalog from before format 5 reads its `incompatible` VST3 entries again, so a
+Linux bundle cached as built for another processor is settled with the current processor's
+folder; one from before format 4 reads its VST3 plug-in files again for ARA support. A
+failure's reason is kept to its first line (a loader can list every path it tried).
 - Each added folder is for one format (VST3, CLAP or VST2) or for every format Suhina hosts, and
 any folder, standard or added, can be switched off without removing it; its plug-ins leave
 the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files

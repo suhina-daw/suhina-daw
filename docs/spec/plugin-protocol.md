@@ -56,8 +56,10 @@ separate from the request sequence. Sending a block or cancelling a host wait ad
 before ringing the doorbell. The waiter observes that counter before checking the request
 and stop flag, so a cancellation between checking and sleeping cannot be lost. Cancellation
 never changes a request or acknowledges a block. **ARA audio source**
-(`ipc::source`): 1. **Plug-in catalog** (`plugin-catalog.json`): 3 keeps when each file was last
-read; a catalog in format 2 is read as it is.
+(`ipc::source`): 1. **Plug-in catalog** (`plugin-catalog.json`): 3 keeps when each file was last read; 4
+records whether a VST3 plug-in supports ARA and reads the VST3 plug-in files of an older
+catalog again; 5 reads the `incompatible` VST3 entries of an older catalog again, for the
+Linux bundle folder; a catalog in format 2 is read as it is.
 
 ## Messages
 
