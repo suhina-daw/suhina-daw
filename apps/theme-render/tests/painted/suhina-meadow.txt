@@ -54,7 +54,7 @@ settings-appearance suhina-meadow 54a3ebba5fcd0356
 settings-audio suhina-meadow 085e9ea709ae8e19
 settings-browser suhina-meadow 01c03b61037c255f
 settings-devices suhina-meadow 084453f4173536c5
-settings-keys suhina-meadow 76f38adf92a0a8da
+settings-keys suhina-meadow 090fca39d548db26
 settings-launcher suhina-meadow 4e7b961923899fd8
 settings-menu suhina-meadow 3b4276a6d90321d9
 settings-midi suhina-meadow 43f364baa9e19463

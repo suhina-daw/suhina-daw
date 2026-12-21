@@ -54,7 +54,7 @@ settings-appearance nord e9870d13725b1d15
 settings-audio nord 10697c30e58b00fb
 settings-browser nord fe2a9270ec4266b4
 settings-devices nord 63469048c6018e0d
-settings-keys nord 5eb89067327be92c
+settings-keys nord 56d6815605fcccad
 settings-launcher nord cb971543520c0473
 settings-menu nord 7a154a609df402a0
 settings-midi nord 3a643b80123d0b8a

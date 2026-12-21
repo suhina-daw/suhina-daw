@@ -54,7 +54,7 @@ settings-appearance suhina-studio@light 6ef23982256d12a8
 settings-audio suhina-studio@light 594a8b8529e34595
 settings-browser suhina-studio@light 21d552a66f94ecb7
 settings-devices suhina-studio@light c17ce93adf81655c
-settings-keys suhina-studio@light 3cfcc1cc19d67cac
+settings-keys suhina-studio@light ca7a6c246b46778a
 settings-launcher suhina-studio@light 3a17a44b107d88b7
 settings-menu suhina-studio@light b179c970d469ecfe
 settings-midi suhina-studio@light 71eb1f8a4b20e065

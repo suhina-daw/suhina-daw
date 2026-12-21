@@ -54,7 +54,7 @@ settings-appearance suhina-blocks 181f79e66f87c4dc
 settings-audio suhina-blocks 910fc5da4d0eab30
 settings-browser suhina-blocks 9a0a4315437959d1
 settings-devices suhina-blocks 760f85de114eb453
-settings-keys suhina-blocks 2c4fab08775abcb5
+settings-keys suhina-blocks 7f6bb8b8fc1b8bd2
 settings-launcher suhina-blocks befa78d6588df44c
 settings-menu suhina-blocks 13c2393b9caffa1d
 settings-midi suhina-blocks 724c38735ca7f349

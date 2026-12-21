@@ -4,7 +4,7 @@ read_when: ARA, ARA2, Melodyne, pitch editor, audio random access, playback regi
 type: decision
 status: proposed
 built: partly
-last_verified: 2026-12-03
+last_verified: 2026-12-21
 covers:
   - crates/model/src/overlap.rs
   - crates/session/src/commands.rs

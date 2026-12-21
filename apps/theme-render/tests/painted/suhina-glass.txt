@@ -54,7 +54,7 @@ settings-appearance suhina-glass c2a79d3e217708f1
 settings-audio suhina-glass 679b3b2b7dfb4418
 settings-browser suhina-glass e577e3be3c3b0ec6
 settings-devices suhina-glass 8e91bebd4e2ab1ad
-settings-keys suhina-glass 2b6d1a277ab643f4
+settings-keys suhina-glass b39e5a8469f97049
 settings-launcher suhina-glass 640e304fd1ae2d10
 settings-menu suhina-glass 8aaf2cb76433df8f
 settings-midi suhina-glass 233192e519235cdd
