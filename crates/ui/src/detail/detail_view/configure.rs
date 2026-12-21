@@ -80,7 +80,15 @@ pub fn configure_device(ctx: &egui::Context, detail: &Detail) -> Option<(TrackId
     };
     let found = chain
         .filter(|chain| chain.track == track)
-        .and_then(|chain| find_device(&chain.devices, &at))
+        .and_then(|chain| {
+            // A track with clip hosts shows the ARA tab's hosts or the Devices tab's devices,
+            // never both; a configured device must still be on screen for its dialog to stay open.
+            if !chain.hosts.is_empty() && ara_tab_shown(ctx, track) {
+                find_device(&chain.hosts, &at)
+            } else {
+                find_device(&chain.devices, &at)
+            }
+        })
         .filter(|device| device.id == id)
         .filter(|device| device.plugin.as_ref().is_some_and(PluginBox::can_configure));
     if found.is_none() {

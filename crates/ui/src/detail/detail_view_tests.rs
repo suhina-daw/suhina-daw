@@ -1082,6 +1082,47 @@ fn a_plug_ins_configure_button_opens_its_dialog() {
     assert_eq!(configured(&harness.ctx), None, "a second click closes the dialog");
 }
 
+/// A clip host on the ARA tab opens its Configure dialog too, and switching back to the track's
+/// Devices closes it because the host is no longer shown.
+#[test]
+fn a_clip_hosts_configure_button_opens_its_dialog() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = with_plugin();
+    project.channels[0].devices[0].clip_host = true;
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let host = chain.hosts.iter().find(|d| d.name == "Verb").cloned().expect("the clip host");
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 300.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let mut places = Vec::new();
+            show_row(ui, &detail, &[], actions, &mut places);
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("ARA tab").click();
+    harness.run();
+    harness.run();
+    harness.get_by_label("Configure Verb parameters").click();
+    harness.run();
+    assert_eq!(configured(&harness.ctx), Some((TrackId(1), host.at.clone(), host.id)));
+    assert!(configure_device(&harness.ctx, &detail).is_some(), "the ARA tab shows the clip host");
+    harness.get_by_label("Devices tab").click();
+    harness.run();
+    harness.run();
+    assert!(configure_device(&harness.ctx, &detail).is_none(), "the host is hidden on the Devices tab");
+    assert_eq!(configured(&harness.ctx), None, "the dialog closes");
+}
+
 /// A device that moves into the configured device's place is not taken for it: the dialog closes
 /// rather than changing the next plug-in's parameters.
 #[test]
