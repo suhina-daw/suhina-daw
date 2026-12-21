@@ -130,6 +130,9 @@ pub struct ClipBox {
     /// The name of the ARA plug-in it plays through: its channel's clip host it names (#990, ADR
     /// 0033 › Amendment: several ARA plug-ins on a track).
     pub ara: Option<String>,
+    /// The spec of that ARA plug-in, as the clip's menu compares it with the installed ones; set
+    /// by the window from the session.
+    pub ara_spec: Option<String>,
     /// A linked copy: its content is linked and another arrangement clip plays it too (#1414).
     pub linked: bool,
     /// What its content holds (its lanes and length), so clips that play the same notes or
@@ -899,6 +902,7 @@ fn clip_box(project: &Project, track: TrackId, clip: &Clip, index: usize, track_
             })
             .and_then(|at| project.channel_of_track(track)?.devices.get(at))
             .map(|d| d.name.clone()),
+        ara_spec: None,
         linked: false,
     }
 }

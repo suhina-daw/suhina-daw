@@ -3,7 +3,7 @@
 
 //! One speculative render for the currently visible clip editor.
 
-use super::{App, ClipId, ProjectId, TrackId};
+use super::{App, ClipId, DeviceId, ProjectId, TrackId};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, Ordering},
@@ -19,7 +19,7 @@ struct Target {
     project: ProjectId,
     track: TrackId,
     clip: ClipId,
-    device: usize,
+    device: DeviceId,
     stamp: (u64, u64, u64, u64),
 }
 
@@ -57,7 +57,7 @@ impl Cache {
         self.since = target.map(|_| now);
     }
 
-    pub(super) fn status(&self, track: TrackId, clip: ClipId) -> Option<(usize, String)> {
+    pub(super) fn status(&self, track: TrackId, clip: ClipId) -> Option<(DeviceId, String)> {
         let target = self.target.filter(|t| t.track == track && t.clip == clip)?;
         let text = match self.work.as_ref().map(|w| w.progress.load(Ordering::Acquire)) {
             Some(100) => "Ready".into(),
@@ -76,7 +76,7 @@ impl Cache {
         project: ProjectId,
         track: TrackId,
         clip: ClipId,
-        device: Option<usize>,
+        device: Option<DeviceId>,
         progress: &mut Arc<AtomicU8>,
     ) -> Option<impl FnOnce() -> Option<suhina_session::AraCache> + use<>> {
         let target = self.target?;
@@ -101,12 +101,13 @@ impl App {
         if !self.detail_open || clip == ClipId::NONE || session.source().is_none() {
             return None;
         }
+        let at = session.project().channel_of_track(track)?.devices.iter().position(|d| d.id == device)?;
         Some(Target {
             project: self.projects.active()?,
             track,
             clip,
             device,
-            stamp: session.ara_cache_stamp(track, device)?,
+            stamp: session.ara_cache_stamp(track, at)?,
         })
     }
 
@@ -155,7 +156,12 @@ impl App {
         }
         cache.since = None;
         let Ok(session) = self.projects.session_mut(Some(t.project)) else { return };
-        let Ok(job) = session.prepare_ara_cache(t.track, t.clip, t.device) else { return };
+        let Some(at) =
+            session.project().channel_of_track(t.track).and_then(|c| c.devices.iter().position(|d| d.id == t.device))
+        else {
+            return;
+        };
+        let Ok(job) = session.prepare_ara_cache(t.track, t.clip, at) else { return };
         let (send, result) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU8::new(u8::MAX));
@@ -181,7 +187,7 @@ mod tests {
     use super::*;
 
     fn target() -> Target {
-        Target { project: ProjectId(1), track: TrackId(1), clip: ClipId(2), device: 3, stamp: (0, 0, 0, 0) }
+        Target { project: ProjectId(1), track: TrackId(1), clip: ClipId(2), device: DeviceId(3), stamp: (0, 0, 0, 0) }
     }
 
     #[test]

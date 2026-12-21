@@ -886,27 +886,33 @@ pub fn clip_edit_menu(
 
 /// The part of an audio clip's menu for its ARA plug-in (ADR 0033 › Amendment: several ARA
 /// plug-ins on a track): **ARA ›** lists the installed plug-ins that edit clips (`plugins`, by name
-/// and spec), the one the clip plays through (`edited`, by name) checked; picking one opens the
-/// clip in it (`view.araEditor` with its spec, which the window does: the clip plays through it
-/// from then on). An edited clip also has **Open in** and **Stop editing with** its plug-in.
+/// and spec), the one the clip plays through (`edited`, its display name and spec) checked;
+/// picking one opens the clip in it (`view.araEditor` with its spec, which the window does: the
+/// clip plays through it from then on). An edited clip also has **Open in** and **Stop editing
+/// with** its plug-in.
 pub fn ara_menu(
     ui: &mut Ui,
     track: TrackId,
     clip: ClipId,
     plugins: &[(String, String)],
     in_use: &[(TrackId, String)],
-    edited: Option<&str>,
+    edited: Option<(&str, Option<&str>)>,
     actions: &mut Vec<Action>,
 ) {
+    let same_editor = |name: &str, spec: &str| match edited {
+        Some((_, Some(edited_spec))) => spec == edited_spec,
+        Some((edited_name, None)) => name == edited_name,
+        None => false,
+    };
     menu::separator(ui);
-    if let Some(plugin) = edited {
+    if let Some((plugin, _)) = edited {
         if menu::entry(ui, &format!("Open in {plugin}"), Some("Alt+M"), true).clicked() {
             actions.push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0 })));
             ui.close();
         }
-        if plugins.iter().any(|(name, _)| name != plugin) {
+        if plugins.iter().any(|(name, spec)| !same_editor(name, spec)) {
             menu::submenu(ui, &format!("Render {plugin} into"), false, |ui| {
-                for (name, spec) in plugins.iter().filter(|(name, _)| name != plugin) {
+                for (name, spec) in plugins.iter().filter(|(name, spec)| !same_editor(name, spec)) {
                     if menu::item(ui, name, false).clicked() {
                         actions.push(Action::new(
                             "view.araEditor",
@@ -929,7 +935,7 @@ pub fn ara_menu(
         for (name, spec) in plugins {
             let used = in_use.iter().any(|(t, s)| *t == track && s == spec);
             let label = if used { format!("{name}  ·  In use") } else { name.clone() };
-            if menu::item(ui, &label, used || edited == Some(name.as_str())).clicked() {
+            if menu::item(ui, &label, used || same_editor(name, spec)).clicked() {
                 actions
                     .push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0, "plugin": spec })));
                 ui.close();

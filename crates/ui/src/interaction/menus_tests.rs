@@ -140,6 +140,14 @@ fn audio_input_picks_offer_monos_and_pairs() {
 /// track): **ARA ›** lists every plug-in that edits clips, the clip's own checked, and a pick opens
 /// the clip in it; an edited clip has **Open in** and **Stop editing with** its own.
 fn ara_harness(edited: Option<&'static str>) -> egui_kittest::Harness<'static, Vec<Action>> {
+    let edited = edited.map(|name| {
+        let spec = match name {
+            "Melodyne" => "vst3:mel#1",
+            "Tune" => "vst3:tune#2",
+            _ => "",
+        };
+        (name, (!spec.is_empty()).then_some(spec))
+    });
     egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(480.0, 320.0)).build_ui_state(
         move |ui, actions: &mut Vec<Action>| {
             crate::kit::theme::install(ui.ctx());
@@ -332,4 +340,42 @@ fn ara_menu_marks_all_editors_on_the_track() {
     harness.get_by_label_contains("Melodyne  ·  In use").click();
     harness.run();
     assert_eq!(harness.state()[0].params["plugin"], "vst3:mel#1");
+}
+
+/// Two editors with the same display name stay distinct in the ARA menu: the clip's own is
+/// chosen by its spec, and a different spec with the same name is not chosen.
+#[test]
+fn ara_menu_chooses_by_spec_and_separates_same_names() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let plugins = [
+        ("Echo (VST3 · A)".to_string(), "vst3:echo#a".to_string()),
+        ("Echo (VST3 · B)".to_string(), "vst3:echo#b".to_string()),
+    ];
+    let edited = Some(("Echo", Some("vst3:echo#b")));
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(480.0, 320.0)).build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                crate::kit::theme::install(ui.ctx());
+                ui.button("Clip")
+                    .context_menu(|ui| ara_menu(ui, TrackId(2), ClipId(7), &plugins, &[], edited, actions));
+            },
+            Vec::new(),
+        );
+    harness.run();
+    harness.get_by_label("Clip").click_secondary();
+    harness.run();
+    harness.get_by_label("ARA").hover();
+    harness.run();
+    harness.run();
+    assert_eq!(
+        harness.get_by_label("Echo (VST3 · A)").accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::False)
+    );
+    assert_eq!(
+        harness.get_by_label("Echo (VST3 · B)").accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    harness.get_by_label("Echo (VST3 · A)").click();
+    harness.run();
+    assert_eq!(harness.state()[0].params["plugin"], "vst3:echo#a");
 }

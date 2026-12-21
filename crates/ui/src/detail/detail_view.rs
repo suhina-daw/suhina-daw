@@ -135,9 +135,9 @@ fn with_ara_tabs<'a>(
     painter: &egui::Painter,
     area: Rect,
     chain: &'a Chain,
-) -> (Rect, std::borrow::Cow<'a, Chain>) {
+) -> (Rect, std::borrow::Cow<'a, Chain>, bool) {
     if chain.hosts.is_empty() || area.width() <= ARA_TABS_WIDTH {
-        return (area, std::borrow::Cow::Borrowed(chain));
+        return (area, std::borrow::Cow::Borrowed(chain), false);
     }
     let tabs = Rect::from_min_size(area.min, Vec2::new(ARA_TABS_WIDTH, area.height()));
     let rest = Rect::from_min_max(Pos2::new(tabs.right() + 1.0, area.top()), area.max);
@@ -148,10 +148,10 @@ fn with_ara_tabs<'a>(
         ui.data_mut(|d| d.insert_temp(key, ara));
     }
     if !ara {
-        return (rest, std::borrow::Cow::Borrowed(chain));
+        return (rest, std::borrow::Cow::Borrowed(chain), false);
     }
     let hosts = Chain { devices: chain.hosts.clone(), hosts: Vec::new(), ..chain.clone() };
-    (rest, std::borrow::Cow::Owned(hosts))
+    (rest, std::borrow::Cow::Owned(hosts), true)
 }
 
 /// The layout uses the same tab as the row when deciding whether its height is adjustable.
@@ -209,8 +209,9 @@ fn chain_panels(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
-    let (area, shown) = with_ara_tabs(ui, painter, area, chain);
+    let (area, shown, ara_only) = with_ara_tabs(ui, painter, area, chain);
     let chain: &Chain = &shown;
+    let host_floor = ara_only.then(|| chain.devices.iter().map(|d| d.index.saturating_add(1)).max().unwrap_or(0));
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet: drop audio effects here", chain.name));
         return Picked::default();
@@ -421,6 +422,7 @@ fn chain_panels(
     if let Some((track, from)) = carrying.filter(|(t, _)| *t == chain.track)
         && let Some(pointer) = ui.ctx().pointer_latest_pos().filter(|p| area.contains(*p))
         && let Some(to) = crate::interaction::drop::device_slot_at(&slots, pointer.x, false)
+            .map(|to| crate::interaction::drop::clamp_device_slot(to, from, host_floor))
         && to != from
         && to != from + 1
         && track == chain.track
@@ -435,7 +437,8 @@ fn chain_panels(
         );
     }
     let pass = ui.ctx().cumulative_pass_nr();
-    let list = crate::interaction::drop::DeviceSlots { track: chain.track, area, slots, vertical: false, pass };
+    let list =
+        crate::interaction::drop::DeviceSlots { track: chain.track, area, slots, vertical: false, pass, host_floor };
     crate::interaction::drop::note_device_slots(ui.ctx(), list);
     if let Some(bar) = bar {
         // The bar takes the press as a scroll area's bar does: one on the thumb keeps the place
@@ -985,7 +988,7 @@ fn chain_stack(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
-    let (area, shown) = with_ara_tabs(ui, painter, area, chain);
+    let (area, shown, _) = with_ara_tabs(ui, painter, area, chain);
     let chain: &Chain = &shown;
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet", chain.name));
@@ -2028,7 +2031,7 @@ mod custom_panel;
 pub(crate) fn ara_track_area(ui: &mut Ui, chain: &Chain, device: usize, actions: &mut Vec<Action>) -> Rect {
     let area = ui.available_rect_before_wrap();
     let painter = ui.painter_at(area);
-    let (mut rest, _) = with_ara_tabs(ui, &painter, area, chain);
+    let (mut rest, _, _) = with_ara_tabs(ui, &painter, area, chain);
     if rest.width() > 400.0
         && let Some(host) = chain.hosts.iter().find(|h| h.index == device)
     {

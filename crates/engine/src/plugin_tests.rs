@@ -1648,6 +1648,181 @@ fn two_clips_play_through_two_clip_hosts() {
     }
 }
 
+/// A disabled clip host keeps its slot so the host after it still plays its clips, while the
+/// disabled host's own clips play as they are (#990).
+#[test]
+fn a_disabled_clip_host_does_not_hide_the_hosts_after_it() {
+    let (reference, ref_pool) = hosted_project(1.0, Vec::new(), false, true);
+    let full = left(
+        &render_offline_from(
+            &reference,
+            RenderInputs::from_audio(&ref_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let (plain, plain_pool) = hosted_project(0.5, Vec::new(), false, true);
+    let raw = left(
+        &render_offline_from(
+            &plain,
+            RenderInputs::from_audio(&plain_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let (middle, later) = (BEAT / 2, BEAT + BEAT / 2);
+    assert!(full[middle] > 0.0 && raw[middle] > 0.0);
+    // First host disabled, second enabled: the first clip plays as it is, the second through
+    // the enabled host after the disabled one.
+    let first = Device { clip_host: true, enabled: false, ..plug(vst3()) };
+    let second = Device { clip_host: true, ..plug(vst3()) };
+    let (mut p, pool) = hosted_project(0.5, vec![first, second], true, true);
+    p.assign_ids().unwrap();
+    let (first_id, second_id) = (p.channels[0].devices[0].id, p.channels[0].devices[1].id);
+    p.arrangement.lanes[0].clips[0].ara = Some(first_id);
+    p.arrangement.lanes[0].clips[1].ara = Some(second_id);
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                ],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    assert!((out[middle] - raw[middle]).abs() < 1e-5, "the disabled host's clip: {} vs {}", out[middle], raw[middle]);
+    assert!((out[later] - full[later]).abs() < 1e-5, "the enabled host after it: {} vs {}", out[later], full[later]);
+
+    // An enabled host after a disabled middle host still finds its clips.
+    let a = Device { clip_host: true, ..plug(vst3()) };
+    let b = Device { clip_host: true, enabled: false, ..plug(vst3()) };
+    let c = Device { clip_host: true, ..plug(vst3()) };
+    let (mut p, pool) = hosted_project(0.5, vec![a, b, c], true, true);
+    p.assign_ids().unwrap();
+    let (a_id, c_id) = (p.channels[0].devices[0].id, p.channels[0].devices[2].id);
+    p.arrangement.lanes[0].clips[0].ara = Some(a_id);
+    p.arrangement.lanes[0].clips[1].ara = Some(c_id);
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                    (Stand::new(Behavior::Render(2 * BEAT)), EFFECT),
+                ],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    for at in [middle, later] {
+        assert!((out[at] - full[at]).abs() < 1e-5, "frame {at}: {} vs {}", out[at], full[at]);
+    }
+}
+
+/// Parallel clip hosts do not delay each other's song position, line their outputs and the clips
+/// going past them up to the longest host latency, and report that parallel latency downstream.
+#[test]
+fn parallel_clip_hosts_share_one_latency_timeline_and_song_position() {
+    const SHORT: u32 = 64;
+    const LONG: u32 = 128;
+    let first = Device { clip_host: true, ..plug(vst3()) };
+    let second = Device { clip_host: true, ..plug(vst3()) };
+    let (mut p, pool) = hosted_project(0.5, vec![first, second], true, true);
+    p.assign_ids().unwrap();
+    p.arrangement.lanes[0].clips[0].ara = Some(p.channels[0].devices[0].id);
+    // The second clip has no ARA host: it goes past the hosts as the bypass signal.
+    let info = |latency| PluginSlotInfo { latency, ..EFFECT };
+    let a = Stand::new(Behavior::RenderSpan(SHORT as usize, BEAT + SHORT as usize));
+    let b = Stand::new(Behavior::Gain(1.0));
+    let (heard_a, heard_b) = (Arc::clone(&a.songs), Arc::clone(&b.songs));
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&pool, suhina_device_registry::factory())
+            .with_plugins(plugins(&p, vec![(a, info(SHORT)), (b, info(LONG))])),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    blocks(&mut renderer, 20, 512);
+    assert_eq!(renderer.latency(), LONG, "the parallel hosts add the longest latency once, not their sum");
+    let (song_a, song_b) = (
+        *heard_a.lock().unwrap().last().expect("the first host is told the song"),
+        *heard_b.lock().unwrap().last().expect("the second host is told the song"),
+    );
+    assert!(song_a.playing && song_b.playing);
+    assert_eq!(song_a.position, song_b.position, "neither host adds its sibling's latency to the song it hears");
+
+    let info = |latency| PluginSlotInfo { latency, ..EFFECT };
+    let out = left(
+        &render_offline_from(
+            &p,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::RenderSpan(SHORT as usize, BEAT + SHORT as usize)), info(SHORT)),
+                    (Stand::new(Behavior::Gain(1.0)), info(LONG)),
+                ],
+            )),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let (reference, ref_pool) = hosted_project(1.0, Vec::new(), false, true);
+    let full = left(
+        &render_offline_from(
+            &reference,
+            RenderInputs::from_audio(&ref_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    let (plain, plain_pool) = hosted_project(0.5, Vec::new(), false, true);
+    let raw = left(
+        &render_offline_from(
+            &plain,
+            RenderInputs::from_audio(&plain_pool, suhina_device_registry::factory()),
+            SR,
+            512,
+            None,
+        )
+        .unwrap(),
+    );
+    // The short host's output waits for the long host's latency, so nothing plays before it.
+    assert!(full[SHORT as usize + 32] > 0.0 && raw[BEAT + 64] > 0.0);
+    assert!(out[SHORT as usize + 32].abs() < 1e-5, "the short host is aligned to the long one");
+    assert!(
+        (out[LONG as usize + 100] - full[LONG as usize + 100]).abs() < 1e-5,
+        "the short host's output plays at the long host's latency"
+    );
+    assert!(out[BEAT + 64].abs() < 1e-5, "the bypass signal waits for the hosts' latency too");
+    assert!(
+        (out[BEAT + LONG as usize + 100] - raw[BEAT + 100]).abs() < 1e-5,
+        "the bypass signal is aligned with the hosts: {} vs {}",
+        out[BEAT + LONG as usize + 100],
+        raw[BEAT + 100]
+    );
+}
+
 #[test]
 fn a_carried_instrument_releases_old_notes_before_the_new_engine_chases_them() {
     let p = project(vec![note(0.0, 8.0, 69)], 8.0, vec![plug(vst3())]);

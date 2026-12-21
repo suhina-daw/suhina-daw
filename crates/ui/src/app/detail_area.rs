@@ -8,6 +8,16 @@ use super::*;
 /// How soon a second Escape must follow the first to count as Escape twice, in seconds.
 const DOUBLE_ESCAPE: f64 = 0.45;
 
+/// The stable id of the device at `device` in `track`'s chain.
+pub(super) fn device_id_at(session: &Session, track: TrackId, device: usize) -> Option<DeviceId> {
+    session.project().channel_of_track(track)?.devices.get(device).map(|d| d.id)
+}
+
+/// The current index in `track`'s chain of the device with `device`'s id.
+pub(super) fn device_index_of(session: &Session, track: TrackId, device: DeviceId) -> Option<usize> {
+    session.project().channel_of_track(track)?.devices.iter().position(|d| d.id == device)
+}
+
 /// Only the assigned host may open here. A missing report means it is still loading.
 pub(super) fn ara_editor(
     session: &Session,
@@ -306,7 +316,9 @@ impl App {
                 return;
             }
         };
-        let device = selected.or_else(|| self.session()?.clip_ara_device(request.track, request.clip));
+        let device = selected
+            .or_else(|| self.session()?.clip_ara_device(request.track, request.clip))
+            .and_then(|device| device_id_at(self.session()?, request.track, device));
         let pending = self.ara_cache.claim(request.project, request.track, request.clip, device, &mut request.progress);
         let published = request.progress.clone();
         let (send, receive) = std::sync::mpsc::channel();
@@ -406,11 +418,12 @@ impl App {
 
     pub(super) fn focus_ara_stage(&mut self, track: TrackId, id: ClipId, device: usize) {
         let Some(project) = self.projects.active() else { return };
+        let Some(device_id) = self.session().and_then(|s| device_id_at(s, track, device)) else { return };
         let clip = self.session().and_then(|s| s.ara_target(track, id, device)).unwrap_or(id);
         if clip != id && self.shown == View::Arrangement {
             self.arrangement.select_clip(track, clip);
         }
-        self.ara_stage = Some((project, track, clip, device));
+        self.ara_stage = Some((project, track, clip, device_id));
         self.ara_armed = Some((track, clip));
         self.ara_opened = None;
         self.ara_was_open = None;
@@ -429,7 +442,7 @@ impl App {
         if let Ok(session) = self.projects.session_mut(None) {
             session.select_ara_clip(track, Some(clip));
         }
-        self.ara_told = Some((track, clip, device));
+        self.ara_told = self.session().and_then(|s| device_id_at(s, track, device).map(|id| (track, clip, id)));
         self.ara_opened = None;
         let open = self.session_mut_report(track, device).is_some_and(|r| r.editor_open);
         if !open {
@@ -590,7 +603,7 @@ impl App {
                 self.projects.active() == Some(*project) && *tr == t && (*id == preferred || preferred == ClipId::NONE)
             });
             let device = selected
-                .map(|(_, _, _, d)| d)
+                .and_then(|(_, _, _, id)| device_index_of(session, t, id))
                 .filter(|d| session.project().clip_hosts(t).contains(d))
                 .or_else(|| session.clip_ara_device(t, preferred))
                 .or_else(|| session.project().clip_hosts(t).first().copied())?;
@@ -604,9 +617,10 @@ impl App {
                     let &[device] = path.as_slice() else { return None };
                     (*track == t && report.ara).then_some((device, report.editor_open))
                 });
-                if let Some((project, track, id, index)) = self.ara_stage
+                if let Some((project, track, id, stage)) = self.ara_stage
                     && self.projects.active() == Some(project)
                     && (track, id) == (t, c)
+                    && let Some(index) = device_index_of(session, t, stage)
                     && steps.iter().any(|(i, _, _)| *i == index)
                 {
                     let open = reports.get(&(t, vec![index])).is_some_and(|r| r.editor_open);
@@ -627,7 +641,7 @@ impl App {
             (t, c, d, open)
         });
         let visible = track_editor.or(ara);
-        let told = visible.map(|(t, c, device, _)| (t, c, device));
+        let told = visible.and_then(|(t, c, device, _)| device_id_at(self.session()?, t, device).map(|id| (t, c, id)));
         if told != self.ara_told {
             if let Ok(session) = self.projects.session_mut(None) {
                 // The track shown before shows nothing selected any more.
@@ -635,8 +649,10 @@ impl App {
                 {
                     session.select_ara_clip(before, None);
                 }
-                if let Some((t, c, device)) = told {
-                    session.select_ara_stage(t, Some(c), Some(device));
+                if let Some((t, c, device)) = told
+                    && let Some(at) = device_index_of(session, t, device)
+                {
+                    session.select_ara_stage(t, Some(c), Some(at));
                 }
             }
             self.ara_told = told;
@@ -651,11 +667,13 @@ impl App {
             self.ara_armed = Some((t, c));
             self.ara_opened = None;
         }
-        match visible.filter(|(t, c, _, _)| {
-            ara_tab || self.detail_showing == detail_view::Showing::Clip && self.ara_armed == Some((*t, *c))
-        }) {
-            Some((t, c, device, open)) => {
-                let key = (t, c, device);
+        match visible
+            .filter(|(t, c, _, _)| {
+                ara_tab || self.detail_showing == detail_view::Showing::Clip && self.ara_armed == Some((*t, *c))
+            })
+            .zip(visible.and_then(|(t, c, device, _)| device_id_at(self.session()?, t, device).map(|id| (t, c, id))))
+        {
+            Some(((t, _, device, open), key)) => {
                 if open {
                     self.ara_was_open = Some(key);
                 } else {
@@ -1244,7 +1262,10 @@ impl App {
                     progress: job.map(|j| j.progress.load(std::sync::atomic::Ordering::Relaxed)),
                     opening: job.and_then(|j| Some((j.source.clone(), j.destination.clone()?))),
                     activity: session.rack().ara_activity(t),
-                    cache: self.ara_cache.status(t, c),
+                    cache: self.ara_cache.status(t, c).and_then(|(device, text)| {
+                        let at = devices.iter().position(|d| d.id == device)?;
+                        Some((at, text))
+                    }),
                 })
             })
             .unwrap_or_default();

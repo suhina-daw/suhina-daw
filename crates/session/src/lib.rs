@@ -1534,20 +1534,62 @@ impl Session {
     /// The installed plug-ins that edit clips (ARA), by name and spec, as a clip's menu lists them
     /// (ADR 0033 › Amendment: several ARA plug-ins on a track): the ones the scan marked and the
     /// ones a host found to, by name; when there are none, [`Session::ara_plugin`]'s Melodyne.
+    /// Plug-ins of the same display name carry their format and vendor to tell them apart.
     pub fn ara_plugins(&self) -> Vec<(String, String)> {
         let Some(env) = self.plugins.env() else { return Vec::new() };
-        let mut found: Vec<(String, String)> = env
+        let mut found: Vec<(String, String, String, String, Option<String>)> = env
             .catalog
             .plugins()
             .filter(|p| p.ara || self.plugins.found_to_edit_clips(&p.spec()))
-            .map(|p| (p.name.clone(), p.spec()))
+            .map(|p| {
+                (
+                    p.name.clone(),
+                    p.spec(),
+                    p.format().to_uppercase(),
+                    p.vendor.clone(),
+                    Some(p.path.display().to_string()),
+                )
+            })
             .collect();
-        if found.is_empty() {
-            found.extend(self.ara_plugin());
+        if found.is_empty()
+            && let Some((name, spec)) = self.ara_plugin()
+        {
+            let plugin = env.catalog.plugins().find(|p| p.spec() == spec);
+            let format = plugin
+                .map(|p| p.format().to_uppercase())
+                .unwrap_or_else(|| spec.split_once(':').map_or_else(String::new, |(format, _)| format.to_uppercase()));
+            let vendor = plugin.map(|p| p.vendor.clone()).unwrap_or_default();
+            found.push((name, spec, format, vendor, None));
         }
-        found.sort_by_key(|(name, spec)| (name.to_lowercase(), spec.clone()));
+        found.sort_by(|a, b| (a.0.to_lowercase(), &a.1).cmp(&(b.0.to_lowercase(), &b.1)));
         found.dedup_by(|a, b| a.1 == b.1);
+        let mut counts = std::collections::HashMap::new();
+        for (name, ..) in &found {
+            *counts.entry(name.clone()).or_insert(0usize) += 1;
+        }
+        let mut seen = std::collections::HashSet::new();
         found
+            .into_iter()
+            .map(|(name, spec, format, vendor, path)| {
+                let label = if counts.get(&name).copied().unwrap_or(0) > 1 {
+                    let detail = if vendor.is_empty() { format } else { format!("{format} · {vendor}") };
+                    let mut label = format!("{name} ({detail})");
+                    if !seen.insert(label.clone()) {
+                        let file = path
+                            .as_deref()
+                            .and_then(|path| std::path::Path::new(path).file_name())
+                            .and_then(|name| name.to_str())
+                            .unwrap_or(&spec);
+                        label = format!("{name} ({detail} · {file})");
+                        seen.insert(label.clone());
+                    }
+                    label
+                } else {
+                    name
+                };
+                (label, spec)
+            })
+            .collect()
     }
 
     /// The index in `track`'s chain of the plug-in that edits `clip` (ARA): the clip host it names,

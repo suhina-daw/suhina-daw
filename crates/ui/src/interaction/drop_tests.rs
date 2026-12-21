@@ -27,6 +27,27 @@ fn a_device_let_go_along_its_chain_lands_before_the_panel_whose_middle_is_right_
     assert_eq!(device_slot_at(&rows, 55.0, true), Some(3));
 }
 
+#[test]
+fn a_non_host_dropped_on_the_ara_tab_lands_after_the_clip_hosts() {
+    let panel = |left: f32| egui::Rect::from_min_size(egui::pos2(left, 0.0), egui::vec2(100.0, 80.0));
+    let slots = vec![(0, panel(0.0)), (1, panel(101.0))];
+    let list = DeviceSlots {
+        track: TrackId(1),
+        area: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(300.0, 80.0)),
+        slots,
+        vertical: false,
+        pass: 0,
+        host_floor: Some(2),
+    };
+    // A non-host (index 2 or later) goes after the last host wherever it is dropped before one.
+    assert_eq!(list.at_from(egui::pos2(10.0, 40.0), 2), Some(2));
+    assert_eq!(list.at_from(egui::pos2(120.0, 40.0), 3), Some(2));
+    assert_eq!(list.at_from(egui::pos2(260.0, 40.0), 3), Some(2));
+    // A host may still move among the hosts.
+    assert_eq!(list.at_from(egui::pos2(10.0, 40.0), 1), Some(0));
+    assert_eq!(list.at_from(egui::pos2(260.0, 40.0), 0), Some(2));
+}
+
 fn item(key: &str, kind: ItemKind) -> BrowserItem {
     BrowserItem { key: key.into(), name: key.rsplit(['/', ':']).next().unwrap_or(key).into(), kind, plugin: false }
 }

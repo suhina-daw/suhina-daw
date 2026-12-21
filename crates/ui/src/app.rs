@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Align2, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
 use serde_json::{Value, json};
-use suhina_engine::model::{ClipId, TrackId};
+use suhina_engine::model::{ClipId, DeviceId, TrackId};
 use suhina_session::{CommandKind, ExportGather, PluginStatus, ProjectId, Projects, Session};
 
 use crate::app::export_dialog::{ExportChoice, ExportDialog, ExportJob};
@@ -632,17 +632,18 @@ pub struct App {
     detail_redraw: bool,
     /// The arrangement clip the plug-ins that edit clips (ARA) on its track were last told is
     /// selected, and the one whose ARA editor was last opened on its own when it was selected:
-    /// once per clip and device, so closing one editor does not suppress another.
-    ara_told: Option<(TrackId, ClipId, usize)>,
+    /// once per clip and device, so closing one editor does not suppress another. The device is
+    /// its stable id: moving it in the chain does not make it a different editor.
+    ara_told: Option<(TrackId, ClipId, DeviceId)>,
     /// The clip whose ARA editor the user closed while it was shown: not opened again on its
     /// own until another clip is shown or Alt+M asks (#719).
-    ara_opened: Option<(TrackId, ClipId, usize)>,
-    ara_stage: Option<(ProjectId, TrackId, ClipId, usize)>,
+    ara_opened: Option<(TrackId, ClipId, DeviceId)>,
+    ara_stage: Option<(ProjectId, TrackId, ClipId, DeviceId)>,
     /// The clip whose ARA editor was open last frame, and when the editor was last asked to
     /// open for which clip (seconds of the window's clock): a refused or lost open is asked
     /// again a second later, as a plug-in that is busy or reloading misses it (#719).
-    ara_was_open: Option<(TrackId, ClipId, usize)>,
-    ara_open_asked: Option<((TrackId, ClipId, usize), f64)>,
+    ara_was_open: Option<(TrackId, ClipId, DeviceId)>,
+    ara_open_asked: Option<((TrackId, ClipId, DeviceId), f64)>,
     /// The clip whose ARA editor a double-click asked for: the editor opens on its own only for
     /// it, never for a clip only selected (#916).
     ara_armed: Option<(TrackId, ClipId)>,
@@ -4692,6 +4693,21 @@ impl App {
                             self.frame_trace.mark("lane values");
                             for lane in &mut timeline.lanes {
                                 lane.frozen = session.freeze_state(lane.track);
+                                let track = lane.track;
+                                for clip in &mut lane.clips {
+                                    clip.ara_spec = session.project().clip(clip.id).and_then(|c| {
+                                        let at = session.project().clip_host_of(track, c).or_else(|| {
+                                            let last = c.audio.ara_stages.last()?;
+                                            session
+                                                .project()
+                                                .channel_of_track(track)?
+                                                .devices
+                                                .iter()
+                                                .position(|d| d.clip_host && d.id == last.host)
+                                        })?;
+                                        session.device_spec(track, at)
+                                    });
+                                }
                             }
                             timeline.recording_spans = session.arrangement_recording_spans();
                             timeline.midi_ports = self.projects.midi_ports().to_vec();

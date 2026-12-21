@@ -134,6 +134,7 @@ pub(crate) fn plays_audio(p: &Project, track: TrackId, content: suhina_model::Co
 /// Makes the ARA plug-in that is `track`'s first device its clip host, its audio clips playing
 /// through it, as a track-wide ARA device did before clips named their own (#990). Does nothing
 /// when it is a clip host already. Returns whether it changed anything.
+#[cfg(test)]
 pub(crate) fn make_host(p: &mut Project, track: TrackId) -> bool {
     let Some(first) = p.channel_of_track_mut(track).and_then(|c| c.devices.first_mut()) else { return false };
     if first.clip_host {
@@ -162,6 +163,58 @@ pub(crate) fn make_host(p: &mut Project, track: TrackId) -> bool {
         }
     }
     true
+}
+
+/// The index in `track`'s chain of an archive-bound ARA device from before clips named their
+/// hosts, when the track has no explicit clip host yet. Its saved state carries the archive and
+/// it was not switched to an insert.
+pub(crate) fn legacy_host(session: &Session, track: TrackId) -> Option<usize> {
+    let p = &session.project;
+    if !p.clip_hosts(track).is_empty() {
+        return None;
+    }
+    session.ara_device(track).or_else(|| {
+        p.channel_of_track(track)?.devices.iter().position(|device| {
+            crate::devices::is_plugin(&device.kind)
+                && !device.clip_host
+                && !device.is_ara_insert()
+                && device.state.as_deref().is_some_and(suhina_plugins::protocol::carries_ara_archive)
+        })
+    })
+}
+
+/// Makes the archive-bound device at `at` in `track`'s chain its clip host before an explicit
+/// host is added, naming every audio clip it edited to it: the clips keep their edits while a
+/// different editor is chosen for one of them. Returns the promoted device's id.
+pub(crate) fn adopt_legacy_host(session: &mut Session, track: TrackId) -> Option<DeviceId> {
+    let at = legacy_host(session, track)?;
+    let host = {
+        let device = session.project.channel_of_track_mut(track)?.devices.get_mut(at)?;
+        if device.clip_host {
+            return None;
+        }
+        device.clip_host = true;
+        device.id
+    };
+    let audio: Vec<suhina_model::ContentId> = session
+        .project
+        .arrangement
+        .lanes
+        .iter()
+        .filter(|l| l.track == Some(track))
+        .flat_map(|l| &l.clips)
+        .map(|c| c.content)
+        .filter(|&c| plays_audio(&session.project, track, c))
+        .collect();
+    for clip in
+        session.project.arrangement.lanes.iter_mut().filter(|l| l.track == Some(track)).flat_map(|l| l.clips.iter_mut())
+    {
+        if audio.contains(&clip.content) {
+            clip.ara = Some(host);
+        }
+    }
+    keep_hosts_first(&mut session.project);
+    Some(host)
 }
 
 /// `clip.setAra {clips, on, plugin?}`: the clips play through an ARA plug-in on their track, or no
@@ -236,6 +289,12 @@ fn host_for(session: &mut Session, track: TrackId, wanted: Option<&str>) -> Resu
         Some(plugin) => Some(plugin_kind(session, plugin)?),
         None => None,
     };
+    // An archive-bound ARA device from before clip hosts keeps all its clips while the first
+    // explicit host is chosen: name them to it first, so a different plug-in picked for one clip
+    // does not take the others out of its document.
+    if legacy_host(session, track).is_some() {
+        adopt_legacy_host(session, track);
+    }
     let hosts = session.project.clip_hosts(track);
     let chain = session.project.channel_of_track(track).map(|c| c.devices.clone()).unwrap_or_default();
     let found = hosts.iter().copied().find(|&at| match &kind {
@@ -253,14 +312,6 @@ fn host_for(session: &mut Session, track: TrackId, wanted: Option<&str>) -> Resu
     });
     let at = match found {
         Some(at) => at,
-        // A track-wide ARA plug-in from before becomes the clip host.
-        None if hosts.is_empty()
-            && session.ara_device(track) == Some(0)
-            && kind.as_ref().is_none_or(|kind| chain.first().is_some_and(|d| d.kind == *kind)) =>
-        {
-            make_host(&mut session.project, track);
-            0
-        }
         None => {
             let plugin = match wanted {
                 Some(plugin) => plugin.to_string(),

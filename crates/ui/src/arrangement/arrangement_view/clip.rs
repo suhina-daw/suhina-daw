@@ -367,7 +367,7 @@ pub(super) fn clip_box<'a>(
                 clip.id,
                 &state.ara_plugins,
                 &state.ara_in_use,
-                clip.ara.as_deref(),
+                clip.ara.as_deref().map(|name| (name, clip.ara_spec.as_deref())),
                 actions,
             );
         }
@@ -3107,6 +3107,7 @@ pub(super) fn paint_live_take(
         // It holds takes from its first pass on: the corner mark says so (#1078).
         take: Some(0),
         ara: None,
+        ara_spec: None,
         linked: false,
         material: 0,
     };

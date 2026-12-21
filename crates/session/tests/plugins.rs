@@ -465,6 +465,45 @@ fn an_audio_unit_lists_its_bundle_and_spec() {
 }
 
 #[test]
+fn ara_plugin_labels_keep_same_name_editors_apart() {
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+    let (_, dir) = projects("ara-labels");
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let first = PluginInfo {
+        path: PathBuf::from("Echo A.vst3"),
+        id: "00112233445566778899AABBCCDDEEFF".into(),
+        name: "Echo".into(),
+        vendor: "Vendor A".into(),
+        version: "1".into(),
+        features: vec!["Fx".into()],
+        replaces: Vec::new(),
+        ara: true,
+    };
+    let second = PluginInfo {
+        path: PathBuf::from("Echo B.clap"),
+        id: "com.vendor.echo-b".into(),
+        name: "Echo".into(),
+        vendor: "Vendor B".into(),
+        version: "1".into(),
+        features: vec!["Fx".into()],
+        replaces: Vec::new(),
+        ara: true,
+    };
+    let mut catalog = Catalog::new();
+    catalog.insert(first.path.clone(), vec![first.clone()]);
+    catalog.insert(second.path.clone(), vec![second.clone()]);
+    std::fs::write(settings.join("plugin-catalog.json"), catalog.to_json()).unwrap();
+    let mut p = Projects::with_library(Library::new(Some(settings), dir.join("no-such-host")));
+    let mut session = Session::new(Project::default());
+    session.rack_mut().set_env(p.plugin_env());
+    let labels = session.ara_plugins();
+    assert_eq!(labels.len(), 2);
+    assert!(labels.contains(&("Echo (VST3 · Vendor A)".to_owned(), first.spec())), "{labels:?}");
+    assert!(labels.contains(&("Echo (CLAP · Vendor B)".to_owned(), second.spec())), "{labels:?}");
+}
+
+#[test]
 fn disabling_one_shell_editor_keeps_its_insert_and_the_other_editor() {
     use suhina_plugins::scan::{Catalog, PluginInfo};
     let (mut p, dir) = projects("ara-shell");

@@ -2016,6 +2016,7 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
     let &[at] = path.as_slice() else {
         return Err("a device in a group does not edit clips; take it out of the group first".into());
     };
+    let mut at = at;
     let device = channel.devices.get(at).ok_or("the device is missing")?.clone();
     if device.clip_host == on {
         return Ok(json!({ "device": at, "on": on, "changed": false }));
@@ -2036,6 +2037,21 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
         let known = plugin.ara || session.plugins.found_to_edit_clips(&spec);
         if !known {
             return Err(format!("{} does not edit clips over ARA", device.name).into());
+        }
+        // A different device becomes the first explicit host beside an old archive-bound editor:
+        // name that editor's clips to it first, then follow it on the track.
+        if crate::clip_ara::legacy_host(session, track).is_some_and(|legacy| legacy != at) {
+            crate::clip_ara::adopt_legacy_host(session, track);
+            let channel = device_channel(session, params)?;
+            at = channel
+                .devices
+                .iter()
+                .position(|d| device.id.is_some() && d.id == device.id)
+                .or_else(|| channel.devices.iter().position(|d| d.kind == device.kind && d.name == device.name))
+                .ok_or("the device is missing")?;
+            if channel.devices.iter().any(|d| d.clip_host && d.kind == device.kind && d.id != device.id) {
+                return Err(format!("{} already edits clips on this track", device.name).into());
+            }
         }
     }
     let channel = device_channel(session, params)?;

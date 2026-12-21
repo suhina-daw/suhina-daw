@@ -229,6 +229,57 @@ fn two_clips_of_one_track_play_through_two_ara_plug_ins() {
     assert_eq!(hosts(&s), named(&[None, None]));
 }
 
+/// An old track-wide ARA device (bound by its archive, without `clip_host`) keeps every clip it
+/// edited when an explicit host is chosen: the same plug-in promotes it, and a different plug-in
+/// follows it while the other clips stay in its document.
+#[test]
+fn a_legacy_archive_host_keeps_its_clips_when_an_explicit_host_is_chosen() {
+    let legacy_session = |plugins: &[(&str, &str, &str, bool)]| {
+        let mut project = ProjectBuilder::new()
+            .audio_track(1, "Vox")
+            .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+            .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+            .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+            .build();
+        let channel = project.tracks[0].channel.unwrap();
+        let mut legacy = Device::new("Tune", DeviceKind::Vst3 { id: TUNE.1.into() });
+        legacy.state = Some(suhina_plugins::protocol::wrap_ara_state(Vec::new(), Some(("doc".into(), vec![1]))).into());
+        project.channels.iter_mut().find(|c| c.id == channel).unwrap().devices.push(legacy);
+        let mut session = Session::new(project);
+        session.rack_mut().set_env(env_of(plugins));
+        session
+    };
+
+    // The same plug-in: promotion names both clips to it, and only one host exists.
+    let mut s = legacy_session(&[TUNE, PITCH]);
+    let legacy_id = s.project().channels.iter().flat_map(|c| &c.devices).next().unwrap().id;
+    run(&mut s, "clip.setAra", json!({ "clips": [{ "track": 1, "index": 0 }], "on": true, "plugin": "Tune" })).unwrap();
+    assert_eq!(chain(&s), [("Tune".to_string(), true)]);
+    assert_eq!(hosts(&s), named(&[Some("Tune"), Some("Tune")]));
+    let clips = &s.project().arrangement.lanes[0].clips;
+    assert!(clips.iter().all(|c| c.ara == Some(legacy_id)));
+
+    // A different plug-in: the old device is promoted first, the other clip stays with it, and
+    // the picked clip names the new host after it.
+    let mut s = legacy_session(&[TUNE, PITCH]);
+    let legacy_id = s.project().channels.iter().flat_map(|c| &c.devices).next().unwrap().id;
+    run(&mut s, "clip.setAra", json!({ "clips": [{ "track": 1, "index": 0 }], "on": true, "plugin": "Pitch" }))
+        .unwrap();
+    assert_eq!(chain(&s), [("Tune".to_string(), true), ("Pitch".to_string(), true)]);
+    assert_eq!(hosts(&s), named(&[Some("Pitch"), Some("Tune")]));
+    let clips = &s.project().arrangement.lanes[0].clips;
+    assert_eq!(clips[0].ara, Some(s.project().channels[0].devices[1].id));
+    assert_eq!(clips[1].ara, Some(legacy_id));
+
+    // Turning an insert into a host beside the archive-bound device names no clip to it: the
+    // legacy device keeps both, and the insert follows it as a second host.
+    let mut s = legacy_session(&[TUNE, PITCH]);
+    run(&mut s, "device.addPlugin", json!({ "track": 1, "plugin": "Pitch" })).unwrap();
+    run(&mut s, "device.setAra", json!({ "track": 1, "device": 1, "on": true })).unwrap();
+    assert_eq!(chain(&s), [("Tune".to_string(), true), ("Pitch".to_string(), true)]);
+    assert_eq!(hosts(&s), named(&[Some("Tune"), Some("Tune")]));
+}
+
 /// `device.setAra` makes an insert of an ARA plug-in a clip host, first in the chain, with the
 /// track's audio clips playing through it, and back: an insert at the end of the chain, its clips
 /// playing as they are and its edits kept unbound (ADR 0033 › Amendment: several ARA plug-ins on
