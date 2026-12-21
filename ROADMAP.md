@@ -572,7 +572,7 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   browser under **Instruments › Drum Kit**, samples, returns, sends and outgoing notes all; the
   row is also in search and quick-add, and a drop on empty track space makes a MIDI track with the
   default kit. Optional MIDI pad-controller bank sync and live MIDI pad follow are off by default
-  under Settings › MIDI ([spec](../../spec/drum-kit.md)).
+  under Settings › MIDI ([spec](docs/spec/drum-kit.md)).
 
 ### M3 Commands and agents (in progress)
 - Every edit is a command with an id, typed parameters and one undo step; failed or invalid edits
