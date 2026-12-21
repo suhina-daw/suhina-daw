@@ -756,9 +756,9 @@ pub fn user_preset(base: &Path, path: &Path) -> Result<UserPreset, String> {
     let (id, label): (&'static str, &'static str) = if device == "drum-kit" {
         ("drum-kit", "Drum Kit")
     } else {
-        let info =
-            suhina_device_registry::info(device).ok_or_else(|| format!("{device:?} is not a device this version knows"))?;
-        (info.id.as_ref(), info.name)
+        let info = suhina_device_registry::info(device)
+            .ok_or_else(|| format!("{device:?} is not a device this version knows"))?;
+        (info.id.as_ref(), info.name.as_ref())
     };
     let file = file.to_str().ok_or_else(|| format!("{}: the preset's name is not text", path.display()))?;
     let suffix = format!(".{id}.preset.suhina");

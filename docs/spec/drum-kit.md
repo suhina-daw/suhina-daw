@@ -261,8 +261,9 @@ project keeps the state it had.
 
 `device.add {preset}` adds the kit to a track, replacing its instrument on the track itself as an
 instrument add does, and `track.add {preset}` makes a MIDI track named after the preset's root
-name. The browser lists saved kits under **Instruments › Drum Kit**. The kit's pads, ranges, choke
-groups, outgoing notes, sends, returns, devices and effects travel in the preset; each pad's
+name. The browser lists saved kits under **Instruments › Drum Kit**, where a saved kit's row
+offers **Delete** as any user preset's row does (`device.deletePreset`). The kit's pads, ranges,
+choke groups, outgoing notes, sends, returns, devices and effects travel in the preset; each pad's
 sample is written by the file it plays from (an absolute path), not copied. A pad's sidechain key
 is not written: it names a channel of the source project. Loading decodes those files; a missing
 one leaves its pad silent and is named in the command's `missing` list by the path the pad stores,

@@ -160,6 +160,41 @@ fn a_collected_instrument_preset_takes_its_assets_folder_to_the_trash() {
     let _ = std::fs::remove_dir_all(&settings);
 }
 
+/// A saved drum kit is a user preset too: it lists under `drum-kit`, deletes with its sibling
+/// assets, and another device's suffix in its folder is refused.
+#[test]
+fn a_drum_kit_preset_lists_and_deletes_as_a_user_preset() {
+    let settings = temp("delete-kit-preset-settings");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    p.test_set_preset_trash(fake_trash);
+    let folder = settings.join("Presets").join("drum-kit");
+    let assets = folder.join("Kit A.assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("kick.wav"), b"kick").unwrap();
+    let preset = folder.join("Kit A.drum-kit.preset.suhina");
+    std::fs::write(&preset, "{}").unwrap();
+    let wrong = folder.join("Wrong.instrument.preset.suhina");
+    std::fs::write(&wrong, "{}").unwrap();
+
+    let listed = suhina_session::user_presets(&settings);
+    assert!(
+        listed.iter().any(|(id, file, name)| *id == "drum-kit" && *file == preset && name == "Kit A"),
+        "{listed:?}"
+    );
+    let odd = run(&mut p, "device.deletePreset", json!({ "preset": wrong.display().to_string() })).unwrap_err();
+    assert!(odd.contains("not a preset"), "{odd}");
+    assert!(wrong.exists(), "a file with another device's suffix stays");
+    let deleted = run(&mut p, "device.deletePreset", json!({ "preset": preset.display().to_string() })).unwrap();
+    assert_eq!(deleted["device"], "drum-kit");
+    assert_eq!(deleted["name"], "Kit A");
+    assert_eq!(deleted["assets"], assets.display().to_string());
+    assert!(!preset.exists(), "the kit preset file went");
+    assert!(!assets.exists(), "the kit preset's assets went with it");
+    assert!(wrong.exists(), "the refused file still stays");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
 /// A failing Trash leaves the preset, its assets and its browser records where they were.
 #[test]
 fn a_failing_trash_leaves_the_preset_and_its_records_alone() {

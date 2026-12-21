@@ -205,8 +205,9 @@ and where none answers its folder is opened with `xdg-open`); Refresh (a folder:
 from disk).
 
 A **user preset** row — one of the library's own `Presets/<device>/` files (`device.savePreset`'s
-or an Instrument preset's collected form), not a stock preset, a `.syx` bank or voice, or a
-preset in an added folder — also has **Delete**. The first click arms it and names the preset
+or an Instrument preset's collected form), or a drum kit's `Presets/drum-kit/` preset, not a
+stock preset, a `.syx` bank or voice, or a preset in an added folder — also has **Delete**. The
+first click arms it and names the preset
 ("Delete Home Squeeze?"), with **Keep** standing it down; leaving the menu cancels it. The second
 click moves the `.preset.suhina` file, and the sibling `<name>.assets/` folder a collected
 Instrument preset keeps its source in, to the system's Trash (Recycle Bin on Windows, freedesktop
