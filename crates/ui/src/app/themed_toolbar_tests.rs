@@ -117,13 +117,20 @@ fn native_bar() -> Harness<'static, Fixture> {
 /// The control bar over two open projects: the first with D minor as its default scale, the
 /// second with F# blues, the second active. The grid follows the active project each frame.
 fn scale_bar() -> Harness<'static, (App, Vec<Action>, suhina_session::ProjectId, suhina_session::ProjectId)> {
+    scale_bar_with(6, suhina_engine::model::ScaleMode::Blues)
+}
+
+fn scale_bar_with(
+    root: u8,
+    mode: suhina_engine::model::ScaleMode,
+) -> Harness<'static, (App, Vec<Action>, suhina_session::ProjectId, suhina_session::ProjectId)> {
     let mut app = App::new();
     let mut first = crate::demo::demo_project();
     first.default_scale = suhina_engine::model::Scale::new(2, suhina_engine::model::ScaleMode::Minor);
     app.set_session(Session::new(first), &[]);
     let first = app.projects().active().expect("the first project is open");
     let mut second = crate::demo::demo_project();
-    second.default_scale = suhina_engine::model::Scale::new(6, suhina_engine::model::ScaleMode::Blues);
+    second.default_scale = suhina_engine::model::Scale::new(root, mode);
     let second =
         app.open_project(Session::new(second), &[], crate::app::OpenAs::NewTab).expect("the second project opens");
     let mut harness = Harness::builder().allow_missing_glyphs().with_size((1920.0, 240.0)).build_ui_state(
@@ -190,6 +197,25 @@ fn the_project_scale_field_names_flat_roots_as_settings_says() {
     harness.run();
     assert!(harness.query_by_label("Root: Gb").is_some());
     crate::detail::piano_roll::set_note_spelling(NoteSpelling::Sharps);
+}
+
+/// The project scale field is as wide as the widest scale label, so no mode is cut even for
+/// the widest sharp root.
+#[test]
+fn the_project_scale_field_fits_its_widest_scale() {
+    let harness = scale_bar_with(1, suhina_engine::model::ScaleMode::MinorPentatonic);
+    let field = harness.get_by_label("Project scale: C# minor pentatonic").rect();
+    let galley = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if field.contains(text.visual_bounding_rect().center()) => Some(&text.galley),
+            _ => None,
+        })
+        .expect("the field draws its scale");
+    assert_eq!(galley.text(), "C# minor pentatonic");
+    assert!(!galley.elided, "the widest scale's mode must not be cut");
 }
 
 fn start_edit(harness: &mut Harness<'static, Fixture>) {

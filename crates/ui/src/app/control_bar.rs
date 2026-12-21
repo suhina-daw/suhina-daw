@@ -46,17 +46,34 @@ impl App {
             return;
         };
         let candidates = self.toolbar_candidates(ui, &theme_skin, inside.height(), cpu.is_some(), ram.is_some());
-        // A step fits when the end and the middle have room; the start's, until it has left out
-        // all it can (the count-in and the metronome), after which it may run under the middle.
+        // A step fits when the end and the middle have room. The start may spill into the gap
+        // before the middle while it stays clear of it, and run under the middle once it has left
+        // out all it can (the count-in and the metronome).
         let start_done = candidates.len().min(3).saturating_sub(1);
         let row = crate::kit::native_css::row::fitting_with(
             &crate::kit::native_css::row::Bar::of(bar, rect.size()),
             &candidates,
             |index, items, row| {
-                items
+                let start_right = items
                     .iter()
                     .enumerate()
-                    .all(|(at, item)| row.inside(at) || (index >= start_done && item.parent == Some(0)))
+                    .filter(|(_, item)| item.parent == Some(0))
+                    .filter_map(|(at, _)| row.at(at, rect.min))
+                    .map(|at| at.right())
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let middle_left = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.parent.is_none() && item.name == "toolbar-module")
+                    .filter_map(|(at, _)| row.at(at, rect.min))
+                    .map(|at| at.left())
+                    .fold(f32::INFINITY, f32::min);
+                let start_clear = start_right <= middle_left;
+                items.iter().enumerate().all(|(at, item)| {
+                    row.inside(at)
+                        || (index >= start_done && item.parent == Some(0))
+                        || (item.parent == Some(0) && start_clear)
+                })
             },
         );
         let Some((chosen, row)) = row else { return };
@@ -132,6 +149,7 @@ impl App {
             + 12.0
             + widgets::text_width(ui, "Arrangement", font.clone());
         let mapping = widgets::text_width(ui, "Map", font.clone());
+        let scale = scale_width(ui);
         let agents: Vec<f32> = self
             .agents
             .iter()
@@ -149,7 +167,7 @@ impl App {
                 // reflows the bar.
                 "tempo" => tempo_width(ui),
                 "signature" => signature_width(ui).max(40.0),
-                "scale" => scale_width(ui),
+                "scale" => scale,
                 "keys" => keys_width(ui),
                 "grid" => GRID_MENU + if captions { caption_width(ui, GRID_CAPTION) } else { 0.0 },
                 "count-in" => COUNT_IN_MENU + if captions { caption_width(ui, COUNT_IN_CAPTION) } else { 0.0 },
@@ -1046,12 +1064,14 @@ const SCALE_MENU: f32 = 180.0;
 /// The width the project scale's field needs for its widest scale, its padding and its chevron.
 fn scale_width(ui: &Ui) -> f32 {
     let font = theme::ui_font(theme::TEXT);
-    let longest = ScaleMode::ALL
-        .iter()
-        .map(|mode| format!("F# {}", mode.label().to_lowercase()))
-        .max_by_key(String::len)
-        .unwrap_or_default();
-    widgets::text_width(ui, &longest, font) + 2.0 * PAD + SIGNATURE_CHEVRON
+    let mut widest = widgets::text_width(ui, "No scale", font.clone());
+    for root in crate::interaction::key_name::all_root_names() {
+        for mode in ScaleMode::ALL {
+            let label = format!("{root} {}", mode.label().to_lowercase());
+            widest = widest.max(widgets::text_width(ui, &label, font.clone()));
+        }
+    }
+    widest + 2.0 * PAD + SIGNATURE_CHEVRON
 }
 
 /// What is being typed into the time signature: the numerator's and the denominator's digits,
