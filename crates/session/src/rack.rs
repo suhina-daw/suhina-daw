@@ -783,7 +783,7 @@ pub struct Rack {
     ara_plugins: std::collections::HashSet<String>,
     ara_learned: Vec<String>,
     /// Counts changes to the catalog environment and the learned ARA plug-ins, so the window
-    /// can cache [`Session::ara_plugins`] until they change.
+    /// can cache the ARA plug-in list until they change.
     ara_plugins_revision: u64,
     /// The plug-ins (by spec) `clip.setAra` made a clip host although neither the catalog nor a
     /// host says they support ARA (`Session::ara_plugin`'s Melodyne): their devices keep the mark
