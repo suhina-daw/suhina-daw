@@ -374,6 +374,11 @@ waveform while the clip panel's Envelope switch is on (› Gain envelope there).
 A time selection over a clip and empty time, consolidated (Ctrl+J), becomes one clip over the
 whole span, its empty part silent.
 
+## Fitting the timeline
+
+Double-click the ruler or right-click and choose **Show all clips** to fit the song horizontally.
+During playback a single click waits for the double-click interval before seeking.
+
 ## Time selection
 
 A drag with Shift, in a lane or on the ruler, goes on from the time selection there is: it holds the time and the tracks of both. A time selection is a span of beats over some tracks; the keys then act on what plays inside it,
@@ -902,7 +907,7 @@ uses (Alt held: free) and turns looping on. Dragging within 10 px of an end of t
 third of its width, so a short brace keeps a middle), moves that end, and the pointer is a two-way arrow there; dragging its middle moves the whole
 region, keeping its length, and the pointer is the four-way move arrow there. A
 click on the brace selects its span in time over every track (a click beside it does nothing);
-it never turns looping on or off. While a drag moves the brace or an end of it, the time selection
+a double-click turns looping off and keeps the brace in place. While a drag moves the brace or an end of it, the time selection
 follows it, on the tracks the selection is on (the selected tracks, with none). A click on the
 brace and a drag that moves it also take the play start marker to the loop's start, as a time
 selection made on the ruler takes it to its start, so the next play and a paste (Ctrl+V) begin
