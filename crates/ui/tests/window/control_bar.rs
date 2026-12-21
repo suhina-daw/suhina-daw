@@ -16,6 +16,47 @@ fn launching_without_an_audio_engine_says_why() {
     }
 }
 
+fn check_view_switch(icons: bool) {
+    let mut harness = window(demo_app());
+    let ctx = harness.ctx.clone();
+    let mut settings = suhina_ui::settings::Settings::default();
+    settings.view.view_icons = icons;
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    let launcher = harness.get_by_label("Launcher view").rect();
+    let arrangement = harness.get_by_label("Arrangement view").rect();
+    for (name, rect) in [("Launcher", launcher), ("Arrangement", arrangement)] {
+        let painted = harness.output().shapes.iter().any(|item| {
+            matches!(&item.shape, egui::Shape::Text(t)
+                if t.galley.text() == name && rect.contains(t.visual_bounding_rect().center()))
+        });
+        assert_eq!(painted, !icons, "{name} label");
+    }
+    if icons {
+        assert_eq!(launcher.width(), 30.0);
+        assert_eq!(arrangement.width(), 30.0);
+    } else {
+        assert!(launcher.width() > 30.0);
+        assert!(arrangement.width() > launcher.width());
+    }
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    assert_eq!(harness.state().view(), View::Arrangement);
+    harness.get_by_label("Launcher view").click();
+    harness.run();
+    assert_eq!(harness.state().view(), View::Session);
+}
+
+#[test]
+fn view_switch_text_buttons_follow_the_labels_and_switch_views() {
+    check_view_switch(false);
+}
+
+#[test]
+fn view_switch_icon_buttons_are_compact_and_switch_views() {
+    check_view_switch(true);
+}
+
 #[test]
 fn tab_and_the_view_switch_change_the_view() {
     let mut harness = window(demo_app());
@@ -130,8 +171,6 @@ fn the_view_switch_is_the_last_control_at_the_right_with_the_cpu_and_ram_left_of
     let arrangement = harness.get_by_label("Arrangement view").rect();
     let session = harness.get_by_label("Launcher view").rect();
     assert!(session.right() < arrangement.left());
-    assert_eq!(session.width(), arrangement.width());
-    assert!((24.0..=36.0).contains(&session.width()));
     let switch_left = arrangement.left().min(session.left());
     let switch_right = arrangement.right().max(session.right());
     assert!(ram.right() <= cpu.left(), "RAM {ram:?} left of CPU {cpu:?}");

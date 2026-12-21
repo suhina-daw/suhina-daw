@@ -171,7 +171,13 @@ impl App {
         use crate::kit::native_css::row::Item;
         let control = (theme::CONTROL_BAR - 2.0 * PAD).min(height.max(1.0));
         let font = theme::ui_font(theme::TEXT);
-        let views = 2.0 * VIEW_WIDTH + VIEW_GAP;
+        let views = if self.settings.view.view_icons {
+            2.0 * VIEW_WIDTH + VIEW_GAP
+        } else {
+            widgets::text_width(ui, "Launcher", font.clone())
+                + 12.0
+                + widgets::text_width(ui, "Arrangement", font.clone())
+        };
         let mapping = widgets::text_width(ui, "Map", font.clone());
         let scale = scale_width(ui);
         let agents: Vec<f32> = self
@@ -480,7 +486,7 @@ impl App {
             "views" => {
                 scope.paint_with(painter, outer, surface(egui::Color32::TRANSPARENT));
                 // The view switch, the current view underlined. A clip dragged in the Arrangement
-                // view, or carried, switches the view when it hovers over the other view's icon for
+                // view, or carried, switches the view when it hovers over the other view's button for
                 // a moment.
                 let carrying = self.carrying_clip(ui.ctx());
                 let pointer = ui.ctx().pointer_latest_pos();
@@ -489,13 +495,16 @@ impl App {
                 let target = crate::kit::element::DROP_TARGET.attribute("kind", "area").look().color();
                 for (view, name) in [(View::Session, "Launcher"), (View::Arrangement, "Arrangement")] {
                     let color = if self.shown == view { shown_ink } else { other_ink };
-                    let at = Rect::from_min_size(Pos2::new(left, rect.top()), Vec2::new(VIEW_WIDTH, rect.height()));
-                    left = at.right() + VIEW_GAP;
+                    let label = (!self.settings.view.view_icons)
+                        .then(|| widgets::fitted(painter, name, theme::ui_font(theme::TEXT), color, 120.0));
+                    let width = label.as_ref().map_or(VIEW_WIDTH, |g| g.size().x);
+                    let at = Rect::from_min_size(Pos2::new(left, rect.top()), Vec2::new(width, rect.height()));
+                    left = at.right() + if label.is_some() { 12.0 } else { VIEW_GAP };
                     let response = widgets::button_area(ui, at, Id::unique(("view", name)), format!("{name} view"));
                     if response.clicked() {
                         self.shown = view;
                     }
-                    // Only where the icon shows: an icon cut by its group or the bar is not a target.
+                    // Only where the button shows: a button cut by its group or the bar is not a target.
                     let shown_at = ui.clip_rect();
                     if carrying
                         && self.shown != view
@@ -505,10 +514,18 @@ impl App {
                         painter.rect_stroke(at.expand(3.0), 0.0, theme::hairline(target), egui::StrokeKind::Inside);
                     }
                     let color = motion::mix(color, shown_ink, widgets::hover(ui, &response));
-                    response.on_hover_text(format!("{name} view"));
-                    view_icon(painter, at.center(), view, color);
+                    let line = if let Some(galley) = label {
+                        let size = galley.size();
+                        let pos = Pos2::new(at.left(), at.center().y - size.y / 2.0);
+                        widgets::paint_text(painter, pos, galley, color);
+                        (pos.x, pos.y + size.y + 1.0, size.x, shown_ink)
+                    } else {
+                        response.on_hover_text(format!("{name} view"));
+                        view_icon(painter, at.center(), view, color);
+                        (at.center().x - 9.0, at.center().y + 10.0, 18.0, shown_ink)
+                    };
                     if self.shown == view {
-                        *underline = Some((at.center().x - 9.0, at.center().y + 10.0, 18.0, shown_ink));
+                        *underline = Some(line);
                     }
                 }
             }
