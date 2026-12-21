@@ -28,6 +28,11 @@ pub fn pitch_class_name(class: u8) -> &'static str {
     names.get(usize::from(class % 12)).copied().unwrap_or("?")
 }
 
+/// Every root name either Note names setting can show, for a layout that must fit any of them.
+pub(crate) fn all_root_names() -> impl Iterator<Item = &'static str> {
+    NAMES.into_iter().chain(FLAT_NAMES)
+}
+
 /// The name of MIDI key `key`, with 60 as C3.
 pub fn key_name(key: u8) -> String {
     format!("{}{}", pitch_class_name(key % 12), i32::from(key / 12) - 2)

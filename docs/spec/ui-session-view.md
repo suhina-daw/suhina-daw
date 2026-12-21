@@ -57,7 +57,11 @@ From top to bottom:
      places, picks the click's sound under **Sound** and a bar's first beat's under **Bar sound**,
      each in a submenu per family (the library's own folders among them), and where it plays
      under **Plays** ([metronome](metronome.md))
-   - key and scale
+   - key and scale. **Suhina:** the **Scale** field, after the time signature, shows the active
+     project's default scale (such as "C major", "F# blues" or *No scale*); a click opens the
+     **Root** and **Mode** submenus and **No scale**. Each pick runs `project.setDefaultScale`,
+     one undo step; new MIDI clips take it and control surfaces sync to it. Each project tab has
+     its own.
    - transport: arrangement position, play, stop, record, overdub, automation arm, loop region
      start, punch, loop, loop length. **Suhina:** play starts from the play start marker, or
      from the selected Arrangement clip as Settings › Arrangement › Time and play › Play from says, and stop

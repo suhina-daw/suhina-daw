@@ -1177,14 +1177,14 @@ clip scales) and is saved with the project; a clip has none until one is set.
   clips keep theirs, and one undo takes back both. A shared pattern stays one content.
 - **The project's default scale** (`project.setDefaultScale`, also in `project.info`) is the
   scale a new MIDI clip takes: one `clip.create` makes, a recorded take and a MIDI file dropped
-  on a track. Clips that exist keep theirs; a new audio clip has none. There is no control for it
-  in the window yet; agents and the CLI set it. Settings' **Default scale** is apart from it: it is
-  only what a clip's switch turns on.
+  on a track. Clips that exist keep theirs; a new audio clip has none. The control bar's **Scale**
+  field shows and sets it ([the control bar](ui-session-view.md#window-regions)), and each project
+  tab has its own. Settings' **Default scale** is apart from it: it is only what a clip's switch
+  turns on.
 - **Fit to scale** (`note.fitToScale`, › Note tools) fits to the clip's own scale when the
   call names neither a root nor a scale; the Notes tab's button fits to the clip's scale, and for
   a clip with none sets one first (the panel's Scale sets it too, › Clip column).
-- **Later:** drawing that snaps to the nearest key of the scale (a toggle); a control for the
-  default scale;
+- **Later:** drawing that snaps to the nearest key of the scale (a toggle);
   reading a Live Set clip's scale where the file has one.
 
 ## Ghost notes

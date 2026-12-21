@@ -3021,9 +3021,9 @@
     ]
   },
   "ClipEditor/Piano roll/default_scale_root,default_scale_mode": {
-    "sourceFingerprint": "45eb441da68bbb009599572a68618d2cfe3ae11b2689876f24d0bdea74019cee",
+    "sourceFingerprint": "15dc9bad881f3849550195e171f76b8ab2ae8be9c49a1566ecd79c3f924eb489",
     "summary": "Choose the scale a clip's Scale switch turns on when the clip has none of its own.",
-    "description": "A MIDI clip's scale is set in its clip panel: a switch, the root and the mode. While a clip has no scale, the root and the mode there show this scale, and the switch, or a pick of either, turns it on for the clip. Turning a clip's scale off and on again brings back the scale it had, while Suhina is open.\n\nThis only chooses what a clip starts from: clips that have a scale keep it, and nothing is changed in the project until a clip's switch is used.",
+    "description": "A MIDI clip's scale is set in its clip panel: a switch, the root and the mode. While a clip has no scale, the root and the mode there show this scale, and the switch, or a pick of either, turns it on for the clip. Turning a clip's scale off and on again brings back the scale it had, while Suhina is open.\n\nThis only chooses what a clip starts from: clips that have a scale keep it, and nothing is changed in the project until a clip's switch is used. The project's default scale, which new MIDI clips take and control surfaces sync to, is apart from this: the control bar's Scale field sets it.",
     "options": [
       {
         "name": "Root",
