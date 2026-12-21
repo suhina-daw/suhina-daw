@@ -23,6 +23,15 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
+/// A Trash for tests: the paths leave the library, and no real Trash is touched.
+fn fake_preset_trash(paths: &[PathBuf]) -> Result<(), String> {
+    for path in paths {
+        let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        gone.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn wav(path: &Path, seconds: f32) {
     let spec =
         hound::WavSpec { channels: 1, sample_rate: 8000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
@@ -136,6 +145,60 @@ fn press(harness: &mut Harness<'static, App>, key: Key) {
 fn select(harness: &mut Harness<'static, App>, track: &str) {
     harness.get_by_label(&format!("Track {track}")).click();
     harness.run();
+}
+
+/// A user preset's quick-add row offers Delete, asking first and naming the preset; the first
+/// click only arms it, Keep cancels it, the second click deletes and the row leaves; stock
+/// presets offer no Delete (#1870).
+#[test]
+fn a_user_presets_quick_add_row_deletes_it_and_stock_presets_offer_none() {
+    let (mut harness, settings) = window("delete-preset");
+    let library_base = temp("delete-preset-library");
+    let presets = library_base.join("Presets/fm-synth");
+    std::fs::create_dir_all(&presets).unwrap();
+    let preset = presets.join("Home Squeeze.fm-synth.preset.suhina");
+    std::fs::write(
+        &preset,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "params": { "volume": -3.0 } }"#,
+    )
+    .unwrap();
+    harness.state_mut().set_library_base(library_base.clone());
+    harness.state_mut().projects_mut().test_set_preset_trash(fake_preset_trash);
+    harness.run();
+    open(&mut harness);
+    type_text(&mut harness, "squeeze");
+    assert!(harness.query_by_label("Add Home Squeeze").is_some(), "the user preset is listed");
+    harness.get_by_label("Add Home Squeeze").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_some(), "a user preset offers Delete");
+    harness.get_by_label("Delete").click();
+    harness.run();
+    assert!(harness.query_by_label_contains("Delete Home Squeeze?").is_some(), "the menu asks first");
+    assert!(preset.exists(), "the first click only arms");
+    harness.get_by_label("Keep").click();
+    harness.run();
+    assert!(preset.exists(), "Keep leaves it");
+    harness.get_by_label("Add Home Squeeze").click_secondary();
+    harness.run();
+    harness.get_by_label("Delete").click();
+    harness.run();
+    harness.get_by_label_contains("Delete Home Squeeze?").click();
+    harness.run();
+    assert!(!preset.exists(), "the second click deletes the file");
+    assert!(harness.query_by_label("Add Home Squeeze").is_none(), "the row leaves quick add");
+    assert!(
+        matches!(harness.state().status(), Status::Done(text) if text.contains("Home Squeeze")),
+        "{:?}",
+        harness.state().status()
+    );
+    // A stock preset in the palette has no Delete.
+    type_text(&mut harness, "warm fm bass");
+    assert!(harness.query_by_label("Add Warm FM Bass").is_some(), "the stock preset is listed");
+    harness.get_by_label("Add Warm FM Bass").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_none(), "stock presets have no Delete");
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&library_base);
 }
 
 #[test]

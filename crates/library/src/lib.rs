@@ -736,6 +736,28 @@ impl Library {
         Ok(())
     }
 
+    /// Forgets an item that is gone: its pin, its recent places and its color tags are removed
+    /// from `browser.json`. A file moved keeps them with [`Library::relocate`]. A failed save
+    /// leaves the store and its revision as they were, so a later call tries again.
+    pub fn forget(&mut self, item: &Path) -> Result<(), String> {
+        self.load();
+        let mut store = self.store.clone();
+        if !store.forget(&Item::File(item.to_path_buf()).key()) {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.store, store);
+        let revision = self.tag_revision;
+        // The tag records went with it: the rows' caches read the same revision the tag
+        // commands do ([#1196]).
+        self.tag_revision = self.tag_revision.wrapping_add(1);
+        if let Err(error) = self.save() {
+            self.store = previous;
+            self.tag_revision = revision;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn recent(&mut self, group: Group) -> Vec<String> {
         self.load();
         self.store.recent.get(&group).cloned().unwrap_or_default()

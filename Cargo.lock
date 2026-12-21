@@ -6803,6 +6803,7 @@ dependencies = [
  "hound",
  "interprocess",
  "jiff",
+ "objc2-foundation 0.3.2",
  "rtrb",
  "serde",
  "serde_json",
@@ -6825,6 +6826,7 @@ dependencies = [
  "suhina-soundmap",
  "suhina-stretch",
  "suhina-test-support",
+ "trash",
  "zip",
 ]
 

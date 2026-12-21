@@ -204,6 +204,18 @@ desktop's file manager is asked through its `org.freedesktop.FileManager1` servi
 and where none answers its folder is opened with `xdg-open`); Refresh (a folder: lists it again
 from disk).
 
+A **user preset** row — one of the library's own `Presets/<device>/` files (`device.savePreset`'s
+or an Instrument preset's collected form), or a drum kit's `Presets/drum-kit/` preset, not a
+stock preset, a `.syx` bank or voice, or a preset in an added folder — also has **Delete**. The
+first click arms it and names the preset
+("Delete Home Squeeze?"), with **Keep** standing it down; leaving the menu cancels it. The second
+click moves the `.preset.suhina` file, and the sibling `<name>.assets/` folder a collected
+Instrument preset keeps its source in, to the system's Trash (Recycle Bin on Windows, freedesktop
+Trash on Linux), removes the item's pin, recent entries and color tags from `browser.json`, and
+reads the Presets folder again so its row leaves every place without a restart. A project is not
+changed: a device already holding the preset's values keeps them. The status line reports the
+deletion; a refused or failed one changes nothing and says why.
+
 ## Search field keys
 
 While the search field has the cursor: Up and Down move the selection in the results; Enter
@@ -500,6 +512,11 @@ selected track header's.
 - **Keys:** Up and Down move the lit row, wrapping round; Enter adds the lit item and closes;
   a click on a row adds it and closes; Escape or a click outside closes without changing
   anything. Letting go of a modifier does not close it.
+- **Deleting a user preset:** right-clicking a user preset row offers **Delete**, asking
+  first the way the browser's row menu does: the first click arms it and names the preset,
+  **Keep** or leaving the menu cancels, and the second click moves the preset and its sibling
+  `.assets` folder to the system Trash as `device.deletePreset` does; the row leaves the list
+  at once. Stock presets, `.syx` banks and voices, and presets in added folders have no Delete.
 - **What a choice runs**, each one command and one undo step, so agents and the CLI do the same:
   a device on the target track is `device.add` (built-in) or `device.addPlugin` (plug-in), and
   the detail area shows that track's devices; for an instrument with no target track it is
@@ -688,6 +705,7 @@ the CLI can do the same.
 | `library.moveTo` | `items`, `folder` | moves files (at most 4096) into a folder that exists, named as `library.copyTo` names copies; their pins, recent places and tags go with them and the folders are read again; returns what was `moved` (from, to), what is `missing`, what was `kept` (in that folder already, or played by an open project) and what `failed`; not to an agent attached to the app (#943) |
 | `library.copyTo` | `items`, `folder` | copies files (at most 4096) into a folder that exists, under their own names or the first numbered one free (`Kick 2.wav`); never overwrites; returns what was `copied` (from, to), what is `missing` and what `failed` (#865) |
 | `library.findFiles` | `names`, `folder?` | finds files by name for missing files: in the folders' index and the active project's folder, or by walking `folder` ([missing files](missing-files.md)) |
+| `device.deletePreset` | `preset` | moves a user preset (a `.preset.suhina` file in the library's `Presets/<device>/` folder, as `library.search` gives it) and its sibling `<name>.assets/` folder to the system Trash; removes its pin, recent entries and tags and reads the Presets folder again; refuses stock presets, `.syx` banks and voices, other files, missing files, files outside `Presets/` and paths carrying `..`; not to an agent (#1870) |
 
 **Project** (on the active project, one undo step each):
 

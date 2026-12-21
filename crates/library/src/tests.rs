@@ -298,6 +298,25 @@ fn the_same_name_in_several_folders_keeps_the_folders_order_under_a_limit() {
     }
 }
 
+/// A failed save of `forget` leaves the store as it was, so a later call tries again and the
+/// records do not come back after a restart.
+#[test]
+fn forgetting_an_item_keeps_it_when_the_store_cannot_be_saved() {
+    let settings = temp("forget-save-fails");
+    let mut library = Library::new(Some(settings.clone()));
+    library.pin("/a/kick.wav").unwrap();
+    let blocked = settings.join("browser.json.saving");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(library.forget(Path::new("/a/kick.wav")).is_err());
+    assert!(library.pinned().contains(&"/a/kick.wav".to_string()), "a failed save keeps the pin in memory");
+    std::fs::remove_dir(&blocked).unwrap();
+    library.forget(Path::new("/a/kick.wav")).unwrap();
+    assert!(library.pinned().is_empty());
+    let mut reopened = Library::new(Some(settings.clone()));
+    assert!(reopened.pinned().is_empty(), "the successful retry is persisted");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
 #[test]
 fn a_moved_files_tag_records_move_with_it_and_the_revision_advances() {
     let settings = temp("relocate-tags");

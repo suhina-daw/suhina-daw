@@ -90,6 +90,9 @@ or full of odd names.
   it: its pin, its places among the recent items and its tags move to its new path, and the
   folders that held it and hold it now are read again at once, without waiting for the watch.
   A file moved outside Suhina loses them, as they are kept by path.
+- A user preset deleted through the browser (`device.deletePreset`, #1870) forgets what the
+  library held for it: its pin, its places among the recent items and its tags leave
+  `browser.json` with it.
 
 ## Amendment: a large library's search (2026-11-02, #1111)
 

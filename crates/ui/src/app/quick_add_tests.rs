@@ -86,6 +86,54 @@ fn the_format_buttons_keep_plugins_of_the_chosen_formats_while_they_show() {
     assert!(!filter.shows_formats());
 }
 
+/// A library refresh that lands after the quick-add search ran must run it again, so a
+/// preset deleted from an indexed Presets folder cannot stay listed from the stale index.
+#[test]
+fn a_library_refresh_runs_the_quick_add_search_again() {
+    let dir = std::env::temp_dir().join(format!("suhina-quick-add-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let presets = dir.join("Presets/fm-synth");
+    std::fs::create_dir_all(&presets).unwrap();
+    let preset = presets.join("Home Squeeze.fm-synth.preset.suhina");
+    std::fs::write(
+        &preset,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "params": {} }"#,
+    )
+    .unwrap();
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let mut library = suhina_library::Library::new(Some(settings));
+    library.add_folder(&presets).unwrap();
+    let mut app = blank_app();
+    app.set_file_library(library);
+    app.set_library_base(dir.clone());
+    app.quick_add_filter = Filter { kinds: vec![Kind::Presets], formats: Vec::new() };
+    app.quick_add = Some(QuickAdd {
+        text: "squeeze".into(),
+        picked: 0,
+        track: None,
+        beat: 0.0,
+        found: Vec::new(),
+        searched: None,
+        job: None,
+        focus: false,
+        delete_confirm: None,
+    });
+    let ctx = egui::Context::default();
+    let names =
+        |app: &App| -> Vec<String> { app.quick_add.as_ref().unwrap().found.iter().map(|f| f.name.clone()).collect() };
+    app.quick_add_search(&ctx);
+    assert!(names(&app).iter().any(|name| name == "Home Squeeze"), "the preset is listed: {:?}", names(&app));
+
+    // The file is gone and the refresh finishes after the last search: the next frame must
+    // search again against the new index.
+    std::fs::remove_file(&preset).unwrap();
+    app.projects_mut().file_library_mut().refresh(Some(&presets)).unwrap();
+    app.quick_add_search(&ctx);
+    assert!(!names(&app).iter().any(|name| name == "Home Squeeze"), "the stale row is gone: {:?}", names(&app));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_kind_buttons_choose_what_is_searched() {
     assert_eq!(Filter::default().categories(), [Category::All], "nothing chosen: everything");

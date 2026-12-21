@@ -390,6 +390,12 @@ pub struct BrowserState {
     /// The tag whose Remove is armed in the tag's right-click menus: the second click removes
     /// it.
     pub(crate) tag_remove_confirm: Option<String>,
+    /// The user preset whose Delete is armed in its row's right-click menu: the second click
+    /// moves it to the Trash, and leaving the menu cancels.
+    pub(crate) preset_delete_confirm: Option<String>,
+    /// The row menu open in the last results frame, so a menu opened afresh starts unarmed
+    /// even if its row was not drawn when the previous one closed.
+    pub(crate) open_row_menu: Option<egui::Id>,
     /// How many items carry each tag, counted when the library's tags last changed (the
     /// sidebar's rows share the cache).
     pub(crate) tag_counts: Arc<HashMap<u32, usize>>,
@@ -519,6 +525,8 @@ impl Default for BrowserState {
             anchor: None,
             tag_filter: Vec::new(),
             tag_remove_confirm: None,
+            preset_delete_confirm: None,
+            open_row_menu: None,
             tag_counts: Arc::new(HashMap::new()),
             tag_counts_revision: None,
             plugin_sort: (0, false),
@@ -619,7 +627,20 @@ impl BrowserState {
     /// browser's tree reads them when it builds rows.
     pub fn set_library(&mut self, base: Option<PathBuf>) {
         self.library = base;
+        self.preset_delete_confirm = None;
+        self.open_row_menu = None;
         self.rows_key = None;
+    }
+
+    /// The user preset `item` is, when it is one the library's Presets folder carries and the
+    /// browser may therefore delete (`device.deletePreset`); stock presets, banks and files in
+    /// other folders are none.
+    pub(crate) fn user_preset(&self, item: &BrowserItem) -> Option<suhina_session::UserPreset> {
+        if item.kind != ItemKind::Preset {
+            return None;
+        }
+        let Item::File(path) = item.item()? else { return None };
+        suhina_session::user_preset(self.library.as_deref()?, &path).ok()
     }
 
     /// The rows build again after a user's own preset saved into the library.
@@ -687,6 +708,8 @@ impl BrowserState {
         self.drag_section = None;
         self.drop_section = None;
         self.tag_remove_confirm = None;
+        self.preset_delete_confirm = None;
+        self.open_row_menu = None;
         self.reveal_tag_row = None;
         self.tag_epoch = self.tag_epoch.wrapping_add(1);
         self.relist();

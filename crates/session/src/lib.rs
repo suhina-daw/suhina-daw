@@ -127,7 +127,8 @@ pub use freeze::FreezeState;
 pub use freeze_render::FrozenFiles;
 pub use group_presets::{group_preset_audio_files, group_preset_sample_files};
 pub use library::{
-    Category, Found, PreparedSearch, file_info, library_commands, prepare_search, search_items, user_presets,
+    Category, Found, PreparedSearch, UserPreset, file_info, library_commands, prepare_search, search_items,
+    user_preset, user_presets,
 };
 pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};

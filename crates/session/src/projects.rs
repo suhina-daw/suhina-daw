@@ -76,6 +76,9 @@ pub(crate) struct Browser {
     /// when a replaced library could read as the same place and revisions ([#1254]
     /// review).
     pub(crate) library_generation: u64,
+    /// The Trash a deleted user preset and its assets go to (`device.deletePreset`): the
+    /// system's when `None`, or a stand-in in tests that touches no real Trash.
+    pub(crate) preset_trash: Option<crate::library::PresetTrash>,
 }
 
 /// How many audio devices keep an input and a default track input of their own.
@@ -1206,6 +1209,25 @@ impl Projects {
     /// The browser's library.
     pub fn file_library_mut(&mut self) -> &mut suhina_library::Library {
         &mut self.browser.files
+    }
+
+    /// Moves `paths` to the Trash for `device.deletePreset`: the system's, or the one
+    /// [`Projects::test_set_preset_trash`] gave. The returned handle puts them back if clearing
+    /// the library's records fails.
+    pub(crate) fn trash_preset_paths(&self, paths: &[PathBuf]) -> Result<crate::library::Trashed, String> {
+        match self.browser.preset_trash {
+            Some(crate::library::PresetTrash::Simple(trash)) => trash(paths).map(|()| crate::library::Trashed::none()),
+            #[cfg(test)]
+            Some(crate::library::PresetTrash::Restorable(trash)) => trash(paths),
+            None => crate::library::system_trash(paths),
+        }
+    }
+
+    /// Sets the Trash `device.deletePreset` moves presets to, so tests do not touch the real
+    /// one. Not `cfg(test)`: the integration tests in other crates reach it through the
+    /// compiled lib.
+    pub fn test_set_preset_trash(&mut self, trash: fn(&[PathBuf]) -> Result<(), String>) {
+        self.browser.preset_trash = Some(crate::library::PresetTrash::Simple(trash));
     }
 
     /// Lets the projects opened from now on read their audio wherever it is on a local disk, as

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use suhina_library::Library;
+use suhina_library::{Group, Library};
 use suhina_session::{Projects, Session, blank_project};
 
 use crate::support::run;
@@ -64,6 +64,225 @@ fn a_saved_preset_finds_a_search() {
     std::fs::write(stray.join("Ghost.not-a-device.preset.suhina"), b"{}").unwrap();
     let found = run(&mut p, "library.search", json!({ "text": "ghost", "category": "presets" })).unwrap();
     assert_eq!(names(&found), Vec::<String>::new(), "an unknown device's preset lists nowhere");
+}
+
+/// A Trash for tests: the files leave the library, and no real Trash is touched.
+fn fake_trash(paths: &[PathBuf]) -> Result<(), String> {
+    for path in paths {
+        let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        gone.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// A Trash that refuses, as a full or missing one may.
+fn failing_trash(_: &[PathBuf]) -> Result<(), String> {
+    Err("the Trash is not available".into())
+}
+
+/// `device.deletePreset` (#1870): a saved user preset goes to the Trash, and its pin, recent
+/// places and tags leave `browser.json`; the project that saved it keeps its values and search
+/// no longer lists it.
+#[test]
+fn a_user_preset_is_deleted_with_its_browser_records() {
+    let settings = temp("delete-preset-settings");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    p.test_set_preset_trash(fake_trash);
+    run(&mut p, "device.add", json!({ "track": 3, "id": "utility" })).unwrap();
+    let saved = run(&mut p, "device.savePreset", json!({ "track": 3, "device": 0, "name": "Home Squeeze" })).unwrap();
+    let path = PathBuf::from(saved["preset"].as_str().unwrap());
+    let key = path.display().to_string();
+    // If the Presets folder was added to the browser, its folder index is refreshed too.
+    run(&mut p, "library.addFolder", json!({ "folder": path.parent().unwrap().display().to_string() })).unwrap();
+    run(&mut p, "library.pin", json!({ "item": key })).unwrap();
+    run(&mut p, "library.setTag", json!({ "name": "Fav", "color": "#336699" })).unwrap();
+    run(&mut p, "library.tag", json!({ "item": key, "tag": "Fav", "on": true })).unwrap();
+    p.file_library_mut().record(Group::Presets, &key).unwrap();
+    let found = run(&mut p, "library.search", json!({ "text": "Home Squeeze", "category": "presets" })).unwrap();
+    assert!(names(&found).iter().any(|n| n == "Home Squeeze"), "the added folder's index lists it: {found}");
+    let before = p.get(p.active().unwrap()).unwrap().project().clone();
+
+    let all = run(&mut p, "command.list", json!({})).unwrap();
+    let spec = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "device.deletePreset")
+        .expect("command.list lists device.deletePreset");
+    assert!(spec["params"]["properties"].get("preset").is_some(), "{spec}");
+
+    let deleted = run(&mut p, "device.deletePreset", json!({ "preset": key })).unwrap();
+    assert_eq!(deleted["name"], "Home Squeeze");
+    assert_eq!(deleted["preset"], key);
+    assert!(!path.exists(), "the preset file went");
+    assert_eq!(p.get(p.active().unwrap()).unwrap().project(), &before, "the project is unchanged");
+    let library = p.file_library_mut();
+    assert!(!library.pinned().contains(&key));
+    assert!(!library.recent(Group::Presets).contains(&key));
+    assert!(library.item_tags(&key).is_empty());
+    assert!(!library.tagged().iter().any(|(item, _)| item == &key));
+    // The records are gone from browser.json too.
+    let mut reopened = Library::new(Some(settings.clone()));
+    assert!(!reopened.pinned().contains(&key));
+    assert!(!reopened.recent(Group::Presets).contains(&key));
+    assert!(reopened.item_tags(&key).is_empty());
+    // Search no longer lists it.
+    let found = run(&mut p, "library.search", json!({ "text": "Home Squeeze", "category": "presets" })).unwrap();
+    assert!(!names(&found).iter().any(|n| n == "Home Squeeze"), "{found}");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// A collected Instrument preset takes its sibling `<name>.assets/` folder to the Trash with
+/// its file; another preset's assets stay.
+#[test]
+fn a_collected_instrument_preset_takes_its_assets_folder_to_the_trash() {
+    let settings = temp("delete-preset-assets-settings");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    p.test_set_preset_trash(fake_trash);
+    let folder = settings.join("Presets").join("instrument");
+    let assets = folder.join("Bell.assets");
+    std::fs::create_dir_all(assets.join("sha")).unwrap();
+    std::fs::write(assets.join("sha").join("bell.wav"), b"bell").unwrap();
+    let preset = folder.join("Bell.instrument.preset.suhina");
+    std::fs::write(&preset, "{}").unwrap();
+    let other_assets = folder.join("Other.assets");
+    std::fs::create_dir_all(&other_assets).unwrap();
+    let other = folder.join("Other.instrument.preset.suhina");
+    std::fs::write(&other, "{}").unwrap();
+
+    let deleted = run(&mut p, "device.deletePreset", json!({ "preset": preset.display().to_string() })).unwrap();
+    assert_eq!(deleted["assets"], assets.display().to_string());
+    assert!(!preset.exists(), "the preset file went");
+    assert!(!assets.exists(), "the collected assets went with it");
+    assert!(other.exists() && other_assets.is_dir(), "another preset's files stay");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// A saved drum kit is a user preset too: it lists under `drum-kit`, deletes with its sibling
+/// assets, and another device's suffix in its folder is refused.
+#[test]
+fn a_drum_kit_preset_lists_and_deletes_as_a_user_preset() {
+    let settings = temp("delete-kit-preset-settings");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    p.test_set_preset_trash(fake_trash);
+    let folder = settings.join("Presets").join("drum-kit");
+    let assets = folder.join("Kit A.assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("kick.wav"), b"kick").unwrap();
+    let preset = folder.join("Kit A.drum-kit.preset.suhina");
+    std::fs::write(&preset, "{}").unwrap();
+    let wrong = folder.join("Wrong.instrument.preset.suhina");
+    std::fs::write(&wrong, "{}").unwrap();
+
+    let listed = suhina_session::user_presets(&settings);
+    assert!(
+        listed.iter().any(|(id, file, name)| *id == "drum-kit" && *file == preset && name == "Kit A"),
+        "{listed:?}"
+    );
+    let odd = run(&mut p, "device.deletePreset", json!({ "preset": wrong.display().to_string() })).unwrap_err();
+    assert!(odd.contains("not a preset"), "{odd}");
+    assert!(wrong.exists(), "a file with another device's suffix stays");
+    let deleted = run(&mut p, "device.deletePreset", json!({ "preset": preset.display().to_string() })).unwrap();
+    assert_eq!(deleted["device"], "drum-kit");
+    assert_eq!(deleted["name"], "Kit A");
+    assert_eq!(deleted["assets"], assets.display().to_string());
+    assert!(!preset.exists(), "the kit preset file went");
+    assert!(!assets.exists(), "the kit preset's assets went with it");
+    assert!(wrong.exists(), "the refused file still stays");
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// A failing Trash leaves the preset, its assets and its browser records where they were.
+#[test]
+fn a_failing_trash_leaves_the_preset_and_its_records_alone() {
+    let settings = temp("delete-preset-trash-fails-settings");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    let folder = settings.join("Presets").join("instrument");
+    let assets = folder.join("Kept.assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("source.wav"), b"source").unwrap();
+    let preset = folder.join("Kept.instrument.preset.suhina");
+    std::fs::write(&preset, "{}").unwrap();
+    let key = preset.display().to_string();
+    run(&mut p, "library.pin", json!({ "item": key })).unwrap();
+    run(&mut p, "library.tag", json!({ "item": key, "tag": "Red", "on": true })).unwrap();
+    p.file_library_mut().record(Group::Presets, &key).unwrap();
+    p.test_set_preset_trash(failing_trash);
+
+    let error = run(&mut p, "device.deletePreset", json!({ "preset": key })).unwrap_err();
+    assert!(error.contains("the Trash is not available"), "{error}");
+    assert!(preset.exists(), "the preset stays");
+    assert!(assets.join("source.wav").exists(), "its assets stay");
+    let library = p.file_library_mut();
+    assert!(library.pinned().contains(&key));
+    assert!(library.recent(Group::Presets).contains(&key));
+    assert!(!library.item_tags(&key).is_empty());
+    let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// `device.deletePreset` refuses stock presets, banks and voices, non-presets, files outside
+/// the library's Presets folder and paths carrying `..`, changing nothing.
+#[test]
+fn deleting_a_preset_refuses_everything_outside_the_librarys_own_presets() {
+    let settings = temp("delete-preset-refused-settings");
+    let outside_folder = temp("delete-preset-other-folder");
+    let mut p = projects(&settings);
+    p.set_library_base(settings.clone());
+    p.test_set_preset_trash(fake_trash);
+
+    let error = run(&mut p, "device.deletePreset", json!({ "preset": "stock:fm-synth/warm-fm-bass" })).unwrap_err();
+    assert!(error.contains("stock presets"), "{error}");
+    let utility = settings.join("Presets").join("utility");
+    std::fs::create_dir_all(&utility).unwrap();
+    let good = utility.join("Good.utility.preset.suhina");
+    std::fs::write(&good, "{}").unwrap();
+    let fm = settings.join("Presets").join("fm-synth");
+    std::fs::create_dir_all(&fm).unwrap();
+    let bank = fm.join("Bank.syx");
+    std::fs::write(&bank, b"syx").unwrap();
+    let non_preset = utility.join("Notes.txt");
+    std::fs::write(&non_preset, b"x").unwrap();
+    let mismatch = utility.join("Mismatch.compressor.preset.suhina");
+    std::fs::write(&mismatch, "{}").unwrap();
+    let unknown = settings.join("Presets").join("not-a-device");
+    std::fs::create_dir_all(&unknown).unwrap();
+    let ghost = unknown.join("Ghost.not-a-device.preset.suhina");
+    std::fs::write(&ghost, "{}").unwrap();
+    let elsewhere = settings.join("Elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let outside = elsewhere.join("Outside.utility.preset.suhina");
+    std::fs::write(&outside, "{}").unwrap();
+    let in_folder = outside_folder.join("Folder.utility.preset.suhina");
+    std::fs::write(&in_folder, "{}").unwrap();
+    run(&mut p, "library.addFolder", json!({ "folder": outside_folder.display().to_string() })).unwrap();
+    let missing = utility.join("Missing.utility.preset.suhina");
+    let traversal = utility.join("..").join("utility").join("Good.utility.preset.suhina");
+
+    for bad in [
+        settings.join("Presets").join("utility").join("Notes.txt").display().to_string(),
+        bank.display().to_string(),
+        format!("{}#1", bank.display()),
+        non_preset.display().to_string(),
+        mismatch.display().to_string(),
+        ghost.display().to_string(),
+        outside.display().to_string(),
+        in_folder.display().to_string(),
+        missing.display().to_string(),
+        traversal.display().to_string(),
+    ] {
+        let result = run(&mut p, "device.deletePreset", json!({ "preset": bad }));
+        assert!(result.is_err(), "{bad}");
+    }
+    for file in [&good, &bank, &non_preset, &mismatch, &ghost, &outside, &in_folder] {
+        assert!(file.exists(), "{} stays", file.display());
+    }
+    assert!(run(&mut p, "device.deletePreset", json!({})).is_err());
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&outside_folder);
 }
 
 #[test]
