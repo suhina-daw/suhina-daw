@@ -1,15 +1,14 @@
 ---
 description: The Live Set (.als) format as observed: container, tracks, clips, notes, a clip's scale, audio, warp markers, devices and MIDI effects, automation envelopes, locators
-read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, plug-in automation, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation, per-note expression, MPE, PerNoteEventStore, pitch bend per note
+read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, plug-in automation, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation
 type: spec
 status: current
-last_verified: 2026-12-20
+last_verified: 2026-12-09
 covers:
   - crates/als/src/lib.rs
   - crates/als/src/devices.rs
   - crates/als/src/automation.rs
   - crates/als/src/scale.rs
-  - crates/als/src/expression.rs
   - crates/plugins/src/vst2.rs
   - crates/als/tests/synthetic.rs
   - crates/als/tests/corpus.rs
@@ -203,35 +202,6 @@ plays the edge more often than in Live; the importer keeps the stored range as i
 
 Live names MIDI note 60 "C3" (so 64 is E3, 67 is G3). Notes drawn without changing anything got
 velocity 100 in one clip and 98 in another.
-
-### Per-note expression
-
-Observed in a Live 12 set saved by a user (not yet in our own corpus), with per-note pitch bends
-drawn in the clip. Beside `KeyTracks`, the clip's `Notes` holds
-`PerNoteEventStore/EventLists/PerNoteEventList`, one list per note and controller:
-
-| What | Where | Notes |
-|---|---|---|
-| Note | `PerNoteEventList@NoteId` | The `NoteId` of a `MidiNoteEvent` in the same clip |
-| Controller | `PerNoteEventList@CC` | `-2` pitch (observed); `-1` pressure and `74` slide **(hypothesis)** |
-| Points | `Events/PerNoteEvent@TimeOffset`, `@Value` | `TimeOffset` in beats from the note's start |
-
-- **Pitch** values are 170.65625 per semitone: 170.65625, 341.3125, 682.625, 1194.59375 and
-  2047.875 for 1, 2, 4, 7 and 12 semitones; 8191.5 (the 14-bit half range) is 48. Negative
-  values bend down. Two notes whose lists ended at 682.625 each glided onto a deactivated note
-  4 semitones above it, which confirms the unit.
-- Clips without per-note expression (in that set, clips without notes) store an empty
-  `PerNoteEventStore/EventLists`.
-- **Pressure and slide** are read as 0 … 127 until a corpus file shows them **(hypothesis)**.
-
-The importer turns the lists into the note's curves (`Note::expression`, [ADR
-0039](../decisions/0039-per-note-expression.md) › 6): pitch in semitones (value ÷ 170.65625),
-pressure and timbre 0 … 1 (value ÷ 127), each clamped into its range. Offsets are clamped into the
-note and sorted; of points at one offset the last in the file stays; points that are not numbers,
-lists for a `NoteId` the clip lacks, other `CC` values and a second list for the same note and
-controller are left out with a warning. A curve keeps its first 4,096 points and a clip at most
-262,144 over all its curves (the model's limits); the rest is left out with a warning. The curves
-are relative to the note, so the clip's loop and start markers do not touch them.
 
 ### Scale
 
@@ -547,8 +517,8 @@ and which of the stored onsets Live plays at a sensitivity (on the loop, at 100 
 
 Observed in the user's own 196 Live 12 sets (none committed): 419 Audio Effect Racks (270 with
 one chain, 97 with two, the rest more), 87 Instrument Racks and 168 Drum Racks. A rack becomes a
-Suhina device group ([device groups](device-groups.md)), each chain a branch; a Drum Rack maps
-onto a drum kit ([drum kit](drum-kit.md)) once #101 maps its chains. Every one of the 194 sets that open imports, with
+Suhina device group ([device groups](device-groups.md)), each chain a branch; a Drum Rack stays a
+placeholder (its pads need the drum sampler). Every one of the 194 sets that open imports, with
 506 groups among them.
 
 A rack's chains are `Branches/AudioEffectBranch` (effect rack) or `Branches/InstrumentBranch`;
@@ -565,12 +535,12 @@ state, Simpler, Reverb, racks inside racks).
 | chain `MixerDevice/Panorama/Manual` | -1 … 1: `-0.390625`, `0.390625` | the branch's `pan`, clamped |
 | chain `MixerDevice/Speaker/Manual` | `false` on a muted chain | the branch's `mute` = not `Speaker` |
 | chain `IsSoloed@Value` | `true` on a soloed chain | the branch's `solo` |
-| chain `ZoneSettings/KeyRange`, `VelocityRange` (Instrument Rack) | `0` … `127`, `1` … `127` in the sets seen | the branch's `key_low`, `key_high`, `velocity_low` and `velocity_high` ([drum kit](drum-kit.md)); the mapping is #101's |
+| chain `ZoneSettings/KeyRange`, `VelocityRange` (Instrument Rack) | `0` … `127`, `1` … `127` in the sets seen | not mapped yet: every branch plays every note, with a warning when a zone is narrower |
 | `MacroControls.0` … `.15/Manual` | 0 … 127: `71`, `63.5` | the first eight are `macro.1` … `macro.8` = value / 127; a later one moved or named gives a warning |
 | `MacroDisplayNames.0` … `.15@Value` | `Macro 1` … by default, `PUNCH`, `BODY` | the first eight macros' names |
 
 Limits, each with a warning: more than 16 chains keeps the first 16, a rack nested deeper than
-four groups is a placeholder, and a channel keeps its first 512 devices counted at every depth.
+four groups is a placeholder, and a channel keeps its first 64 devices counted at every depth.
 
 Still open: where Live stores which parameters a macro moves. The macro elements hold only their
 value, range and automation target, and no element in the sets names a macro by index except a
@@ -803,7 +773,11 @@ no lanes and are named in the warning: two that move one of the sampler's parame
 switch and its type both set `filter`), or one that changes what the other converts to (the
 region's `SampleStart` and `SampleLength` together make its `end`). The importer finds such
 pairs by reading the device with both at test values and comparing that with each alone
-(`devices::interacting`).
+(`devices::interacting`). To bound this pairwise work, it checks at most 16 automated
+parameters on one sample player. The count is the sample player's automation targets that have
+both a `Manual` value and a non-empty envelope; it includes targets the sampler mapping does not
+read. At 16 or fewer, pairs are still probed. Above 16, pair probing is skipped and every one of
+those lanes stays in the import warning.
 
 An event whose `Time` or `Value`
 is not a number, or of another kind, is left out with a warning; a curve whose numbers are not
