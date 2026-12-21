@@ -2358,6 +2358,10 @@ fn show_lanes(
     }
     drop(divider);
 
+    if let Some(strip) = elapsed_strip {
+        elapsed::draw(ui, strip, headers, time, &axis, timeline);
+    }
+
     // Playhead through ruler and lanes.
     if (timeline.running || timeline.beat > 0.0)
         && let Some(stroke) = playhead_stroke
@@ -2366,9 +2370,6 @@ fn show_lanes(
         if x >= time.left() && x <= time.right() {
             painter.vline(x, time.y_range(), stroke);
         }
-    }
-    if let Some(strip) = elapsed_strip {
-        elapsed::draw(ui, strip, headers, time, &axis, timeline);
     }
     // With the toolbar on, the view says when it has the focus (the tool keys act on it): a ring
     // over its contents, all round.
