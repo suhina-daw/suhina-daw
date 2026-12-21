@@ -56,7 +56,7 @@ fn texture(ctx: &egui::Context, id: egui::TextureId) -> String {
             .tex_manager()
             .read()
             .meta(id)
-            .map_or_else(|| "gone".to_owned(), |meta| format!("{:?}{:?}", meta.name, meta.size)),
+            .map_or_else(|| "gone".to_owned(), |meta| format!("{:?}{:?}", meta.name, meta.resolution)),
         egui::TextureId::User(n) => format!("user{n}"),
     }
 }
@@ -182,6 +182,7 @@ fn shape(out: &mut String, ctx: &egui::Context, depth: usize, shape: &Shape) {
             writeln!(out, "{line}")
         }
         Shape::Callback(c) => writeln!(out, "{pad}callback {}", rect(c.rect)),
+        Shape::Clear(r) => writeln!(out, "{pad}clear {}", rect(*r)),
     };
 }
 
