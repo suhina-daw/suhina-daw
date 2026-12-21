@@ -8,6 +8,7 @@
 
 mod actions;
 mod application_bar;
+mod ara_cache;
 mod audio_settings;
 mod background;
 mod browser_panel;
@@ -29,6 +30,7 @@ mod menu_bar;
 pub mod menus;
 pub mod missing_files;
 pub mod name_clash_dialog;
+mod pad_controller;
 mod plugin_host;
 pub mod project_dialog;
 mod quick_add;
@@ -50,7 +52,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Align2, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
 use serde_json::{Value, json};
-use suhina_engine::model::{ClipId, TrackId};
+use suhina_engine::model::{ClipId, DeviceId, TrackId};
 use suhina_session::{CommandKind, ExportGather, PluginStatus, ProjectId, Projects, Session};
 
 use crate::app::export_dialog::{ExportChoice, ExportDialog, ExportJob};
@@ -137,6 +139,39 @@ pub enum NewProject {
     Template(PathBuf),
 }
 
+enum AraWork {
+    // Let the window present the destination before reading the native editor's archive.
+    Opening {
+        spec: String,
+        announced: bool,
+    },
+    // The editor's edit is read on a thread of the rack's; `answer` is `None` until the
+    // editor was free to be asked. The window thread never waits for its host.
+    Reading {
+        spec: String,
+        selected: Option<usize>,
+        answer: Option<std::sync::mpsc::Receiver<Option<suhina_session::AraCapture>>>,
+    },
+    Rendering(std::sync::mpsc::Receiver<Result<suhina_session::AraRender, String>>),
+}
+
+struct RenderingAra {
+    progress: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    source: String,
+    destination: Option<String>,
+    project: ProjectId,
+    track: TrackId,
+    clip: ClipId,
+    work: AraWork,
+}
+
+struct RunningScan {
+    receive: std::sync::mpsc::Receiver<ScanDone>,
+    progress: std::sync::Arc<suhina_plugins::scan::ScanProgress>,
+    started: std::time::Instant,
+}
+
 /// A finished plug-in scan: the library with its new catalog, and how many files were read and
 /// failed, or why the scan could not run.
 struct ScanDone {
@@ -150,10 +185,22 @@ const BROWSER_HANDLE: f32 = 4.0;
 /// in seconds (`docs/spec/ui-session-view.md` › Between the views).
 const SWITCH_HOVER: f64 = 0.5;
 
+/// A quick-add waiting on sample decoding: the track it targets (`None` for a new track) and
+/// the name the status bar calls what was added.
+#[derive(Debug, Clone)]
+struct QuickAddDrop {
+    name: String,
+    track: Option<TrackId>,
+}
+
 /// A drop whose samples are being decoded on another thread before its commands run.
 struct PendingDrop {
     project: Option<ProjectId>,
     commands: Vec<(&'static str, serde_json::Value)>,
+    /// The kit, pad or Sampler the commands target, checked when decoding finishes.
+    guards: Vec<DropGuard>,
+    /// A palette choice whose samples are being decoded, to finish as the palette does.
+    quick_add: Option<QuickAddDrop>,
     /// Each decoded file (a Stems file once per audio track, with its stream number).
     decoded: std::sync::mpsc::Receiver<Vec<DecodedDrop>>,
 }
@@ -568,7 +615,9 @@ pub struct App {
     /// The plug-in library as Settings shows it, and a scan running in the background.
     plugins: PluginsView,
     plugins_read: bool,
-    scan: Option<std::sync::mpsc::Receiver<ScanDone>>,
+    scan: Option<RunningScan>,
+    rendering_ara: Option<RenderingAra>,
+    ara_cache: ara_cache::Cache,
     /// Which keys run which action, and whether that changed and should be saved.
     keymap: Keymap,
     keymap_changed: bool,
@@ -584,16 +633,18 @@ pub struct App {
     detail_redraw: bool,
     /// The arrangement clip the plug-ins that edit clips (ARA) on its track were last told is
     /// selected, and the one whose ARA editor was last opened on its own when it was selected:
-    /// once per clip, so an editor the user closes stays closed.
-    ara_told: Option<(TrackId, Option<ClipId>)>,
+    /// once per clip and device, so closing one editor does not suppress another. The device is
+    /// its stable id: moving it in the chain does not make it a different editor.
+    ara_told: Option<(TrackId, ClipId, DeviceId)>,
     /// The clip whose ARA editor the user closed while it was shown: not opened again on its
     /// own until another clip is shown or Alt+M asks (#719).
-    ara_opened: Option<(TrackId, ClipId)>,
+    ara_opened: Option<(TrackId, ClipId, DeviceId)>,
+    ara_stage: Option<(ProjectId, TrackId, ClipId, DeviceId)>,
     /// The clip whose ARA editor was open last frame, and when the editor was last asked to
     /// open for which clip (seconds of the window's clock): a refused or lost open is asked
     /// again a second later, as a plug-in that is busy or reloading misses it (#719).
-    ara_was_open: Option<(TrackId, ClipId)>,
-    ara_open_asked: Option<((TrackId, ClipId), f64)>,
+    ara_was_open: Option<(TrackId, ClipId, DeviceId)>,
+    ara_open_asked: Option<((TrackId, ClipId, DeviceId), f64)>,
     /// The clip whose ARA editor a double-click asked for: the editor opens on its own only for
     /// it, never for a clip only selected (#916).
     ara_armed: Option<(TrackId, ClipId)>,
@@ -815,6 +866,8 @@ pub struct App {
     /// area found it (ADR 0021 › Amendment: device panels, 6).
     expanded_panel: Option<(TrackId, detail_view::DeviceBox)>,
     sample_drops: Vec<crate::detail::device_canvas::SampleTarget>,
+    /// A drum kit's pads under the pointer this frame, for a sample dropped on one.
+    pad_drops: Vec<crate::detail::device_canvas::PadTarget>,
     /// The piano roll a selected MIDI clip shows in the detail area.
     piano_roll: PianoRollState,
     /// The piano roll settings that stay with the window while tabs switch.
@@ -946,6 +999,8 @@ impl App {
             plugins: PluginsView::default(),
             plugins_read: false,
             scan: None,
+            rendering_ara: None,
+            ara_cache: ara_cache::Cache::default(),
             keymap: Keymap::default(),
             keymap_changed: false,
             detail_showing: detail_view::Showing::Devices,
@@ -953,6 +1008,7 @@ impl App {
             detail_redraw: false,
             ara_told: None,
             ara_opened: None,
+            ara_stage: None,
             ara_was_open: None,
             ara_open_asked: None,
             ara_armed: None,
@@ -1049,6 +1105,7 @@ impl App {
             detail_drop: None,
             expanded_panel: None,
             sample_drops: Vec::new(),
+            pad_drops: Vec::new(),
             piano_roll: PianoRollState::default(),
             piano_roll_window: PianoRollWindow::default(),
             audio_editor: crate::detail::audio_editor::AudioEditorState::default(),
@@ -1168,6 +1225,8 @@ impl App {
     /// Opens `session` in a new tab or in place of the active project, and makes it active.
     /// Returns its id, or `None` when no more projects can be open (the status bar says why).
     pub fn open_project(&mut self, session: Session, warnings: &[String], how: OpenAs) -> Option<ProjectId> {
+        // A render belongs to the project being replaced; let it stop before its folder goes.
+        self.cancel_ara_render();
         let mut replaced = None;
         if how == OpenAs::Replace
             && let Some(active) = self.projects.active()
@@ -1467,6 +1526,7 @@ impl App {
     /// Every project was answered for: their backups are written, and they are let go of while
     /// the window says so ([`closing_dialog`]); it closes once they are, or after [`QUIT_WAIT`].
     fn start_quitting(&mut self, ctx: &egui::Context) {
+        self.cancel_ara_render();
         // A DAWproject copy already being packaged finishes before the process goes; its
         // temporary file is renamed whole or not at all.
         if let Some(worker) = self.save_worker.take() {
@@ -3098,7 +3158,7 @@ impl App {
         }
     }
 
-    /// The name of the plug-in that edits clips which `action` moves or copies to another track
+    /// The names of the plug-ins editing clips which `action` moves or copies to another track
     /// (ADR 0033 step 6), so Keep edits or Copy as new is asked first; `None` otherwise, and for
     /// a move that already says (`ara_edits`).
     fn ara_clips_leaving(&self, action: &Action) -> Option<String> {
@@ -3122,17 +3182,22 @@ impl App {
                 .filter_map(|c| c["clip"].as_u64().and_then(|c| u32::try_from(c).ok()))
                 .collect(),
         };
-        ids.iter().find_map(|id| {
-            let lane = project.arrangement.lanes.iter().find(|l| l.clips.iter().any(|c| c.id.0 == *id))?;
+        let mut names = Vec::new();
+        for name in ids.into_iter().filter_map(|id| {
+            let lane = project.arrangement.lanes.iter().find(|l| l.clips.iter().any(|c| c.id.0 == id))?;
             let track = lane.track?;
             if to == Some(track) {
                 return None;
             }
-            let device = session.ara_device(track)?;
-            let channel = project.track(track)?.channel?;
-            let channel = project.channel(channel)?;
-            channel.devices.get(device).map(|d| d.name.clone())
-        })
+            let device = session.clip_ara_device(track, ClipId(id))?;
+            let channel = project.channel_of_track(track)?;
+            channel.devices.get(device).map(|d| d.name.as_str())
+        }) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        (!names.is_empty()).then(|| names.join(", "))
     }
 
     /// `action` (a clip's move or a selection's) as `clip.moveMany` with `ara_edits` set.
@@ -3466,6 +3531,13 @@ impl App {
             if let Err(e) = self.projects.execute(action.id, &action.params) {
                 self.status = Status::Error(e.message().to_owned());
             }
+            // A switch or close leaves the render's project in the background; stop it rather
+            // than let it finish into the new project's status or write after a close.
+            if self.rendering_ara.as_ref().is_some_and(|job| {
+                self.projects.active() != Some(job.project) || self.projects.get(job.project).is_none()
+            }) {
+                self.cancel_ara_render();
+            }
             return;
         }
         // Playing stops a sample previewing in the browser: the two would play over each other.
@@ -3712,7 +3784,14 @@ impl App {
                 let changes_project = suhina_session::commands()
                     .iter()
                     .find(|c| c.id == action.id)
-                    .is_some_and(|c| matches!(c.kind, CommandKind::EDIT | CommandKind::HISTORY));
+                    .is_some_and(|c| matches!(c.kind, CommandKind::EDIT | CommandKind::HISTORY))
+                    || matches!(
+                        action.id,
+                        "pad.beginSampleReplace"
+                            | "pad.previewSample"
+                            | "pad.acceptSampleReplace"
+                            | "pad.cancelSampleReplace"
+                    );
                 // Arming changes no project, but the track headers show it.
                 if changes_project || action.id == "track.setArm" {
                     self.revision += 1;
@@ -3845,6 +3924,9 @@ impl App {
         // snapshot is taken, so a device a command set on the newly active project is neither
         // overwritten by the previous project's pick nor mistaken for this frame's click.
         self.follow_active(ui.ctx());
+        self.publish_sample_replacement(ui.ctx());
+        self.sync_pad_controller(ui.ctx(), false);
+        self.follow_midi_pads(ui.ctx());
         self.frame_trace.mark("follow project");
         // A selection a command from the CLI, MCP or a surface program made moves the window:
         // the track highlight and the device picked in the chain follow
@@ -3985,6 +4067,8 @@ impl App {
         }
         self.frame_trace.mark("input");
         self.poll_scan(ui.ctx());
+        self.poll_ara_render(ui.ctx());
+        self.poll_ara_cache(ui.ctx());
         self.frame_trace.mark("plug-in scan");
         self.poll_export(ui.ctx());
         self.frame_trace.mark("export");
@@ -4291,11 +4375,16 @@ impl App {
             self.frame_trace.mark("browser");
             self.detail_drop = None;
             self.sample_drops.clear();
+            self.pad_drops.clear();
             ui.ctx().data_mut(|d| {
                 d.insert_temp(
                     crate::detail::device_canvas::sample_targets_id(),
                     Vec::<crate::detail::device_canvas::SampleTarget>::new(),
-                )
+                );
+                d.insert_temp(
+                    crate::detail::device_canvas::pad_targets_id(),
+                    Vec::<crate::detail::device_canvas::PadTarget>::new(),
+                );
             });
             // A double-click on a clip opens its editor, the detail area with it when it was
             // hidden; a click only selects, so a hidden piano roll or ARA editor stays hidden
@@ -4351,6 +4440,7 @@ impl App {
                     over_view(ui, "panel-detail", detail, main, |ui| self.detail_area(ui, &mut actions, geometry))
                 }
                 closed => {
+                    self.end_other_ara_preview(None);
                     self.place_editors(&[]);
                     // A hidden piano roll does not keep the keyboard, nor the view to one track, and
                     // a note its audition sounds goes off.
@@ -4521,30 +4611,24 @@ impl App {
                         self.session_view_done();
                     }
                     (Some(_), View::Arrangement) => {
-                        // The tracks whose plug-in edits clips: their audio clips' menus open
-                        // the clip in it.
-                        // An audio clip on another track opens in the installed one, which is
-                        // added to its track first.
-                        self.arrangement.ara_default =
-                            self.session().and_then(Session::ara_plugin).map(|(name, _)| name);
-                        self.arrangement.ara_tracks = self.session().map_or_else(Vec::new, |s| {
-                            s.ara_tracks()
-                                .into_iter()
-                                .filter_map(|(track, device)| {
-                                    let project = s.project();
-                                    let channel = project.track(track)?.channel?;
-                                    let name = project
-                                        .channels
-                                        .iter()
-                                        .find(|c| c.id == channel)?
-                                        .devices
-                                        .get(device)?
-                                        .name
-                                        .clone();
-                                    Some((track, name))
-                                })
-                                .collect()
-                        });
+                        // The installed plug-ins that edit clips: an audio clip's menu offers
+                        // to open it in each (ADR 0033 › Amendment: several ARA plug-ins on a
+                        // track). Kept until the catalog or project changes.
+                        let ara_menu_key = self.session().map(|s| (s.ara_plugins_revision(), s.change_count()));
+                        if self.arrangement.ara_menu_key != ara_menu_key {
+                            self.arrangement.ara_plugins = self.session().map_or_else(Vec::new, Session::ara_plugins);
+                            self.arrangement.ara_in_use.clear();
+                            if let Some(session) = self.projects.active().and_then(|id| self.projects.get(id)) {
+                                for track in &session.project().tracks {
+                                    for device in session.project().clip_hosts(track.id) {
+                                        if let Some(spec) = session.device_spec(track.id, device) {
+                                            self.arrangement.ara_in_use.push((track.id, spec));
+                                        }
+                                    }
+                                }
+                            }
+                            self.arrangement.ara_menu_key = ara_menu_key;
+                        }
                         // What the plug-ins on tracks with open lanes listed, for the lanes'
                         // parameter chooser (#1205); read before the session is borrowed.
                         let plugin_lists = self.plugin_lists_for_lanes();
@@ -4626,6 +4710,31 @@ impl App {
                             self.frame_trace.mark("lane values");
                             for lane in &mut timeline.lanes {
                                 lane.frozen = session.freeze_state(lane.track);
+                            }
+                            let plugin_revision = session.ara_plugins_revision();
+                            if rebuilt || timeline.ara_specs_revision != Some(plugin_revision) {
+                                let clips: std::collections::HashMap<_, _> = session
+                                    .project()
+                                    .arrangement
+                                    .lanes
+                                    .iter()
+                                    .flat_map(|lane| &lane.clips)
+                                    .map(|clip| (clip.id, clip))
+                                    .collect();
+                                for lane in &mut timeline.lanes {
+                                    let track = lane.track;
+                                    for clip in &mut lane.clips {
+                                        clip.ara_spec = clips.get(&clip.id).and_then(|c| {
+                                            let at = crate::arrangement::timeline::ara_host_index(
+                                                session.project(),
+                                                track,
+                                                c,
+                                            )?;
+                                            session.device_spec(track, at)
+                                        });
+                                    }
+                                }
+                                timeline.ara_specs_revision = Some(plugin_revision);
                             }
                             timeline.recording_spans = session.arrangement_recording_spans();
                             timeline.midi_ports = self.projects.midi_ports().to_vec();
@@ -4762,6 +4871,14 @@ impl App {
                     )
                 })
                 .unwrap_or_default();
+            self.pad_drops = ui
+                .ctx()
+                .data(|d| {
+                    d.get_temp::<Vec<crate::detail::device_canvas::PadTarget>>(
+                        crate::detail::device_canvas::pad_targets_id(),
+                    )
+                })
+                .unwrap_or_default();
             drop_overlay(ui, view_area);
         }
         self.browser_drag(ui);
@@ -4771,6 +4888,7 @@ impl App {
             self.system_drag(ui, items, dropped);
         }
         self.frame_trace.mark("views");
+        self.sync_pad_controller(ui.ctx(), true);
         self.carry_clip(ui);
         suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
         self.frame_trace.mark("drags");
@@ -4989,12 +5107,57 @@ impl App {
             // The ARA editor's ×: hides the editor as the piano roll's × does (View › Hide
             // editor); the plug-in keeps the clip and its edits.
             "view.editor" => self.hide_editor(),
-            // A clip's menu opens it in its track's plug-in that edits clips.
+            // A clip's menu opens it in its plug-in that edits clips, or in the one picked from
+            // its ARA submenu (`plugin`).
+            "view.araSize" => {
+                self.detail_height = if action.params["large"] == true { 820.0 } else { 400.0 };
+                self.detail_max = false;
+            }
+            "view.araStage" | "view.araRender" | "view.araListen" => {
+                if let (Some(track), Some(clip), Some(device)) =
+                    (number("track").map(TrackId), number("clip").map(ClipId), number("device").map(|v| v as usize))
+                {
+                    if action.id == "view.araListen" {
+                        let target = (track, clip, device);
+                        if let Ok(session) = self.projects.session_mut(None) {
+                            let listen = session.ara_preview() != Some(target);
+                            match session.listen_ara(listen.then_some(target)) {
+                                Ok(()) => self.status = Status::Hint(if listen {
+                                    "Listening to this stage live. Later stages are bypassed until you end preview or render."
+                                } else { "Playing the full chain" }.into()),
+                                Err(e) => self.status = Status::Error(e.message().to_owned()),
+                            }
+                        }
+                    } else if action.id == "view.araRender" {
+                        self.start_ara_render(track, clip, Some(device), "");
+                    } else {
+                        self.focus_ara_stage(track, clip, device);
+                    }
+                }
+            }
             "view.araEditor" => {
+                self.ara_stage = None;
                 if let (Some(track), Some(clip)) = (number("track"), number("clip")) {
                     self.arrangement.select_clip(TrackId(track), ClipId(clip));
                 }
-                self.open_ara_editor();
+                match action.params.get("plugin").and_then(Value::as_str) {
+                    Some(spec) if action.params.get("render") == Some(&Value::Bool(true)) => {
+                        if let (Some(track), Some(clip)) = (number("track"), number("clip")) {
+                            let (t, c) = (TrackId(track), ClipId(clip));
+                            if self
+                                .session()
+                                .and_then(|s| s.project().clip(c))
+                                .is_some_and(|clip| clip.ara.is_none() && !clip.audio.ara_stages.is_empty())
+                            {
+                                self.add_ara_plugin(Some(spec));
+                            } else {
+                                self.start_ara_render(t, c, None, spec);
+                            }
+                        }
+                    }
+                    Some(spec) => self.open_ara_in(spec),
+                    None => self.open_ara_editor(),
+                }
             }
             _ => return false,
         }

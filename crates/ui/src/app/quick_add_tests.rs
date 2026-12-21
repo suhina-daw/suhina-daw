@@ -86,6 +86,54 @@ fn the_format_buttons_keep_plugins_of_the_chosen_formats_while_they_show() {
     assert!(!filter.shows_formats());
 }
 
+/// A library refresh that lands after the quick-add search ran must run it again, so a
+/// preset deleted from an indexed Presets folder cannot stay listed from the stale index.
+#[test]
+fn a_library_refresh_runs_the_quick_add_search_again() {
+    let dir = std::env::temp_dir().join(format!("suhina-quick-add-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let presets = dir.join("Presets/fm-synth");
+    std::fs::create_dir_all(&presets).unwrap();
+    let preset = presets.join("Home Squeeze.fm-synth.preset.suhina");
+    std::fs::write(
+        &preset,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "params": {} }"#,
+    )
+    .unwrap();
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let mut library = suhina_library::Library::new(Some(settings));
+    library.add_folder(&presets).unwrap();
+    let mut app = blank_app();
+    app.set_file_library(library);
+    app.set_library_base(dir.clone());
+    app.quick_add_filter = Filter { kinds: vec![Kind::Presets], formats: Vec::new() };
+    app.quick_add = Some(QuickAdd {
+        text: "squeeze".into(),
+        picked: 0,
+        track: None,
+        beat: 0.0,
+        found: Vec::new(),
+        searched: None,
+        job: None,
+        focus: false,
+        delete_confirm: None,
+    });
+    let ctx = egui::Context::default();
+    let names =
+        |app: &App| -> Vec<String> { app.quick_add.as_ref().unwrap().found.iter().map(|f| f.name.clone()).collect() };
+    app.quick_add_search(&ctx);
+    assert!(names(&app).iter().any(|name| name == "Home Squeeze"), "the preset is listed: {:?}", names(&app));
+
+    // The file is gone and the refresh finishes after the last search: the next frame must
+    // search again against the new index.
+    std::fs::remove_file(&preset).unwrap();
+    app.projects_mut().file_library_mut().refresh(Some(&presets)).unwrap();
+    app.quick_add_search(&ctx);
+    assert!(!names(&app).iter().any(|name| name == "Home Squeeze"), "the stale row is gone: {:?}", names(&app));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_kind_buttons_choose_what_is_searched() {
     assert_eq!(Filter::default().categories(), [Category::All], "nothing chosen: everything");
@@ -154,6 +202,94 @@ fn a_device_from_the_palette_lands_as_a_drag_from_the_browser_does() {
         drag.drop_items(&[dragged(found, kind)], target, false);
         assert_eq!(tracks_and_devices(&palette), tracks_and_devices(&drag), "{} on {track:?}", found.name);
     }
+}
+
+#[test]
+fn a_drum_kit_from_the_palette_lands_as_a_drag_from_the_browser_does() {
+    let kit = Found {
+        item: Item::Device("drum-kit".into()),
+        name: "Drum Kit".into(),
+        kind: "instrument",
+        detail: None,
+        plugin: false,
+        format: None,
+        folder: None,
+    };
+    let dragged =
+        BrowserItem { key: kit.item.key(), name: kit.name.clone(), kind: drop::ItemKind::Instrument, plugin: false };
+    for track in [Some(TrackId(2)), None] {
+        let (mut palette, mut drag) = (blank_app(), blank_app());
+        palette.quick_add_choose(&kit, track, 0.0);
+        let target = match track {
+            Some(track) => DropTarget::Track(track),
+            None => DropTarget::NewTracks { beat: Some(0.0), scene: None },
+        };
+        drag.drop_items(std::slice::from_ref(&dragged), target, false);
+        assert_eq!(tracks_and_devices(&palette), tracks_and_devices(&drag), "Drum Kit on {track:?}");
+    }
+}
+
+/// A drum kit preset from the palette decodes its pad samples on the drop worker, as a drop
+/// does, and says when a sample did not load.
+#[test]
+fn a_kit_preset_from_the_palette_decodes_its_samples_on_the_worker() {
+    let dir = std::env::temp_dir().join(format!("suhina-quick-add-kit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sample = dir.join("kick.wav");
+    let mut writer = hound::WavWriter::create(
+        &sample,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for _ in 0..4_800 {
+        writer.write_sample(1_000_i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut source = suhina_session::Session::new(suhina_session::blank_project());
+    source.set_library_base(dir.clone());
+    source.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    source
+        .execute("device.loadSample", &json!({ "track": 1, "device": "0/1/0", "path": sample.display().to_string() }))
+        .unwrap();
+    let saved = source.execute("device.savePreset", &json!({ "track": 1, "device": 0, "name": "Kit A" })).unwrap();
+    let found = Found {
+        item: Item::File(PathBuf::from(saved["preset"].as_str().unwrap())),
+        name: "Kit A".into(),
+        kind: "preset",
+        detail: None,
+        plugin: false,
+        format: None,
+        folder: None,
+    };
+    let mut app = blank_app();
+    let before = app.session().unwrap().project().clone();
+    app.quick_add_choose(&found, Some(TrackId(1)), 0.0);
+    assert!(app.pending_drop.is_some(), "the preset's sample is decoded on the worker");
+    assert_eq!(app.session().unwrap().project(), &before, "nothing is added before decoding finishes");
+    app.finish_drop();
+    let after = app.session().unwrap().project().clone();
+    let channel = after.track(TrackId(1)).and_then(|t| t.channel).unwrap();
+    let group = after.channel(channel).unwrap().devices[0].as_group().cloned().unwrap();
+    assert!(group.drum_kit);
+    assert_eq!(group.branches[1].devices[0].sample_file(), Some(sample.display().to_string().as_str()));
+    assert!(matches!(&app.status, Status::Done(_)), "{:?}", app.status);
+
+    // A missing sample file still adds the kit, and the status names it.
+    std::fs::remove_file(&sample).unwrap();
+    let mut app = blank_app();
+    app.quick_add_choose(&found, Some(TrackId(2)), 0.0);
+    let Status::Hint(message) = &app.status else { panic!("{:?}", app.status) };
+    assert!(message.contains("sample did not load"), "{message}");
+    let after = app.session().unwrap().project().clone();
+    let channel = after.track(TrackId(2)).and_then(|t| t.channel).unwrap();
+    assert!(after.channel(channel).unwrap().devices[0].as_group().is_some_and(|group| group.drum_kit));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A Cab Loader from the palette and one dragged start on the file its folder lists first

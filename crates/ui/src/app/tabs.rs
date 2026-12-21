@@ -227,7 +227,12 @@ impl App {
                     .and_then(Session::source)
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "Not saved yet".into());
-                floating_list::Row { text: format!("{name}\n{source}"), tag: None, label: format!("Switch to {name}") }
+                floating_list::Row {
+                    text: format!("{name}\n{source}"),
+                    tag: None,
+                    label: format!("Switch to {name}"),
+                    menu: false,
+                }
             })
             .collect();
         let look =
@@ -245,6 +250,7 @@ impl App {
             &rows,
             Some(picked),
             down + up > 0,
+            |_, _| {},
         )
         .clicked;
         // Ctrl let go (or a click): to the picked project.

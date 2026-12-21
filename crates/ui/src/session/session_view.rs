@@ -680,7 +680,7 @@ pub fn show(
         // A carried clip, and the block of selected slots it belongs to, drawn as shadows in the
         // slots they would land in: each clip in its color, faded, with its name (#1317).
         if let (Some(DropTarget::Slot { track: to_track, scene: to_scene }), Some((from, block))) =
-            (probe.target, carried)
+            (probe.target.clone(), carried)
         {
             // Counted across the slots' columns as the commands count them (`slot_order`), each
             // drawn in its column's span.

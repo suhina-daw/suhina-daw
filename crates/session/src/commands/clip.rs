@@ -259,18 +259,55 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.setAra",
-        label: "Play audio clips through their track's ARA plug-in (such as Melodyne), or no longer: a track without one gets it as its clip host, first in its chain and not in its device list",
+        label: "Choose which ARA plug-in plays the audio clips, adding its clip host to each track if needed, or stop editing them",
         params: &[
             CLIPS,
             param("on", ParamType::Bool, "true plays the clips through the plug-in, false plays them as they are"),
             optional(
                 "plugin",
                 ParamType::Text,
-                "the ARA plug-in a track without one gets, as plugin.list names it (default: the installed one, Melodyne first)",
+                "the ARA plug-in to use, as plugin.list names it (default: the track's first clip host or the preferred installed plug-in)",
             ),
         ],
         kind: CommandKind::EDIT,
         run: crate::clip_ara::set_ara,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "clip.renderAra",
+        label: "Render a clip's selected ARA stage to a WAV now and feed it to the next editor, or print the last stage; one undo step",
+        params: &[
+            CLIPS,
+            optional(
+                "device",
+                ParamType::Integer,
+                "the ARA stage's device index on the track (default: the clip's own clip host)",
+            ),
+            optional("plugin", ParamType::Text, "after rendering, play the clip through this ARA plug-in's clip host"),
+        ],
+        kind: CommandKind::EDIT,
+        run: crate::ara_render::render_ara_command,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "clip.listenAra",
+        label: "Preview a rendered ARA stage live, bypassing later stages until ended, or end the preview",
+        params: &[
+            optional(
+                "clips",
+                ParamType::Clips,
+                "the clip to preview, each { \"clip\": id } as project.clips lists them (or, deprecated, \
+                 { \"track\": id or name, \"index\": n }); needed to start a preview, not to end one",
+            ),
+            optional(
+                "device",
+                ParamType::Integer,
+                "the stage's device index on the track (default: the clip's own clip host)",
+            ),
+            optional("on", ParamType::Bool, "true starts the preview (the default), false ends it"),
+        ],
+        kind: CommandKind::TRANSPORT,
+        run: crate::ara_render::listen_ara_command,
         policy: Policy::DEFAULT,
     },
     CommandSpec {
@@ -396,7 +433,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "clip.consolidate",
-        label: "Turn a range of one track into one clip: MIDI clips by joining their notes, audio clips by rendering them (no devices) to a new file next to the project",
+        label: "Turn a range of one track into one clip: MIDI clips by joining their notes, audio clips by rendering them (no devices; a clip with a live ARA editor is refused until printed) to a new file next to the project",
         params: &[
             TRACK,
             param("start", ParamType::Number, "where the range starts, in beats from the beginning, at least 0"),
@@ -437,6 +474,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 "color",
                 ParamType::Text,
                 "\"#rrggbb\": the color the clip shows now, which it keeps on another track when it has none of its own",
+            ),
+            optional(
+                "araEdits",
+                ParamType::Text,
+                "for clips a plug-in edits (Melodyne) going to another track: keep takes their edits along and puts the plug-in on that track when it has none; new (default) starts them there without",
             ),
         ],
         kind: CommandKind::EDIT,
@@ -1352,11 +1394,16 @@ fn copy_clips(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         .zip(&copied)
         .map(|(track, (clip, _))| crate::automation_range::under(session, *track, clip.start, clip.start + clip.length))
         .collect();
+    let clips: Vec<suhina_model::Clip> = copied.iter().map(|(clip, _)| clip.clone()).collect();
+    let ara_contents = crate::ara::stage_contents(p, &clips);
+    let ara_hosts = crate::ara::host_devices(p, &clips);
     session.clipboards.clips = copied;
     session.clipboards.tracks = from;
     session.clipboards.under = under;
     session.clipboards.span = None;
     session.clipboards.slots = Vec::new();
+    session.clipboards.ara_contents = ara_contents;
+    session.clipboards.ara_hosts = ara_hosts;
     Ok(json!({ "copied": names }))
 }
 
@@ -1474,6 +1521,8 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
             .clone()
             .try_into()
             .map_err(|copied: Vec<_>| format!("a clip slot holds one clip, and {} are copied", copied.len()))?;
+        let ara_contents = session.clipboards.ara_contents.clone();
+        let ara_hosts = session.clipboards.ara_hosts.clone();
         let p = &mut session.project;
         let id = new_content_id(p)?;
         p.contents.push(suhina_model::ClipContent { id, linked: false, ..content });
@@ -1481,6 +1530,10 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         // a clip is shortened, so a clip with odd fades still makes a valid project.
         // The pasted clip is a new clip, with an id of its own.
         let mut placed = Clip { id: p.new_clip_id()?, content: id, start: 0.0, ..clip };
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(clip.content, id);
+        crate::ara::remap_stage_inputs(p, &mut placed, &ara_contents, &mut map)?;
+        crate::ara::remap_hosts(p, track, std::slice::from_mut(&mut placed), &ara_hosts)?;
         placed.fit_fades();
         let placed_id = placed.id;
         let slot =
@@ -1508,6 +1561,8 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let copied = session.clipboards.clips.clone();
     let under = session.clipboards.under.clone();
     let sources = session.clipboards.tracks.clone();
+    let ara_contents = session.clipboards.ara_contents.clone();
+    let ara_hosts = session.clipboards.ara_hosts.clone();
     let p = &mut session.project;
     let lane = match p.arrangement.lanes.iter().position(|l| l.track == Some(track)) {
         Some(lane) => lane,
@@ -1528,6 +1583,7 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     }
     let mut placed: Vec<Value> = Vec::with_capacity(copied.len());
     let mut take_spans = Vec::new();
+    let mut content_map = std::collections::BTreeMap::new();
     for (i, (clip, content)) in copied.into_iter().enumerate() {
         // A part of a take in this project stays one, and takes its takes along (#1078); what came
         // from another project does not know them.
@@ -1544,8 +1600,11 @@ fn paste_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErr
             p.contents.push(suhina_model::ClipContent { id, linked: false, ..content });
             id
         };
+        content_map.insert(clip.content, id);
         let at = clip.start + offset;
         let mut copy = Clip { id: p.new_clip_id()?, content: id, start: at, ..clip };
+        crate::ara::remap_stage_inputs(p, &mut copy, &ara_contents, &mut content_map)?;
+        crate::ara::remap_hosts(p, track, std::slice::from_mut(&mut copy), &ara_hosts)?;
         copy.fit_fades();
         let stack = stack && !p.lane_takes_cover(lane, at, at + copy.length);
         let mut clips = std::mem::take(&mut p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips);
@@ -1837,6 +1896,7 @@ fn duplicate_clips(session: &mut Session, params: &Value) -> Result<Value, Comma
         let mut copies = copies;
         for copy in &mut copies {
             copy.id = p.new_clip_id()?;
+            let old_content = copy.content;
             if linked {
                 if let Some(content) = p.contents.iter_mut().find(|c| c.id == copy.content) {
                     content.linked = true;
@@ -1846,6 +1906,9 @@ fn duplicate_clips(session: &mut Session, params: &Value) -> Result<Value, Comma
                 let content = p.content(copy.content).cloned().ok_or("the clip's content is missing")?;
                 p.contents.push(suhina_model::ClipContent { id, linked: false, ..content });
                 copy.content = id;
+                let mut map = std::collections::BTreeMap::new();
+                map.insert(old_content, id);
+                crate::ara::remap_stage_inputs(p, copy, &[], &mut map)?;
             }
         }
         // A part of a take takes what the takes hold under it along (#1078).
@@ -2019,6 +2082,14 @@ fn move_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErro
         Some(_) => track_at(&session.project, params, "toTrack")?,
         None => track,
     };
+    let keep_edits = match Args::new(params).value("araEdits") {
+        None => false,
+        Some(v) => match v.as_str() {
+            Some("keep") => true,
+            Some("new") => false,
+            _ => return Err("araEdits must be keep or new".into()),
+        },
+    };
     // The color the clip shows on its track, kept when it goes to another (`color`).
     let keep = match Args::new(params).value("color") {
         None => None,
@@ -2047,29 +2118,67 @@ fn move_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErro
         .and_then(|l| usize::try_from(index).ok().and_then(|i| l.clips.get(i)))
         .map(|c| (c.start, c.start + c.length))
         .map(|(from, end)| (from, end, crate::automation_range::under(session, track, from, end)));
-    let p = &mut session.project;
-    let from_lane =
-        p.arrangement.lanes.iter().position(|l| l.track == Some(track)).ok_or("the track has no arrangement lane")?;
-    let count = p.arrangement.lanes.get(from_lane).map_or(0, |l| l.clips.len());
+    let from_lane = session
+        .project
+        .arrangement
+        .lanes
+        .iter()
+        .position(|l| l.track == Some(track))
+        .ok_or("the track has no arrangement lane")?;
+    let count = session.project.arrangement.lanes.get(from_lane).map_or(0, |l| l.clips.len());
     let index = usize::try_from(index)
         .ok()
         .filter(|i| *i < count)
         .ok_or_else(|| format!("clip index {index} does not exist; the track has {count} arrangement clips"))?;
     if to != track {
-        let clip = p.arrangement.lanes.get(from_lane).and_then(|l| l.clips.get(index)).ok_or("the clip is missing")?;
-        let kinds = p.content(clip.content).map_or((false, false), |c| {
+        let clip = session
+            .project
+            .arrangement
+            .lanes
+            .get(from_lane)
+            .and_then(|l| l.clips.get(index))
+            .ok_or("the clip is missing")?;
+        let kinds = session.project.content(clip.content).map_or((false, false), |c| {
             (
                 c.lanes.iter().any(|l| matches!(l.data, LaneData::Notes(_))),
                 c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))),
             )
         });
-        let target = p.track(to).ok_or("the target track is missing")?;
+        let target = session.project.track(to).ok_or("the target track is missing")?;
         let fits = (!kinds.0 || target.content.notes) && (!kinds.1 || target.content.audio) && (kinds.0 || kinds.1);
         if !fits {
             let what = if kinds.1 { "an audio clip" } else { "a MIDI clip" };
             return Err(format!("track {:?} cannot hold {what}", target.name).into());
         }
     }
+    let moving = to != track;
+    let host_sets = if moving {
+        session
+            .project
+            .arrangement
+            .lanes
+            .get(from_lane)
+            .and_then(|l| l.clips.get(index))
+            .map(|clip| crate::ara::host_devices(&session.project, std::slice::from_ref(clip)))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let live = if moving && keep_edits {
+        session.project.arrangement.lanes.get(from_lane).and_then(|l| l.clips.get(index)).and_then(|clip| {
+            let device = session.project.clip_host_of(track, clip)?;
+            let key = crate::plugin_key_at(&session.project, track, device)?;
+            let content = session.project.content(clip.content)?;
+            let source = content.lanes.iter().find_map(|l| match &l.data {
+                suhina_model::LaneData::Audio(region) => Some(region.pool_key().into_owned()),
+                suhina_model::LaneData::Notes(_) => None,
+            })?;
+            Some((key, clip.content, source))
+        })
+    } else {
+        None
+    };
+    let p = &mut session.project;
     let to_lane = match p.arrangement.lanes.iter().position(|l| l.track == Some(to)) {
         Some(lane) => lane,
         None => {
@@ -2086,6 +2195,14 @@ fn move_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     if to != track && clip.color.is_none() {
         clip.color = keep;
     }
+    if moving {
+        if keep_edits {
+            crate::ara::remap_hosts(p, to, std::slice::from_mut(&mut clip), &host_sets)?;
+        } else {
+            crate::ara::strip_edits(&mut clip);
+        }
+    }
+    let moved_content = clip.content;
     let stack = stack && !p.takes_cover(to, start, start + clip.length);
     let mut clips = std::mem::take(&mut p.arrangement.lanes.get_mut(to_lane).ok_or("the lane is missing")?.clips);
     if !stack {
@@ -2101,6 +2218,15 @@ fn move_clip(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     if let Some((from, end, lanes)) = carried {
         crate::automation_range::clear_under(session, track, from, end, &lanes)?;
         crate::automation_range::lay_under(session, to, start, &lanes, to == track)?;
+    }
+    if moving && let Some((key, content, source)) = live {
+        session.plugins.carry(
+            key,
+            to,
+            (format!("content-{}", content.0), format!("content-{}", moved_content.0)),
+            source,
+            format!("clip-{}", clip_id.0),
+        );
     }
     Ok(json!({ "clip": clip_id.0, "start": start, "track": to.0, "index": new_index }))
 }

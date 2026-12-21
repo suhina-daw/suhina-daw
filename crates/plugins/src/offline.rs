@@ -88,6 +88,38 @@ pub fn render_started(
     events: &[Event],
     tail_frames: usize,
 ) -> Result<Rendered, PluginError> {
+    render_with_progress(plugin, audio, input, events, tail_frames, BLOCK_FRAMES, |_| {})
+}
+
+/// As render_started, with the caller's transport block size and completed frames.
+pub fn render_with_progress(
+    plugin: &mut Plugin,
+    audio: &mut crate::PluginAudio,
+    input: &[f32],
+    events: &[Event],
+    tail_frames: usize,
+    block_frames: u32,
+    mut progress: impl FnMut(u8),
+) -> Result<Rendered, PluginError> {
+    render_cancellable(plugin, audio, input, events, tail_frames, block_frames, |n| {
+        progress(n);
+        true
+    })
+}
+
+/// Returning false from the callback discards the incomplete output.
+pub fn render_cancellable(
+    plugin: &mut Plugin,
+    audio: &mut crate::PluginAudio,
+    input: &[f32],
+    events: &[Event],
+    tail_frames: usize,
+    block_frames: u32,
+    mut progress: impl FnMut(u8) -> bool,
+) -> Result<Rendered, PluginError> {
+    if block_frames == 0 || block_frames > plugin.launch.max_frames {
+        return Err(PluginError::Protocol("invalid offline block size".into()));
+    }
     // A host that cannot confirm it would miss the blocks too, which the render reports.
     let latency = plugin.settle_latency().unwrap_or_else(|| plugin.latency());
     // A sample rate that is no number gives a limit of 0 frames.
@@ -107,7 +139,7 @@ pub fn render_started(
             "the render would be {total} frames; the limit is {most} frames ({MAX_RENDER_SECONDS} seconds)"
         )));
     }
-    let block = BLOCK_FRAMES as usize;
+    let block = block_frames as usize;
     // A link started as a project's plug-ins are carries a key (silence here) in its third and
     // fourth channels: the stereo sound goes in the first two, and comes back from them.
     let channels = (audio.channels() as usize).max(2);
@@ -175,6 +207,9 @@ pub fn render_started(
             }
         }
         frame += frames;
+        if !progress((frame.saturating_mul(100) / total) as u8) {
+            return Err(PluginError::Protocol("offline render cancelled".into()));
+        }
     }
     let skip = (latency as usize * 2).min(output.len());
     let mut samples = output.split_off(skip);

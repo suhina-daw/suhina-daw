@@ -73,7 +73,7 @@ enum LayoutSource {
 }
 
 /// The built-in effects, instruments and MIDI effects, in the order a device browser lists them.
-pub const ENTRIES: [Entry; 18] = [
+pub const ENTRIES: [Entry; 19] = [
     Entry {
         info: &suhina_device_instrument::INFO,
         make: |rate| boxed(suhina_device_instrument::Instrument::with_rate(rate)),
@@ -84,6 +84,12 @@ pub const ENTRIES: [Entry; 18] = [
         info: &suhina_device_fm_synth::INFO,
         make: |rate| boxed(suhina_device_fm_synth::FmSynth::with_rate(rate)),
         layout: LayoutSource::Json(include_str!("../../../devices/fm-synth/panel.json")),
+        file: None,
+    },
+    Entry {
+        info: &suhina_device_subtractive::INFO,
+        make: |rate| boxed(suhina_device_subtractive::Subtractive::with_rate(rate)),
+        layout: LayoutSource::Rust(suhina_device_subtractive::layout),
         file: None,
     },
     Entry {
@@ -259,10 +265,6 @@ struct DialPlan {
 /// A page dial's place in its panel: its top, height and left, with its index in the plan.
 type PlacedDial = (f32, f32, f32, usize);
 
-/// One row of page dials: its top, its first control's height, and each control's left with its
-/// index in the plan.
-type DialRow = (f32, f32, Vec<(f32, usize)>);
-
 /// One native dial control, with what a reading needs from it.
 struct DialControl {
     id: &'static str,
@@ -356,13 +358,16 @@ pub fn layout(id: &str) -> Option<&'static Result<Layout, DeviceSdkError>> {
     LAYOUTS.get(id)
 }
 
-/// A built-in device's dials as parameter ids, in its compact panel's reading order: the
-/// `Knob` and `Dial` controls bound to a continuous or whole-number parameter, left to right
-/// and top to bottom, then every continuous or whole-number parameter the panel does not place,
-/// in parameter order (the panel's own `panel.page` and `panel.op` are not dials). A device with
-/// no custom panel follows its parameter order alone. The
-/// selection reading gives this to a controller, so its knobs follow the panel's layout, not the
-/// parameter order. Worked out once per id while Suhina runs, beside the cached layout.
+/// A built-in device's dials as parameter ids, in its panel's reading order: the compact panel's
+/// `Knob` and `Dial` controls bound to a continuous or whole-number parameter, left to right and
+/// top to bottom, then every continuous or whole-number parameter the panel does not place, in
+/// parameter order (the panel's own `panel.page` and `panel.op` are not dials). For Subtractive
+/// the unplaced parameters are instead taken from its expanded panel: the remaining dial and
+/// numeric controls in its ten quadrants (five columns by two rows), top row left to right then
+/// bottom row left to right, row-major inside each quadrant, in one fixed order. A device with no
+/// layout follows its parameter order alone. The selection reading gives this to a controller, so
+/// its knobs follow the panel's layout, not the parameter order. Worked out once per id while
+/// Suhina runs, beside the cached layout.
 pub fn dials(id: &str) -> Vec<String> {
     dials_with(id, &[])
 }
@@ -374,6 +379,39 @@ pub fn dials(id: &str) -> Vec<String> {
 /// reading, so a page or operator change in the window moves its dials with it.
 pub fn dials_with(id: &str, values: &[(String, f64)]) -> Vec<String> {
     dials_in(&LAYOUTS, id, values)
+}
+
+/// Whether the built-in device with this id supports mapping its controller dials: a persisted
+/// order of enabled parameters edited on the device. Subtractive is the first device with it.
+pub fn parameter_map_supported(id: &str) -> bool {
+    id == suhina_device_subtractive::INFO.id
+}
+
+/// The dial-capable parameters of a built-in device, in its default panel order, for editing its
+/// parameter map. Empty for a device that does not support parameter maps.
+pub fn dial_candidates(id: &str) -> Vec<String> {
+    if parameter_map_supported(id) { dials(id) } else { Vec::new() }
+}
+
+/// Applies a persisted parameter map to a device's default `candidates`: only the mapped ids are
+/// kept, in map order, and ids outside the candidates or repeated are ignored.
+pub fn mapped_dials(candidates: &[String], map: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    map.iter()
+        .filter(|id| candidates.iter().any(|candidate| candidate == *id) && seen.insert(id.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// [`dials_with`] with a device's persisted parameter map, when it has one: the mapped enabled
+/// parameters in their map order, limited to the device's dial candidates. Devices without a map
+/// (or that do not support one) keep the panel's own order.
+pub fn dials_with_map(id: &str, values: &[(String, f64)], map: Option<&[String]>) -> Vec<String> {
+    let dials = dials_with(id, values);
+    match map.filter(|_| parameter_map_supported(id)) {
+        Some(map) => mapped_dials(&dials, map),
+        None => dials,
+    }
 }
 
 /// [`dials_with`] against a cache: a test passes its own, so the parse and compute counters
@@ -433,8 +471,44 @@ fn dials_in(cache: &LayoutCache, id: &str, values: &[(String, f64)]) -> Vec<Stri
     dials
 }
 
-/// The plan `entry`'s panel gives a reading: its native dials, the page's in reading order, and
-/// the continuous parameters it does not place, in parameter order ([`dials`]).
+/// Whether `entry` takes its controller dials beyond the compact panel from the expanded panel's
+/// leftover controls, quadrant by quadrant (row-major inside each). Subtractive is the first
+/// device to use this order; the other built-ins keep their compact dials followed by unplaced
+/// parameters in parameter order.
+fn expanded_dial_order(entry: &'static Entry) -> bool {
+    entry.info.id == "subtractive"
+}
+
+/// Orders `placed` controls row-major across one canvas: top to bottom, then left to right within
+/// a row. A row is the controls whose tops lie within the height of its first, so a short field
+/// beside a tall dial is read with it.
+fn row_major<T>(mut placed: Vec<(f32, f32, f32, T)>) -> Vec<T> {
+    struct Row<T> {
+        top: f32,
+        height: f32,
+        cells: Vec<(f32, T)>,
+    }
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.total_cmp(&b.2)));
+    let mut rows: Vec<Row<T>> = Vec::new();
+    for (top, height, left, item) in placed {
+        match rows.last_mut() {
+            Some(row) if top - row.top <= row.height => row.cells.push((left, item)),
+            _ => rows.push(Row { top, height, cells: vec![(left, item)] }),
+        }
+    }
+    let mut out = Vec::new();
+    for mut row in rows {
+        row.cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, item) in row.cells {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// The plan `entry`'s panel gives a reading: its native dials, the page's in reading order, then
+/// Subtractive's expanded leftover controls in row-major order, and any continuous parameters not
+/// placed, in parameter order ([`dials`]).
 fn dial_plan(cache: &LayoutCache, entry: &'static Entry) -> DialPlan {
     let info = entry.info;
     let params = info.params.iter().map(|param| (param.id.as_ref(), param)).collect();
@@ -456,36 +530,73 @@ fn dial_plan(cache: &LayoutCache, entry: &'static Entry) -> DialPlan {
             if !matches!(param.kind, ParamKind::Continuous(_) | ParamKind::Integer) {
                 continue;
             }
+            let mut visible_when = control.visible_when.clone();
+            if expanded_dial_order(entry)
+                && let Some(condition) = &visible_when
+            {
+                // Subtractive's compact controls show only the active rate-mode field by default;
+                // keep only the default-visible one here and leave the others to the expanded
+                // panel's fixed quadrant order, so this device's dials never reorder with a mode.
+                let defaults =
+                    |id: &str, _: bool, _: bool| info.params.iter().find(|p| p.id == id).map_or(0.0, |p| p.default);
+                if condition.evaluate(&defaults) <= 0.0 {
+                    continue;
+                }
+                visible_when = None;
+            }
             // A control whose visibility reads the page or the operator is the page's own; one
             // that stays on every page (the LFO, filter, Spread and Volume dials) follows it.
-            let page_only = control.visible_when.as_ref().is_some_and(reads_panel_state);
+            let page_only = visible_when.as_ref().is_some_and(reads_panel_state);
             if page_only {
                 page.push((control.bounds[1], control.bounds[3], control.bounds[0], controls.len()));
             }
-            controls.push(DialControl {
-                id: param.id.as_ref(),
-                visible_when: control.visible_when.clone(),
-                page_rank: None,
-            });
+            controls.push(DialControl { id: param.id.as_ref(), visible_when, page_rank: None });
         }
     }
-    // The page's dials read left to right and top to bottom; a row is the controls whose tops lie
-    // within the height of its first, so a small dial beside a tall one is read with it.
-    page.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.total_cmp(&b.2)));
-    let mut rows: Vec<DialRow> = Vec::new();
-    for (top, height, x, index) in page {
-        match rows.last_mut() {
-            Some((row_top, row_height, row)) if top - *row_top <= *row_height => row.push((x, index)),
-            _ => rows.push((top, height, vec![(x, index)])),
+    // The page's dials read left to right and top to bottom.
+    for (rank, index) in row_major(page).into_iter().enumerate() {
+        if let Some(control) = controls.get_mut(index) {
+            control.page_rank = Some(rank);
         }
     }
-    let mut rank = 0;
-    for (_, _, mut row) in rows {
-        row.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, index) in row {
-            if let Some(control) = controls.get_mut(index) {
-                control.page_rank = Some(rank);
-                rank += 1;
+    if expanded_dial_order(entry)
+        && let Some(Ok(layout)) = cache.get(&info.id)
+        && let Some(expanded) = &layout.expanded
+    {
+        let mut seen: HashSet<&str> = controls.iter().map(|control| control.id).collect();
+        // Subtractive's expanded panel is ten quadrants: five sections across each of two rows.
+        // Keep every quadrant together before moving to the next.
+        let cell_width = (expanded.size[0] / 5.0).max(1.0);
+        let cell_height = (expanded.size[1] / 2.0).max(1.0);
+        let mut quadrants: [Vec<(f32, f32, f32, &'static str)>; 10] = std::array::from_fn(|_| Vec::new());
+        for control in &expanded.controls {
+            if !matches!(
+                control.widget,
+                Some(Widget::Knob { .. } | Widget::Dial { .. } | Widget::Number { .. } | Widget::Stepper { .. })
+            ) {
+                continue;
+            }
+            let Some(id) = control.x.as_ref().or(control.y.as_ref()).map(|binding| binding.parameter.as_str()) else {
+                continue;
+            };
+            let Some(param) = info.params.iter().find(|p| p.id == id) else { continue };
+            if !matches!(param.kind, ParamKind::Continuous(_) | ParamKind::Integer) {
+                continue;
+            }
+            if !seen.insert(param.id.as_ref()) {
+                continue;
+            }
+            let [x, y, w, h] = control.bounds;
+            let column = ((x + w * 0.5) / cell_width).floor().clamp(0.0, 4.0) as usize;
+            let row = ((y + h * 0.5) / cell_height).floor().clamp(0.0, 1.0) as usize;
+            if let Some(quadrant) = quadrants.get_mut(row * 5 + column) {
+                quadrant.push((y, h, x, param.id.as_ref()));
+            }
+        }
+        // The expanded leftovers keep one fixed order regardless of the mode fields they show.
+        for quadrant in quadrants {
+            for id in row_major(quadrant) {
+                controls.push(DialControl { id, visible_when: None, page_rank: None });
             }
         }
     }
@@ -1049,6 +1160,17 @@ const STOCK_FILES: &[(&str, &str)] = &[
     ("fm-synth/struck-fm-keys", include_str!("../../../presets/fm-synth/Struck FM Keys.fm-synth.preset.suhina")),
     ("fm-synth/wide-trance-pad", include_str!("../../../presets/fm-synth/Wide Trance Pad.fm-synth.preset.suhina")),
     ("fm-synth/slow-warm-pad", include_str!("../../../presets/fm-synth/Slow Warm Pad.fm-synth.preset.suhina")),
+    ("subtractive/warm-poly-pad", include_str!("../../../presets/subtractive/Warm Poly Pad.subtractive.preset.suhina")),
+    ("subtractive/round-bass", include_str!("../../../presets/subtractive/Round Bass.subtractive.preset.suhina")),
+    ("subtractive/glass-keys", include_str!("../../../presets/subtractive/Glass Keys.subtractive.preset.suhina")),
+    (
+        "subtractive/wide-unison-lead",
+        include_str!("../../../presets/subtractive/Wide Unison Lead.subtractive.preset.suhina"),
+    ),
+    (
+        "subtractive/crisp-stereo-pluck",
+        include_str!("../../../presets/subtractive/Crisp Stereo Pluck.subtractive.preset.suhina"),
+    ),
     (
         "nam-amp-modeler/bright-clean",
         include_str!("../../../presets/nam-amp-modeler/Bright Clean.nam-amp-modeler.preset.suhina"),
@@ -1210,6 +1332,25 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
     Ok((Preset { device: &info.id, name: name.to_string(), params, file }, tags))
 }
 
+/// Checks and trims a preset's name, which is also its file's: the characters a Windows file
+/// name refuses and the reserved device names are refused here, where the message says why — at
+/// the write they would fail only as a file the filesystem would not take
+/// ([ADR 0014] › 5, the review). A drum kit preset names its file the same way.
+pub fn check_preset_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a preset has a name".into());
+    }
+    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.trim_matches('.') != name
+        || name.chars().any(char::is_control)
+        || name.split('.').next().is_some_and(|stem| RESERVED_FILE_NAMES.contains(&stem.to_ascii_uppercase().as_str()))
+    {
+        return Err(format!("{name:?} is not a preset file's name"));
+    }
+    Ok(name)
+}
+
 /// Writes `device`'s values as a preset file's JSON: one name, the file its device selects (for a
 /// device that runs one, [`ADR 0036`] › **A preset may name a file**) and every declared
 /// parameter with the given value. The tags come from the device's presets alone; a saved preset
@@ -1222,20 +1363,7 @@ pub fn write_preset_file(
 ) -> Result<Vec<u8>, String> {
     let info =
         info(device).ok_or_else(|| format!("no built-in effect or instrument {device:?}; device.list lists them"))?;
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("a preset has a name".into());
-    }
-    // The name is the file's stem: the characters a Windows file name refuses and the reserved
-    // device names are refused here, where the message says why — at the write they would fail
-    // only as a file the filesystem would not take ([ADR 0014] › 5, the review).
-    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        || name.trim_matches('.') != name
-        || name.chars().any(char::is_control)
-        || name.split('.').next().is_some_and(|stem| RESERVED_FILE_NAMES.contains(&stem.to_ascii_uppercase().as_str()))
-    {
-        return Err(format!("{name:?} is not a preset file's name"));
-    }
+    let name = check_preset_name(name)?;
     // A shipped file's key is the running device's own (load_builtin_file refuses another), and
     // a device that runs no file names none at all. The file a preset carries is a shipped key
     // or a library-relative path ([ADR 0014] › Amendment, the review): a state naming a file

@@ -106,6 +106,7 @@ fn what_follows_a_command_reads_parameters_it_takes() {
                     spec.id
                 )
             }
+            After::Recent(Recent::Kit) => assert_eq!(spec.id, "device.addDrumKit"),
             After::Recent(Recent::SdFile) => assert!(takes(spec, "path"), "{}", spec.id),
             After::Recent(Recent::Plugin) => assert!(takes(spec, "plugin"), "{}", spec.id),
         }

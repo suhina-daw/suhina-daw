@@ -780,6 +780,12 @@ impl Vst3Plugin {
         let audio_names: Vec<String> = classes.iter().map(|(_, info)| info.name.clone()).collect();
         let may_edit_clips = suhina_plugins::scan::may_edit_clips(&name, &audio_names, &module.ara_classes());
 
+        // A saved clip host or an explicit command may request a document even when
+        // this class is no longer offered. A shell must identify the exact processor.
+        if ara.is_some() && audio_names.len() > 1 && !may_edit_clips {
+            return Err(format!("{name} has no matching ARA factory in this VST3 module"));
+        }
+
         let component = module.create::<IComponent>(&cid).ok_or("could not make the plug-in's component")?;
         let host = ComWrapper::new(HostApplication);
         let pending = ParamQueue::default();
@@ -1287,6 +1293,10 @@ impl Vst3Plugin {
             watch.song_samples.load(Ordering::Relaxed) as f64 / rate,
             peak
         );
+    }
+
+    pub(crate) fn take_ara_changed(&self) -> bool {
+        self.ara.as_ref().is_some_and(|ara| ara.take_changed())
     }
 
     /// How far the analysis of a bound ARA document's track has come, when it changed.
