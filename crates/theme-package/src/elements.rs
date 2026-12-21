@@ -111,6 +111,7 @@ pub const TOOLBAR_MODULES: &[&str] = &[
     "browser",
     "tempo",
     "signature",
+    "scale",
     "keys",
     "grid",
     "count-in",

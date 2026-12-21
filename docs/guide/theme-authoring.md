@@ -3,7 +3,7 @@ description: Guide for people and AI assistants writing or editing a Suhina them
 read_when: write a theme, edit a theme, theme author guide, theme.css, theme package, theme folder files, color tokens, quick controls, variants, AI theme edits
 type: howto
 status: current
-last_verified: 2026-12-16
+last_verified: 2026-12-21
 covers:
   - crates/ui/src/kit/theme.rs
 ---
@@ -642,7 +642,7 @@ view and takes the pointer there, for example a browser floating over the left o
 `arrangement { track-headers: left; }` (or `right`) puts the Arrangement view's track
 headers on that side while the user's **Track headers** setting is *Theme*, its default. A user
 who chose Left or Right keeps their side.
-The toolbar exposes `browser`, `tempo`, `signature`, `grid`, `count-in`, `transport`,
+The toolbar exposes `browser`, `tempo`, `signature`, `scale`, `grid`, `count-in`, `transport`,
 `position`, `metronome`, `mapping`, `performance`, `views`, `agents` module ids.
 Device SDK controls are elements such as `device-panel`, `knob`, `button` and
 `device-control`. Stable named track/clip/slot/scene scopes also exist.
@@ -681,7 +681,7 @@ control is dragged or shows the arrow of the drag's direction; `auto` keeps the 
 
 | Area (ancestor) | Parts (element or id) |
 |---|---|
-| Toolbar `toolbar` | `toolbar-module`, modules `#browser`, `#tempo`, `#position`, `#signature`, `#grid`, `#count-in`, `#metronome`, `#views`, `#performance`, `#mapping`, `#agents`; `#control-play`, `#control-stop`, `#control-record`, `#control-metronome-toggle`, `#control-browser-toggle` |
+| Toolbar `toolbar` | `toolbar-module`, modules `#browser`, `#tempo`, `#position`, `#signature`, `#scale`, `#grid`, `#count-in`, `#metronome`, `#views`, `#performance`, `#mapping`, `#agents`; `#control-play`, `#control-stop`, `#control-record`, `#control-metronome-toggle`, `#control-browser-toggle` |
 | Arrangement header `arrangement track-header` | `track-name`, `track-number`, `#control-track-on`, `#control-solo`, `#control-cue`, `#control-arm`, `#control-automation`, `#control-monitor`, `fold`, `#arrangement-volume`, `#arrangement-pan`, `send`, `value-fill`, `value-handle` |
 | Timeline `arrangement` | `ruler`, `ruler-number`, `ruler-tick`, `tempo-mark`, `loop-region`, `loop-line`, `marker`, `playhead`, `start-marker`, `grid-line`, `time-selection`, `marquee`, `track-lane`, `clip`, `clip-name`, `clip-waveform`, `clip-notes`, `clip-gain`, `clip-fade`, `clip-fade-handle`, `clip-envelope`, `take-header`, `automation-header`, `automation-lane`, `automation-line`, `automation-point`, `automation-pin`, `arrangement-tool`, `#control-add-midi-track`, `#control-add-audio-track`, `#control-add-return-track` |
 | Launcher and mixer `session`, `mixer` | `track-column`, `slot`, `slot-mark`, `slot-record`, `scene`, `scene-column`, `mapping-overlay`, `frozen`, `#mixer-volume`, `#mixer-pan`, `pan-center`, `#mixer-send-N`, `fader`, `fader-cap`, `fader-rail`, `fader-scale`, `meter`, `meter-level`, `meter-clip`, `device-list`, `device-row`, `scroll-bar`, `#mixer-divider`, `#mixer-splitter` |
@@ -771,7 +771,7 @@ Ids:
 
 | Id | What it is |
 |---|---|
-| `#browser`, `#tempo`, `#signature`, `#grid`, `#count-in`, `#metronome`, `#transport`, `#position`, `#views`, `#performance` (RAM and CPU), `#mapping`, `#agents` | the toolbar's areas (`toolbar-module`) |
+| `#browser`, `#tempo`, `#signature`, `#scale`, `#grid`, `#count-in`, `#metronome`, `#transport`, `#position`, `#views`, `#performance` (RAM and CPU), `#mapping`, `#agents` | the toolbar's areas (`toolbar-module`) |
 | `#control-play`, `#control-stop`, `#control-record`, `#control-browser-toggle`, `#control-metronome-toggle` | the toolbar's main buttons |
 | `#control-solo`, `#control-cue`, `#control-arm`, `#control-track-on` | a track's solo, cue, arm and on (the track number in the mixer) buttons |
 | `#arrangement-volume`, `#arrangement-pan` | a track header's volume and pan fields |

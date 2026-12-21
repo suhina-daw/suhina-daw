@@ -288,21 +288,34 @@ pub(crate) fn tap_index(tap: suhina_model::TapPoint) -> usize {
 
 /// A chain's clip hosts' buffers (#990, ADR 0033 › Amendment: several ARA plug-ins on a track):
 /// for each host, the chain's first slots in order, `env`, the gains its output takes frame by
-/// frame (its playing ARA clip's gain and fades; 1 where none plays); `sum`, the hosts' scaled
-/// outputs so far; and `bypass`, the sound of the track's other clips, which go through none of
-/// them. All interleaved stereo, a block long.
+/// frame (its playing ARA clip's gain and fades; zero elsewhere during playback); `align`, the
+/// delay that lines its output up with the other hosts' parallel outputs; `sum`, the hosts'
+/// scaled, aligned outputs so far; and `bypass`, the sound of the track's other clips, which go
+/// through none of them, delayed to the same parallel stage latency (`bypass_delay`). All
+/// interleaved stereo, a block long.
 pub(crate) struct AraHost {
     env: Vec<Vec<f32>>,
     sum: Vec<f32>,
     bypass: Vec<f32>,
+    align: Vec<Delay>,
+    bypass_delay: Delay,
+    /// The parallel stage latency, in frames: host output and bypass sound are this late.
+    latency: u32,
+    /// Each host's plug-in key and reported latency, in slot order: a graph swap keeps the
+    /// alignment delays only while this layout stays the same.
+    layout: Vec<(u64, u32)>,
 }
 
 impl AraHost {
-    fn new(hosts: usize) -> Self {
+    fn new(align: Vec<u32>, bypass_delay: usize, latency: u32, layout: Vec<(u64, u32)>) -> Self {
         Self {
-            env: (0..hosts).map(|_| vec![1.0; MAX_BLOCK * 2]).collect(),
+            env: (0..align.len()).map(|_| vec![1.0; MAX_BLOCK * 2]).collect(),
             sum: vec![0.0; MAX_BLOCK * 2],
             bypass: vec![0.0; MAX_BLOCK * 2],
+            align: align.into_iter().map(|frames| Delay::new(frames as usize)).collect(),
+            bypass_delay: Delay::new(bypass_delay),
+            latency,
+            layout,
         }
     }
 
@@ -310,17 +323,35 @@ impl AraHost {
     pub(crate) fn hosts(&self) -> usize {
         self.env.len()
     }
+
+    /// The parallel stage latency, in frames.
+    pub(crate) fn latency(&self) -> u32 {
+        self.latency
+    }
+
+    /// Takes the alignment delays of `old` when it has the same hosts, so a graph swap keeps
+    /// their buffered audio; a changed host layout or latency starts them afresh.
+    fn adopt(&mut self, old: &mut Self) {
+        if self.layout != old.layout {
+            return;
+        }
+        for (new, old) in self.align.iter_mut().zip(&mut old.align) {
+            new.adopt(old);
+        }
+        self.bypass_delay.adopt(&mut old.bypass_delay);
+    }
 }
 
 /// How many of the chain's first slots are the channel's clip hosts that play its ARA clips (#990):
-/// enabled plug-ins marked as clip hosts, leading the chain; a disabled or missing one has no slot,
-/// and its clips play as they are.
+/// plug-ins marked as clip hosts, leading the chain. A disabled host keeps its slot so the enabled
+/// hosts after it still run; [`Chain::host_slot`] leaves it out, so its clips play as they are. A
+/// missing plug-in has no slot.
 fn host_slots(devices: &[suhina_model::Device], positions: &[usize], slots: &[DeviceSlot]) -> usize {
     slots
         .iter()
         .zip(positions)
         .take_while(|(slot, position)| {
-            matches!(slot, DeviceSlot::Plugin(_)) && devices.get(**position).is_some_and(|d| d.clip_host && d.enabled)
+            matches!(slot, DeviceSlot::Plugin(_)) && devices.get(**position).is_some_and(|d| d.clip_host)
         })
         .count()
 }
@@ -331,26 +362,37 @@ fn is_host(ara: &Option<AraHost>, index: usize) -> bool {
 }
 
 /// After clip host `index` (the chain's slot `index`) has run over the block's frames `from..to`:
-/// its output, scaled by its ARA clips' gains and fades, is added to the hosts' sum, and the
-/// buffer is silent again for the next host, which renders only its own clips; after the last
-/// host the buffer is the sum with the other clips' sound added (#990). Nothing for another slot.
+/// its output, delayed by its share of the parallel hosts' latency and scaled by its ARA clips'
+/// gains and fades, is added to the hosts' sum, and the buffer is silent again for the next host,
+/// which renders only its own clips; after the last host the buffer is the sum with the other
+/// clips' sound, delayed to the same parallel latency, added (#990). Nothing for another slot.
 /// Never allocates.
 fn after_host(ara: &mut Option<AraHost>, buffer: &mut [f32], from: usize, to: usize, index: usize) {
     let Some(host) = ara else { return };
     let last = host.hosts().saturating_sub(1);
     let span = from * 2..to * 2;
-    let AraHost { env, sum, bypass } = host;
+    let AraHost { env, sum, bypass, align, bypass_delay, .. } = host;
     let (Some(out), Some(env), Some(sum), Some(bypass)) = (
         buffer.get_mut(span.clone()),
         env.get(index).and_then(|e| e.get(span.clone())),
         sum.get_mut(span.clone()),
-        bypass.get(span),
+        bypass.get_mut(span),
     ) else {
         return;
     };
-    for (((sample, gain), total), dry) in out.iter_mut().zip(env).zip(sum.iter_mut()).zip(bypass) {
+    if let Some(delay) = align.get_mut(index) {
+        delay.run(out);
+    }
+    for ((sample, gain), total) in out.iter().zip(env).zip(sum.iter_mut()) {
         *total += *sample * gain;
-        *sample = if index == last { *total + dry } else { 0.0 };
+    }
+    if index == last {
+        bypass_delay.run(bypass);
+        for ((sample, total), dry) in out.iter_mut().zip(sum.iter()).zip(bypass.iter()) {
+            *sample = *total + *dry;
+        }
+    } else {
+        out.fill(0.0);
     }
 }
 
@@ -446,6 +488,12 @@ impl Chain {
     /// Drops compensation audio left by the previous active period.
     pub(crate) fn clear_suspended_delays(&mut self) {
         self.delay.clear();
+        if let Some(host) = self.ara.as_mut() {
+            for delay in &mut host.align {
+                delay.clear();
+            }
+            host.bypass_delay.clear();
+        }
         for send in &mut self.sends {
             send.delay.clear();
         }
@@ -502,7 +550,7 @@ impl Chain {
         let mut ids = Vec::new();
         let mut device_ids = Vec::new();
         let mut params = Vec::new();
-        let mut latency = 0u32;
+        let mut latencies: Vec<u32> = Vec::new();
         let mut device_lanes = DeviceLanes::none();
         let mut factory = crate::slot_factory::SlotFactory {
             sample_rate,
@@ -518,16 +566,12 @@ impl Chain {
             let Some(built) = factory.device(stored, 0, &[position], (&mut device_lanes, slots.len())) else {
                 continue;
             };
-            let mut slot = built.slot;
-            // What the devices before it delay: its plug-ins are told the song that late.
-            set_song_delay(&mut slot, latency);
-            device_lanes.delay_slot(slots.len(), latency);
-            latency = latency.saturating_add(built.latency);
-            slots.push(slot);
+            slots.push(built.slot);
             positions.push(position);
             ids.push(built.id);
             device_ids.push(stored.id);
             params.push(built.values);
+            latencies.push(built.latency);
         }
         crate::group::number_groups(&mut slots, &positions, &channel.devices, &mut 0);
         let mut instrument = slots.iter().any(crate::group::is_instrument);
@@ -546,6 +590,7 @@ impl Chain {
             ids.insert(at, crate::midi_out::tap_identity());
             device_ids.insert(at, DeviceId::NONE);
             params.insert(at, Vec::new());
+            latencies.insert(at, 0);
             if !instrument {
                 device_lanes.insert_slot(at + 1);
                 slots.insert(at + 1, DeviceSlot::Device(Box::new(crate::midi_out::SilentInstrument)));
@@ -553,6 +598,7 @@ impl Chain {
                 ids.insert(at + 1, crate::midi_out::SILENT_INFO.id.to_string());
                 device_ids.insert(at + 1, DeviceId::NONE);
                 params.insert(at + 1, Vec::new());
+                latencies.insert(at + 1, 0);
                 instrument = true;
             }
             // Its own mute stops what it sends; a solo elsewhere does not (midi-output.md).
@@ -570,13 +616,40 @@ impl Chain {
             ids.insert(at, sine::INFO.id.to_string());
             device_ids.insert(at, DeviceId::NONE);
             params.insert(at, Vec::new());
+            latencies.insert(at, 0);
             instrument = true;
             implicit_tones = true;
         }
-        // The channel's clip host plays the ARA clips (#990): only while it is enabled and running
-        // as the first slot; otherwise the clips play as they are.
+        // The channel's clip hosts lead the chain and render their clips in parallel (#990,
+        // ADR 0033 › Amendment: several ARA plug-ins on a track). A disabled host keeps its slot
+        // so the hosts after it still run; its own clips play as they are (`host_slot`). The
+        // hosts do not delay each other's song position or add up their latencies: their
+        // outputs are aligned to the longest one, and the rest of the chain hears that parallel
+        // latency once, as does the bypass signal for clips that go past the hosts.
         let hosts = host_slots(&channel.devices, &positions, &slots);
-        let ara = (hosts > 0).then(|| AraHost::new(hosts));
+        let host_latencies: Vec<u32> = latencies.iter().take(hosts).copied().collect();
+        let host_layout: Vec<(u64, u32)> = slots
+            .iter()
+            .take(hosts)
+            .zip(&host_latencies)
+            .filter_map(|(slot, &latency)| match slot {
+                DeviceSlot::Plugin(plugin) => Some((plugin.key, latency)),
+                _ => None,
+            })
+            .collect();
+        let cap = sample_rate.saturating_mul(crate::MAX_LATENCY_SECONDS);
+        let (host_latency, host_align) = crate::group::compensation(host_latencies.iter().copied(), cap);
+        let mut latency = host_latency;
+        for (index, (slot, &slot_latency)) in slots.iter_mut().zip(&latencies).enumerate() {
+            let before = if index < hosts { 0 } else { latency };
+            set_song_delay(slot, before);
+            device_lanes.delay_slot(index, before);
+            if index >= hosts {
+                latency = latency.saturating_add(slot_latency);
+            }
+        }
+        let ara =
+            (hosts > 0).then(|| AraHost::new(host_align, host_latency.min(cap) as usize, host_latency, host_layout));
         (!slots.is_empty()).then(|| Self {
             ara,
             track,
@@ -910,11 +983,6 @@ impl Chain {
         }
         if let Some(host) = self.ara.as_mut() {
             let block = ..frames.min(MAX_BLOCK) * 2;
-            for env in &mut host.env {
-                if let Some(env) = env.get_mut(block) {
-                    env.fill(1.0);
-                }
-            }
             for buffer in [&mut host.sum, &mut host.bypass] {
                 if let Some(buffer) = buffer.get_mut(block) {
                     buffer.fill(0.0);
@@ -1261,10 +1329,20 @@ impl Chain {
     }
 
     /// The slot of the clip host that is the channel's device `device` (its index in the chain),
-    /// when it runs as one: the ARA clips that name it play through it (#990).
+    /// when it runs enabled as one: the ARA clips that name it play through it (#990). A disabled
+    /// host has no slot here, so its clips play as they are.
     pub(crate) fn host_slot(&self, device: usize) -> Option<usize> {
         let hosts = self.ara.as_ref()?.hosts();
-        self.positions.iter().take(hosts).position(|&p| p == device)
+        let slot = self.positions.iter().take(hosts).position(|&p| p == device)?;
+        match self.slots.get(slot) {
+            Some(DeviceSlot::Plugin(plugin)) if plugin.enabled => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// The parallel clip-host stage's latency in frames, 0 without clip hosts.
+    pub(crate) fn ara_stage_latency(&self) -> u32 {
+        self.ara.as_ref().map_or(0, AraHost::latency)
     }
 
     /// Adds a frame of a clip that does not play through a clip host at `frame` of the block:
@@ -1280,6 +1358,19 @@ impl Chain {
                 }
             }
             None => self.add(frame, left, right),
+        }
+    }
+
+    /// Some renderers keep playing after a clip moves to a different editor.
+    /// During playback only host_gains opens the assigned renderer for each frame.
+    /// While stopped, leave editor auditions audible.
+    pub(crate) fn prepare_host_gains(&mut self, frames: usize, running: bool) {
+        if let Some(host) = &mut self.ara {
+            for env in &mut host.env {
+                if let Some(block) = env.get_mut(..frames.min(MAX_BLOCK) * 2) {
+                    block.fill(if running { 0.0 } else { 1.0 });
+                }
+            }
         }
     }
 
@@ -2009,6 +2100,9 @@ impl Chain {
         self.scale = old.scale;
         self.mpe.adopt(&old.mpe);
         self.delay.adopt(&mut old.delay);
+        if let (Some(new), Some(old)) = (&mut self.ara, &mut old.ara) {
+            new.adopt(old);
+        }
         self.adopt_sends(old);
         true
     }
@@ -2339,6 +2433,11 @@ fn send_plugins(
     late_follower_times(slots, at);
     // A clip host runs on its own: its output is scaled and mixed before the next plug-in (#990).
     if alone {
+        // Clip hosts skip find_joined, which normally delivers the lead slot's
+        // parameter events. They still need the same events before processing.
+        if let Some(DeviceSlot::Plugin(plugin)) = slots.get_mut(at) {
+            plugin.automate(from_to.0, from_to.1);
+        }
         joined.len = 0;
     } else {
         find_joined(slots, at, from_to, joined, &mut members);
@@ -2715,6 +2814,37 @@ impl LiveVolume {
 #[cfg(test)]
 #[path = "chain_wait_tests.rs"]
 mod wait_tests;
+
+#[cfg(test)]
+mod ara_adopt_tests {
+    use super::*;
+
+    /// Alignment tails move only between the same plug-in hosts in the same slots.
+    #[test]
+    fn adopt_keeps_alignment_only_for_the_same_host_layout() {
+        let make = |layout: Vec<(u64, u32)>| AraHost::new(vec![8, 8, 0], 8, 8, layout);
+        let fill = |host: &mut AraHost| {
+            let mut sound = [1.0f32; 16];
+            host.align[0].run(&mut sound);
+        };
+        let layout = vec![(1, 0), (2, 0), (3, 8)];
+        let mut old = make(layout.clone());
+        fill(&mut old);
+        let mut same = make(layout);
+        same.adopt(&mut old);
+        let mut out = [0.0f32; 2];
+        same.align[0].run(&mut out);
+        assert_eq!(out, [1.0, 1.0], "the same host layout keeps its buffered tail");
+
+        let mut old = make(vec![(1, 0), (2, 0), (3, 8)]);
+        fill(&mut old);
+        let mut reordered = make(vec![(2, 0), (1, 0), (3, 8)]);
+        reordered.adopt(&mut old);
+        let mut out = [0.0f32; 2];
+        reordered.align[0].run(&mut out);
+        assert_eq!(out, [0.0, 0.0], "reordered hosts start their alignment afresh");
+    }
+}
 
 #[cfg(test)]
 mod live_volume_tests {

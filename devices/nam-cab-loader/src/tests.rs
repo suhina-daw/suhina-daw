@@ -239,6 +239,178 @@ fn an_ir_file_at_another_rate_is_resampled_and_convolved() {
     assert!((level - 0.25).abs() < 0.02, "level {level}");
 }
 
+/// A consistent 8-bit mono PCM WAV at `rate`, whose byte rate fits even `u32::MAX`; the reader
+/// must refuse the rate before it refuses the format.
+fn pcm8_wav(rate: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&37u32.to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&8u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.push(0);
+    bytes
+}
+
+/// A one-channel 64-bit float WAV, either plain IEEE float or WAVE_FORMATEXTENSIBLE.
+fn float64_wav(rate: u32, samples: &[f64], extensible: bool) -> Vec<u8> {
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&(if extensible { 0xfffeu16 } else { 3u16 }).to_le_bytes());
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&rate.to_le_bytes());
+    fmt.extend_from_slice(&(rate * 8).to_le_bytes());
+    fmt.extend_from_slice(&8u16.to_le_bytes());
+    fmt.extend_from_slice(&64u16.to_le_bytes());
+    if extensible {
+        fmt.extend_from_slice(&22u16.to_le_bytes());
+        fmt.extend_from_slice(&64u16.to_le_bytes());
+        fmt.extend_from_slice(&4u32.to_le_bytes());
+        fmt.extend_from_slice(&[
+            0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+        ]);
+    }
+    let data_len = (samples.len() * 8) as u32;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(4 + 8 + fmt.len() as u32 + 8 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&fmt);
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn a_64_bit_float_ir_decodes_for_both_float_headers() {
+    for extensible in [false, true] {
+        let wav = float64_wav(48_000, &[0.5, -0.25, 0.125, 0.0], extensible);
+        let ir = super::ir::read_bytes(&wav, 48_000).expect("the 64-bit float IR reads");
+        assert_eq!(ir.sample_rate, 48_000);
+        assert_eq!(ir.frames(), 4, "extensible {extensible}");
+        assert_eq!(ir.side(0), &[0.5, -0.25, 0.125, 0.0], "extensible {extensible}");
+    }
+}
+
+#[test]
+fn a_malformed_64_bit_float_ir_is_refused() {
+    for extensible in [false, true] {
+        let fmt_len = if extensible { 40u32 } else { 16 };
+        // A data chunk outside the declared RIFF container.
+        let mut wav = float64_wav(48_000, &[0.5, -0.25], extensible);
+        wav[4..8].copy_from_slice(&(12 + fmt_len).to_le_bytes());
+        let error = super::ir::read_bytes(&wav, 48_000).expect_err("data outside the container is refused");
+        assert!(error.contains("missing data"), "extensible {extensible}: {error}");
+
+        // A float64 fmt chunk without a data chunk.
+        let mut wav = float64_wav(48_000, &[], extensible);
+        wav.truncate((20 + fmt_len) as usize);
+        wav[4..8].copy_from_slice(&(12 + fmt_len).to_le_bytes());
+        let error = super::ir::read_bytes(&wav, 48_000).expect_err("missing data is refused");
+        assert!(error.contains("missing data"), "extensible {extensible}: {error}");
+    }
+
+    // A data chunk that claims more bytes than the container holds.
+    let mut wav = float64_wav(48_000, &[0.5], false);
+    wav[40..44].copy_from_slice(&16u32.to_le_bytes());
+    wav[4..8].copy_from_slice(&(36u32 + 16).to_le_bytes());
+    assert!(super::ir::read_bytes(&wav, 48_000).is_err());
+
+    // A block alignment that does not match 64-bit mono samples.
+    let mut wav = float64_wav(48_000, &[0.5], false);
+    wav[32..34].copy_from_slice(&4u16.to_le_bytes());
+    assert!(super::ir::read_bytes(&wav, 48_000).is_err());
+
+    // Out-of-range rates and channel counts on the 64-bit path.
+    for rate in [0u32, 7_999, 384_001] {
+        let error = super::ir::read_bytes(&float64_wav(rate, &[0.5], false), 48_000).expect_err("bad rate refused");
+        assert!(error.contains("sample rate"), "rate {rate}: {error}");
+    }
+    for (channels, block_align) in [(0u16, 0u16), (3u16, 24u16)] {
+        let mut wav = float64_wav(48_000, &[0.5], false);
+        wav[22..24].copy_from_slice(&channels.to_le_bytes());
+        wav[32..34].copy_from_slice(&block_align.to_le_bytes());
+        wav[28..32].copy_from_slice(&(48_000u32 * u32::from(block_align)).to_le_bytes());
+        let error = super::ir::read_bytes(&wav, 48_000).expect_err("bad channels refused");
+        assert!(error.contains("channels"), "channels {channels}: {error}");
+    }
+    for rate in [8_000u32, 384_000] {
+        assert!(super::ir::read_bytes(&float64_wav(rate, &[0.5], false), rate).is_ok(), "rate {rate}");
+    }
+
+    // More frames than the convolver holds.
+    let long = vec![0.0f64; suhina_dsp::convolver::MAX_FRAMES + 1];
+    let error = super::ir::read_bytes(&float64_wav(48_000, &long, false), 48_000).expect_err("too long refused");
+    assert!(error.contains("frames"), "{error}");
+}
+
+#[test]
+fn a_mismatched_ir_is_resampled_when_the_loader_is_made_or_prepared() {
+    let mut data = vec![0.0f32; 441];
+    data[440] = 1.0;
+    let ir = Ir::from_interleaved(1, 441, 44_100, &data);
+    let mut direct = CabLoader::with_ir(ir.clone(), 48_000.0).expect("made at 48 kHz");
+    direct.set_param(param::HP, 0.0);
+    let mut moved = CabLoader::with_ir(ir, 44_100.0).expect("made at 44.1 kHz");
+    moved.set_param(param::HP, 0.0);
+    moved.prepare(SR).expect("prepared at 48 kHz");
+    for (name, l) in [("made at 48 kHz", &mut direct), ("prepared at 48 kHz", &mut moved)] {
+        let mut s = vec![0.0f32; 2 * 1_400];
+        s[2 * 20] = 1.0;
+        s[2 * 20 + 1] = 1.0;
+        l.process(&ProcessContext::default(), &mut s);
+        let peak = (0..1_400).max_by(|&a, &b| frames(&s)[a][0].abs().total_cmp(&frames(&s)[b][0].abs())).unwrap_or(0);
+        let want = D + 20 + 479;
+        assert!(peak.abs_diff(want) <= 1, "{name}: peak at {peak}, wanted {want}");
+        assert!(frames(&s)[peak][0].abs() > 0.3, "{name}: peak {}", frames(&s)[peak][0]);
+    }
+}
+
+#[test]
+fn an_ir_with_an_unsupported_rate_or_channel_count_is_refused() {
+    for rate in [0u32, 1, 7_999, 384_001, u32::MAX] {
+        let wav = pcm8_wav(rate);
+        let error = super::ir::read_bytes(&wav, 48_000).expect_err("a bad rate is refused");
+        assert!(error.contains("sample rate"), "rate {rate}: {error}");
+    }
+    // A supported boundary rate passes Hound and the loader's rate guard, then fails on
+    // the fixture's 8-bit format rather than on its rate.
+    let boundary = super::ir::read_bytes(&pcm8_wav(8_000), 48_000).expect_err("8-bit is unsupported");
+    assert!(boundary.contains("wav format"), "{boundary}");
+    // A tiny header declaring many channels and frames must be refused before it allocates
+    // samples from those header fields.
+    const CHANNELS: u16 = 4_096;
+    const FRAMES: u32 = 60_000;
+    let data_len = FRAMES * u32::from(CHANNELS) * 2;
+    let mut header = Vec::new();
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&(36u32.wrapping_add(data_len)).to_le_bytes());
+    header.extend_from_slice(b"WAVE");
+    header.extend_from_slice(b"fmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&CHANNELS.to_le_bytes());
+    header.extend_from_slice(&48_000u32.to_le_bytes());
+    header.extend_from_slice(&(48_000u32 * u32::from(CHANNELS) * 2).to_le_bytes());
+    header.extend_from_slice(&(CHANNELS * 2).to_le_bytes());
+    header.extend_from_slice(&16u16.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&data_len.to_le_bytes());
+    assert!(super::ir::read_bytes(&header, 48_000).is_err());
+}
+
 #[test]
 fn the_odd_trailing_sample_is_left_alone() {
     let mut l = loader(None, &[]);

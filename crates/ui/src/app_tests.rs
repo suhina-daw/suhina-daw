@@ -1263,7 +1263,15 @@ fn settings_over_an_embedded_editor_hides_it_until_settings_closes() {
         .with_size(Vec2::new(1280.0, 800.0))
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
     harness.run();
-    let placement = suhina_plugins::Placement { x: 10, y: 20, clip_x: 0, clip_y: 0, clip_width: 300, clip_height: 200 };
+    let placement = suhina_plugins::Placement {
+        x: 10,
+        y: 20,
+        clip_x: 0,
+        clip_y: 0,
+        clip_width: 300,
+        clip_height: 200,
+        menus: [[0; 4]; 4],
+    };
     let places = [detail_view::EditorPlace { track: TrackId(1), device: 0, placement, fit: None }];
     assert_eq!(harness.state().editors_shown(&places), &places[..], "nothing over the window");
 
@@ -3236,6 +3244,91 @@ fn the_clip_editor_and_move_prompt_follow_the_assigned_hosts() {
     assert_eq!(app.ara_clips_leaving(&mixed).as_deref(), Some("Tune, Pitch"));
 }
 
+/// Editor bookkeeping keeps the device id where a host may move in the chain: the stage stays
+/// on its plug-in when an earlier host is removed, and its current index resolves from the id.
+#[test]
+fn ara_editor_bookkeeping_keeps_the_device_id_when_a_host_moves() {
+    use suhina_engine::model::*;
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build();
+    let channel = project.tracks[0].channel.unwrap();
+    for name in ["Tune", "Pitch"] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: name.into() });
+        host.clip_host = true;
+        project.channels.iter_mut().find(|c| c.id == channel).unwrap().devices.push(host);
+    }
+    project.assign_ids().unwrap();
+    let pitch = project.channels.iter().find(|c| c.id == channel).unwrap().devices[1].id;
+    let clip = project.arrangement.lanes[0].clips[0].id;
+    project.arrangement.lanes[0].clips[0].ara = Some(pitch);
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    let project_id = app.projects.active().unwrap();
+    app.focus_ara_stage(TrackId(1), clip, 1);
+    assert_eq!(app.ara_stage, Some((project_id, TrackId(1), clip, pitch)));
+    app.projects.session_mut(None).unwrap().execute("device.remove", &json!({"track": 1, "device": 0})).unwrap();
+    let session = app.session().unwrap();
+    assert_eq!(detail_area::device_index_of(session, TrackId(1), pitch), Some(0));
+    assert_eq!(detail_area::device_id_at(session, TrackId(1), 0), Some(pitch));
+    assert_eq!(app.ara_stage, Some((project_id, TrackId(1), clip, pitch)), "the stage follows the stable id");
+}
+
+/// An audio clip's menu keys its ARA editor by its spec, even when the device has been renamed:
+/// the timeline carries both the shown device name and the assigned plug-in's spec.
+#[test]
+fn a_clip_carries_its_assigned_ara_spec_beside_a_renamed_host_name() {
+    use suhina_engine::model::*;
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build();
+    let channel = project.tracks[0].channel.unwrap();
+    let mut host = Device::new("My Tune", DeviceKind::Vst3 { id: "00112233445566778899AABBCCDDEEFF".into() });
+    host.clip_host = true;
+    project.channels.iter_mut().find(|c| c.id == channel).unwrap().devices.push(host);
+    project.assign_ids().unwrap();
+    let host = project.channels.iter().find(|c| c.id == channel).unwrap().devices[0].id;
+    let clip = project.arrangement.lanes[0].clips[0].id;
+    project.arrangement.lanes[0].clips[0].ara = Some(host);
+    let info = PluginInfo {
+        path: std::path::PathBuf::from("Tune.vst3"),
+        id: "00112233445566778899AABBCCDDEEFF".into(),
+        name: "Tune".into(),
+        vendor: "Vendor".into(),
+        version: "1".into(),
+        features: vec!["Fx".into()],
+        replaces: Vec::new(),
+        ara: true,
+    };
+    let mut catalog = Catalog::new();
+    catalog.insert(info.path.clone(), vec![info.clone()]);
+    let dir = std::env::temp_dir().join(format!("suhina-ui-ara-spec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("plugin-catalog.json"), catalog.to_json()).unwrap();
+    let library = suhina_plugins::library::Library::new(Some(settings), std::path::PathBuf::from("no-such-host"));
+    let mut app = App::with_library(library);
+    app.set_session(Session::new(project), &[]);
+    app.shown = View::Arrangement;
+    app.detail_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let lane = harness.state().timeline.as_ref().unwrap().2.lanes.iter().find(|l| l.track == TrackId(1)).unwrap();
+    let shown = lane.clips.iter().find(|c| c.id == clip).unwrap();
+    assert_eq!(shown.ara.as_deref(), Some("My Tune"));
+    assert_eq!(shown.ara_spec.as_deref(), Some(info.spec().as_str()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_sample_dropped_on_a_drum_kit_pad_fills_its_sampler() {
     use crate::interaction::drop::DropTarget;
@@ -4252,4 +4345,140 @@ fn dragging_a_pad_switches_banks_and_drops_there() {
     harness.state_mut().run(&Action::new("edit.undo", json!({})));
     harness.run();
     assert_eq!(harness.state().session().unwrap().project(), &before);
+}
+
+/// Choosing an existing clip host on the track for a clip that plays through another host
+/// rebinds the clip to it, instead of navigating to another clip that already uses it.
+#[test]
+fn choosing_an_existing_host_rebinds_the_clip() {
+    use suhina_engine::model::*;
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+        .build();
+    let channel = project.tracks[0].channel.unwrap();
+    let tune_id = "00112233445566778899AABBCCDDEEFF";
+    let pitch_id = "FFEEDDCCBBAA99887766554433221100";
+    for (name, id) in [("Tune", tune_id), ("Pitch", pitch_id)] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: id.into() });
+        host.clip_host = true;
+        project.channel_mut(channel).unwrap().devices.push(host);
+    }
+    project.assign_ids().unwrap();
+    let tune = project.channel_of_track(TrackId(1)).unwrap().devices[0].id;
+    let pitch = project.channel_of_track(TrackId(1)).unwrap().devices[1].id;
+    let clips = &mut project.arrangement.lanes[0].clips;
+    clips[0].ara = Some(tune);
+    clips[1].ara = Some(pitch);
+    let (a, b) = (clips[0].id, clips[1].id);
+    let info = |name: &str, id: &str| PluginInfo {
+        path: format!("{name}.vst3").into(),
+        id: id.into(),
+        name: name.into(),
+        vendor: "Vendor".into(),
+        version: "1".into(),
+        features: vec!["Fx".into()],
+        replaces: Vec::new(),
+        ara: true,
+    };
+    let tune_info = info("Tune", tune_id);
+    let pitch_info = info("Pitch", pitch_id);
+    let pitch_spec = pitch_info.spec();
+    let mut catalog = Catalog::new();
+    for info in [tune_info, pitch_info] {
+        catalog.insert(info.path.clone(), vec![info]);
+    }
+    let mut session = Session::new(project);
+    session.rack_mut().set_env(std::sync::Arc::new(suhina_session::PluginEnv::new(catalog, "no-such-host".into())));
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.shown = View::Arrangement;
+    app.arrangement.select_clip(TrackId(1), a);
+    assert!(app.window_action(&Action::new("view.araEditor", json!({"track": 1, "clip": a.0, "plugin": pitch_spec}),)));
+    let clip = app.session().unwrap().project().clip(a).unwrap();
+    assert_eq!(clip.ara, Some(pitch), "clip A now plays through the chosen existing host");
+    assert_eq!(app.session().unwrap().project().clip(b).unwrap().ara, Some(pitch));
+}
+
+/// Missing editor reports are not treated as an open editor, and a hidden editor is not left in
+/// the speculative cache's target when the detail area switches to Devices.
+#[test]
+fn a_missing_report_does_not_claim_the_editor_was_open_and_hides_the_cache_target() {
+    use suhina_engine::model::*;
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build();
+    let channel = project.tracks[0].channel.unwrap();
+    let mut host = Device::new("Tune", DeviceKind::Vst3 { id: "Tune".into() });
+    host.clip_host = true;
+    project.channel_mut(channel).unwrap().devices.push(host);
+    project.assign_ids().unwrap();
+    let host_id = project.channel_of_track(TrackId(1)).unwrap().devices[0].id;
+    let clip = project.arrangement.lanes[0].clips[0].id;
+    project.clip_mut(clip).unwrap().ara = Some(host_id);
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    app.shown = View::Arrangement;
+    app.detail_open = true;
+    app.detail_showing = detail_view::Showing::Clip;
+    app.track_devices = false;
+    app.arrangement.select_clip(TrackId(1), clip);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    assert!(harness.state().ara_told.is_some());
+    assert!(harness.state().ara_was_open.is_none(), "a missing report is not open");
+    assert!(harness.state().ara_opened.is_none());
+    harness.state_mut().detail_showing = detail_view::Showing::Devices;
+    harness.run();
+    assert!(harness.state().ara_told.is_none(), "the hidden editor is no cache target");
+    assert!(harness.state().ara_cache.status(TrackId(1), clip).is_none());
+}
+
+/// Switching tabs or closing the project cancels an ARA render job of the project left behind,
+/// so it cannot finish into the new project or write after close.
+#[test]
+fn switching_or_closing_a_project_cancels_its_ara_render() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    let job = |project| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (_send, receive) = std::sync::mpsc::channel();
+        let request = RenderingAra {
+            progress: Arc::new(AtomicU8::new(u8::MAX)),
+            cancel: cancel.clone(),
+            source: "Tune".into(),
+            destination: None,
+            project,
+            track: TrackId(1),
+            clip: ClipId(1),
+            work: AraWork::Rendering(receive),
+        };
+        (request, cancel)
+    };
+    // Switching away cancels.
+    app.projects.switch(first).unwrap();
+    let (request, cancel) = job(first);
+    app.rendering_ara = Some(request);
+    app.run(&Action::new("project.switch", json!({"project": second.0})));
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(app.rendering_ara.is_none());
+    // Closing a project cancels its render too.
+    app.projects.switch(first).unwrap();
+    let (request, cancel) = job(first);
+    app.rendering_ara = Some(request);
+    app.run(&Action::new("project.close", json!({"project": first.0})));
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(app.rendering_ara.is_none());
+    assert!(app.projects.get(first).is_none());
 }

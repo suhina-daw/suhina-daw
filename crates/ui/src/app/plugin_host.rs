@@ -399,6 +399,7 @@ impl App {
                             owned: p["owned"].as_bool().unwrap_or(false),
                             hosting: p["hosting"].as_str().unwrap_or("binary").to_string(),
                             ara: p["ara"].as_bool().unwrap_or(false),
+                            ara_disabled: p["ara_disabled"].as_bool().unwrap_or(false),
                         }
                     })
                     .collect();
@@ -438,6 +439,7 @@ impl App {
                     | PluginRequest::RemoveFolder(..)
                     | PluginRequest::SetFolderEnabled(..)
                     | PluginRequest::SetEnabled(..)
+                    | PluginRequest::SetAraEnabled(..)
                     | PluginRequest::SetEnabledMany(..)
                     | PluginRequest::SetOwnedMany(..)
                     | PluginRequest::SetHostingMany(..)
@@ -475,6 +477,17 @@ impl App {
                         if enabled { "on" } else { "off" },
                         if enabled { "looks in it" } else { "drops its plug-ins" }
                     ));
+                }
+                self.plugins_read = false;
+            }
+            PluginRequest::SetAraEnabled(spec, enabled) => {
+                match self.projects.execute("plugin.setAraEnabled", &json!({ "plugin": spec, "enabled": enabled })) {
+                    Ok(result) => {
+                        let name = result["plugin"].as_str().unwrap_or_default();
+                        let state = if enabled { "on" } else { "off" };
+                        self.status = Status::Done(format!("ARA is {state} for {name}"));
+                    }
+                    Err(e) => self.status = Status::Error(e.message().to_owned()),
                 }
                 self.plugins_read = false;
             }
@@ -558,12 +571,19 @@ impl App {
             PluginRequest::ScanFiles(files) => {
                 let mut library = self.projects.library_mut().clone();
                 let (done, receive) = std::sync::mpsc::channel();
+                let progress = std::sync::Arc::new(suhina_plugins::scan::ScanProgress::default());
+                let worker = std::sync::Arc::clone(&progress);
                 let count = files.len();
+                progress.begin(count);
                 let started = std::thread::Builder::new().name("suhina-plugin-scan".into()).spawn(move || {
-                    // Each file read again in turn; the first that cannot be stops the rest.
+                    // Each file read again in turn; the first that cannot be stops the rest, and
+                    // so does **Stop scan**.
                     let mut totals = Ok((0, 0));
                     for file in &files {
-                        match library.scan_file_again(std::path::Path::new(file)) {
+                        if worker.stopped() {
+                            break;
+                        }
+                        match library.scan_file_again_with_progress(std::path::Path::new(file), &worker) {
                             Ok(r) => {
                                 if let Ok((read, failed)) = &mut totals {
                                     *read += r.read.len();
@@ -580,7 +600,9 @@ impl App {
                 });
                 match started {
                     Ok(_) => {
-                        self.scan = Some(receive);
+                        self.plugins.scan_progress = progress.snapshot();
+                        self.plugins.scan_elapsed = 0;
+                        self.scan = Some(RunningScan { receive, progress, started: Instant::now() });
                         self.plugins.scanning = true;
                         self.status = Status::Hint(if count == 1 {
                             "Scanning the file again".into()
@@ -589,6 +611,12 @@ impl App {
                         });
                     }
                     Err(e) => self.status = Status::Error(format!("could not start the scan: {e}")),
+                }
+            }
+            PluginRequest::StopScan => {
+                if let Some(scan) = &self.scan {
+                    scan.progress.stop();
+                    self.status = Status::Hint("Stopping the plug-in scan".into());
                 }
             }
             PluginRequest::RemoveFolder(folder) => {
@@ -600,13 +628,17 @@ impl App {
             PluginRequest::Scan { all } => {
                 let mut library = self.projects.library_mut().clone();
                 let (done, receive) = std::sync::mpsc::channel();
+                let progress = std::sync::Arc::new(suhina_plugins::scan::ScanProgress::default());
+                let worker = std::sync::Arc::clone(&progress);
                 let started = std::thread::Builder::new().name("suhina-plugin-scan".into()).spawn(move || {
-                    let report = library.scan(all).map(|r| (r.read.len(), r.failed.len()));
+                    let report = library.scan_with_progress(all, &worker).map(|r| (r.read.len(), r.failed.len()));
                     let _unheard = done.send(ScanDone { library, report });
                 });
                 match started {
                     Ok(_) => {
-                        self.scan = Some(receive);
+                        self.plugins.scan_progress = progress.snapshot();
+                        self.plugins.scan_elapsed = 0;
+                        self.scan = Some(RunningScan { receive, progress, started: Instant::now() });
                         self.plugins.scanning = true;
                         self.status = Status::Hint("Scanning for plug-ins".into());
                     }
@@ -618,11 +650,18 @@ impl App {
 
     /// Picks up a finished background scan.
     pub(super) fn poll_scan(&mut self, ctx: &egui::Context) {
-        let Some(receive) = &self.scan else { return };
-        match receive.try_recv() {
+        let Some(scan) = &self.scan else { return };
+        self.plugins.scan_progress = scan.progress.snapshot();
+        self.plugins.scan_elapsed = scan.started.elapsed().as_secs();
+        match scan.receive.try_recv() {
             Ok(ScanDone { library, report }) => {
                 *self.projects.library_mut() = library;
+                let progress = scan.progress.snapshot();
                 self.status = match report {
+                    Ok((read, failed)) if progress.stopping => {
+                        let left = progress.total.saturating_sub(progress.completed);
+                        Status::Done(format!("Scan stopped: {read} files read, {failed} failed, {left} not read"))
+                    }
                     Ok((read, failed)) => Status::Done(format!("Scan done: {read} files read, {failed} failed")),
                     Err(e) => Status::Error(e),
                 };

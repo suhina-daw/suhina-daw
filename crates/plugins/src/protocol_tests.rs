@@ -79,9 +79,10 @@ fn gain() -> ParamInfo {
 
 #[test]
 fn every_message_round_trips() {
-    assert_eq!(VERSION, 21);
+    assert_eq!(VERSION, 23);
     let messages = [
         Message::Hello { version: VERSION },
+        Message::AraChanged { instance: 7 },
         Message::Reconfigure { instance: 7, sample_rate: 48_000.0 },
         Message::ResetAudio { instance: 7 },
         Message::AudioReset { instance: 7, latency: 512 },
@@ -154,7 +155,15 @@ fn every_message_round_trips() {
         Message::EditorOpened { instance: 6, width: 800, height: 600 },
         Message::PlaceEditor {
             instance: 6,
-            placement: Placement { x: -40, y: 620, clip_x: 0, clip_y: 600, clip_width: 1280, clip_height: 0 },
+            placement: Placement {
+                x: -40,
+                y: 620,
+                clip_x: 0,
+                clip_y: 600,
+                clip_width: 1280,
+                clip_height: 0,
+                menus: [[10, 0, 40, 90], [40, 15, 80, 85], [0; 4], [0; 4]],
+            },
         },
         Message::EditorTitle { instance: 6, title: "2 Serum 2".into() },
         Message::AraSelect { instance: 6, region: Some("clip-7".into()) },
@@ -267,6 +276,8 @@ fn malformed_lines_are_refused() {
         r#"{"op":"place_editor","instance":1,"placement":{"x":0,"y":0,"clip_x":0,"clip_y":0,"clip_width":-1,"clip_height":0}}"#,
         r#"{"op":"place_editor","instance":1,"placement":{"x":3000000000,"y":0,"clip_x":0,"clip_y":0,"clip_width":1,"clip_height":1}}"#,
         r#"{"op":"editor_resized","instance":1,"height":2}"#,
+        r#"{"op":"ara_changed"}"#,
+        r#"{"op":"ara_changed","instance":-1}"#,
         r#"{"op":"ara_select","region":"clip-1"}"#,
         r#"{"op":"ara_update","instance":1}"#,
         r#"{"op":"ara_update","instance":1,"document":{}}"#,

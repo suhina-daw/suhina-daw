@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use suhina_model::{ArrangementLane, Clip, ClipContent, Project, TrackId};
 
 use crate::commands::{Args, clip_list, make_room, new_content_id, track_at, track_list};
-use crate::editing::{content_rate, split};
+use crate::editing::{content_rate, split_with};
 use crate::{CommandError, Session};
 
 /// The span a command names: `tracks`, `start` before `end`, both at least 0, and the clips it
@@ -70,7 +70,7 @@ fn split_lane_at(p: &mut Project, lane: usize, at: f64, only: &mut Only) -> Resu
     for clip in clips {
         if only.holds(&clip) && clip.start + 1e-6 < at && at < clip.start + clip.length - 1e-6 {
             let rate = content_rate(p, &clip);
-            let (first, mut second) = split(&clip, at, rate);
+            let (first, mut second) = split_with(&clip, at, rate, p);
             second.id = p.new_clip_id()?;
             only.add(&second);
             out.push(first);
@@ -109,10 +109,10 @@ fn cut_to_span(p: &Project, clip: &Clip, start: f64, end: f64) -> Option<(Clip, 
     let rate = content_rate(p, clip);
     let mut piece = clip.clone();
     if from > s {
-        piece = split(&piece, from, rate).1;
+        piece = split_with(&piece, from, rate, p).1;
     }
     if e > end {
-        piece = split(&piece, end, rate).0;
+        piece = split_with(&piece, end, rate, p).0;
     }
     Some((piece, content))
 }
@@ -126,9 +126,12 @@ fn place(
     offset: f64,
     stack: bool,
     row: &Only,
+    ara_contents: &[ClipContent],
+    ara_hosts: &[(suhina_model::DeviceId, String, suhina_model::DeviceKind)],
 ) -> Result<Vec<Value>, CommandError> {
     let mut placed = Vec::with_capacity(pieces.len());
     let mut spans = Vec::new();
+    let mut content_map = std::collections::BTreeMap::new();
     for (track, clip, content) in pieces {
         // A part of a take in this project stays one, and takes its takes along (#1078); what came
         // from another project does not know them.
@@ -145,8 +148,11 @@ fn place(
             p.contents.push(ClipContent { id, linked: false, ..content });
             id
         };
+        content_map.insert(clip.content, id);
         let at = clip.start + offset;
         let mut copy = Clip { id: p.new_clip_id()?, content: id, start: at, ..clip };
+        crate::ara::remap_stage_inputs(p, &mut copy, ara_contents, &mut content_map)?;
+        crate::ara::remap_hosts(p, track, std::slice::from_mut(&mut copy), ara_hosts)?;
         copy.fit_fades();
         let over_takes = p.takes_cover(track, at, at + copy.length);
         let lane = lane_of(p, track)?;
@@ -367,9 +373,14 @@ fn copy_parts(session: &mut Session, parts: Vec<(TrackId, Clip, ClipContent)>) -
         .map(|(track, clip, _)| crate::automation_range::under(session, *track, clip.start, clip.start + clip.length))
         .collect();
     session.clipboards.tracks = parts.iter().map(|(track, _, _)| *track).collect();
+    let clips: Vec<Clip> = parts.iter().map(|(_, clip, _)| clip.clone()).collect();
+    let ara_contents = crate::ara::stage_contents(&session.project, &clips);
+    let ara_hosts = crate::ara::host_devices(&session.project, &clips);
     session.clipboards.clips = parts.into_iter().map(|(_, clip, content)| (clip, content)).collect();
     session.clipboards.span = None;
     session.clipboards.slots = Vec::new();
+    session.clipboards.ara_contents = ara_contents;
+    session.clipboards.ara_hosts = ara_hosts;
     count
 }
 
@@ -423,8 +434,14 @@ pub(crate) fn duplicate_range(session: &mut Session, params: &Value) -> Result<V
             })
             .collect()
     };
-    let placed =
-        if parts.is_empty() { Vec::new() } else { place(&mut session.project, parts, end - start, stack, &only)? };
+    let clips: Vec<Clip> = parts.iter().map(|(_, clip, _)| clip.clone()).collect();
+    let ara_contents = crate::ara::stage_contents(&session.project, &clips);
+    let ara_hosts = crate::ara::host_devices(&session.project, &clips);
+    let placed = if parts.is_empty() {
+        Vec::new()
+    } else {
+        place(&mut session.project, parts, end - start, stack, &only, &ara_contents, &ara_hosts)?
+    };
     for (track, lanes) in &automation.lanes {
         crate::automation_range::lay_under(session, *track, end, lanes, true)?;
     }
@@ -457,10 +474,12 @@ pub(crate) fn paste_to_sources(session: &mut Session, start: f64, stack: bool) -
         .map(|(track, (clip, content))| (*track, clip.clone(), content.clone()))
         .collect();
     let starts: Vec<(TrackId, f64)> = parts.iter().map(|(track, clip, _)| (*track, clip.start + offset)).collect();
+    let ara_contents = session.clipboards.ara_contents.clone();
+    let ara_hosts = session.clipboards.ara_hosts.clone();
     let placed = if parts.is_empty() {
         Vec::new()
     } else {
-        place(&mut session.project, parts, offset, stack, &Only::default())?
+        place(&mut session.project, parts, offset, stack, &Only::default(), &ara_contents, &ara_hosts)?
     };
     // A copied time selection's automation, on its own tracks from where the paste starts.
     if let Some(span) = &span {
@@ -595,15 +614,15 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
             Some((*track, clip.start, end, crate::automation_range::under(session, *track, clip.start, end)))
         })
         .collect();
-    // The plug-in each chosen clip plays through (ADR 0033 › Amendment: several ARA plug-ins on a
-    // track), for it to name the same plug-in's clip host where it goes.
-    let host_kinds: Vec<Option<suhina_model::DeviceKind>> = chosen
+    // The hosts each chosen clip reads (its live owner and its printed stages), with their kinds,
+    // so a clip moved with its edits names the destination track's hosts.
+    let host_sets: Vec<Vec<(suhina_model::DeviceId, String, suhina_model::DeviceKind)>> = chosen
         .iter()
         .map(|(track, index)| {
             let p = &session.project;
-            let clip = p.arrangement.lanes.iter().find(|l| l.track == Some(*track))?.clips.get(*index)?;
-            let at = p.clip_host_of(*track, clip)?;
-            p.channel_of_track(*track)?.devices.get(at).map(|d| d.kind.clone())
+            let clip =
+                p.arrangement.lanes.iter().find(|l| l.track == Some(*track)).and_then(|l| l.clips.get(*index)).cloned();
+            clip.map_or_else(Vec::new, |clip| crate::ara::host_devices(p, &[clip]))
         })
         .collect();
     let p = &mut session.project;
@@ -612,13 +631,13 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
     // Where each taken clip came from and what edited it there, in the same order, and the plug-in
     // it played through.
     let mut came: Vec<(TrackId, Edited)> = Vec::new();
-    let mut kinds: Vec<Option<suhina_model::DeviceKind>> = Vec::new();
+    let mut kinds: Vec<Vec<(suhina_model::DeviceId, String, suhina_model::DeviceKind)>> = Vec::new();
     let mut order = chosen.clone();
     order.sort_by_key(|c| std::cmp::Reverse(c.1));
     for (track, index) in order {
         let at = chosen.iter().position(|c| *c == (track, index));
         came.push((track, at.and_then(|at| edited.get(at).cloned().flatten())));
-        kinds.push(at.and_then(|at| host_kinds.get(at).cloned().flatten()));
+        kinds.push(at.and_then(|at| host_sets.get(at).cloned()).unwrap_or_default());
         let lane = p.arrangement.lanes.iter_mut().find(|l| l.track == Some(track)).ok_or("the track has no lane")?;
         // Copied, the clip stays where it is; its copy plays a content of its own.
         let clip =
@@ -630,6 +649,9 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
         let goes = to.unwrap_or(moved_by(track)?);
         if goes != track && clip.color.is_none() {
             clip.color = keep;
+        }
+        if goes != track && !keep_edits {
+            crate::ara::strip_edits(&mut clip);
         }
         taken.push((goes, clip));
     }
@@ -656,12 +678,16 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
         for (_, clip) in &mut taken {
             // A part keeps playing its take's content, so it stays a part of that take; editing it
             // gives it a content of its own then (copy on write, ADR 0001).
+            let mut map = std::collections::BTreeMap::new();
+            let old_content = clip.content;
             if !take_spans.iter().any(|s| s.is_of(clip)) {
                 let id = new_content_id(p)?;
                 let content = p.content(clip.content).cloned().ok_or("the clip's content is missing")?;
                 p.contents.push(ClipContent { id, linked: false, ..content });
                 clip.content = id;
             }
+            map.insert(old_content, clip.content);
+            crate::ara::remap_stage_inputs(p, clip, &[], &mut map)?;
             // A copy is a new clip (ADR 0025); a moved clip keeps its id.
             clip.id = p.new_clip_id()?;
         }
@@ -669,8 +695,11 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
     let mut placed = Vec::with_capacity(taken.len());
     came.reverse();
     kinds.reverse();
-    for (track, mut clip) in taken.into_iter().rev() {
+    for (index, ((track, mut clip), hosts)) in taken.into_iter().rev().zip(kinds.iter()).enumerate() {
         clip.start = (clip.start + beats).max(0.0);
+        if keep_edits && came.get(index).is_some_and(|(from_track, _)| *from_track != track) {
+            crate::ara::remap_hosts(p, track, std::slice::from_mut(&mut clip), hosts)?;
+        }
         let stack = stack && !p.takes_cover(track, clip.start, clip.start + clip.length);
         let lane = lane_of(p, track)?;
         let mut clips = std::mem::take(&mut p.arrangement.lanes[lane].clips);
@@ -709,30 +738,7 @@ pub(crate) fn move_clips(session: &mut Session, params: &Value) -> Result<Value,
         );
         carried += 1;
     }
-    // A clip that went to another track names its plug-in's clip host there (added above when its
-    // edits were kept), or none and plays as it is.
     session.project.assign_ids()?;
-    for (((track, clip), (from_track, _)), kind) in placed.iter().zip(&came).zip(&kinds) {
-        if track == from_track || clip.ara.is_none() {
-            continue;
-        }
-        let p = &session.project;
-        let host = kind.as_ref().and_then(|kind| {
-            let devices = &p.channel_of_track(*track)?.devices;
-            p.clip_hosts(*track).into_iter().filter_map(|at| devices.get(at)).find(|d| d.kind == *kind).map(|d| d.id)
-        });
-        let moved = session
-            .project
-            .arrangement
-            .lanes
-            .iter_mut()
-            .filter(|l| l.track == Some(*track))
-            .flat_map(|l| l.clips.iter_mut())
-            .find(|c| c.id == clip.id);
-        if let Some(moved) = moved {
-            moved.ara = host;
-        }
-    }
     let p = &session.project;
     let clips: Vec<Value> = placed
         .iter()

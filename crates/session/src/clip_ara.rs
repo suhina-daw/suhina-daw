@@ -44,9 +44,10 @@ pub(crate) fn keep_legacy_owners(before: &Project, project: &mut Project) {
             .and_then(|c| c.devices.iter().find(|d| d.clip_host))
             .map(|d| d.id);
         if first != old {
+            let owner = old.or(first);
             for clip in &mut lane.clips {
                 if clip.ara == Some(DeviceId::NONE) {
-                    clip.ara = old;
+                    clip.ara = owner;
                 }
             }
         }
@@ -92,7 +93,11 @@ pub(crate) fn drop_false_hosts(session: &mut Session) -> bool {
         for (at, device) in channel.devices.iter().enumerate().filter(|(_, d)| d.clip_host) {
             let Some((found, _)) = crate::plugins::device_plugin(&env.catalog, device) else { continue };
             let spec = found.plugin.spec();
-            if !found.plugin.ara && !session.plugins.found_to_edit_clips(&spec) && !session.plugins.awaits_ara(&spec) {
+            if env.catalog.ara_enabled(&spec)
+                && !found.plugin.ara
+                && !session.plugins.found_to_edit_clips(&spec)
+                && !session.plugins.awaits_ara(&spec)
+            {
                 false_hosts.push((channel_at, at));
             }
         }
@@ -130,6 +135,7 @@ pub(crate) fn plays_audio(p: &Project, track: TrackId, content: suhina_model::Co
 /// Makes the ARA plug-in that is `track`'s first device its clip host, its audio clips playing
 /// through it, as a track-wide ARA device did before clips named their own (#990). Does nothing
 /// when it is a clip host already. Returns whether it changed anything.
+#[cfg(test)]
 pub(crate) fn make_host(p: &mut Project, track: TrackId) -> bool {
     let Some(first) = p.channel_of_track_mut(track).and_then(|c| c.devices.first_mut()) else { return false };
     if first.clip_host {
@@ -158,6 +164,56 @@ pub(crate) fn make_host(p: &mut Project, track: TrackId) -> bool {
         }
     }
     true
+}
+
+/// The index in `track`'s chain of an archive-bound ARA device from before clips named their
+/// hosts, when the track has no explicit clip host yet. Its saved state carries the archive and
+/// it was not switched to an insert.
+pub(crate) fn legacy_host(session: &Session, track: TrackId) -> Option<usize> {
+    let p = &session.project;
+    if !p.clip_hosts(track).is_empty() {
+        return None;
+    }
+    session.ara_device(track).or_else(|| {
+        p.channel_of_track(track)?
+            .devices
+            .iter()
+            .position(|device| crate::devices::is_plugin(&device.kind) && crate::ara::legacy_archive_bound(device))
+    })
+}
+
+/// Makes the archive-bound device at `at` in `track`'s chain its clip host before an explicit
+/// host is added, naming every audio clip it edited to it: the clips keep their edits while a
+/// different editor is chosen for one of them. Returns the promoted device's id.
+pub(crate) fn adopt_legacy_host(session: &mut Session, track: TrackId) -> Option<DeviceId> {
+    let at = legacy_host(session, track)?;
+    let host = {
+        let device = session.project.channel_of_track_mut(track)?.devices.get_mut(at)?;
+        if device.clip_host {
+            return None;
+        }
+        device.clip_host = true;
+        device.id
+    };
+    let audio: Vec<suhina_model::ContentId> = session
+        .project
+        .arrangement
+        .lanes
+        .iter()
+        .filter(|l| l.track == Some(track))
+        .flat_map(|l| &l.clips)
+        .map(|c| c.content)
+        .filter(|&c| plays_audio(&session.project, track, c))
+        .collect();
+    for clip in
+        session.project.arrangement.lanes.iter_mut().filter(|l| l.track == Some(track)).flat_map(|l| l.clips.iter_mut())
+    {
+        if audio.contains(&clip.content) {
+            clip.ara = Some(host);
+        }
+    }
+    keep_hosts_first(&mut session.project);
+    Some(host)
 }
 
 /// `clip.setAra {clips, on, plugin?}`: the clips play through an ARA plug-in on their track, or no
@@ -190,6 +246,12 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
         }
     }
     let wanted = Args::new(params).raw_str("plugin").map(str::to_string);
+    if let Some(render) = session.pending_ara_render.take() {
+        render.install(session, &clips, wanted.as_deref())?;
+        if wanted.is_none() {
+            return Ok(json!({"clips":1,"on":true}));
+        }
+    }
     let mut hosts: Vec<(TrackId, DeviceId)> = Vec::new();
     if on {
         for &track in &tracks {
@@ -207,6 +269,12 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
             .find(|l| l.track == Some(track))
             .and_then(|l| l.clips.get_mut(index))
         {
+            if host.is_some_and(|id| clip.audio.ara_stages.iter().any(|s| s.host == id)) {
+                return Err("The editor already has a stage on this clip".into());
+            }
+            if !on && clip.ara.is_none() {
+                clip.audio.ara_stages.clear();
+            }
             clip.ara = host;
         }
     }
@@ -220,22 +288,29 @@ fn host_for(session: &mut Session, track: TrackId, wanted: Option<&str>) -> Resu
         Some(plugin) => Some(plugin_kind(session, plugin)?),
         None => None,
     };
+    // An archive-bound ARA device from before clip hosts keeps all its clips while the first
+    // explicit host is chosen: name them to it first, so a different plug-in picked for one clip
+    // does not take the others out of its document.
+    if legacy_host(session, track).is_some() {
+        adopt_legacy_host(session, track);
+    }
     let hosts = session.project.clip_hosts(track);
     let chain = session.project.channel_of_track(track).map(|c| c.devices.clone()).unwrap_or_default();
     let found = hosts.iter().copied().find(|&at| match &kind {
         Some(kind) => chain.get(at).is_some_and(|d| d.kind == *kind),
-        None => true,
+        None => chain.get(at).is_some_and(|device| {
+            session
+                .plugins
+                .env()
+                .and_then(|env| {
+                    crate::plugins::device_plugin(&env.catalog, device)
+                        .map(|(found, _)| env.catalog.ara_enabled(&found.plugin.spec()))
+                })
+                .unwrap_or(true)
+        }),
     });
     let at = match found {
         Some(at) => at,
-        // A track-wide ARA plug-in from before becomes the clip host.
-        None if hosts.is_empty()
-            && session.ara_device(track) == Some(0)
-            && kind.as_ref().is_none_or(|kind| chain.first().is_some_and(|d| d.kind == *kind)) =>
-        {
-            make_host(&mut session.project, track);
-            0
-        }
         None => {
             let plugin = match wanted {
                 Some(plugin) => plugin.to_string(),
@@ -272,5 +347,27 @@ fn plugin_kind(session: &Session, plugin: &str) -> Result<suhina_model::DeviceKi
         .find(plugin)
         .or_else(|| env.catalog.plugins().find(|p| p.spec() == plugin))
         .ok_or_else(|| format!("no plug-in {plugin:?} in the catalog; plugin.list lists them"))?;
+    if !env.catalog.ara_enabled(&found.spec()) {
+        return Err("ARA is disabled for this plug-in".into());
+    }
     Ok(crate::rack::device_kind(found))
+}
+
+/// Copy, paste and move can also introduce a second instance. Allow existing
+/// projects to be edited while refusing new duplicates on the same channel.
+pub(crate) fn check_unique_hosts(before: &Project, project: &Project) -> Result<(), CommandError> {
+    for channel in &project.channels {
+        for (i, host) in channel.devices.iter().enumerate().filter(|(_, d)| d.clip_host) {
+            let count = |devices: &[suhina_model::Device]| {
+                devices.iter().filter(|d| d.clip_host && d.kind == host.kind).count()
+            };
+            let earlier = count(&channel.devices[..i]);
+            if earlier > 0
+                && earlier >= before.channels.iter().find(|c| c.id == channel.id).map_or(0, |c| count(&c.devices))
+            {
+                return Err(format!("{} already edits clips on this track", host.name).into());
+            }
+        }
+    }
+    Ok(())
 }

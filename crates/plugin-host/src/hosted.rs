@@ -109,6 +109,7 @@ pub(crate) trait AraHost {
     /// Whether the plug-in supports ARA.
     fn edits_clips(&self) -> bool;
     /// How far its analysis has come since the last call, if it moved.
+    fn take_ara_changed(&self) -> bool;
     fn take_ara_analysis(&self) -> Option<Option<f32>>;
     /// The notes it found in its regions since the last call (#720).
     fn take_ara_notes(&self) -> Vec<(String, Vec<AraNote>, bool)>;
@@ -126,6 +127,10 @@ pub(crate) trait AraHost {
 impl dyn HostedPlugin {
     pub(crate) fn edits_clips(&self) -> bool {
         self.ara().is_some_and(AraHost::edits_clips)
+    }
+
+    pub(crate) fn take_ara_changed(&self) -> bool {
+        self.ara().is_some_and(|ara| ara.take_ara_changed())
     }
 
     pub(crate) fn take_ara_analysis(&self) -> Option<Option<f32>> {
@@ -367,6 +372,10 @@ impl AraHost for vst3::Vst3Plugin {
     fn edits_clips(&self) -> bool {
         vst3::Vst3Plugin::edits_clips(self)
     }
+    fn take_ara_changed(&self) -> bool {
+        vst3::Vst3Plugin::take_ara_changed(self)
+    }
+
     fn take_ara_analysis(&self) -> Option<Option<f32>> {
         vst3::Vst3Plugin::take_ara_analysis(self)
     }

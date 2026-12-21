@@ -1768,11 +1768,34 @@ fn remove_at(devices: &mut Vec<Device>, path: &[usize]) -> Option<Device> {
     (index < list.len()).then(|| list.remove(index))
 }
 
+/// Drops the printed stages owned by the removed devices from every clip, keeping the printed
+/// WAVs in place: a later refresh can replace a print. The content a removed stage produced is
+/// still marked as a render so a downstream editor keeps its source identity.
+fn scrub_removed_hosts(project: &mut suhina_model::Project, hosts: &[suhina_model::DeviceId]) {
+    let mut outputs: Vec<suhina_model::ContentId> = Vec::new();
+    for clip in project.arrangement.lanes.iter_mut().flat_map(|lane| &mut lane.clips) {
+        for (at, stage) in clip.audio.ara_stages.iter().enumerate() {
+            if hosts.contains(&stage.host) {
+                let output = clip.audio.ara_stages.get(at + 1).map_or(clip.content, |next| next.input);
+                if !outputs.contains(&output) {
+                    outputs.push(output);
+                }
+            }
+        }
+        clip.audio.ara_stages.retain(|stage| !hosts.contains(&stage.host));
+    }
+    for id in outputs {
+        crate::ara::mark_render_content_id(project, id);
+    }
+}
+
 pub(crate) fn remove(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let removed = remove_at(&mut channel.devices, &path).ok_or("the device is missing")?;
-    Ok(json!({ "removed": removed.name, "devices": channel.devices.len() }))
+    let remaining = channel.devices.len();
+    scrub_removed_hosts(&mut session.project, &[removed.id]);
+    Ok(json!({ "removed": removed.name, "devices": remaining }))
 }
 
 /// The device paths `params.devices` names among `devices`, each once and none inside another
@@ -1802,9 +1825,18 @@ fn device_list(devices: &[Device], params: &Value) -> Result<Vec<Vec<usize>>, Co
 pub(crate) fn remove_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let channel = device_channel(session, params)?;
     let paths = device_list(&channel.devices, params)?;
-    let removed: Vec<String> =
-        paths.iter().filter_map(|p| remove_at(&mut channel.devices, p)).map(|d| d.name).collect();
-    Ok(json!({ "removed": removed, "devices": channel.devices.len() }))
+    let mut hosts = Vec::new();
+    let removed: Vec<String> = paths
+        .iter()
+        .filter_map(|p| remove_at(&mut channel.devices, p))
+        .map(|d| {
+            hosts.push(d.id);
+            d.name
+        })
+        .collect();
+    let devices = channel.devices.len();
+    scrub_removed_hosts(&mut session.project, &hosts);
+    Ok(json!({ "removed": removed, "devices": devices }))
 }
 
 /// `device.copy {track, devices}`: copies devices, with their parameters, automation and a
@@ -2009,11 +2041,17 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
     let &[at] = path.as_slice() else {
         return Err("a device in a group does not edit clips; take it out of the group first".into());
     };
+    let mut at = at;
     let device = channel.devices.get(at).ok_or("the device is missing")?.clone();
-    if device.clip_host == on {
+    // An archive-bound device from before clip hosts is bound although its mark is off: an
+    // explicit `on: false` must still make it an insert (`suhina/araInsert`).
+    if device.clip_host == on && (on || !crate::ara::legacy_archive_bound(&device)) {
         return Ok(json!({ "device": at, "on": on, "changed": false }));
     }
     if on {
+        if channel.devices.iter().any(|d| d.clip_host && d.kind == device.kind) {
+            return Err(format!("{} already edits clips on this track", device.name).into());
+        }
         if !is_plugin(&device.kind) || device.instrument {
             return Err(format!("{} does not edit clips over ARA; only an effect plug-in can", device.name).into());
         }
@@ -2026,6 +2064,21 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
         let known = plugin.ara || session.plugins.found_to_edit_clips(&spec);
         if !known {
             return Err(format!("{} does not edit clips over ARA", device.name).into());
+        }
+        // A different device becomes the first explicit host beside an old archive-bound editor:
+        // name that editor's clips to it first, then follow it on the track.
+        if crate::clip_ara::legacy_host(session, track).is_some_and(|legacy| legacy != at) {
+            crate::clip_ara::adopt_legacy_host(session, track);
+            let channel = device_channel(session, params)?;
+            at = channel
+                .devices
+                .iter()
+                .position(|d| device.id.is_some() && d.id == device.id)
+                .or_else(|| channel.devices.iter().position(|d| d.kind == device.kind && d.name == device.name))
+                .ok_or("the device is missing")?;
+            if channel.devices.iter().any(|d| d.clip_host && d.kind == device.kind && d.id != device.id) {
+                return Err(format!("{} already edits clips on this track", device.name).into());
+            }
         }
     }
     let channel = device_channel(session, params)?;
@@ -2063,6 +2116,7 @@ pub(crate) fn set_ara(session: &mut Session, params: &Value) -> Result<Value, Co
         .filter(|c| {
             if on {
                 p.clip_host_of(track, c).is_none_or(|host| host == to)
+                    && !c.audio.ara_stages.iter().any(|stage| stage.host == id)
                     && crate::clip_ara::plays_audio(p, track, c.content)
             } else {
                 c.ara == Some(id) || (was_first_host && c.ara == Some(suhina_model::DeviceId::NONE))
@@ -3582,6 +3636,9 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
         .or_else(|| env.catalog.plugins().find(|p| p.spec() == name))
         .ok_or_else(|| format!("no plug-in {name:?} in the catalog; plugin.list lists them"))?
         .clone();
+    if params["clip_host"] == true && !env.catalog.ara_enabled(&plugin.spec()) {
+        return Err("ARA is disabled for this plug-in".into());
+    }
     let instrument = crate::is_instrument(&plugin);
     let device = Device { instrument, ..Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin)) };
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
@@ -3634,6 +3691,9 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
     let may_edit_clips = plugin.ara || plugin.plugin_format() == suhina_plugins::scan::PluginFormat::Vst3;
     let clip_host = may_edit_clips && Args::new(params).value("clip_host").and_then(Value::as_bool) == Some(true);
     let hosts = channel.devices.iter().filter(|d| d.clip_host).count();
+    if clip_host && let Some(at) = channel.devices.iter().position(|d| d.clip_host && d.kind == device.kind) {
+        return Ok(json!({"device": at, "clip_host": true, "ara": plugin.ara, "changed": false}));
+    }
     let moved_first = clip_host && Args::new(params).has("position") && position != hosts;
     let position = if clip_host { hosts } else { position };
     let position = take_out(&mut channel.devices, replaced.as_ref(), position);

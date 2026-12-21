@@ -4,7 +4,7 @@ read_when: ARA, ARA2, Melodyne, pitch editor, audio random access, playback regi
 type: decision
 status: proposed
 built: partly
-last_verified: 2026-12-03
+last_verified: 2026-12-21
 covers:
   - crates/model/src/overlap.rs
   - crates/session/src/commands.rs
@@ -295,6 +295,17 @@ the user split the clips over tracks. Now:
   gives it back with the plug-in's state.
 - **Old projects** open as before: a clip saved with the flag names its channel's clip host, the
   first one.
+
+## Amendment: serial ARA editing with explicit renders (2026-12-14)
+
+Each editor reads a random-access source. To pass edits forward, render the selected
+region with the current archive into a new file and let the next editor read that file.
+Keep the order, input content and loop passes of each printed stage on the clip. Keep
+the source and modification identities stable on refresh and notify the next editor of
+the changed samples. Later printed outputs stay in place until the user refreshes them.
+There is no reverse update. The final live editor alone can reach the mix during its
+region, even if a previous editor continues producing samples. A fully printed chain
+plays the last file. Editor audition remains available while stopped.
 
 ## Sources
 

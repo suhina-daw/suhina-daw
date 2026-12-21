@@ -361,7 +361,15 @@ pub(super) fn clip_box<'a>(
             crate::arrangement::envelope::clear_item(ui, clip.id, &view.envelope, actions);
         }
         if clip.audio {
-            menus::ara_menu(ui, lane.track, clip.id, &state.ara_plugins, clip.ara.as_deref(), actions);
+            menus::ara_menu(
+                ui,
+                lane.track,
+                clip.id,
+                &state.ara_plugins,
+                &state.ara_in_use,
+                clip.ara.as_deref().map(|name| (name, clip.ara_spec.as_deref())),
+                actions,
+            );
         }
     });
     let (shift, command) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
@@ -3099,6 +3107,7 @@ pub(super) fn paint_live_take(
         // It holds takes from its first pass on: the corner mark says so (#1078).
         take: Some(0),
         ara: None,
+        ara_spec: None,
         linked: false,
         material: 0,
     };

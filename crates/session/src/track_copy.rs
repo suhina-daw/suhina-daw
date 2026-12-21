@@ -88,6 +88,11 @@ pub(crate) fn copy(p: &Project, tracks: &[TrackId]) -> Result<TrackClipboard, Co
             if !used.contains(&clip.content) {
                 used.push(clip.content);
             }
+            for stage in &clip.audio.ara_stages {
+                if !used.contains(&stage.input) {
+                    used.push(stage.input);
+                }
+            }
         }
         copied.push(CopiedTrack { track, channel, lane, takes, column });
     }
@@ -193,6 +198,15 @@ pub(crate) fn paste(
         let fresh = |clip: &suhina_model::Clip| suhina_model::Clip {
             id: ClipId::NONE,
             content: content_of(clip.content),
+            audio: suhina_model::ClipAudio {
+                ara_stages: clip
+                    .audio
+                    .ara_stages
+                    .iter()
+                    .map(|stage| suhina_model::AraStage { input: content_of(stage.input), ..stage.clone() })
+                    .collect(),
+                ..clip.audio.clone()
+            },
             ..clip.clone()
         };
         if let Some(lane) = &copied.lane {
@@ -248,6 +262,13 @@ pub(crate) fn paste(
         let rename = |clip: &mut suhina_model::Clip| {
             if let Some(id) = clip.ara.filter(|id| id.is_some()) {
                 clip.ara = before.iter().position(|b| *b == id).and_then(|at| now.get(at).copied());
+            }
+            for stage in &mut clip.audio.ara_stages {
+                if let Some(at) = before.iter().position(|b| *b == stage.host)
+                    && let Some(id) = now.get(at)
+                {
+                    stage.host = *id;
+                }
             }
         };
         p.arrangement

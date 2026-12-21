@@ -217,8 +217,11 @@ pub struct ArrangementViewState {
     pub double_click_does_nothing: bool,
     /// The installed plug-ins that edit clips (ARA), by name and spec: an audio clip's menu
     /// offers to open the clip in each ([`Session::ara_plugins`](suhina_session::Session)). The
-    /// window sets it before each frame.
+    /// window sets it when the catalog or project changes.
     pub ara_plugins: Vec<(String, String)>,
+    pub ara_in_use: Vec<(TrackId, String)>,
+    /// The catalog and project revisions `ara_plugins` and `ara_in_use` were built for.
+    pub ara_menu_key: Option<(u64, u64)>,
     pub header_width: f32,
     pub(super) heights: HashMap<TrackId, f32>,
     /// How far Alt and the wheel have zoomed the lanes since the project opened: a track added
@@ -408,6 +411,8 @@ impl Default for ArrangementViewState {
             stretch_alt: true,
             double_click_does_nothing: false,
             ara_plugins: Vec::new(),
+            ara_in_use: Vec::new(),
+            ara_menu_key: None,
             header_width: HEADER_COLUMN,
             heights: HashMap::new(),
             lane_zoom: 1.0,
