@@ -6318,6 +6318,8 @@ dependencies = [
  "suhina-engine",
  "suhina-library",
  "suhina-media",
+ "suhina-model",
+ "suhina-project-file",
  "suhina-session",
  "tokio",
 ]
@@ -6769,6 +6771,9 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "serde_json",
+ "suhina-device-api",
+ "suhina-device-registry",
+ "suhina-device-sdk",
  "suhina-fs",
  "suhina-model",
  "suhina-test-support",
@@ -6798,6 +6803,7 @@ dependencies = [
  "hound",
  "interprocess",
  "jiff",
+ "objc2-foundation 0.3.2",
  "rtrb",
  "serde",
  "serde_json",
@@ -6820,6 +6826,7 @@ dependencies = [
  "suhina-soundmap",
  "suhina-stretch",
  "suhina-test-support",
+ "trash",
  "zip",
 ]
 

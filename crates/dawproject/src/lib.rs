@@ -416,11 +416,14 @@ impl Container {
         }
     }
 
-    /// The absolute path an external reference names, or `None` when it is not usable.
-    fn external(&self, name: &str) -> Option<String> {
+    /// The absolute path an external reference names, decided from the name alone: nothing is
+    /// looked at here, so a network share or a device path a package names is never touched
+    /// (`docs/spec/missing-files.md` › Project file boundaries). The session locates the file
+    /// later, with its own trust.
+    fn external(&self, name: &str) -> String {
         let path = Path::new(name);
         let path = if path.is_absolute() { path.to_path_buf() } else { self.base.join(path) };
-        if path.exists() { Some(path.to_string_lossy().into_owned()) } else { None }
+        path.to_string_lossy().into_owned()
     }
 }
 
@@ -428,6 +431,22 @@ impl Container {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn an_external_reference_is_named_without_looking_at_the_disk() {
+        let dir = std::env::temp_dir().join(format!("suhina-dawproject-external-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let package = dir.join("Song.dawproject");
+        zip_of(&package, &[("project.xml", b"<Project/>")]);
+        let container = Container::new(&package, zip::ZipArchive::new(std::fs::File::open(&package).unwrap()).unwrap());
+        // None of these files exists: the path comes back all the same.
+        assert_eq!(container.external("a.wav"), dir.join("a.wav").to_string_lossy());
+        assert_eq!(container.external("../a.wav"), dir.join("../a.wav").to_string_lossy());
+        let absolute = dir.join("elsewhere").join("a.wav");
+        assert_eq!(container.external(&absolute.to_string_lossy()), absolute.to_string_lossy());
+        let _clean = std::fs::remove_dir_all(&dir);
+    }
 
     #[cfg(unix)]
     #[test]

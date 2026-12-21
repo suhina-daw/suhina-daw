@@ -32,7 +32,7 @@ pub use tempo::{
 
 pub use audio_data::{AudioData, AudioPool};
 pub use clip_audio::{
-    CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, ENVELOPE_RANGE, GAIN_POINT_RANGE, GRAIN_RANGE, GainPoint,
+    AraStage, CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, ENVELOPE_RANGE, GAIN_POINT_RANGE, GRAIN_RANGE, GainPoint,
     MAX_GAIN_POINTS, SCATTER_RANGE, SliceAt, SliceTail, TRANSPOSE_RANGE, TempoSource, WarpSettings, db_to_gain,
     envelope_db_at, gain_to_db, max_clip_gain,
 };
@@ -41,9 +41,9 @@ pub use expression::{
     MAX_PITCH_SEMITONES, NoteExpression,
 };
 pub use groups::{
-    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_MACRO_MAPPINGS, Macro,
-    MacroMapping, MappedDevice, count_devices, device_at, device_at_mut, group_depth as device_group_depth, has_groups,
-    visit_devices_mut, walk_devices,
+    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_CHOKE_GROUP, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_DRUM_PADS,
+    MAX_MACRO_MAPPINGS, MAX_RETURNS, Macro, MacroMapping, MappedDevice, ReturnChain, count_devices, device_at,
+    device_at_mut, group_depth as device_group_depth, has_groups, velocity_step, visit_devices_mut, walk_devices,
 };
 pub use lfo::{Lfo, MAX_NOTE_LFOS, NoteLfo, Wave as LfoWave};
 
@@ -1025,6 +1025,17 @@ impl Device {
     /// The extension key (format `"suhina"`) that keeps a renamed plug-in's own name.
     pub const PLUGIN_NAME: &'static str = "pluginName";
 
+    /// The extension key (format `"suhina"`, no data) of a plug-in switched from clip host to
+    /// insert (`device.setAra` off, ADR 0033 › Amendment: several ARA plug-ins on a track): its
+    /// state keeps its ARA edits for when it is switched on again, but they do not bind it.
+    pub const ARA_INSERT: &'static str = "araInsert";
+
+    /// Whether the device was switched from clip host to insert and keeps its ARA edits unbound
+    /// ([`Device::ARA_INSERT`]).
+    pub fn is_ara_insert(&self) -> bool {
+        self.extensions.0.iter().any(|e| e.format == "suhina" && e.key == Self::ARA_INSERT)
+    }
+
     /// The name the plug-in itself has, which finding it among the installed plug-ins goes by:
     /// the name it had before it was first renamed (`device.rename`), else its name.
     pub fn plugin_name(&self) -> &str {
@@ -1300,9 +1311,13 @@ pub struct Clip {
     /// The clip's own color; `None` shows its track's, so a new clip takes the track's color
     /// and follows it. A clip moved to another track keeps the color it had.
     pub color: Option<Rgb>,
-    /// The clip plays through its channel's ARA plug-in, the clip host (ADR 0033 › 2, #990): its
-    /// raw audio is edited there, then its gain and fades follow. Arrangement audio clips only.
-    pub ara: bool,
+    /// The ARA plug-in the clip plays through: its channel's clip host with this device id (ADR
+    /// 0033 › 2, #990, amendment: several ARA plug-ins on a track). Its raw audio is edited there,
+    /// then its gain and fades follow. [`DeviceId::NONE`] is a clip saved before clips named their
+    /// plug-in: it plays through the channel's first clip host. `None`, or a device that is no clip
+    /// host of its channel, plays the clip as it is. Arrangement audio clips only
+    /// ([`Project::clip_host_of`]).
+    pub ara: Option<DeviceId>,
     /// What the clip does with the audio it plays: gain, envelope, transpose, warp. Its own, never
     /// shared with another clip of the same content; a clip without audio ignores it.
     pub audio: ClipAudio,
@@ -1831,6 +1846,29 @@ pub enum ValidationError {
         channel: ChannelId,
         device: Vec<usize>,
     },
+    /// A branch of the device group at this path has a key range that is reversed or outside
+    /// 0 … 127, a velocity range that is reversed or outside 1 … 127, or a choke group over 16.
+    BadBranchRange {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// The drum kit at this path does not have exactly [`MAX_DRUM_PADS`] pads.
+    DrumKitPads {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// The group at this path has an invalid return setup: more than [`MAX_RETURNS`], a
+    /// non-kit with returns, or a return with a negative or non-finite volume.
+    GroupReturns {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// A pad at this path has a send list longer than the kit's returns, or a send level
+    /// outside 0 to 1 or not finite.
+    BadPadSend {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
     /// A macro of the device group at this path maps a device that is not in the group, or has a
     /// range outside 0 … 1.
     BadMacroMapping {
@@ -1940,6 +1978,30 @@ impl fmt::Display for ValidationError {
             Self::BadBranch { channel, device } => write!(
                 f,
                 "device group {} on channel {} has a branch with a negative volume or a pan outside -1 to 1",
+                path(device),
+                channel.0
+            ),
+            Self::BadBranchRange { channel, device } => write!(
+                f,
+                "device group {} on channel {} has a branch with a reversed or out-of-range key or velocity range, or a choke group over 16",
+                path(device),
+                channel.0
+            ),
+            Self::DrumKitPads { channel, device } => write!(
+                f,
+                "drum kit {} on channel {} does not have exactly {MAX_DRUM_PADS} pads",
+                path(device),
+                channel.0
+            ),
+            Self::GroupReturns { channel, device } => write!(
+                f,
+                "device group {} on channel {} has returns only a drum kit can have, more than {MAX_RETURNS} of them, or a return with a negative volume",
+                path(device),
+                channel.0
+            ),
+            Self::BadPadSend { channel, device } => write!(
+                f,
+                "the pads of drum kit {} on channel {} have a send list longer than its returns or a send outside 0 to 1",
                 path(device),
                 channel.0
             ),
@@ -2173,6 +2235,9 @@ impl Project {
             }
             for clip in &lane.clips {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
                 if !clip.fades_valid() {
                     errors.push(ValidationError::BadFades { lane: lane.id, clip: clip.id });
                 }
@@ -2182,6 +2247,9 @@ impl Project {
             track_ref(take.track, &mut errors);
             for clip in &take.clips {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
             }
         }
         for (index, marker) in self.arrangement.markers.iter().enumerate() {
@@ -2196,6 +2264,9 @@ impl Project {
             track_ref(column.track, &mut errors);
             for clip in column.slots.iter().filter_map(|s| s.clip.as_ref()) {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
             }
         }
 

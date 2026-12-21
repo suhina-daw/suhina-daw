@@ -378,7 +378,7 @@ fn a_pending_quit_check_continues_after_the_close_event_is_gone() {
 
 /// One frame with the main window's content at `main` on the desktop; returns where a drag
 /// is in the main window.
-fn drag_pointer_in(app: &App, main: Rect, pointer: Option<Pos2>) -> Option<Pos2> {
+fn drag_pointer_in(app: &App, main: Rect, pointer: Option<Pos2>, screen: Option<(i32, i32)>) -> Option<Pos2> {
     let ctx = egui::Context::default();
     let mut input = egui::RawInput::default();
     if let Some(info) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
@@ -388,7 +388,7 @@ fn drag_pointer_in(app: &App, main: Rect, pointer: Option<Pos2>) -> Option<Pos2>
         input.events.push(egui::Event::PointerMoved(p));
     }
     let mut found = None;
-    let mut output = ctx.run_ui(input, |ui| found = app.drag_pointer(ui.ctx()));
+    let mut output = ctx.run_ui(input, |ui| found = app.drag_pointer_with(ui.ctx(), screen));
     output.textures_delta.clear();
     found
 }
@@ -411,7 +411,7 @@ fn files_from_the_system_outline_the_target_they_hover_and_change_nothing_until_
     let file = egui::HoveredFile { path: Some(PathBuf::from("/x/Groove.mid")), ..Default::default() };
     harness.input_mut().hovered_files.push(file);
     harness.step();
-    let target = harness.state().view.drop.as_ref().and_then(|p| p.target);
+    let target = harness.state().view.drop.as_ref().and_then(|p| p.target.clone());
     assert!(matches!(target, Some(DropTarget::Slot { scene: 0, .. })), "{target:?}");
     // A project or a theme hovering is not a drag into the project.
     let file = egui::HoveredFile { path: Some(PathBuf::from("/x/Song.suhina")), ..Default::default() };
@@ -474,14 +474,63 @@ fn a_drag_from_the_map_window_lands_where_the_pointer_is_on_the_main_window() {
     let mut app = App::new();
     let main = Rect::from_min_size(Pos2::new(1920.0, 100.0), Vec2::new(1280.0, 800.0));
     // A drag in the main window itself: its own pointer.
-    assert_eq!(drag_pointer_in(&app, main, Some(Pos2::new(40.0, 50.0))), Some(Pos2::new(40.0, 50.0)));
+    assert_eq!(drag_pointer_in(&app, main, Some(Pos2::new(40.0, 50.0)), None), Some(Pos2::new(40.0, 50.0)));
     // From the map's window: the desktop position, moved onto the main window.
     app.map_window.drag =
         Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), released: false, escape: false, ctrl: false });
-    assert_eq!(drag_pointer_in(&app, main, None), Some(Pos2::new(100.0, 300.0)));
+    assert_eq!(drag_pointer_in(&app, main, None, None), Some(Pos2::new(100.0, 300.0)));
     // Where the map's window cannot tell (no pointer over it yet), nothing is under the drag.
     app.map_window.drag = Some(RemoteDrag { screen: None, released: false, escape: false, ctrl: false });
-    assert_eq!(drag_pointer_in(&app, main, None), None);
+    assert_eq!(drag_pointer_in(&app, main, None, None), None);
+    // A windowing layer that stopped reporting the map's pointer uses the desktop pointer.
+    assert_eq!(drag_pointer_in(&app, main, None, Some((2020, 400))), Some(Pos2::new(100.0, 300.0)));
+}
+
+#[test]
+fn a_kit_preset_drop_decodes_its_samples_on_the_drop_worker() {
+    let dir = std::env::temp_dir().join(format!("suhina-ui-kit-preset-drop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sample = dir.join("kick.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&sample, spec).unwrap();
+    for _ in 0..4_800 {
+        writer.write_sample(1_000_i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut session = Session::new(suhina_session::blank_project());
+    session.set_library_base(dir.clone());
+    let track = session.execute("track.add", &json!({ "kind": "midi" })).unwrap()["track"].as_u64().unwrap();
+    session.execute("device.addDrumKit", &json!({ "track": track })).unwrap();
+    session
+        .execute(
+            "device.loadSample",
+            &json!({ "track": track, "device": "0/0/0", "path": sample.display().to_string() }),
+        )
+        .unwrap();
+    session.execute("device.savePreset", &json!({ "track": track, "device": 0, "name": "Kit A" })).unwrap();
+    let preset = dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina");
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let item = drop::BrowserItem {
+        key: preset.display().to_string(),
+        name: "Kit A".into(),
+        kind: drop::ItemKind::Preset,
+        plugin: false,
+    };
+    let fast = app.plan_drop(std::slice::from_ref(&item), DropTarget::Chain(TrackId(track as u32)), false).unwrap();
+    assert!(fast.samples.is_empty(), "a hover does not read the preset");
+    let plan = app
+        .plan_drop_with_resources(std::slice::from_ref(&item), DropTarget::Chain(TrackId(track as u32)), false)
+        .unwrap();
+    assert!(plan.samples.contains(&sample), "the preset's sample is handed to the worker");
+    assert!(plan.commands.iter().any(|(id, _)| *id == "device.add"), "{:?}", plan.commands);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -500,11 +549,56 @@ fn failed_sampler_decode_leaves_the_empty_track_unchanged() {
             vec![]
         };
         send.send(result).unwrap();
-        app.pending_drop =
-            Some(PendingDrop { project: app.projects.active(), commands: plan.commands.clone(), decoded });
+        app.pending_drop = Some(PendingDrop {
+            project: app.projects.active(),
+            commands: plan.commands.clone(),
+            guards: Vec::new(),
+            quick_add: None,
+            decoded,
+        });
         app.poll_drop(&egui::Context::default());
         assert_eq!(app.session().unwrap().project(), &before);
         assert!(matches!(app.status, Status::Error(_)));
+    }
+}
+
+#[test]
+fn failed_pad_sample_decode_leaves_the_kit_unchanged() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let before = app.session().unwrap().project().clone();
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 1 };
+    let kick = drop::system_file(Path::new("/samples/kick.wav")).unwrap();
+    let snare = drop::system_file(Path::new("/samples/snare.wav")).unwrap();
+    let plan = app.plan_drop(&[kick.clone(), snare], target.clone(), false).unwrap();
+    assert_eq!(plan.commands.len(), 2, "both pads get a pad.loadSample");
+    for decoded in [
+        vec![],
+        vec![(
+            PathBuf::from("/samples/kick.wav"),
+            None,
+            std::sync::Arc::new(suhina_engine::AudioData { sample_rate: 48000, channels: 1, samples: vec![0.25; 480] }),
+            crate::kit::waveform::peaks(&std::sync::Arc::new(suhina_engine::AudioData {
+                sample_rate: 48000,
+                channels: 1,
+                samples: vec![0.25; 480],
+            })),
+        )],
+    ] {
+        let (send, channel) = std::sync::mpsc::channel();
+        send.send(decoded).unwrap();
+        app.pending_drop = Some(PendingDrop {
+            project: app.projects.active(),
+            commands: plan.commands.clone(),
+            guards: Vec::new(),
+            quick_add: None,
+            decoded: channel,
+        });
+        app.poll_drop(&egui::Context::default());
+        assert_eq!(app.session().unwrap().project(), &before, "no pad loaded before every sample decoded");
+        assert!(matches!(app.status, Status::Error(_)), "{:?}", app.status);
     }
 }
 
@@ -597,6 +691,50 @@ fn sampler_source_uses_the_shown_track_when_two_tracks_share_a_channel() {
             .is_none()
         );
     });
+}
+
+#[test]
+fn a_pads_sampler_publishes_its_waveform_source_at_its_nested_path() {
+    let path = std::env::temp_dir().join(format!("suhina-pad-source-{}.wav", std::process::id()));
+    let mut writer = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..4_800 {
+        writer.write_sample(((i as f32 * 0.04).sin() * 8000.0) as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session
+        .execute("device.loadSample", &json!({ "track": 1, "device": "0/0/0", "path": path.display().to_string() }))
+        .unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.view.selected = Some(TrackId(1));
+    app.detail_open = true;
+    app.detail_showing = detail_view::Showing::Devices;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run_steps(4);
+    harness.ctx.data(|data| {
+        assert!(
+            data.get_temp::<std::sync::Arc<suhina_engine::AudioData>>(
+                crate::detail::device_canvas::sample_source_id_at(TrackId(1), &[0, 0, 0])
+            )
+            .is_some(),
+            "the pad's Sampler is published at its full path"
+        );
+    });
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -695,13 +833,13 @@ fn empty_midi_track_drop_adds_sampler_before_loading_source() {
     );
     // On its slot or lane: a clip, as on any track (the empty MIDI track becomes an audio one).
     for target in [DropTarget::Slot { track: TrackId(1), scene: 0 }, DropTarget::Lane { track: TrackId(1), beat: 0. }] {
-        let plan = app.plan_drop(std::slice::from_ref(&sample), target, false).unwrap();
+        let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
         assert_eq!(plan.commands[0].0, "clip.addFiles", "{target:?}");
     }
     let stems = drop::system_file(Path::new("/test.stem.mp4")).unwrap();
     let plan = app.plan_drop(&[stems], DropTarget::Lane { track: TrackId(1), beat: 0. }, false).unwrap();
     assert_eq!(plan.commands[0].0, "clip.addFiles");
-    app.run_drop(vec![("device.add", json!({"track":1,"id":"sampler"}))]);
+    let _ = app.run_drop(vec![("device.add", json!({"track":1,"id":"sampler"}))]);
     assert!(app.plan_drop(&[sample], DropTarget::Chain(TrackId(1)), false).is_none());
 }
 
@@ -1125,7 +1263,15 @@ fn settings_over_an_embedded_editor_hides_it_until_settings_closes() {
         .with_size(Vec2::new(1280.0, 800.0))
         .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
     harness.run();
-    let placement = suhina_plugins::Placement { x: 10, y: 20, clip_x: 0, clip_y: 0, clip_width: 300, clip_height: 200 };
+    let placement = suhina_plugins::Placement {
+        x: 10,
+        y: 20,
+        clip_x: 0,
+        clip_y: 0,
+        clip_width: 300,
+        clip_height: 200,
+        menus: [[0; 4]; 4],
+    };
     let places = [detail_view::EditorPlace { track: TrackId(1), device: 0, placement, fit: None }];
     assert_eq!(harness.state().editors_shown(&places), &places[..], "nothing over the window");
 
@@ -1179,13 +1325,100 @@ fn pending_drop_is_cancelled_when_another_project_is_active() {
     let project = app.projects.active();
     let (send, decoded) = std::sync::mpsc::channel();
     send.send(Vec::new()).unwrap();
-    app.pending_drop =
-        Some(PendingDrop { project, decoded, commands: vec![("device.add", json!({"track":1,"id":"sampler"}))] });
+    app.pending_drop = Some(PendingDrop {
+        project,
+        decoded,
+        guards: Vec::new(),
+        quick_add: None,
+        commands: vec![("device.add", json!({"track":1,"id":"sampler"}))],
+    });
     app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab);
     let before = app.session().unwrap().project().clone();
     app.poll_drop(&egui::Context::default());
     assert!(app.pending_drop.is_none());
     assert_eq!(app.session().unwrap().project(), &before);
+}
+
+#[test]
+fn a_kit_preset_drop_says_when_a_sample_could_not_be_read() {
+    let dir = std::env::temp_dir().join(format!("suhina-ui-kit-missing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sample = dir.join("kick.wav");
+    let mut writer = hound::WavWriter::create(
+        &sample,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for _ in 0..4_800 {
+        writer.write_sample(1_000i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut source = Session::new(suhina_session::blank_project());
+    source.set_library_base(dir.clone());
+    source.execute("track.add", &json!({ "kind": "midi" })).unwrap();
+    source.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    source
+        .execute("device.loadSample", &json!({ "track": 1, "device": "0/0/0", "path": sample.display().to_string() }))
+        .unwrap();
+    source.execute("device.savePreset", &json!({ "track": 1, "device": 0, "name": "Kit" })).unwrap();
+    let preset = dir.join("Presets/drum-kit/Kit.drum-kit.preset.suhina");
+    std::fs::remove_file(&sample).unwrap();
+
+    let mut app = App::new();
+    app.set_session(Session::new(suhina_session::blank_project()), &[]);
+    let item = drop::BrowserItem {
+        key: preset.display().to_string(),
+        name: "Kit".into(),
+        kind: drop::ItemKind::Preset,
+        plugin: false,
+    };
+    let plan = app.plan_drop_with_resources(std::slice::from_ref(&item), DropTarget::Chain(TrackId(1)), false).unwrap();
+    let (send, decoded) = std::sync::mpsc::channel();
+    send.send(Vec::new()).unwrap();
+    app.pending_drop = Some(PendingDrop {
+        project: app.projects.active(),
+        commands: plan.commands,
+        guards: Vec::new(),
+        quick_add: None,
+        decoded,
+    });
+    app.poll_drop(&egui::Context::default());
+    let Status::Hint(message) = &app.status else { panic!("{:?}", app.status) };
+    assert!(message.contains("sample did not load"), "{message}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pending_drop_is_cancelled_when_its_kit_was_replaced_while_samples_decoded() {
+    let mut session = Session::new(suhina_session::blank_project());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let sample = drop::system_file(Path::new("/samples/kick.wav")).unwrap();
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 1 };
+    let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
+    let guards = app.drop_guards(&target, &plan);
+    assert_eq!(guards.len(), 1);
+
+    app.projects.session_mut(None).unwrap().execute("device.remove", &json!({ "track": 1, "device": 0 })).unwrap();
+    app.projects.session_mut(None).unwrap().execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    let before = app.session().unwrap().project().clone();
+    let (send, decoded) = std::sync::mpsc::channel();
+    let data =
+        std::sync::Arc::new(suhina_engine::AudioData { sample_rate: 48000, channels: 1, samples: vec![0.25; 480] });
+    send.send(vec![(PathBuf::from("/samples/kick.wav"), None, data.clone(), crate::kit::waveform::peaks(&data))])
+        .unwrap();
+    app.pending_drop =
+        Some(PendingDrop { project: app.projects.active(), commands: plan.commands, guards, quick_add: None, decoded });
+    app.poll_drop(&egui::Context::default());
+    assert_eq!(app.session().unwrap().project(), &before, "the replacement kit is left alone");
+    assert!(matches!(app.status, Status::Hint(_)));
 }
 
 #[test]
@@ -2895,4 +3128,1289 @@ fn the_faust_source_editor_opens_a_devices_source() {
     app.follow_active(&egui::Context::default());
     assert!(app.source_editor.is_none(), "the editor goes with its project");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_clip_editor_and_move_prompt_follow_the_assigned_hosts() {
+    use suhina_engine::model::*;
+    let track = TrackId(1);
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio_track(2, "Lead")
+        .audio(1, "Take", 12.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 8.0, 4.0))
+        .build();
+    for name in ["Tune", "Pitch"] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: name.into() });
+        host.clip_host = true;
+        project.channels[0].devices.push(host);
+    }
+    project.assign_ids().unwrap();
+    let devices = &project.channels[0].devices;
+    let clips = &mut project.arrangement.lanes[0].clips;
+    clips[0].ara = Some(devices[0].id);
+    clips[1].ara = Some(devices[1].id);
+    let (a, b, dry) = (clips[0].id, clips[1].id, clips[2].id);
+    let session = Session::new(project.clone());
+    let editor = |reports: &[(usize, bool)]| detail_area::ara_editor(&session, track, b, reports.iter().copied());
+    assert_eq!(editor(&[(0, true)]), None, "wait for Pitch");
+    for reports in [[(0, true), (1, false)], [(1, false), (0, true)]] {
+        assert_eq!(editor(&reports), Some((track, b, 1, false)));
+    }
+    project.arrangement.lanes[0].clips[1].ara = Some(project.channels[0].devices[0].id);
+    let changed = Session::new(project);
+    assert_eq!(
+        detail_area::ara_editor(&changed, track, b, [(1, false), (0, true)].into_iter()),
+        Some((track, b, 0, true))
+    );
+
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let ask = |id: ClipId| app.ara_clips_leaving(&Action::new("clip.move", json!({"clip": id.0, "toTrack": 2})));
+    assert_eq!(ask(b).as_deref(), Some("Pitch"));
+    assert_eq!(ask(dry), None);
+    let mixed =
+        Action::new("clip.moveMany", json!({"clips": [{"clip": a.0}, {"clip": dry.0}, {"clip": b.0}], "toTrack": 2}));
+    assert_eq!(app.ara_clips_leaving(&mixed).as_deref(), Some("Tune, Pitch"));
+}
+
+/// Editor bookkeeping keeps the device id where a host may move in the chain: the stage stays
+/// on its plug-in when an earlier host is removed, and its current index resolves from the id.
+#[test]
+fn ara_editor_bookkeeping_keeps_the_device_id_when_a_host_moves() {
+    use suhina_engine::model::*;
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build();
+    let channel = project.tracks[0].channel.unwrap();
+    for name in ["Tune", "Pitch"] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: name.into() });
+        host.clip_host = true;
+        project.channels.iter_mut().find(|c| c.id == channel).unwrap().devices.push(host);
+    }
+    project.assign_ids().unwrap();
+    let pitch = project.channels.iter().find(|c| c.id == channel).unwrap().devices[1].id;
+    let clip = project.arrangement.lanes[0].clips[0].id;
+    project.arrangement.lanes[0].clips[0].ara = Some(pitch);
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    let project_id = app.projects.active().unwrap();
+    app.focus_ara_stage(TrackId(1), clip, 1);
+    assert_eq!(app.ara_stage, Some((project_id, TrackId(1), clip, pitch)));
+    app.projects.session_mut(None).unwrap().execute("device.remove", &json!({"track": 1, "device": 0})).unwrap();
+    let session = app.session().unwrap();
+    assert_eq!(detail_area::device_index_of(session, TrackId(1), pitch), Some(0));
+    assert_eq!(detail_area::device_id_at(session, TrackId(1), 0), Some(pitch));
+    assert_eq!(app.ara_stage, Some((project_id, TrackId(1), clip, pitch)), "the stage follows the stable id");
+}
+
+/// An audio clip's menu keys its ARA editor by its spec, even when the device has been renamed:
+/// the timeline carries both the shown device name and the assigned plug-in's spec.
+#[test]
+fn a_clip_carries_its_assigned_ara_spec_beside_a_renamed_host_name() {
+    use suhina_engine::model::*;
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build();
+    let channel = project.tracks[0].channel.unwrap();
+    let mut host = Device::new("My Tune", DeviceKind::Vst3 { id: "00112233445566778899AABBCCDDEEFF".into() });
+    host.clip_host = true;
+    project.channels.iter_mut().find(|c| c.id == channel).unwrap().devices.push(host);
+    project.assign_ids().unwrap();
+    let host = project.channels.iter().find(|c| c.id == channel).unwrap().devices[0].id;
+    let clip = project.arrangement.lanes[0].clips[0].id;
+    project.arrangement.lanes[0].clips[0].ara = Some(host);
+    let info = PluginInfo {
+        path: std::path::PathBuf::from("Tune.vst3"),
+        id: "00112233445566778899AABBCCDDEEFF".into(),
+        name: "Tune".into(),
+        vendor: "Vendor".into(),
+        version: "1".into(),
+        features: vec!["Fx".into()],
+        replaces: Vec::new(),
+        ara: true,
+    };
+    let mut catalog = Catalog::new();
+    catalog.insert(info.path.clone(), vec![info.clone()]);
+    let dir = std::env::temp_dir().join(format!("suhina-ui-ara-spec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("plugin-catalog.json"), catalog.to_json()).unwrap();
+    let library = suhina_plugins::library::Library::new(Some(settings), std::path::PathBuf::from("no-such-host"));
+    let mut app = App::with_library(library);
+    app.set_session(Session::new(project), &[]);
+    app.shown = View::Arrangement;
+    app.detail_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let lane = harness.state().timeline.as_ref().unwrap().2.lanes.iter().find(|l| l.track == TrackId(1)).unwrap();
+    let shown = lane.clips.iter().find(|c| c.id == clip).unwrap();
+    assert_eq!(shown.ara.as_deref(), Some("My Tune"));
+    assert_eq!(shown.ara_spec.as_deref(), Some(info.spec().as_str()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_sample_dropped_on_a_drum_kit_pad_fills_its_sampler() {
+    use crate::interaction::drop::DropTarget;
+    let track_id = |session: &suhina_session::Session| {
+        session.project().tracks.iter().find(|t| t.content.notes && t.channel.is_some()).map(|t| t.id).unwrap()
+    };
+    let mut session = suhina_session::Session::new(suhina_session::blank_project());
+    let track = track_id(&session);
+    session.execute("device.addDrumKit", &json!({"track": track.0})).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let sample = drop::system_file(Path::new("/samples/kick.wav")).unwrap();
+    let target = DropTarget::Pad { track, device: 0, pad: 1 };
+    let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
+    assert_eq!(plan.commands.len(), 1, "one command, one undo step");
+    assert_eq!(plan.commands[0].0, "pad.loadSample");
+    assert_eq!(plan.commands[0].1["device"], 0);
+    assert_eq!(plan.commands[0].1["pad"], 1);
+    assert_eq!(plan.label, "Load a sample on Pad 2");
+
+    // An empty pad takes the sample in the same command: it gets its Sampler there.
+    app.projects
+        .session_mut(None)
+        .unwrap()
+        .execute("device.remove", &json!({"track": track.0, "device": "0/1/0"}))
+        .unwrap();
+    let plan = app.plan_drop(std::slice::from_ref(&sample), target.clone(), false).unwrap();
+    assert_eq!(plan.commands.len(), 1, "an empty pad is one undo step too");
+    assert_eq!(plan.commands[0].0, "pad.loadSample");
+    assert_eq!(plan.commands[0].1["pad"], 1);
+
+    // A pad holding another instrument is left alone.
+    app.projects
+        .session_mut(None)
+        .unwrap()
+        .execute("device.add", &json!({"track": track.0, "position": "0/1/0", "id": "fm-synth"}))
+        .unwrap();
+    assert!(app.plan_drop(std::slice::from_ref(&sample), target, false).is_none());
+}
+
+#[test]
+fn several_samples_dragged_from_the_map_fill_the_pads_from_the_one_they_land_on() {
+    use crate::interaction::drop::DropTarget;
+    let mut session = suhina_session::Session::new(suhina_session::blank_project());
+    let track = session.project().tracks.iter().find(|t| t.content.notes && t.channel.is_some()).map(|t| t.id).unwrap();
+    session.execute("device.addDrumKit", &json!({"track": track.0})).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let items: Vec<_> = ["kick", "snare", "hat"]
+        .iter()
+        .map(|name| drop::system_file(Path::new(&format!("/samples/{name}.wav"))).unwrap())
+        .collect();
+    let plan = app.plan_drop(&items, DropTarget::Pad { track, device: 0, pad: 1 }, false).unwrap();
+    let loads: Vec<_> = plan.commands.iter().filter(|(id, _)| *id == "pad.loadSample").collect();
+    assert_eq!(loads.len(), 3);
+    assert_eq!(loads[0].1["pad"], 1);
+    assert_eq!(loads[1].1["pad"], 2);
+    assert_eq!(loads[2].1["pad"], 3);
+    assert_eq!(plan.samples, ["/samples/kick.wav", "/samples/snare.wav", "/samples/hat.wav"].map(PathBuf::from));
+    assert_eq!(plan.label, "Load 3 samples on pads 2–4");
+}
+
+#[test]
+fn a_pad_accepts_instrument_and_effect_drops_with_labels_refusals_and_undo() {
+    use crate::interaction::drop::{BrowserItem, DropTarget, ItemKind};
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    let group = session.project().channels[0].devices[0].as_group().unwrap().clone();
+    let sibling = group.branches[36].devices[0].id;
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let instrument = BrowserItem {
+        key: "device:fm-synth".into(),
+        name: "FM Synth".into(),
+        kind: ItemKind::Instrument,
+        plugin: false,
+    };
+    let delay = BrowserItem { key: "device:delay".into(), name: "Delay".into(), kind: ItemKind::Effect, plugin: false };
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 37 };
+    // The drag probe resolves a device over a recorded pad to the pad itself, not the track.
+    app.pad_drops = vec![crate::detail::device_canvas::PadTarget {
+        rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+        track: TrackId(1),
+        device: 0,
+        pad: 37,
+    }];
+    assert_eq!(app.drop_target(std::slice::from_ref(&instrument), Some(Pos2::new(10.0, 10.0))), Some(target.clone()));
+    assert_eq!(app.drop_target(std::slice::from_ref(&delay), Some(Pos2::new(10.0, 10.0))), Some(target.clone()));
+    // A later bank's untouched pad: an instrument replaces its silent Sampler, keeping the key.
+    let plan = app.plan_drop(std::slice::from_ref(&instrument), target.clone(), false).unwrap();
+    assert_eq!(plan.label, "Replace Sampler on Pad 38 with FM Synth");
+    assert_eq!(plan.commands[0].0, "device.add");
+    assert_eq!(plan.commands[0].1["position"], "0/37/0");
+    app.drop_items(std::slice::from_ref(&instrument), target.clone(), false);
+    let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert_eq!(group.branches[37].devices.len(), 1);
+    assert_eq!(group.branches[37].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[37].key_low, 37, "the pad's trigger key is unchanged");
+    assert_eq!(group.branches[36].devices[0].id, sibling, "sibling pads are untouched");
+    // An effect appends after the instrument without changing the note or sibling pads.
+    let plan = app.plan_drop(std::slice::from_ref(&delay), target.clone(), false).unwrap();
+    assert_eq!(plan.label, "Add Delay to Pad 38");
+    assert_eq!(plan.commands[0].1["position"], "0/37/1");
+    app.drop_items(std::slice::from_ref(&delay), target.clone(), false);
+    let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert_eq!(group.branches[37].devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["FM Synth", "Delay"]);
+    assert_eq!(group.branches[37].key_low, 37);
+    // A configured pad refuses a replacing instrument, and the label says why.
+    assert!(app.plan_drop(std::slice::from_ref(&instrument), target.clone(), false).is_none());
+    assert_eq!(
+        app.drop_refusal_label(std::slice::from_ref(&instrument), &target).as_deref(),
+        Some("Pad 38 has a configured chain; clear it first")
+    );
+    // One undo takes the effect drop back; the configured instrument stays.
+    app.run(&Action::new("edit.undo", json!({})));
+    let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert_eq!(group.branches[37].devices.len(), 1);
+    // The instrument drop itself is one undo step back to the untouched kit.
+    app.run(&Action::new("edit.undo", json!({})));
+    let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert_eq!(group.branches[37].devices[0].name, "Sampler");
+    // An empty pad takes an instrument at its first place; an effect needs an instrument first.
+    app.projects.session_mut(None).unwrap().execute("pad.clear", &json!({"track":1,"device":0,"pad":38})).unwrap();
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 38 };
+    assert_eq!(
+        app.drop_refusal_label(std::slice::from_ref(&delay), &target).as_deref(),
+        Some("Add an instrument to Pad 39 before an effect")
+    );
+    let plan = app.plan_drop(std::slice::from_ref(&instrument), target.clone(), false).unwrap();
+    assert_eq!(plan.label, "Insert FM Synth on Pad 39");
+    app.drop_items(std::slice::from_ref(&instrument), target.clone(), false);
+    let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert_eq!(group.branches[38].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[38].key_low, 38);
+    // An invalid or stale command target leaves the project unchanged.
+    let before = app.session().unwrap().project().clone();
+    let stale = ("device.add", json!({"track":1,"id":"fm-synth","position":"0/38/0"}));
+    assert!(app.projects.session_mut(None).unwrap().execute(stale.0, &stale.1).is_err());
+    assert_eq!(app.session().unwrap().project(), &before);
+}
+
+#[test]
+fn a_multi_item_pad_drop_names_samples() {
+    use crate::interaction::drop::{BrowserItem, DropTarget, ItemKind};
+    let app = App::new();
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 37 };
+    let sample =
+        |name: &str| BrowserItem { key: name.into(), name: name.into(), kind: ItemKind::Sample, plugin: false };
+    let instrument = BrowserItem {
+        key: "device:fm-synth".into(),
+        name: "FM Synth".into(),
+        kind: ItemKind::Instrument,
+        plugin: false,
+    };
+    assert_eq!(
+        app.drop_refusal_label(&[sample("a.wav"), sample("b.wav")], &target).as_deref(),
+        Some("Drop one sample on Pad 38")
+    );
+    assert_eq!(
+        app.drop_refusal_label(&[sample("a.wav"), instrument], &target).as_deref(),
+        Some("Drop one item on Pad 38")
+    );
+}
+
+#[test]
+fn a_midi_effect_drop_on_a_pad_goes_before_its_instrument() {
+    use crate::interaction::drop::{BrowserItem, DropTarget, ItemKind};
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let pitch =
+        BrowserItem { key: "device:pitch".into(), name: "Pitch".into(), kind: ItemKind::MidiEffect, plugin: false };
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 37 };
+    let plan = app.plan_drop(std::slice::from_ref(&pitch), target.clone(), false).unwrap();
+    assert_eq!(plan.label, "Add Pitch to Pad 38");
+    assert_eq!(plan.commands[0].0, "device.add");
+    assert_eq!(plan.commands[0].1["id"], "pitch");
+    assert_eq!(plan.commands[0].1["position"], "0/37/0");
+    app.drop_items(std::slice::from_ref(&pitch), target.clone(), false);
+    let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert_eq!(group.branches[37].devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Pitch", "Sampler"]);
+    // A second MIDI effect goes after the first, still before the instrument.
+    let plan = app.plan_drop(std::slice::from_ref(&pitch), target.clone(), false).unwrap();
+    assert_eq!(plan.commands[0].1["position"], "0/37/1");
+    // An empty pad needs an instrument first, and says so.
+    app.projects.session_mut(None).unwrap().execute("pad.clear", &json!({"track":1,"device":0,"pad":38})).unwrap();
+    let empty = DropTarget::Pad { track: TrackId(1), device: 0, pad: 38 };
+    assert!(app.plan_drop(std::slice::from_ref(&pitch), empty.clone(), false).is_none());
+    assert_eq!(
+        app.drop_refusal_label(std::slice::from_ref(&pitch), &empty).as_deref(),
+        Some("Add an instrument to Pad 39 before a MIDI effect")
+    );
+}
+
+#[test]
+fn preset_voices_files_and_sdk_instruments_drop_on_pad_targets() {
+    use crate::interaction::drop::{BrowserItem, DropTarget, ItemKind};
+    let dir = std::env::temp_dir().join(format!("suhina-ui-pad-roles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fm_path = dir.join("Bass.fm-synth.preset.suhina");
+    std::fs::write(&fm_path, suhina_device_registry::write_preset_file("fm-synth", "Bass", None, &[]).unwrap())
+        .unwrap();
+    let fx_path = dir.join("Half.utility.preset.suhina");
+    std::fs::write(&fx_path, suhina_device_registry::write_preset_file("utility", "Half", None, &[]).unwrap()).unwrap();
+    let sd_path = dir.join("inst.sd");
+    let mut graph =
+        suhina_device_sdk::DeviceGraph::new("test.pad-inst", "Pad Inst", suhina_device_sdk::DeviceRole::Instrument);
+    graph.nodes = vec![
+        suhina_device_sdk::Node::new("in", suhina_device_sdk::NodeKind::MidiGate),
+        suhina_device_sdk::Node::audio_output("out"),
+    ];
+    graph.connections = vec![suhina_device_sdk::Connection::new("in", "out")];
+    graph.write_file(&sd_path).unwrap();
+    let dsp_path = dir.join("inst.dsp");
+    std::fs::write(&dsp_path, "declare role \"instrument\";\ngate = button(\"gate\");\nprocess = gate * 0.5;\n")
+        .unwrap();
+    let voice_path = dir.join("bank.syx");
+    std::fs::write(&voice_path, b"").unwrap();
+
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 0 };
+    let fm =
+        BrowserItem { key: fm_path.display().to_string(), name: "Bass".into(), kind: ItemKind::Preset, plugin: false };
+    let plan = app.plan_drop(std::slice::from_ref(&fm), target.clone(), false).unwrap();
+    assert_eq!(plan.label, "Replace Sampler on Pad 1 with Bass");
+    assert_eq!(plan.commands[0].0, "device.add");
+    assert_eq!(plan.commands[0].1["preset"], json!(fm_path.display().to_string()));
+    assert_eq!(plan.commands[0].1["position"], json!("0/0/0"));
+
+    let voice = BrowserItem {
+        key: format!("{}#2", voice_path.display()),
+        name: "Voice 2".into(),
+        kind: ItemKind::Preset,
+        plugin: false,
+    };
+    let plan = app.plan_drop(&[voice], target.clone(), false).unwrap();
+    assert_eq!(plan.label, "Replace Sampler on Pad 1 with Voice 2");
+    assert_eq!(plan.commands[0].0, "device.add");
+    assert_eq!(plan.commands[0].1["voice"], json!(2));
+    assert_eq!(plan.commands[0].1["position"], json!("0/0/0"));
+
+    let fx =
+        BrowserItem { key: fx_path.display().to_string(), name: "Half".into(), kind: ItemKind::Preset, plugin: false };
+    let plan = app.plan_drop(&[fx], target.clone(), false).unwrap();
+    assert_eq!(plan.label, "Add Half to Pad 1");
+    assert_eq!(plan.commands[0].1["position"], json!("0/0/1"));
+
+    for (pad, path, name, role, id) in [
+        (1, &sd_path, "Pad Inst", ItemKind::AudioEffect, "device.addSd"),
+        (2, &dsp_path, "inst", ItemKind::AudioEffect, "device.addFaust"),
+    ] {
+        app.projects
+            .session_mut(None)
+            .unwrap()
+            .execute("pad.clear", &json!({ "track": 1, "device": 0, "pad": pad }))
+            .unwrap();
+        let item = BrowserItem { key: path.display().to_string(), name: name.into(), kind: role, plugin: false };
+        let plan = app
+            .plan_drop(std::slice::from_ref(&item), DropTarget::Pad { track: TrackId(1), device: 0, pad }, false)
+            .unwrap();
+        assert_eq!(plan.label, format!("Insert {name} on Pad {}", pad + 1));
+        assert_eq!(plan.commands[0].0, id);
+        assert_eq!(plan.commands[0].1["position"], json!(format!("0/{pad}/0")));
+    }
+
+    // Executing on an untouched pad replaces its silent Sampler with the preset's instrument.
+    app.drop_items(std::slice::from_ref(&fm), target, false);
+    let group = app.session().unwrap().project().channels[0].devices[0].as_group().unwrap();
+    assert_eq!(group.branches[0].devices.len(), 1);
+    assert_eq!(group.branches[0].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[0].key_low, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
+    use egui_kittest::kittest::Queryable;
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    // Two populated pads in different banks, with a return and a send.
+    session.execute("device.add", &json!({"track":1,"position":"0/0/0","id":"fm-synth"})).unwrap();
+    session.execute("device.add", &json!({"track":1,"position":"0/80/0","id":"fm-synth"})).unwrap();
+    session.execute("pad.addReturn", &json!({"track":1,"device":0,"name":"Room"})).unwrap();
+    session.execute("device.add", &json!({"track":1,"id":"delay","position":"0/128/0"})).unwrap();
+    session.execute("pad.setSend", &json!({"track":1,"device":0,"pad":0,"return":0,"amount":0.5})).unwrap();
+    session.execute("pad.setSend", &json!({"track":1,"device":0,"pad":127,"return":0,"amount":0.25})).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.detail_height = 600.0;
+    app.detail_shown = Vec2::new(260.0, 600.0);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    assert!(harness.query_by_label("Pad mixer").is_some());
+    assert!(harness.query_by_label("Mix pad 1 Pad 1").is_none(), "the mixer is collapsed by default");
+    // Returns list their effect; mute and remove are commands.
+    assert!(harness.query_by_label("Mute return Room").is_some());
+    harness.get_by_label("Mute return Room").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Mute return Room").click();
+    harness.run();
+    assert!(harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().returns[0].mute);
+    harness.get_by_label("Unmute return Room").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Unmute return Room").click();
+    harness.run();
+    // Opening the mixer lists populated pads only (selected pad included), with send rows.
+    harness.get_by_label("Pad mixer").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Pad mixer").click();
+    harness.run();
+    assert!(harness.query_by_label("Mix pad 1 Pad 1").is_some());
+    assert!(harness.query_by_label("Mix pad 81 Pad 81").is_some());
+    assert!(harness.query_by_label("Mix pad 2 Pad 2").is_none(), "empty/untouched pads are hidden by default");
+    assert!(harness.query_by_label("S1 50%").is_some(), "the selected pad's send slider shows its level");
+    // Mute and solo in the mixer run the existing branch commands.
+    harness.get_by_label("Mute pad 81").click();
+    harness.run();
+    assert!(harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().branches[80].mute);
+    harness.get_by_label("Solo pad 81").click();
+    harness.run();
+    assert!(harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().branches[80].solo);
+    // Undo takes back the last branch command, one step.
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(!group.branches[80].solo);
+    assert!(group.branches[80].mute);
+    // Picking pad 81 in the mixer selects its chain and reveals its bank in the grid.
+    harness.get_by_label("Mix pad 81 Pad 81").click();
+    harness.run();
+    let at = detail_view::DeviceAt(vec![0]);
+    let mixer_start =
+        |ctx: &egui::Context| ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-mixer-scroll", 1, &at))));
+    let branch = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("group-branch", 1, &at))));
+    assert_eq!(branch, Some(80));
+    let scroll = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
+    assert_eq!(scroll, Some(20), "the grid scrolls to the bank holding Pad 81");
+    // Dragging a send in the mixer sets it through pad.setSend as one gesture.
+    let send_rect = harness.get_by_label("S1 0%").rect();
+    let start = send_rect.center();
+    harness.hover_at(start);
+    harness.run();
+    harness.drag_at(start);
+    harness.run();
+    harness.hover_at(start + egui::vec2(20.0, 0.0));
+    harness.run();
+    harness.drop_at(start + egui::vec2(20.0, 0.0));
+    harness.run();
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[80].sends[0] > 0.0, "dragging right raises the send: {:?}", group.branches[80].sends);
+    // Selecting an empty pad at the top does not switch on Show empty pads; its own strip is
+    // still listed because a selected pad is included by default.
+    let empty_pad = format!("Pad 82 {} (Drop a sample)", crate::interaction::key_name::key_name(81));
+    harness.get_by_label(&empty_pad).click();
+    harness.run();
+    assert!(harness.query_by_label("Show empty pads in the mixer").is_some());
+    assert!(harness.query_by_label("Mix pad 82 Pad 82").is_some());
+    // Show empty pads lists them without renumbering pad addresses: pad 2 is pad index 1.
+    harness.get_by_label("Show empty pads in the mixer").click();
+    harness.run();
+    assert!(harness.query_by_label("Mix pad 2 Pad 2").is_some());
+    // The mixer has a bounded viewport: it scrolls to the last pad, which can be picked, muted
+    // and sent with the pointer.
+    assert!(harness.query_by_label("Mix pad 128 Pad 128").is_none(), "pad 128 is below the viewport");
+    let over = harness.get_by_label("Mix pad 2 Pad 2").rect().center();
+    harness.hover_at(over);
+    harness.run();
+    for _ in 0..40 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -200.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some(), "scrolling reaches pad 128");
+    let mixer_before = mixer_start(&harness.ctx);
+    assert_eq!(mixer_before, Some(120), "the wheel scrolled to the last eight strips");
+    // Editing a control on the empty slot selects its pad and reveals its bank.
+    let send_rect = harness.get_by_label("S1 25%").rect();
+    let start = send_rect.center();
+    harness.hover_at(start);
+    harness.run();
+    harness.drag_at(start);
+    harness.run();
+    harness.hover_at(start + egui::vec2(20.0, 0.0));
+    harness.run();
+    harness.drop_at(start + egui::vec2(20.0, 0.0));
+    harness.run();
+    let picked = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("group-branch", 1, &at))));
+    assert_eq!(picked, Some(127));
+    let scroll = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
+    assert_eq!(scroll, Some(28), "editing a mixer row reveals its bank");
+    assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid shows bank 8");
+    assert_eq!(mixer_start(&harness.ctx), mixer_before, "dragging a mixer control leaves its scroll alone");
+    harness.get_by_label("Mute pad 128").click();
+    harness.run();
+    assert!(harness.query_by_label("Pad 128 G8 (Drop a sample)").is_some(), "the grid stays on bank 8");
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[127].mute);
+    assert!(group.branches[127].sends[0] > 0.25, "dragging right raises pad 128's send");
+    // Manual mixer scrolling is left alone until the top grid selects a pad; selecting Pad 128
+    // again (even though it is already selected) brings its strip back into view.
+    let over = harness.get_by_label("Mix pad 128 Pad 128").rect().center();
+    harness.hover_at(over);
+    harness.run();
+    for _ in 0..40 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, 200.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+    assert_eq!(mixer_start(&harness.ctx), Some(0), "manual scrolling moves the mixer off the selected pad");
+    harness.run();
+    assert_eq!(mixer_start(&harness.ctx), Some(0), "an unchanged selection does not pull the mixer back");
+    harness.get_by_label("Pad 128 G8 (Drop a sample)").click();
+    harness.run();
+    assert_eq!(mixer_start(&harness.ctx), Some(120), "selecting a top pad reveals its mixer strip");
+    assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some());
+    // Selecting a different pad in another bank moves the mixer to that strip instead.
+    harness.get_by_label("Show bank 1").click();
+    harness.run();
+    harness.get_by_label("Pad 1 C-2 (FM Synth)").click();
+    harness.run();
+    assert_eq!(mixer_start(&harness.ctx), Some(0));
+    assert!(harness.query_by_label("Mix pad 1 Pad 1").is_some());
+    assert!(harness.query_by_label("Mix pad 128 Pad 128").is_none(), "the mixer left the last bank");
+}
+
+#[test]
+fn midi_follow_selects_reveals_and_never_steals_from_preview_or_playback() {
+    use egui_kittest::kittest::Queryable;
+    use suhina_engine::model::{Branch, Device, DeviceKind};
+    use suhina_engine::{LiveEvent, LiveSource};
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids();
+    let mut pads: Vec<Branch> = (0..128)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            pad.devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
+            pad
+        })
+        .collect();
+    // Layered key 63 with overlapping velocity ranges: high velocities match pads 69 and 70
+    // (lowest index 69), low velocities match 63 and 69 (lowest 63). Key 50 is unassigned.
+    pads[63].velocity_high = 50;
+    pads[69].key_low = 63;
+    pads[69].key_high = 63;
+    pads[70].key_low = 63;
+    pads[70].key_high = 63;
+    pads[70].velocity_low = 100;
+    pads[50].key_low = 100;
+    pads[50].key_high = 100;
+    project.channels[0].devices.push(Device::drum_kit("Drum Kit", pads));
+    let mut session = Session::new(project);
+    session.execute("track.setArm", &json!({"track": 1, "armed": true})).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_max_steps(20)
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let ctx = harness.ctx.clone();
+    let mut settings = harness.state().settings().clone();
+    settings.pad_follow_midi = true;
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    let live = harness.state().projects.live_input();
+    let source = LiveSource { port: 7, channel: 0 };
+    let at = detail_view::DeviceAt(vec![0]);
+    let branch = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("group-branch", 1, &at))));
+    let row = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("drum-scroll", 1, &at))));
+    // Click Pad 1 so the selection is known, then turn follow off: a note changes nothing.
+    harness.get_by_label("Pad 1 C-2 (Drop a sample)").click();
+    harness.run();
+    assert_eq!(branch(&ctx), Some(0));
+    let mut off = harness.state().settings().clone();
+    off.pad_follow_midi = false;
+    harness.state_mut().set_settings(&ctx, off);
+    harness.run();
+    live.send_from(source, LiveEvent::NoteOn { key: 63, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(0), "follow off leaves the current selection put");
+    let mut on = harness.state().settings().clone();
+    on.pad_follow_midi = true;
+    harness.state_mut().set_settings(&ctx, on);
+    harness.run();
+    // A live MIDI note selects its track, kit and branch and reveals its bank, without retrigger.
+    live.send_from(source, LiveEvent::NoteOn { key: 63, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!(harness.state().session().unwrap().selected_track(), Some(TrackId(1)));
+    assert_eq!(harness.state().selected_device, Some((TrackId(1), at.clone())));
+    assert_eq!(branch(&ctx), Some(69), "the lowest matching layer wins at full velocity");
+    assert_eq!(row(&ctx), Some(16), "the grid scrolls to Pad 70's bank (16..31)");
+    assert!(live.drain_observed().is_empty(), "follow sent no new live note");
+    // A soft note matches the lower-velocity layer only.
+    live.send_from(source, LiveEvent::NoteOn { key: 63, velocity: 0.2 });
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(63), "velocity range picks the low layer");
+    // A medium note matches neither 63's range nor 70's, leaving the layers' overlap (69).
+    live.send_from(source, LiveEvent::NoteOn { key: 63, velocity: 0.6 });
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(69));
+    // Unassigned key: key 50 plays no pad and leaves the selection where it is.
+    live.send_from(source, LiveEvent::NoteOn { key: 50, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(69), "an unassigned key changes nothing");
+    // Preview does not go through live input and does not move the pad selection.
+    harness.state_mut().run(&Action::new("preview.noteOn", json!({"track":1,"key":10})));
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(69), "preview does not steal the selection");
+    // Bank boundaries: key 0 reveals bank 1, key 127 reveals bank 8.
+    live.send_from(source, LiveEvent::NoteOn { key: 0, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!((branch(&ctx), row(&ctx)), (Some(0), Some(0)));
+    live.send_from(source, LiveEvent::NoteOn { key: 127, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!((branch(&ctx), row(&ctx)), (Some(127), Some(28)), "the last bank shows keys 112–127");
+    // Rapid notes in one batch end on the last matching pad.
+    live.send_from(source, LiveEvent::NoteOn { key: 4, velocity: 1.0 });
+    live.send_from(source, LiveEvent::NoteOn { key: 100, velocity: 1.0 });
+    live.send_from(source, LiveEvent::NoteOn { key: 12, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(12));
+    // The computer keyboard and other in-app port-0 notes are not followed.
+    live.send(LiveEvent::NoteOn { key: 40, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(12), "port 0 does not move the pad selection");
+    live.send(LiveEvent::NoteOff { key: 40 });
+    // A followed note opens the devices view when the detail area is hidden.
+    harness.state_mut().detail_open = false;
+    live.send_from(source, LiveEvent::NoteOn { key: 5, velocity: 1.0 });
+    harness.run_steps(2);
+    assert!(harness.state().detail_open, "follow opens the detail area");
+    assert_eq!(harness.state().detail_showing, detail_view::Showing::Devices);
+    assert_eq!(branch(&ctx), Some(5));
+    // A source the kit's track does not hear (its input port is off) changes nothing.
+    harness
+        .state_mut()
+        .projects
+        .session_mut(None)
+        .unwrap()
+        .execute("track.setMidiInput", &json!({"track": 1, "port": "none"}))
+        .unwrap();
+    live.send_from(source, LiveEvent::NoteOn { key: 20, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(5), "a note routed to another track does not follow here");
+    harness
+        .state_mut()
+        .projects
+        .session_mut(None)
+        .unwrap()
+        .execute("track.setMidiInput", &json!({"track": 1, "port": "all"}))
+        .unwrap();
+    // With follow turned off again the selection stays put.
+    let mut settings = harness.state().settings().clone();
+    settings.pad_follow_midi = false;
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    live.send_from(source, LiveEvent::NoteOn { key: 20, velocity: 1.0 });
+    harness.run_steps(2);
+    assert_eq!(branch(&ctx), Some(5));
+}
+
+#[test]
+fn pad_controller_bank_sync_follows_first_last_banks_and_releases_on_focus_loss() {
+    use egui_kittest::kittest::Queryable;
+    use suhina_engine::{LiveEvent, LiveSource};
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session.execute("track.setArm", &json!({ "track": 1, "armed": true })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_max_steps(20)
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let ctx = harness.ctx.clone();
+    let mut settings = harness.state().settings().clone();
+    settings.pad_controller_sync = true;
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    let live = harness.state().projects.live_input();
+    let first: [u8; 16] = std::array::from_fn(|i| i as u8);
+    assert_eq!(live.pad_bank(), Some(first), "the first bank maps controller notes 36–51 to keys 0–15");
+    harness.get_by_label("Show bank 8").click();
+    harness.run();
+    let last: [u8; 16] = std::array::from_fn(|i| 112 + i as u8);
+    assert_eq!(live.pad_bank(), Some(last), "the last bank maps them to keys 112–127");
+    // A controller note held on the old bank is released when the bank changes.
+    let source = LiveSource { port: 7, channel: 0 };
+    harness.get_by_label("Show bank 1").click();
+    harness.run();
+    live.send_from(source, LiveEvent::NoteOn { key: 36, velocity: 1.0 });
+    assert_eq!(live.held_pad_notes(), [0]);
+    harness.get_by_label("Show bank 8").click();
+    harness.run();
+    assert!(live.held_pad_notes().is_empty(), "the bank change released the note of the old bank");
+    // Focus loss releases held mapped notes without dropping the mapping.
+    live.send_from(source, LiveEvent::NoteOn { key: 36, velocity: 1.0 });
+    assert_eq!(live.held_pad_notes(), [112]);
+    harness.event(egui::Event::WindowFocused(false));
+    harness.run();
+    assert!(live.held_pad_notes().is_empty(), "losing focus leaves no stuck note");
+    assert_eq!(live.pad_bank(), Some(last));
+    // Hiding the kit panel drops the mapping and releases the notes it held.
+    live.send_from(source, LiveEvent::NoteOn { key: 36, velocity: 1.0 });
+    assert_eq!(live.held_pad_notes(), [112]);
+    harness.state_mut().detail_open = false;
+    harness.run();
+    assert_eq!(live.pad_bank(), None, "no kit panel is visible so the mapping is dropped");
+    assert!(live.held_pad_notes().is_empty(), "hiding the panel leaves no stuck note");
+    harness.state_mut().detail_open = true;
+    harness.run();
+    assert_eq!(live.pad_bank(), Some(last), "showing the panel maps its bank again");
+    // Turning the setting off drops the bank mapping; other MIDI inputs keep their notes.
+    let mut settings = harness.state().settings().clone();
+    settings.pad_controller_sync = false;
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    assert_eq!(live.pad_bank(), None);
+}
+
+#[test]
+fn follow_and_bank_sync_keep_a_visible_controller_hold_playing() {
+    use egui_kittest::kittest::Queryable;
+    use suhina_engine::{LiveEvent, LiveSource};
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session.execute("track.setArm", &json!({ "track": 1, "armed": true })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_max_steps(20)
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let ctx = harness.ctx.clone();
+    let mut settings = harness.state().settings().clone();
+    settings.pad_controller_sync = true;
+    settings.pad_follow_midi = true;
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    let live = harness.state().projects.live_input();
+    let at = detail_view::DeviceAt(vec![0]);
+    let scroll_id = egui::Id::unique(("drum-scroll", 1, &at));
+    // Scroll down one row: the visible controller bank is keys 4..19.
+    harness.ctx.data_mut(|d| d.insert_temp(scroll_id, 1usize));
+    harness.run();
+    let row_keys: [u8; 16] = std::array::from_fn(|i| 4 + i as u8);
+    assert_eq!(live.pad_bank(), Some(row_keys));
+    let source = LiveSource { port: 7, channel: 0 };
+    live.send_from(source, LiveEvent::NoteOn { key: 36, velocity: 1.0 });
+    assert_eq!(live.held_pad_notes(), [4]);
+    harness.run_steps(2);
+    // Following the visible pad keeps the row (bank) in place and the held note sounding.
+    let branch = harness.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("group-branch", 1, &at))));
+    assert_eq!(branch, Some(4));
+    assert_eq!(harness.ctx.data(|d| d.get_temp::<usize>(scroll_id)), Some(1), "the visible row stays put");
+    assert_eq!(live.held_pad_notes(), [4], "follow did not release the note that picked the pad");
+    assert_eq!(live.pad_bank(), Some(row_keys));
+    // A real bank change still releases the held controller note.
+    harness.ctx.data_mut(|d| d.insert_temp(scroll_id, 0usize));
+    harness.run();
+    assert!(live.held_pad_notes().is_empty(), "an actual bank change releases the hold");
+}
+
+#[test]
+fn option_dragging_a_pad_layers_it_and_clear_pad_menu_clears_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session.execute("device.add", &json!({"track":1,"position":"0/0/0","id":"fm-synth"})).unwrap();
+    session.execute("device.add", &json!({"track":1,"position":"0/2/0","id":"fm-synth"})).unwrap();
+    let before = session.project().clone();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_max_steps(20)
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let from = harness.get_by_label("Pad 1 C-2 (FM Synth)").rect().center();
+    let to = harness.get_by_label_contains("Pad 3 ").rect().center();
+    harness.hover_at(from);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(from + (to - from) * 0.5);
+    harness.run();
+    harness.hover_at(to);
+    harness.run();
+    harness.drop_at(to);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    harness.run();
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[0].devices.is_empty(), "the source pad is emptied");
+    let layers = group.branches[2].devices[0].as_group().expect("a nested Layers group");
+    assert_eq!(layers.branches.len(), 2);
+    assert_eq!(layers.branches[0].devices[0].name, "FM Synth");
+    assert_eq!(layers.branches[1].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[2].key_low, 2, "the destination keeps its key");
+    assert!(harness.query_by_label("Pad 3 D-2 (2 layers)").is_some(), "the pad shows its layer count");
+    // One undo step restores both pads.
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
+    let after_undo = harness.state().session().unwrap().project().clone();
+    assert_eq!(after_undo.channels[0].devices, before.channels[0].devices, "both pads restored");
+    assert_eq!(after_undo.tracks, before.tracks);
+    let mut expected = before;
+    expected.next_id = after_undo.next_id;
+    assert_eq!(after_undo, expected);
+    // A MIDI effect in front of the instrument does not hide the pad's sound.
+    harness
+        .state_mut()
+        .projects
+        .session_mut(None)
+        .unwrap()
+        .execute("device.add", &json!({"track":1,"id":"pitch","position":"0/2/0"}))
+        .unwrap();
+    harness.run();
+    assert!(harness.query_by_label("Pad 3 D-2 (FM Synth)").is_some());
+    // The pad menu edits the trigger note and velocity range, then clears the pad.
+    harness.get_by_label_contains("Pad 3 ").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Trigger note").is_some());
+    assert!(harness.query_by_label("Velocity range").is_some());
+    harness.get_by_label("Trigger note").hover();
+    harness.run();
+    click_slider_rail(&mut harness, "Note", 0.5);
+    let key = {
+        let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+        assert_ne!((group.branches[2].key_low, group.branches[2].key_high), (2, 2), "the trigger note moved");
+        assert_eq!(group.branches[2].key_low, group.branches[2].key_high);
+        group.branches[2].key_low
+    };
+    assert!((63..=65).contains(&key), "the slider set the key under the pointer: {key}");
+    harness.get_by_label_contains("Pad 3 ").click_secondary();
+    harness.run();
+    harness.get_by_label("Velocity range").hover();
+    harness.run();
+    click_slider_rail(&mut harness, "Low", 0.25);
+    let low = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().branches[2]
+        .velocity_low;
+    assert!((30..=35).contains(&low), "the Low slider set the velocity floor: {low}");
+    harness.get_by_label_contains("Pad 3 ").click_secondary();
+    harness.run();
+    harness.get_by_label("Velocity range").hover();
+    harness.run();
+    click_slider_rail(&mut harness, "High", 0.5);
+    let branch =
+        harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().branches[2].clone();
+    assert!(
+        branch.velocity_high < 127 && branch.velocity_high >= branch.velocity_low,
+        "{:?}",
+        (branch.velocity_low, branch.velocity_high)
+    );
+    harness.get_by_label_contains("Pad 3 ").click_secondary();
+    harness.run();
+    harness.get_by_label("Clear pad").click();
+    harness.run();
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[2].devices.is_empty(), "Clear pad removes the chain in one step");
+}
+
+/// Clicks a menu slider's rail at `along` (0 to 1) and runs the frame.
+fn click_slider_rail(harness: &mut egui_kittest::Harness<'_, App>, name: &str, along: f32) {
+    use egui_kittest::kittest::Queryable;
+    let rail = harness.get_by_label(name).rect();
+    let at = egui::pos2(rail.left() + 4.0 + along * (rail.width() - 8.0), rail.center().y);
+    harness.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.run();
+    harness.run();
+}
+
+#[test]
+fn pad_replacement_mode_previews_from_drops_and_accepts_or_cancels_from_the_panel() {
+    use crate::interaction::drop::{DropTarget, system_file};
+    use egui_kittest::kittest::Queryable;
+    let folder = std::env::temp_dir().join(format!("suhina-ui-replace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let wav = |name: &str| {
+        let path = folder.join(name);
+        let mut writer = hound::WavWriter::create(
+            &path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for _ in 0..2_400 {
+            writer.write_sample(1_000_i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        path
+    };
+    let original = wav("original.wav");
+    let candidate = wav("candidate.wav");
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session.execute("device.loadSample", &json!({"track":1,"device":"0/0/0","path":original})).unwrap();
+    let before = session.project().clone();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let started = app
+        .projects
+        .session_mut(None)
+        .unwrap()
+        .execute("pad.beginSampleReplace", &json!({"track":1,"device":0,"pad":0}))
+        .unwrap();
+    let token = started["token"].as_u64().unwrap();
+    // A sample dropped on the target pad previews as the replacement candidate.
+    let item = system_file(&candidate).unwrap();
+    let target = DropTarget::Pad { track: TrackId(1), device: 0, pad: 0 };
+    let plan = app.plan_drop(std::slice::from_ref(&item), target.clone(), false).unwrap();
+    assert_eq!(plan.commands[0].0, "pad.previewSample");
+    assert_eq!(plan.commands[0].1["token"], token);
+    assert_eq!(plan.label, "Preview candidate.wav on Pad 1");
+    assert_eq!(plan.samples, vec![candidate.clone()]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_max_steps(20)
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    assert!(harness.query_by_label("Accept sample replacement on Pad 1").is_some());
+    assert!(harness.query_by_label("Cancel sample replacement on Pad 1").is_some());
+    // Preview the candidate through the same command a decoded drop would run.
+    harness
+        .state_mut()
+        .run(&Action::new("pad.previewSample", json!({"track":1,"device":0,"pad":0,"path":candidate,"token":token})));
+    harness.run();
+    let file = |session: &Session| {
+        session.project().channels[0].devices[0].as_group().unwrap().branches[0].devices[0]
+            .sample_file()
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        file(harness.state().session().unwrap()),
+        Some(original.display().to_string()),
+        "the preview stays beside the project until accepted"
+    );
+    assert_eq!(
+        harness.state().session().unwrap().sample_replacement().unwrap().path,
+        Some(candidate.clone()),
+        "the replacement session names the candidate"
+    );
+    // Cancel restores the original sound without an undo entry.
+    harness.get_by_label("Cancel sample replacement on Pad 1").click();
+    harness.run();
+    assert_eq!(file(harness.state().session().unwrap()), Some(original.display().to_string()));
+    assert!(harness.state().session().unwrap().sample_replacement().is_none());
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
+    assert!(file(harness.state().session().unwrap()).is_none(), "undo reaches the earlier load, not the audition");
+    harness.state_mut().run(&Action::new("edit.redo", json!({})));
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+    // Accept commits the candidate once; undo returns to the original sound.
+    let started = harness
+        .state_mut()
+        .projects
+        .session_mut(None)
+        .unwrap()
+        .execute("pad.beginSampleReplace", &json!({"track":1,"device":0,"pad":0}))
+        .unwrap();
+    let token = started["token"].as_u64().unwrap();
+    harness
+        .state_mut()
+        .run(&Action::new("pad.previewSample", json!({"track":1,"device":0,"pad":0,"path":candidate,"token":token})));
+    harness.run();
+    harness.get_by_label("Accept sample replacement on Pad 1").click();
+    harness.run();
+    assert_eq!(file(harness.state().session().unwrap()), Some(candidate.display().to_string()));
+    assert!(harness.state().session().unwrap().sample_replacement().is_none());
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn dragging_a_pad_in_the_grid_moves_its_chain_one_undo_step() {
+    use egui_kittest::kittest::Queryable;
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session.execute("device.add", &json!({"track":1,"position":"0/0/0","id":"fm-synth"})).unwrap();
+    let before = session.project().clone();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_max_steps(20)
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let from = harness.get_by_label("Pad 1 C-2 (FM Synth)").rect().center();
+    let to = harness.get_by_label("Pad 2 C#-2 (Drop a sample)").rect().center();
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(from + (to - from) * 0.5);
+    harness.run();
+    harness.hover_at(to);
+    harness.run();
+    harness.drop_at(to);
+    harness.run();
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[0].devices.is_empty(), "the source pad is emptied");
+    assert_eq!(group.branches[1].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[1].key_low, 1, "the moved chain plays the destination key");
+    // One undo step puts the pad back where it was.
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+}
+
+#[test]
+fn dragging_a_pad_switches_banks_and_drops_there() {
+    use egui_kittest::kittest::Queryable;
+    let mut session =
+        Session::new(suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids());
+    session.execute("device.addDrumKit", &json!({ "track": 1 })).unwrap();
+    session.execute("device.add", &json!({"track":1,"position":"0/0/0","id":"fm-synth"})).unwrap();
+    let before = session.project().clone();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_max_steps(20)
+        .with_size(Vec2::new(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    let from = harness.get_by_label("Pad 1 C-2 (FM Synth)").rect().center();
+    let bank = harness.get_by_label("Show bank 2").rect().center();
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(from + (bank - from) * 0.5);
+    harness.run();
+    harness.hover_at(bank);
+    harness.run();
+    let to = harness.get_by_label("Pad 17 E-1 (Drop a sample)").rect().center();
+    harness.hover_at(to);
+    harness.run();
+    harness.drop_at(to);
+    harness.run();
+    let group = harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[0].devices.is_empty(), "the source pad is emptied");
+    assert_eq!(group.branches[16].devices[0].name, "FM Synth");
+    assert_eq!(group.branches[16].key_low, 16, "the moved chain plays the destination key");
+    harness.state_mut().run(&Action::new("edit.undo", json!({})));
+    harness.run();
+    assert_eq!(harness.state().session().unwrap().project(), &before);
+}
+
+/// Choosing an existing clip host on the track for a clip that plays through another host
+/// rebinds the clip to it, instead of navigating to another clip that already uses it.
+#[test]
+fn choosing_an_existing_host_rebinds_the_clip() {
+    use suhina_engine::model::*;
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+        .build();
+    let channel = project.tracks[0].channel.unwrap();
+    let tune_id = "00112233445566778899AABBCCDDEEFF";
+    let pitch_id = "FFEEDDCCBBAA99887766554433221100";
+    for (name, id) in [("Tune", tune_id), ("Pitch", pitch_id)] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: id.into() });
+        host.clip_host = true;
+        project.channel_mut(channel).unwrap().devices.push(host);
+    }
+    project.assign_ids().unwrap();
+    let tune = project.channel_of_track(TrackId(1)).unwrap().devices[0].id;
+    let pitch = project.channel_of_track(TrackId(1)).unwrap().devices[1].id;
+    let clips = &mut project.arrangement.lanes[0].clips;
+    clips[0].ara = Some(tune);
+    clips[1].ara = Some(pitch);
+    let (a, b) = (clips[0].id, clips[1].id);
+    let info = |name: &str, id: &str| PluginInfo {
+        path: format!("{name}.vst3").into(),
+        id: id.into(),
+        name: name.into(),
+        vendor: "Vendor".into(),
+        version: "1".into(),
+        features: vec!["Fx".into()],
+        replaces: Vec::new(),
+        ara: true,
+    };
+    let tune_info = info("Tune", tune_id);
+    let pitch_info = info("Pitch", pitch_id);
+    let pitch_spec = pitch_info.spec();
+    let mut catalog = Catalog::new();
+    for info in [tune_info, pitch_info] {
+        catalog.insert(info.path.clone(), vec![info]);
+    }
+    let mut session = Session::new(project);
+    session.rack_mut().set_env(std::sync::Arc::new(suhina_session::PluginEnv::new(catalog, "no-such-host".into())));
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    app.shown = View::Arrangement;
+    app.arrangement.select_clip(TrackId(1), a);
+    assert!(app.window_action(&Action::new("view.araEditor", json!({"track": 1, "clip": a.0, "plugin": pitch_spec}),)));
+    let clip = app.session().unwrap().project().clip(a).unwrap();
+    assert_eq!(clip.ara, Some(pitch), "clip A now plays through the chosen existing host");
+    assert_eq!(app.session().unwrap().project().clip(b).unwrap().ara, Some(pitch));
+}
+
+/// Missing editor reports are not treated as an open editor, and a hidden editor is not left in
+/// the speculative cache's target when the detail area switches to Devices.
+#[test]
+fn a_missing_report_does_not_claim_the_editor_was_open_and_hides_the_cache_target() {
+    use suhina_engine::model::*;
+    let mut project = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build();
+    let channel = project.tracks[0].channel.unwrap();
+    let mut host = Device::new("Tune", DeviceKind::Vst3 { id: "Tune".into() });
+    host.clip_host = true;
+    project.channel_mut(channel).unwrap().devices.push(host);
+    project.assign_ids().unwrap();
+    let host_id = project.channel_of_track(TrackId(1)).unwrap().devices[0].id;
+    let clip = project.arrangement.lanes[0].clips[0].id;
+    project.clip_mut(clip).unwrap().ara = Some(host_id);
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    app.shown = View::Arrangement;
+    app.detail_open = true;
+    app.detail_showing = detail_view::Showing::Clip;
+    app.track_devices = false;
+    app.arrangement.select_clip(TrackId(1), clip);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    assert!(harness.state().ara_told.is_some());
+    assert!(harness.state().ara_was_open.is_none(), "a missing report is not open");
+    assert!(harness.state().ara_opened.is_none());
+    harness.state_mut().detail_showing = detail_view::Showing::Devices;
+    harness.run();
+    assert!(harness.state().ara_told.is_none(), "the hidden editor is no cache target");
+    assert!(harness.state().ara_cache.status(TrackId(1), clip).is_none());
+}
+
+/// Switching tabs or closing the project cancels an ARA render job of the project left behind,
+/// so it cannot finish into the new project or write after close.
+#[test]
+fn switching_or_closing_a_project_cancels_its_ara_render() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    let job = |project| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (_send, receive) = std::sync::mpsc::channel();
+        let request = RenderingAra {
+            progress: Arc::new(AtomicU8::new(u8::MAX)),
+            cancel: cancel.clone(),
+            source: "Tune".into(),
+            destination: None,
+            project,
+            track: TrackId(1),
+            clip: ClipId(1),
+            work: AraWork::Rendering(receive),
+        };
+        (request, cancel)
+    };
+    // Switching away cancels.
+    app.projects.switch(first).unwrap();
+    let (request, cancel) = job(first);
+    app.rendering_ara = Some(request);
+    app.run(&Action::new("project.switch", json!({"project": second.0})));
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(app.rendering_ara.is_none());
+    // Closing a project cancels its render too.
+    app.projects.switch(first).unwrap();
+    let (request, cancel) = job(first);
+    app.rendering_ara = Some(request);
+    app.run(&Action::new("project.close", json!({"project": first.0})));
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(app.rendering_ara.is_none());
+    assert!(app.projects.get(first).is_none());
 }

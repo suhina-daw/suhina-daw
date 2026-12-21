@@ -27,6 +27,27 @@ fn a_device_let_go_along_its_chain_lands_before_the_panel_whose_middle_is_right_
     assert_eq!(device_slot_at(&rows, 55.0, true), Some(3));
 }
 
+#[test]
+fn a_non_host_dropped_on_the_ara_tab_lands_after_the_clip_hosts() {
+    let panel = |left: f32| egui::Rect::from_min_size(egui::pos2(left, 0.0), egui::vec2(100.0, 80.0));
+    let slots = vec![(0, panel(0.0)), (1, panel(101.0))];
+    let list = DeviceSlots {
+        track: TrackId(1),
+        area: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(300.0, 80.0)),
+        slots,
+        vertical: false,
+        pass: 0,
+        host_floor: Some(2),
+    };
+    // A non-host (index 2 or later) goes after the last host wherever it is dropped before one.
+    assert_eq!(list.at_from(egui::pos2(10.0, 40.0), 2), Some(2));
+    assert_eq!(list.at_from(egui::pos2(120.0, 40.0), 3), Some(2));
+    assert_eq!(list.at_from(egui::pos2(260.0, 40.0), 3), Some(2));
+    // A host may still move among the hosts.
+    assert_eq!(list.at_from(egui::pos2(10.0, 40.0), 1), Some(0));
+    assert_eq!(list.at_from(egui::pos2(260.0, 40.0), 0), Some(2));
+}
+
 fn item(key: &str, kind: ItemKind) -> BrowserItem {
     BrowserItem { key: key.into(), name: key.rsplit(['/', ':']).next().unwrap_or(key).into(), kind, plugin: false }
 }
@@ -54,11 +75,11 @@ fn files_on_a_lane_become_one_add_files_command() {
 
 #[test]
 fn sampler_drop_replaces_source_without_creating_clips() {
-    let target = DropTarget::Sampler { track: TrackId(3), device: 0 };
+    let target = DropTarget::Sampler { track: TrackId(3), device: vec![0] };
     let items = [item("/s/a.wav", ItemKind::Sample)];
-    let result = plan(&items, target, false, "rhythmic", false, &name).unwrap();
+    let result = plan(&items, target.clone(), false, "rhythmic", false, &name).unwrap();
     assert_eq!(result.commands, vec![("device.loadSample", json!({"track":3, "device":0, "path":"/s/a.wav"}))]);
-    assert!(plan(&[item("/s/a.mid", ItemKind::Midi)], target, false, "rhythmic", false, &name).is_none());
+    assert!(plan(&[item("/s/a.mid", ItemKind::Midi)], target.clone(), false, "rhythmic", false, &name).is_none());
     assert!(plan(&[items[0].clone(), items[0].clone()], target, false, "rhythmic", false, &name).is_none());
 }
 
@@ -204,4 +225,24 @@ fn an_empty_track_takes_the_first_files_kind() {
         .map(|g| g.row)
         .collect();
     assert_eq!(rows, [0, 0], "both on the track dropped on");
+}
+
+#[test]
+fn a_drum_kit_row_adds_a_kit_to_a_track() {
+    let kit = item("device:drum-kit", ItemKind::Instrument);
+    let dropped =
+        plan(std::slice::from_ref(&kit), DropTarget::Chain(TrackId(3)), false, "rhythmic", false, &name).unwrap();
+    assert_eq!(dropped.commands, vec![("device.addDrumKit", json!({"track":3}))]);
+    // Dropping under the tracks makes a MIDI track with the default kit.
+    let dropped = plan(
+        std::slice::from_ref(&kit),
+        DropTarget::NewTracks { beat: None, scene: None },
+        false,
+        "rhythmic",
+        false,
+        &name,
+    )
+    .unwrap();
+    assert_eq!(dropped.commands, vec![("track.add", json!({"device": "drum-kit"}))]);
+    assert_eq!(dropped.label, "New MIDI track with Drum Kit");
 }

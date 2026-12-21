@@ -592,6 +592,35 @@ fn a_track_added_with_a_plug_in_takes_its_name_by_any_of_its_names() {
 }
 
 #[test]
+fn effect_plugins_go_in_a_drum_kit_return_and_instrument_plugins_do_not() {
+    let mut session = Session::new(project());
+    session.rack_mut().set_env(plugin_env());
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "pad.addReturn", json!({ "track": 1, "device": 0, "name": "Hall" })).unwrap();
+    let added =
+        run(&mut session, "device.addPlugin", json!({ "track": 1, "plugin": "Verb", "position": "0/128/0" })).unwrap();
+    assert_eq!(added["device"], "0/128/0");
+    assert_eq!(added["instrument"], false);
+    let listed = run(&mut session, "track.devices", json!({ "track": 1 })).unwrap();
+    assert_eq!(listed[0]["returns"][0]["devices"][0]["name"], "Verb");
+    assert_eq!(listed[0]["returns"][0]["devices"][0]["path"], "0/128/0");
+    let after = session.project().clone();
+    assert!(
+        run(
+            &mut session,
+            "device.addPlugin",
+            json!({ "track": 1, "plugin": "com.vendor.synth", "position": "0/128/1" })
+        )
+        .is_err(),
+        "an instrument plug-in stays out of a return"
+    );
+    assert_eq!(session.project(), &after);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    let listed = run(&mut session, "track.devices", json!({ "track": 1 })).unwrap();
+    assert!(listed[0]["returns"][0]["devices"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn installed_plug_ins_are_added_from_the_catalog() {
     let mut session = Session::new(project());
     // Without a catalog there is nothing to add from.
@@ -1440,7 +1469,7 @@ fn composed_sampler_persists_relocates_and_renders_through_the_project_chain() {
             follow_action: Default::default(),
             launch: Default::default(),
             color: None,
-            ara: false,
+            ara: None,
             audio: Default::default(),
             swing: Default::default(),
             extensions: Default::default(),

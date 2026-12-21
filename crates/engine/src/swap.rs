@@ -856,6 +856,10 @@ fn apply_param(graph: &mut Graph, change: ParamChange) {
         } else if change.device == crate::MIXER_NESTED {
             let (group, branch, device, param) = crate::nested_of_param(change.param);
             chain.set_nested_param(group, branch, device, param, change.value);
+        } else if change.device == crate::MIXER_PAD_SEND
+            && let Some((group, pad, return_index)) = crate::pad_send_of_param(change.param)
+        {
+            chain.set_live_pad_send(group, pad, return_index, change.value);
         } else {
             chain.set_param(change.device, change.param, change.value);
         }

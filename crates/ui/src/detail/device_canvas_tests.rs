@@ -390,6 +390,7 @@ fn sample_waveform_draws_a_line_for_each_active_voice() {
             &[],
             TrackId(1),
             0,
+            &[],
             serde_json::json!(0),
             &mut Vec::new(),
             false,
@@ -727,7 +728,8 @@ fn sample_stop_is_only_visible_while_recording() {
                     ui,
                     Rect::from_min_size(Pos2::new(8., 8.), Vec2::new(550., 180.)),
                     TrackId(1),
-                    0,
+                    &serde_json::json!(0),
+                    sample_source_id(TrackId(1), 0),
                     &mut Vec::new(),
                 );
             });
@@ -1891,6 +1893,7 @@ fn unknown_tempo_has_a_time_grid_under_its_times_whatever_the_grid() {
                 &parameters,
                 TrackId(1),
                 0,
+                &[],
                 serde_json::json!(0),
                 &mut Vec::new(),
                 false,
@@ -3619,4 +3622,108 @@ fn filter_response_curve_exits_the_plot_at_the_bottom() {
         "the high-pass resonant cutoff peak must clip above: {:?}",
         resonant_high[128]
     );
+}
+
+#[test]
+fn envelope_edits_and_resets_keep_the_selected_nested_device_path() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.clone().unwrap();
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    for (id, value) in [("panel_view", 1.), ("attack", 0.1), ("decay", 0.2), ("sustain", 0.6), ("release", 0.3)] {
+        parameters.iter_mut().find(|p| p.id == id).unwrap().value = value;
+    }
+    let control = canvas.controls.iter().find(|c| c.id == "AMP_envelope").unwrap();
+    let [x, y, w, h] = control.bounds;
+    let plot =
+        EnvelopePlot::new(Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)), [0.1, 0.2, 0.6, 0.3], 30.0, true);
+    let start = plot.points[2] + Vec2::new(3.0, 1.0);
+    let end = Pos2::new(plot.x(0.5) + 3.0, plot.points[2].y + 1.0);
+    let first = crate::detail::detail_view::DeviceAt(vec![0, 37, 0]);
+    let second = crate::detail::detail_view::DeviceAt(vec![0, 40, 0]);
+    let top = crate::detail::detail_view::DeviceAt(vec![0]);
+    // Two sibling Samplers with the same final index: each drag names its own full path.
+    let a = pointer_gesture_at(&canvas, &parameters, &first, start, Some(end), 1);
+    let edit = a.iter().find(|a| a.params["param"] == "decay").expect("the decay handle moves");
+    assert_eq!(edit.params["device"], "0/37/0");
+    let b = pointer_gesture_at(&canvas, &parameters, &second, start, Some(end), 1);
+    let edit = b.iter().find(|a| a.params["param"] == "decay").expect("the decay handle moves");
+    assert_eq!(edit.params["device"], "0/40/0");
+    // A top-level Sampler names its integer index as before.
+    let c = pointer_gesture_at(&canvas, &parameters, &top, start, Some(end), 1);
+    let edit = c.iter().find(|a| a.params["param"] == "decay").expect("the decay handle moves");
+    assert_eq!(edit.params["device"], 0);
+    // Reset (double-click) goes to the same nested device and the default value.
+    let reset = pointer_gesture_at(&canvas, &parameters, &first, start, None, 2);
+    let reset = reset
+        .iter()
+        .find(|a| a.params["param"] == "decay" && a.params["value"].as_f64() != Some(0.2))
+        .expect("double-click edits decay");
+    assert_eq!(reset.params["device"], "0/37/0");
+    for action in a.iter().chain(&b).filter(|a| a.params["param"] == "decay") {
+        assert!(action.params["gesture"].as_str().is_some_and(|g| g.contains("0/37/0") || g.contains("0/40/0")));
+    }
+
+    for (id, value) in [
+        ("filter_attack", 0.1),
+        ("filter_decay", 0.2),
+        ("filter_sustain", 0.6),
+        ("filter_release", 0.3),
+        ("pitch_attack", 0.1),
+        ("pitch_decay", 0.2),
+        ("pitch_env", 12.),
+    ] {
+        parameters.iter_mut().find(|p| p.id == id).unwrap().value = value;
+    }
+    // Dispatch drag, reset and undo against a real session with two sibling Sampler pads.
+    let mut session = suhina_session::Session::new(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids(),
+    );
+    session.execute("device.addDrumKit", &serde_json::json!({ "track": 1 })).unwrap();
+    let param = |session: &suhina_session::Session, branch: usize, id: &str| -> Option<f64> {
+        session.project().channels[0].devices[0].as_group().unwrap().branches[branch].devices[0]
+            .params
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.value)
+    };
+    let dispatch = |session: &mut suhina_session::Session, actions: &[Action]| {
+        let mut gesture = None;
+        for action in actions.iter().filter(|a| a.id == "device.setParam") {
+            session.execute(action.id, &action.params).unwrap();
+            gesture = action.params["gesture"].as_str().map(str::to_owned);
+        }
+        if let Some(gesture) = gesture {
+            session.execute("history.endGesture", &serde_json::json!({ "gesture": gesture })).unwrap();
+        }
+    };
+    for (control_id, param_id, stage) in
+        [("AMP_envelope", "decay", 2), ("FILTER_envelope", "filter_decay", 2), ("PITCH_envelope", "pitch_decay", 2)]
+    {
+        let control = canvas.controls.iter().find(|c| c.id == control_id).unwrap();
+        let [x, y, w, h] = control.bounds;
+        let adsr = control_id != "PITCH_envelope";
+        let plot = EnvelopePlot::new(
+            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)),
+            [0.1, 0.2, if adsr { 0.6 } else { 0.625 }, 0.3],
+            if adsr { 30. } else { 20. },
+            adsr,
+        );
+        let start = plot.points[stage] + Vec2::new(3., 1.);
+        let end = Pos2::new(plot.x(0.6) + 3., plot.points[stage].y + 1.);
+        let drag = pointer_gesture_at(&canvas, &parameters, &first, start, Some(end), 1);
+        dispatch(&mut session, &drag);
+        let dragged = param(&session, 37, param_id);
+        assert!(dragged.is_some(), "{param_id} moved on the selected sibling");
+        assert_eq!(param(&session, 40, param_id), None, "the other sibling is untouched");
+        let reset = pointer_gesture_at(&canvas, &parameters, &first, start, None, 2);
+        dispatch(&mut session, &reset);
+        let default = parameters.iter().find(|p| p.id == param_id).unwrap().default;
+        assert!((param(&session, 37, param_id).unwrap() - default).abs() < 1e-9, "{param_id} reset to default");
+        assert_eq!(param(&session, 40, param_id), None, "reset leaves the other sibling untouched");
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(param(&session, 37, param_id), dragged, "{param_id}: one undo takes back the reset");
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(param(&session, 37, param_id), None, "{param_id}: undo takes back the drag");
+        assert_eq!(param(&session, 40, param_id), None);
+    }
 }

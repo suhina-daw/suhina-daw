@@ -40,6 +40,9 @@ pub use self::clip_panel::{find_tempo_key, tempo_candidates_key};
 use self::clip_properties::*;
 pub use self::expanded::*;
 use self::group_panel::*;
+pub(crate) use self::group_panel::{
+    SampleReplacementView, pad_bank_view, reveal_pad_bank, set_sample_replacement_view,
+};
 pub use self::midi_panel::MidiTools;
 #[cfg(test)]
 pub(crate) use self::midi_panel::{ToolsSpacing, tools_spacing};
@@ -120,6 +123,48 @@ pub fn show_row(
     Picked::default()
 }
 
+/// How wide the ARA / Devices tabs are on the device area's left edge.
+const ARA_TABS_WIDTH: f32 = 18.0;
+
+/// For a track with clip hosts (ADR 0033 › Amendment: several ARA plug-ins on a track): the ARA /
+/// Devices tabs on `area`'s left edge, and the rest of it with the chain the tab shows, its clip
+/// hosts' panels (ARA) or its devices (Devices, as before). The tab shown is the track's, kept
+/// while the app runs; Devices at first. A track with none keeps the whole area and its chain.
+fn with_ara_tabs<'a>(
+    ui: &Ui,
+    painter: &egui::Painter,
+    area: Rect,
+    chain: &'a Chain,
+) -> (Rect, std::borrow::Cow<'a, Chain>, bool) {
+    if chain.hosts.is_empty() || area.width() <= ARA_TABS_WIDTH {
+        return (area, std::borrow::Cow::Borrowed(chain), false);
+    }
+    let tabs = Rect::from_min_size(area.min, Vec2::new(ARA_TABS_WIDTH, area.height()));
+    let rest = Rect::from_min_max(Pos2::new(tabs.right() + 1.0, area.top()), area.max);
+    let key = Id::unique(("ara-tab-shown", list_project(ui.ctx()), chain.track.0));
+    let mut ara = ara_tab_shown(ui.ctx(), chain.track);
+    if let Some(picked) = ara_tabs(ui, painter, tabs, chain.track, ara) {
+        ara = picked;
+        ui.data_mut(|d| d.insert_temp(key, ara));
+    }
+    if !ara {
+        return (rest, std::borrow::Cow::Borrowed(chain), false);
+    }
+    let hosts = Chain { devices: chain.hosts.clone(), hosts: Vec::new(), ..chain.clone() };
+    (rest, std::borrow::Cow::Owned(hosts), true)
+}
+
+/// The layout uses the same tab as the row when deciding whether its height is adjustable.
+pub(crate) fn ara_tab_shown(ctx: &egui::Context, track: TrackId) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(Id::unique(("ara-tab-shown", list_project(ctx), track.0)))).unwrap_or(false)
+}
+
+/// The project whose detail panels are drawn (0 outside a project): temp state that belongs to a
+/// track is kept apart across projects that reuse the same track id.
+fn list_project(ctx: &egui::Context) -> u32 {
+    ctx.data(|d| d.get_temp::<u32>(list_project_id())).unwrap_or(0)
+}
+
 /// The devices of `chain` in `area`; a frozen track's under a veil that takes every click, with a
 /// button to unfreeze it (`docs/spec/track-freeze.md` › A frozen track in the app).
 fn chain_row(
@@ -133,7 +178,7 @@ fn chain_row(
 ) -> Picked {
     let before = actions.len();
     let picked = chain_panels(ui, painter, area, chain, selected, actions, places);
-    if !chain.frozen || chain.devices.is_empty() {
+    if !chain.frozen || (chain.devices.is_empty() && chain.hosts.is_empty()) {
         return picked;
     }
     // A wheel or a key reaches a panel's control under the veil too.
@@ -170,6 +215,26 @@ fn chain_panels(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
+    let (area, shown, ara_only) = with_ara_tabs(ui, painter, area, chain);
+    chain_panels_in(ui, painter, area, &shown, selected, actions, places, ara_only, true)
+}
+
+/// The clipped panels themselves, with the tabs already decided and `ara_only` telling whether
+/// the list shows just the clip hosts (so drops stay after them). `embedded` places an embedded
+/// editor in its panel; the ARA tab's host strip shows the panels above the editor instead.
+#[allow(clippy::too_many_arguments)]
+fn chain_panels_in(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    area: Rect,
+    chain: &Chain,
+    selected: &[(TrackId, DeviceAt)],
+    actions: &mut Vec<Action>,
+    places: &mut Vec<EditorPlace>,
+    ara_only: bool,
+    embedded: bool,
+) -> Picked {
+    let host_floor = ara_only.then(|| chain.devices.iter().map(|d| d.index.saturating_add(1)).max().unwrap_or(0));
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet: drop audio effects here", chain.name));
         return Picked::default();
@@ -200,13 +265,17 @@ fn chain_panels(
                 let [top, right, bottom, left] = group_element(device, lit).enter().insets();
                 return (
                     GROUP_WIDTH + left + right,
-                    group_height(group, [top, right, bottom, left]),
+                    group_height(ui, chain.track, device, group, [top, right, bottom, left]),
                     false,
                     top + bottom,
                 );
             }
             // An editor embedded in the panel is placed for devices on the track itself.
-            let editor = device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top());
+            let editor = if embedded {
+                device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top())
+            } else {
+                None
+            };
             let authored_width = device.graph.as_ref().map_or(DEVICE_WIDTH, |graph| {
                 // The stock controls in columns of a compact panel's width, right of the canvas
                 // when there is one; wider where an `.sd` file places its controls further out.
@@ -270,6 +339,16 @@ fn chain_panels(
     // height the user set, as before the boxes had insets.
     let needs = boxes.iter().filter(|(_, _, own, _)| !own).map(|(.., insets)| *insets).fold(0.0, f32::max);
     ui.data_mut(|d| d.insert_temp(shown_device_extra_id(), needs));
+    // Only a drum kit's panel raises the detail area above the compact row height: its grid,
+    // returns and mixer need the room, while an ordinary tall group still scrolls or clips in
+    // the height the user set (#1336).
+    let panel_height = entries
+        .iter()
+        .zip(&boxes)
+        .filter(|(device, (_, _, own, _))| !own && device.group.as_ref().is_some_and(|group| group.drum_kit))
+        .map(|(_, (_, height, ..))| *height)
+        .fold(0.0, f32::max);
+    ui.data_mut(|d| d.insert_temp(shown_panel_height_id(), panel_height));
     // The panels, then the slot after the last one that takes a dropped effect (#1487 L11).
     let total = boxes.iter().map(|(w, ..)| w + 1.0).sum::<f32>() + APPEND_SLOT;
     let scroll_id = Id::unique(("chain-scroll", chain.track.0));
@@ -310,7 +389,11 @@ fn chain_panels(
     for (device, (width, height, own, _)) in entries.iter().zip(boxes) {
         // A folded device shows no editor: an embedded one is hidden while it is folded.
         let folded = chain.collapsed.contains(&device.id);
-        let editor = device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top() && !folded);
+        let editor = if embedded {
+            device.plugin.as_ref().and_then(|p| p.editor_size(scale)).filter(|_| device.at.top() && !folded)
+        } else {
+            None
+        };
         // A panel with its editor embedded takes the area's whole height, and the editor is
         // fitted to it (#689).
         let shown_height = match (editor, own) {
@@ -370,6 +453,7 @@ fn chain_panels(
     if let Some((track, from)) = carrying.filter(|(t, _)| *t == chain.track)
         && let Some(pointer) = ui.ctx().pointer_latest_pos().filter(|p| area.contains(*p))
         && let Some(to) = crate::interaction::drop::device_slot_at(&slots, pointer.x, false)
+            .map(|to| crate::interaction::drop::clamp_device_slot(to, from, host_floor))
         && to != from
         && to != from + 1
         && track == chain.track
@@ -384,7 +468,8 @@ fn chain_panels(
         );
     }
     let pass = ui.ctx().cumulative_pass_nr();
-    let list = crate::interaction::drop::DeviceSlots { track: chain.track, area, slots, vertical: false, pass };
+    let list =
+        crate::interaction::drop::DeviceSlots { track: chain.track, area, slots, vertical: false, pass, host_floor };
     crate::interaction::drop::note_device_slots(ui.ctx(), list);
     if let Some(bar) = bar {
         // The bar takes the press as a scroll area's bar does: one on the thumb keeps the place
@@ -647,6 +732,17 @@ pub fn box_insets() -> BoxInsets {
 /// area to open as tall as the panels' boxes need.
 fn shown_device_extra_id() -> Id {
     Id::unique("detail-device-extra")
+}
+
+/// The tallest drum kit panel a track's device chain shows this frame, for the detail area to
+/// open tall enough for the kit's pad grid, mixer and returns while the devices are shown.
+fn shown_panel_height_id() -> Id {
+    Id::unique("detail-panel-height")
+}
+
+/// The tallest panel of the chain shown last frame, if a chain drew one; read once per frame.
+pub fn shown_panel_height(ctx: &egui::Context) -> f32 {
+    ctx.data_mut(|d| d.remove_temp::<f32>(shown_panel_height_id())).unwrap_or(0.0)
 }
 
 /// What the panels of the devices shown last frame add above and below a compact one, if they
@@ -923,6 +1019,8 @@ fn chain_stack(
     actions: &mut Vec<Action>,
     places: &mut Vec<EditorPlace>,
 ) -> Picked {
+    let (area, shown, _) = with_ara_tabs(ui, painter, area, chain);
+    let chain: &Chain = &shown;
     if chain.devices.is_empty() {
         hint(painter, area, &format!("No devices on {} yet", chain.name));
         return Picked::default();
@@ -994,8 +1092,10 @@ fn chain_stack_in(
         if let Some(group) = &device.group {
             let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
             let insets = group_element(device, lit).enter().insets();
-            let rect =
-                Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(area.width(), group_height(group, insets)));
+            let rect = Rect::from_min_size(
+                Pos2::new(area.left(), y),
+                Vec2::new(area.width(), group_height(ui, chain.track, device, group, insets)),
+            );
             y = rect.bottom() + 1.0;
             if rect.top() > visible.bottom() || rect.bottom() < visible.top() {
                 continue;
@@ -1075,6 +1175,7 @@ fn editor_place(
             clip_y: pixel(shown.top()),
             clip_width: span(shown.left(), shown.right()),
             clip_height: span(shown.top(), shown.bottom()),
+            menus: [[0; 4]; 4],
         }
     };
     // The editor takes the panel's room under its header, when it can be resized (#689).
@@ -1117,6 +1218,99 @@ fn plugin_button(
     }
 }
 
+/// Native editors sit above egui. Reserve the popup bounds in the same pixels
+/// as the placement without changing the size requested from the plug-in.
+pub(crate) fn make_room_for_menus(ctx: &egui::Context, places: &mut [EditorPlace]) {
+    if places.is_empty() || !egui::Popup::is_any_open(ctx) {
+        return;
+    }
+    let scale = ctx.pixels_per_point();
+    ctx.memory(|memory| {
+        for layer in memory.areas().visible_layer_ids() {
+            if layer.order != egui::Order::Foreground {
+                continue;
+            }
+            let Some(rect) = memory.area_rect(layer.id) else { continue };
+            for place in &mut *places {
+                clip_for_menu(&mut place.placement, Rect::from_min_max(rect.min * scale, rect.max * scale));
+            }
+        }
+    });
+    for place in places {
+        settle_menus(&mut place.placement);
+    }
+}
+
+/// The menus in one order, whatever order egui lists its layers in: a frame that lists them
+/// the other way round is then the same placement, and the host is not told it again.
+fn settle_menus(p: &mut Placement) {
+    p.menus.sort_by_key(|r| (*r == [0; 4], *r));
+}
+
+fn clip_for_menu(p: &mut Placement, menu: Rect) {
+    let visible = Rect::from_min_size(
+        Pos2::new(p.clip_x as f32, p.clip_y as f32),
+        Vec2::new(p.clip_width as f32, p.clip_height as f32),
+    );
+    if !menu.intersects(visible) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let Some(slot) = p.menus.iter_mut().find(|r| **r == [0; 4]) else { return };
+        let r = visible.intersect(menu).translate(-visible.min.to_vec2());
+        if r.is_positive() {
+            *slot =
+                [r.left().floor() as u16, r.top().floor() as u16, r.right().ceil() as u16, r.bottom().ceil() as u16];
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    clip_rectangular_view(p, visible, menu);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn clip_rectangular_view(p: &mut Placement, visible: Rect, menu: Rect) {
+    // Keep the largest unobstructed
+    // part, including when a submenu extends all the way down the right edge.
+    let overlap = visible.intersect(menu);
+    let mut best = visible.with_max_y(overlap.top());
+    for candidate in
+        [visible.with_min_y(overlap.bottom()), visible.with_max_x(overlap.left()), visible.with_min_x(overlap.right())]
+    {
+        if candidate.area() > best.area() {
+            best = candidate;
+        }
+    }
+    p.clip_x = best.left().ceil() as i32;
+    p.clip_y = best.top().ceil() as i32;
+    p.clip_width = (best.right().floor() - p.clip_x as f32) as u32;
+    p.clip_height = (best.bottom().floor() - p.clip_y as f32) as u32;
+}
+
+/// Keep placing the live editor at its last reported size. Give a slow view
+/// time to finish layout before asking again. Fixed sizes may never reply.
+#[derive(Clone, Copy, Default)]
+struct AraResize {
+    pending: Option<(Vec2, f64)>,
+}
+
+impl AraResize {
+    fn allow_fit(&mut self, dragging: bool, size: Vec2, time: f64) -> bool {
+        if !dragging {
+            self.pending = None;
+            return true;
+        }
+        if let Some((before, sent)) = self.pending {
+            let interval = if before == size { 0.1 } else { 1.0 / 30.0 };
+            if time - sent < interval {
+                return false;
+            }
+        }
+        self.pending = Some((size, time));
+        true
+    }
+}
+
 /// The Clip part of an audio clip on a track whose plug-in edits clips (ARA, ADR 0033): the
 /// plug-in's editor in `area`, where a MIDI clip has its piano roll. Embedded, it lands there
 /// (`places`); in a window of its own, or closed, the area says so with a button to open or
@@ -1132,9 +1326,9 @@ pub fn show_ara_editor(
     ui.allocate_rect(area, Sense::hover());
     // On the detail area's own background.
     let painter = ui.painter_at(area);
-    // The clip host is not among the chain's devices (#990): its editor is found as the host.
+    // A clip host is not among the chain's devices (#990): its editor is found among the hosts.
     let found = chain.devices.iter().find(|d| d.index == device && d.at.top());
-    let Some(device) = found.or(chain.host.as_ref().filter(|h| h.index == device)) else { return };
+    let Some(device) = found.or_else(|| chain.hosts.iter().find(|h| h.index == device)) else { return };
     let Some(plugin) = &device.plugin else { return };
     let response = ui.interact(area, egui::Id::unique(("ara-editor", chain.track.0)), Sense::hover());
     let label = format!("Clip editor {}", device.name);
@@ -1142,7 +1336,9 @@ pub fn show_ara_editor(
     let track = chain.track;
     let device_params = json!({ "track": track.0, "device": device.index });
     // Embedded: a row with Float above the editor, which takes it out to a window of its own.
-    if let Some(size) = plugin.editor_size(ui.ctx().pixels_per_point()) {
+    if matches!(plugin.state, PluginState::Running)
+        && let Some(size) = plugin.editor_size(ui.ctx().pixels_per_point())
+    {
         let float = Rect::from_min_size(area.min + Vec2::splat(PAD), Vec2::new(BUTTON_WIDTH, BUTTON_HEIGHT));
         let params = json!({ "track": track.0, "device": device.index, "float": true });
         ara_button(
@@ -1184,13 +1380,37 @@ pub fn show_ara_editor(
         if response.clicked() {
             actions.push(Action::new("view.editor", json!({})));
         }
-        let rect = Rect::from_min_size(Pos2::new(area.left() + PAD, float.bottom() + PAD), size);
+        if area.width() > BUTTON_WIDTH * 2.0 + 5.0 * PAD + BUTTON_HEIGHT {
+            let resize = float.translate(Vec2::new(BUTTON_WIDTH + PAD, 0.0));
+            let label = if area.height() < 600.0 { "Enlarge" } else { "Compact" };
+            ara_button(
+                ui,
+                &painter,
+                resize,
+                (track, "size"),
+                label,
+                &device.name,
+                Action::new("view.araSize", json!({"large":area.height()<600.0})),
+                actions,
+            );
+        }
+        let room = Rect::from_min_max(Pos2::new(area.left() + PAD, float.bottom() + PAD), area.max - Vec2::splat(PAD));
+        // Editors which enforce an aspect ratio leave space beside the native window.
+        // Center that window without feeding its narrower width back into the next fit.
+        let origin = Pos2::new(room.left() + ((room.width() - size.x) * 0.5).max(0.0), room.top());
+        let rect = Rect::from_min_size(origin, size);
         let mut place = editor_place(ui, area, rect.expand(PAD), size, track, device, rect.min);
         // The editor is asked to take the room under Float, as a piano roll fills it.
-        let room = Rect::from_min_max(rect.min, area.max - Vec2::splat(PAD));
         let scale = ui.ctx().pixels_per_point();
         let pixels = |points: f32| (points * scale).max(0.0).round() as u32;
-        place.fit = Some((pixels(room.width()), pixels(room.height())));
+        let fit = (pixels(room.width()), pixels(room.height()));
+        place.fit = Some(fit);
+        let dragging = ui.ctx().dragged_id() == Some(Id::unique("detail-splitter"));
+        let key = Id::unique(("ara-resize", track.0, device.index));
+        let now = ui.input(|i| i.time);
+        if !ui.data_mut(|d| d.get_temp_mut_or_default::<AraResize>(key).allow_fit(dragging, size, now)) {
+            place.fit = None;
+        }
         places.push(place);
         return;
     }
@@ -1205,6 +1425,10 @@ pub fn show_ara_editor(
         PluginState::Running => {
             buttons.push(("Open editor", Action::new("device.openEditor", device_params)));
             format!("Open {} to edit this clip", device.name)
+        }
+        PluginState::Crashed => {
+            buttons.push(("Restart", Action::new("device.restart", device_params)));
+            format!("{}: {}", device.name, plugin.line)
         }
         _ => format!("{}: {}", device.name, plugin.line),
     };
@@ -1585,7 +1809,90 @@ fn device_panel(
             egui::Popup::menu(&response).show(|ui| menus::sidechain_choices(ui, track, &at, side, actions));
         }
     }
-    let kind_width = widgets::text_width(ui, &device.kind, theme::ui_font(theme::TEXT_TINY));
+    // A plug-in that edits clips over ARA has an ARA button beside its X (or its Sidechain), lit
+    // while it is one of the track's clip hosts; a click switches it (`device.setAra`, ADR 0033 ›
+    // Amendment: several ARA plug-ins on a track).
+    if let Some(switch) = &device.ara {
+        let font = theme::ui_font(theme::TEXT_TINY);
+        const DOT: f32 = 8.0;
+        let width = widgets::text_width(ui, "ARA", font.clone()) + 6.0 + DOT;
+        let button =
+            Rect::from_center_size(Pos2::new(kind_right - width / 2.0, header.center().y), Vec2::new(width, 12.0));
+        kind_right = button.left() - 4.0;
+        let label = if switch.host {
+            format!("{} edits clips (ARA): click to make it an insert", device.name)
+        } else if switch.has_state {
+            format!(
+                "Make {} edit clips (ARA); what it holds now (audio it took in as an insert) does not carry over",
+                device.name
+            )
+        } else {
+            format!("Make {} edit clips (ARA)", device.name)
+        };
+        let response = widgets::button_area(ui, button, Id::unique(("device-ara", track.0, &device.at)), &label)
+            .on_hover_text(&label);
+        let ink = if switch.host {
+            header_el.accent()
+        } else if response.hovered() {
+            bright
+        } else {
+            dim
+        };
+        let dot = Pos2::new(button.left() + 3.0 + 2.5, button.center().y);
+        if switch.host {
+            painter.circle_filled(dot, 2.5, ink);
+        } else {
+            painter.circle_stroke(dot, 2.5, egui::Stroke::new(1.0, ink));
+        }
+        painter.text(
+            Pos2::new(button.center().x + DOT / 2.0, button.center().y),
+            egui::Align2::CENTER_CENTER,
+            "ARA",
+            font,
+            ink,
+        );
+        if response.clicked() {
+            actions.push(Action::new(
+                "device.setAra",
+                json!({ "track": track.0, "device": device.at.value(), "on": !switch.host }),
+            ));
+        }
+    }
+    if device.ara.as_ref().is_some_and(|switch| switch.host)
+        && let Some(plugin) = &device.plugin
+        && matches!(plugin.state, PluginState::Running)
+    {
+        let float = !plugin.editor_open || plugin.embedded.is_some();
+        let text = if float { "Float" } else { "Dock" };
+        let font = theme::ui_font(theme::TEXT_TINY);
+        let width = widgets::text_width(ui, text, font.clone()) + 8.0;
+        let button =
+            Rect::from_center_size(Pos2::new(kind_right - width / 2.0, header.center().y), Vec2::new(width, 16.0));
+        kind_right = button.left() - 4.0;
+        let label = format!("{text} {}", device.name);
+        let response = widgets::button_area(ui, button, Id::unique(("ara-window", track.0, device.index)), &label)
+            .on_hover_text(&label);
+        painter.text(
+            button.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            font,
+            if response.hovered() { bright } else { dim },
+        );
+        if response.clicked() {
+            actions
+                .push(Action::new("view.araFloat", json!({"track": track.0, "device": device.index, "float": float})));
+        }
+    }
+    // On the ARA tab the header shows the count, with the full list on hover and for readers.
+    let clips = device.ara.as_ref().filter(|s| s.host).map(|s| &s.clips);
+    let count = clips.map(|list| match list.len() {
+        0 => "No clips".to_string(),
+        1 => "1 clip".to_string(),
+        n => format!("{n} clips"),
+    });
+    let kind = count.as_deref().unwrap_or(&device.kind);
+    let kind_width = widgets::text_width(ui, kind, theme::ui_font(theme::TEXT_TINY));
     // What a canvas's device widgets read: the device's own state (its name, whether it
     // runs, the file it is set) and, for a file-backing device, the folders' lists. While
     // parameter mapping is on, the compact panel mirrors the expanded map overlay in a darker accent.
@@ -1639,14 +1946,23 @@ fn device_panel(
         (name, header_fill, name_color, theme::TEXT),
         true,
     );
-    widgets::text_in(
-        painter,
-        Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom())),
-        Align2::RIGHT_CENTER,
-        &device.kind,
-        theme::ui_font(theme::TEXT_TINY),
-        dim,
-    );
+    let kind_rect =
+        Rect::from_min_max(Pos2::new(kind_left, header.top()), Pos2::new(kind_left + kind_width, header.bottom()));
+    widgets::text_in(painter, kind_rect, Align2::RIGHT_CENTER, kind, theme::ui_font(theme::TEXT_TINY), dim);
+    if let Some(list) = clips {
+        let response = ui.interact(kind_rect, Id::unique(("ara-clips", track.0, &device.at)), Sense::hover());
+        response.widget_info(|| {
+            let label = if list.is_empty() {
+                format!("{}: {kind}", device.name)
+            } else {
+                format!("{}: {kind} — {}", device.name, list.join(", "))
+            };
+            egui::WidgetInfo::labeled(egui::Role::Label, true, label)
+        });
+        if response.hovered() && !list.is_empty() {
+            response.on_hover_text(list.join("\n"));
+        }
+    }
 
     let body = Rect::from_min_max(
         Pos2::new(rect.left() + PAD, header.bottom() + PAD),
@@ -1741,6 +2057,272 @@ mod styled_gallery;
 #[cfg(test)]
 #[path = "../../../device-sdk/examples/orbit_filter.rs"]
 mod custom_panel;
+
+/// The Devices view keeps its vertical switch but shares the clip editor's toolbar. The ARA tab
+/// shows the track's clip-host panels in a row at the top (with their headers, counts and
+/// controls), then the selected stage's toolbar and editor below. Returns the room left for the
+/// toolbar and editor, and what the host panels picked.
+pub(crate) fn ara_track_area(
+    ui: &mut Ui,
+    chain: &Chain,
+    device: usize,
+    selected: &[(TrackId, DeviceAt)],
+    actions: &mut Vec<Action>,
+    places: &mut Vec<EditorPlace>,
+) -> (Rect, Picked) {
+    let area = ui.available_rect_before_wrap();
+    let painter = ui.painter_at(area);
+    let (mut rest, shown, ara_only) = with_ara_tabs(ui, &painter, area, chain);
+    let mut picked = Picked::default();
+    if ara_only && !shown.devices.is_empty() {
+        // The host panels are a compact row; their embedded editors stay in the selected
+        // editor's place below (so a panel never places a second native window).
+        let strip = Rect::from_min_max(
+            rest.min,
+            Pos2::new(rest.right(), (rest.top() + device_row_height()).min(rest.bottom())),
+        );
+        if strip.height() > 0.0 {
+            picked = chain_panels_in(ui, &painter, strip, &shown, selected, actions, places, true, false);
+            rest.set_top((strip.bottom() + 1.0).min(rest.bottom()));
+        }
+    }
+    if rest.width() > 400.0
+        && let Some(host) = chain.hosts.iter().find(|h| h.index == device)
+    {
+        let button = Rect::from_min_size(
+            Pos2::new(rest.right() - PAD - BUTTON_WIDTH, rest.top() + PAD),
+            Vec2::new(BUTTON_WIDTH, BUTTON_HEIGHT),
+        );
+        ara_button(
+            ui,
+            &painter,
+            button,
+            (chain.track, "insert"),
+            "Use as insert",
+            &host.name,
+            Action::new("device.setAra", json!({"track":chain.track.0,"device":device,"on":false})),
+            actions,
+        );
+        rest.set_right(button.left());
+    }
+    (rest, picked)
+}
+
+#[derive(Default)]
+pub(crate) struct StageInfo {
+    pub progress: Option<u8>,
+    pub opening: Option<(String, String)>,
+    pub cache: Option<(usize, String)>,
+    pub activity: Option<(String, Option<f32>)>,
+    pub live: Option<usize>,
+    pub printed: Vec<usize>,
+    pub preview: Option<usize>,
+}
+
+impl StageInfo {
+    fn opening_label(&self) -> Option<String> {
+        let (source, destination) = self.opening.as_ref()?;
+        let phase = match self.progress? {
+            u8::MAX => format!("Preparing {source}…"),
+            100 => "Saving WAV…".into(),
+            n => format!("Rendering {source} {n}%"),
+        };
+        Some(format!("Opening {destination} · {phase}"))
+    }
+}
+
+/// The editor being viewed is independent of the last stage heard on the track.
+pub(crate) fn show_ara_steps(
+    ui: &Ui,
+    mut area: Rect,
+    (track, clip, current, bound): (TrackId, suhina_engine::model::ClipId, usize, bool),
+    steps: &[(usize, String, bool)],
+    info: &StageInfo,
+    rendering: bool,
+    actions: &mut Vec<Action>,
+) -> Rect {
+    if steps.is_empty() || area.height() < BUTTON_HEIGHT * 2.0 + PAD * 4.0 {
+        return area;
+    }
+    let y = area.top() + PAD;
+    let painter = ui.painter_at(area);
+    let params = |device: usize| json!({"track":track.0,"clip":clip.0,"device":device});
+    let opening = info.opening_label();
+    let mut limit = if let Some(label) = opening {
+        let font = theme::ui_font(theme::TEXT);
+        let width = (widgets::text_width(ui, &label, font.clone()) + 24.0).min((area.width() * 0.72).max(0.0));
+        let after_tabs = area.left() + PAD * 2.0 + 198.0 * steps.len() as f32;
+        let left = after_tabs.min(area.right() - PAD - width);
+        let rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, BUTTON_HEIGHT));
+        let accent = crate::kit::element::CLIP_EDITOR.enter().accent();
+        let response = ui.interact(rect, Id::unique(("ara-opening", track.0)), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        response.on_hover_text(&label);
+        painter.rect_filled(rect, 3.0, accent.gamma_multiply(0.18));
+        let paint = painter.with_clip_rect(rect);
+        let text = rect.shrink2(Vec2::new(8.0, 0.0));
+        widgets::text_in(&paint, text, Align2::LEFT_CENTER, &label, font, accent);
+        let (start, end) = match info.progress {
+            Some(n @ 0..=99) => (0.0, f32::from(n) / 100.0),
+            _ => {
+                let position = ui.input(|i| (i.time * 0.8).fract() as f32);
+                (position * 1.25 - 0.25, position * 1.25)
+            }
+        };
+        paint.hline(
+            rect.left() + start * width..=rect.left() + end * width,
+            rect.bottom() - 1.0,
+            egui::Stroke::new(2.0, accent),
+        );
+        rect.left()
+    } else {
+        let render = Rect::from_min_size(Pos2::new(area.right() - PAD - 124.0, y), Vec2::new(124.0, BUTTON_HEIGHT));
+        let progress;
+        let label = if let Some(n) = info.progress {
+            progress = match n {
+                u8::MAX => "Preparing…".to_owned(),
+                100 => "Saving WAV…".to_owned(),
+                n => format!("Rendering {n}%"),
+            };
+            &progress
+        } else if !bound {
+            "No clips"
+        } else if rendering {
+            "Rendering…"
+        } else {
+            "Render this state"
+        };
+        let response = widgets::button_area(ui, render, egui::Id::unique(("ara-render", track.0)), label)
+            .on_hover_text("Write this stage to a new WAV. The next editor keeps its place in the chain.");
+        push_button(ui, &painter, render, "ara-button", &response, label);
+        if bound && !rendering && response.clicked() {
+            actions.push(Action::new("view.araRender", params(current)));
+        }
+        render.left()
+    };
+    if info.opening.is_none() && info.printed.contains(&current) && area.width() > 350.0 {
+        let listen = Rect::from_min_size(Pos2::new(limit - 106.0, y), Vec2::new(102.0, BUTTON_HEIGHT));
+        let active = info.preview == Some(current);
+        let label = if active { "End preview" } else { "Listen live" };
+        let response = widgets::button_area(ui, listen, Id::unique(("ara-listen", track.0)), label)
+            .on_hover_text("Hear edits immediately without later stages. Render to update the next stage.");
+        push_button(ui, &painter, listen, "ara-button", &response, label);
+        if response.clicked() && !rendering {
+            actions.push(Action::new("view.araListen", params(current)));
+        }
+        limit = listen.left();
+    }
+    let width = ((limit - area.left() - PAD * 2.0) / steps.len() as f32).clamp(1.0, 198.0);
+    let order_key = Id::unique((
+        "ara-tab-order",
+        list_project(ui.ctx()),
+        track.0,
+        steps.iter().map(|(i, name, _)| (*i, name)).collect::<Vec<_>>(),
+    ));
+    let mut order = ui.data(|d| d.get_temp::<Vec<usize>>(order_key)).unwrap_or_else(|| (0..steps.len()).collect());
+    let mut moved = None;
+    for (slot, &i) in order.iter().enumerate() {
+        let (device, name, stale) = &steps[i];
+        let left = area.left() + PAD + slot as f32 * width;
+        let rect = Rect::from_min_size(Pos2::new(left, y), Vec2::new((width - 3.0).max(0.0), BUTTON_HEIGHT));
+        let printed = info.printed.contains(device);
+        let state = if info.preview == Some(*device) {
+            "Preview"
+        } else if printed {
+            "Rendered"
+        } else if info.live == Some(*device) {
+            if info.preview.is_some() { "Bypassed" } else { "Live" }
+        } else {
+            "Track"
+        };
+        let activity;
+        let state = if let Some((plugin, p)) = &info.activity
+            && plugin == name
+        {
+            activity = p.map_or_else(|| "Loading…".to_owned(), |v| format!("Analyzing {:.0}%", 100.0 * v));
+            &activity
+        } else if let Some((at, status)) = &info.cache
+            && at == device
+            && !rendering
+        {
+            activity = format!("{state} · {status}");
+            &activity
+        } else {
+            state
+        };
+        let label = format!("{}  {}{} · {state}", i + 1, if *stale { "* " } else { "" }, name);
+        let hint = if *stale {
+            "Input changed. Render this stage to update its output."
+        } else if printed {
+            "The mix uses a WAV. Listen live to hear new edits, then render."
+        } else {
+            "Drag to arrange tabs. Numbers show processing order. Right-click for actions."
+        };
+        let response = ui.interact(rect, Id::unique(("ara-stage", track.0, *device)), Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        let response = response.on_hover_text(hint);
+        push_button(ui, &painter, rect, "ara-button", &response, &label);
+        if *device == current {
+            painter.hline(
+                rect.x_range(),
+                rect.bottom(),
+                egui::Stroke::new(2.0, crate::kit::element::CLIP_EDITOR.enter().accent()),
+            );
+        }
+        if response.clicked() {
+            actions.push(Action::new("view.araStage", params(*device)));
+        }
+        if (response.dragged() || response.drag_stopped())
+            && let Some(p) = ui.input(|input| input.pointer.latest_pos())
+        {
+            let dest = (((p.x - area.left() - PAD) / width).floor() as usize).min(steps.len() - 1);
+            let x = area.left() + PAD + (dest + usize::from(dest > slot)) as f32 * width;
+            painter.vline(x, rect.y_range(), egui::Stroke::new(2.0, crate::kit::element::CLIP_EDITOR.enter().accent()));
+            if response.drag_stopped() && area.expand(4.0).contains(p) && dest != slot {
+                moved = Some((slot, dest));
+            }
+        }
+        egui::Popup::context_menu(&response).align(egui::RectAlign::TOP_START).align_alternatives(&[]).show(|ui| {
+            use crate::kit::menu;
+            if menu::entry(ui, "Open editor", None, true).clicked() {
+                actions.push(Action::new("view.araStage", params(*device)));
+                ui.close();
+            }
+            if menu::entry(ui, "Render", None, !rendering && (printed || info.live == Some(*device))).clicked() {
+                actions.push(Action::new("view.araRender", params(*device)));
+                ui.close();
+            }
+            if printed
+                && menu::entry(
+                    ui,
+                    if info.preview == Some(*device) { "End preview" } else { "Listen live" },
+                    None,
+                    !rendering,
+                )
+                .clicked()
+            {
+                actions.push(Action::new("view.araStage", params(*device)));
+                actions.push(Action::new("view.araListen", params(*device)));
+                ui.close();
+            }
+            menu::separator(ui);
+            menu::submenu(ui, "Delete from track", false, |ui| {
+                menu::hint(ui, "Removes this editor for all clips. Printed audio stays.");
+                if menu::entry(ui, "Delete", None, !rendering).clicked() {
+                    actions.push(Action::new("device.remove", json!({"track":track.0,"device":device})));
+                    ui.close();
+                }
+            });
+        });
+    }
+    if let Some((from, to)) = moved {
+        let item = order.remove(from);
+        order.insert(to, item);
+        ui.data_mut(|d| d.insert_temp(order_key, order));
+    }
+    area.set_top(y + BUTTON_HEIGHT);
+    area
+}
 
 #[cfg(test)]
 #[path = "detail_view_tests.rs"]

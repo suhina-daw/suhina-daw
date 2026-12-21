@@ -43,6 +43,19 @@ fn a_kept_edit_gets_a_clip_host_beside_an_insert() {
 }
 
 #[test]
+fn keeping_edits_adds_the_new_host_after_the_legacy_clips_host() {
+    let mut p = project();
+    let mut first = Device::new("Pitch", DeviceKind::Vst3 { id: "pitch".into() });
+    first.clip_host = true;
+    devices(&mut p, 2).insert(0, first);
+    let mut legacy = suhina_model::Clip::new(suhina_model::ContentId(1), 0.0, 4.0);
+    legacy.ara = Some(suhina_model::DeviceId::NONE);
+    add_editor_like(&mut p, TrackId(1), 0, TrackId(2)).unwrap();
+    assert_eq!(p.clip_host_of(TrackId(2), &legacy), Some(0));
+    assert_eq!(chain(&p, 2), [("Pitch".to_string(), true), ("Tune".to_string(), true), ("Tune".to_string(), false)]);
+}
+
+#[test]
 fn a_split_of_transposed_audio_keeps_the_content_rate() {
     let p = ProjectBuilder::new()
         .audio_track(1, "Audio")
