@@ -29,6 +29,7 @@ suhina-session = { path = "crates/session" }
 suhina-automation = { path = "crates/automation" }
 suhina-media = { path = "crates/media" }
 suhina-mp3 = { path = "crates/mp3" }
+suhina-mac-open = { path = "crates/mac-open" }
 suhina-library = { path = "crates/library" }
 suhina-dsp = { path = "crates/dsp" }
 suhina-test-support = { path = "crates/test-support" }
@@ -55,6 +56,7 @@ suhina-device-reverb = { path = "devices/reverb" }
 suhina-device-pitch = { path = "devices/pitch" }
 suhina-device-sampler = { path = "devices/sampler" }
 suhina-device-instrument = { path = "devices/instrument" }
+suhina-device-subtractive = { path = "devices/subtractive" }
 suhina-device-registry = { path = "crates/device-registry" }
 suhina-stretch = { path = "crates/stretch" }
 suhina-output = { path = "crates/output" }

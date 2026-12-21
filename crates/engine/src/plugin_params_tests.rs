@@ -83,7 +83,11 @@ fn with_level(project: &Project) -> (Plugins, Seen) {
     let (level, seen) = Level::new();
     let mut plugins = Plugins::new();
     if let Some(found) = plugin_devices(project).first() {
-        plugins.insert(found.key, PluginSlotInfo { instrument: false, latency: 0 }, Box::new(level));
+        plugins.insert(
+            found.key,
+            PluginSlotInfo { instrument: false, note_instances: false, latency: 0 },
+            Box::new(level),
+        );
     }
     (plugins, seen)
 }
@@ -260,4 +264,23 @@ fn a_plug_in_in_a_group_switched_off_and_on_gets_only_the_values_changed_meanwhi
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 3, "the two set values at the start, then the changed one: {seen:?}");
     assert_eq!((seen[2].1, seen[2].2), (1, 0.9));
+}
+
+#[test]
+fn clip_host_receives_saved_and_live_parameters_when_processing_alone() {
+    let mut project = automated(4.0, &[("74", 0.5)], &[]);
+    project.channels[0].devices[0].clip_host = true;
+    let (plugins, seen) = with_level(&project);
+    let mut renderer = Renderer::build(
+        &project,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let _ = blocks(&mut renderer, 2, 480);
+    controller.set_device_param(TrackId(1), 0, 74, 1.0).unwrap();
+    let _ = blocks(&mut renderer, 2, 480);
+    assert_eq!(seen.lock().unwrap().as_slice(), [(0, 74, 0.5), (960, 74, 1.0)]);
 }

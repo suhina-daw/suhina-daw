@@ -3,7 +3,7 @@ description: Render threads - the pool of worker threads that renders chains bes
 read_when: render threads, worker pool, render workers, SUHINA_RENDER_THREADS, audio.setRenderThreads, several cores, multicore, parallel rendering, missed block, render blocks late, bit-identical, lane, plug-in chains in parallel, device group branches
 type: spec
 status: draft
-last_verified: 2026-12-04
+last_verified: 2026-12-20
 covers:
   - crates/engine/src/pool.rs
   - crates/engine/src/pool_tests.rs
@@ -76,7 +76,9 @@ included ([#1507](https://github.com/suhina-daw/suhina-daw/issues/1507)).
   hand their plug-ins the block at the same time: each branch runs as far as it goes without
   waiting, then the group waits for any branch's plug-in and runs that branch on, so a group
   takes as long as its slowest branch, not the sum of them (`group.rs`). Each branch keeps its own
-  events, so the order the answers come in changes nothing it makes. A nested group yields its
+  events, so the order the answers come in changes nothing it makes. A drum kit's empty or
+  untouched pads are left out of its active branch list and take no part in a block
+  ([drum kit](drum-kit.md) › Routing and active pads). A nested group yields its
   outstanding plug-ins to the same scheduler, through every enclosing group and the chain:
   neither its sibling branches nor the worker's other chains wait for it to finish. A branch
   resumes when its own input is ready; a device after a group waits for all of that group's

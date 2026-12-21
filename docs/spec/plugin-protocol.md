@@ -3,7 +3,7 @@ description: The plug-in host protocol - the control messages, the shared-memory
 read_when: plug-in protocol, protocol version, hello, load, unload, get_params, set_param, get_param_texts, param_texts, param_changed, open_editor, place_editor, latency_changed, ara_update, reconfigure, shared memory, region version, memfd, OpenFileMappingW, sweep, catalog format
 type: spec
 status: current
-last_verified: 2026-12-09
+last_verified: 2026-12-21
 covers:
   - crates/plugins/src/protocol.rs
   - crates/ipc/**
@@ -44,6 +44,8 @@ raises its version and adds a row here.
 | 19 | Requires block region 5 so an idle host audio wait can be interrupted without sending a block |
 | 20 | `shortcut_key`, unasked when one of Suhina's shortcuts (Ctrl or Alt with a key, a function key, Tab) is pressed in a plug-in's window: the key's name, `ctrl`, `shift`, `alt` and `repeat` |
 | 21 | `window_look` (not answered): the colors of the title bar Suhina draws over an editor's own window (`panel`, `text`, `border`, `accent`, each `#rrggbb`) and whether the shortcuts go to Suhina (`shortcuts`); `shortcuts_toggled`, unasked when the title bar's button switches that (`on`) |
+| 22 | `place_editor`'s placement carries `menus`: up to four rectangles `[x, y, width, height]` (all zero when unused) of popups open over an embedded editor, which the host leaves visible in the editor's own window |
+| 23 | ARA: `ara_changed`, unasked when an edit invalidates a speculative render of the instance's ARA document |
 
 **Block region** (`ipc::region`): 2, events as fixed 16-byte records with their frame; 3, the
 block's followers ([plug-in hosting](plugin-hosting.md) › One round trip); 4, how long each
@@ -56,8 +58,9 @@ separate from the request sequence. Sending a block or cancelling a host wait ad
 before ringing the doorbell. The waiter observes that counter before checking the request
 and stop flag, so a cancellation between checking and sleeping cannot be lost. Cancellation
 never changes a request or acknowledges a block. **ARA audio source**
-(`ipc::source`): 1. **Plug-in catalog** (`plugin-catalog.json`): 3 keeps when each file was last
-read; a catalog in format 2 is read as it is.
+(`ipc::source`): 1. **Plug-in catalog** (`plugin-catalog.json`): 5 clears ambiguous ARA marks
+from version 4 and has those VST3 files read again; 4 a VST3 plug-in says whether it supports
+ARA; 3 keeps when each file was last read; a catalog in format 2 is read as it is.
 
 ## Messages
 
@@ -95,8 +98,9 @@ Messages go over a local socket or pipe, one JSON object per message with an `op
   runs it, and `shortcuts_toggled` when the button on the window's title bar switches where they go
   ([plug-in hosting](plugin-hosting.md) › Editors); `ara_playback` when an ARA plug-in asks the transport to play, stop, move or
   loop (`cycle`, `cycle_on`); `ara_notes` when the notes it found in a region change; and
-  `param_changed` (below). The lines the window shows (`transport_key`, a typed key, a shortcut,
-  `ara_playback`, `ara_notes`, the ARA analysis and `editor_closed`) wake Suhina's window as
+  `param_changed` (below), and `ara_changed` when an ARA edit invalidates a speculative render.
+  The lines the window shows (`transport_key`, a typed key, a shortcut,
+  `ara_playback`, `ara_notes`, `ara_changed`, the ARA analysis and `editor_closed`) wake Suhina's window as
   they are read, so it answers at once even while it is in the background (`set_waker`, #714).
   A `transport_key`, a typed key, a shortcut or an `ara_playback` is taken in on the reading thread before
   the wake, so the frame it wakes already plays, stops or moves.

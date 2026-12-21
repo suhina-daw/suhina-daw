@@ -369,6 +369,15 @@ pub(super) const LATER: &[Field] = &[
         read: |s, v| suhina_engine::model::ScaleMode::from_name(v).map(|m| s.default_scale_mode = m).is_some(),
     },
     switch!("highlight_scale", highlight_scale),
+    switch!("piano_bent_notes", bent_notes),
+    Field {
+        key: "piano_bent_width",
+        write: |s| s.bent_width.to_string(),
+        read: |s, v| {
+            let width = v.parse::<u8>().ok().filter(|w| super::BENT_WIDTHS.iter().any(|(_, c)| c == w));
+            width.map(|w| s.bent_width = w).is_some()
+        },
+    },
     Field {
         key: "background_image",
         write: |s| s.background_image.replace(['\r', '\n'], ""),
@@ -386,6 +395,8 @@ pub(super) const LAST: &[Field] = &[
     switch!("auto_arm", auto_arm),
     named!("setting_descriptions", setting_descriptions, Descriptions),
     switch!("implicit_tones", implicit_tones),
+    switch!("pad_controller_sync", pad_controller_sync),
+    switch!("pad_follow_midi", pad_follow_midi),
 ];
 
 /// The setting `key` names, among all of them.

@@ -386,9 +386,23 @@ impl Renderer {
                 .map(|e| position + (e.end - time))
                 .max()
         };
+        let (curves, map) = (graph.curves.as_slice(), &*graph.tempo);
         for (index, chain) in graph.chains.iter_mut().enumerate() {
             let bus = u32::try_from(index + 1).unwrap_or(u32::MAX);
             chain.follow_arranged(0, |key| wanted(bus, key));
+            // A note sounding on an MPE member channel follows its curves in the new graph, from
+            // where they are now (an edit to the points is heard at once).
+            for key in 0..=127u8 {
+                if !chain.mpe.sounds(key) {
+                    continue;
+                }
+                let note = started
+                    .iter()
+                    .rfind(|e| e.bus == bus && e.key == key && e.end > time && !launcher.overrides(e.column));
+                if let Some(curve) = note.and_then(|e| e.curve_at(time, position)) {
+                    chain.rebind_curve(0, position, key, crate::chain::mpe::StartCurve { curve, list: curves, map });
+                }
+            }
         }
         for voice in voices.iter_mut().filter(|v| v.active && v.arranged) {
             match wanted(voice.bus, voice.key) {
@@ -516,6 +530,13 @@ impl Renderer {
                     };
                     voice.gain_left = left * voice.velocity;
                     voice.gain_right = right * voice.velocity;
+                    // A track move changes the column Stop releases the voice through.
+                    voice.column = self
+                        .graph
+                        .launcher
+                        .column_of_track(TrackId(voice.track))
+                        .and_then(|i| u32::try_from(i).ok())
+                        .unwrap_or(crate::NO_COLUMN);
                 }
                 None => voice.active = false,
             }
@@ -652,15 +673,19 @@ impl Renderer {
     pub(crate) fn publish_position(&self) {
         let monitor = &self.graph.launcher.monitor;
         let (loop_start, loop_end) = self.loop_frames().unwrap_or((0, 0));
+        let arrangement = self.time();
+        let arrangement_beat = crate::tempo::beat_at(&self.graph.tempo, arrangement);
         monitor.published.fetch_add(1, Ordering::AcqRel);
         monitor.position.store(self.transport.position, Ordering::Release);
-        monitor.arrangement.store(self.time(), Ordering::Release);
+        monitor.arrangement.store(arrangement, Ordering::Release);
         monitor.loop_start.store(loop_start, Ordering::Release);
         monitor.loop_end.store(loop_end, Ordering::Release);
         monitor.frames_per_beat.store(self.graph.tempo.start_per_beat().to_bits(), Ordering::Release);
         monitor.published.fetch_add(1, Ordering::AcqRel);
         monitor.stretch_underruns.store(self.stretch_underruns(), Ordering::Relaxed);
         monitor.start_beat.store(self.transport.start_beat.to_bits(), Ordering::Relaxed);
+        monitor.arrangement_beat.store(arrangement_beat.to_bits(), Ordering::Relaxed);
+        monitor.arrangement_tempo.store(self.graph.tempo.bpm_at(arrangement_beat).to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -710,7 +735,14 @@ impl Taken {
     fn take_graph(&mut self, graph: &mut Graph) {
         for chain in &mut graph.chains {
             for slot in chain.plugin_slots() {
-                self.info.insert(slot.key, PluginSlotInfo { instrument: slot.instrument, latency: slot.latency });
+                self.info.insert(
+                    slot.key,
+                    PluginSlotInfo {
+                        instrument: slot.instrument,
+                        note_instances: slot.note_instances,
+                        latency: slot.latency,
+                    },
+                );
                 if let Some(processor) = slot.processor.take() {
                     self.processors.insert(slot.key, processor);
                 }
@@ -807,6 +839,10 @@ fn apply_param(graph: &mut Graph, change: ParamChange) {
         } else if change.device == crate::MIXER_NESTED {
             let (group, branch, device, param) = crate::nested_of_param(change.param);
             chain.set_nested_param(group, branch, device, param, change.value);
+        } else if change.device == crate::MIXER_PAD_SEND
+            && let Some((group, pad, return_index)) = crate::pad_send_of_param(change.param)
+        {
+            chain.set_live_pad_send(group, pad, return_index, change.value);
         } else {
             chain.set_param(change.device, change.param, change.value);
         }

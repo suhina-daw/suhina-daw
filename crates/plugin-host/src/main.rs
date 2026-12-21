@@ -72,6 +72,7 @@ mod au3;
 mod audio;
 mod clap;
 mod denormals;
+mod faust;
 mod hosted;
 mod param_notes;
 mod planar;
@@ -394,6 +395,12 @@ fn start(
         }
         return vst2::host::Vst2Plugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
     }
+    if plugin.starts_with("faust:") {
+        if ara.is_some() {
+            return Err("only a VST3 plug-in can be bound to an ARA document".into());
+        }
+        return faust::FaustPlugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
+    }
     if ara.is_some() {
         return Err("only a VST3 plug-in can be bound to an ARA document".into());
     }
@@ -623,6 +630,9 @@ fn run(address: &str) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 for (region, notes, truncated) in loaded.take_ara_notes() {
                     send(&mut writer, &Message::AraNotes { instance: *instance, region, notes, truncated })?;
+                }
+                if loaded.take_ara_changed() {
+                    send(&mut writer, &Message::AraChanged { instance: *instance })?;
                 }
                 if let Some(progress) = loaded.take_ara_analysis() {
                     send(&mut writer, &Message::AraAnalysis { instance: *instance, progress })?;

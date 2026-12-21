@@ -65,6 +65,30 @@ pub(super) fn two_stretched() -> (Project, AudioPool) {
     (p, pool)
 }
 
+/// Two tracks, each with one stretched clip in its own column's first slot.
+fn two_stretched_tracks() -> (Project, AudioPool) {
+    let (mut p, pool) = two_stretched();
+    let first = p.launcher.columns[0].slots[0].clone();
+    let second = p.launcher.columns[0].slots[1].clone();
+    p.tracks.push(Track { id: TrackId(2), name: "T2".into(), channel: Some(ChannelId(2)), ..p.tracks[0].clone() });
+    p.channels.push(Channel { id: ChannelId(2), name: "C2".into(), ..p.channels[0].clone() });
+    let empty = Slot { clip: None, has_stop: true };
+    p.launcher.columns = vec![
+        LauncherColumn { track: TrackId(1), slots: vec![first, empty.clone()] },
+        LauncherColumn { track: TrackId(2), slots: vec![second, empty] },
+    ];
+    (p, pool)
+}
+
+/// The same project with track 2 moved before track 1, its channel and column with it.
+fn second_track_first(p: &Project) -> Project {
+    let mut moved = p.clone();
+    moved.tracks.swap(0, 1);
+    moved.channels.swap(0, 1);
+    moved.launcher.columns.swap(0, 1);
+    moved
+}
+
 /// Slot 1 at once, slot 2 at the next bar (legato, so from where slot 1 was), slot 1 again
 /// from its start at the bar after.
 pub(super) const LAUNCHES: [(f64, LaunchCommand); 3] = [
@@ -120,6 +144,56 @@ fn prepared(renderer: &Renderer) -> Vec<bool> {
     let slots = renderer.graph.launcher.columns.iter().flat_map(|c| &c.slots);
     let audio = slots.flat_map(|s| s.clip.iter().flat_map(|plan| &plan.audio));
     audio.filter_map(|a| a.stretch.as_ref()).map(|v| v.is_prepared()).collect()
+}
+
+/// A track's stretched clip keeps its prepared voice when the track moves to another column.
+#[test]
+fn a_prepared_voice_follows_its_track_when_the_columns_reorder() {
+    let (p, pool) = two_stretched_tracks();
+    let moved = second_track_first(&p);
+    let mut old = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(Plugins::new()),
+        SR,
+        RenderOptions::STOPPED,
+    )
+    .unwrap();
+    let mut new = Renderer::build(
+        &moved,
+        RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(Plugins::new()),
+        SR,
+        RenderOptions::STOPPED,
+    )
+    .unwrap();
+    let mut before = old.graph.launcher.take_preparer().unwrap();
+    while before.work(false) {}
+    old.graph.launcher.receive_voices();
+    new.graph.launcher.adopt(&mut old.graph.launcher, None);
+    assert_eq!(prepared(&new), [true, true], "each track's clip kept its prepared voice");
+}
+
+/// A playing stretched clip goes on without a break when its track moves to another column.
+#[test]
+fn a_playing_stretched_clip_plays_on_when_its_track_moves() {
+    let (p, pool) = two_stretched_tracks();
+    let moved = second_track_first(&p);
+    let launch = [(0.0, LaunchCommand::LaunchClip { column: 0, slot: 0 })];
+    let moved_launch = [(0.0, LaunchCommand::LaunchClip { column: 1, slot: 0 })];
+    let reference =
+        left(&render_launches(&moved, &pool, SR, &moved_launch, 0.5, suhina_device_registry::factory()).unwrap());
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&pool, suhina_device_registry::factory()).with_plugins(Plugins::new()),
+        SR,
+        RenderOptions::STOPPED,
+    )
+    .unwrap();
+    renderer.set_offline(true);
+    let mut controller = renderer.controller();
+    let mut out = play(&mut renderer, &launch, 0.25);
+    controller.update(&moved).unwrap();
+    out.extend(play(&mut renderer, &[], 0.25));
+    assert_eq!(max_diff(&left(&out), &reference), 0.0, "no break at the swap");
 }
 
 /// `two_stretched` with slot 2's audio warped differently: an edit that changes one slot only.

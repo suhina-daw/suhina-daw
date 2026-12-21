@@ -36,8 +36,13 @@ impl Session {
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
         let result = if id == "track.setArm" { self.arm(params) } else { self.run(id, params) };
         // A removal takes the selection with it before an undo can bring the object back; a
-        // command that leaves it in place keeps it.
-        self.selection.prune(&self.project);
+        // command that leaves it in place keeps it. Undo and redo never adopt a restored clip
+        // into an empty selected slot.
+        if matches!(id, "edit.undo" | "edit.redo") {
+            self.selection.prune_after_history(&self.project);
+        } else {
+            self.selection.prune(&self.project);
+        }
         // A copied sender lets go of a destination as soon as it is gone, before a track added
         // later can take its id.
         self.clipboards.whole_tracks.prune(&self.project);
@@ -45,6 +50,7 @@ impl Session {
     }
 
     fn run(&mut self, id: &str, params: &Value) -> Result<Value, CommandError> {
+        self.pending_disk_changes.clear();
         let prepared = self.prepare(id, params)?;
         let spec = prepared.spec;
         match spec.kind {
@@ -94,8 +100,16 @@ impl Session {
                     self.project = replacing.base.clone();
                 }
                 match self.apply(&prepared, params, &before) {
-                    Ok(value) => self.commit(&prepared, before).map(|()| value),
+                    Ok(value) => {
+                        if let Err(error) = self.flush_pending_disk_changes() {
+                            self.pending_disk_changes.clear();
+                            self.project = before;
+                            return Err(error);
+                        }
+                        self.commit(&prepared, before).map(|()| value)
+                    }
                     Err(e) => {
+                        self.pending_disk_changes.clear();
                         self.project = before;
                         Err(e)
                     }
@@ -205,18 +219,26 @@ impl Session {
             mended = Some(self.project.clone());
         }
         let mut value = (prepared.spec.run)(self, params)?;
+        // The Launcher's columns follow the tracks' order, so a moved track takes its strip and
+        // clip slots with it in surface programs and the window alike.
+        self.project.order_launcher_columns();
         if prepared.spec.id.starts_with("device.") {
             crate::devices::follow_instruments(self, before);
             if prepared.spec.id == "device.add" {
                 crate::devices::follow_preset(self, params, &value);
             }
+            crate::clip_ara::check_unique_hosts(before, &self.project)?;
             crate::clip_ara::keep_hosts_first(&mut self.project);
+            crate::clip_ara::keep_legacy_owners(before, &mut self.project);
+            // A clip whose clip host was removed (or is no host now) plays as it is.
+            let tracks: Vec<_> = self.project.tracks.iter().map(|t| t.id).collect();
+            crate::clip_ara::drop_lost_hosts(&mut self.project, &tracks);
         }
         // A lane, clip, scene or device the command added without an id gets one now.
         self.project.assign_ids()?;
         // A macro mapping whose device was removed or left its group goes with it.
         self.project.drop_lost_mappings();
-        if prepared.spec.id.starts_with("device.") {
+        if prepared.spec.id.starts_with("device.") || prepared.spec.id == "pad.loadSample" {
             crate::devices::name_new_devices(&self.project, params, before, &mut value);
         }
         crate::freeze_lock::check(prepared.spec.id, mended.as_ref().unwrap_or(before), &self.project)?;
@@ -232,13 +254,30 @@ impl Session {
         }
     }
 
+    /// Writes the disk changes an edit prepared only after the project edit passed validation,
+    /// keeping them staged for the undo step. On failure the caller restores the project; the
+    /// atomic writes leave the files as they were.
+    fn flush_pending_disk_changes(&mut self) -> Result<(), CommandError> {
+        if self.pending_disk_changes.is_empty() {
+            return Ok(());
+        }
+        let changes = std::mem::take(&mut self.pending_disk_changes);
+        crate::history::apply_disk_changes(&changes, true).map_err(CommandError::new)?;
+        self.pending_disk_changes = changes;
+        Ok(())
+    }
+
     /// After an edit that went through: records the undo step it makes (or joins the step its drag
     /// is making), and sends the change to the player as parameter or fader messages, or as a new
     /// graph. The only step that touches undo and the player.
     fn commit(&mut self, prepared: &Prepared, before: Project) -> Result<(), CommandError> {
-        if self.project != before {
-            let shift = suhina_engine::SceneShift::between(&before.launcher, &self.project.launcher);
+        let changed = self.project != before;
+        if changed || !self.pending_disk_changes.is_empty() {
+            let shift =
+                changed.then(|| suhina_engine::SceneShift::between(&before.launcher, &self.project.launcher)).flatten();
             self.record(prepared, Some(before), shift)?;
+        } else {
+            self.pending_disk_changes.clear();
         }
         Ok(())
     }
@@ -254,6 +293,7 @@ impl Session {
     ) -> Result<(), CommandError> {
         self.history.changes = self.history.changes.wrapping_add(1);
         let changes = std::mem::take(&mut self.sync.param_edits);
+        let disk = std::mem::take(&mut self.pending_disk_changes);
         // The first call of a gesture, or an edit outside one, makes a step; a call that joins
         // the open gesture adds to its step. The gesture opens with its first change.
         // A command whose calls replace each other keeps what the gesture changed before its
@@ -270,8 +310,13 @@ impl Session {
         };
         if prepared.joins {
             self.history.redo.clear();
+            if !disk.is_empty()
+                && let Some(step) = self.history.undo.last_mut()
+            {
+                step.disk.extend(disk);
+            }
         } else if let Some(before) = before {
-            self.push_undo(before);
+            self.push_undo_with_disk(before, disk);
         }
         self.history.gesture = prepared.gesture.map(|id| Gesture { id: id.to_owned(), replacing });
         // A parameter change goes to the engine as a message; anything else, or a message

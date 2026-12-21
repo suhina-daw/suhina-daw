@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
 type: spec
 status: current
-last_verified: 2026-12-09
+last_verified: 2026-12-21
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -92,8 +92,13 @@ The output is the same, sample for sample, as one round trip each.
 ## Events in a block
 
 each block carries up to 1024 events (note on and off, MIDI controller, pitch
-bend, channel pressure, parameter value) as fixed 16-byte records with their frame
-(`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above); the host reads them into a list made beforehand, so neither side allocates.
+bend, channel pressure, identified-note expression, parameter value) as fixed 16-byte records
+with their frame (`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above);
+the host reads them into a list made beforehand, so neither side allocates.
+An `Expression` event carries one dimension of an identified note (pitch in semitones,
+pressure or timbre 0 to 1), and the record's note field is the host note id its note-on was
+given, so a voice can be addressed among several on a key. The Faust host applies it to that
+voice; the VST3, CLAP, AU and VST2 hosts ignore it until their note-expression adapters (#927).
 Two more kinds carry the song: `Transport` (playing, position in samples) and `Tempo`, sent
 with every block to a plug-in that follows the song (one loaded with an ARA document,
 [ADR 0033](../decisions/0033-ara-hosting.md)), which a VST3 host puts in the block's process context.
@@ -114,8 +119,11 @@ storage bound and failed-update behaviour. While the transport is stopped the po
 moved.
 A VST3 host hands notes to `process` as an `IEventList` on event bus 0, and controllers,
 pitch bend and channel pressure (aftertouch, #812) as parameter changes at their frame
-through the plug-in's `IMidiMapping` (asked for the first MIDI channel only: some plug-ins
-crash when asked about the second), and gives the latest value of each to the edit
+through the plug-in's `IMidiMapping` for the event's own channel (the other fifteen channels
+are asked, when the plug-in is started, only of a plug-in that maps pitch bend on the first, so
+a plug-in that takes no MIDI controllers is never asked about another channel; a channel it maps
+nothing for moves nothing, never the first channel's parameter, as one note's bend would
+otherwise bend every note: [MPE › Plug-in boundaries](mpe.md#plug-in-boundaries)), and gives the latest value of each to the edit
 controller as well (`setParamNormalized`, on the main thread between messages), so the
 plug-in's editor shows a wheel moved on the hardware; a CLAP host sends note events to note port 0 and
 controllers, bend and channel pressure as MIDI messages, and gives a plug-in without audio
@@ -484,6 +492,20 @@ its state, and stops its audio thread while the watch the block uses is replaced
 tempo, beat, bar and loop are served through `kAudioUnitProperty_HostCallbacks` for AUv2 and
 the musical context and transport blocks for AUv3, and a latency change restarts it for PDC.
 
+Faust devices are a development tier of their own (ADR 0043, proposed): the host loads a `.dsp`
+named `faust:<path>` with the pinned `faust` crate, compiles it with the Cranelift JIT (the
+interpreter when the JIT refuses the program) when the instance loads (on the main thread, never
+in the engine), and runs its `Dsp` on the audio thread through the same main-channel rule as a
+plug-in. The program's UI tree becomes the instance's
+parameters: a slider or number entry keeps its range, a button is a one-step parameter, a
+bargraph is read-only. A parameter's id is a hash of its Faust path; the control thread writes
+values into atomics, and the audio thread applies them at the start of a block. The state is a
+versioned envelope of the source hash and the parameter values, so a state from another source is
+refused. A program that fails to compile is a load error; a non-finite output sample is replaced
+with zero. A program that declares `role "instrument"` runs one voice per note ([Faust
+devices](faust-devices.md)); the first version has no editor. faust-rs is pinned to the revision
+in `Cargo.toml`, and only `crates/plugin-host` depends on it.
+
 ## VST2 projects
 
 A project that names a VST2 plug-in is opened with the installed VST3 that declares it
@@ -565,7 +587,9 @@ factory and VST3's `moduleinfo.json` are read without instantiating plug-ins whe
 It looks in the system's standard folders (and, for CLAP, the folders in `CLAP_PATH`) plus
 folders the user adds, so no setting is needed to find installed plug-ins. Audio Units are the
 exception: macOS's registry is their source, and the standard Component folders are listed only
-to switch that registry scan on and off (ADR 0041). Implemented in
+to switch that registry scan on and off (ADR 0041). Inside the Flatpak the system's folders
+(`/usr/lib/clap`, `/usr/lib/vst3` and the others) are the runtime's, so the computer's own are
+read under `/run/host`, which the Flatpak opens read only (ADR 0042 › 5). Implemented in
 `suhina_plugins::scan` and `scan_pool` for CLAP and VST3:
 - A VST3 bundle with a `moduleinfo.json` (JSON5) is read from it without loading anything.
 Both ways note whether a plug-in supports ARA (an `ARA Main Factory Class` paired with it,
@@ -600,7 +624,7 @@ The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it 
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
 and a file settled as `incompatible` before the 32-bit host was there is read again (and one
 read through it, once it is gone).
-The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
+The catalog (format 5: VST3 ARA marks, the ambiguous ones from format 4 cleared) keeps when each file was last read; a catalog in format 2 is read
 as it is. A failure's reason is kept to its first line (a loader can list every path it
 tried).
 - Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
@@ -615,6 +639,8 @@ scan asks the registry, and when every one is off the next scan drops its Audio 
 stays in the catalog and in `plugin.list`, but sessions get the catalog without it: it is
 not offered in the browser, not found by name, and a project that uses it finds it
 missing, so it never loads.
+- **ARA clip editing** in the plug-in manager controls clip hosting separately for each class.
+  An ARA-disabled plug-in remains available as an insert and a scan cannot undo that choice.
 - Plug-ins can be marked as owned (`plugin.setOwned`, the plug-in manager): a mark only, listed
 by `plugin.list` (`owned`), that changes nothing a session offers or loads; the manager's
 **Turn off the rest** of a vendor switches off its plug-ins not marked

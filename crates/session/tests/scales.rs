@@ -23,6 +23,7 @@ fn note(time: f64, key: u8) -> Note {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     }
 }
 
@@ -42,7 +43,7 @@ fn clip(content: u32) -> Clip {
         follow_action: Default::default(),
         launch: Default::default(),
         color: None,
-        ara: false,
+        ara: None,
         audio: Default::default(),
         swing: Default::default(),
         extensions: Extensions::default(),

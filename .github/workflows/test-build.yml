@@ -368,6 +368,10 @@ jobs:
           fi
           # Suhina.app on macOS, as release.yml makes it.
           if [ "$RUNNER_OS" = "macOS" ]; then scripts/macos_app.sh "dist/$PACKAGE" "$VERSION"; fi
+          # The Faust libraries the host imports (docs/spec/faust-devices.md).
+          if [ "$RUNNER_OS" != "macOS" ]; then
+            cp -R third_party/faust-libraries "dist/$PACKAGE/faust"
+          fi
           cp LICENSE NOTICE README.md ATTRIBUTION.md "dist/$PACKAGE/"
           cp devices/fm-synth/LICENSE-APACHE crates/stretch/LICENSE-signalsmith.txt "dist/$PACKAGE/"
           exe="dist/$PACKAGE/suhina-cli"
@@ -391,6 +395,12 @@ jobs:
           fi
           "$exe" plugin run test:vst3 - smoke.wav --seconds 0.1 --tail 0
           test -s smoke.wav
+          # The Faust libraries travel in the package (the app's Resources on macOS).
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            test -f "dist/$PACKAGE/Suhina.app/Contents/Resources/faust/stdfaust.lib"
+          else
+            test -f "dist/$PACKAGE/faust/stdfaust.lib"
+          fi
           # A workflow artifact is a zip, which drops the executable bit: on Linux and macOS the
           # package goes in as a .tar.gz that keeps it.
           if [ "$RUNNER_OS" != "Windows" ]; then

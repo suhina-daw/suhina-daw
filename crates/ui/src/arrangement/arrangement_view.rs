@@ -606,6 +606,13 @@ fn show_lanes(
     let lanes_area =
         Rect::from_min_max(Pos2::new(area.left(), marker_row.bottom() + 1.0), Pos2::new(area.right(), fixed_top - 1.0));
     let bar_beats = if timeline.bar_beats > 0.0 { timeline.bar_beats } else { 4.0 };
+    // What a surface's Transport zoom needs: the view's real width and the width that shows the
+    // project whole, neither of which the scroll and the last zoom can stand in for.
+    state.viewport_width = time.width();
+    let whole = (timeline.end + TAIL_BARS * bar_beats).max(1.0);
+    state.fit_beat_width = (time.width() / whole as f32).max(0.001);
+    state.return_tracks =
+        timeline.lanes.iter().filter(|lane| lane.kind == ColumnKind::Return).map(|lane| lane.track).collect();
 
     // Zoom around the pointer with Ctrl and the wheel, lane heights with Alt and the wheel; the
     // wheel alone scrolls, over a value field too. Ctrl and the wheel over a value field are the

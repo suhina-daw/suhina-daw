@@ -1294,6 +1294,24 @@ impl Store {
         changed
     }
 
+    /// Forgets everything kept for an item that is gone: its pin, its places among the recent
+    /// items and its tags. Returns whether anything changed.
+    pub fn forget(&mut self, item: &str) -> bool {
+        if item.is_empty() {
+            return false;
+        }
+        let mut changed = self.unpin(item);
+        for list in self.recent.values_mut() {
+            let before = list.len();
+            list.retain(|i| i != item);
+            changed |= list.len() != before;
+        }
+        if self.tagged.remove(item).is_some() {
+            changed = true;
+        }
+        changed
+    }
+
     pub fn unpin(&mut self, item: &str) -> bool {
         let before = self.pins.len();
         self.pins.retain(|p| p != item);

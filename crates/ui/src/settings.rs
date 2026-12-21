@@ -413,6 +413,10 @@ impl Descriptions {
 /// otherwise the threads (`audio.setRenderThreads`).
 pub const RENDER_THREAD_CHOICES: [u32; 5] = [1, 0, 2, 4, 8];
 
+/// The choices of Settings › Clip editor › MPE › Bent note thickness, as saved: how much of a
+/// row's height a bent note's band takes, in percent, with their names.
+pub const BENT_WIDTHS: [(&str, u8); 3] = [("Thin", 30), ("Medium", 50), ("Full row", 100)];
+
 /// The most room the files of frozen tracks take (`docs/spec/track-freeze.md` › The cache).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FreezeSpace {
@@ -479,6 +483,11 @@ pub struct Settings {
     pub default_scale_mode: suhina_engine::model::ScaleMode,
     /// Whether the piano roll tints the rows of the clip's scale (the toolbar's Highlight).
     pub highlight_scale: bool,
+    /// A note whose pitch bends is drawn bent along its curve, its row kept faint behind it; off,
+    /// the note stays in its row with the curve drawn as a line over it (› MPE).
+    pub bent_notes: bool,
+    /// How much of a row's height a bent note's band takes, in percent: one of [`BENT_WIDTHS`].
+    pub bent_width: u8,
     /// A track's volume and pan as a field or as a knob (Settings › Launcher and mixer).
     pub mixer_controls: MixerControls,
     /// Where plug-in editors open.
@@ -578,6 +587,12 @@ pub struct Settings {
     /// A MIDI track with no instrument plays its notes as a plain sine tone (Settings › Devices,
     /// #1384); off until the person turns it on, so a track sounds only through an instrument.
     pub implicit_tones: bool,
+    /// A supported 4 by 4 drum pad controller's notes 36 to 51 play the visible drum kit bank
+    /// (Settings › MIDI, #1901); off until the person turns it on.
+    pub pad_controller_sync: bool,
+    /// Incoming live MIDI notes select and reveal the drum pad they play (Settings › MIDI,
+    /// #1902); off until the person turns it on.
+    pub pad_follow_midi: bool,
     /// How many threads render each block, the render thread included (Settings › Audio ›
     /// Advanced, `audio.setRenderThreads`, ADR 0038): 1, the render thread alone, until
     /// rendering on several threads is measured on every platform; 0 lets Suhina choose.
@@ -629,6 +644,8 @@ impl Default for Settings {
             default_scale_root: 0,
             default_scale_mode: suhina_engine::model::ScaleMode::Major,
             highlight_scale: true,
+            bent_notes: true,
+            bent_width: 50,
             mixer_controls: MixerControls::Field,
             plugin_editors: EditorPlacement::Window,
             plugin_editor_on_add: false,
@@ -682,6 +699,8 @@ impl Default for Settings {
             mcp_write_folders: Vec::new(),
             auto_arm: false,
             implicit_tones: false,
+            pad_controller_sync: false,
+            pad_follow_midi: false,
             render_threads: 1,
         }
     }

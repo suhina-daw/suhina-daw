@@ -23,6 +23,7 @@ const MAX_FOLDERS: usize = 256;
 const FOLDERS_FILE: &str = "plugin-folders.json";
 const CATALOG_FILE: &str = "plugin-catalog.json";
 const HOSTING_FILE: &str = "plugin-hosting.json";
+const ARA_DISABLED_FILE: &str = "plugin-ara-disabled.json";
 const DISABLED_FILE: &str = "plugin-disabled.json";
 /// The plug-ins the user marked as owned, by [`product_key`].
 const OWNED_FILE: &str = "plugin-owned.json";
@@ -378,6 +379,9 @@ impl Library {
         if let Some(text) = read_bounded(&folder.join(DISABLED_FILE), MAX_HOSTING_BYTES) {
             self.disabled = parse_disabled(&text);
         }
+        if let Some(text) = read_bounded(&folder.join(ARA_DISABLED_FILE), MAX_HOSTING_BYTES) {
+            self.catalog.ara_disabled = parse_disabled(&text);
+        }
         if let Some(text) = read_bounded(&folder.join(OWNED_FILE), MAX_HOSTING_BYTES) {
             self.owned = parse_disabled(&text);
             // Marks written before they named the product were a file's spec: each one the
@@ -586,38 +590,53 @@ impl Library {
 
     /// Reads one file of the catalog again now, and saves the catalog.
     pub fn scan_file_again(&mut self, file: &Path) -> Result<Report, String> {
+        self.scan_file_again_with_progress(file, &Default::default())
+    }
+
+    /// Like [Self::scan_file_again], counted in `progress`, which can also stop it.
+    pub fn scan_file_again_with_progress(
+        &mut self,
+        file: &Path,
+        progress: &crate::scan::ScanProgress,
+    ) -> Result<Report, String> {
         self.load();
         if !self.host.exists() {
             return Err(format!("the plug-in host {} is missing; it ships next to Suhina", self.host.display()));
         }
-        let report = self.catalog.scan_file_again(&self.host, file, SCAN_TIMEOUT)?;
+        let report = self.catalog.scan_file_again_with_progress(&self.host, file, SCAN_TIMEOUT, progress)?;
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
     }
 
-    /// Scans every folder and saves the catalog. With `all`, forgets what earlier scans learned
-    /// first, so every file is read again (failed ones too).
+    /// Scans every folder and saves the catalog. With `all`, every file is read again (failed
+    /// ones too), not only the new and changed ones.
     pub fn scan(&mut self, all: bool) -> Result<Report, String> {
+        self.scan_with_progress(all, &Default::default())
+    }
+
+    /// Like [Self::scan], with live progress for the manager.
+    pub fn scan_with_progress(&mut self, all: bool, progress: &crate::scan::ScanProgress) -> Result<Report, String> {
         self.load();
         if !self.host.exists() {
             return Err(format!("the plug-in host {} is missing; it ships next to Suhina", self.host.display()));
         }
-        if all {
-            // Read every file again, but keep the Audio Units until the registry answers: a
-            // failed registry scan must not make a project's units disappear.
-            self.catalog.forget_files_keeping_audio_units();
-        }
+        // With `all` every file is read again, while the catalog keeps what it knew until each
+        // answers: the Audio Units until the registry does (a failed registry scan must not make
+        // a project's units disappear), and the files a stopped scan never reached.
         let folders = self.folders();
         let listed = self.folder_list();
-        let mut report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
+        let mut report = self.catalog.scan_folders_with_progress(&self.host, &folders, SCAN_TIMEOUT, all, progress);
         // Audio Units come from the system registry, not from a folder: the standard Component
         // folders switch that scan on. A library without standard folders does not ask; with
         // standard folders but none listed there is no switch to turn off, so it still asks;
         // with every listed folder switched off, the units leave the catalog.
         let listed_au = listed.iter().any(|f| f.format == FolderFormat::Au);
         let au_on = folders.iter().any(|(_, format)| *format == FolderFormat::Au);
-        if audio_units_on(self.standard, listed_au, au_on) {
-            let au = self.catalog.scan_audio_units(&self.host, AU_SCAN_TIMEOUT);
+        if progress.stopped() {
+            // Stopped: the registry is not asked, and the units stay as the catalog knew them.
+        } else if audio_units_on(self.standard, listed_au, au_on) {
+            progress.stage(crate::scan::ScanStage::AudioUnits);
+            let au = self.catalog.scan_audio_units_with_progress(&self.host, AU_SCAN_TIMEOUT, progress);
             // The registry's own rows count in the report too: its units are what a Mac scan
             // found, and a registry that did not answer is a failure, not a silent empty list.
             report.read.extend(au.read);
@@ -626,8 +645,19 @@ impl Library {
         } else {
             self.catalog.forget_audio_units();
         }
+        progress.stage(crate::scan::ScanStage::Saving);
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
+    }
+
+    /// Allow or suppress clip editing without changing ordinary insert availability.
+    pub fn set_ara_enabled(&mut self, spec: &str, enabled: bool) -> Result<(), String> {
+        self.load();
+        let mut marks = self.catalog.ara_disabled.clone();
+        mark(&mut marks, &[spec.to_owned()], !enabled, "disabled for ARA")?;
+        self.save(ARA_DISABLED_FILE, &json!(marks).to_string())?;
+        self.catalog.ara_disabled = marks;
+        Ok(())
     }
 
     /// Remembers that the plug-in `spec` edits clips over ARA ([`Catalog::mark_ara`]) and saves
