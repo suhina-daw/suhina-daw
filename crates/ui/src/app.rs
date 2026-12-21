@@ -29,6 +29,7 @@ mod menu_bar;
 pub mod menus;
 pub mod missing_files;
 pub mod name_clash_dialog;
+mod pad_controller;
 mod plugin_host;
 pub mod project_dialog;
 mod quick_add;
@@ -150,10 +151,22 @@ const BROWSER_HANDLE: f32 = 4.0;
 /// in seconds (`docs/spec/ui-session-view.md` › Between the views).
 const SWITCH_HOVER: f64 = 0.5;
 
+/// A quick-add waiting on sample decoding: the track it targets (`None` for a new track) and
+/// the name the status bar calls what was added.
+#[derive(Debug, Clone)]
+struct QuickAddDrop {
+    name: String,
+    track: Option<TrackId>,
+}
+
 /// A drop whose samples are being decoded on another thread before its commands run.
 struct PendingDrop {
     project: Option<ProjectId>,
     commands: Vec<(&'static str, serde_json::Value)>,
+    /// The kit, pad or Sampler the commands target, checked when decoding finishes.
+    guards: Vec<DropGuard>,
+    /// A palette choice whose samples are being decoded, to finish as the palette does.
+    quick_add: Option<QuickAddDrop>,
     /// Each decoded file (a Stems file once per audio track, with its stream number).
     decoded: std::sync::mpsc::Receiver<Vec<DecodedDrop>>,
 }
@@ -815,6 +828,8 @@ pub struct App {
     /// area found it (ADR 0021 › Amendment: device panels, 6).
     expanded_panel: Option<(TrackId, detail_view::DeviceBox)>,
     sample_drops: Vec<crate::detail::device_canvas::SampleTarget>,
+    /// A drum kit's pads under the pointer this frame, for a sample dropped on one.
+    pad_drops: Vec<crate::detail::device_canvas::PadTarget>,
     /// The piano roll a selected MIDI clip shows in the detail area.
     piano_roll: PianoRollState,
     /// The piano roll settings that stay with the window while tabs switch.
@@ -1049,6 +1064,7 @@ impl App {
             detail_drop: None,
             expanded_panel: None,
             sample_drops: Vec::new(),
+            pad_drops: Vec::new(),
             piano_roll: PianoRollState::default(),
             piano_roll_window: PianoRollWindow::default(),
             audio_editor: crate::detail::audio_editor::AudioEditorState::default(),
@@ -3712,7 +3728,14 @@ impl App {
                 let changes_project = suhina_session::commands()
                     .iter()
                     .find(|c| c.id == action.id)
-                    .is_some_and(|c| matches!(c.kind, CommandKind::EDIT | CommandKind::HISTORY));
+                    .is_some_and(|c| matches!(c.kind, CommandKind::EDIT | CommandKind::HISTORY))
+                    || matches!(
+                        action.id,
+                        "pad.beginSampleReplace"
+                            | "pad.previewSample"
+                            | "pad.acceptSampleReplace"
+                            | "pad.cancelSampleReplace"
+                    );
                 // Arming changes no project, but the track headers show it.
                 if changes_project || action.id == "track.setArm" {
                     self.revision += 1;
@@ -3845,6 +3868,9 @@ impl App {
         // snapshot is taken, so a device a command set on the newly active project is neither
         // overwritten by the previous project's pick nor mistaken for this frame's click.
         self.follow_active(ui.ctx());
+        self.publish_sample_replacement(ui.ctx());
+        self.sync_pad_controller(ui.ctx(), false);
+        self.follow_midi_pads(ui.ctx());
         self.frame_trace.mark("follow project");
         // A selection a command from the CLI, MCP or a surface program made moves the window:
         // the track highlight and the device picked in the chain follow
@@ -4291,11 +4317,16 @@ impl App {
             self.frame_trace.mark("browser");
             self.detail_drop = None;
             self.sample_drops.clear();
+            self.pad_drops.clear();
             ui.ctx().data_mut(|d| {
                 d.insert_temp(
                     crate::detail::device_canvas::sample_targets_id(),
                     Vec::<crate::detail::device_canvas::SampleTarget>::new(),
-                )
+                );
+                d.insert_temp(
+                    crate::detail::device_canvas::pad_targets_id(),
+                    Vec::<crate::detail::device_canvas::PadTarget>::new(),
+                );
             });
             // A double-click on a clip opens its editor, the detail area with it when it was
             // hidden; a click only selects, so a hidden piano roll or ARA editor stays hidden
@@ -4762,6 +4793,14 @@ impl App {
                     )
                 })
                 .unwrap_or_default();
+            self.pad_drops = ui
+                .ctx()
+                .data(|d| {
+                    d.get_temp::<Vec<crate::detail::device_canvas::PadTarget>>(
+                        crate::detail::device_canvas::pad_targets_id(),
+                    )
+                })
+                .unwrap_or_default();
             drop_overlay(ui, view_area);
         }
         self.browser_drag(ui);
@@ -4771,6 +4810,7 @@ impl App {
             self.system_drag(ui, items, dropped);
         }
         self.frame_trace.mark("views");
+        self.sync_pad_controller(ui.ctx(), true);
         self.carry_clip(ui);
         suhina_plugins::trace::timed("drop poll", || self.poll_drop(ui.ctx()));
         self.frame_trace.mark("drags");

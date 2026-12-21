@@ -6318,6 +6318,8 @@ dependencies = [
  "suhina-engine",
  "suhina-library",
  "suhina-media",
+ "suhina-model",
+ "suhina-project-file",
  "suhina-session",
  "tokio",
 ]
@@ -6506,6 +6508,7 @@ dependencies = [
  "suhina-device-sampler",
  "suhina-device-saturator",
  "suhina-device-sdk",
+ "suhina-device-subtractive",
  "suhina-device-utility",
  "suhina-device-vinyl-distortion",
  "suhina-dsp",
@@ -6550,6 +6553,15 @@ dependencies = [
  "suhina-dsp",
  "suhina-fs",
  "suhina-stretch",
+]
+
+[[package]]
+name = "suhina-device-subtractive"
+version = "0.0.1"
+dependencies = [
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
 ]
 
 [[package]]
@@ -6759,6 +6771,9 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "serde_json",
+ "suhina-device-api",
+ "suhina-device-registry",
+ "suhina-device-sdk",
  "suhina-fs",
  "suhina-model",
  "suhina-test-support",

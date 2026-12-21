@@ -58,6 +58,7 @@ mod freeze;
 mod freeze_cache;
 mod freeze_lock;
 mod freeze_render;
+mod group_presets;
 mod history;
 mod lane_layout;
 mod launch;
@@ -84,6 +85,7 @@ mod range;
 mod record_writer;
 mod recording;
 mod relink;
+mod sample_audition;
 mod scales;
 mod selection;
 mod sends;
@@ -115,19 +117,22 @@ pub use commands::{
     parse_quantization,
 };
 pub use demo::{demo_project, grouped_project};
-pub use devices::{VALUE_EDITS, reads_a_key};
+pub use devices::{VALUE_EDITS, faust_instrument, reads_a_key};
 pub use export::{ExportData, ExportGather, export_from};
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
 pub use freeze::FreezeState;
 pub use freeze_render::FrozenFiles;
+pub use group_presets::{group_preset_audio_files, group_preset_sample_files};
 pub use library::{
     Category, Found, PreparedSearch, UserPreset, file_info, library_commands, prepare_search, search_items,
     user_preset, user_presets,
 };
 pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};
-pub use midi::{LiveInput, MidiOut, MidiSystem, RawSink, midi_commands};
+pub use midi::{
+    LiveInput, MidiOut, MidiSystem, ObservedMidi, PAD_CONTROLLER_NOTES, PadBankKeys, RawSink, midi_commands,
+};
 pub use mpe_config::{MpeConfig, MpeMode};
 pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
@@ -146,6 +151,7 @@ pub use rack::{
 pub use recording::{COUNT_IN_BARS, LiveTake, RECORDED_FOLDER};
 pub use relink::COLLECTED;
 pub use relink::{MAX_RELINK, search as find_candidates};
+pub use sample_audition::SampleReplacement;
 pub use soundmap::{scope_files, sound_map_commands};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
@@ -402,6 +408,9 @@ pub struct Session {
     /// reading (`docs/spec/missing-files.md` › Project file boundaries).
     imported_media: Vec<PathBuf>,
     history: history::History,
+    /// Files an editing command wrote outside the project, waiting to join its undo step once
+    /// the command has passed validation and commit.
+    pending_disk_changes: Vec<history::DiskChange>,
     clipboards: clipboards::Clipboards,
     /// How long the fades of a part comped from a take are, in milliseconds (Settings ›
     /// Arrangement › Take lanes, #1078): the crossfade where it meets a part of another take.
@@ -427,6 +436,8 @@ pub struct Session {
     /// When the project was last backed up and where (`backup.rs`).
     pub(crate) backup: backup::SessionBackups,
     pub(crate) live: live_input::LiveInput,
+    /// Temporary sample replacement on a drum kit pad (#1900); not saved, not an undo step.
+    pub(crate) sample_audition: Option<sample_audition::SampleAudition>,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
     /// index in `arrangement.takes`. Not saved, not an undo step.
     pub(crate) take_solo: Option<(suhina_model::TrackId, usize)>,
@@ -510,6 +521,7 @@ impl Session {
             source: None,
             imported_media: Vec::new(),
             history: history::History::default(),
+            pending_disk_changes: Vec::new(),
             clipboards: clipboards::Clipboards::default(),
             take_crossfade_ms: Project::COMP_CROSSFADE_MS,
             one_new_track_color: false,
@@ -522,6 +534,7 @@ impl Session {
             touched: Vec::new(),
             backup: backup::SessionBackups::default(),
             live: live_input::LiveInput::default(),
+            sample_audition: None,
             take_solo: None,
             selection: selection::Selection::default(),
             arrangement_shown: false,
@@ -557,11 +570,18 @@ impl Session {
         let keyed = |path: &str| std::path::Path::new(path).is_absolute() || path.starts_with("builtin:");
         self.device_files.notes.retain(|path, _| keyed(path));
         self.device_files.assets.entries.retain(|path, _| keyed(path.as_ref()));
+        crate::devices::sync_parameter_maps(self);
     }
 
     /// The library's root, when it was set ([`Session::set_library_base`]).
     pub fn library_base(&self) -> Option<&Path> {
         self.library_base.as_deref()
+    }
+
+    /// Stages a library-file change for an editing command; [`Session::execute`] writes it only
+    /// after the project edit passes validation, and attaches it to the undo step.
+    pub(crate) fn stage_disk_change(&mut self, change: history::DiskChange) {
+        self.pending_disk_changes.push(change);
     }
 
     /// Takes the window actions a command asked for, for the window to run this frame.
@@ -686,18 +706,35 @@ impl Session {
     }
 
     /// The project as the engine plays it: with a soloed take lane's clips in place of its
-    /// track's (#989).
-    fn heard_project(&self) -> std::borrow::Cow<'_, Project> {
-        let Some((track, index)) = self.take_solo else { return std::borrow::Cow::Borrowed(&self.project) };
-        let Some(take) = self.project.arrangement.takes.get(index).filter(|t| t.track == track) else {
-            return std::borrow::Cow::Borrowed(&self.project);
-        };
+    /// track's (#989), and a temporary sample-replacement candidate on its pad (#1900), without
+    /// writing either into the project the person saves or undoes.
+    fn heard_project(&self) -> Option<Project> {
+        let take = self.take_solo.and_then(|(track, index)| {
+            self.project.arrangement.takes.get(index).filter(|t| t.track == track).map(|_| (track, index))
+        });
+        let replacement =
+            self.sample_audition.as_ref().and_then(|audition| Some((audition, audition.heard_branch(&self.project)?)));
+        if take.is_none() && replacement.is_none() {
+            return None;
+        }
         let mut heard = self.project.clone();
-        if let Some(lane) = heard.arrangement.lanes.iter_mut().find(|l| l.track == Some(track)) {
+        if let Some((track, index)) = take
+            && let Some(take) = self.project.arrangement.takes.get(index)
+            && let Some(lane) = heard.arrangement.lanes.iter_mut().find(|l| l.track == Some(track))
+        {
             lane.clips = take.clips.clone();
         }
+        if let Some((audition, branch)) = replacement
+            && let Some(path) = crate::sample_audition::find_kit(&heard, audition.track, audition.kit)
+            && let Some(channel) = heard.channel_of_track_mut(audition.track)
+            && let Some(group) =
+                suhina_model::device_at_mut(&mut channel.devices, &path).and_then(suhina_model::Device::as_group_mut)
+            && let Some(slot) = group.branches.get_mut(audition.pad)
+        {
+            *slot = branch;
+        }
         let _ = heard.assign_ids();
-        std::borrow::Cow::Owned(heard)
+        Some(heard)
     }
 
     /// Whether the clips copied for `clip.paste` play audio: `Some(true)` for audio, `Some(false)`
@@ -1120,6 +1157,24 @@ impl Session {
 
     pub fn is_armed(&self, track: suhina_model::TrackId) -> bool {
         self.live.armed.contains(&track) && self.project.tracks.iter().any(|t| t.id == track)
+    }
+
+    /// Whether live input from `source` is heard on `track`: the track is monitored from its
+    /// controller (armed under Auto, always under In) and its MIDI input port and channel take
+    /// the source, as the engine routes live notes.
+    pub fn track_hears_live(&self, track: suhina_model::TrackId, source: suhina_engine::LiveSource) -> bool {
+        let Some(t) = self.project.track(track) else { return false };
+        let armed = self.is_armed(track);
+        let monitored = if !t.content.notes {
+            armed
+        } else {
+            match t.midi_input.monitor {
+                suhina_model::Monitor::Auto => armed,
+                suhina_model::Monitor::In => true,
+                suhina_model::Monitor::Off => false,
+            }
+        };
+        monitored && live_filter(&self.project, track).takes(source)
     }
 
     /// The selected track (`docs/spec/selection.md`, #1679): what the window, controllers,
@@ -1977,6 +2032,17 @@ impl Session {
         !self.history.redo.is_empty()
     }
 
+    /// The library file the next undo would change, if any. Agents use this to keep the user's
+    /// library files out of their reach, since those steps are refused to them.
+    pub fn undo_disk_file(&self) -> Option<&Path> {
+        self.history.undo.last()?.disk.first().map(|change| change.path.as_path())
+    }
+
+    /// The library file the next redo would change, if any.
+    pub fn redo_disk_file(&self) -> Option<&Path> {
+        self.history.redo.last()?.disk.first().map(|change| change.path.as_path())
+    }
+
     /// How many steps an undo can go back now, and how many undo steps were ever made: with both,
     /// the window keeps a step of its own beside each of the session's, to bring back with an
     /// undo what a step changed in the view (a range moved onto its copy, #1322). At
@@ -2415,7 +2481,7 @@ impl Session {
         if let Some(frozen) = self.freezes.take_unsent() {
             player.set_frozen(frozen);
         }
-        let heard = self.take_solo.map(|_| self.heard_project().into_owned());
+        let heard = self.heard_project();
         let Some(player) = self.sync.player.as_mut() else { return Ok(()) };
         player.update_with_scenes(heard.as_ref().unwrap_or(&self.project), scenes).map_err(|e| PlayerLag {
             transient: matches!(e, suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy),
@@ -2424,31 +2490,45 @@ impl Session {
     }
 
     fn push_undo(&mut self, before: Project) {
+        self.push_undo_with_disk(before, Vec::new());
+    }
+
+    fn push_undo_with_disk(&mut self, before: Project, disk: Vec<history::DiskChange>) {
         self.history.gesture = None;
         if self.history.undo.len() >= MAX_UNDO {
             self.history.undo.remove(0);
         }
-        self.history.undo.push(before);
+        self.history.undo.push(history::Step { project: before, disk });
         self.history.redo.clear();
         self.history.made = self.history.made.wrapping_add(1);
     }
 
-    fn undo(&mut self) -> bool {
-        let Some(previous) = self.history.undo.pop() else { return false };
-        let undone = std::mem::replace(&mut self.project, previous);
+    fn undo(&mut self) -> Result<bool, CommandError> {
+        let Some(previous) = self.history.undo.pop() else { return Ok(false) };
+        if let Err(error) = history::apply_disk_changes(&previous.disk, false) {
+            self.history.undo.push(previous);
+            return Err(CommandError::new(error));
+        }
+        let history::Step { project: previous_project, disk } = previous;
+        let undone = std::mem::replace(&mut self.project, previous_project);
         self.keep_counter(&undone);
-        self.history.redo.push(undone);
+        self.history.redo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
-        true
+        Ok(true)
     }
 
-    fn redo(&mut self) -> bool {
-        let Some(next) = self.history.redo.pop() else { return false };
-        let undone = std::mem::replace(&mut self.project, next);
+    fn redo(&mut self) -> Result<bool, CommandError> {
+        let Some(next) = self.history.redo.pop() else { return Ok(false) };
+        if let Err(error) = history::apply_disk_changes(&next.disk, true) {
+            self.history.redo.push(next);
+            return Err(CommandError::new(error));
+        }
+        let history::Step { project: next_project, disk } = next;
+        let undone = std::mem::replace(&mut self.project, next_project);
         self.keep_counter(&undone);
-        self.history.undo.push(undone);
+        self.history.undo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
-        true
+        Ok(true)
     }
 
     /// Keeps the id counter of the project an undo or redo stepped away from: an id handed out

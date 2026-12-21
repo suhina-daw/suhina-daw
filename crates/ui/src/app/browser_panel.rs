@@ -225,16 +225,31 @@ impl App {
     /// Where a drag from the browser or the map is, in the main window: the pointer, or for a
     /// drag that started in the map's own window, that window's pointer moved onto this one.
     pub(super) fn drag_pointer(&self, ctx: &egui::Context) -> Option<Pos2> {
+        self.drag_pointer_with(ctx, suhina_plugins::pointer_on_screen())
+    }
+
+    /// [`App::drag_pointer`] with the desktop pointer read by the caller, so a test can say
+    /// whether the windowing layer gives one.
+    pub(super) fn drag_pointer_with(&self, ctx: &egui::Context, screen: Option<(i32, i32)>) -> Option<Pos2> {
         match self.map_window.drag {
             Some(remote) => {
                 let main = ctx.input(|i| i.viewport().inner_rect).map_or(Pos2::ZERO, |r| r.min);
-                remote.screen.map(|p| p - main.to_vec2())
+                // The map's window knows where the pointer is while it holds the drag; when it
+                // cannot say (a windowing layer that stopped reporting it), the desktop pointer
+                // does, as for files dragged in from outside.
+                remote
+                    .screen
+                    .or_else(|| {
+                        let (x, y) = screen?;
+                        let scale = ctx.pixels_per_point();
+                        Some(Pos2::new(x as f32 / scale, y as f32 / scale))
+                    })
+                    .map(|p| p - main.to_vec2())
             }
             // Files dragged in from the system: Windows sends the window no pointer moves
             // while they hover, so the pointer is read from the screen, or the drop went where
             // the pointer last was before the drag came in.
             None if ctx.input(|i| !i.raw.hovered_files.is_empty()) => {
-                let screen = suhina_plugins::pointer_on_screen();
                 let main = ctx.input(|i| i.viewport().inner_rect);
                 match (screen, main) {
                     (Some((x, y)), Some(main)) => {

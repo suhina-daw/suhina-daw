@@ -1490,6 +1490,7 @@ fn with_a_group() -> Project {
             solo: true,
             devices: vec![compressor, inner],
             extensions: ext.clone(),
+            ..Branch::new("")
         },
     ];
     let mut group = DeviceGroup::with_branches(branches);
@@ -1530,6 +1531,222 @@ fn a_device_group_survives_a_round_trip() {
 
 /// A project written before its devices have ids (built by hand, not through a session) still
 /// opens: a mapping whose device has no id is written by its path, which every version reads.
+#[test]
+fn a_drum_kit_survives_a_round_trip() {
+    let pads: Vec<Branch> = (0..128)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            pad.choke = u8::from(i == 1);
+            pad
+        })
+        .collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    if let Some(group) = kit.as_group_mut() {
+        group.branches[1].velocity_low = 20;
+        group.branches[1].velocity_high = 100;
+        group.branches[2].key_high = 4;
+        group.branches[2].devices = vec![
+            Device::new("Pitch", DeviceKind::Builtin("pitch".into())),
+            Device::new("FM Synth", DeviceKind::Builtin("fm-synth".into())),
+        ];
+        let layers = DeviceGroup::with_branches(vec![
+            Branch {
+                devices: vec![Device::new("Sampler", DeviceKind::Builtin("sampler".into()))],
+                ..Branch::new("Pad 4")
+            },
+            Branch {
+                devices: vec![Device::new("FM Synth", DeviceKind::Builtin("fm-synth".into()))],
+                ..Branch::new("Pad 5")
+            },
+        ]);
+        group.branches[3].devices = vec![Device::group("Layers", layers)];
+    }
+    let mut channel = Channel::new(ChannelId(1), "Drums");
+    channel.devices = vec![kit];
+    let mut project = Project { channels: vec![channel], ..Project::default() };
+    project.assign_ids().unwrap();
+    assert_eq!(project.validate(), Ok(()));
+    let written = to_json(&project);
+    let root: serde_json::Value = serde_json::from_str(&written).unwrap();
+    let kind = &root["project"]["channels"][0]["devices"][0]["kind"];
+    assert_eq!(kind["drum_kit"], serde_json::json!(true));
+    assert_eq!(kind["branches"][1]["velocity_low"], serde_json::json!(20));
+    assert_eq!(kind["branches"][1]["velocity_high"], serde_json::json!(100));
+    assert_eq!(kind["branches"][2]["key_high"], serde_json::json!(4));
+    assert_eq!(kind["branches"][0]["key_low"], serde_json::Value::Null, "0 is the default, left out");
+    assert_eq!(kind["branches"][0]["key_high"], serde_json::json!(0));
+    assert_eq!(kind["branches"][0]["choke"], serde_json::Value::Null);
+    assert_eq!(kind["branches"][1]["choke"], serde_json::json!(1));
+    assert_eq!(kind["branches"][2]["devices"][0]["name"], serde_json::json!("Pitch"));
+    assert_eq!(kind["branches"][2]["devices"][1]["name"], serde_json::json!("FM Synth"));
+    assert_eq!(kind["branches"][3]["devices"][0]["kind"]["type"], serde_json::json!("group"));
+    assert_eq!(kind["branches"][3]["devices"][0]["kind"]["branches"].as_array().unwrap().len(), 2);
+    assert_eq!(from_json(&written), Ok(project));
+}
+
+#[test]
+fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
+    let pads: Vec<Branch> = (0..128)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            pad.choke = u8::from(i == 1);
+            pad
+        })
+        .collect();
+    let kit = Device::drum_kit("Kit", pads);
+    let bytes = group_preset_json(&kit, "My Kit").unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(root["format"], GROUP_PRESET_FORMAT);
+    assert_eq!(root["version"], 1);
+    assert_eq!(root["name"], "My Kit");
+    assert_eq!(read_group_preset(&bytes), Ok(Some(GroupPreset { name: "My Kit".into(), device: kit.copied() })));
+    // Another preset format, and a voice bank that is not JSON, are left to their readers.
+    assert_eq!(read_group_preset(br#"{ "format": "suhina-preset", "version": 1 }"#), Ok(None));
+    assert_eq!(read_group_preset(b"\xf0\x43\x00\x09\x20\x00\xf7"), Ok(None));
+    // A kit without its 128 pads, a preset without its name, and an oversized group preset, are refused.
+    let bad = br#"{ "format": "suhina-device-group", "version": 1, "name": "Kit", "device": { "name": "Kit", "kind": { "type": "group", "branches": [], "macros": [], "drum_kit": true } } }"#;
+    assert!(read_group_preset(bad).is_err());
+    let unnamed = br#"{ "format": "suhina-device-group", "version": 1, "name": "  ", "device": { "name": "Kit", "kind": { "type": "group", "branches": [], "macros": [], "drum_kit": true } } }"#;
+    assert!(read_group_preset(unnamed).is_err());
+    let mut huge = bytes.clone();
+    huge.resize(MAX_GROUP_PRESET_BYTES, b' ');
+    assert!(read_group_preset(&huge).is_ok(), "the cap itself is allowed");
+    huge.push(b' ');
+    assert!(read_group_preset(&huge).is_err(), "one byte past the cap is refused");
+    // An over-limit macro is refused before its path-form mappings are resolved.
+    let mut over: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    over["device"]["kind"]["macros"][0]["mappings"] = (0..=suhina_model::MAX_MACRO_MAPPINGS)
+        .map(|_| serde_json::json!({ "device": [0, 0], "param": "gain" }))
+        .collect();
+    assert!(read_group_preset(&serde_json::to_vec(&over).unwrap()).is_err());
+}
+
+#[test]
+fn a_kit_preset_strips_sidechain_keys_and_refuses_instruments_in_returns() {
+    let pads: Vec<Branch> = (0..suhina_model::MAX_DRUM_PADS)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            if i == 0 {
+                let mut device = Device::new("Utility", DeviceKind::Builtin("utility".into()));
+                device.inputs = vec![suhina_model::DeviceInput {
+                    port: "key".into(),
+                    source: suhina_model::SignalPoint::Channel {
+                        channel: ChannelId(1),
+                        tap: suhina_model::TapPoint::PostFx,
+                    },
+                    gain: 1.0,
+                    enabled: true,
+                }];
+                pad.devices.push(device);
+            }
+            pad
+        })
+        .collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    let bytes = group_preset_json(&kit, "With Key").unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(root["device"]["kind"]["branches"][0]["devices"][0].get("inputs").is_none());
+    let mut expected = kit.copied();
+    suhina_model::visit_devices_mut(std::slice::from_mut(&mut expected), &mut |inner| inner.inputs.clear());
+    assert_eq!(read_group_preset(&bytes).unwrap().unwrap().device, expected);
+    assert!(kit.as_group_mut().is_some_and(|group| group.branches[0].devices[0].inputs.len() == 1));
+
+    // A preset carrying a sidechain key still reads without one.
+    let mut with_key = root.clone();
+    with_key["device"]["kind"]["branches"][0]["devices"][0]["inputs"] = serde_json::json!([{
+        "port": "key", "source": { "channel": 1, "tap": "postFx" }, "gain": 1.0
+    }]);
+    assert_eq!(read_group_preset(&serde_json::to_vec(&with_key).unwrap()).unwrap().unwrap().device, expected);
+
+    // A return may hold effects only: a built-in Sampler is refused on reading and in a project.
+    let mut pads: Vec<Branch> =
+        (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    pads[0].sends = vec![0.5];
+    let mut bad = Device::drum_kit("Kit", pads);
+    if let Some(group) = bad.as_group_mut() {
+        group.returns.push(suhina_model::ReturnChain {
+            devices: vec![Device::new("Sampler", DeviceKind::Builtin("sampler".into()))],
+            ..suhina_model::ReturnChain::new("Return 1")
+        });
+    }
+    let bad_bytes = group_preset_json(&bad, "Bad Return").unwrap();
+    assert!(read_group_preset(&bad_bytes).is_err());
+    let mut channel = Channel::new(ChannelId(1), "Drums");
+    channel.devices = vec![bad];
+    let project = Project { channels: vec![channel], ..Project::default() };
+    assert!(from_json(&to_json(&project)).is_err());
+}
+
+#[test]
+fn a_kit_return_accepts_an_effect_plugin_and_refuses_an_instrument_plugin() {
+    let pads: Vec<Branch> =
+        (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    let effect = Device::new("Verb", DeviceKind::Vst3 { id: "0123456789ABCDEF0123456789ABCDEF".into() });
+    if let Some(group) = kit.as_group_mut() {
+        group
+            .returns
+            .push(suhina_model::ReturnChain { devices: vec![effect], ..suhina_model::ReturnChain::new("Hall") });
+    }
+    let bytes = group_preset_json(&kit, "Verb Return").unwrap();
+    let read = read_group_preset(&bytes).unwrap().unwrap().device;
+    assert_eq!(read.as_group().unwrap().returns[0].devices[0].name, "Verb");
+    let mut channel = Channel::new(ChannelId(1), "Drums");
+    channel.devices = vec![kit];
+    let project = Project { channels: vec![channel], ..Project::default() };
+    assert!(from_json(&to_json(&project)).is_ok(), "a project round-trips an effect plug-in in a return");
+
+    let mut bad = Device::drum_kit(
+        "Kit",
+        (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect(),
+    );
+    let mut instrument = Device::new("Synth", DeviceKind::Clap { id: "com.example.synth".into() });
+    instrument.mark_external_instrument();
+    if let Some(group) = bad.as_group_mut() {
+        group
+            .returns
+            .push(suhina_model::ReturnChain { devices: vec![instrument], ..suhina_model::ReturnChain::new("Hall") });
+    }
+    let bytes = group_preset_json(&bad, "Bad Return").unwrap();
+    assert!(read_group_preset(&bytes).is_err(), "a return refuses an instrument plug-in");
+}
+
+#[test]
+fn a_group_preset_refuses_a_bad_kit_or_name() {
+    let one_pad = Device::drum_kit("Kit", vec![Branch::pad("Pad 1", 0)]);
+    assert!(group_preset_json(&one_pad, "Kit").is_err(), "a kit has 128 pads");
+    let pads = (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let kit = Device::drum_kit("Kit", pads);
+    assert!(group_preset_json(&kit, "  ").is_err(), "a preset has a name");
+}
+
+#[test]
+fn a_group_preset_over_the_cap_is_refused_when_it_is_written() {
+    let pads = (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    // A state this large would be a preset its own reader refuses: base64 grows it past the cap.
+    kit.state = Some(vec![0; MAX_GROUP_PRESET_BYTES * 3 / 4 + 1].into());
+    assert!(group_preset_json(&kit, "Huge").is_err());
+}
+
+#[test]
+fn a_branch_range_that_does_not_read_is_an_error() {
+    let with = |range: &str| {
+        from_json(&format!(
+            r#"{{ "format": "suhina", "version": 27, "project": {{ "channels": [ {{ "id": 1, "devices": [ {{ "id": 1, "kind": {{ "type": "group",
+              "branches": [ {{ "name": "Pad 1", {range}, "devices": [] }} ],
+              "macros": [ {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}} ] }} }} ] }} ] }} }}"#
+        ))
+        .map(|_| ())
+    };
+    assert!(with(r#""key_low": 60, "key_high": 40"#).is_err());
+    assert!(with(r#""key_low": 0, "key_high": 200"#).is_err());
+    assert!(with(r#""velocity_low": 0"#).is_err());
+    assert!(with(r#""velocity_low": 100, "velocity_high": 20"#).is_err());
+    assert!(with(r#""choke": 17"#).is_err());
+    assert!(with(r#""key_low": 60, "key_high": 60"#).is_ok());
+}
+
 #[test]
 fn a_mapping_to_a_device_with_no_id_is_written_by_its_path() {
     let project = with_a_group();
@@ -1584,6 +1801,9 @@ fn every_feature() -> Project {
     sample_edits.push(2);
     sample_edits.extend_from_slice(&1i64.to_le_bytes());
     project.channels[0].devices[0].set_sample_edit_data(sample_edits).unwrap();
+    // Version 26: a built-in device's controller-dial parameter map extension.
+    project.channels[0].devices[0].set_parameter_map(&["volume".into(), "filter_freq".into()]).unwrap();
+    project.channels[0].devices[0].save_parameter_map_config("Live", &["filter_freq".into(), "volume".into()]).unwrap();
     // Version 11: a clip's own swing (#1221).
     project.arrangement.lanes[0].clips[0].swing = ClipSwing { amount: 0.6, own: true };
     // Version 13: a note's velocity range (#1282).
@@ -1617,6 +1837,24 @@ fn every_feature() -> Project {
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         *note.expression_mut() = curves();
     }
+    // Version 27: a drum kit with 128 pads, each on its own key, a velocity range and a choke
+    // group.
+    let pads: Vec<Branch> = (0..128)
+        .map(|i| {
+            let key = i as u8;
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), key);
+            pad.choke = u8::from(i % 2 == 1);
+            pad
+        })
+        .collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    if let Some(group) = kit.as_group_mut() {
+        group.branches[1].velocity_low = 20;
+        group.branches[1].velocity_high = 100;
+        group.branches[2].key_high = 4;
+        group.branches[0].devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
+    }
+    project.channels[0].devices.push(kit);
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
@@ -1731,6 +1969,12 @@ fn a_file_of_every_version_reads() {
                 channel.devices.retain(|d| d.name != "Faust Gain");
             }
         }
+        if version < 27 {
+            // Drum kits and branch ranges came with version 27.
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "Kit");
+            }
+        }
         if version < 23 {
             // AUv3 came with version 23.
             for channel in &mut expected.channels {
@@ -1754,6 +1998,14 @@ fn a_file_of_every_version_reads() {
             for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
                 if let LaneData::Notes(notes) = &mut lane.data {
                     notes.iter_mut().for_each(|n| n.expression = None);
+                }
+            }
+        }
+        if version < 26 {
+            // A device's controller-dial map extension came with version 26 (#1878).
+            for channel in &mut expected.channels {
+                for device in &mut channel.devices {
+                    device.clear_parameter_map();
                 }
             }
         }
@@ -2296,9 +2548,15 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
+    // A drum kit needs version 27; version 24 could not hold one.
+    for channel in &mut project.channels {
+        channel.devices.retain(|d| d.name != "Kit");
+    }
+    project = renumbered(project);
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
+    project.channels[0].devices[0].clear_parameter_map();
     let written = to_json(&project).replacen(&format!("\"version\": {VERSION}"), "\"version\": 24", 1);
     let v24 = std::fs::read_to_string(version_file(24)).unwrap().replace("\r\n", "\n");
     assert!(written == v24, "a project without curves writes something else than version 24 did");
@@ -2493,4 +2751,91 @@ fn a_faust_source_outside_the_project_folder_stays_absolute() {
     assert_eq!(std::path::Path::new(path), source);
     let _ = std::fs::remove_dir_all(folder);
     let _ = std::fs::remove_dir_all(outside);
+}
+
+#[test]
+fn drum_kit_returns_and_sends_round_trip_and_old_kits_load_dry() {
+    let mut pads: Vec<Branch> =
+        (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    pads[0].sends = vec![0.5];
+    pads[0].out_note = Some(60);
+    let mut device = Device::drum_kit("Kit", pads);
+    if let DeviceKind::Group(group) = &mut device.kind {
+        group.returns.push(suhina_model::ReturnChain {
+            name: "Room".into(),
+            volume: 0.5,
+            mute: true,
+            devices: vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))],
+            ..suhina_model::ReturnChain::new("Room")
+        });
+    }
+    let project = Project {
+        tracks: vec![Track {
+            content: ContentKinds { notes: true, audio: false },
+            channel: Some(ChannelId(1)),
+            ..Track::new(TrackId(1), "Kit")
+        }],
+        channels: vec![Channel { devices: vec![device], ..Channel::new(ChannelId(1), "C") }],
+        ..Project::default()
+    };
+    let text = to_json(&project);
+    let root: Value = serde_json::from_str(&text).unwrap();
+    let branch = &root["project"]["channels"][0]["devices"][0]["kind"]["branches"][0];
+    assert_eq!(branch["sends"], serde_json::json!([0.5]));
+    assert_eq!(branch["out_note"], 60);
+    let returns = &root["project"]["channels"][0]["devices"][0]["kind"]["returns"];
+    assert_eq!(returns[0]["name"], "Room");
+    assert_eq!(returns[0]["mute"], true);
+    assert_eq!(returns[0]["devices"][0]["name"], "Utility");
+    let back = from_json(&text).unwrap();
+    assert_eq!(back.channels[0].devices[0].as_group().unwrap().returns.len(), 1);
+    assert_eq!(back.channels[0].devices[0].as_group().unwrap().branches[0].sends, vec![0.5]);
+    assert_eq!(back.channels[0].devices[0].as_group().unwrap().branches[0].out_note, Some(60));
+    // An old kit without returns or sends fields reads with sends off.
+    let old_kit = Project {
+        tracks: vec![Track {
+            content: ContentKinds { notes: true, audio: false },
+            channel: Some(ChannelId(1)),
+            ..Track::new(TrackId(1), "Kit")
+        }],
+        channels: vec![Channel {
+            devices: vec![Device::drum_kit(
+                "Kit",
+                (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect(),
+            )],
+            ..Channel::new(ChannelId(1), "C")
+        }],
+        ..Project::default()
+    };
+    old_kit.validate().unwrap();
+    let mut value: Value = serde_json::from_str(&to_json(&old_kit)).unwrap();
+    let kind = &mut value["project"]["channels"][0]["devices"][0]["kind"];
+    kind.as_object_mut().unwrap().remove("returns");
+    for b in kind["branches"].as_array_mut().unwrap() {
+        b.as_object_mut().unwrap().remove("sends");
+    }
+    let reopened = from_json(&serde_json::to_string(&value).unwrap()).unwrap();
+    let group = reopened.channels[0].devices[0].as_group().unwrap();
+    assert!(group.returns.is_empty());
+    assert!(group.branches.iter().all(|b| b.sends.is_empty()));
+}
+
+#[test]
+fn a_missing_instrument_placeholder_is_refused_in_a_return() {
+    let pads: Vec<Branch> =
+        (0..suhina_model::MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    let mut lost = Device::new("Lost", DeviceKind::Foreign { format: "flp".into(), id: "Lost".into() });
+    lost.mark_missing_instrument();
+    if let Some(group) = kit.as_group_mut() {
+        group
+            .returns
+            .push(suhina_model::ReturnChain { devices: vec![lost], ..suhina_model::ReturnChain::new("Return 1") });
+    }
+    let bytes = group_preset_json(&kit, "Bad Return").unwrap();
+    assert!(read_group_preset(&bytes).is_err(), "a return refuses a missing instrument placeholder");
+    let mut channel = Channel::new(ChannelId(1), "Drums");
+    channel.devices = vec![kit];
+    let project = Project { channels: vec![channel], ..Project::default() };
+    assert!(from_json(&to_json(&project)).is_err());
 }

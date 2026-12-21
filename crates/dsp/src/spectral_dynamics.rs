@@ -240,6 +240,24 @@ struct Band {
     heard: Vec<f64>,
 }
 
+impl Band {
+    /// Lets go of the cut now and every smoothing state that carried it.
+    fn clear_cut(&mut self) {
+        self.gains.iter_mut().for_each(|g| *g = 0.0);
+        self.factors.iter_mut().for_each(|f| *f = 1.0);
+        self.heard.iter_mut().for_each(|h| *h = 0.0);
+        self.average = 0.0;
+        self.sustain = 0.0;
+    }
+
+    /// Clears the fitted bells and moves the fit counter, so a reader of [`Band::bells`] sees
+    /// the change through [`SpectralDynamics::fitted`].
+    fn clear_bells(&mut self) {
+        self.bells = [Bell::default(); BELLS];
+        self.fitted = self.fitted.wrapping_add(1);
+    }
+}
+
 /// The block: up to [`BANDS`] spectral bands over one stereo signal.
 pub struct SpectralDynamics {
     sample_rate: f64,
@@ -415,7 +433,7 @@ impl SpectralDynamics {
         self.way
     }
 
-    /// How many transforms have run: the bells change only when this moves.
+    /// How many transforms have run.
     pub fn hops(&self) -> u64 {
         self.hops
     }
@@ -464,7 +482,8 @@ impl SpectralDynamics {
         self.delta_now
     }
 
-    /// How many times band `band`'s bells have been fitted: they change only when this moves.
+    /// How many times band `band`'s bells have changed (fitted or cleared): `bells` changes only
+    /// when this moves.
     pub fn fitted(&self, band: usize) -> u32 {
         self.bands.get(band).map_or(0, |b| b.fitted)
     }
@@ -478,12 +497,8 @@ impl SpectralDynamics {
     pub fn set(&mut self, band: usize, settings: Settings) {
         if let Some(b) = self.bands.get_mut(band) {
             if !settings.on && b.settings.on {
-                b.gains.iter_mut().for_each(|g| *g = 0.0);
-                b.factors.iter_mut().for_each(|f| *f = 1.0);
-                b.heard.iter_mut().for_each(|h| *h = 0.0);
-                b.average = 0.0;
-                b.sustain = 0.0;
-                b.bells = [Bell::default(); BELLS];
+                b.clear_cut();
+                b.clear_bells();
             }
             b.settings = settings;
         }
@@ -502,12 +517,8 @@ impl SpectralDynamics {
         }
         self.delta_now = [0.0; 2];
         for band in &mut self.bands {
-            band.gains.iter_mut().for_each(|g| *g = 0.0);
-            band.factors.iter_mut().for_each(|f| *f = 1.0);
-            band.heard.iter_mut().for_each(|h| *h = 0.0);
-            band.average = 0.0;
-            band.sustain = 0.0;
-            band.bells = [Bell::default(); BELLS];
+            band.clear_cut();
+            band.clear_bells();
         }
         self.at = 0;
         self.since_hop = 0;
@@ -654,6 +665,12 @@ impl SpectralDynamics {
         let index = self.pending.trailing_zeros() as usize;
         self.pending &= !(1u32 << index);
         let Some(settings) = self.bands.get(index).map(|b| b.settings) else { return };
+        if !settings.on {
+            if let Some(band) = self.bands.get_mut(index) {
+                band.clear_cut();
+            }
+            return;
+        }
         if settings.range.abs() < 1e-6 {
             if let Some(band) = self.bands.get_mut(index) {
                 band.gains.iter_mut().for_each(|g| *g = 0.0);
@@ -672,7 +689,7 @@ impl SpectralDynamics {
     /// for there alone.
     fn region(&self, settings: Settings) -> (usize, usize) {
         let to_bin = |f: f64| ((f * self.frame as f64 / self.sample_rate).max(0.0) as usize).min(self.bins - 1);
-        let center = settings.frequency.max(1.0);
+        let center = crate::usable_frequency(settings.frequency, self.sample_rate);
         // A band pass's power is a hundredth where q·(r − 1/r) is √99; a shelf's where r⁴ is 99.
         let shelf = 99f64.powf(0.25);
         let (low, high) = match settings.shape {
@@ -694,7 +711,8 @@ impl SpectralDynamics {
     fn fit(&mut self, index: usize) {
         let Some(band) = self.bands.get_mut(index) else { return };
         if !band.settings.on {
-            band.bells = [Bell::default(); BELLS];
+            band.clear_cut();
+            band.clear_bells();
             return;
         }
         for (left, gain) in self.left.iter_mut().zip(&band.gains) {
@@ -793,6 +811,7 @@ impl SpectralDynamics {
     /// a bin's rise over its reference is, inside the band.
     fn detect(&mut self, index: usize, settings: Settings, keyed: bool, hop_seconds: f64) {
         let (frame, bins) = (self.frame, self.bins);
+        let band_frequency = crate::usable_frequency(settings.frequency, self.sample_rate);
         let sources = if settings.keyed && keyed { &self.analysis_key } else { &self.analysis };
         // A bin's power as a sine's squared amplitude, (2·|X| / the window's sum)².
         let to_power = 4.0 / (self.window_sum * self.window_sum);
@@ -816,8 +835,13 @@ impl SpectralDynamics {
             if k > 0 {
                 let f = self.frequencies.get(k).copied().unwrap_or(1.0).max(1.0);
                 let weight = match settings.detect {
-                    Some((low, high)) => free_weight(f, low, high),
-                    None => shape_weight(settings.shape, f, settings.frequency, settings.q),
+                    Some((low, high)) => {
+                        let (low, high) = if low <= high { (low, high) } else { (high, low) };
+                        let low = crate::usable_frequency(low, self.sample_rate);
+                        let high = crate::usable_frequency(high, self.sample_rate);
+                        free_weight(f, low, high)
+                    }
+                    None => shape_weight(settings.shape, f, band_frequency, settings.q),
                 };
                 // The tilt weighs the detector: 3 dB per octave around 1 kHz.
                 let tilt = if settings.tilt { self.tilts.get(k).copied().unwrap_or(1.0) } else { 1.0 };
@@ -888,7 +912,7 @@ impl SpectralDynamics {
         self.cuts.iter_mut().for_each(|cut| *cut = 0.0);
         for k in first..=last {
             let f = self.frequencies.get(k).copied().unwrap_or(0.0);
-            if shape_weight(settings.shape, f, settings.frequency, settings.q) < 0.01 {
+            if shape_weight(settings.shape, f, band_frequency, settings.q) < 0.01 {
                 continue;
             }
             let level = self.levels.get(k).copied().unwrap_or(floor);
@@ -896,10 +920,10 @@ impl SpectralDynamics {
             let below = mean(&self.sums, below_lo, k.saturating_sub(GAP_BINS));
             let above_hi = ((k as f64 * reach).ceil() as usize).min(bins);
             let above = mean(&self.sums, (k + GAP_BINS + 1).min(bins), above_hi);
-            // The mean of the two sides in dB (their powers' geometric mean), or where they differ
-            // by more than CLIFF_DB the louder side less it, so a slope never reads as a peak.
+            // The mean of the two sides in dB (their powers' geometric mean), held no more than
+            // CLIFF_DB below the louder side, so a slope or cliff never reads as a peak.
             let reference = match (below, above) {
-                (Some(b), Some(a)) => (a * b).sqrt().max(a.max(b) * cliff),
+                (Some(b), Some(a)) => reference_power(b, a, cliff),
                 (Some(one), None) | (None, Some(one)) => one,
                 (None, None) => level,
             };
@@ -957,7 +981,7 @@ impl SpectralDynamics {
         for k in 1..bins {
             let target = if reached.contains(&k) {
                 let f = self.frequencies.get(k).copied().unwrap_or(0.0);
-                let weight = shape_weight(settings.shape, f, settings.frequency, settings.q);
+                let weight = shape_weight(settings.shape, f, band_frequency, settings.q);
                 let lo = ((k as f64 / spread).floor() as usize).min(k - 1);
                 let hi = ((k as f64 * spread).ceil() as usize + 1).clamp(k + 1, bins);
                 // The power mean's root, the eighth, as three square roots.
@@ -1023,43 +1047,49 @@ impl SpectralDynamics {
     fn apply(&mut self) {
         let frame = self.frame;
         let [left, right] = &mut self.spectra;
-        for band in self.bands.iter().filter(|b| b.settings.on) {
-            match band.settings.place {
-                Place::Stereo | Place::Left | Place::Right => {
-                    let (to_left, to_right) = match band.settings.place {
-                        Place::Left => (true, false),
-                        Place::Right => (false, true),
-                        _ => (true, true),
-                    };
-                    for (k, &factor) in band.factors.iter().enumerate() {
-                        if factor == 1.0 {
-                            continue;
-                        }
-                        if to_left && let Some(c) = left.get_mut(k) {
-                            *c *= factor;
-                        }
-                        if to_right && let Some(c) = right.get_mut(k) {
-                            *c *= factor;
+        for mid_side in [false, true] {
+            for band in self
+                .bands
+                .iter()
+                .filter(|b| b.settings.on && matches!(b.settings.place, Place::Mid | Place::Side) == mid_side)
+            {
+                match band.settings.place {
+                    Place::Stereo | Place::Left | Place::Right => {
+                        let (to_left, to_right) = match band.settings.place {
+                            Place::Left => (true, false),
+                            Place::Right => (false, true),
+                            _ => (true, true),
+                        };
+                        for (k, &factor) in band.factors.iter().enumerate() {
+                            if factor == 1.0 {
+                                continue;
+                            }
+                            if to_left && let Some(c) = left.get_mut(k) {
+                                *c *= factor;
+                            }
+                            if to_right && let Some(c) = right.get_mut(k) {
+                                *c *= factor;
+                            }
                         }
                     }
-                }
-                Place::Mid | Place::Side => {
-                    for (k, &factor) in band.factors.iter().enumerate() {
-                        if factor == 1.0 {
-                            continue;
-                        }
-                        let (Some(l), Some(r)) = (left.get(k).copied(), right.get(k).copied()) else { continue };
-                        let (mut m, mut s) = ((l + r) * 0.5, (l - r) * 0.5);
-                        if band.settings.place == Place::Mid {
-                            m *= factor;
-                        } else {
-                            s *= factor;
-                        }
-                        if let Some(c) = left.get_mut(k) {
-                            *c = m + s;
-                        }
-                        if let Some(c) = right.get_mut(k) {
-                            *c = m - s;
+                    Place::Mid | Place::Side => {
+                        for (k, &factor) in band.factors.iter().enumerate() {
+                            if factor == 1.0 {
+                                continue;
+                            }
+                            let (Some(l), Some(r)) = (left.get(k).copied(), right.get(k).copied()) else { continue };
+                            let (mut m, mut s) = ((l + r) * 0.5, (l - r) * 0.5);
+                            if band.settings.place == Place::Mid {
+                                m *= factor;
+                            } else {
+                                s *= factor;
+                            }
+                            if let Some(c) = left.get_mut(k) {
+                                *c = m + s;
+                            }
+                            if let Some(c) = right.get_mut(k) {
+                                *c = m - s;
+                            }
                         }
                     }
                 }
@@ -1076,6 +1106,13 @@ impl SpectralDynamics {
             }
         }
     }
+}
+
+/// The reference power of a bin whose two neighbourhood sides have powers `below` and `above`:
+/// their geometric mean, held no more than [`CLIFF_DB`] below the louder side, with `cliff` =
+/// `10^(-CLIFF_DB / 10)`.
+fn reference_power(below: f64, above: f64, cliff: f64) -> f64 {
+    (below * above).sqrt().max(below.max(above) * cliff)
 }
 
 /// How much a bin rising `rise` dB over its reference stands out, 0 to 1: not at all under
@@ -1157,9 +1194,9 @@ fn mean(sums: &[f64], lo: usize, hi: usize) -> Option<f64> {
 }
 
 /// A light (1, 2, 1) / 4 smoothing across bins, so a notch has no hard edges.
-/// `x`, or silence when it is not a number or infinite.
+/// `x`, or silence when it is not a number, infinite, or too large to fit the block's f32 FFT.
 fn finite(x: f64) -> f64 {
-    if x.is_finite() { x } else { 0.0 }
+    if x.is_finite() && x.abs() <= f64::from(f32::MAX) { x } else { 0.0 }
 }
 
 fn smooth_across(gains: &mut [f32]) {
