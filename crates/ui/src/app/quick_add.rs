@@ -120,8 +120,8 @@ pub(super) struct QuickAdd {
     /// What the search found, only what can be added here; it stays while the next search
     /// looks, so the list does not jump.
     found: Vec<Found>,
-    /// The text and kinds the running or shown search is for.
-    searched: Option<(String, Vec<Kind>)>,
+    /// The text, kinds and library revision the running or shown search is for.
+    searched: Option<(String, Vec<Kind>, u64)>,
     /// A search of a large library still looking, on a thread of its own.
     job: Option<(Arc<AtomicBool>, Receiver<Vec<Found>>)>,
     /// The field still has to take the keyboard.
@@ -290,8 +290,16 @@ impl App {
     /// Searches again when the field or the kinds changed, and picks up the answer of a search
     /// still looking. What the last search found stays listed meanwhile.
     fn quick_add_search(&mut self, ctx: &egui::Context) {
+        if self.quick_add.is_none() {
+            return;
+        }
+        let revision = {
+            let library = self.projects.file_library_mut();
+            library.poll();
+            library.revision()
+        };
         let Some(palette) = self.quick_add.as_mut() else { return };
-        let wanted = (palette.text.clone(), self.quick_add_filter.kinds.clone());
+        let wanted = (palette.text.clone(), self.quick_add_filter.kinds.clone(), revision);
         if palette.searched.as_ref() != Some(&wanted) {
             palette.searched = Some(wanted);
             if let Some((cancel, _)) = palette.job.take() {
