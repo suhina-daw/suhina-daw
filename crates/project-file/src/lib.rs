@@ -47,7 +47,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 27;
+pub const VERSION: u64 = 28;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -1009,6 +1009,12 @@ fn clip_audio_value(a: &ClipAudio) -> Value {
         "warp_markers": a.warp_markers.iter().map(|m| json!({ "time": number(m.time), "audio_time": number(m.audio_time) })).collect::<Vec<_>>(),
     });
     if let Some(map) = out.as_object_mut() {
+        if !a.ara_stages.is_empty() {
+            map.insert("ara_stages".into(),Value::Array(a.ara_stages.iter().map(|stage|json!({
+                "host":stage.host.0, "input":stage.input.0,"stale":stage.stale,
+                "passes":stage.passes.iter().map(|[from,length,offset]|json!({"from":from,"length":length,"offset":offset})).collect::<Vec<_>>()
+            })).collect()));
+        }
         if !a.gain_envelope.is_empty() {
             let points = a.gain_envelope.iter().map(|p| {
                 let mut point = json!({ "beat": number(p.beat), "db": number(p.db) });
@@ -1316,9 +1322,16 @@ fn clip_value(c: &Clip) -> Value {
         if let Some(Rgb(r, g, b)) = c.color {
             map.insert("color".into(), json!(format!("#{r:02X}{g:02X}{b:02X}")));
         }
-        // Only a clip edited by its channel's ARA plug-in says so (#990).
-        if c.ara {
-            map.insert("ara".into(), json!(true));
+        // Only a clip edited by an ARA plug-in names it: its clip host's device id (#990, version
+        // 17), or `true` for a clip from before clips named one, its channel's first clip host.
+        match c.ara {
+            Some(id) if id.is_some() => {
+                map.insert("ara".into(), json!(id.0));
+            }
+            Some(_) => {
+                map.insert("ara".into(), json!(true));
+            }
+            None => {}
         }
         // Only a clip whose audio state is not the starting one carries it: a clip of notes
         // never does.
@@ -1427,6 +1440,21 @@ fn optional_whole<T: TryFrom<u64>>(o: &Obj, key: &str, at: &str) -> Result<Optio
     match o.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => whole(o, key, at).map(Some),
+    }
+}
+
+/// A clip's `ara`: the device id of the clip host it plays through (version 28), `true` for its
+/// channel's first clip host (a file from before clips named theirs), or none.
+fn read_ara(c: &Obj, at: &str) -> Result<Option<DeviceId>, ProjectFileError> {
+    match c.get("ara") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(DeviceId::NONE)),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n != 0 && n != u32::MAX)
+            .map(|n| Some(DeviceId(n)))
+            .ok_or_else(|| ProjectFileError(format!("{at}.ara: expected a device id or true"))),
     }
 }
 
@@ -2496,7 +2524,23 @@ fn read_clip_audio(a: &Map<String, Value>, at: &str) -> Result<ClipAudio, Projec
     if !(gain >= 0.0 && gain <= max_clip_gain() * (1.0 + 1e-9)) {
         return Err(format!("{at}.gain: {gain} is outside 0 to {} (+{CLIP_GAIN_MAX_DB} dB)", max_clip_gain()).into());
     }
-    Ok(ClipAudio {
+    let mut ara_stages = Vec::new();
+    for stage in list(a, "ara_stages", at)? {
+        let stage = object(stage, at)?;
+        let mut passes = Vec::new();
+        for pass in list(stage, "passes", at)? {
+            let pass = object(pass, at)?;
+            passes.push([float(pass, "from", at)?, float(pass, "length", at)?, float(pass, "offset", at)?]);
+        }
+        ara_stages.push(suhina_model::AraStage {
+            host: DeviceId(whole(stage, "host", at)?),
+            input: ContentId(whole(stage, "input", at)?),
+            stale: flag(stage, "stale", false, at)?,
+            passes,
+        });
+    }
+    let audio = ClipAudio {
+        ara_stages,
         gain,
         gain_envelope,
         transpose: float_or(a, "transpose", 0.0, at)?,
@@ -2505,7 +2549,11 @@ fn read_clip_audio(a: &Map<String, Value>, at: &str) -> Result<ClipAudio, Projec
         warp_markers,
         tempo_source,
         warp: read_warp_settings(a, at)?,
-    })
+    };
+    if !audio.ara_stages.is_empty() && !audio.is_valid() {
+        return Err(format!("{at}: invalid ARA stages").into());
+    }
+    Ok(audio)
 }
 
 /// Most warp markers the clips of a file before version 10 are given in all, copied from their
@@ -2572,7 +2620,7 @@ fn read_clip(value: &Value, at: &str, legacy: &Legacy) -> Result<Clip, ProjectFi
         follow_action: read_follow(c, at)?,
         launch: read_launch(c, at)?,
         color: read_color(c.get("color"), at)?,
-        ara: flag(c, "ara", false, at)?,
+        ara: read_ara(c, at)?,
         audio,
         swing: read_swing(c, at)?,
         extensions: extensions(c, at)?,

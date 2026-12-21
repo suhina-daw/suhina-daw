@@ -516,3 +516,24 @@ fn two_clips_of_one_content_at_one_beat_keep_their_rows_across_builds() {
         assert_eq!(ids(&built), rows);
     }
 }
+
+/// A clip on a track whose archive-bound ARA device predates clip hosts still carries the
+/// plug-in's name and suppresses comp cuts between legacy clips.
+#[test]
+fn a_legacy_archive_bound_device_names_the_clips_it_edits() {
+    use suhina_engine::model::*;
+    let mut p = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .build();
+    let channel = p.tracks[0].channel.unwrap();
+    let mut legacy = Device::new("Tune", DeviceKind::Vst3 { id: "Tune".into() });
+    legacy.state = Some(suhina_plugins::protocol::wrap_ara_state(Vec::new(), Some(("doc".into(), vec![1]))).into());
+    p.channel_mut(channel).unwrap().devices.push(legacy);
+    p.assign_ids().unwrap();
+    let timeline = Timeline::build(&p, None);
+    let lane = timeline.lanes.iter().find(|l| l.track == TrackId(1)).unwrap();
+    assert_eq!(lane.clips[0].ara.as_deref(), Some("Tune"));
+    assert_eq!(ara_host_index(&p, TrackId(1), &p.arrangement.lanes[0].clips[0]), Some(0));
+}

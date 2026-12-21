@@ -71,12 +71,31 @@ pub struct DeviceSlots {
     pub slots: Vec<(usize, egui::Rect)>,
     pub vertical: bool,
     pub pass: u64,
+    /// The index after the last clip host when the list shows only them (the ARA tab): a device
+    /// carried from outside them stays after the hosts, as `device.move` and `keep_hosts_first`
+    /// place it.
+    pub host_floor: Option<usize>,
 }
 
 impl DeviceSlots {
     /// Where a device let go at `pointer` goes along this list ([`device_slot_at`]).
     pub fn at(&self, pointer: egui::Pos2) -> Option<usize> {
         device_slot_at(&self.slots, if self.vertical { pointer.y } else { pointer.x }, self.vertical)
+    }
+
+    /// Where the device carried from `from` let go at `pointer` goes along this list.
+    pub fn at_from(&self, pointer: egui::Pos2, from: usize) -> Option<usize> {
+        self.at(pointer).map(|to| clamp_device_slot(to, from, self.host_floor))
+    }
+}
+
+/// Where a carried device `from` let go at a `to` before a clip host lands: in the ARA tab
+/// (`host_floor` = its leading host count), a device that is not a host stays after the hosts, as
+/// `device.move` followed by `keep_hosts_first` puts it; a host may still move among them.
+pub fn clamp_device_slot(to: usize, from: usize, host_floor: Option<usize>) -> usize {
+    match host_floor {
+        Some(floor) if from >= floor => to.max(floor),
+        _ => to,
     }
 }
 

@@ -226,3 +226,22 @@ fn a_device_added_beside_a_plug_in_does_not_send_its_set_values_again() {
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 2, "only the first two set values, at the start: {seen:?}");
 }
+
+#[test]
+fn clip_host_receives_saved_and_live_parameters_when_processing_alone() {
+    let mut project = automated(4.0, &[("74", 0.5)], &[]);
+    project.channels[0].devices[0].clip_host = true;
+    let (plugins, seen) = with_level(&project);
+    let mut renderer = Renderer::build(
+        &project,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let _ = blocks(&mut renderer, 2, 480);
+    controller.set_device_param(TrackId(1), 0, 74, 1.0).unwrap();
+    let _ = blocks(&mut renderer, 2, 480);
+    assert_eq!(seen.lock().unwrap().as_slice(), [(0, 74, 0.5), (960, 74, 1.0)]);
+}

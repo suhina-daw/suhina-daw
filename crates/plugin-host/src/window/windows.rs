@@ -16,10 +16,10 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen,
-    CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_END_ELLIPSIS,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FillRect, HDC,
-    InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, ScreenToClient, SelectObject,
-    SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
+    CombineRgn, CreateFontW, CreatePen, CreateRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint,
+    FW_NORMAL, FillRect, HDC, InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RGN_DIFF,
+    ScreenToClient, SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -924,19 +924,60 @@ pub(crate) fn place(id: WindowId, placement: Placement) {
     per_monitor(|| place_now(id, placement));
 }
 
+/// The editor is an owned window above the engine. Cut the menu shapes out of
+/// its borderless viewport so both paint and mouse input reach the engine there.
+fn menu_region(clip: HWND, placement: Placement) {
+    if placement.menus == [[0; 4]; 4] {
+        // SAFETY: clip is live on this thread; a null region shows the whole window.
+        unsafe { SetWindowRgn(clip, std::ptr::null_mut(), 1) };
+        return;
+    }
+    let span = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+    // SAFETY: plain values; the region returned is ours until the system takes it below.
+    let region = unsafe { CreateRectRgn(0, 0, span(placement.clip_width), span(placement.clip_height)) };
+    if region.is_null() {
+        return;
+    }
+    for [left, top, right, bottom] in placement.menus {
+        if left >= right || top >= bottom {
+            continue;
+        }
+        // SAFETY: plain values; the rectangle returned is ours to delete.
+        let menu = unsafe { CreateRectRgn(left.into(), top.into(), right.into(), bottom.into()) };
+        if !menu.is_null() {
+            // SAFETY: both regions are live and ours; the result goes into `region`.
+            unsafe { CombineRgn(region, region, menu, RGN_DIFF) };
+            // SAFETY: the temporary rectangle, ours, deleted once and not used after.
+            unsafe { DeleteObject(menu) };
+        }
+    }
+    // SAFETY: clip is live on this thread; the system takes the region only when this succeeds.
+    if unsafe { SetWindowRgn(clip, region, 1) } == 0 {
+        // SAFETY: the system did not take it, so it is still ours, deleted once.
+        unsafe { DeleteObject(region) };
+    }
+}
+
 fn place_now(id: WindowId, placement: Placement) {
-    let Some((Some(clip), owner)) = with_state(id, |s| (s.clip, s.owner)) else { return };
-    let Placement { x, y, clip_x, clip_y, clip_width, clip_height } = placement;
+    let Some((Some(clip), owner, previous)) = with_state(id, |s| (s.clip, s.owner, s.placed)) else { return };
+    let Placement { x, y, clip_x, clip_y, clip_width, clip_height, menus } = placement;
+    let had_menu = previous.is_some_and(|(p, _)| p.menus != [[0; 4]; 4]);
     if clip_width == 0 || clip_height == 0 {
         with_state(id, |s| s.placed = None);
         // SAFETY: an open window (it is in the list).
         unsafe { ShowWindow(clip, SW_HIDE) };
+        if had_menu {
+            menu_region(clip, Placement::HIDDEN);
+        }
         return;
     }
     // The clip is a window of its own over the engine's: its place is on the screen, from
     // where the engine's window's inside starts.
     let origin = owner.and_then(inside_origin).unwrap_or((0, 0));
     with_state(id, |s| s.placed = Some((placement, origin)));
+    if (had_menu || menus != [[0; 4]; 4]) && previous.map(|(p, _)| p) != Some(placement) {
+        menu_region(clip, placement);
+    }
     let span = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
     // SAFETY: the view, an open window; only its place inside the clip changes.
     unsafe {
@@ -1226,5 +1267,52 @@ pub(crate) fn pump() {
         unsafe { TranslateMessage(&message) };
         // SAFETY: as above.
         unsafe { DispatchMessageW(&message) };
+    }
+}
+
+#[test]
+#[allow(clippy::multiple_unsafe_ops_per_block)] // one hidden window made, read back and destroyed as one setup
+fn ara_menu_region_preserves_pixels_beside_and_below_each_popup() {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Graphics::Gdi::{GetWindowRgn, PtInRegion};
+    let class: Vec<_> = "STATIC".encode_utf16().chain([0]).collect();
+    let placement = Placement {
+        clip_width: 800,
+        clip_height: 600,
+        menus: [[30, 0, 170, 90], [170, 50, 300, 160], [0; 4], [0; 4]],
+        ..Placement::HIDDEN
+    };
+    // SAFETY: private hidden test window on this thread, a terminated class
+    // name, and a separate caller-owned region for reading back its shape.
+    unsafe {
+        let clip = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            800,
+            600,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!clip.is_null());
+        let shape = CreateRectRgn(0, 0, 0, 0);
+        assert!(!shape.is_null());
+        menu_region(clip, placement);
+        assert_ne!(GetWindowRgn(clip, shape), 0);
+        for (x, y) in [(31, 1), (200, 80)] {
+            assert_eq!(PtInRegion(shape, x, y), 0);
+        }
+        for (x, y) in [(29, 1), (31, 90), (200, 49), (300, 80), (799, 599)] {
+            assert_ne!(PtInRegion(shape, x, y), 0);
+        }
+        menu_region(clip, Placement::HIDDEN);
+        assert_eq!(GetWindowRgn(clip, shape), 0);
+        DeleteObject(shape);
+        DestroyWindow(clip);
     }
 }

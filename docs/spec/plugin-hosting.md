@@ -624,7 +624,7 @@ The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it 
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
 and a file settled as `incompatible` before the 32-bit host was there is read again (and one
 read through it, once it is gone).
-The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
+The catalog (format 5: VST3 ARA marks, the ambiguous ones from format 4 cleared) keeps when each file was last read; a catalog in format 2 is read
 as it is. A failure's reason is kept to its first line (a loader can list every path it
 tried).
 - Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
@@ -639,6 +639,8 @@ scan asks the registry, and when every one is off the next scan drops its Audio 
 stays in the catalog and in `plugin.list`, but sessions get the catalog without it: it is
 not offered in the browser, not found by name, and a project that uses it finds it
 missing, so it never loads.
+- **ARA clip editing** in the plug-in manager controls clip hosting separately for each class.
+  An ARA-disabled plug-in remains available as an insert and a scan cannot undo that choice.
 - Plug-ins can be marked as owned (`plugin.setOwned`, the plug-in manager): a mark only, listed
 by `plugin.list` (`owned`), that changes nothing a session offers or loads; the manager's
 **Turn off the rest** of a vendor switches off its plug-ins not marked

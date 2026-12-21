@@ -45,6 +45,8 @@ pub struct Player {
     parked: Option<Box<suhina_engine::Renderer>>,
     resetting: Option<std::sync::mpsc::Receiver<Result<Box<suhina_engine::Renderer>, String>>>,
     live_input: Option<suhina_engine::LiveSender>,
+    /// A temporary route. A normal playback graph update restores the project mix.
+    pub(crate) ara_preview: Option<(suhina_model::TrackId, suhina_model::ClipId, usize)>,
 }
 
 /// `controller`, with the follow actions' random numbers seeded from the clock, so each
@@ -66,6 +68,7 @@ impl Player {
             parked: None,
             resetting: None,
             live_input: None,
+            ara_preview: None,
         }
     }
 
@@ -83,6 +86,7 @@ impl Player {
             parked: None,
             resetting: None,
             live_input: None,
+            ara_preview: None,
         }
     }
 
@@ -185,6 +189,7 @@ impl Player {
             parked: None,
             resetting: None,
             live_input: None,
+            ara_preview: None,
         })
     }
 
@@ -297,6 +302,9 @@ impl Player {
     pub fn update(&mut self, project: &Project) -> Result<(), CommandError> {
         let began = std::time::Instant::now();
         let updated = self.controller.update(project).map_err(CommandError::from);
+        if updated.is_ok() {
+            self.ara_preview = None;
+        }
         trace_update(began);
         updated
     }
@@ -310,6 +318,9 @@ impl Player {
     ) -> Result<(), suhina_engine::ControlError> {
         let began = std::time::Instant::now();
         let updated = self.controller.update_with_scenes(project, scenes);
+        if updated.is_ok() {
+            self.ara_preview = None;
+        }
         trace_update(began);
         updated
     }

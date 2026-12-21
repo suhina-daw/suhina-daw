@@ -596,7 +596,8 @@ written.
   after the first clip's.
 - **Refused:** a range that is empty, negative, past 120 000 beats or longer than an hour of
   audio from the earliest clip in it; a range with no clips; MIDI and audio clips together; a
-  clip that plays on other tracks (a shared pattern).
+  clip that plays on other tracks (a shared pattern); an audio clip that has a live ARA editor
+  (render its ARA stage to audio first, so its edits are printed before it is joined).
 
 The render of the project before and after a consolidation is the same, apart from the click
 guard at the range's edges when audio is playing there, since the new clip starts and ends

@@ -642,7 +642,7 @@ impl App {
             .unwrap_or_default();
         // Over its own chain: the place under the pointer along it.
         let along = pointer
-            .and_then(|p| drop::device_slots_under(ui.ctx(), from, p).and_then(|list| list.at(p)))
+            .and_then(|p| drop::device_slots_under(ui.ctx(), from, p).and_then(|list| list.at_from(p, index)))
             .filter(|to| *to != index && *to != index + 1);
         if !released {
             ui.ctx().data_mut(|d| d.insert_temp(Id::unique(drop::DEVICE_CARRYING), (from, index)));
