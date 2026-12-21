@@ -42,6 +42,8 @@ const MAX_BATCH_STEPS: usize = 256;
 
 #[cfg(test)]
 mod export_tests;
+#[cfg(test)]
+mod preset_confine_tests;
 
 mod audio;
 mod policy;
@@ -698,6 +700,7 @@ fn run_step(
     let workspace = files.workspace(projects, target);
     let source = save_source(projects, target, id);
     let params = confine(&workspace, id, params.unwrap_or_else(|| json!({})), source.as_deref())?;
+    confine_preset_device_files(&workspace, projects, target, id, &params)?;
     if let Some(why) = history_disk_refusal(projects, target, id) {
         return Err(why);
     }
@@ -708,6 +711,29 @@ fn run_step(
         object.insert("audio_output".into(), audio_output);
     }
     Ok(value)
+}
+
+/// A kit preset's file-backed built-in devices (NAM models and cab IRs) name files outside its
+/// sample list; resolve them as `Session::sync_device_files` will and confine them to the same
+/// read root. Another preset names no such file.
+fn confine_preset_device_files(
+    workspace: &Workspace,
+    projects: &mut Projects,
+    target: Option<ProjectId>,
+    id: &str,
+    params: &Value,
+) -> Result<(), String> {
+    if !matches!(id, "device.add" | "track.add") {
+        return Ok(());
+    }
+    let Some(preset) = params.get("preset").and_then(Value::as_str) else { return Ok(()) };
+    let Ok(session) = projects.session_mut(target) else { return Ok(()) };
+    for file in session.group_preset_device_files(Path::new(preset)).map_err(|e| e.to_string())? {
+        if file.exists() {
+            workspace.readable(&file.display().to_string())?;
+        }
+    }
+    Ok(())
 }
 
 /// Adds a title and behavior hints to each tool, and closes its schema to unknown arguments.
@@ -787,6 +813,7 @@ mod refused_tests {
             "midi.setInput",
             "plugin.setHosting",
             "plugin.setEnabled",
+            "plugin.setAraEnabled",
             "plugin.setOwned",
             "plugin.setFolderEnabled",
             "plugin.scan",

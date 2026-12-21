@@ -107,10 +107,17 @@ fn place_copy(
     scene: usize,
     clip: Clip,
     content: ClipContent,
+    ara_contents: &[ClipContent],
+    ara_hosts: &[(suhina_model::DeviceId, String, suhina_model::DeviceKind)],
 ) -> Result<(), CommandError> {
     let id = new_content_id(p)?;
     p.contents.push(ClipContent { id, linked: false, ..content });
     let mut placed = Clip { id: p.new_clip_id()?, content: id, start: 0.0, ..clip };
+    let mut map = std::collections::BTreeMap::new();
+    map.insert(clip.content, id);
+    crate::ara::remap_stage_inputs(p, &mut placed, ara_contents, &mut map)?;
+    let track = p.launcher.columns.get(column).map(|c| c.track).ok_or("the slot is missing")?;
+    crate::ara::remap_hosts(p, track, std::slice::from_mut(&mut placed), ara_hosts)?;
     placed.fit_fades();
     let slot = p.launcher.columns.get_mut(column).and_then(|c| c.slots.get_mut(scene)).ok_or("the slot is missing")?;
     slot.clip = Some(placed);
@@ -160,11 +167,16 @@ pub(super) fn copy(session: &mut Session, params: &Value) -> Result<Value, Comma
         return Err("the slots are empty".into());
     }
     let names: Vec<String> = copied.iter().map(|(_, content)| content.name.clone()).collect();
+    let clips: Vec<Clip> = copied.iter().map(|(clip, _)| clip.clone()).collect();
+    let ara_contents = crate::ara::stage_contents(p, &clips);
+    let ara_hosts = crate::ara::host_devices(p, &clips);
     session.clipboards.clips = copied;
     session.clipboards.tracks = Vec::new();
     session.clipboards.under = Vec::new();
     session.clipboards.span = None;
     session.clipboards.slots = offsets;
+    session.clipboards.ara_contents = ara_contents;
+    session.clipboards.ara_hosts = ara_hosts;
     Ok(json!({ "copied": names }))
 }
 
@@ -198,9 +210,11 @@ pub(super) fn paste(session: &mut Session, params: &Value, column: usize, scene:
         }
         targets.push((target, row));
     }
+    let ara_contents = session.clipboards.ara_contents.clone();
+    let ara_hosts = session.clipboards.ara_hosts.clone();
     let p = &mut session.project;
     for ((clip, content), (target, row)) in copied.into_iter().zip(targets) {
-        place_copy(p, target, row, clip, content)?;
+        place_copy(p, target, row, clip, content, &ara_contents, &ara_hosts)?;
     }
     Ok(json!({ "pasted": offsets.len() }))
 }
@@ -269,11 +283,14 @@ pub(super) fn move_block(session: &mut Session, params: &Value) -> Result<Value,
         return Err("the slots are empty".into());
     }
     let count = moves.len();
+    let clips: Vec<Clip> = moves.iter().map(|(_, _, clip)| clip.clone()).collect();
+    let ara_contents = crate::ara::stage_contents(&session.project, &clips);
+    let ara_hosts = crate::ara::host_devices(&session.project, &clips);
     let p = &mut session.project;
     if copy {
         for (_, (column, scene), clip) in moves {
             let content = p.content(clip.content).cloned().ok_or("a clip's content is missing")?;
-            place_copy(p, column, scene, clip, content)?;
+            place_copy(p, column, scene, clip, content, &ara_contents, &ara_hosts)?;
         }
         return Ok(json!({ "copied": count }));
     }

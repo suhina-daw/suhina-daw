@@ -303,8 +303,60 @@ fn a_clip_host_is_the_chains_host_not_one_of_its_devices() {
     project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
     assert_eq!(chain.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Utility"]);
-    let host = chain.host.as_ref().expect("the clip host");
+    let host = chain.hosts.first().expect("the clip host");
     assert_eq!((host.name.as_str(), host.index), ("Melodyne", 0));
+}
+
+/// A track with clip hosts shows the ARA / Devices tabs on its device area's left edge (ADR 0033 ›
+/// Amendment: several ARA plug-ins on a track): Devices at first, its chain as before; ARA, its
+/// clip hosts' panels. A track without one shows no tabs.
+#[test]
+fn a_track_with_clip_hosts_shows_them_under_an_ara_tab() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    for name in ["Pitch", "Melodyne"] {
+        project.channels[0]
+            .devices
+            .insert(0, Device { clip_host: true, ..Device::new(name, DeviceKind::Builtin("utility".into())) });
+    }
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("Device Utility").is_some(), "the chain at first");
+    assert!(harness.query_by_label("Device Melodyne").is_none());
+    harness.get_by_label("ARA tab").click();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Device Melodyne").is_some() && harness.query_by_label("Device Pitch").is_some());
+    assert!(harness.query_by_label("Device Utility").is_none(), "the clip hosts only");
+    assert!(harness.query_by_label("Pitch: No clips").is_some());
+    // A clip host's ARA button makes it an insert again.
+    harness.get_by_label("Melodyne edits clips (ARA): click to make it an insert").click();
+    harness.run();
+    let off = harness.state().iter().find(|a| a.id == "device.setAra").cloned().expect("the switch");
+    assert_eq!((off.params["device"].clone(), off.params["on"].clone()), (json!(0), json!(false)));
+    harness.get_by_label("Devices tab").click();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Device Utility").is_some());
+    drop(harness);
+    // No clip host, no tabs.
+    let detail = build(&demo_project(), Some(TrackId(1)), None);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("ARA tab").is_none());
 }
 
 #[test]
@@ -602,6 +654,7 @@ fn report(status: PluginStatus, editor_open: bool) -> PluginReport {
         average_process_us: 0,
         state_refused: None,
         ara: false,
+        can_edit_clips: false,
         params: None,
     }
 }
@@ -2915,4 +2968,233 @@ fn a_folded_strips_name_is_centered_under_its_switch() {
     assert_eq!(at.y, 230.0);
     let at = strip_name_origin(room, Vec2::new(260.0, 12.0));
     assert_eq!(at.y, 290.0, "the clip cuts what would not fit");
+}
+
+#[test]
+fn the_ara_panels_list_their_clips_after_reassignment() {
+    use suhina_engine::model::*;
+    let mut p = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+        .build();
+    for name in ["Tune", "Pitch"] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: name.into() });
+        host.clip_host = true;
+        p.channels[0].devices.push(host);
+    }
+    p.assign_ids().unwrap();
+    let lists = |p: &Project| {
+        let Detail::Devices(chain) = build(p, Some(TrackId(1)), None) else { panic!() };
+        chain.hosts.into_iter().map(|d| d.ara.unwrap().clips).collect::<Vec<_>>()
+    };
+    p.arrangement.lanes[0].clips[0].ara = Some(DeviceId::NONE);
+    p.arrangement.lanes[0].clips[1].ara = Some(p.channels[0].devices[1].id);
+    assert_eq!(lists(&p), [vec!["Take (beat 0)"], vec!["Take (beat 4)"]]);
+    p.arrangement.lanes[0].clips[0].ara = Some(p.channels[0].devices[1].id);
+    assert_eq!(lists(&p), [vec![], vec!["Take (beat 0)", "Take (beat 4)"]]);
+}
+
+#[test]
+fn the_ara_tab_can_float_and_dock_the_editor_of_its_own_host() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = with_plugin();
+    project.channels[0].devices[0].clip_host = true;
+    for (embedded, label, float) in [(Some((300, 180)), "Float Verb", true), (None, "Dock Verb", false)] {
+        let detail = build_with(
+            &project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| {
+                Some(PluginReport { ara: true, editor_embedded: embedded, ..report(PluginStatus::Running, true) })
+            },
+            crate::detail::device_widgets::Lists::default(),
+        );
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+        harness.run();
+        harness.get_by_label("ARA tab").click();
+        harness.run();
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+        assert!(
+            harness
+                .state()
+                .iter()
+                .any(|a| a.id == "view.araFloat" && a.params == json!({"track":1,"device":0,"float":float}))
+        );
+    }
+}
+
+#[test]
+fn ara_stage_buttons_address_the_selected_editor() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(650.0, 300.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                let area = ui.available_rect_before_wrap();
+                show_ara_steps(
+                    ui,
+                    area,
+                    (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
+                    &[(3, "Tune".into(), false), (1, "Pitch".into(), true)],
+                    &StageInfo { live: Some(1), printed: vec![3], ..StageInfo::default() },
+                    false,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run();
+    harness.get_by_label("Render this state").click();
+    harness.run();
+    assert_eq!(harness.state()[0].id, "view.araRender");
+    assert_eq!(harness.state()[0].params, json!({"track":2,"clip":7,"device":3}));
+    harness.get_by_label_contains("Pitch").click();
+    harness.run();
+    assert_eq!(harness.state()[1].id, "view.araStage");
+    assert_eq!(harness.state()[1].params["device"], 1);
+    harness.get_by_label("Listen live").click();
+    harness.run();
+    assert_eq!(harness.state()[2].id, "view.araListen");
+    harness.get_by_label_contains("Pitch").click_secondary();
+    harness.run();
+    harness.get_by_label("Render").click();
+    harness.run();
+    assert_eq!(harness.state()[3].id, "view.araRender");
+    assert_eq!(harness.state()[3].params["device"], 1);
+}
+
+#[test]
+fn ara_tab_without_regions_can_navigate_but_cannot_render() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let steps = [(3, "Tune".to_owned(), false), (1, "Pitch".to_owned(), false)];
+            show_ara_steps(
+                ui,
+                ui.available_rect_before_wrap(),
+                (TrackId(2), suhina_engine::model::ClipId::NONE, 3, false),
+                &steps,
+                &StageInfo::default(),
+                false,
+                actions,
+            );
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("Render this state").is_none());
+    harness.get_by_label("No clips").click();
+    harness.run();
+    assert!(harness.state().is_empty());
+    harness.get_by_label_contains("Pitch").click();
+    harness.run();
+    assert_eq!(harness.state()[0].id, "view.araStage");
+    assert_eq!(harness.state()[0].params["device"], 1);
+}
+
+#[test]
+fn ara_editor_limits_pending_fits_and_always_sends_the_final_size() {
+    let size = egui::vec2(960.0, 600.0);
+    let changed = egui::vec2(640.0, 400.0);
+    let mut resize = AraResize::default();
+    assert!(resize.allow_fit(true, size, 0.0));
+    assert!(!resize.allow_fit(true, changed, 0.01));
+    assert!(!resize.allow_fit(true, size, 0.05));
+    assert!(resize.allow_fit(true, changed, 0.06));
+    assert!(resize.allow_fit(true, changed, 0.17));
+    assert!(resize.allow_fit(false, changed, 0.18));
+    assert!(resize.allow_fit(true, changed, 0.19));
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn ara_right_menu_keeps_the_left_of_the_editor_visible() {
+    let mut p =
+        Placement { x: 80, y: 200, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600, menus: [[0; 4]; 4] };
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(760.5, 120.0), egui::pos2(1100.0, 900.0)));
+    assert_eq!((p.x, p.y, p.clip_x, p.clip_y, p.clip_width, p.clip_height), (80, 200, 80, 200, 680, 600));
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn ara_editor_stays_visible_under_a_tab_menu() {
+    let mut p =
+        Placement { x: 80, y: 200, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600, menus: [[0; 4]; 4] };
+    let original = p;
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(100.0, 12.0), egui::pos2(250.0, 180.0)));
+    assert_eq!(p, original);
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(110.0, 100.0), egui::pos2(270.0, 240.0)));
+    assert_eq!((p.x, p.y, p.clip_y, p.clip_height), (80, 200, 240, 560));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn ara_menu_and_submenu_only_cover_their_own_pixels() {
+    let mut p =
+        Placement { x: 70, y: 180, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600, menus: [[0; 4]; 4] };
+    let original = p;
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(90.0, 1.0), egui::pos2(100.0, 190.0)));
+    assert_eq!(p, original);
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(110.5, 100.0), egui::pos2(270.0, 240.2)));
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(270.0, 215.0), egui::pos2(410.0, 900.0)));
+    assert_eq!(p, Placement { menus: [[30, 0, 190, 41], [190, 15, 330, 600], [0; 4], [0; 4]], ..original });
+}
+
+/// egui lists its open menus in either order from frame to frame: the placement is the same
+/// either way, so the host is not sent it again every frame while a menu and its submenu are open.
+#[test]
+fn open_menus_give_one_placement_whatever_order_they_are_listed_in() {
+    use super::settle_menus;
+    let (menu, submenu) = ([697, 0, 926, 399], [927, 172, 1073, 398]);
+    let base =
+        Placement { x: 25, y: 456, clip_x: 25, clip_y: 456, clip_width: 1889, clip_height: 549, menus: [[0; 4]; 4] };
+    let mut one = Placement { menus: [menu, submenu, [0; 4], [0; 4]], ..base };
+    let mut other = Placement { menus: [submenu, menu, [0; 4], [0; 4]], ..base };
+    settle_menus(&mut one);
+    settle_menus(&mut other);
+    assert_eq!(one, other);
+    assert_eq!(one.menus[2..], [[0; 4], [0; 4]], "the empty slots stay last");
+    let mut none = base;
+    settle_menus(&mut none);
+    assert_eq!(none, base, "no menu open: nothing changes");
+}
+
+#[test]
+fn ara_stage_announces_the_destination_before_its_tab_exists() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(650.0, 300.0)).build_ui_state(
+            |ui, progress: &mut u8| {
+                let area = ui.available_rect_before_wrap();
+                show_ara_steps(
+                    ui,
+                    area,
+                    (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
+                    &[(3, "Auto-Tune".into(), false)],
+                    &StageInfo {
+                        opening: Some(("Auto-Tune".into(), "Melodyne".into())),
+                        progress: Some(*progress),
+                        ..StageInfo::default()
+                    },
+                    true,
+                    &mut Vec::new(),
+                );
+            },
+            u8::MAX,
+        );
+    for (progress, phase) in [(u8::MAX, "Preparing Auto-Tune…"), (42, "Rendering Auto-Tune 42%"), (100, "Saving WAV…")]
+    {
+        *harness.state_mut() = progress;
+        harness.run();
+        harness.get_by_label(&format!("Opening Melodyne · {phase}"));
+    }
 }

@@ -211,6 +211,10 @@ pub const MIXER_CROSSFADE: usize = usize::MAX - 4;
 /// parameter; the value is the parameter's. The playing graph takes it without a new graph (an
 /// EQ's Audition, which no project holds, reaches a grouped EQ this way).
 pub const MIXER_NESTED: usize = usize::MAX - 5;
+/// The device index of a parameter message that moves a drum kit pad's post-fader send
+/// ([`Controller::set_device_param`]): the parameter is [`pad_send_param`], the value the send's
+/// new linear level (0 to 1); the playing graph takes it without a new graph.
+pub const MIXER_PAD_SEND: usize = usize::MAX - 6;
 
 /// The crossfader's equal-power gain for a track on `assign` at `value` (0 at A, 1 at B). An
 /// assign of off, or no assign, is heard at unity.
@@ -244,6 +248,21 @@ pub fn branch_param(group: usize, branch: usize, value: BranchValue) -> usize {
 
 const BRANCH_PARAM_BRANCHES: usize = 4 * 1024;
 const BRANCH_PARAM_GROUPS: usize = 1 << 20;
+
+/// The parameter of a [`MIXER_PAD_SEND`] message: the group's number ([`group_number`]), the pad
+/// and the return index.
+pub fn pad_send_param(group: usize, pad: usize, return_index: usize) -> usize {
+    (group.min(BRANCH_PARAM_GROUPS - 1) << 9)
+        | (pad.min(suhina_model::MAX_DRUM_PADS - 1) << 2)
+        | return_index.min(suhina_model::MAX_RETURNS - 1)
+}
+
+/// The group, pad and return a [`MIXER_PAD_SEND`] parameter names; `None` for one no
+/// [`pad_send_param`] gives.
+pub(crate) fn pad_send_of_param(param: usize) -> Option<(usize, usize, usize)> {
+    let group = param >> 9;
+    (group < BRANCH_PARAM_GROUPS).then_some((group, (param >> 2) & 0x7f, param & 3))
+}
 
 /// The parameter of a [`MIXER_NESTED`] message: parameter `param` of the device at index `device`
 /// in branch `branch` of the group numbered `group` ([`group_number`]). Each part is held to its
@@ -294,10 +313,17 @@ pub fn group_number(devices: &[suhina_model::Device], path: &[usize]) -> Option<
     let group = devices.get(first)?.as_group()?;
     let Some((&branch, inner)) = rest.split_first() else { return Some(number) };
     number += 1;
-    for before in group.branches.get(..branch)? {
+    for before in group.branches.iter().take(branch.min(suhina_model::MAX_DRUM_PADS)) {
         number += count_groups(&before.devices);
     }
-    Some(number + group_number(&group.branches.get(branch)?.devices, inner)?)
+    if branch >= suhina_model::MAX_DRUM_PADS {
+        for r in 0..branch - suhina_model::MAX_DRUM_PADS {
+            if let Some(ret) = group.returns.get(r) {
+                number += count_groups(&ret.devices);
+            }
+        }
+    }
+    Some(number + group_number(group.branch_devices(branch)?, inner)?)
 }
 
 /// How many groups `devices` hold, those inside groups too.
@@ -305,7 +331,10 @@ pub(crate) fn count_groups(devices: &[suhina_model::Device]) -> usize {
     devices
         .iter()
         .filter_map(suhina_model::Device::as_group)
-        .map(|group| 1 + group.branches.iter().map(|b| count_groups(&b.devices)).sum::<usize>())
+        .map(|group| {
+            1 + group.branches.iter().map(|b| count_groups(&b.devices)).sum::<usize>()
+                + group.returns.iter().map(|r| count_groups(&r.devices)).sum::<usize>()
+        })
         .sum()
 }
 
@@ -479,6 +508,8 @@ struct HostedClip {
     column: u32,
     /// 1 + the index of the track's chain.
     bus: u32,
+    /// The slot of the clip host that plays it, among the chain's leading clip hosts.
+    host: usize,
 }
 
 /// A note with its position resolved to sample frames and its mix resolved from the channel.
@@ -1307,6 +1338,20 @@ impl Renderer {
         self.underruns_before + self.graph.ahead.underruns()
     }
 
+    /// How many device-group branch spans the current graph has processed, for deterministic
+    /// tests of empty pads being skipped.
+    #[cfg(test)]
+    pub(crate) fn processed_group_branches(&self) -> u64 {
+        self.graph.chains.iter().map(Chain::processed_group_branches).sum()
+    }
+
+    /// How many active branches preparation visited, for deterministic tests of empty pads
+    /// being skipped by block preparation as well as processing.
+    #[cfg(test)]
+    pub(crate) fn visited_group_branches(&self) -> u64 {
+        self.graph.chains.iter().map(Chain::visited_group_branches).sum()
+    }
+
     /// The blocks this render's plug-ins did not answer in time (offline, past
     /// [`OFFLINE_TIMEOUT`]): what a mixdown's file would otherwise wait whole timeouts for.
     /// Never allocates.
@@ -1319,15 +1364,15 @@ impl Renderer {
     fn publish_plugin_misses(&mut self) {
         let (mut total, mut blocked, mut worst) = (0u64, 0u64, (0u64, 0u64));
         let mut worst_trip = 0u32;
-        for chain in &mut self.graph.chains {
-            for slot in chain.plugin_slots() {
+        for chain in &self.graph.chains {
+            chain.visit_plugins(&mut |slot| {
                 total += slot.missed;
                 blocked += slot.busy;
                 worst_trip = worst_trip.max(slot.longest_us);
                 if slot.missed > worst.1 {
                     worst = (slot.key, slot.missed);
                 }
-            }
+            });
         }
         // Blocks a chain came back from a render worker late (ADR 0038 › 3), and the track that
         // missed most.
@@ -1652,6 +1697,7 @@ impl Renderer {
         };
         self.songs.record(song, frames);
         for chain in &mut self.graph.chains {
+            chain.prepare_host_gains(frames, self.transport.running);
             chain.transport(&self.songs);
             chain.automate(&self.songs, frames);
             chain.automate_mix(&self.songs, frames);
@@ -1905,29 +1951,44 @@ impl Renderer {
     }
 
     /// Sets the gains the clip hosts' output takes over the block of `frames` frames starting at
-    /// frame `block_start`: each playing ARA clip's gain and fades (#990). Never allocates.
+    /// frame `block_start`: each playing ARA clip's gain and fades (#990), read at the source
+    /// frame the host's delayed output came from. Never allocates.
     fn host_gains(&mut self, frames: usize, block_start: u64) {
         let time_start = block_start - self.transport.origin + self.transport.time_at_origin;
-        let time_end = time_start + frames as u64;
+        let time_end = time_start.saturating_add(frames as u64);
         let launcher = &self.graph.launcher;
         let chains = &mut self.graph.chains;
         for clip in &self.graph.hosted {
             if clip.start >= time_end {
                 break;
             }
-            if clip.end <= time_start {
+            let Some(chain) = bus_chain(chains, clip.bus) else { continue };
+            let latency = u64::from(chain.ara_stage_latency());
+            // The host output in this block comes from this range of clip source frames: plugin
+            // latency plus alignment delay `latency` frames.
+            let block_source_start = i128::from(time_start) - i128::from(latency);
+            let block_source_end = i128::from(time_end) - i128::from(latency);
+            let from = i128::from(clip.start).max(block_source_start).max(0);
+            let to = i128::from(clip.end).min(block_source_end);
+            if to <= from {
                 continue;
             }
-            let Some(chain) = bus_chain(chains, clip.bus) else { continue };
-            for frame in clip.start.max(time_start)..clip.end.min(time_end) {
-                let at = (frame - time_start) as usize;
-                let (left, right) = if launcher.overrides_at(clip.column, frame - time_start + block_start) {
+            let max_block = frames.min(crate::MAX_BLOCK);
+            for source in from as u64..to as u64 {
+                let Some(output) = source.checked_add(latency) else { continue };
+                let Some(since_start) = output.checked_sub(time_start) else { continue };
+                let Some(at) = usize::try_from(since_start).ok() else { continue };
+                if at >= max_block {
+                    continue;
+                }
+                let position = since_start.saturating_add(block_start);
+                let (left, right) = if launcher.overrides_at(clip.column, position) {
                     (0.0, 0.0)
                 } else {
-                    let fade = clip.fades.gain((frame - clip.start) as f64, (clip.end - frame) as f64);
+                    let fade = clip.fades.gain((source - clip.start) as f64, (clip.end - source) as f64);
                     (clip.gain_left * fade, clip.gain_right * fade)
                 };
-                chain.set_host_gain(at, left, right);
+                chain.set_host_gain(clip.host, at, left, right);
             }
         }
     }

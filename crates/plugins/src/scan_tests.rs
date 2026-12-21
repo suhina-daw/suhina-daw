@@ -165,7 +165,7 @@ fn an_audio_units_bundle_survives_the_catalog() {
         { "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple", "version": "1.0.0",
           "features": ["audio-effect"], "bundle": "/System/Library/Components/CoreAudio.component" },
     ] });
-    let catalog = Catalog { entries: audio_unit_entries(&value) };
+    let catalog = Catalog { entries: audio_unit_entries(&value), ..Catalog::default() };
     let plugin = catalog.plugins().next().unwrap();
     assert_eq!(
         catalog.bundle_for(plugin),
@@ -329,8 +329,9 @@ fn a_component_edits_clips_only_beside_an_ara_factory_that_can_pair_with_it() {
     let mixed = names(&["Tune", "Delay Stereo"]);
     assert!(may_edit_clips("Tune", &mixed, &names(&["Tune"])));
     assert!(!may_edit_clips("Delay Stereo", &mixed, &names(&["Tune"])));
-    // A factory named after none of the classes: any may, as the scan cannot tell.
-    assert!(may_edit_clips("Delay Stereo", &mixed, &names(&["Tune (ARA)"])));
+    // An unmatched shell factory or a duplicate class name cannot identify a processor.
+    assert!(!may_edit_clips("Tune", &names(&["Tune", "Tune"]), &names(&["Tune"])));
+    assert!(!may_edit_clips("Delay Stereo", &mixed, &names(&["Tune (ARA)"])));
     // One class and one factory pair whatever their names, as the scan pairs them.
     assert!(may_edit_clips("Tune", &names(&["Tune"]), &names(&["Tune ARA"])));
 }
@@ -373,4 +374,120 @@ fn the_flatpak_reads_the_computers_plug_in_folders_under_run_host() {
     assert_eq!(host[0], PathBuf::from("/run/host/usr/lib/clap"));
     assert_eq!(host[3], PathBuf::from("/run/host/usr/local/lib/vst3"));
     assert!(under_flatpak_host(&[PathBuf::from("relative/vst3")]).is_empty(), "only absolute folders move");
+}
+
+#[test]
+fn old_shell_marks_are_cleared_until_the_next_scan() {
+    let mut catalog = Catalog::new();
+    let mut delay = plugin("ABCDEF019182FAEB49746D78426E6477");
+    delay.ara = true;
+    let mut bass = delay.clone();
+    bass.id = "ABCDEF019182FAEB49746D78426E6478".into();
+    catalog.insert(delay.path.clone(), vec![delay, bass]);
+    let mut old: Value = serde_json::from_str(&catalog.to_json()).unwrap();
+    old["version"] = json!(4);
+    old["entries"][0]["modified"] = json!(123);
+    let read = Catalog::from_json(&old.to_string());
+    assert_eq!(read.plugins().count(), 2);
+    assert!(read.plugins().all(|p| !p.ara));
+    assert_eq!(read.entries()[0].modified, 0);
+}
+
+#[test]
+fn parallel_files_stay_visible_and_retries_count_once() {
+    let progress = ScanProgress::default();
+    let slow = Path::new("shell.vst3");
+    let fast = Path::new("delay.clap");
+    progress.begin(2);
+    progress.started(slow, false);
+    progress.started(fast, false);
+    progress.finished(fast, false);
+    assert_eq!(progress.snapshot().active, vec![slow.to_owned()]);
+    assert_eq!(progress.snapshot().completed, 0);
+    progress.finished(slow, true);
+    progress.started(fast, true);
+    assert_eq!(progress.snapshot().stage, ScanStage::Retrying);
+    assert_eq!(progress.snapshot().completed, 1);
+    progress.finished(fast, true);
+    assert_eq!(progress.snapshot().completed, 2);
+    assert!(progress.snapshot().active.is_empty());
+}
+
+/// A plug-in that prints its own text without a line break (Universal Audio's VST2 plug-ins
+/// do) leaves the answer at the end of its line: it is still found there.
+#[test]
+fn the_answer_is_found_after_a_plug_ins_own_text() {
+    let line = r#"ourSetProgram(0) when curProgram=-1 failed.SUHINA-SCAN {"file":"a.dll","plugins":[]}"#;
+    assert_eq!(scan_answer_in(line), Some(r#"{"file":"a.dll","plugins":[]}"#));
+    assert_eq!(scan_answer_in("SUHINA-SCAN {}"), Some("{}"));
+    assert_eq!(scan_answer_in("just the plug-in talking"), None);
+}
+
+#[test]
+fn progress_counts_failures_and_times_the_open_files() {
+    let progress = ScanProgress::default();
+    progress.begin(3);
+    progress.unchanged(5);
+    progress.started(Path::new("hang.dll"), true);
+    let shown = progress.snapshot();
+    assert_eq!((shown.unchanged, shown.active.len(), shown.active_secs.len()), (5, 1, 1));
+    assert!(!shown.stopping);
+    progress.finished(Path::new("hang.dll"), true);
+    progress.failed();
+    progress.stop();
+    let shown = progress.snapshot();
+    assert_eq!((shown.completed, shown.failed, shown.active_secs.len()), (1, 1, 0));
+    assert!(shown.stopping);
+}
+
+/// A scan stopped before it read anything leaves the catalog as it was, even **Rescan all**,
+/// which used to forget every file first.
+#[test]
+fn a_stopped_rescan_keeps_the_catalog() {
+    let dir = std::env::temp_dir().join(format!("suhina-scan-stopped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Delay.clap");
+    std::fs::write(&file, b"not loaded").unwrap();
+    let (modified, size) = stamp(&file).unwrap();
+    let mut catalog = Catalog::new();
+    let known = PluginInfo { path: file.clone(), ..plugin("4F6C6431") };
+    catalog.entries.push(Entry {
+        path: file.clone(),
+        bundle: None,
+        modified,
+        size,
+        scanned: Scanned::Plugins(vec![known]),
+        tried: 1,
+    });
+    let before = catalog.clone();
+    let progress = ScanProgress::default();
+    progress.stop();
+    let host = dir.join("no-such-host");
+    let report = catalog.scan_folders_with_progress(
+        &host,
+        &[(dir.clone(), FolderFormat::Any)],
+        Duration::from_secs(1),
+        true,
+        &progress,
+    );
+    assert!(report.read.is_empty() && report.removed.is_empty(), "{report:?}");
+    assert_eq!(catalog, before);
+    assert_eq!(progress.snapshot().total, 1, "the found file is recorded as not read");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Stop during the Audio Unit registry stage keeps the catalog's units and records no failure.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_stopped_registry_scan_keeps_its_audio_units_and_adds_no_failure() {
+    let mut catalog = Catalog::new();
+    let path = PathBuf::from("au:aufx/lpas/appl");
+    catalog.insert(path.clone(), vec![PluginInfo { path, ..plugin("aufx/lpas/appl") }]);
+    let before = catalog.clone();
+    let progress = ScanProgress::default();
+    progress.stop();
+    let report = catalog.scan_audio_units_with_progress(Path::new("/no/such-host"), Duration::from_secs(1), &progress);
+    assert!(report.failed.is_empty() && report.read.is_empty(), "{report:?}");
+    assert_eq!(catalog, before);
 }

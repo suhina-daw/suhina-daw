@@ -40,7 +40,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             optional(
                 "preset",
                 ParamType::Path(PathKind::File),
-                "a preset file to load: a device preset (.preset.suhina), or DX7 voice data (.syx) for the FM synth",
+                "a preset file to load: a device preset (.preset.suhina), a drum kit preset, or DX7 voice data (.syx) for the FM synth",
             ),
             optional(
                 "stock",
@@ -200,6 +200,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.addDrumKit",
+        label: "Add a drum kit: 128 pads, one for each MIDI key, each with a Sampler at its note; drop a sample on a pad to fill it",
+        params: &[DEVICE_TRACK, POSITION, optional("name", ParamType::Text, "the kit's name (default Drum Kit)")],
+        kind: CommandKind::EDIT,
+        run: device_groups::add_drum_kit,
+        policy: Policy { after: After::Recent(Recent::Kit), ..Policy::DEFAULT },
+    },
+    CommandSpec {
         id: "device.move",
         label: "Move a device along a track's chain, between a group's branches, or into or out of a group",
         params: &[
@@ -255,6 +263,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::EDIT,
         run: devices::set_enabled,
         policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "device.setAra",
+        label: "Make a plug-in device one of its track's clip hosts, which edit the track's audio clips over ARA (on), or an ordinary insert again (off), its ARA edits kept",
+        params: &[DEVICE_TRACK, DEVICE, param("on", ParamType::Bool, "true makes it a clip host, false an insert")],
+        kind: CommandKind::EDIT,
+        run: devices::set_ara,
+        policy: Policy::CRITICAL,
     },
     CommandSpec {
         id: "device.read",
@@ -548,7 +564,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.savePreset",
-        label: "Save a built-in device's values — and the file it selects, for the NAM devices — into the library: Presets/<device>/<name>.<device id>.preset.suhina; a preset of the same name is replaced",
+        label: "Save a built-in device's values, or a drum kit's pads, into the library: Presets/<device>/<name>.<device id>.preset.suhina, or Presets/drum-kit/<name>.drum-kit.preset.suhina; a preset of the same name is replaced",
         params: &[DEVICE_TRACK, DEVICE, param("name", ParamType::Text, "the preset's name, also its file's")],
         kind: CommandKind::on(crate::commands::Target::Library, crate::commands::Effect::Change),
         run: devices::save_preset,

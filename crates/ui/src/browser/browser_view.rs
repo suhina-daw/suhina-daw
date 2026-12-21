@@ -1059,12 +1059,16 @@ fn results_view(
     }
     let painter = ui.painter_at(area);
     let rows: Vec<Row> = state.rows().to_vec();
+    let previous_menu = state.open_row_menu.take();
     // The drop targets are this frame's own, cleared before an empty list returns: a target
     // an outside change emptied the list under would otherwise still take the drop
     // ([#1254] review).
     state.drop_folder = None;
     state.drop_item = None;
     if rows.is_empty() {
+        if previous_menu.is_some() {
+            state.preset_delete_confirm = None;
+        }
         let folders = projects.file_library_mut().folders().len();
         let tags = matches!(&state.place, Some(Place::Tag(_)));
         // A place's own empty answer needs the search text or a filter out of the way first:
@@ -1108,6 +1112,7 @@ fn results_view(
     let mut double: Option<usize> = None;
     let mut drag: Option<usize> = None;
     let mut play: Option<usize> = None;
+    let mut open_menu: Option<Id> = None;
     // Samples dragged over a folder row go into that folder when dropped (#943).
     let dragging_samples = state.drag.as_ref().is_some_and(|items| items.iter().any(|i| i.kind == ItemKind::Sample));
     let pointer = ui.input(|i| i.pointer.latest_pos());
@@ -1259,11 +1264,23 @@ fn results_view(
         // (Instruments, Effects, Plug-ins) is no item and has no menu: a right-click on it
         // opened an empty one.
         if item.kind != ItemKind::Heading {
-            egui::Popup::context_menu(&response)
+            let menu_id = response.id.with("menu");
+            let popup = egui::Popup::context_menu(&response)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| row_menu(ui, &item, &tags, state, projects, out));
+                .show(|ui| {
+                    row_menu(ui, &item, &tags, state, projects, out, previous_menu == Some(menu_id));
+                });
+            if popup.is_some() {
+                open_menu = Some(menu_id);
+            }
         }
     }
+    // Leaving the menu cancels an armed Delete, even when its row left the visible list and
+    // was not drawn this frame.
+    if previous_menu.is_some() && open_menu.is_none() {
+        state.preset_delete_confirm = None;
+    }
+    state.open_row_menu = open_menu;
     // A row is selected (and previews) when the button goes down, not when it comes up, so a
     // preview starts at once. A row already in a selection of several waits for the release, so
     // pressing it to drag them all keeps the selection.
@@ -2559,9 +2576,13 @@ fn row_menu(
     state: &mut BrowserState,
     projects: &mut Projects,
     out: &mut BrowserOut,
+    opened_before: bool,
 ) {
     if item.kind == ItemKind::Heading {
         return;
+    }
+    if !opened_before {
+        state.preset_delete_confirm = None;
     }
     let epoch = state.tag_epoch;
     // The row's own item, or every selected one when the row is among them: Pin, Unpin and Tag
@@ -2656,6 +2677,28 @@ fn row_menu(
     if !files.is_empty() && crate::kit::menu::entry(ui, "Copy to folder…", None, true).clicked() {
         out.copy_to = files;
         ui.close();
+    }
+    // A user preset the library owns goes to the Trash, asking first (`device.deletePreset`,
+    // [#1870]). Stock presets, banks and files in other folders get no Delete.
+    if let Some(preset) = state.user_preset(item) {
+        let confirming = state.preset_delete_confirm.as_deref() == Some(item.key.as_str());
+        let label = if confirming { format!("Delete {}?", preset.name) } else { "Delete".to_string() };
+        if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+            if !confirming {
+                state.preset_delete_confirm = Some(item.key.clone());
+            } else {
+                state.preset_delete_confirm = None;
+                if let Some(reply) = run_reply(projects, "device.deletePreset", json!({ "preset": item.key }), out) {
+                    let name = reply["name"].as_str().unwrap_or(&preset.name);
+                    out.status = Some(Status::Done(format!("Moved preset {name} to the Trash")));
+                    state.relist();
+                    ui.close();
+                }
+            }
+        }
+        if confirming && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+            state.preset_delete_confirm = None;
+        }
     }
     if item.kind == ItemKind::Folder && crate::kit::menu::entry(ui, "Refresh", None, true).clicked() {
         state.relist();

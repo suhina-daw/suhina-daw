@@ -43,6 +43,15 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
+/// A Trash for tests: the files leave the library, and no real Trash is touched.
+fn fake_preset_trash(paths: &[PathBuf]) -> Result<(), String> {
+    for path in paths {
+        let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        gone.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn wav(path: &Path, seconds: f32) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -976,6 +985,43 @@ fn a_device_opens_on_its_presets_and_each_row_adds_what_it_names() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A drum kit's saved preset lists under Drum Kit in the browser, as a device's does
+/// (`device.savePreset`, docs/spec/drum-kit.md › Presets).
+#[test]
+fn a_drum_kit_preset_lists_under_the_drum_kit() {
+    let (settings, folder) = (temp("kit-preset-settings"), temp("kit-preset"));
+    pack(&folder);
+    let mut app = App::new();
+    let mut library = Library::new(Some(settings.clone()));
+    library.add_folder(&folder).unwrap();
+    app.set_file_library(library);
+    let library_base = temp("kit-preset-library");
+    let mut session = Session::new(demo_project());
+    session.set_library_base(library_base.clone());
+    let track = session.project().tracks.iter().find(|t| t.name == "Drums").unwrap().id;
+    session.execute("device.addDrumKit", &json!({ "track": track.0, "position": 0 })).unwrap();
+    session.execute("device.savePreset", &json!({ "track": track.0, "device": 0, "name": "My Kit" })).unwrap();
+    app.set_library_base(library_base.clone());
+    app.set_session(session, &[]);
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(SIZE)
+        .with_step_dt(0.05)
+        .with_max_steps(20)
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    theme::install(&harness.ctx);
+    harness.run();
+    harness.get_by_label(&row("Instruments")).click();
+    harness.run();
+    let chevron = chevron_of(&harness, &row("Drum Kit"));
+    click_at(&mut harness, chevron);
+    harness.run();
+    assert!(harness.query_by_label(&row("My Kit")).is_some(), "the kit's own preset is listed");
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&library_base);
+}
+
 /// The library's own presets (`device.savePreset` wrote them) list beside the stock ones under
 /// their device, and a row of theirs adds its preset file onto a track (`docs/decisions/
 /// 0036-library-and-shipped-content.md` › 5).
@@ -1030,6 +1076,68 @@ fn the_librarys_presets_list_beside_the_stock_ones() {
     // A user preset's row plans a plain device add with no samples, so it runs in the drop's
     // own frame: the value is there the moment the drag ends, with no deadline to race.
     assert!(value_on_bass(harness.state(), "volume") == Some(-3.0), "the user preset's row brings its values");
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&library_base);
+}
+
+/// A user preset's right-click menu offers Delete, asking first and naming the preset; stock
+/// presets offer none. The first click only arms it, leaving the menu cancels it, and the
+/// second click moves the file to the Trash and takes its row out of the browser (#1870).
+#[test]
+fn a_user_presets_row_deletes_it_asking_first_and_stock_presets_have_no_delete() {
+    let (settings, folder) = (temp("delete-preset-settings"), temp("delete-preset"));
+    pack(&folder);
+    let mut harness = window(&settings, &folder);
+    let library_base = temp("delete-preset-library");
+    let folder_path = library_base.join("Presets/fm-synth");
+    std::fs::create_dir_all(&folder_path).unwrap();
+    let preset = folder_path.join("Home Squeeze.fm-synth.preset.suhina");
+    std::fs::write(
+        &preset,
+        r#"{ "format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": "Home Squeeze", "params": { "volume": -3.0 } }"#,
+    )
+    .unwrap();
+    harness.state_mut().set_library_base(library_base.clone());
+    harness.state_mut().projects_mut().test_set_preset_trash(fake_preset_trash);
+    harness.run();
+    harness.get_by_label(&row("Stock presets")).click();
+    harness.run();
+    harness.get_by_label(&row("FM Synth")).click();
+    harness.run();
+    assert!(harness.query_by_label(&row("Warm FM Bass")).is_some());
+    assert!(harness.query_by_label(&row("Home Squeeze")).is_some());
+
+    // The stock preset's menu has no Delete.
+    harness.get_by_label(&row("Warm FM Bass")).click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_none(), "stock presets have no Delete");
+    // The user preset's menu offers it; the first click arms it and names the preset.
+    harness.get_by_label(&row("Home Squeeze")).click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Delete").is_some());
+    harness.get_by_label("Delete").click();
+    harness.run();
+    assert!(harness.query_by_label_contains("Delete Home Squeeze?").is_some(), "the menu asks first");
+    assert!(preset.exists(), "the first click deletes nothing");
+    // Leaving the menu cancels the asking.
+    click_at(&mut harness, Pos2::new(SIZE.0 - 20.0, SIZE.1 - 10.0));
+    harness.run();
+    harness.get_by_label(&row("Home Squeeze")).click_secondary();
+    harness.run();
+    assert!(harness.query_by_label_contains("Delete Home Squeeze?").is_none(), "leaving the menu cancelled");
+    harness.get_by_label("Delete").click();
+    harness.run();
+    harness.get_by_label_contains("Delete Home Squeeze?").click();
+    harness.run();
+    assert!(!preset.exists(), "the second click deletes the file");
+    assert!(harness.query_by_label(&row("Home Squeeze")).is_none(), "the row leaves the browser");
+    assert!(harness.query_by_label(&row("Warm FM Bass")).is_some(), "the stock preset stays");
+    assert!(
+        matches!(harness.state().status(), Status::Done(text) if text.contains("Home Squeeze")),
+        "{:?}",
+        harness.state().status()
+    );
     let _ = std::fs::remove_dir_all(&settings);
     let _ = std::fs::remove_dir_all(&folder);
     let _ = std::fs::remove_dir_all(&library_base);

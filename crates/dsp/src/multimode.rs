@@ -79,7 +79,8 @@ pub struct Multimode {
 }
 
 impl Multimode {
-    /// Takes new settings and keeps the state.
+    /// Takes new settings and keeps the state; a second section that starts taking part when
+    /// `steep` turns on starts from silence.
     pub fn set(&mut self, s: &MultimodeSettings) {
         let q = if s.steep { s.q.sqrt() } else { s.q };
         let c = match s.response {
@@ -89,8 +90,15 @@ impl Multimode {
             Response::Notch => SvfCoefficients::notch(s.sample_rate, s.frequency, q),
             Response::Morph => SvfCoefficients::morph(s.sample_rate, s.frequency, q, s.morph),
         };
+        let was_steep = self.steep;
         for section in &mut self.sections {
             section.set(c);
+        }
+        if s.steep
+            && !was_steep
+            && let Some(second) = self.sections.get_mut(1)
+        {
+            second.reset();
         }
         self.steep = s.steep;
         self.circuit = s.circuit;
@@ -158,6 +166,32 @@ mod tests {
         assert!(gain_at(&settings(Response::BandPass), 1_000.0) > 0.9);
         assert!(gain_at(&settings(Response::BandPass), 100.0) < 0.3);
         assert!(gain_at(&settings(Response::Notch), 1_000.0) < 0.01);
+    }
+
+    #[test]
+    fn turning_steep_back_on_starts_the_second_section_from_silence() {
+        let mut f = Multimode::default();
+        let mut s = settings(Response::LowPass);
+        s.steep = true;
+        s.q = 12.0;
+        s.frequency = 300.0;
+        f.set(&s);
+        for n in 0..1_000 {
+            f.process((std::f64::consts::TAU * 300.0 * n as f64 / SR).sin());
+        }
+        // Bypass the second section while the signal moves on.
+        s.steep = false;
+        f.set(&s);
+        s.frequency = 8_000.0;
+        for n in 0..1_000 {
+            f.set(&s);
+            f.process((n as f64 * 0.1).sin());
+        }
+        s.steep = true;
+        f.set(&s);
+        let fresh = Svf::new(f.sections[1].coefficients());
+        assert_eq!(f.sections[1], fresh, "the re-enabled section carries no state from before it was paused");
+        assert!(f.process(0.5).is_finite());
     }
 
     #[test]

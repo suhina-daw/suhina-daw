@@ -114,6 +114,110 @@ fn native_bar() -> Harness<'static, Fixture> {
     harness
 }
 
+/// The control bar over two open projects: the first with D minor as its default scale, the
+/// second with F# blues, the second active. The grid follows the active project each frame.
+fn scale_bar() -> Harness<'static, (App, Vec<Action>, suhina_session::ProjectId, suhina_session::ProjectId)> {
+    scale_bar_with(6, suhina_engine::model::ScaleMode::Blues)
+}
+
+fn scale_bar_with(
+    root: u8,
+    mode: suhina_engine::model::ScaleMode,
+) -> Harness<'static, (App, Vec<Action>, suhina_session::ProjectId, suhina_session::ProjectId)> {
+    let mut app = App::new();
+    let mut first = crate::demo::demo_project();
+    first.default_scale = suhina_engine::model::Scale::new(2, suhina_engine::model::ScaleMode::Minor);
+    app.set_session(Session::new(first), &[]);
+    let first = app.projects().active().expect("the first project is open");
+    let mut second = crate::demo::demo_project();
+    second.default_scale = suhina_engine::model::Scale::new(root, mode);
+    let second =
+        app.open_project(Session::new(second), &[], crate::app::OpenAs::NewTab).expect("the second project opens");
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size((1920.0, 240.0)).build_ui_state(
+        |ui, (app, actions, _, _): &mut (App, Vec<Action>, suhina_session::ProjectId, suhina_session::ProjectId)| {
+            let skin = app.themes.get(&app.settings.theme).map(|t| t.skin.clone()).unwrap_or_default();
+            skin::configure(&skin);
+            let _frame = crate::kit::native_css::frame(ui);
+            let rect = Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), 56.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                let bar = crate::kit::element::TOOLBAR.enter();
+                let inside = ui.max_rect();
+                let grid = app.session().map(|s| TrackGrid::build(s.project(), None));
+                app.control_bar(ui, &bar, inside, grid.as_ref(), None, None, actions);
+            });
+        },
+        (app, Vec::new(), first, second),
+    );
+    theme::install(&harness.ctx);
+    harness.run();
+    harness
+}
+
+/// The project scale field reads the active tab's project and sends its own
+/// `project.setDefaultScale`, so each tab keeps and sets its own default.
+#[test]
+fn the_project_scale_field_follows_the_active_tab_and_sets_its_own_default() {
+    let mut harness = scale_bar();
+    assert!(harness.query_by_label("Project scale: F# blues").is_some(), "the second tab's default");
+    // Pick D as the root: the mode, blues, stays.
+    harness.get_by_label("Project scale: F# blues").click();
+    harness.run();
+    harness.get_by_label("Root: F#").click();
+    harness.run();
+    harness.get_by_label("D").click();
+    harness.run();
+    let set = harness.state().1.last().cloned().expect("the root pick ran a command");
+    assert_eq!(set.id, "project.setDefaultScale");
+    assert_eq!(set.params, json!({ "root": "D", "mode": "blues" }));
+    // Clear the second tab's default.
+    harness.get_by_label("Project scale: F# blues").click();
+    harness.run();
+    harness.get_by_label("No scale").click();
+    harness.run();
+    let cleared = harness.state().1.last().cloned().expect("No scale ran a command");
+    assert_eq!(cleared.id, "project.setDefaultScale");
+    assert_eq!(cleared.params, json!({ "off": true }));
+    // The first tab has its own default and is untouched.
+    let first = harness.state().2;
+    harness.state_mut().0.projects_mut().switch(first).unwrap();
+    harness.run();
+    assert!(harness.query_by_label("Project scale: D minor").is_some());
+    assert!(harness.query_by_label("Project scale: F# blues").is_none());
+}
+
+/// The project scale field names a flat root as Settings' Note names says, as its Root submenu
+/// does; it must not show the sharp name for the same pitch class.
+#[test]
+fn the_project_scale_field_names_flat_roots_as_settings_says() {
+    use crate::settings::NoteSpelling;
+    crate::detail::piano_roll::set_note_spelling(NoteSpelling::Flats);
+    let mut harness = scale_bar();
+    assert!(harness.query_by_label("Project scale: Gb blues").is_some());
+    harness.get_by_label("Project scale: Gb blues").click();
+    harness.run();
+    assert!(harness.query_by_label("Root: Gb").is_some());
+    crate::detail::piano_roll::set_note_spelling(NoteSpelling::Sharps);
+}
+
+/// The project scale field is as wide as the widest scale label, so no mode is cut even for
+/// the widest sharp root.
+#[test]
+fn the_project_scale_field_fits_its_widest_scale() {
+    let harness = scale_bar_with(1, suhina_engine::model::ScaleMode::MinorPentatonic);
+    let field = harness.get_by_label("Project scale: C# minor pentatonic").rect();
+    let galley = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if field.contains(text.visual_bounding_rect().center()) => Some(&text.galley),
+            _ => None,
+        })
+        .expect("the field draws its scale");
+    assert_eq!(galley.text(), "C# minor pentatonic");
+    assert!(!galley.elided, "the widest scale's mode must not be cut");
+}
+
 fn start_edit(harness: &mut Harness<'static, Fixture>) {
     let skin =
         harness.state().app.themes.get(&harness.state().app.settings.theme).map(|t| t.skin.clone()).unwrap_or_default();

@@ -3,7 +3,7 @@ description: How DAWproject elements map onto the Suhina model on import and exp
 read_when: DAWproject import, DAWproject export, model mapping, tempo automation, pan normalized, clip content, shared clips, device state, VST3 vstpreset, what DAWproject leaves out
 type: spec
 status: draft
-last_verified: 2026-12-09
+last_verified: 2026-12-21
 covers:
   - crates/dawproject/src/lib.rs
   - crates/dawproject/src/read.rs
@@ -124,7 +124,7 @@ clip's duration; media in seconds are converted at the start tempo.
 | DAWproject | Suhina |
 |---|---|
 | `Audio.File.path` (embedded) | `AudioRegion::file`, the extracted file's absolute path, so a same-named file beside the package is never read instead |
-| `external="true"` | resolved beside the `.dawproject`; `AudioRegion::absolute_file` when it is absolute |
+| `external="true"` | `AudioRegion::absolute_file` is the path joined to the `.dawproject`'s folder (an absolute one as it is), decided from the name alone: the reader never looks at the disk. The session finds the file with its trust (`suhina_media::locate`); one outside what Project file boundaries allows stays missing |
 | `external="false"` | extracted to the media cache; `absolute_file` points there, and the session trusts that exact file |
 | `Audio.sampleRate`, `channels`, `duration` (seconds) | `AudioRegion::sample_rate`, `channels`, `duration_seconds` |
 | `Warps` points | `ClipAudio::warp_markers` (beat and seconds) |

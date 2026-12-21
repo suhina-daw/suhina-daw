@@ -3,7 +3,7 @@ description: How arrangement clips behave when moved (along a lane, to another t
 read_when: start marker, clip offset, loop start, moving clips, clip.move, overlapping clips, clip stacking, trimming, splitting, clip.split, split at playhead, cut a clip, consolidate, clip.consolidate, join clips, render a range, bounce, allow sample stacking, allow MIDI stacking, fades, fade-in, fade-out, clip.setFades, fade handles, fade shape, fade curve, curve handle, inShape, outShape, inCurve, outCurve, linear, equal_power, fast, slow, s_curve, FadeShape, FadeCurve, play position, play start marker, ruler click, transport.setPosition, stop returns, playhead, grid, grid lines, snapping, snap to grid, launcher.setQuantization, quantisation, Alt, off the grid, markers, locators, marker row, marker.add, marker.move, marker.rename, marker.delete, marker.jump, project.markers, fold, folded group, unfold, group triangle, group lane, volume, pan, mute, solo, mixer controls, knob, the wheel over a value, deselect, click on empty space, clip note preview, short lane
 type: spec
 status: draft
-last_verified: 2026-12-16
+last_verified: 2026-12-21
 covers:
   - crates/session/src/commands.rs
   - crates/session/src/colors.rs
@@ -598,7 +598,8 @@ written.
   after the first clip's.
 - **Refused:** a range that is empty, negative, past 120 000 beats or longer than an hour of
   audio from the earliest clip in it; a range with no clips; MIDI and audio clips together; a
-  clip that plays on other tracks (a shared pattern).
+  clip that plays on other tracks (a shared pattern); an audio clip that has a live ARA editor
+  (render its ARA stage to audio first, so its edits are printed before it is joined).
 
 The render of the project before and after a consolidation is the same, apart from the click
 guard at the range's edges when audio is playing there, since the new clip starts and ends

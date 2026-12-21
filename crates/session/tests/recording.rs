@@ -432,7 +432,7 @@ fn a_full_command_queue_does_not_leave_the_arrangement_silent() {
             follow_action: Default::default(),
             launch: Default::default(),
             color: None,
-            ara: false,
+            ara: None,
             audio: Default::default(),
             swing: Default::default(),
             extensions: Extensions::default(),
@@ -637,7 +637,10 @@ fn sampler_recording_replaces_source_without_creating_a_clip() {
     rig.run("transport.play", json!({})).unwrap();
     rig.render_to(BEAT, 0.25);
     rig.run("device.recordSample", json!({"track":1,"device":0,"on":true})).unwrap();
-    assert!(rig.session.recording_sampler(TrackId(1), 0));
+    let id = rig.session.project().channels[0].devices[0].id;
+    assert!(rig.session.recording_sampler(TrackId(1), id));
+    let state = rig.run("record.state", json!({})).unwrap();
+    assert_eq!(state["takes"][0]["into"]["device"], id.0, "the take names the top-level Sampler's id");
     rig.render_to(BEAT * 3, 0.25);
     rig.run("device.recordSample", json!({"track":1,"device":0,"on":false})).unwrap();
     rig.render_to(BEAT * 3 + BLOCK * 4, 0.25);
@@ -807,4 +810,77 @@ fn record_refused_for_a_track_that_hears_nothing_names_it() {
     let refused = rig.run("transport.record", json!({ "on": true })).unwrap_err();
     assert!(refused.contains("\"Mic\" hears no audio input"), "{refused}");
     assert!(refused.contains("track.setAudioInput"), "{refused}");
+}
+
+#[test]
+fn sampler_recording_stays_with_its_nested_pad_sampler_and_state_names_its_id() {
+    let dir = std::env::temp_dir().join(format!("suhina-recording-nested-sampler-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = project();
+    p.tracks[0].audio_input.channels = InputChannels::Mono(1);
+    let mut rig = rig(p);
+    rig.session.save(&dir.join("song.suhina"), false).unwrap();
+    rig.run("device.addDrumKit", json!({"track":1})).unwrap();
+    let group = rig.session.project().channels[0].devices[0].as_group().unwrap().clone();
+    let first = group.branches[37].devices[0].id;
+    let sibling = group.branches[40].devices[0].id;
+    rig.run("track.setArm", json!({"track":1,"armed":true})).unwrap();
+    rig.run("transport.play", json!({})).unwrap();
+    rig.render_to(BEAT, 0.25);
+    rig.run("device.recordSample", json!({"track":1,"device":"0/37/0","on":true})).unwrap();
+    assert!(rig.session.recording_sampler(TrackId(1), first));
+    assert!(!rig.session.recording_sampler(TrackId(1), sibling));
+    // The displayed recording state names the device id, not a slot index or path.
+    let state = rig.run("record.state", json!({})).unwrap();
+    assert_eq!(state["takes"][0]["into"]["device"], first.0);
+    assert_eq!(state["takes"][0]["track"], 1);
+    // Moving the pad during the take moves the device with its id; the take follows the device,
+    // not the pad index, and the sibling Sampler stays untouched.
+    rig.run("pad.move", json!({"track":1,"device":0,"pad":37,"to":50})).unwrap();
+    rig.render_to(BEAT * 2, 0.25);
+    rig.run("transport.record", json!({"on":false})).unwrap();
+    rig.render_to(BEAT * 2 + BLOCK * 4, 0.25);
+    let notices = rig.settle();
+    assert!(notices.is_empty(), "{notices:?}");
+    let group = rig.session.project().channels[0].devices[0].as_group().unwrap().clone();
+    let moved = group.branches[50].devices[0].id;
+    assert_eq!(moved, first, "the moved pad keeps the device id");
+    assert!(group.branches[50].devices[0].sample_file().is_some(), "the take landed in the recording Sampler");
+    assert!(group.branches[37].devices.is_empty(), "the old pad is empty");
+    assert_eq!(group.branches[40].devices[0].id, sibling);
+    assert!(group.branches[40].devices[0].sample_file().is_none(), "the unrelated sibling recorded nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sampler_recording_never_commits_into_an_unrelated_device_after_removal() {
+    let dir = std::env::temp_dir().join(format!("suhina-recording-removed-sampler-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = project();
+    p.tracks[0].audio_input.channels = InputChannels::Mono(1);
+    let mut rig = rig(p);
+    rig.session.save(&dir.join("song.suhina"), false).unwrap();
+    rig.run("device.addDrumKit", json!({"track":1})).unwrap();
+    let group = rig.session.project().channels[0].devices[0].as_group().unwrap().clone();
+    let removed = group.branches[37].devices[0].id;
+    let sibling = group.branches[40].devices[0].id;
+    rig.run("track.setArm", json!({"track":1,"armed":true})).unwrap();
+    rig.run("transport.play", json!({})).unwrap();
+    rig.render_to(BEAT, 0.25);
+    rig.run("device.recordSample", json!({"track":1,"device":"0/37/0","on":true})).unwrap();
+    assert!(rig.session.recording_sampler(TrackId(1), removed));
+    // Remove the Sampler whose id the take carries; another device stays where it was.
+    rig.run("device.remove", json!({"track":1,"device":"0/37/0"})).unwrap();
+    rig.render_to(BEAT * 2, 0.25);
+    rig.run("transport.record", json!({"on":false})).unwrap();
+    rig.render_to(BEAT * 2 + BLOCK * 4, 0.25);
+    let notices = rig.settle();
+    assert!(notices.iter().any(|n| n.contains("no device") || n.contains("device_id")), "{notices:?}");
+    let group = rig.session.project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[37].devices.is_empty());
+    assert_eq!(group.branches[40].devices[0].id, sibling);
+    assert!(group.branches[40].devices[0].sample_file().is_none(), "nothing was recorded into the sibling");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1195,7 +1195,13 @@ impl Eq {
         };
         for [first, second] in &mut self.audition_filters {
             first.set(stages.0);
+            if stages.0 == SvfCoefficients::IDENTITY {
+                first.reset();
+            }
             second.set(stages.1);
+            if stages.1 == SvfCoefficients::IDENTITY {
+                second.reset();
+            }
         }
         // Delta: the band's filter at its set gain, beside the one that moves.
         let scale = f64::from(self.scale.current());
@@ -1203,8 +1209,16 @@ impl Eq {
         let gain = f64::from(b.gain.current()) * scale;
         let (sections, count) = b.kind.sections(sr, frequency, gain, q, adaptive);
         for side in &mut self.delta_filters {
-            for (filter, coefficients) in side.iter_mut().zip(sections) {
+            for (index, filter) in side.iter_mut().enumerate() {
+                let coefficients = if index < count {
+                    sections.get(index).copied().unwrap_or(SvfCoefficients::IDENTITY)
+                } else {
+                    SvfCoefficients::IDENTITY
+                };
                 filter.set(coefficients);
+                if coefficients == SvfCoefficients::IDENTITY {
+                    filter.reset();
+                }
             }
         }
         self.delta_count = count;

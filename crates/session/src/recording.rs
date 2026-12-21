@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use suhina_engine::{LaunchCommand, RecordedJump, RecordedNote};
 use suhina_model::{
-    AudioRegion, Clip, ClipContent, ContentId, ContentLane, InputChannels, LaneData, LoopRange, Note, Project,
-    TakeLane, TrackId,
+    AudioRegion, Clip, ClipContent, ContentId, ContentLane, DeviceId, InputChannels, LaneData, LoopRange, Note,
+    Project, TakeLane, TrackId,
 };
 
 use crate::files::TrackKind;
@@ -44,7 +44,7 @@ const MIN_NOTE: f64 = 1.0 / 128.0;
 /// Where a take goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
-    Sampler { device: usize },
+    Sampler { device: DeviceId },
     Slot { scene: usize },
     Arrangement,
 }
@@ -207,7 +207,7 @@ fn track_name(p: &Project, track: TrackId) -> String {
 }
 
 impl Session {
-    pub fn recording_sampler(&self, track: TrackId, device: usize) -> bool {
+    pub fn recording_sampler(&self, track: TrackId, device: DeviceId) -> bool {
         self.live
             .recording
             .takes
@@ -629,7 +629,7 @@ impl Session {
             }
             self.execute(
                 "device.loadSample",
-                &json!({"track": take.track.0, "device": device, "path": path.display().to_string()}),
+                &json!({"track": take.track.0, "device": {"id": device.0}, "path": path.display().to_string()}),
             )?;
             return Ok(());
         }
@@ -1020,7 +1020,7 @@ fn put_clip(
         follow_action: Default::default(),
         launch: Default::default(),
         color: None,
-        ara: false,
+        ara: None,
         audio: Default::default(),
         swing: Default::default(),
         extensions: Default::default(),
@@ -1129,11 +1129,12 @@ pub(crate) fn record_clip(session: &mut Session, params: &Value) -> Result<Value
 pub(crate) fn record_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.player_mut()?;
     let track = track_id(session.project(), params)?;
-    let device = params
-        .get("device")
-        .and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
-        .ok_or("device must be an index")?;
+    let stored = {
+        let channel = crate::commands::device_channel_read(session, params)?;
+        let path = crate::device_groups::device_path(&channel.devices, params, "device")?;
+        suhina_model::device_at(&channel.devices, &path).ok_or("device is missing")?
+    };
+    let device = stored.id;
     let on = Args::new(params).value("on").and_then(Value::as_bool).ok_or("on must be a boolean")?;
     let clock = session.clock().ok_or("open an audio output before recording a sample")?;
     if !on {
@@ -1149,12 +1150,6 @@ pub(crate) fn record_sample(session: &mut Session, params: &Value) -> Result<Val
         session.send_ends();
         return Ok(json!({"recording": false}));
     }
-    let t = session.project.track(track).ok_or("track is missing")?;
-    let stored = t
-        .channel
-        .and_then(|id| session.project.channel(id))
-        .and_then(|c| c.devices.get(device))
-        .ok_or("device is missing")?;
     if !matches!(&stored.kind, suhina_model::DeviceKind::Builtin(id) if id == "sampler") {
         return Err("recordSample needs a Sampler instrument".into());
     }
@@ -1266,7 +1261,7 @@ pub(crate) fn record_state(session: &mut Session, _: &Value) -> Result<Value, Co
             json!({
                 "track": t.track.0,
                 "track_name": track_name(p, t.track),
-                "into": match t.target { Target::Slot { scene } => json!({ "scene": scene, "scene_id": scene_id(p, scene) }), Target::Arrangement => json!("arrangement"), Target::Sampler { device } => json!({"device": device}) },
+                "into": match t.target { Target::Slot { scene } => json!({ "scene": scene, "scene_id": scene_id(p, scene) }), Target::Arrangement => json!("arrangement"), Target::Sampler { device } => json!({"device": device.0}) },
                 "kind": if t.file.is_some() { "audio" } else { "midi" },
                 "start_beat": t.start,
                 "end_beat": t.end,

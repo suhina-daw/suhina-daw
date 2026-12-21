@@ -585,7 +585,7 @@ fn an_editor_embeds_in_the_window_the_engine_names() {
     assert_eq!(plugin.editor_size(), Some((300, 200)));
     assert!(soon(PATIENT, || parent.editor_children() == 1), "no editor child in the engine's window");
     // Placing it is never waited for; the host takes it between messages.
-    let shown = Placement { x: 8, y: 40, clip_x: 0, clip_y: 40, clip_width: 400, clip_height: 260 };
+    let shown = Placement { x: 8, y: 40, clip_x: 0, clip_y: 40, clip_width: 400, clip_height: 260, menus: [[0; 4]; 4] };
     assert!(plugin.place_editor(shown).unwrap());
     assert!(plugin.place_editor(Placement::HIDDEN).unwrap());
     // Audio keeps flowing, with the gain the editor set when it opened.

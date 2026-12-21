@@ -85,6 +85,14 @@ static PLUGIN_COMMANDS: &[CommandSpec<Projects>] = &[
         policy: Policy { agents: Agents::NotWhenAttached(Agents::SETTINGS), ..Policy::DEFAULT },
     },
     CommandSpec {
+        id: "plugin.setAraEnabled",
+        label: "Allow or disable ARA clip editing for one plug-in while keeping ordinary inserts available",
+        params: &[param("plugin", ParamType::Text, "plug-in spec, id or name"), ENABLED],
+        kind: CommandKind::on(crate::commands::Target::Plugins, crate::commands::Effect::Change),
+        run: set_ara_enabled,
+        policy: Policy { agents: Agents::NotWhenAttached(Agents::SETTINGS), ..Policy::DEFAULT },
+    },
+    CommandSpec {
         id: "plugin.setOwned",
         label: "Mark an installed plug-in as owned, or take the mark away: a mark for the user's own plug-ins among a vendor's bundle that installs them all, naming the product (vendor and name), so every format of it is owned; what is offered and loaded does not change",
         params: &[
@@ -177,7 +185,8 @@ fn list(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> 
                 "type": if crate::is_instrument(p) { "instrument" } else { "effect" },
                 "version": p.version,
                 "features": p.features,
-                "ara": p.ara,
+                "ara": p.ara && catalog.ara_enabled(&p.spec()),
+                "ara_disabled": !catalog.ara_enabled(&p.spec()),
                 "file": catalog.bundle_for(p).unwrap_or(&p.path).display().to_string(),
                 "hosting": hosting.get(&p.spec()).copied().unwrap_or_default().name(),
                 "enabled": !off.contains(&p.spec()),
@@ -358,6 +367,25 @@ fn scan_file(projects: &mut Projects, params: &Value) -> Result<Value, CommandEr
     Ok(report(&done, found))
 }
 
+fn set_ara_enabled(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
+    let name = Args::new(params).raw_str("plugin").ok_or("plugin must be a plug-in name, id or spec")?;
+    let enabled = Args::new(params).bool("enabled")?;
+    let library = projects.library_mut();
+    let catalog = library.catalog();
+    let plugin = catalog
+        .plugins()
+        .find(|p| p.spec() == name)
+        .or_else(|| catalog.find(name))
+        .ok_or_else(|| format!("no plug-in {name:?} in the catalog"))?;
+    let spec = plugin.spec();
+    if !plugin.ara && catalog.ara_enabled(&spec) {
+        return Err("this plug-in has no detected ARA support".into());
+    }
+    let name = plugin.name.clone();
+    library.set_ara_enabled(&spec, enabled)?;
+    Ok(json!({"plugin": name, "spec": spec, "enabled": enabled}))
+}
+
 fn set_hosting(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
     use suhina_plugins::library::Hosting;
     let name = Args::new(params).raw_str("plugin").ok_or("plugin must be a plug-in name, id or file")?;
@@ -372,7 +400,7 @@ fn set_hosting(projects: &mut Projects, params: &Value) -> Result<Value, Command
         .find(name)
         .or_else(|| catalog.plugins().find(|p| p.spec() == name))
         .ok_or_else(|| format!("no plug-in {name:?} in the catalog; plugin.list lists them"))?;
-    if hosting == Hosting::Instance && plugin.ara {
+    if hosting == Hosting::Instance && plugin.ara && catalog.ara_enabled(&plugin.spec()) {
         return Err(format!(
             "{} edits clips over ARA, so its instances share one process with the document they edit; \
              choose binary or vendor",

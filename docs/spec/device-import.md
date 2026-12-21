@@ -3,7 +3,7 @@ description: How a device stored in a Live Set is brought into Suhina: the three
 read_when: device import, importing devices, importing MIDI effects, device mapping, placeholder device, Operator, Live device to Suhina device, which device imports into what, golden renders of imported sets
 type: spec
 status: current
-last_verified: 2026-12-19
+last_verified: 2026-12-20
 covers:
   - crates/als/src/devices.rs
 ---
@@ -95,7 +95,7 @@ comes in as it (otherwise as a placeholder):
 | Drift, Analog | Subtractive ([spec](subtractive.md)) | own | DSP done ([spec](subtractive.md)); import planned |
 | Simpler, Sampler | sampler ([spec](sampler.md)) | own | DSP done; import done for Simpler and a Sampler with one sample ([`als-format.md`](als-format.md) › Simpler and Sampler); several samples wait for zones (#739) |
 | Audio Effect Rack, Instrument Rack | device group ([spec](device-groups.md)) | | import done: chains as branches with volume, pan, mute and solo, their devices read like a track's, macro names and positions ([`als-format.md`](als-format.md) › Audio Effect Rack and Instrument Rack); macro mappings and an Instrument Rack's key and velocity zones not yet |
-| Drum Rack | drum sampler | own | planned |
+| Drum Rack | drum kit ([spec](drum-kit.md)) | own | device done (#392); the mapping is #101 |
 | Collision, Tension, Electric | physical-modelling synth | Mutable Instruments Rings and Elements (MIT) | planned |
 
 ## Devices Suhina cannot run

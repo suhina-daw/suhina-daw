@@ -3,7 +3,7 @@ description: MIDI capture from the Launchkey MK4's Capture button: the rolling b
 read_when: capture, MIDI capture, Capture MIDI, clip.capture, capture_notes, Launchkey Capture, captured clip, play without recording, retroactive recording
 type: spec
 status: current
-last_verified: 2026-12-16
+last_verified: 2026-12-20
 covers:
   - crates/session/src/capture.rs
   - crates/session/src/capture_tests.rs
@@ -27,7 +27,8 @@ The MIDI layer hands every open input port's notes to the active project's engin
 project's capture buffer (`crates/session/src/capture.rs`):
 
 - a key down and up become one note, with the velocity and the live-clock times it was played
-  at;
+  at; while a drum kit's pad controller bank sync maps a controller note to the visible bank, the
+  captured note is the mapped key the engine played, and a bank-change release closes it;
 - the buffer of each project is filled only while that project is active, and a taken buffer is
   empty again;
 - when another project takes the MIDI input, the old project's held keys are finished at that

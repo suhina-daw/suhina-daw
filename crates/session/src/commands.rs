@@ -23,17 +23,20 @@ mod automation;
 mod branch;
 mod clip;
 mod device;
+mod effect_returns;
 mod history;
 mod launcher;
 mod mapping;
 mod marker;
 mod mixer;
 mod note;
+mod pad;
 mod preview;
 mod project;
 mod range;
 mod registry;
 mod returns;
+mod sample_replace;
 mod scene;
 mod selection;
 mod slot_block;
@@ -348,6 +351,7 @@ const DEVICE: Param = param(
 );
 const GROUP: Param = param("device", ParamType::DevicePath, "a device group: its index or path, as in track.devices");
 const BRANCH: Param = param("branch", ParamType::Integer, "branch index in the group, from 0, as in track.devices");
+const PAD: Param = param("pad", ParamType::Integer, "pad index in the drum kit, from 0, as in track.devices");
 const POSITION: Param = optional(
     "position",
     ParamType::DevicePath,
@@ -532,6 +536,8 @@ pub enum Recent {
     /// The built-in device, plug-in, `.sd` or `.dsp` file, or preset the command added (`id`,
     /// `device`, `sd`, `faust`, `preset`).
     Device,
+    /// The default drum kit, which `device.addDrumKit` adds.
+    Kit,
     /// The `.sd` or `.dsp` file at `path`.
     SdFile,
     /// The plug-in named by `plugin`.
@@ -731,8 +737,11 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     device::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
+    pad::COMMANDS,
     automation::COMMANDS,
     returns::COMMANDS,
+    effect_returns::COMMANDS,
+    sample_replace::COMMANDS,
     note::COMMANDS,
     take::COMMANDS,
     history::COMMANDS,
