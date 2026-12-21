@@ -12,7 +12,8 @@ A pull request that changes what works for users adds its bullet as a file of it
 list to add one line and two pull requests never conflict on it. `<section>` is `top` for the list
 right under *What works now*, or a milestone, `m0` to `m8`, for the list under `### M<n> …`;
 `<name>` is the branch's name or anything else unique. The file holds one or more bullets in the
-ROADMAP's own style: a line starting `- `, continued on lines indented by two spaces.
+ROADMAP's own style: a line starting `- `, continued on lines indented by two spaces. Its links
+are written as ROADMAP.md needs them, from the repository root (docs.py check follows them so).
 
 `fold` adds the files to the end of their sections, in the order of their names, and removes
 them; the result is what the pull request would have written into ROADMAP.md itself, so
