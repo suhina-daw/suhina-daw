@@ -41,9 +41,9 @@ pub use expression::{
     MAX_PITCH_SEMITONES, NoteExpression,
 };
 pub use groups::{
-    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_MACRO_MAPPINGS, Macro,
-    MacroMapping, MappedDevice, count_devices, device_at, device_at_mut, group_depth as device_group_depth, has_groups,
-    visit_devices_mut, walk_devices,
+    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_CHOKE_GROUP, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_DRUM_PADS,
+    MAX_MACRO_MAPPINGS, MAX_RETURNS, Macro, MacroMapping, MappedDevice, ReturnChain, count_devices, device_at,
+    device_at_mut, group_depth as device_group_depth, has_groups, velocity_step, visit_devices_mut, walk_devices,
 };
 pub use lfo::{Lfo, MAX_NOTE_LFOS, NoteLfo, Wave as LfoWave};
 
@@ -1831,6 +1831,29 @@ pub enum ValidationError {
         channel: ChannelId,
         device: Vec<usize>,
     },
+    /// A branch of the device group at this path has a key range that is reversed or outside
+    /// 0 … 127, a velocity range that is reversed or outside 1 … 127, or a choke group over 16.
+    BadBranchRange {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// The drum kit at this path does not have exactly [`MAX_DRUM_PADS`] pads.
+    DrumKitPads {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// The group at this path has an invalid return setup: more than [`MAX_RETURNS`], a
+    /// non-kit with returns, or a return with a negative or non-finite volume.
+    GroupReturns {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// A pad at this path has a send list longer than the kit's returns, or a send level
+    /// outside 0 to 1 or not finite.
+    BadPadSend {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
     /// A macro of the device group at this path maps a device that is not in the group, or has a
     /// range outside 0 … 1.
     BadMacroMapping {
@@ -1940,6 +1963,30 @@ impl fmt::Display for ValidationError {
             Self::BadBranch { channel, device } => write!(
                 f,
                 "device group {} on channel {} has a branch with a negative volume or a pan outside -1 to 1",
+                path(device),
+                channel.0
+            ),
+            Self::BadBranchRange { channel, device } => write!(
+                f,
+                "device group {} on channel {} has a branch with a reversed or out-of-range key or velocity range, or a choke group over 16",
+                path(device),
+                channel.0
+            ),
+            Self::DrumKitPads { channel, device } => write!(
+                f,
+                "drum kit {} on channel {} does not have exactly {MAX_DRUM_PADS} pads",
+                path(device),
+                channel.0
+            ),
+            Self::GroupReturns { channel, device } => write!(
+                f,
+                "device group {} on channel {} has returns only a drum kit can have, more than {MAX_RETURNS} of them, or a return with a negative volume",
+                path(device),
+                channel.0
+            ),
+            Self::BadPadSend { channel, device } => write!(
+                f,
+                "the pads of drum kit {} on channel {} have a send list longer than its returns or a send outside 0 to 1",
                 path(device),
                 channel.0
             ),

@@ -45,7 +45,7 @@ new-theme-dialog suhina-sheet 143f2d2da3f30ac0
 piano-roll suhina-sheet 5825925c39ab699c
 project-dialog suhina-sheet aa9ada59e5d99e9c
 quantize-menu suhina-sheet 7eb9ae0480742360
-quick-add suhina-sheet 42aa2600b2fb13ae
+quick-add suhina-sheet cd6ff65cb86f3d0d
 sample-map suhina-sheet 9fdb1a479a434a68
 save-dialog suhina-sheet ed585c138ed3f283
 settings suhina-sheet 4f65ee242fdcd9af
@@ -54,10 +54,10 @@ settings-appearance suhina-sheet 11852b5e3a1457a8
 settings-audio suhina-sheet 8efb00a5ee2db788
 settings-browser suhina-sheet 6742bca700d7b1f3
 settings-devices suhina-sheet 25058ac4bdf9d1a6
-settings-keys suhina-sheet 7afc198df9b7004b
+settings-keys suhina-sheet 57a0cbdade41eb5f
 settings-launcher suhina-sheet 963e92d8ade015a5
 settings-menu suhina-sheet c8725913b61bd95d
-settings-midi suhina-sheet d64ad3a64a245e48
+settings-midi suhina-sheet f77da0934cd13727
 settings-plug-ins suhina-sheet 9f5c984f37f5c7f8
 settings-themes suhina-sheet 8e7ee9a9be646b15
 start-panel suhina-sheet 5d04b674c376e2c8

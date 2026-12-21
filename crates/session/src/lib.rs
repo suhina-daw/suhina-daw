@@ -58,6 +58,7 @@ mod freeze;
 mod freeze_cache;
 mod freeze_lock;
 mod freeze_render;
+mod group_presets;
 mod history;
 mod lane_layout;
 mod launch;
@@ -85,6 +86,7 @@ mod range;
 mod record_writer;
 mod recording;
 mod relink;
+mod sample_audition;
 mod scales;
 mod selection;
 mod sends;
@@ -116,18 +118,21 @@ pub use commands::{
     parse_quantization,
 };
 pub use demo::{demo_project, grouped_project};
-pub use devices::{VALUE_EDITS, reads_a_key};
+pub use devices::{VALUE_EDITS, faust_instrument, reads_a_key};
 pub use export::{ExportData, ExportGather, export_from};
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
 pub use freeze::FreezeState;
 pub use freeze_render::FrozenFiles;
+pub use group_presets::{group_preset_audio_files, group_preset_sample_files};
 pub use library::{
     Category, Found, PreparedSearch, file_info, library_commands, prepare_search, search_items, user_presets,
 };
 pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};
-pub use midi::{LiveInput, MidiOut, MidiSystem, RawSink, midi_commands};
+pub use midi::{
+    LiveInput, MidiOut, MidiSystem, ObservedMidi, PAD_CONTROLLER_NOTES, PadBankKeys, RawSink, midi_commands,
+};
 pub use mpe_config::{MpeConfig, MpeMode};
 pub use note_expression::{Lfo, Wave as LfoWave};
 pub use notes::{MAX_NOTES_PER_CLIP, MAX_NOTES_PER_COMMAND, midi_velocity};
@@ -146,6 +151,7 @@ pub use rack::{
 pub use recording::{COUNT_IN_BARS, LiveTake, RECORDED_FOLDER};
 pub use relink::COLLECTED;
 pub use relink::{MAX_RELINK, search as find_candidates};
+pub use sample_audition::SampleReplacement;
 pub use soundmap::{scope_files, sound_map_commands};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
@@ -433,6 +439,8 @@ pub struct Session {
     /// When the project was last backed up and where (`backup.rs`).
     pub(crate) backup: backup::SessionBackups,
     pub(crate) live: live_input::LiveInput,
+    /// Temporary sample replacement on a drum kit pad (#1900); not saved, not an undo step.
+    pub(crate) sample_audition: Option<sample_audition::SampleAudition>,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
     /// index in `arrangement.takes`. Not saved, not an undo step.
     pub(crate) take_solo: Option<(suhina_model::TrackId, usize)>,
@@ -530,6 +538,7 @@ impl Session {
             macro_restored: Vec::new(),
             backup: backup::SessionBackups::default(),
             live: live_input::LiveInput::default(),
+            sample_audition: None,
             take_solo: None,
             selection: selection::Selection::default(),
             arrangement_shown: false,
@@ -701,18 +710,35 @@ impl Session {
     }
 
     /// The project as the engine plays it: with a soloed take lane's clips in place of its
-    /// track's (#989).
-    fn heard_project(&self) -> std::borrow::Cow<'_, Project> {
-        let Some((track, index)) = self.take_solo else { return std::borrow::Cow::Borrowed(&self.project) };
-        let Some(take) = self.project.arrangement.takes.get(index).filter(|t| t.track == track) else {
-            return std::borrow::Cow::Borrowed(&self.project);
-        };
+    /// track's (#989), and a temporary sample-replacement candidate on its pad (#1900), without
+    /// writing either into the project the person saves or undoes.
+    fn heard_project(&self) -> Option<Project> {
+        let take = self.take_solo.and_then(|(track, index)| {
+            self.project.arrangement.takes.get(index).filter(|t| t.track == track).map(|_| (track, index))
+        });
+        let replacement =
+            self.sample_audition.as_ref().and_then(|audition| Some((audition, audition.heard_branch(&self.project)?)));
+        if take.is_none() && replacement.is_none() {
+            return None;
+        }
         let mut heard = self.project.clone();
-        if let Some(lane) = heard.arrangement.lanes.iter_mut().find(|l| l.track == Some(track)) {
+        if let Some((track, index)) = take
+            && let Some(take) = self.project.arrangement.takes.get(index)
+            && let Some(lane) = heard.arrangement.lanes.iter_mut().find(|l| l.track == Some(track))
+        {
             lane.clips = take.clips.clone();
         }
+        if let Some((audition, branch)) = replacement
+            && let Some(path) = crate::sample_audition::find_kit(&heard, audition.track, audition.kit)
+            && let Some(channel) = heard.channel_of_track_mut(audition.track)
+            && let Some(group) =
+                suhina_model::device_at_mut(&mut channel.devices, &path).and_then(suhina_model::Device::as_group_mut)
+            && let Some(slot) = group.branches.get_mut(audition.pad)
+        {
+            *slot = branch;
+        }
         let _ = heard.assign_ids();
-        std::borrow::Cow::Owned(heard)
+        Some(heard)
     }
 
     /// Whether the clips copied for `clip.paste` play audio: `Some(true)` for audio, `Some(false)`
@@ -1135,6 +1161,24 @@ impl Session {
 
     pub fn is_armed(&self, track: suhina_model::TrackId) -> bool {
         self.live.armed.contains(&track) && self.project.tracks.iter().any(|t| t.id == track)
+    }
+
+    /// Whether live input from `source` is heard on `track`: the track is monitored from its
+    /// controller (armed under Auto, always under In) and its MIDI input port and channel take
+    /// the source, as the engine routes live notes.
+    pub fn track_hears_live(&self, track: suhina_model::TrackId, source: suhina_engine::LiveSource) -> bool {
+        let Some(t) = self.project.track(track) else { return false };
+        let armed = self.is_armed(track);
+        let monitored = if !t.content.notes {
+            armed
+        } else {
+            match t.midi_input.monitor {
+                suhina_model::Monitor::Auto => armed,
+                suhina_model::Monitor::In => true,
+                suhina_model::Monitor::Off => false,
+            }
+        };
+        monitored && live_filter(&self.project, track).takes(source)
     }
 
     /// The selected track (`docs/spec/selection.md`, #1679): what the window, controllers,
@@ -2441,7 +2485,7 @@ impl Session {
         if let Some(frozen) = self.freezes.take_unsent() {
             player.set_frozen(frozen);
         }
-        let heard = self.take_solo.map(|_| self.heard_project().into_owned());
+        let heard = self.heard_project();
         let Some(player) = self.sync.player.as_mut() else { return Ok(()) };
         player.update_with_scenes(heard.as_ref().unwrap_or(&self.project), scenes).map_err(|e| PlayerLag {
             transient: matches!(e, suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy),

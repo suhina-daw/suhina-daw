@@ -916,6 +916,13 @@ impl Rack {
         self.known_states()
     }
 
+    /// A state for the plug-in `key` as if a read had answered it; group preset tests use it
+    /// without a host.
+    #[cfg(test)]
+    pub(crate) fn set_state_for_test(&mut self, key: u64, state: SavedState) {
+        self.kept.insert(key, state);
+    }
+
     /// The plug-ins' states as last read (every [`SAVE_EVERY`] and at each save), without asking
     /// them now: for a backup, which must not hold the window up while a busy plug-in answers.
     pub(crate) fn known_states(&self) -> HashMap<u64, SavedState> {

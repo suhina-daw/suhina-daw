@@ -45,7 +45,7 @@ new-theme-dialog suhina-glass f77f610fbffead26
 piano-roll suhina-glass 9e451e877b32ae69
 project-dialog suhina-glass db562f92a34da462
 quantize-menu suhina-glass 892fa7ac98c5e7ac
-quick-add suhina-glass 1d5db604b6f569db
+quick-add suhina-glass b557b350d009be98
 sample-map suhina-glass 2b28427efe968935
 save-dialog suhina-glass 7c0c5a98a4c3bef7
 settings suhina-glass 4e3174e86fd841e0
@@ -54,10 +54,10 @@ settings-appearance suhina-glass f70320122372e9cc
 settings-audio suhina-glass 7ace091e62a13b11
 settings-browser suhina-glass 3de2374b551aab2b
 settings-devices suhina-glass 4232fff2be9cba9e
-settings-keys suhina-glass 19e68b87b37e6123
+settings-keys suhina-glass 5bc2c0f121f0ae75
 settings-launcher suhina-glass 6b94e26ab6f70c2d
 settings-menu suhina-glass ed9b5ba8a578359c
-settings-midi suhina-glass 807a6eed8f48e097
+settings-midi suhina-glass f58a077afacc0690
 settings-plug-ins suhina-glass b35853be9f8108da
 settings-themes suhina-glass d3fddc70b4d49031
 start-panel suhina-glass 91ee0cb5d5d19d93

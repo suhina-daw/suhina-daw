@@ -45,7 +45,7 @@ new-theme-dialog nord 9e0d84bade53ad3f
 piano-roll nord 45e2105bc75a6fdb
 project-dialog nord a8d7e61824e7acb5
 quantize-menu nord 7c5ce47100852db6
-quick-add nord 1657a56d2e3effbb
+quick-add nord b6813789debc82e8
 sample-map nord 1d4ebb0a73be9d58
 save-dialog nord be9583fe0daeb4af
 settings nord 7eaf3ee953272490
@@ -54,10 +54,10 @@ settings-appearance nord b128458d6096f2b0
 settings-audio nord 27a5cd3e6bc8663a
 settings-browser nord 983da73463f4d695
 settings-devices nord 228a79e463c59a04
-settings-keys nord 13470a049f4db06b
+settings-keys nord 97df07bb8b231d49
 settings-launcher nord 24f23118b799b1ee
 settings-menu nord 830b81447b22841f
-settings-midi nord 988520667417abfa
+settings-midi nord 39fe6fa5f8b95e5d
 settings-plug-ins nord 7e2b0cf757193040
 settings-themes nord 5c0d675d00cf6366
 start-panel nord b180b689912ce8c2
