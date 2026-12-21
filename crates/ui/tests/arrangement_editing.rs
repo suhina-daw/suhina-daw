@@ -288,6 +288,7 @@ fn vertical_ruler_drag_zooms_about_the_press_and_reverses() {
     harness.drag_at(at);
     harness.hover_at(at + egui::vec2(2.0, 40.0));
     harness.run();
+    assert_eq!(harness.output().platform_output.cursor_icon, egui::CursorIcon::None, "custom zoom cursor");
     let after = harness.get_by_label(label).rect();
     assert!(after.width() > before.width() * 1.4);
     assert!((after.center().x - at.x).abs() < 2.0);
