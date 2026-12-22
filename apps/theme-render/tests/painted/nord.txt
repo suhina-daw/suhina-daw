@@ -1,7 +1,7 @@
 # What each built-in theme paints in each scene, drawn as on Linux on every system: `scene theme
 # digest`, written by `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted`
 # (tests/painted.rs).
-agent-dialog nord f9a89fc2a6cab887
+agent-dialog nord c36deccd5f9abae6
 arrangement nord f2793043da2723c6
 arrangement-scrolled nord 81da14aed95149b0
 browser nord 5fd49a58a312c3c8

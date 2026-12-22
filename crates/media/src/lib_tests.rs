@@ -70,6 +70,8 @@ fn project_sources_cannot_escape_by_absolute_path_parent_or_symlink() {
             enabled: true,
             state: None,
             params: vec![],
+            hidden_params: vec![],
+            knob_params: Vec::new(),
             automation: vec![],
             clip_host: false,
             extensions: Extensions::default(),

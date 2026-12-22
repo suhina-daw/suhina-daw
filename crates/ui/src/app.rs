@@ -31,6 +31,7 @@ pub mod menus;
 pub mod missing_files;
 pub mod name_clash_dialog;
 mod pad_controller;
+mod plugin_configure_dialog;
 mod plugin_host;
 pub mod project_dialog;
 mod quick_add;
@@ -865,6 +866,11 @@ pub struct App {
     /// The device whose expanded panel is open over the main area this frame, as the detail
     /// area found it (ADR 0021 › Amendment: device panels, 6).
     expanded_panel: Option<(TrackId, detail_view::DeviceBox)>,
+    /// The plug-in device whose Configure dialog the detail area found open this frame.
+    plugin_configure: Option<(TrackId, detail_view::DeviceBox)>,
+    /// The project the Configure dialog was opened in. A project opened or switched to closes it:
+    /// its track and device places would otherwise name a device in the new project.
+    plugin_configure_project: Option<ProjectId>,
     sample_drops: Vec<crate::detail::device_canvas::SampleTarget>,
     /// A drum kit's pads under the pointer this frame, for a sample dropped on one.
     pad_drops: Vec<crate::detail::device_canvas::PadTarget>,
@@ -932,6 +938,13 @@ pub struct App {
     agent_answers: Vec<(u64, bool)>,
     agents: Vec<(u64, String)>,
     agent_disconnects: Vec<u64>,
+    /// A Remember decision answer for agents, kept only until the last project closes, the
+    /// person disconnects an agent or turns agents off, or Suhina quits.
+    agent_remembered: Option<bool>,
+    /// The Remember decision box of the agent question on screen.
+    agent_remember: bool,
+    /// A remembered decision ended with the last project; allowed connections must ask again.
+    agent_reask: bool,
 }
 
 impl Default for App {
@@ -1104,6 +1117,8 @@ impl App {
             pending_drop: None,
             detail_drop: None,
             expanded_panel: None,
+            plugin_configure: None,
+            plugin_configure_project: None,
             sample_drops: Vec::new(),
             pad_drops: Vec::new(),
             piano_roll: PianoRollState::default(),
@@ -1136,18 +1151,35 @@ impl App {
             agent_answers: Vec::new(),
             agents: Vec::new(),
             agent_disconnects: Vec::new(),
+            agent_remembered: None,
+            agent_remember: false,
+            agent_reask: false,
         }
     }
 
     /// Asks the person whether to let `client`, an agent that has connected as `connection`,
     /// work on the open projects (ADR 0028); the answer comes back from
-    /// [`App::take_agent_answers`].
+    /// [`App::take_agent_answers`]. A remembered decision answers without showing a question.
     pub fn ask_agent(&mut self, connection: u64, client: String) {
-        self.agent_asks.push((connection, client));
+        if !self.settings.agents {
+            self.agent_remembered = None;
+            self.agent_remember = false;
+        } else if self.projects.active().is_none() {
+            self.expire_agent_decision();
+        }
+        if let Some(allow) = self.agent_remembered {
+            self.agent_answers.push((connection, allow));
+        } else {
+            self.agent_asks.push((connection, client));
+        }
     }
 
-    /// A connection ended: its question, if still open, goes away.
+    /// A connection ended: its question, if still open, goes away. If it was the question on
+    /// screen, its Remember decision box is cleared for the next connection's question.
     pub fn agent_gone(&mut self, connection: u64) {
+        if self.agent_asks.first().is_some_and(|(c, _)| *c == connection) {
+            self.agent_remember = false;
+        }
         self.agent_asks.retain(|(c, _)| *c != connection);
     }
 
@@ -1161,9 +1193,32 @@ impl App {
         self.agents = agents;
     }
 
-    /// The agents the person disconnected from the control bar since the last call.
+    /// The agents the person disconnected from the control bar since the last call. A
+    /// disconnect forgets a remembered agent decision, so the next agent asks again.
     pub fn take_agent_disconnects(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.agent_disconnects)
+        let disconnects = std::mem::take(&mut self.agent_disconnects);
+        if !disconnects.is_empty() {
+            self.agent_remembered = None;
+            self.agent_remember = false;
+        }
+        disconnects
+    }
+
+    /// Whether a remembered agent decision ended with the last project, so allowed connections
+    /// must ask again before their next work.
+    pub fn take_agent_reask(&mut self) -> bool {
+        std::mem::take(&mut self.agent_reask)
+    }
+
+    /// Ends a remembered agent decision with its project: an allowed remembered decision makes
+    /// current connections ask again; a remembered Deny just goes.
+    fn expire_agent_decision(&mut self) {
+        let allowed = self.agent_remembered == Some(true);
+        self.agent_remembered = None;
+        self.agent_remember = false;
+        if allowed {
+            self.agent_reask = true;
+        }
     }
 
     /// The projects changed outside the window's own commands (an agent's, ADR 0028): what the
@@ -1237,6 +1292,11 @@ impl App {
             self.closed.push(active);
             if self.shown_project == Some(active) {
                 self.shown_project = None;
+            }
+            if self.projects.ids().is_empty() {
+                // Replacing the last project closes it: a remembered agent decision does not
+                // carry over to the replacement.
+                self.expire_agent_decision();
             }
         }
         self.stash_shown();
@@ -3039,18 +3099,29 @@ impl App {
             || self.folder_move.is_some()
             || self.settings_open;
         if !other_dialog && let Some((connection, client)) = self.agent_asks.first().cloned() {
-            match project_dialog::show_agent(ui, window, &client) {
-                Some(AgentChoice::Allow) => {
-                    self.agent_asks.remove(0);
-                    self.agent_answers.push((connection, true));
-                    self.status = Status::Done(format!("{client} may work on the open projects"));
+            let mut remember = self.agent_remember;
+            let choice = project_dialog::show_agent(ui, window, &client, &mut remember);
+            self.agent_remember = remember;
+            if let Some(choice) = choice {
+                let allow = choice == AgentChoice::Allow;
+                let remembered = self.agent_remember;
+                if remembered {
+                    self.agent_remembered = Some(allow);
                 }
-                Some(AgentChoice::Deny) => {
-                    self.agent_asks.remove(0);
-                    self.agent_answers.push((connection, false));
-                    self.status = Status::Done(format!("{client} was not let in"));
+                self.agent_asks.remove(0);
+                self.agent_answers.push((connection, allow));
+                if remembered {
+                    for (pending, _) in self.agent_asks.drain(..) {
+                        self.agent_answers.push((pending, allow));
+                    }
                 }
-                None => {}
+                self.agent_remember = false;
+                self.status = Status::Done(match (allow, remembered) {
+                    (true, false) => format!("{client} may work on the open projects"),
+                    (true, true) => format!("{client} may work on the open projects (remembered)"),
+                    (false, false) => format!("{client} was not let in"),
+                    (false, true) => format!("{client} was not let in (remembered)"),
+                });
             }
         }
         if let Some((action, plugin)) = self.ara_prompt.take() {
@@ -3896,6 +3967,10 @@ impl App {
     }
 
     fn ui_content(&mut self, ui: &mut Ui) {
+        if !self.settings.agents {
+            self.agent_remembered = None;
+            self.agent_remember = false;
+        }
         self.frame_ctx = Some(ui.ctx().clone());
         crate::detail::eq_curve::note_press(ui.ctx());
         crate::detail::detail_view::note_frame_start(ui.ctx());
@@ -4077,8 +4152,9 @@ impl App {
         // A surface program's View buttons reach the window as commands; run their window
         // actions now (the commands only queue them). A dialog holds the window's actions, as
         // it holds the menu's and the keys': the queued view actions wait for the next frame
-        // after it closes rather than being lost, so a program's request is not dropped.
-        if !self.dialog_holds_actions() {
+        // after it closes rather than being lost, so a program's request is not dropped. The
+        // Configure dialog holds them too.
+        if !self.dialog_holds_actions() && self.plugin_configure.is_none() {
             let view_actions = self.projects.take_view_actions();
             let mut actions = Vec::new();
             for (id, _) in view_actions {
@@ -4104,7 +4180,7 @@ impl App {
         // A menu bar item chosen while a dialog asks something is passed over, as its key is.
         let queued = std::mem::take(&mut self.queued);
         let menu_items = std::mem::take(&mut self.queued_menu_items);
-        if !self.dialog_holds_actions() {
+        if !self.dialog_holds_actions() && self.plugin_configure.is_none() {
             for id in queued {
                 self.do_action(&id, &mut actions);
             }
@@ -4411,6 +4487,19 @@ impl App {
             // devices staying in view while clips are picked, and the clip editor showing the clip
             // clicked when it was the editor that showed. A double-click opens the editor.
             self.expanded_panel = None;
+            // The Configure dialog lives with the detail area and its project: a hidden detail
+            // area or another project closes it, and the detail area sets this again below when
+            // the dialog is open.
+            let active_project = self.projects.active();
+            if self.plugin_configure_project.is_some_and(|project| Some(project) != active_project) {
+                detail_view::close_configure(ui.ctx());
+                self.plugin_configure_project = None;
+            }
+            self.plugin_configure = None;
+            if !self.detail_open {
+                detail_view::close_configure(ui.ctx());
+                self.plugin_configure_project = None;
+            }
             // The EQ panel's analyser reads the meter monitor's spectrum rings; the monitor's
             // arc goes to the panels through the frame's temp data, published here, before
             // any panel renders (docs/spec/eq.md › The panel › The analyser). A session
@@ -4861,6 +4950,13 @@ impl App {
                     let modifiers = ui.input(|i| i.modifiers.command || i.modifiers.shift);
                     self.press_device(track, device.at.clone(), &picks, modifiers);
                 }
+            }
+            // A plug-in device's Configure dialog, over the views as its expanded panel would be.
+            if let Some((track, device)) = self.plugin_configure.as_ref()
+                && !self.settings_open
+                && !self.dialog_holds_actions()
+            {
+                plugin_configure_dialog::show(ui, inner, *track, device, &mut actions);
             }
             // Collect after the expanded canvas too: its waveform is a first-class drop target.
             self.sample_drops = ui

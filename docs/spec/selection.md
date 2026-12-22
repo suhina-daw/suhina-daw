@@ -3,7 +3,7 @@ description: The selection an open project carries - the selected track, the sel
 read_when: selected track, selected slot, selected clip, selected device, selection, track.select, slot.select, clip.select, device.select, project.selection, controller focus, mapping selected target, what the knobs control
 type: spec
 status: current
-last_verified: 2026-12-19
+last_verified: 2026-12-22
 covers:
   - crates/session/src/selection.rs
   - crates/session/src/commands/selection.rs
@@ -149,9 +149,9 @@ agent attached to the app may run them (the selection is project state, not sett
   the engine plays and the one the reading carries. The list is refreshed in the background as
   the panel's is, and a plug-in that is not running, or has not listed yet, shows the stored
   values. `device.pluginParams` is the fuller report for an agent or a command: it leaves out
-  hidden parameters only, while the generated panel also leaves out read-only and
-  non-increasing-range parameters and stops at `MAX_PARAMETERS`; a controller follows the
-  panel's filtered `params` and `dials`. `device.read { track, device }` answers one device's
+  hidden parameters only, while the generated panel also leaves out read-only,
+  non-increasing-range and project-hidden parameters (`device.setPluginParamShown`) and stops at
+  `MAX_PARAMETERS`; a controller follows the panel's filtered `params` and `dials`. `device.read { track, device }` answers one device's
   same entry, or nothing when the track or
   device has gone: a controller's Device Lock reads its device live while the selection moves
   elsewhere, and releases the lock when that reading becomes nothing. A track name several tracks

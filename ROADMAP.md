@@ -422,6 +422,13 @@ refused or suspended, never by losing its edits.
 
 - User presets can be deleted from the browser and the quick-add palette: a right-click offers **Delete**, which asks once and names the preset before moving the `.preset.suhina` file and the collected `.assets` folder beside it to the system Trash; the preset's pin, recent places and tags are forgotten, while stock presets, `.syx` banks and presets in added folders are left alone.
 
+- A plug-in's generated panel has **Configure**, a parameter manager in the plug-in manager's
+  style: a library sidebar and search, a table of every parameter its plug-in offers, and a
+  detail panel for the one picked, which its title row drags about the window. A parameter can
+  be hidden from the panel or shown again (the heading check box does it for every filtered
+  row at once), and each continuous one drawn as a native knob or a slider; the choices are
+  saved with the project, and a hidden parameter keeps its value and automation.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
@@ -587,8 +594,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - `suhina-cli mcp` serves them to agents over the Model Context Protocol, with file access
   only below granted roots ([`docs/mcp.md`](docs/mcp.md)).
 - `suhina-cli mcp --attach` lets an agent work on the projects open in the running app, once the
-  person turns it on in Settings and allows the connection: its edits show in the window at once
-  and undo with Ctrl+Z; starting a build that is running opens the project there as a tab
+  person turns it on in Settings and allows the connection (optionally remembering the decision
+  until the last project closes or is replaced, or Suhina quits): its edits show in the window at once and undo
+  with Ctrl+Z; starting a build that is running opens the project there as a tab
   ([ADR 0028](docs/decisions/0028-mcp-in-the-running-app.md)).
 - Edits and undo/redo are heard by a playing engine from its next audio block, without a gap:
   a new graph is swapped in at an exact frame and playing clips carry on; device parameters go

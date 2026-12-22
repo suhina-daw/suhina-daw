@@ -28,6 +28,7 @@ use crate::kit::widgets::{self, Action};
 
 mod clip_panel;
 mod clip_properties;
+mod configure;
 mod expanded;
 mod group_panel;
 mod lfo_panel;
@@ -38,6 +39,7 @@ mod parameters;
 
 pub use self::clip_panel::{find_tempo_key, tempo_candidates_key};
 use self::clip_properties::*;
+pub use self::configure::*;
 pub use self::expanded::*;
 use self::group_panel::*;
 pub(crate) use self::group_panel::{
@@ -1882,6 +1884,26 @@ fn device_panel(
         if response.clicked() {
             actions
                 .push(Action::new("view.araFloat", json!({"track": track.0, "device": device.index, "float": float})));
+        }
+    }
+    // A plug-in whose parameters its panel can list has Configure beside its name, left of
+    // Sidechain: the dialog chooses which parameters the panel shows.
+    if device.plugin.as_ref().is_some_and(PluginBox::can_configure) {
+        let font = theme::ui_font(theme::TEXT_TINY);
+        let width = widgets::text_width(ui, "Configure", font.clone()) + 6.0;
+        let button =
+            Rect::from_center_size(Pos2::new(kind_right - width / 2.0, header.center().y), Vec2::new(width, 12.0));
+        if button.left() >= name_left + 40.0 {
+            kind_right = button.left() - 4.0;
+            let label = format!("Configure {} parameters", device.name);
+            let response =
+                widgets::button_area(ui, button, Id::unique(("device-configure", track.0, &device.at)), &label)
+                    .on_hover_text(&label);
+            let ink = if response.hovered() { bright } else { dim };
+            widgets::text_in(painter, button, Align2::CENTER_CENTER, "Configure", font, ink);
+            if response.clicked() {
+                open_configure(ui.ctx(), track, device.at.clone(), device.id);
+            }
         }
     }
     // On the ARA tab the header shows the count, with the full list on hover and for readers.

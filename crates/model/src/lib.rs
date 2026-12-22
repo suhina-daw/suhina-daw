@@ -492,6 +492,15 @@ pub struct Device {
     /// set over the state it loads with. Parameters that are not listed keep their defaults (a
     /// plug-in's, what its state says).
     pub params: Vec<DeviceParam>,
+    /// The plug-in parameters its generated panel leaves out, by the plug-in's parameter id
+    /// (`device.setPluginParamShown`). A hidden parameter keeps its value and automation; only
+    /// the panel stops showing it. Empty for every device but a plug-in the user configured.
+    /// Kept sorted and without duplicates, as the file and setters write it.
+    pub hidden_params: Vec<u32>,
+    /// The plug-in parameters its generated panel draws as a knob instead of a slider, by the
+    /// plug-in's parameter id (`device.setPluginParamControl`). Empty: every one it draws as a
+    /// slider, a switch staying a switch. Kept sorted and without duplicates.
+    pub knob_params: Vec<u32>,
     /// The device's parameters over the arrangement, one lane per parameter (by the same id as
     /// in `params`), for plug-ins and built-in effects and instruments alike.
     pub automation: Vec<AutomationLane>,
@@ -587,6 +596,14 @@ impl TapPoint {
 
 /// Maximum persisted manual slice boundaries per source.
 pub const MAX_SAMPLE_SLICES: usize = 4096;
+
+/// How many parameter ids one device may keep out of its generated panel: as many as a plug-in
+/// may list (`MAX_PARAMS` in the plug-in protocol), so the parameter manager can hide every
+/// parameter it lists.
+pub const MAX_HIDDEN_PARAMS: usize = 1 << 16;
+
+/// How many of a device's parameters may be drawn as knobs instead of sliders: the same cap.
+pub const MAX_KNOB_PARAMS: usize = 1 << 16;
 
 /// Maximum parameters in a device's persisted controller-dial map.
 pub const MAX_PARAMETER_MAP: usize = 512;
@@ -1045,6 +1062,64 @@ impl Device {
             .find(|e| e.format == "suhina" && e.key == Self::PLUGIN_NAME)
             .and_then(|e| std::str::from_utf8(&e.data).ok())
             .unwrap_or(&self.name)
+    }
+
+    /// Whether the plug-in parameter `id` is left out of this device's generated panel
+    /// (`device.setPluginParamShown`). Its value and automation stay in the project.
+    pub fn hides_plugin_parameter(&self, id: u32) -> bool {
+        self.hidden_params.binary_search(&id).is_ok()
+    }
+
+    /// Leaves the plug-in parameter `id` out of this device's generated panel, or shows it again;
+    /// one undo step either way. A hidden parameter keeps its value and automation.
+    pub fn set_plugin_parameter_hidden(&mut self, id: u32, hidden: bool) -> Result<(), &'static str> {
+        match self.hidden_params.binary_search(&id) {
+            Ok(at) => {
+                if !hidden {
+                    self.hidden_params.remove(at);
+                }
+            }
+            Err(at) => {
+                if hidden {
+                    if self.hidden_params.len() >= MAX_HIDDEN_PARAMS {
+                        return Err("a device may hide at most 65536 parameters");
+                    }
+                    self.hidden_params.insert(at, id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows every parameter of this device's plug-in in its generated panel again.
+    pub fn show_all_plugin_parameters(&mut self) {
+        self.hidden_params.clear();
+    }
+
+    /// Whether the plug-in parameter `id` is drawn as a knob instead of a slider.
+    pub fn draws_plugin_parameter_as_knob(&self, id: u32) -> bool {
+        self.knob_params.binary_search(&id).is_ok()
+    }
+
+    /// Draws the plug-in parameter `id` as a knob, or as a slider again; the panel's look only,
+    /// one undo step. A switch stays a switch.
+    pub fn set_plugin_parameter_knob(&mut self, id: u32, knob: bool) -> Result<(), &'static str> {
+        match self.knob_params.binary_search(&id) {
+            Ok(at) => {
+                if !knob {
+                    self.knob_params.remove(at);
+                }
+            }
+            Err(at) => {
+                if knob {
+                    if self.knob_params.len() >= MAX_KNOB_PARAMS {
+                        return Err("a device may draw at most 65536 parameters as knobs");
+                    }
+                    self.knob_params.insert(at, id);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A sampler's source path, versioned independently of parameter values.
