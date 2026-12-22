@@ -422,6 +422,13 @@ refused or suspended, never by losing its edits.
 
 - User presets can be deleted from the browser and the quick-add palette: a right-click offers **Delete**, which asks once and names the preset before moving the `.preset.suhina` file and the collected `.assets` folder beside it to the system Trash; the preset's pin, recent places and tags are forgotten, while stock presets, `.syx` banks and presets in added folders are left alone.
 
+- A plug-in's generated panel has **Configure**, a parameter manager in the plug-in manager's
+  style: a library sidebar and search, a table of every parameter its plug-in offers, and a
+  detail panel for the one picked, which its title row drags about the window. A parameter can
+  be hidden from the panel or shown again (the heading check box does it for every filtered
+  row at once), and each continuous one drawn as a native knob or a slider; the choices are
+  saved with the project, and a hidden parameter keeps its value and automation.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
