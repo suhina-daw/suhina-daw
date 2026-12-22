@@ -161,7 +161,7 @@ const MAX_FILES: usize = 10_000;
 /// Bytes of a scanner's output read, at most.
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 /// The saved catalog's format. A catalog saved in another one is dropped and everything is read
-/// again, except one saved in 2 to 5, which is read (2: plug-ins list what they replace; 3: entries
+/// again, except one saved in 2 to 6, which is read (2: plug-ins list what they replace; 3: entries
 /// keep when they were last read, and a file that holds no plug-ins is kept as such; 4: a VST3
 /// plug-in says whether it supports ARA, so the VST3 files of an older catalog are read again;
 /// 5: ambiguous ARA marks from 4 are cleared and those VST3 files are read again; 6: incompatible
@@ -1242,7 +1242,7 @@ impl Catalog {
     /// were last read is not known, and its "holds no plug-ins" failures are
     /// [`Scanned::NoPlugins`]. In one saved before version 4 the VST3 files that hold plug-ins
     /// count as changed, so the next scan reads them again and learns which support ARA. In one
-    /// saved before version 5 the incompatible VST3 files count as changed, so the next scan
+    /// saved before version 6 the incompatible VST3 files count as changed, so the next scan
     /// reads them again and settles them with the current Linux bundle folder.
     pub fn from_json(text: &str) -> Self {
         let Ok(value) = serde_json::from_str::<Value>(text) else { return Self::default() };
