@@ -7,7 +7,6 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::json;
 use suhina_engine::{AudioData, AudioPool, Renderer};
@@ -17,7 +16,6 @@ use suhina_session::{Player, PluginEnv, Session};
 
 const SR: u32 = 48_000;
 const DELAY: u32 = 3000;
-const PATIENT: Duration = Duration::from_secs(20);
 
 /// The project and its decoded clip audio: one audio clip of `length` beats through a clip host
 /// whose saved settings make it delay by `DELAY` frames.
@@ -90,17 +88,9 @@ fn start(project: Project, audio: AudioPool) -> (Session, Renderer, PathBuf) {
     session.save(&dir.join("song.suhina"), false).unwrap();
     session.attach_player(Player::new(renderer.controller(), None));
     session.rack_mut().set_env(env());
-    session.sync_plugins();
-    let deadline = std::time::Instant::now() + PATIENT;
-    loop {
-        session.sync_plugins();
-        let status = session.plugin_report(TrackId(1), 0).map(|r| r.status);
-        if status == Some(suhina_session::PluginStatus::Running) {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "the test plug-in did not start: {status:?}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let notices = session.wait_for_plugins();
+    let status = session.plugin_report(TrackId(1), 0).map(|r| r.status);
+    assert_eq!(status, Some(suhina_session::PluginStatus::Running), "the test plug-in did not start: {notices:?}");
     (session, renderer, dir)
 }
 

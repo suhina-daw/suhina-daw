@@ -155,10 +155,10 @@ fn settling_latency_stops_when_cancelled_during_an_unanswered_ping() {
     let mut calls = 0;
     let settled = plugin.settle_latency_while(|| {
         calls += 1;
-        calls >= 3
+        calls >= 20
     });
     assert_eq!(settled, None);
-    assert!(calls >= 3, "the wait was not polled while the host did not answer: {calls}");
+    assert!(calls >= 20, "the wait was not polled while the host did not answer: {calls}");
 }
 
 /// Runs a real CLAP file through the host when `SUHINA_TEST_CLAP` names one

@@ -502,6 +502,19 @@ fn lock_until<T>(mutex: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, T
     }
 }
 
+/// `mutex`, waiting for it until `cancelled` holds, giving up after that.
+fn lock_while<T>(mutex: &Mutex<T>, mut cancelled: impl FnMut() -> bool) -> Option<MutexGuard<'_, T>> {
+    loop {
+        if cancelled() {
+            return None;
+        }
+        if let Some(guard) = try_lock(mutex) {
+            return (!cancelled()).then_some(guard);
+        }
+        thread::sleep(CANCEL_POLL);
+    }
+}
+
 /// `mutex` if nobody holds it now.
 fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     match mutex.try_lock() {
@@ -943,6 +956,9 @@ impl Group {
         mut cancelled: Option<&mut dyn FnMut() -> bool>,
     ) -> Result<Message, PluginError> {
         let watch = cancelled.is_some();
+        if cancelled.as_deref_mut().is_some_and(|c| c()) {
+            return Err(PluginError::Protocol("cancelled".into()));
+        }
         let process = self.process.as_mut().ok_or_else(|| PluginError::Protocol("the host is not running".into()))?;
         process.send(message)?;
         let deadline = Instant::now() + timeout;
@@ -1267,10 +1283,10 @@ impl Plugin {
     /// that can be stopped. `None` then also leaves the last known latency in [`Plugin::latency`].
     pub fn settle_latency_while(&mut self, mut cancelled: impl FnMut() -> bool) -> Option<u32> {
         for _ in 0..SETTLE_ROUNDS {
+            let mut group = lock_while(&self.group, &mut cancelled)?;
             if cancelled() {
                 return None;
             }
-            let mut group = lock(&self.group);
             if group.generation != self.generation || !group.ping_while(self.launch.timeout, &mut cancelled) {
                 return None;
             }
