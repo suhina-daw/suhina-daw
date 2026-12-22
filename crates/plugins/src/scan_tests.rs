@@ -365,6 +365,41 @@ fn the_catalog_keeps_ara_and_reads_older_vst3_entries_again() {
     assert!(Catalog::from_json(r#"{ "version": 9, "entries": [] }"#).entries().is_empty());
 }
 
+#[test]
+fn an_older_catalog_reads_incompatible_vst3_entries_again() {
+    let dir = std::env::temp_dir().join(format!("suhina-scan-incompatible-vst3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bundle = dir.join("Synth.vst3");
+    let resources = bundle.join("Contents").join("Resources");
+    std::fs::create_dir_all(&resources).unwrap();
+    std::fs::write(
+        resources.join("moduleinfo.json"),
+        r#"{ "Classes": [ { "CID": "ABCDEF019182FAEB49746D78426E6477", "Category": "Audio Module Class",
+            "Name": "Synth", "Vendor": "Maker", "Version": "1" } ] }"#,
+    )
+    .unwrap();
+    let (modified, size) = stamp(&bundle).unwrap();
+    let old = json!({
+        "version": 5,
+        "entries": [
+            { "path": bundle.display().to_string(), "modified": modified, "size": size, "tried": 5,
+              "incompatible": "built for x86_64 only; Suhina runs on arm64" },
+            { "path": "/clap/Old.clap", "modified": 7, "size": 9, "tried": 5,
+              "incompatible": "built for x86_64 only; Suhina runs on arm64" },
+        ],
+    });
+    let mut catalog = Catalog::from_json(&old.to_string());
+    assert_eq!(catalog.entries()[0].modified, 0);
+    assert_eq!(catalog.entries()[1].modified, 7, "a CLAP file's cached result is kept");
+    let host = dir.join(format!("suhina-plugin-host{}", std::env::consts::EXE_SUFFIX));
+    let report = catalog.scan_folders(&host, &[(dir.clone(), FolderFormat::Any)], Duration::from_secs(5));
+    assert_eq!((report.read.as_slice(), report.unchanged), (std::slice::from_ref(&bundle), 0));
+    assert_eq!(catalog.plugins().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Synth"]);
+    assert_eq!(catalog.incompatible().count(), 0);
+    assert_eq!(Catalog::from_json(&catalog.to_json()), catalog);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Inside the Flatpak, the computer's plug-in folders are read from under /run/host.
 #[test]
 fn the_flatpak_reads_the_computers_plug_in_folders_under_run_host() {
