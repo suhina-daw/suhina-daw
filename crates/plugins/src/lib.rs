@@ -96,6 +96,8 @@ fn check_sample_rate(sample_rate: f64) -> Result<(), PluginError> {
 
 /// Most times [`Plugin::settle_latency`] asks a host whose plug-in keeps reporting new latencies.
 const SETTLE_ROUNDS: usize = 8;
+/// How long a cancellable wait checks the cancellation before going back to waiting.
+const CANCEL_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Debug)]
 pub enum PluginError {
@@ -927,13 +929,31 @@ impl Group {
         timeout: Duration,
         wanted: impl Fn(&Message) -> bool,
     ) -> Result<Message, PluginError> {
+        self.request_while(instance, message, what, timeout, wanted, None)
+    }
+
+    /// [`Self::request`] as `cancelled` says to stop waiting for the answer.
+    fn request_while(
+        &mut self,
+        instance: Option<u32>,
+        message: &Message,
+        what: &'static str,
+        timeout: Duration,
+        wanted: impl Fn(&Message) -> bool,
+        mut cancelled: Option<&mut dyn FnMut() -> bool>,
+    ) -> Result<Message, PluginError> {
+        let watch = cancelled.is_some();
         let process = self.process.as_mut().ok_or_else(|| PluginError::Protocol("the host is not running".into()))?;
         process.send(message)?;
         let deadline = Instant::now() + timeout;
         loop {
+            if cancelled.as_deref_mut().is_some_and(|c| c()) {
+                return Err(PluginError::Protocol("cancelled".into()));
+            }
             let left = deadline.saturating_duration_since(Instant::now());
+            let wait = if watch { left.min(CANCEL_POLL) } else { left };
             let received = match &self.process {
-                Some(process) => process.replies.recv_timeout(left),
+                Some(process) => process.replies.recv_timeout(wait),
                 None => Err(RecvTimeoutError::Disconnected),
             };
             match received {
@@ -942,6 +962,7 @@ impl Group {
                 }
                 Ok(message) if wanted(&message) => return Ok(message),
                 Ok(other) => self.note(&other),
+                Err(RecvTimeoutError::Timeout) if watch && Instant::now() < deadline => continue,
                 Err(RecvTimeoutError::Timeout) => return Err(PluginError::Timeout(what)),
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(PluginError::Protocol("the host closed the control connection".into()));
@@ -955,6 +976,21 @@ impl Group {
         self.next_ping += 1;
         let id = self.next_ping;
         self.request(None, &Message::Ping { id }, "ping", timeout, |m| *m == Message::Pong { id }).is_ok()
+    }
+
+    /// [`Self::ping`], giving up while `cancelled` holds.
+    fn ping_while(&mut self, timeout: Duration, cancelled: &mut dyn FnMut() -> bool) -> bool {
+        self.next_ping += 1;
+        let id = self.next_ping;
+        self.request_while(
+            None,
+            &Message::Ping { id },
+            "ping",
+            timeout,
+            |m| *m == Message::Pong { id },
+            Some(cancelled),
+        )
+        .is_ok()
     }
 
     /// Loads `instance` as `launch` says into the group's process, starting one if none runs.
@@ -1224,9 +1260,18 @@ impl Plugin {
     /// answer, went away, or still had news after the last round. [`Plugin::latency`] is then
     /// the last one known, which may be lower than the plug-in's.
     pub fn settle_latency(&mut self) -> Option<u32> {
+        self.settle_latency_while(|| false)
+    }
+
+    /// [`Plugin::settle_latency`], giving up while `cancelled` holds, as for a render worker
+    /// that can be stopped. `None` then also leaves the last known latency in [`Plugin::latency`].
+    pub fn settle_latency_while(&mut self, mut cancelled: impl FnMut() -> bool) -> Option<u32> {
         for _ in 0..SETTLE_ROUNDS {
+            if cancelled() {
+                return None;
+            }
             let mut group = lock(&self.group);
-            if group.generation != self.generation || !group.ping(self.launch.timeout) {
+            if group.generation != self.generation || !group.ping_while(self.launch.timeout, &mut cancelled) {
                 return None;
             }
             match group.take_latency(self.instance) {

@@ -181,10 +181,12 @@ messages and reports the latency before it answers the next one. So the render g
 its settings, asks its host once more, and plans with the latency known when the answer comes; a
 new one is asked about again, at most eight times. Nothing waits for a length of time. When the
 host does not answer, or still has news after the eighth time, the render plans with the last
-latency known and says so in its notices: the file may start late. A latency over two seconds is
-refused, as on a project's render. A latency
-that a plug-in changes later, while the render runs, is not followed: by an automation lane, say,
-or by a parameter value of the project that its saved settings do not hold, which reaches it with
+latency known and says so in its notices: the file may start late. The render commits to that
+one settled latency: the frame count, the skip at the start and the transport events of an ARA
+stage all use the same value, so the stage is not planned for one latency and rendered with
+another. A latency over two seconds is refused, as on a project's render. A latency that a
+plug-in changes later, while the render runs, is not followed: by an automation lane, say, or
+by a parameter value of the project that its saved settings do not hold, which reaches it with
 the first block.
 
 The latency a render drops from its start is the whole delay up to the output: what every track is

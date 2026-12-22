@@ -881,3 +881,43 @@ fn a_plug_in_render_takes_the_latency_its_settings_bring_and_refuses_one_too_lon
     let absurd = render(1e20, 0, usize::MAX);
     assert!(absurd.is_err(), "a sample rate over the limit is refused");
 }
+
+/// A render plan settles the plug-in's latency once and uses it for the total frame count, and
+/// refuses a clip at the hour limit once its latency is added before any stage is planned.
+#[test]
+fn a_render_plan_uses_the_settled_latency_and_keeps_the_hour_limit() {
+    let launch = || suhina_plugins::Launch {
+        host: env_of("test:clap-delay").host.clone(),
+        plugin: "test:clap-delay".into(),
+        channels: 2,
+        max_frames: suhina_plugins::offline::BLOCK_FRAMES,
+        sample_rate: 1000.0,
+        timeout: PATIENT,
+        group: None,
+        ara: None,
+    };
+    let state = |delay: u32| suhina_plugins::SavedState { data: delay.to_le_bytes().to_vec(), controller: None };
+    let (mut plugin, mut audio) = suhina_plugins::Plugin::start(launch()).unwrap();
+    plugin.load_state(state(100)).unwrap();
+    let input: Vec<f32> = (0..64).flat_map(|i| [i as f32 / 64.0; 2]).collect();
+    let plan = suhina_plugins::offline::plan_render(&mut plugin, 64, 0, suhina_plugins::offline::BLOCK_FRAMES).unwrap();
+    assert_eq!((plan.latency(), plan.total_frames()), (100, 164));
+    let rendered =
+        suhina_plugins::offline::render_cancellable(&mut plugin, &mut audio, &input, &[], plan, |_| true).unwrap();
+    assert_eq!(rendered.latency, 100);
+    assert_eq!(rendered.samples, input, "the planned latency is the one skipped");
+    // One hour at 1000 Hz is 3,600,000 frames: with 100 frames of latency the plan is over it,
+    // while the same length with no latency fits.
+    let refused =
+        suhina_plugins::offline::plan_render(&mut plugin, 3_600_000, 0, suhina_plugins::offline::BLOCK_FRAMES);
+    assert!(
+        matches!(&refused, Err(e) if e.to_string().contains("the render would be 3600100 frames")
+            && e.to_string().contains("the limit is 3600000 frames")),
+        "{:?}",
+        refused.err()
+    );
+    let (mut plain, _audio) = suhina_plugins::Plugin::start(launch()).unwrap();
+    let plan =
+        suhina_plugins::offline::plan_render(&mut plain, 3_600_000, 0, suhina_plugins::offline::BLOCK_FRAMES).unwrap();
+    assert_eq!(plan.total_frames(), 3_600_000);
+}

@@ -145,6 +145,22 @@ fn clap_files_that_are_missing_or_not_plugins_are_errors() {
     assert!(matches!(&error, Some(PluginError::Host(_))), "{error:?}");
 }
 
+/// A settling wait whose host stops answering gives up when the caller cancels, rather than
+/// waiting out the launch timeout.
+#[test]
+fn settling_latency_stops_when_cancelled_during_an_unanswered_ping() {
+    let launch = Launch { timeout: Duration::from_secs(60), ..launch("test:clap-delay") };
+    let (mut plugin, _audio) = Plugin::start(launch).unwrap();
+    plugin.load_state(u32::MAX.to_le_bytes().to_vec()).unwrap();
+    let mut calls = 0;
+    let settled = plugin.settle_latency_while(|| {
+        calls += 1;
+        calls >= 3
+    });
+    assert_eq!(settled, None);
+    assert!(calls >= 3, "the wait was not polled while the host did not answer: {calls}");
+}
+
 /// Runs a real CLAP file through the host when `SUHINA_TEST_CLAP` names one
 /// (`path/to/plugin.clap`, optionally `#plugin.id`); skipped otherwise.
 #[test]

@@ -39,10 +39,8 @@ pub(crate) struct Graph {
     /// Every track's bus and the gains its sources are mixed at (muted tracks at zero), so
     /// sounding voices follow an edit to their track's mix.
     pub(crate) routes: Vec<(TrackId, u32, (f32, f32))>,
-    /// Latency compensation: the most delay any chain adds, in frames, and the delay of
-    /// everything that does not go through a chain (each chain delays itself up to it).
-    pub(crate) track_latency: u32,
-    /// How late the sound is at the output: `track_latency`, then the main channel's own devices.
+    /// How late the sound is at the output, in frames: the most delay any chain adds, which
+    /// latency compensation brings every track to, and then the main channel's own devices.
     pub(crate) latency: u32,
     pub(crate) direct_delay: Delay,
     /// Every track's block of sound, for its level meter.
@@ -406,7 +404,6 @@ impl Graph {
             levels,
             chains,
             capture,
-            track_latency: latency,
             latency: output_latency,
             direct_delay: Delay::new(latency as usize),
             main_fader: main_fader(project, source),
