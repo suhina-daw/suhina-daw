@@ -5,6 +5,16 @@
 
 use super::*;
 
+/// The remembered dialog settings for a project, and whether they still come back after its
+/// export finishes. Another project opening Export while the job runs keeps them to show the
+/// running job, but clears this so they are not restored once it finishes.
+#[derive(Debug, Clone)]
+pub(super) struct RememberedExport {
+    pub(super) project: ProjectId,
+    pub(super) form: ExportDialog,
+    pub(super) restore_after_finish: bool,
+}
+
 impl App {
     /// File › Export…: the dialog filled with the project's own name and folder, a .wav beside
     /// its .suhina file.
@@ -19,11 +29,28 @@ impl App {
             return;
         }
         let running = self.export.is_some() || self.export_gather.is_some();
-        let saved =
-            self.export_form.as_ref().and_then(|(project, form)| (*project == id || running).then(|| form.clone()));
-        // Another project opened Export: show a running job's settings now if there is one, but
-        // do not restore them for its project after it finishes.
-        if self.export_form.as_ref().is_some_and(|(project, _)| *project != id) {
+        let saved = match self.export_form.as_ref() {
+            Some(remembered) if remembered.project == id && (remembered.restore_after_finish || running) => {
+                Some(remembered.form.clone())
+            }
+            Some(remembered) if running => Some(remembered.form.clone()),
+            Some(_) => None,
+            None => None,
+        };
+        // Another project opening Export keeps the running job's form to show it now, but not
+        // to restore once the job finishes. A form that is not restorable is dropped when the
+        // job is no longer running.
+        if running {
+            if let Some(remembered) = self.export_form.as_mut()
+                && remembered.project != id
+            {
+                remembered.restore_after_finish = false;
+            }
+        } else if self
+            .export_form
+            .as_ref()
+            .is_some_and(|remembered| remembered.project != id || !remembered.restore_after_finish)
+        {
             self.export_form = None;
         }
         let mut export = match saved {
@@ -39,9 +66,16 @@ impl App {
         self.export_dialog = Some(export);
     }
 
+    /// A new export remembers its dialog settings for the project, restorable after it finishes.
+    pub(super) fn remember_new_export_dialog(&mut self, state: ExportDialog) {
+        if let Some(project) = self.projects.active() {
+            self.export_form = Some(RememberedExport { project, form: state, restore_after_finish: true });
+        }
+    }
+
     /// Hides the dialog for an export continuing in the background, keeping its settings with
     /// the project that owns the job so File › Export… remembers them while it runs and after it
-    /// finishes. Also called when a new export or Cancel stores the dialog's latest settings.
+    /// finishes. A form another project already marked non-restorable stays that way.
     pub(super) fn remember_export_dialog(&mut self, state: ExportDialog) {
         let project = self
             .export_project
@@ -49,11 +83,15 @@ impl App {
             .map(|(id, _)| *id)
             .or_else(|| self.export_gather.as_ref().map(|(id, ..)| *id))
             .or_else(|| self.projects.active());
-        if let Some(project) = project
-            && self.projects.active() == Some(project)
-        {
-            self.export_form = Some((project, state));
+        let Some(project) = project else { return };
+        if self.projects.active() != Some(project) {
+            return;
         }
+        let restore_after_finish = match &self.export_form {
+            Some(remembered) if remembered.project == project => remembered.restore_after_finish,
+            _ => true,
+        };
+        self.export_form = Some(RememberedExport { project, form: state, restore_after_finish });
     }
 
     /// Keeps an open export dialog in step with the running export: busy while its worker or

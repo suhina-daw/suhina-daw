@@ -1,6 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::exports::RememberedExport;
 use super::*;
 
 /// A project tab keeps its picked devices and its piano-roll selection; another project's tab
@@ -1661,7 +1662,7 @@ fn cancelling_a_rendering_export_asks_its_worker_to_stop_and_reports_it() {
     app.export_project = Some((id, name));
     let mut form = ExportDialog::new("/mixes/cancel.ogg".into());
     form.format = 3;
-    app.export_form = Some((id, form));
+    app.export_form = Some(RememberedExport { project: id, form, restore_after_finish: true });
     app.open_export();
     assert!(app.export_dialog.as_ref().is_some_and(|dialog| dialog.busy), "the reopened dialog shows the export");
     assert_eq!(app.export_dialog.as_ref().unwrap().path, "/mixes/cancel.ogg");
@@ -1732,14 +1733,14 @@ fn a_new_export_remembers_its_settings_until_cancel_reverts_to_defaults() {
     let id = app.projects.active().unwrap();
     let mut form = ExportDialog::new("/mixes/Old.ogg".into());
     form.format = 3;
-    app.export_form = Some((id, form));
+    app.export_form = Some(RememberedExport { project: id, form, restore_after_finish: true });
     app.open_export();
     let dialog = app.export_dialog.as_mut().unwrap();
     assert_eq!(dialog.format, 3, "the old remembered form opens");
     dialog.format = 1; // WAV
     dialog.path = "/mixes/cancel.wav".into();
     let state = dialog.clone();
-    app.remember_export_dialog(state);
+    app.remember_new_export_dialog(state);
 
     let job = ExportJob {
         path: "/mixes/cancel.wav".into(),
@@ -1753,7 +1754,7 @@ fn a_new_export_remembers_its_settings_until_cancel_reverts_to_defaults() {
     };
     app.start_export(job);
     assert!(
-        matches!(&app.export_form, Some((project, saved)) if *project == id && saved.format == 1 && saved.path == "/mixes/cancel.wav"),
+        matches!(&app.export_form, Some(remembered) if remembered.project == id && remembered.form.format == 1 && remembered.form.path == "/mixes/cancel.wav"),
         "a new export keeps its own settings: {:?}",
         app.export_form
     );
@@ -1788,7 +1789,7 @@ fn another_projects_export_dialog_starts_fresh() {
     let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
     let mut form = ExportDialog::new("/mixes/First.ogg".into());
     form.format = 3;
-    app.export_form = Some((first, form));
+    app.export_form = Some(RememberedExport { project: first, form, restore_after_finish: true });
     let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
     assert_ne!(first, second, "the second project is active");
     app.open_export();
@@ -1798,10 +1799,10 @@ fn another_projects_export_dialog_starts_fresh() {
     assert!(app.export_form.is_none(), "the first project's remembered dialog is dropped");
 }
 
-/// Another project opening Export while a backgrounded job runs shows that job's settings, but
-/// does not restore them for its project after the job finishes.
+/// Another project opening Export while a backgrounded job runs keeps the running form to show
+/// that job, but does not restore it for its project after the job finishes.
 #[test]
-fn another_projects_export_during_a_running_export_drops_the_remembered_form() {
+fn another_projects_export_during_a_running_export_drops_restoration_but_keeps_the_form() {
     let mut app = App::new();
     let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
     let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
@@ -1815,7 +1816,7 @@ fn another_projects_export_during_a_running_export_drops_the_remembered_form() {
     let mut form = ExportDialog::new("/mixes/First.ogg".into());
     form.format = 3;
     form.busy = true;
-    app.export_form = Some((first, form));
+    app.export_form = Some(RememberedExport { project: first, form, restore_after_finish: true });
 
     app.projects.switch(second).unwrap();
     app.open_export();
@@ -1823,10 +1824,20 @@ fn another_projects_export_during_a_running_export_drops_the_remembered_form() {
     assert!(running.busy);
     assert_eq!(running.format, 3, "the other project still shows the running job's settings");
 
-    // Backgrounding from the second project must not remember the first project's form again.
+    // Backgrounding from the second project does not overwrite or restore the first's form.
     let dialog = app.export_dialog.take().unwrap();
     app.remember_export_dialog(dialog);
-    assert!(app.export_form.is_none());
+    assert!(
+        matches!(&app.export_form, Some(remembered) if remembered.project == first && !remembered.restore_after_finish),
+        "the running form is kept but marked non-restorable"
+    );
+
+    // Opening Export again while it still runs keeps showing that job's settings.
+    app.open_export();
+    let again = app.export_dialog.as_ref().unwrap();
+    assert!(again.busy);
+    assert_eq!(again.format, 3);
+    assert_eq!(again.path, "/mixes/First.ogg");
 
     done.send(Ok(json!({ "path": "/mixes/First.ogg", "warnings": [] }))).unwrap();
     let ctx = egui::Context::default();
@@ -1834,7 +1845,7 @@ fn another_projects_export_during_a_running_export_drops_the_remembered_form() {
     app.projects.switch(first).unwrap();
     app.open_export();
     let reopened = app.export_dialog.as_ref().unwrap();
-    assert_eq!(reopened.format, 0, "the first project's dialog starts fresh");
+    assert_eq!(reopened.format, 0, "the first project's dialog starts fresh after finishing");
     assert!(reopened.path.ends_with(".wav"), "{}", reopened.path);
 }
 

@@ -791,10 +791,10 @@ pub struct App {
     save_prompt: Option<SavePrompt>,
     /// The export dialog (File › Export…) while it shows.
     export_dialog: Option<ExportDialog>,
-    /// The last dialog settings of an export in this project, so File › Export… remembers its
-    /// file, format and options through backgrounding, Cancelling and completion. Cleared when
-    /// another project opens Export.
-    export_form: Option<(ProjectId, ExportDialog)>,
+    /// The last dialog settings of an export in this project, with whether they still come back
+    /// after its job finishes. Cancel clears them; another project opening Export keeps them
+    /// only to show a running job while it runs.
+    export_form: Option<exports::RememberedExport>,
     /// A Faust device's source editor while it shows.
     source_editor: Option<source_editor::SourceEditor>,
     /// The track a Faust device is being added to while the file picker is open.
@@ -2883,7 +2883,7 @@ impl App {
                 // and a failure keeps it with its settings. Its settings are remembered for the
                 // project so reopening Export shows them again.
                 Some(ExportChoice::Export(job)) => {
-                    self.remember_export_dialog(state.clone());
+                    self.remember_new_export_dialog(state.clone());
                     self.export_dialog = Some(state);
                     self.start_export(job);
                 }
