@@ -846,6 +846,13 @@ every continuous parameter as a slider, so its panel shows every parameter its p
 parameter the plug-in itself marks hidden or read-only never appears, whether it is in
 `hidden_params` or not.
 
+`hidden_params` and `knob_params` each hold at most 65,536 ids — as many parameters as a plug-in
+may list (`MAX_PARAMS` in the plug-in protocol) — so the heading check box hides or shows every
+matching row in one undo step and every listed parameter can be drawn as a knob. An id the
+plug-in no longer lists stays in its list, unused, and counts toward the cap: the parameter
+manager notes the limit in its status line when `hidden_params` is full, and a command that
+would add another id is refused with the window's error status.
+
 ## Plug-ins inside device groups
 
 A plug-in inside a group still runs out of

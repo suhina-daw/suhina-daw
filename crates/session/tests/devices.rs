@@ -1722,6 +1722,39 @@ fn plug_in_parameters_are_hidden_and_shown_in_bulk() {
     }
 }
 
+/// Hiding and showing more than the old 4096-parameter cap works in one command and one undo
+/// step, since a plug-in may list up to the protocol's 65,536 parameters (#1829).
+#[test]
+fn plug_in_parameters_hide_and_show_in_bulk_past_4096() {
+    let mut project = project_built();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    let mut session = Session::new(suhina_test_support::with_ids(project));
+    let ids: Vec<String> = (1..=4417).map(|id| id.to_string()).collect();
+    let ids_text: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let hidden = |s: &Session| s.project().channels[0].devices[0].hidden_params.clone();
+    let out = run(
+        &mut session,
+        "device.setPluginParamsShown",
+        json!({ "track": 1, "device": 0, "params": ids_text, "shown": false }),
+    )
+    .unwrap();
+    assert_eq!(out["params"].as_array().map(Vec::len), Some(4417), "every id is accepted");
+    let stored = hidden(&session);
+    assert_eq!(stored.len(), 4417);
+    assert_eq!((stored.first(), stored.last()), (Some(&1), Some(&4417)));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert!(hidden(&session).is_empty(), "one undo step for all of them");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(hidden(&session).len(), 4417);
+    run(
+        &mut session,
+        "device.setPluginParamsShown",
+        json!({ "track": 1, "device": 0, "params": ids_text, "shown": true }),
+    )
+    .unwrap();
+    assert!(hidden(&session).is_empty(), "shown again together");
+}
+
 /// `device.setPluginParamControl`: a plug-in parameter is drawn as a knob or a slider again, one
 /// undo step, and a built-in or an unknown control is refused.
 #[test]

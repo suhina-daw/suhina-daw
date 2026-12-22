@@ -1086,7 +1086,7 @@ pub(super) fn device_box(
         .and_then(Option::as_ref)
         .filter(|r| r.status == PluginStatus::Running)
         .and_then(|r| r.params.as_deref());
-    let graph = listed.map(|list| plugin_graph(d, list, &d.hidden_params));
+    let graph = listed.map(|list| plugin_graph(d, list));
     let configure = configured.as_ref().is_some_and(|(track, at)| *track == id && *at == DeviceAt(path.to_vec()));
     let (map_candidates, mapped_dials, map_configs, map_active) = match &d.kind {
         DeviceKind::Builtin(id) if suhina_device_registry::parameter_map_supported(id) => {
@@ -1274,9 +1274,9 @@ fn plugin_parameters(d: &suhina_engine::model::Device, list: &[suhina_plugins::P
 }
 
 /// A plug-in's generated panel as a graph: the first [`suhina_device_sdk::MAX_PARAMETERS`]
-/// parameters it lists that the panel can show, less the ids `hidden`. Only these are built, so
-/// a plug-in that lists thousands costs its panel only what it draws.
-fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo], hidden: &[u32]) -> GraphBox {
+/// parameters it lists that the panel can show, less the ids its project leaves out. Only these
+/// are built, so a plug-in that lists thousands costs its panel only what it draws.
+fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo]) -> GraphBox {
     GraphBox {
         canvas: None,
         expanded: None,
@@ -1285,7 +1285,7 @@ fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamI
         nodes: vec![],
         parameters: list
             .iter()
-            .filter(|p| can_show_plugin_parameter(p) && !hidden.contains(&p.id))
+            .filter(|p| can_show_plugin_parameter(p) && !d.hides_plugin_parameter(p.id))
             .take(suhina_device_sdk::MAX_PARAMETERS)
             .map(|p| graph_parameter(d, p))
             .collect(),

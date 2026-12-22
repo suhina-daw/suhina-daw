@@ -615,11 +615,17 @@ fn draw(
         ));
     }
     if let Some(want) = bulk.take() {
-        let params: Vec<&str> = matching.iter().map(|p| p.id.as_str()).collect();
-        actions.push(Action::new(
-            "device.setPluginParamsShown",
-            json!({ "track": track.0, "device": device.at.value(), "params": params, "shown": want }),
-        ));
+        // Only rows whose state changes go to the command: a large plug-in can list more
+        // parameters than a command should carry when one is hidden and the heading box shows it
+        // again.
+        let params: Vec<&str> =
+            matching.iter().filter(|p| is_hidden(&hidden_ids, p) == want).map(|p| p.id.as_str()).collect();
+        if !params.is_empty() {
+            actions.push(Action::new(
+                "device.setPluginParamsShown",
+                json!({ "track": track.0, "device": device.at.value(), "params": params, "shown": want }),
+            ));
+        }
     }
 
     if let Some(rect) = parts.detail {
@@ -641,7 +647,14 @@ fn draw(
         ));
     }
 
-    draw_status(&painter, parts.status, total, shown, hidden);
+    draw_status(
+        &painter,
+        parts.status,
+        total,
+        shown,
+        hidden,
+        plugin.hidden.len() >= suhina_engine::model::MAX_HIDDEN_PARAMS,
+    );
     let done_label = format!("Close the parameters of {}", device.name);
     let buttons = {
         let mut buttons = Vec::new();
@@ -703,15 +716,24 @@ fn draw_header(ui: &Ui, painter: &egui::Painter, rect: Rect, all_shown: bool, an
     bulk
 }
 
-fn draw_status(painter: &egui::Painter, rect: Rect, total: usize, shown: usize, hidden: usize) {
+fn draw_status(painter: &egui::Painter, rect: Rect, total: usize, shown: usize, hidden: usize, at_limit: bool) {
     let rect = rect.shrink2(Vec2::new(PAD * 2.0, 0.0));
     let small = theme::ui_font(theme::TEXT_SMALL);
     let left = format!("{total} parameters · {shown} shown · {hidden} hidden");
     widgets::text_in(painter, rect, Align2::LEFT_CENTER, &left, small.clone(), ink().secondary);
-    let note = "Changes save with the project";
+    let note = status_note(at_limit);
     widgets::text_in(painter, rect, Align2::RIGHT_CENTER, note, small.clone(), ink().secondary);
     let width = painter.layout_no_wrap(note.to_string(), small, ink().secondary).size().x;
-    painter.circle_filled(Pos2::new(rect.right() - width - 10.0, rect.center().y), 3.5, ink().ok);
+    let dot = if at_limit { ink().hint } else { ink().ok };
+    painter.circle_filled(Pos2::new(rect.right() - width - 10.0, rect.center().y), 3.5, dot);
+}
+
+fn status_note(at_limit: bool) -> &'static str {
+    if at_limit {
+        "Hidden-parameter limit reached; show one again to hide another"
+    } else {
+        "Changes save with the project"
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

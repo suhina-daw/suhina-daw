@@ -30,6 +30,11 @@ fn param(id: u32, name: &str) -> suhina_plugins::ParamInfo {
 
 /// A running plug-in on the demo project's first track, with a Mix and a Drive parameter.
 fn device(hidden: Vec<u32>) -> (TrackId, DeviceBox) {
+    device_with_params(hidden, vec![param(1, "Mix"), param(2, "Drive")])
+}
+
+/// A running plug-in on the demo project's first track with the given listed parameters.
+fn device_with_params(hidden: Vec<u32>, params: Vec<suhina_plugins::ParamInfo>) -> (TrackId, DeviceBox) {
     let mut project = crate::demo::demo_project();
     let mut verb = Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() });
     verb.hidden_params = hidden;
@@ -54,7 +59,7 @@ fn device(hidden: Vec<u32>) -> (TrackId, DeviceBox) {
         state_refused: None,
         ara: false,
         can_edit_clips: false,
-        params: Some(vec![param(1, "Mix"), param(2, "Drive")].into()),
+        params: Some(params.into()),
     };
     let Detail::Devices(chain) = build_with_configured(
         &project,
@@ -175,6 +180,37 @@ fn the_header_check_box_hides_every_filtered_parameter() {
         action.map(|a| a.params.clone()),
         Some(json!({ "track": track.0, "device": 0, "params": ["1", "2"], "shown": false }))
     );
+}
+
+/// The heading check box handles a plug-in with more than 4096 listed parameters: hiding all
+/// sends every shown id in one command, and showing again after one was hidden sends only the
+/// hidden id, not the whole catalogue (#1829).
+#[test]
+fn the_header_check_box_handles_more_than_4096_parameters() {
+    let parameters = || (1..=4417).map(|id| param(id, &format!("Parameter {id}"))).collect::<Vec<_>>();
+    for (hidden, label, shown, expected) in [
+        (Vec::new(), "Hide every filtered parameter", false, 4417usize),
+        (vec![1], "Show every filtered parameter", true, 1),
+    ] {
+        let (track, device) = device_with_params(hidden, parameters());
+        let mut harness =
+            Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1100.0, 760.0)).build_ui_state(
+                |ui, actions: &mut Vec<Action>| show(ui, ui.max_rect(), track, &device, actions),
+                Vec::new(),
+            );
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+        let action = harness.state().iter().find(|a| a.id == "device.setPluginParamsShown");
+        let params = &action.expect("the bulk command").params;
+        assert_eq!(params["shown"], json!(shown));
+        let listed = params["params"].as_array().expect("the ids");
+        assert_eq!(listed.len(), expected, "{label}: {listed:?}");
+        assert_eq!(listed.first(), Some(&json!("1")));
+        if expected > 1 {
+            assert_eq!(listed.last(), Some(&json!("4417")));
+        }
+    }
 }
 
 #[test]

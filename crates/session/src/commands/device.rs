@@ -622,7 +622,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[
             DEVICE_TRACK,
             DEVICE,
-            param("params", ParamType::Texts, "plug-in parameter ids, from device.pluginParams; at most 4096"),
+            param("params", ParamType::Texts, "plug-in parameter ids, from device.pluginParams; at most 65536"),
             param("shown", ParamType::Bool, "false leaves them out of the device's panel, true shows them again"),
         ],
         kind: CommandKind::EDIT,
