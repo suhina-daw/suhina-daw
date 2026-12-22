@@ -40,7 +40,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             optional(
                 "preset",
                 ParamType::Path(PathKind::File),
-                "a preset file to load: a device preset (.preset.suhina), or DX7 voice data (.syx) for the FM synth",
+                "a preset file to load: a device preset (.preset.suhina), a drum kit preset, or DX7 voice data (.syx) for the FM synth",
             ),
             optional(
                 "stock",
@@ -200,6 +200,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.addDrumKit",
+        label: "Add a drum kit: 128 pads, one for each MIDI key, each with a Sampler at its note; drop a sample on a pad to fill it",
+        params: &[DEVICE_TRACK, POSITION, optional("name", ParamType::Text, "the kit's name (default Drum Kit)")],
+        kind: CommandKind::EDIT,
+        run: device_groups::add_drum_kit,
+        policy: Policy { after: After::Recent(Recent::Kit), ..Policy::DEFAULT },
+    },
+    CommandSpec {
         id: "device.move",
         label: "Move a device along a track's chain, between a group's branches, or into or out of a group",
         params: &[
@@ -255,6 +263,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::EDIT,
         run: devices::set_enabled,
         policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "device.setAra",
+        label: "Make a plug-in device one of its track's clip hosts, which edit the track's audio clips over ARA (on), or an ordinary insert again (off), its ARA edits kept",
+        params: &[DEVICE_TRACK, DEVICE, param("on", ParamType::Bool, "true makes it a clip host, false an insert")],
+        kind: CommandKind::EDIT,
+        run: devices::set_ara,
+        policy: Policy::CRITICAL,
     },
     CommandSpec {
         id: "device.read",
@@ -445,6 +461,65 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.setParameterMap",
+        label: "Set a built-in device's controller-dial map: the enabled parameter ids in dial order; leave a parameter out to disable it",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param(
+                "parameters",
+                ParamType::Texts,
+                "parameter ids in controller-dial order; omit one to disable it; at most 512",
+            ),
+            GESTURE,
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_parameter_map,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "device.saveParameterMap",
+        label: "Save a built-in device's current controller-dial map under a name, overwriting a configuration with that name, and choose that saved configuration",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("name", ParamType::Text, "configuration name, 1 to 64 bytes; Default and Custom are reserved"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::save_parameter_map_config,
+        policy: Policy {
+            agents: Agents::Denied("the user keeps their library's parameter map configurations"),
+            ..Policy::UNHEARD
+        },
+    },
+    CommandSpec {
+        id: "device.deleteParameterMap",
+        label: "Delete a saved controller-dial map configuration from a built-in device and the library file; the current map stays as Custom if the deleted configuration was active",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("name", ParamType::Text, "saved configuration name to delete; Default and Custom are reserved"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::delete_parameter_map_config,
+        policy: Policy {
+            agents: Agents::Denied("the user keeps their library's parameter map configurations"),
+            ..Policy::UNHEARD
+        },
+    },
+    CommandSpec {
+        id: "device.selectParameterMap",
+        label: "Choose a saved controller-dial map configuration for a built-in device, or restore the default panel order when name is omitted",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            optional("name", ParamType::Text, "saved configuration name; omit for the default panel order"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::select_parameter_map_config,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
         id: "device.audition",
         label: "Listen to one band of an EQ alone (inside a device group too): the range it works on without its boost or cut, what its detector hears, or what it removes, until device.audition with band 0; nothing is saved or undone, and without a player nothing is heard",
         params: &[
@@ -489,7 +564,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.savePreset",
-        label: "Save a built-in device's values — and the file it selects, for the NAM devices — into the library: Presets/<device>/<name>.<device id>.preset.suhina; a preset of the same name is replaced",
+        label: "Save a built-in device's values, or a drum kit's pads, into the library: Presets/<device>/<name>.<device id>.preset.suhina, or Presets/drum-kit/<name>.drum-kit.preset.suhina; a preset of the same name is replaced",
         params: &[DEVICE_TRACK, DEVICE, param("name", ParamType::Text, "the preset's name, also its file's")],
         kind: CommandKind::on(crate::commands::Target::Library, crate::commands::Effect::Change),
         run: devices::save_preset,
@@ -527,6 +602,53 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::on(crate::commands::Target::Plugin, crate::commands::Effect::Read),
         run: devices::plugin_params,
         policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "device.setPluginParamShown",
+        label: "Show or hide one parameter of a plug-in device's generated panel; a hidden parameter keeps its value and automation, and the choice is saved with the project",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("param", ParamType::Text, "the plug-in parameter's id, from device.pluginParams"),
+            param("shown", ParamType::Bool, "false leaves it out of the device's panel, true shows it again"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_plugin_param_shown,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "device.setPluginParamsShown",
+        label: "Show or hide several parameters of a plug-in device's generated panel at once, as one undo step; hidden parameters keep their values and automation",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("params", ParamType::Texts, "plug-in parameter ids, from device.pluginParams; at most 65536"),
+            param("shown", ParamType::Bool, "false leaves them out of the device's panel, true shows them again"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_plugin_params_shown,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "device.setPluginParamControl",
+        label: "Draw one parameter of a plug-in device's generated panel as a knob or a slider; the choice is saved with the project and changes only how the panel looks",
+        params: &[
+            DEVICE_TRACK,
+            DEVICE,
+            param("param", ParamType::Text, "the plug-in parameter's id, from device.pluginParams"),
+            param("control", ParamType::Text, "knob or slider"),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::set_plugin_param_control,
+        policy: Policy::UNHEARD,
+    },
+    CommandSpec {
+        id: "device.showAllPluginParams",
+        label: "Show every parameter of a plug-in device's generated panel again",
+        params: &[DEVICE_TRACK, DEVICE],
+        kind: CommandKind::EDIT,
+        run: devices::show_all_plugin_params,
+        policy: Policy::UNHEARD,
     },
     CommandSpec {
         id: "device.addPlugin",

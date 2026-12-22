@@ -631,6 +631,9 @@ fn run(address: &str) -> Result<(), Box<dyn std::error::Error>> {
                 for (region, notes, truncated) in loaded.take_ara_notes() {
                     send(&mut writer, &Message::AraNotes { instance: *instance, region, notes, truncated })?;
                 }
+                if loaded.take_ara_changed() {
+                    send(&mut writer, &Message::AraChanged { instance: *instance })?;
+                }
                 if let Some(progress) = loaded.take_ara_analysis() {
                     send(&mut writer, &Message::AraAnalysis { instance: *instance, progress })?;
                 }

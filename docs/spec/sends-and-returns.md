@@ -3,7 +3,7 @@ description: How sends and return tracks behave: what a send taps (before or aft
 read_when: send, sends, return track, returns, pre-fader, post-fader, track.setSend, track.setSendMode, return.add, return.remove, return.rename, send knob, effect return, aux
 type: spec
 status: draft
-last_verified: 2026-11-18
+last_verified: 2026-12-17
 covers:
   - crates/engine/src/sends.rs
   - crates/engine/src/sends_tests.rs
@@ -26,7 +26,9 @@ per return track, all after the fader ([als format](als-format.md) › Mixer).
   return exactly what the track plays into its own output.
 - **Before the fader (pre):** the track's sound after its devices, centred, times the send's
   level; the track's volume and pan do not change it. A track turned all the way down still
-  feeds a return through a pre-fader send.
+  feeds a return through a pre-fader send. The mute lane silences it all the same.
+- **Mixer lanes:** a post-fader send follows the channel's volume, pan and mute lanes at the
+  fader; a pre-fader send follows only the mute lane.
 - The volume of a group the track plays into does not change its sends: they tap the track's
   own channel. A group's own sends take the group's sum; its pan applies once to its output
   and its post-fader sends.

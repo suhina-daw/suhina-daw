@@ -3,7 +3,7 @@ description: What each kind of document under docs/ holds and does not hold, the
 read_when: writing or editing a document, ADR, amendment, spec, decision status, built field, superseding an ADR, where text goes, docs check, Built so far, version history
 type: howto
 status: current
-last_verified: 2026-11-18
+last_verified: 2026-12-21
 covers:
   - scripts/docs.py
   - scripts/test_docs_structure.py
@@ -17,7 +17,8 @@ thing and a reader can tell *what is decided now* from *what was true once*.
 [`AGENTS.md`](../AGENTS.md) › *Documentation is part of the change* says which document a change
 updates; this says what goes into it and where. The clean-room rules for specs are in
 [`spec/README.md`](spec/README.md). The files under `works-now/` are not documents but ROADMAP
-bullets waiting to be folded in ([`works-now/README.md`](works-now/README.md)); `docs.py` skips them.
+bullets waiting to be folded in ([`works-now/README.md`](works-now/README.md)); `docs.py` checks
+only their links, followed from `ROADMAP.md`.
 
 ## What each kind holds
 

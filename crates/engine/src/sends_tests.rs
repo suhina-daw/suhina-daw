@@ -148,6 +148,27 @@ fn the_return_fader_mute_and_output_apply_to_what_it_plays() {
 }
 
 #[test]
+fn a_mixer_mute_lane_silences_a_send_and_a_volume_lane_scales_a_post_fader_one() {
+    let mute_lane =
+        || AutomationLane { param: "mute".into(), points: vec![AutomationPoint::new(0.0, 1.0)].into(), enabled: true };
+    let mut muted = sending(1.0, true, vec![]);
+    muted.channels[0].automation.push(mute_lane());
+    assert!(peak(&render_offline(&muted, SR, 512, suhina_device_registry::factory()).unwrap()) < 1e-6);
+
+    let plain = dry();
+    let mut quiet = sending(0.5, false, vec![]);
+    quiet.channels[0].automation.push(AutomationLane {
+        param: "volume".into(),
+        points: vec![AutomationPoint::new(0.0, 0.5)].into(),
+        enabled: true,
+    });
+    let out = render_offline(&quiet, SR, 512, suhina_device_registry::factory()).unwrap();
+    // The dry half plus the post-fader send at half: the track is at 0.5 and its send at 0.25.
+    let expected: Vec<f32> = plain.iter().map(|sample| sample * 0.75).collect();
+    assert_sounds_like(&out, &expected);
+}
+
+#[test]
 fn a_return_plays_into_a_group_bus_like_any_track() {
     let plain = dry();
     // Return 2 plays into group track 4, whose device halves what reaches it.
@@ -159,6 +180,23 @@ fn a_return_plays_into_a_group_bus_like_any_track() {
     let expected: Vec<f32> = plain.iter().map(|s| s * 1.5).collect();
     let n = expected.len();
     assert!(max_diff(&out[..n], &expected) < 1e-5, "{}", max_diff(&out[..n], &expected));
+}
+
+#[test]
+fn a_delayed_send_follows_the_mute_lane_at_the_source() {
+    let mut project = sending(1.0, true, vec![device("limiter", &[])]);
+    project.channels[0].volume = 0.0;
+    project.channels[0].automation.push(AutomationLane {
+        param: "mute".into(),
+        points: vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(0.05, 0.0)].into(),
+        enabled: true,
+    });
+    let out = render_offline(&project, SR, 512, suhina_device_registry::factory()).unwrap();
+    let mute_at = (0.05 * f64::from(SR) / 2.0).round() as usize;
+    // The source is silent until the mute lane turns off; the return must stay silent through
+    // the send's compensation delay too. Applying the lane after that delay starts it at
+    // `mute_at`.
+    assert!(first_sound(&out) > mute_at, "the delayed send started before its source did");
 }
 
 #[test]

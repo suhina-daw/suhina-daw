@@ -34,6 +34,14 @@ zip.workspace = true
 sha2 = "0.11"  # MIT OR Apache-2.0
 interprocess = "2.4"  # 0BSD OR Apache-2.0
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Moving presets to the Trash, and putting one back if the next fails (#1870): safe Foundation calls.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }  # MIT
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# Deleted user presets and their assets go to the system's Trash or Recycle Bin (#1870).
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "jiff", "freedesktop"] }  # MIT
+
 [dev-dependencies]
 suhina-device-fm-synth.workspace = true
 suhina-library.workspace = true

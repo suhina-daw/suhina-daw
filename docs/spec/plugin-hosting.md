@@ -1,9 +1,9 @@
 ---
-description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats including Audio Units, VST2 projects, scanning, editors, plug-ins in groups, latency, output changes and stopping instruments
-read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
+description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats including Audio Units, VST2 projects, scanning, editors, the generated parameter panel and its Configure dialog, plug-ins in groups, latency, output changes and stopping instruments
+read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
 type: spec
 status: current
-last_verified: 2026-12-13
+last_verified: 2026-12-22
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -12,6 +12,10 @@ covers:
   - crates/engine/src/plugin_params.rs
   - crates/session/src/rack.rs
   - crates/session/src/rack/offline.rs
+  - crates/session/src/devices.rs
+  - crates/ui/src/detail/detail_view/model.rs
+  - crates/ui/src/detail/detail_view/configure.rs
+  - crates/ui/src/app/plugin_configure_dialog.rs
   - apps/suhina-cli/src/cmd/plugin.rs
 ---
 
@@ -624,7 +628,7 @@ The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it 
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
 and a file settled as `incompatible` before the 32-bit host was there is read again (and one
 read through it, once it is gone).
-The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
+The catalog (format 5: VST3 ARA marks, the ambiguous ones from format 4 cleared) keeps when each file was last read; a catalog in format 2 is read
 as it is. A failure's reason is kept to its first line (a loader can list every path it
 tried).
 - Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
@@ -639,6 +643,8 @@ scan asks the registry, and when every one is off the next scan drops its Audio 
 stays in the catalog and in `plugin.list`, but sessions get the catalog without it: it is
 not offered in the browser, not found by name, and a project that uses it finds it
 missing, so it never loads.
+- **ARA clip editing** in the plug-in manager controls clip hosting separately for each class.
+  An ARA-disabled plug-in remains available as an insert and a scan cannot undo that choice.
 - Plug-ins can be marked as owned (`plugin.setOwned`, the plug-in manager): a mark only, listed
 by `plugin.list` (`owned`), that changes nothing a session offers or loads; the manager's
 **Turn off the rest** of a vendor switches off its plug-ins not marked
@@ -810,6 +816,42 @@ follows a change of theme while the window is open, and the window's border take
 color (Windows 11). The window is as much taller as the title bar, 32 pixels at 100 %, scaled
 with the monitor; the view under it is the editor's size, and a size the plug-in asks for or the
 user drags is the view's. An embedded editor has no title bar: its device panel is around it.
+
+## Choosing the parameters a panel shows
+
+A running plug-in's generated panel lists every parameter its plug-in shows and lets be changed,
+which is a lot for a synth or an effect with a hundred or more. In the panel's header, left of
+**Sidechain**, it has **Configure**, which opens the plug-in's parameter manager. It is laid out
+like the plug-in manager: a library sidebar (all, shown, hidden, and the parameter groups with
+their counts), a searchable table of every parameter the plug-in lists in its order (a check box,
+name, group, value, control and shown/hidden state), and a panel for the parameter picked last
+with its id, range, default and value. A check box leaves that parameter out of the panel, or
+shows it again; the choice is `device.setPluginParamShown` (`shown` false leaves it out), one
+undo step, and **Show all** sends `device.showAllPluginParams`. The check box in the table's
+heading does the same for every row the search and sidebar leave — showing each one, or hiding
+each one, as one undo step through `device.setPluginParamsShown`. The Control column draws a
+continuous parameter as a **Slider** (the default) or the generated panel's native **Knob**; the
+word switches it, as `device.setPluginParamControl` does, one undo step. The dialog's title row
+drags it about the window, and it closes with **Done**, Escape or its Close button; it stays open
+while a choice is made. The Configure button
+shows only while the plug-in has listed parameters; while the project is stopped its panel has
+none to offer.
+
+Hiding a parameter changes only its panel. Its value stays in the project (`Device::params`), its
+automation lane still plays, and the plug-in's sound is untouched; the generated panel and the
+parameter manager know which ids to leave out from the device's `hidden_params`, and which to
+draw as knobs from its `knob_params`, both saved and read with the project
+([file format](suhina-format.md) › `device`, version 29). An earlier project hides none and draws
+every continuous parameter as a slider, so its panel shows every parameter its plug-in lists. A
+parameter the plug-in itself marks hidden or read-only never appears, whether it is in
+`hidden_params` or not.
+
+`hidden_params` and `knob_params` each hold at most 65,536 ids — as many parameters as a plug-in
+may list (`MAX_PARAMS` in the plug-in protocol) — so the heading check box hides or shows every
+matching row in one undo step and every listed parameter can be drawn as a knob. An id the
+plug-in no longer lists stays in its list, unused, and counts toward the cap: the parameter
+manager notes the limit in its status line when `hidden_params` is full, and a command that
+would add another id is refused with the window's error status.
 
 ## Plug-ins inside device groups
 

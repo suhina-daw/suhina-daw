@@ -3,7 +3,7 @@ description: How slicing audio to a MIDI track and converting drums, bass, melod
 read_when: slice to MIDI, audio to MIDI, convert drums, bass, melody, chords, transcription, drop audio on MIDI track
 type: spec
 status: planned
-last_verified: 2026-10-14
+last_verified: 2026-12-20
 ---
 
 # Audio to MIDI
@@ -65,7 +65,7 @@ The context menu of an audio clip has, together:
    **(hypothesis)**
 5. The source audio clip is left as it is.
 
-**Suhina:** presets are our own, starting with one per instrument (drum sampler, sampler). A
+**Suhina:** presets are our own, starting with one per instrument (drum kit, sampler). A
 slice with no audible content is still created, so note numbers stay predictable.
 
 ## Converting
@@ -109,7 +109,7 @@ For all four:
 Planned, not built; the ADR that comes before the detectors decides the details.
 
 - **Slicing** needs an onset detector of our own (for *Transient*), and the sampler and drum
-  sampler devices.
+  kit devices.
 - **Drums:** onsets classified into kick, snare and hi-hat by their spectrum; more classes
   (toms, cymbals) later, with a small model.
 - **Bass:** pitch tracking limited to the low range, note starts taken from transients.

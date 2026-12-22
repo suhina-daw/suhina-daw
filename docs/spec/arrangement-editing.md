@@ -3,7 +3,7 @@ description: How arrangement clips behave when moved (along a lane, to another t
 read_when: start marker, clip offset, loop start, moving clips, clip.move, overlapping clips, clip stacking, trimming, splitting, clip.split, split at playhead, cut a clip, consolidate, clip.consolidate, join clips, render a range, bounce, allow sample stacking, allow MIDI stacking, fades, fade-in, fade-out, clip.setFades, fade handles, fade shape, fade curve, curve handle, inShape, outShape, inCurve, outCurve, linear, equal_power, fast, slow, s_curve, FadeShape, FadeCurve, play position, play start marker, ruler click, transport.setPosition, stop returns, playhead, grid, grid lines, snapping, snap to grid, launcher.setQuantization, quantisation, Alt, off the grid, markers, locators, marker row, marker.add, marker.move, marker.rename, marker.delete, marker.jump, project.markers, fold, folded group, unfold, group triangle, group lane, volume, pan, mute, solo, mixer controls, knob, the wheel over a value, deselect, click on empty space, clip note preview, short lane
 type: spec
 status: draft
-last_verified: 2026-12-08
+last_verified: 2026-12-21
 covers:
   - crates/session/src/commands.rs
   - crates/session/src/colors.rs
@@ -151,6 +151,11 @@ straight note value doubles (`1/16` to `1/8` to `1/4`) up to the beat; a triplet
 goes straight to the beat, so lines stay on the bar; from the beat it goes to the bar, then 2, 4,
 8 bars and so on. A value of a bar or more is never drawn finer than it is. So with `1/16`, zoomed
 in, a beat has four lines; zoomed out, lines fall on beats, then on bars.
+
+A surface can zoom too: `view.zoomHorizontalIn` and `view.zoomHorizontalOut` queue the
+Arrangement's timeline zoom around the playhead, and `view.zoomVerticalIn` and
+`view.zoomVerticalOut` change the selected track's lane height, as the Launchkey's Transport
+encoders do.
 
 **Zoom range.** Ctrl and the wheel zoom between 4 000 points a beat and 1 point a beat, or further
 out when the project needs it: always far enough to see it whole, from its start to its last
@@ -375,7 +380,10 @@ A drag with Shift, in a lane or on the ruler, goes on from the time selection th
 not on whole clips. It is made by:
 
 - a drag from an empty spot of a lane (the rectangle's tracks and beats);
-- a drag on the ruler: that time over every track;
+- a sideways drag on the ruler selects that time over every track. A vertical drag instead zooms
+  around the beat at the press, down to zoom in and up to zoom out. A magnifier follows the pointer
+  during zoom. The first direction holds
+  until release, so zooming leaves the selection and play start alone;
 - over a clip, as Settings › Arrangement › *Moving a clip* and *Ctrl+drag selects time over
   clips* say: off (the default) a drag from the clip's body selects time and the clip moves by
   its name bar (with **Lower half**, from its upper and lower half); on, a drag with Ctrl held
@@ -591,7 +599,8 @@ written.
   after the first clip's.
 - **Refused:** a range that is empty, negative, past 120 000 beats or longer than an hour of
   audio from the earliest clip in it; a range with no clips; MIDI and audio clips together; a
-  clip that plays on other tracks (a shared pattern).
+  clip that plays on other tracks (a shared pattern); an audio clip that has a live ARA editor
+  (render its ARA stage to audio first, so its edits are printed before it is joined).
 
 The render of the project before and after a consolidation is the same, apart from the click
 guard at the range's edges when audio is playing there, since the new clip starts and ends
@@ -929,6 +938,9 @@ At narrow header widths, lanes at least 40 px tall place the name and automation
 compact track-on, solo, cue, arm and volume controls. The meter stays separate at the right edge.
 Pan and sends reappear when the header is widened. Group indentation compresses when necessary
 to keep those controls usable, including at the 160 px minimum header width.
+
+Every command that changes the track order keeps each track's Launcher column with it
+([clip launching](clip-launching.md#tracks-and-columns)).
 
 | Command | Does |
 |---|---|

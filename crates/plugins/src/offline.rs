@@ -80,12 +80,44 @@ pub fn render_started(
     events: &[Event],
     tail_frames: usize,
 ) -> Result<Rendered, PluginError> {
+    render_with_progress(plugin, audio, input, events, tail_frames, BLOCK_FRAMES, |_| {})
+}
+
+/// As render_started, with the caller's transport block size and completed frames.
+pub fn render_with_progress(
+    plugin: &mut Plugin,
+    audio: &mut crate::PluginAudio,
+    input: &[f32],
+    events: &[Event],
+    tail_frames: usize,
+    block_frames: u32,
+    mut progress: impl FnMut(u8),
+) -> Result<Rendered, PluginError> {
+    render_cancellable(plugin, audio, input, events, tail_frames, block_frames, |n| {
+        progress(n);
+        true
+    })
+}
+
+/// Returning false from the callback discards the incomplete output.
+pub fn render_cancellable(
+    plugin: &mut Plugin,
+    audio: &mut crate::PluginAudio,
+    input: &[f32],
+    events: &[Event],
+    tail_frames: usize,
+    block_frames: u32,
+    mut progress: impl FnMut(u8) -> bool,
+) -> Result<Rendered, PluginError> {
+    if block_frames == 0 || block_frames > plugin.launch.max_frames {
+        return Err(PluginError::Protocol("invalid offline block size".into()));
+    }
     let latency = plugin.latency();
     let input_frames = input.len() / 2;
     let wanted = input_frames + tail_frames;
     // Run long enough that the delayed output covers what is wanted.
     let total = wanted + latency as usize;
-    let block = BLOCK_FRAMES as usize;
+    let block = block_frames as usize;
     // A link started as a project's plug-ins are carries a key (silence here) in its third and
     // fourth channels: the stereo sound goes in the first two, and comes back from them.
     let channels = (audio.channels() as usize).max(2);
@@ -146,6 +178,9 @@ pub fn render_started(
             }
         }
         frame += frames;
+        if !progress((frame.saturating_mul(100) / total) as u8) {
+            return Err(PluginError::Protocol("offline render cancelled".into()));
+        }
     }
     let skip = (latency as usize * 2).min(output.len());
     let mut samples = output.split_off(skip);

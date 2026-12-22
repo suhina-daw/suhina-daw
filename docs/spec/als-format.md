@@ -3,7 +3,7 @@ description: The Live Set (.als) format as observed: container, tracks, clips, n
 read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, plug-in automation, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation, per-note expression, MPE, PerNoteEventStore, pitch bend per note
 type: spec
 status: current
-last_verified: 2026-12-13
+last_verified: 2026-12-20
 covers:
   - crates/als/src/lib.rs
   - crates/als/src/devices.rs
@@ -547,8 +547,8 @@ and which of the stored onsets Live plays at a sensitivity (on the loop, at 100 
 
 Observed in the user's own 196 Live 12 sets (none committed): 419 Audio Effect Racks (270 with
 one chain, 97 with two, the rest more), 87 Instrument Racks and 168 Drum Racks. A rack becomes a
-Suhina device group ([device groups](device-groups.md)), each chain a branch; a Drum Rack stays a
-placeholder (its pads need the drum sampler). Every one of the 194 sets that open imports, with
+Suhina device group ([device groups](device-groups.md)), each chain a branch; a Drum Rack maps
+onto a drum kit ([drum kit](drum-kit.md)) once #101 maps its chains. Every one of the 194 sets that open imports, with
 506 groups among them.
 
 A rack's chains are `Branches/AudioEffectBranch` (effect rack) or `Branches/InstrumentBranch`;
@@ -565,12 +565,12 @@ state, Simpler, Reverb, racks inside racks).
 | chain `MixerDevice/Panorama/Manual` | -1 … 1: `-0.390625`, `0.390625` | the branch's `pan`, clamped |
 | chain `MixerDevice/Speaker/Manual` | `false` on a muted chain | the branch's `mute` = not `Speaker` |
 | chain `IsSoloed@Value` | `true` on a soloed chain | the branch's `solo` |
-| chain `ZoneSettings/KeyRange`, `VelocityRange` (Instrument Rack) | `0` … `127`, `1` … `127` in the sets seen | not mapped yet: every branch plays every note, with a warning when a zone is narrower |
+| chain `ZoneSettings/KeyRange`, `VelocityRange` (Instrument Rack) | `0` … `127`, `1` … `127` in the sets seen | the branch's `key_low`, `key_high`, `velocity_low` and `velocity_high` ([drum kit](drum-kit.md)); the mapping is #101's |
 | `MacroControls.0` … `.15/Manual` | 0 … 127: `71`, `63.5` | the first eight are `macro.1` … `macro.8` = value / 127; a later one moved or named gives a warning |
 | `MacroDisplayNames.0` … `.15@Value` | `Macro 1` … by default, `PUNCH`, `BODY` | the first eight macros' names |
 
 Limits, each with a warning: more than 16 chains keeps the first 16, a rack nested deeper than
-four groups is a placeholder, and a channel keeps its first 64 devices counted at every depth.
+four groups is a placeholder, and a channel keeps its first 512 devices counted at every depth.
 
 Still open: where Live stores which parameters a macro moves. The macro elements hold only their
 value, range and automation target, and no element in the sets names a macro by index except a

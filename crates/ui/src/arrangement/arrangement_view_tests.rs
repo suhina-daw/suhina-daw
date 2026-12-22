@@ -113,6 +113,72 @@ fn a_long_project_zooms_out_until_it_is_seen_whole() {
 }
 
 #[test]
+fn a_horizontal_zoom_keeps_the_playhead_in_the_middle() {
+    let mut state = ArrangementViewState::default();
+    state.scroll.x = 100.0;
+    state.beat_width = 50.0;
+    state.zoom_reach = 16.0;
+    state.viewport_width = 700.0;
+    state.zoom_horizontal(2.0, 8.0);
+    assert_eq!(state.beat_width, 100.0);
+    // The 700-point view around beat 8 stays 700 points wide; the playhead at beat 8 is 350
+    // points into it.
+    assert_eq!(state.scroll.x, 450.0);
+    assert!((state.zoom_reach - 11.5).abs() < 1e-6, "{}", state.zoom_reach);
+    // After scrolling, the view's real width still centers the playhead: a stale `zoom_reach`
+    // does not stand in for it.
+    state.scroll.x = 2_000.0;
+    state.beat_width = 50.0;
+    state.zoom_horizontal(0.5, 48.0);
+    assert_eq!(state.scroll.x, 48.0 * 25.0 - 350.0);
+}
+
+#[test]
+fn a_surface_zoom_out_keeps_a_fit_below_one_point_a_beat() {
+    let mut state = ArrangementViewState::default();
+    state.viewport_width = 1_200.0;
+    // A project whose whole view fits at 0.35 points a beat: zooming out from 0.5 goes to 0.4,
+    // not back up to the wheel's one-point stop.
+    state.fit_beat_width = 0.35;
+    state.beat_width = 0.5;
+    state.zoom_horizontal(0.8, 0.0);
+    assert!((state.beat_width - 0.4).abs() < 1e-6, "{}", state.beat_width);
+    state.zoom_horizontal(0.8, 0.0);
+    assert!((state.beat_width - 0.35).abs() < 1e-6, "the fit is the lower bound, not one point");
+}
+
+#[test]
+fn a_vertical_zoom_reaches_main_and_returns_through_their_own_heights() {
+    let mut state = ArrangementViewState::default();
+    // Main draws from `main_height`.
+    state.main_height = 100.0;
+    state.zoom_track(TrackId::MAIN, 1.5);
+    assert_eq!(state.main_height, 150.0);
+    // A return starts from the return setting (20 points), not the ordinary track's 40.
+    let ret = TrackId(9);
+    state.return_tracks.insert(ret);
+    state.zoom_track(ret, 0.8);
+    assert!((state.return_height(ret) - 16.0).abs() < 1e-6, "{}", state.return_height(ret));
+    assert_eq!(state.row_height(ret), 16.0);
+    assert_eq!(state.row_height(TrackId::MAIN), 150.0);
+    // An ordinary track keeps its own path.
+    state.set_lane_height(TrackId(1), 100.0);
+    state.zoom_track(TrackId(1), 1.5);
+    assert_eq!(state.row_height(TrackId(1)), 150.0);
+}
+
+#[test]
+fn a_vertical_zoom_changes_only_the_selected_tracks_height() {
+    let mut state = ArrangementViewState::default();
+    state.set_lane_height(TrackId(1), 100.0);
+    state.zoom_track(TrackId(1), 1.5);
+    assert_eq!(state.lane_height(TrackId(1)), 150.0);
+    state.zoom_track(TrackId(1), 1.0 / 1.5);
+    assert_eq!(state.lane_height(TrackId(1)), 100.0);
+    assert_eq!(state.lane_height(TrackId(2)), DEFAULT_LANE, "another track keeps its height");
+}
+
+#[test]
 fn volume_sits_at_85_percent_for_0_db() {
     assert_eq!(volume_position(f64::NEG_INFINITY), 0.0);
     assert_eq!(volume_position(-70.0), 0.0);
@@ -250,7 +316,6 @@ fn a_fold_inside_a_fold_hides_exactly_what_it_covers() {
         sends: Vec::new(),
         output: None,
         output_name: None,
-        column: None,
         overrides: false,
         clips: Vec::new(),
     };

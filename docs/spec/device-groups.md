@@ -3,7 +3,7 @@ description: Device groups - several devices on a track as one unit, with parall
 read_when: device group, group effects, group devices, parallel processing, parallel chain, branch, macro, macro control, mix, dry/wet, group preset, nested devices, layering instruments
 type: spec
 status: current
-last_verified: 2026-12-12
+last_verified: 2026-12-20
 covers:
   - crates/model/src/lib.rs
   - crates/model/src/groups.rs
@@ -25,8 +25,10 @@ covers:
   program.
 - **Status:** steps 1 to 6 of the *Implementation plan* are built (#147): the model and file,
   groups in the engine with latency compensation, the commands, plug-ins inside groups and the
-  panel with Ctrl+G. Macros (7), group presets (8) and key ranges (9) are still planned; the model
-  already keeps the eight macros and their mappings. The questions the maintainer decides are in
+  panel with Ctrl+G. A drum kit (a group with 128 pads, [drum kit](drum-kit.md)) builds on
+  them. Macros (7) are still planned; the model already keeps the eight macros and their
+  mappings. A drum kit can be saved and loaded as a preset (8); ordinary groups still wait. Key
+  and velocity ranges per branch (9) are built with the drum kit, for every group. The questions the maintainer decides are in
   *Open questions*, answered by the defaults this document chose. Where this document had to
   choose, it says so and why, so a different answer changes one place.
 
@@ -97,34 +99,53 @@ A group is either an **effect group** or an **instrument group**; it is never bo
 
 - An *effect group* holds only effects (nested effect groups included). It can sit anywhere an
   effect can.
-- An *instrument group* has an instrument (or an instrument group) as the first device of every
-  branch that is not empty, and effects after it. It counts as the track's instrument: it must be
-  first in the chain, one per track, and only on a track that plays notes, exactly the rules
-  `device.add` applies to an instrument today. Every branch gets the track's notes as events at
-  their frames, so the instruments are layered. There is no dry signal in an instrument group, so
-  `mix` is fixed at 1 and not shown. Identified notes and their per-note expression are not routed
-  into a group yet: a group's instruments receive the occurrence's ordinary note events, so a
-  Faust instrument inside a group plays without per-note pitch, pressure or timbre.
+- An *instrument group* has, in every branch that is not empty, optional MIDI effects first, then
+  an instrument (or an instrument group), then effects. It counts as the track's instrument: it
+  must be first in the chain, one per track, and only on a track that plays notes, exactly the
+  rules `device.add` applies to an instrument today. Every branch gets the track's notes as events
+  at their frames, so the instruments are layered and each branch's MIDI effects transform its
+  copy first. There is no dry signal in an instrument group, so `mix` is fixed at 1 and not shown.
+  Identified notes and their per-note expression are not routed into a group yet: a group's
+  instruments receive the occurrence's ordinary note events, so a Faust instrument inside a group
+  plays without per-note pitch, pressure or timbre.
 
 `device.duplicateMany`, `device.paste` and the group commands check these rules on the whole chain
 after the edit, and a refused edit changes nothing. A MIDI effect, built-in or `.sd`, leads the
-chain and goes only on a track that plays notes. A chain that already breaks the rules (a
-project an earlier build left so, [#1673](https://github.com/suhina-daw/suhina-daw/issues/1673))
+chain and goes only on a track that plays notes; an instrument group branch may also lead with
+MIDI effects before its instrument. An effect group holds no MIDI effects. A chain that already
+breaks the rules (a project an earlier build left so, [#1673](https://github.com/suhina-daw/suhina-daw/issues/1673))
 can be repaired an edit at a time: an edit that leaves no more faults than the chain had is not
 refused, one that adds one is. A fault is a MIDI effect after the chain's start, a MIDI effect or
-instrument on a track that plays no notes, an instrument after the first, an effect before the
-instrument, or a group that breaks the group rules.
+instrument on a track that plays no notes, an instrument after the first, a MIDI effect after an
+instrument or in an effect group, a branch of an instrument group without its instrument after
+any leading MIDI effects, an effect before the instrument, or a group that breaks the group
+rules.
 
 Splitting notes between branches by key or velocity (a bass on the low keys, a pad on the high
-ones) is not in the first version: every branch hears every note. It is its own issue
-(*Implementation plan*, 9), because it needs per-branch ranges in the model and a way to edit them.
+ones) is built for every group's branches: an ordinary branch keeps the full key and velocity
+range and plays every note, while a drum kit's pads use their ranges. It was its own issue
+(*Implementation plan*, 9), built with the drum kit below.
+
+### Drum kits
+
+A group can be a **drum kit** (`drum_kit: true`): 128 pads, each a branch with a key and
+velocity range and a choke group. Its pads hold device chains (a Sampler by default, another
+instrument or effects after it), each note goes only to the pads whose ranges contain it, and a
+choke group cuts its other pads. A drum kit counts as an instrument even while its pads are empty.
+A drum kit also has a pad mixer, shared effect returns and post-fader pad sends, active-pad
+processing, outgoing notes, replacement sample audition and opt-in controller/MIDI follow; those
+are specified in [drum kit](drum-kit.md).
+The model fields, commands, panel and file shape are in [drum kit](drum-kit.md); an ordinary
+group's branches have the full key and velocity range and no choke, so nothing changes for a
+device group that is not a kit.
 
 ### Nesting
 
 A branch can hold device groups. Depth is limited to **4** levels of groups, which covers a
 parallel branch inside a grouped preset inside a layered instrument and keeps paths short. The
-limits that already exist count every device at every depth: a track holds at most 64 devices
-(`MAX_DEVICES`), groups included. A group holds at most **16 branches**.
+limits that already exist count every device at every depth: a track holds at most 512 devices
+(`MAX_DEVICES`), groups included. An ordinary group holds at most **16 branches**; a drum kit
+has **128 pads**.
 
 ### Latency
 
@@ -305,7 +326,7 @@ with no new mechanism:
 | `macro.1` … `macro.8` | 0 … 1 | 0 | fraction |
 
 `Project::validate` gains checks, each its own `ValidationError` so a malformed file is an error,
-never a crash: a group has 1 to 16 branches and exactly 8 macros; depth at most 4; at most 64
+never a crash: an ordinary group has 1 to 16 branches, a drum kit exactly 128 pads, and every group exactly 8 macros; depth at most 4; at most 512
 devices on a channel counting every depth; volumes finite and not negative, pans in −1 … 1; every
 mapping's path resolves to a device in the group and its `min`/`max` are in 0 … 1; no parameter
 mapped twice; an instrument group's branches start with an instrument (or are empty) and nothing
@@ -347,24 +368,27 @@ a device a newer Suhina knows", never ignored, as dropping a group would drop th
 
 ### Presets
 
-A device group can be saved as a **group preset**, a `.json` file in the format of ADR 0014 with
-its own `format` name, holding the group's device exactly as the project file writes it:
+A device group can be saved as a **group preset**, a JSON file in the format of ADR 0014 with its
+own `format` name, holding the group's device exactly as the project file writes it. Today only a
+drum kit is saved and loaded this way, as `<name>.drum-kit.preset.suhina`
+([drum kit](drum-kit.md) › Presets); an ordinary group's preset is still planned.
 
 ```json
 { "format": "suhina-device-group", "version": 1, "name": "Parallel crush",
   "author": "", "tags": ["drums", "parallel"], "device": { "name": "Parallel crush", "kind": { "type": "group", … } } }
 ```
 
-- Plug-ins in it keep their state (base64), so a preset brings a plug-in back as it was set.
+- Plug-ins in it keep their state (base64) as it is heard when the preset is saved, so a preset
+  brings a plug-in back as it was set, including changes made in its editor.
   Device presets are at most 64 KiB (ADR 0014); a group preset with plug-in state can be larger, so
   group presets are capped at **16 MiB**, checked before reading.
 - Loading one adds the group like a device (`device.add {preset}`); a plug-in that is not
   installed comes in as a missing plug-in with its state kept (ADR 0006 › 8), and the command's
   result lists the missing ones.
-- The user's group presets are saved under `presets/groups/` in the settings folder and listed
-  by the browser ([browser](browser.md)). Stock group presets (ADR 0014) go in
-  `presets/groups/` in the repository, CC0, and may hold built-in devices only, so no plug-in or
-  its state ships with Suhina.
+- The user's drum kit presets are saved under `Presets/drum-kit/` in the library and listed by
+  the browser under **Instruments › Drum Kit** ([browser](browser.md)); stock kits are still
+  planned. A group preset may hold built-in devices only for the stock pack, so no plug-in or its
+  state ships with Suhina.
 
 ## Commands
 
@@ -372,7 +396,8 @@ Every behaviour above is a command (AGENTS.md rule 6, ADR 0002); each edit is on
 playing engine hears it at once (ADR 0005). A drag of a branch's volume or pan in the panel sends every frame, the
 first one starting an undo step and the rest continuing it, so the drag is heard as it moves and is
 one undo step; the playing graph takes it as a message, for a group inside another too
-(ADR 0005 › Amendment, #763 › 4).
+(ADR 0005 › Amendment, #763 › 4). A drum kit's pad send and return volume drags likewise move the
+playing kit as messages without a new graph.
 
 **Addressing devices inside groups.** Today `device` is a device's index on the track. It becomes a
 *device path*: an integer still means a top-level device, so every existing call keeps working;
@@ -390,7 +415,7 @@ is branch 1 of the group at 2, before its device 3. `track.devices` lists a grou
 | `device.addGroup` | edit | `track`; `position` (path, optional, default last); `name` (text, optional) | Adds an empty effect group with one empty branch (a passthrough). |
 | `device.move` | edit | `track`; `device` (path); `to` (path): the position to move it before | Moves a device within a track: along the chain, between branches, into or out of a group. Macro mappings follow the device; a mapping whose device leaves its group is removed. |
 | `device.duplicate` | edit | `track`; `device` (path) | Copies a device (a group with everything in it) next to itself. Plug-in copies start with the state the original has now. |
-| `device.duplicateMany` | edit | `track`; `devices` (paths) | Copies several devices, in their order, after the last of them. Refused, changing nothing, when the chain's rules would not hold for the result (a second instrument, a MIDI effect after the instrument or an effect, an instrument or a MIDI effect on a track that plays no notes, a MIDI effect in a group). |
+| `device.duplicateMany` | edit | `track`; `devices` (paths) | Copies several devices, in their order, after the last of them. Refused, changing nothing, when the chain's rules would not hold for the result (a second instrument, a MIDI effect after the instrument or an effect, an instrument or a MIDI effect on a track that plays no notes, a MIDI effect after an instrument or in an effect group). |
 | `device.paste` | edit | `track`; `position` (path, optional, default last) | Puts the devices `device.copy` took into a chain. Refused, changing nothing, on the same rules as `device.duplicateMany`. |
 | `branch.add` | edit | `track`; `device` (path): a group; `position` (integer, optional, default last); `name` (text, optional) | Adds an empty branch. |
 | `branch.remove` | edit | `track`; `device`; `branch` (integer) | Removes a branch with its devices and their mappings. The last branch cannot be removed. |
@@ -404,7 +429,7 @@ is branch 1 of the group at 2, before its device 3. `track.devices` lists a grou
 | `macro.map` | edit | `track`; `device` (group); `macro`; `target` (a device inside the group: its path relative to the group or `{"id": N}`); `param` (text); `min`, `max` (numbers 0 … 1, default 0 and 1) | Maps a parameter to a macro. Refused when the parameter is mapped already, or the device is not inside the group. |
 | `macro.unmap` | edit | `track`; `device` (group); `macro`; `target`; `param` | Removes one mapping; the parameter keeps its current value. |
 | `macro.list` | read | `track`; `device` (group) | Each macro's name, value and mappings, with the targets' names and current values. |
-| `device.savePreset` | read | `track`; `device` (path); `name` (text); `tags` (list of text, optional); `path` (text, optional: default the user's presets folder) | Writes the device (a group, or later a single device, ADR 0014) as a preset file. Plug-ins' state is read from them first, as `project.save` does. It changes nothing in the project, so it is a `read` command like `project.save` and not an undo step. |
+| `device.savePreset` | read | `track`; `device` (path); `name` (text) | Writes a drum kit as `Presets/drum-kit/<name>.drum-kit.preset.suhina`; a built-in device writes its own preset as before (ADR 0014, ADR 0036). `tags` and a chosen `path` wait with ordinary groups. It changes nothing in the project, so it is a `read` command like `project.save` and not an undo step. |
 
 Macro values, the mix and the gain are set with `device.setParam` on the group (`macro.1`, `mix`,
 `gain`); a group preset loads with `device.add {preset}`. [`docs/mcp.md`](../mcp.md) says how an agent
@@ -418,7 +443,7 @@ uses device paths when these commands land; the command list itself is generated
   branch buffer, runs the branches, delays, scales and sums them; nothing allocates, locks or
   waits on the audio thread (AGENTS.md rule 3).
 - Events are split at their frames as now (ADR 0004 › 5 and 8): an instrument group hands each
-  event to every branch's instrument.
+  event to every branch, whose leading MIDI effects transform it before its instrument.
 - A graph swap (ADR 0005) hands running devices to the new graph when the same devices sit at the
   same place; the identity a chain compares (`Chain::ids`) becomes the device's path plus its id,
   so editing one branch keeps the others' devices, tails and notes running.
@@ -438,8 +463,9 @@ For the maintainer; each has the choice this spec made, so work can start withou
    one parameter is more flexible and needs a rule for how they combine.
 4. **Linear mix.** Chosen for correlated dry and wet. An equal-power option could be a toggle
    parameter later.
-5. **Key and velocity ranges per branch** for instrument groups: left out of the first version
-   (plan, 9). Is layering without them enough to ship?
+5. **Key and velocity ranges per branch** for instrument groups: built with the drum kit (#392);
+   every branch has them, and an ordinary group still plays every note at its defaults. Choosing
+   a branch by a parameter (6) is still out.
 6. **Choosing a branch by a parameter** (a selector that plays one branch at a time and crossfades
    between them) is left out; it would be one more group parameter and a per-branch range.
 7. **Project file version 2 only when a group is present**, so older Suhina opens projects without
@@ -494,8 +520,10 @@ it.
 7. **Macros.** `macro.*` commands, mapping and applying for built-in devices, the refusal on
    mapped parameters, the macro row in the panel and **Map to macro**; then plug-in parameters
    through `set_param`.
-8. **Group presets.** `device.savePreset`, loading with `device.add {preset}`, missing plug-ins
-   reported, the browser listing them; ADR 0014 amended for the group format.
-9. **Key and velocity ranges for branches** of instrument groups (open question 5).
+8. **Group presets.** Drum kit presets are built: `device.savePreset`, loading with
+   `device.add {preset}` or `track.add {preset}`, the browser listing them, and the format above.
+   Ordinary groups and stock kits still wait, and a preset's missing plug-ins are named.
+9. **Key and velocity ranges for branches** of instrument groups (open question 5): built with
+   the drum kit (#392); the pads use them to pick the branch, and every group can set them.
 
 ROADMAP gets a line under *Built-in effects and instruments* when item 2 lands, not with this spec.

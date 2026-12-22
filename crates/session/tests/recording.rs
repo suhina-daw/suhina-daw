@@ -194,6 +194,63 @@ fn a_slot_records_from_the_next_bar_and_plays_its_take_looped() {
     assert!(rig.slot_clip(0, 0).is_none());
 }
 
+/// A take committed on track 1 after it moved ahead of track 2 is not mistaken for track 2's
+/// playback at the same row: the pending resume stays with track 1 and its new clip plays on
+/// track 1's moved column, even while the old renderer still reports the old column order.
+#[test]
+fn a_committed_take_on_a_moved_track_is_not_taken_for_another_tracks_playback() {
+    let mut built = project_built();
+    built.tracks[1].content = ContentKinds { notes: true, audio: false };
+    built.tracks[1].audio_input = Default::default();
+    built.contents.push(ClipContent {
+        linked: false,
+        id: ContentId(1),
+        name: "loop".into(),
+        length: 1.0,
+        lanes: vec![ContentLane { target: None, data: LaneData::Notes(vec![Note::new(0.0, 0.25, 60, 1.0)].into()) }]
+            .into(),
+        extensions: Extensions::default(),
+        scale: None,
+    });
+    built.launcher.columns[1].slots[0].clip = Some(Clip {
+        content: ContentId(1),
+        length: 1.0,
+        loop_range: Some(LoopRange { start: 0.0, end: 1.0 }),
+        ..Clip::new(ContentId(1), 0.0, 1.0)
+    });
+    let mut rig = rig(suhina_test_support::with_ids(built));
+    rig.session.set_implicit_tones(true);
+    rig.run("track.setArm", json!({ "track": 1, "armed": true })).unwrap();
+    rig.run("launcher.setQuantization", json!({ "value": "none" })).unwrap();
+    // Track 2 plays slot 0 from old column 1, the column track 1 will occupy after moving.
+    rig.run("clip.launch", json!({ "track": 2, "scene": 0 })).unwrap();
+    rig.run("clip.record", json!({ "track": 1, "scene": 0 })).unwrap();
+    rig.render_to(BLOCK * 4, 0.0);
+    rig.live.send(LiveEvent::NoteOn { key: 64, velocity: 1.0 });
+    rig.render_to(BLOCK * 8, 0.0);
+    rig.live.send(LiveEvent::NoteOff { key: 64 });
+    rig.render_to(BLOCK * 12, 0.0);
+    rig.run("clip.launch", json!({ "track": 1, "scene": 0 })).unwrap();
+    // Move track 1 after track 2 while the old renderer has not processed the graph.
+    rig.run("track.move", json!({ "track": 1, "to": 1 })).unwrap();
+    assert_eq!(
+        rig.session.project().launcher.columns.iter().map(|column| column.track).collect::<Vec<_>>(),
+        [TrackId(2), TrackId(1)]
+    );
+    rig.settle();
+    assert!(!rig.session.is_recording(), "the take committed");
+    // Take the queued graph swaps and resume command; poll again so a resume sent before the
+    // graph with the new clip was swapped reaches it.
+    rig.render_to(rig.position + BLOCK * 32, 0.0);
+    rig.session.poll_recording();
+    rig.render_to(rig.position + BLOCK * 32, 0.0);
+    let state = rig.run("launcher.state", json!({})).unwrap();
+    let tracks = state["tracks"].as_array().unwrap();
+    assert_eq!(tracks[0]["track"], json!(2));
+    assert_eq!(tracks[1]["track"], json!(1));
+    assert_eq!(tracks[1]["playing"]["scene"], json!(0), "track 1's new take plays on its moved column");
+}
+
 #[test]
 fn the_arrangement_records_after_the_count_in() {
     let mut rig = rig(project());
@@ -250,6 +307,86 @@ fn the_arrangement_records_after_the_count_in() {
     assert!(rig.session.project().arrangement.lanes.iter().all(|l| l.clips.is_empty()));
 }
 
+/// A scene tempo takes the launcher clock off the project's tempo map, but the arrangement's
+/// playhead keeps its beat: the take's start, end, preview and notes all use arrangement beats.
+#[test]
+fn a_scene_tempo_records_the_arrangement_take_at_arrangement_beats() {
+    let mut p = project();
+    p.launcher.scenes[1].tempo_bpm = Some(60.0);
+    let mut rig = rig(p);
+    rig.run("track.setArm", json!({ "track": 1, "armed": true })).unwrap();
+    rig.run("transport.play", json!({})).unwrap();
+    rig.run("scene.launch", json!({ "scene": 1 })).unwrap();
+    // Two beats at the arrangement's 120 bpm are one beat on the 60 bpm scene clock.
+    rig.render_to(BEAT * 2, 0.0);
+    let started = rig.run("transport.record", json!({ "on": true })).unwrap();
+    let start = started["start_beat"].as_f64().unwrap();
+    assert!((start - 2.0).abs() < 0.02, "the take starts at the arrangement beat: {start}");
+    rig.render_to(BEAT * 3, 0.0);
+    rig.live.send(LiveEvent::NoteOn { key: 60, velocity: 1.0 });
+    rig.render_to(BEAT * 3 + BEAT / 2, 0.0);
+    rig.live.send(LiveEvent::NoteOff { key: 60 });
+    rig.render_to(BEAT * 4, 0.0);
+    rig.session.sync_recording(false);
+    let spans = rig.session.arrangement_recording_spans();
+    assert_eq!(spans.len(), 1);
+    assert!((spans[0].2 - 4.0).abs() < 0.02, "the live span ends at arrangement beat 4: {spans:?}");
+    let live = rig.session.live_takes();
+    assert_eq!(live.len(), 1);
+    assert!((live[0].end - 4.0).abs() < 0.02, "the drawn take ends at arrangement beat 4: {live:?}");
+    rig.run("transport.record", json!({ "on": false })).unwrap();
+    rig.render_to(BEAT * 4 + BLOCK * 4, 0.0);
+    let notices = rig.settle();
+    assert!(notices.is_empty(), "{notices:?}");
+    let clips = lane_clips(&rig.session, 1);
+    assert_eq!(clips.len(), 1, "one pass: the scene tempo is not a jump: {clips:?}");
+    let clip = &clips[0];
+    assert!((clip.start - start).abs() < 1e-6, "the clip starts at the take's arrangement beat: {clip:?}");
+    assert!((clip.length - (4.0 - start)).abs() < 0.03, "the clip lasts in arrangement beats: {clip:?}");
+    let got = notes(rig.session.project().content(clip.content).unwrap());
+    assert_eq!(got.len(), 1, "the note after the launcher beat is kept: {got:?}");
+    assert!((got[0].0 - (3.0 - start)).abs() < 0.03, "the note sits at arrangement beat 3: {got:?}");
+}
+
+/// The same for an audio take: its file and clip span the arrangement beats recorded, not the
+/// slower or faster scene clock.
+#[test]
+fn a_scene_tempo_records_audio_into_the_arrangement_at_arrangement_beats() {
+    let dir = std::env::temp_dir().join(format!("suhina-recording-scene-tempo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = project();
+    p.launcher.scenes[1].tempo_bpm = Some(60.0);
+    let mut rig = rig(p);
+    rig.session.save(&dir.join("song.suhina"), false).unwrap();
+    rig.run("track.setArm", json!({ "track": 2, "armed": true })).unwrap();
+    rig.run("transport.play", json!({})).unwrap();
+    rig.run("scene.launch", json!({ "scene": 1 })).unwrap();
+    rig.render_to(BEAT * 2, 0.25);
+    let started = rig.run("transport.record", json!({ "on": true })).unwrap();
+    let start = started["start_beat"].as_f64().unwrap();
+    assert!((start - 2.0).abs() < 0.02, "the audio take starts at the arrangement beat: {start}");
+    rig.render_to(BEAT * 4, 0.25);
+    let state = rig.run("record.state", json!({})).unwrap();
+    let file = std::path::PathBuf::from(state["takes"][0]["file"].as_str().unwrap());
+    rig.run("transport.record", json!({ "on": false })).unwrap();
+    rig.render_to(BEAT * 4 + BLOCK * 4, 0.25);
+    let notices = rig.settle();
+    assert!(notices.is_empty(), "{notices:?}");
+    let clips = lane_clips(&rig.session, 2);
+    assert_eq!(clips.len(), 1, "one pass: {clips:?}");
+    let clip = &clips[0];
+    assert!((clip.start - start).abs() < 1e-6, "the clip starts at the take's arrangement beat: {clip:?}");
+    assert!((clip.length - (4.0 - start)).abs() < 0.05, "the clip lasts in arrangement beats: {clip:?}");
+    let reader = hound::WavReader::open(&file).unwrap();
+    let samples: Vec<f32> = reader.into_samples::<f32>().map(Result::unwrap).collect();
+    let beats = samples.len() as f64 / BEAT as f64;
+    assert!((beats - (4.0 - start)).abs() < 0.05, "the file holds the arrangement span: {beats} beats");
+    assert!(samples.iter().all(|s| *s == 0.25));
+    assert!(close(rig.session.project().content(clip.content).unwrap().length, clip.length));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A recording into the arrangement whose end cannot reach the engine at once, its command queue
 /// full, still ends there: the session sends the recorder off again until it gets through, and
 /// the track plays its arrangement again without a Stop.
@@ -295,7 +432,7 @@ fn a_full_command_queue_does_not_leave_the_arrangement_silent() {
             follow_action: Default::default(),
             launch: Default::default(),
             color: None,
-            ara: false,
+            ara: None,
             audio: Default::default(),
             swing: Default::default(),
             extensions: Extensions::default(),
@@ -500,7 +637,10 @@ fn sampler_recording_replaces_source_without_creating_a_clip() {
     rig.run("transport.play", json!({})).unwrap();
     rig.render_to(BEAT, 0.25);
     rig.run("device.recordSample", json!({"track":1,"device":0,"on":true})).unwrap();
-    assert!(rig.session.recording_sampler(TrackId(1), 0));
+    let id = rig.session.project().channels[0].devices[0].id;
+    assert!(rig.session.recording_sampler(TrackId(1), id));
+    let state = rig.run("record.state", json!({})).unwrap();
+    assert_eq!(state["takes"][0]["into"]["device"], id.0, "the take names the top-level Sampler's id");
     rig.render_to(BEAT * 3, 0.25);
     rig.run("device.recordSample", json!({"track":1,"device":0,"on":false})).unwrap();
     rig.render_to(BEAT * 3 + BLOCK * 4, 0.25);
@@ -670,4 +810,77 @@ fn record_refused_for_a_track_that_hears_nothing_names_it() {
     let refused = rig.run("transport.record", json!({ "on": true })).unwrap_err();
     assert!(refused.contains("\"Mic\" hears no audio input"), "{refused}");
     assert!(refused.contains("track.setAudioInput"), "{refused}");
+}
+
+#[test]
+fn sampler_recording_stays_with_its_nested_pad_sampler_and_state_names_its_id() {
+    let dir = std::env::temp_dir().join(format!("suhina-recording-nested-sampler-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = project();
+    p.tracks[0].audio_input.channels = InputChannels::Mono(1);
+    let mut rig = rig(p);
+    rig.session.save(&dir.join("song.suhina"), false).unwrap();
+    rig.run("device.addDrumKit", json!({"track":1})).unwrap();
+    let group = rig.session.project().channels[0].devices[0].as_group().unwrap().clone();
+    let first = group.branches[37].devices[0].id;
+    let sibling = group.branches[40].devices[0].id;
+    rig.run("track.setArm", json!({"track":1,"armed":true})).unwrap();
+    rig.run("transport.play", json!({})).unwrap();
+    rig.render_to(BEAT, 0.25);
+    rig.run("device.recordSample", json!({"track":1,"device":"0/37/0","on":true})).unwrap();
+    assert!(rig.session.recording_sampler(TrackId(1), first));
+    assert!(!rig.session.recording_sampler(TrackId(1), sibling));
+    // The displayed recording state names the device id, not a slot index or path.
+    let state = rig.run("record.state", json!({})).unwrap();
+    assert_eq!(state["takes"][0]["into"]["device"], first.0);
+    assert_eq!(state["takes"][0]["track"], 1);
+    // Moving the pad during the take moves the device with its id; the take follows the device,
+    // not the pad index, and the sibling Sampler stays untouched.
+    rig.run("pad.move", json!({"track":1,"device":0,"pad":37,"to":50})).unwrap();
+    rig.render_to(BEAT * 2, 0.25);
+    rig.run("transport.record", json!({"on":false})).unwrap();
+    rig.render_to(BEAT * 2 + BLOCK * 4, 0.25);
+    let notices = rig.settle();
+    assert!(notices.is_empty(), "{notices:?}");
+    let group = rig.session.project().channels[0].devices[0].as_group().unwrap().clone();
+    let moved = group.branches[50].devices[0].id;
+    assert_eq!(moved, first, "the moved pad keeps the device id");
+    assert!(group.branches[50].devices[0].sample_file().is_some(), "the take landed in the recording Sampler");
+    assert!(group.branches[37].devices.is_empty(), "the old pad is empty");
+    assert_eq!(group.branches[40].devices[0].id, sibling);
+    assert!(group.branches[40].devices[0].sample_file().is_none(), "the unrelated sibling recorded nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sampler_recording_never_commits_into_an_unrelated_device_after_removal() {
+    let dir = std::env::temp_dir().join(format!("suhina-recording-removed-sampler-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = project();
+    p.tracks[0].audio_input.channels = InputChannels::Mono(1);
+    let mut rig = rig(p);
+    rig.session.save(&dir.join("song.suhina"), false).unwrap();
+    rig.run("device.addDrumKit", json!({"track":1})).unwrap();
+    let group = rig.session.project().channels[0].devices[0].as_group().unwrap().clone();
+    let removed = group.branches[37].devices[0].id;
+    let sibling = group.branches[40].devices[0].id;
+    rig.run("track.setArm", json!({"track":1,"armed":true})).unwrap();
+    rig.run("transport.play", json!({})).unwrap();
+    rig.render_to(BEAT, 0.25);
+    rig.run("device.recordSample", json!({"track":1,"device":"0/37/0","on":true})).unwrap();
+    assert!(rig.session.recording_sampler(TrackId(1), removed));
+    // Remove the Sampler whose id the take carries; another device stays where it was.
+    rig.run("device.remove", json!({"track":1,"device":"0/37/0"})).unwrap();
+    rig.render_to(BEAT * 2, 0.25);
+    rig.run("transport.record", json!({"on":false})).unwrap();
+    rig.render_to(BEAT * 2 + BLOCK * 4, 0.25);
+    let notices = rig.settle();
+    assert!(notices.iter().any(|n| n.contains("no device") || n.contains("device_id")), "{notices:?}");
+    let group = rig.session.project().channels[0].devices[0].as_group().unwrap().clone();
+    assert!(group.branches[37].devices.is_empty());
+    assert_eq!(group.branches[40].devices[0].id, sibling);
+    assert!(group.branches[40].devices[0].sample_file().is_none(), "nothing was recorded into the sibling");
+    let _ = std::fs::remove_dir_all(&dir);
 }

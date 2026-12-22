@@ -3,10 +3,11 @@ description: What of ARA hosting is built and how it behaves - scanning, the cli
 read_when: ARA, ARA plug-in, clip host, Edit with, clip.setAra, araEdits, ara_update, ara_notes, ara_playback, ara_export, ara_import, test:ara, ARA archive, audio source region, suspended region, ARA editor
 type: spec
 status: draft
-last_verified: 2026-12-03
+last_verified: 2026-12-21
 covers:
   - crates/plugin-host/src/ara.rs
   - crates/session/src/ara.rs
+  - crates/session/src/ara_render.rs
   - crates/session/src/clip_ara.rs
   - crates/ipc/src/source.rs
 ---
@@ -23,11 +24,19 @@ the scan marks each VST3 plug-in that supports ARA (`PluginInfo::ara`, shown
 by `plugin.list`): its module declares a class in the category `ARA Main Factory Class`
 with the plug-in's class name, as `ARAVST3.h` pairs them, or the module has one of each. It
 is read from `moduleinfo.json` without loading anything, or from the factory's class list in
-the scan worker without making any object. The catalog keeps it (version 4; an older
-catalog's VST3 files are read again so installed ARA plug-ins are found). `plugin.setHosting
+the scan worker without making any object. Catalog version 5 clears ambiguous ARA marks from version 4
+multi-class VST3 files and schedules them for the next **Scan for new**. Earlier versions
+rescan all VST3 files. Until then, a genuine editor in a shared module may be absent. `plugin.setHosting
 ... instance` is refused for such a plug-in, and an `instance` choice saved before its
 support was known starts it in its file's process. The factory's API generations are checked
 when an instance is bound.
+
+The host binds the instance before its first edit and registers the playback regions
+with the renderers inside that edit. This lets editors that start reading at the first
+`endEditing` see their audio. An offline render gives the editors together 400 ms for
+their first model update and waits up to 30 seconds in total for reported analysis.
+A plug-in that exports no analysis types can still report progress for its own editor.
+A negative answer about notes cannot end that analysis while progress is arriving.
 
 The 32-bit Windows host binds no ARA document: the bindings are generated for 64-bit
 processors, so it builds `ara_off.rs` in place of `ara.rs`, and a 32-bit plug-in is never
@@ -38,36 +47,214 @@ marked as supporting ARA ([plug-in hosting › 32-bit plug-ins on Windows](plugi
 [#990](https://github.com/suhina-daw/suhina-daw/issues/990). An ARA edit is the clip's, not the
 track's, so the plug-in is no longer one of the track's effects:
 
-- **A clip names its ARA plug-in** (`Clip::ara`, `clip.setAra {clips, on, plugin?}`, the clip
-  menu's **Edit with** and **Stop editing with**); a clip holds no other effect. Only clips that
-  name it are its playback regions (ADR 0033 › 5). A track's clips use one ARA plug-in in the first
-  version.
-- **Signal flow:** the clip's raw audio → its ARA plug-in → the clip's gain and fades → the track's
+- **A clip names its ARA plug-in** (`Clip::ara`, the device id of its channel's clip host;
+  `clip.setAra {clips, on, plugin?}`); a clip holds no other effect. Only clips that name it are
+  its playback regions (ADR 0033 › 5). Clips of one track can play through different ARA plug-ins
+  ([ADR 0033](../decisions/0033-ara-hosting.md) › Amendment: several ARA plug-ins on a track):
+  `clip.setAra` with `plugin` uses the track's clip host of that plug-in, adding it after the
+  others when there is none; without `plugin`, the track's first clip host, or the installed one
+  (Melodyne first). One live editor plays the clip. Earlier editors read their own retained
+  sources, as described below. A clip from a file before clips named their host (`"ara": true`) plays through its channel's first one.
+- **The clip's menu:** **ARA ›** lists the installed plug-ins that edit clips
+  (`Session::ara_plugins`: the scan's mark, or a host that found it), the clip's own checked;
+  picking the first editor binds the clip. Picking an existing track editor opens it.
+  For a new editor after a live one, Suhina renders the live output into the new editor.
+  Stage renders use a stereo link and 8,192-frame blocks. A tempo or meter change anywhere
+  in the project keeps the engine block size, as does a host refusing the larger setup.
+  Live playback and whole-project export keep their usual block sizes.
+  While stopped, one visible ARA stage may prepare a stereo result in memory after 750 ms
+  without edits. The worker yields between batches and stops on playback, recording or a
+  change of target. Its own host runs without the audio thread priority boost and below
+  normal process priority on Windows. It writes no files and changes no clips. **Ready** means a candidate
+  is available. Adding an editor or choosing **Render this state** checks the live archive,
+  controller values, sources, timing and stage again before using it. A mismatch falls back
+  to a fresh render. Some VST3 components return different bytes on consecutive state reads.
+  If three consecutive snapshots all differ in the component alone, use the nonempty
+  ARA archive, controller state, exposed and hidden settings and edit revisions instead
+  of the unstable component bytes. Other components must match byte for byte.
+  Only explicit commands publish a WAV and change the downstream input: **Render this stage**
+  and **Listen live** in the window, and `clip.renderAra` and `clip.listenAra` through
+  `Session::execute` for scripts, CLI and MCP.
+  An explicit render reads the editor's state and settings on a thread of the rack's own
+  while the window keeps drawing (**Preparing**): an embedded editor's host that is being
+  placed waits for the window's thread, so a window that waited for the host would stand
+  still until the request's time limit.
+  ARA modification and playback-region notifications invalidate the whole candidate. A time
+  range alone does not establish a safe restart point for a stateful pitch processor.
+  See [ARA model updates](https://github.com/Celemony/ARA_API/blob/main/ARAInterface.h#L1914-L1942).
+  Save the project first so the intermediate WAV has a home. An edited clip
+  also has **Open in** (Alt+M) and **Stop editing with** its plug-in.
+- **ARA stages.** Save the project, then choose **Render <editor> into ›** on a clip to
+  feed one editor's output to another. The numbered buttons open the retained editors.
+  Choosing an editor to view leaves the signal path alone. The same plug-in can appear
+  once per track and serve several clips. Both the clip editor and Devices › ARA show
+  the selected clip's stages first, then the track's other editors. A tab for another
+  clip selects that clip. A host without clips has no render target. The tab menu opens above the
+  editor. Since plug-in protocol 22, on Windows, `place_editor` carries up to four menu
+  rectangles; the host excludes only those pixels from the editor window. Other hosts retain a
+  rectangular viewport. From protocol 23 the host reports `ara_changed` when an edit invalidates
+  a speculative render. The editor stays visible during a divider drag. Suhina limits intermediate size
+  requests while the plug-in catches up and sends the final size on release.
+  The toolbar names the opening editor before the host reads the source state, then shows
+  render progress, WAV saving and the destination editor's analysis. While a host loads or after it crashes,
+  the source plays through the track directly. **Restart** retries a crashed editor.
+  The ARA menu marks every plug-in already used on this track as **In use**.
+  Dragging tabs changes their display order for this session. The stage numbers keep
+  their meaning. A **Track** tab opens an editor assigned to a different clip or no clip.
+  **Live** identifies the final processor. **Rendered** means the mix uses a snapshot.
+  Choose **Listen live** on a rendered stage to audition its current settings without
+  later stages. **End preview**, switching stages, hiding the panel, rendering, or
+  rebuilding the playback graph restores the mix. Saving and exporting use the project
+  chain. Right-click a tab to render it or delete the editor from the entire track.
+  Deleting drops the editor's links but keeps existing prints until an upstream refresh.
+  **Render this state** prints just the selected editor, before clip gain,
+  fades and track devices, to a new stereo float WAV in the project's `ARA/` folder.
+  On the last stage the WAV plays directly. On an earlier stage the next editor gets the
+  new samples with the same source and modification IDs. The editor decides how it
+  reanalyzes changed samples. Further printed stages keep their audio and show `*`
+  until rendered in order. A refresh needs the same duration and a private output.
+  Undo brings back the old source. The project keeps the ordered stage device IDs,
+  input contents, original loop passes and refresh flags in `audio.ara_stages`.
+  Only the live final editor occupies `clip.ara`. Keep the WAVs with the project.
+- **Signal flow:** source → rendered stages → optional live editor → clip gain and fades → the track's
   devices → Main. The plug-in reads the source itself (ADR 0033 › 4), so gain never reaches its
   analysis; the host applies each clip's gain and fades to the renderer's output, as the ARA API
   describes for per-region processing in the host. The track's other clips go past the plug-in.
-- **Hosting:** the plug-in is the channel's first device, marked as its clip host
-  (`Device::clip_host`), which the device lists leave out and a device command never puts behind
-  another device. The engine runs it on its own (never in a joint block with the plug-ins after
-  it), fed with nothing, its output scaled frame by frame by the playing ARA clip's gain and fade
-  (1 while stopped, so the editor's auditions sound). Overlaps of ARA clips stay refused (decision
-  6), so one renderer per track is enough; overlaps would need one per concurrently sounding
-  region, round robin. A disabled or missing host leaves the clips playing as they are.
-- **The editor** opens with a double-click on an ARA clip, the host's view selection set to it.
-- **Copies and moves** keep the clip's flag and its edits.
+- **Hosting:** each ARA plug-in the clips name is one of the channel's clip hosts
+  (`Device::clip_host`), which lead the chain in the order they were added, which the device lists
+  leave out and which a device command never puts behind another device. The engine runs each on
+  its own (never in a joint block with the plug-ins after it), fed with nothing, so it renders only
+  its own clips. During playback only the assigned host passes each clip's frames, scaled by the
+  clip's gain and fades. A previous editor still rendering a removed region stays silent. While
+  stopped the hosts pass editor auditions at unity. The track's other clips are added after them. Overlaps of ARA clips stay refused (decision 6), so one
+  renderer per host is enough; overlaps would need one per concurrently sounding region, round
+  robin. A disabled or missing host leaves its clips playing as they are, and so does a removed
+  one, whose clips then name none. The default render range includes the end of the last
+  hosted clip even when there are no ordinary clips, before adding the device tail and latency.
+- **The device area** of a track with clip hosts has **ARA** and **Devices** tabs on its left
+  edge. **Devices** shows the ordinary chain first. **ARA** shows the clip hosts and a clip
+  count in each header. Hover the count for the assigned clips' names and start beats. Its
+  panels sit in a row above the selected stage's toolbar and editor.
+- **An insert becomes a clip host, and back** (`device.setAra {track, device, on}`, the **ARA**
+  button in the header of a plug-in that edits clips, lit while it is a clip host; its hover says
+  that what an insert holds, such as audio it took in, does not carry over). On, the
+  plug-in moves after the track's other clip hosts and the track's audio clips that play through
+  no ARA plug-in play through it; refused for a device in a group, an instrument and a plug-in that
+  neither the scan nor a running host has confirmed supports ARA, including VST3 effects.
+  Off, it goes to the end of the chain
+  as an insert, its clips play as they are, and its ARA edits stay in its state unbound (the
+  `suhina`/`araInsert` extension) for when it is switched on again. The rack loads a switched device
+  again, bound or not.
+- **The editor** opens with a double-click on an ARA clip. It waits for the clip's own host
+  and selects that clip there, even when another host on the track is already running.
+- **Copies and moves** keep the clip's plug-in and its edits; a clip moved to another track names
+  the clip host of the same plug-in there (or none), and a copied track's clips name the copy's
+  clip hosts. The move prompt names only the editors of the clips leaving their tracks.
+  A new host follows the existing hosts. A legacy `ara: true` stays with its original host if
+  the order changes and is cleared when that host is removed or switched off.
 - **In a chain it is an insert** ([ADR 0033](../decisions/0033-ara-hosting.md) › Amendment: an
   ARA plug-in in a chain is an insert). An ARA plug-in dropped on a track, added with
   `device.addPlugin`, or in an imported project is an ordinary effect where it was put, bound to no
-  clip. Only the clip host is bound (`Device::clip_host`, which only `clip.setAra` sets);
+  clip. Only clip hosts are bound (`Device::clip_host`, set by `clip.setAra` or `device.setAra`);
   a track with an insert of the plug-in gets a clip host of its own beside it. The session decides
   it in one place for the live rack and the offline render (`ara::binds_clips`).
 - **Old projects:** a device whose saved state holds an ARA archive (it was bound when it was
-  saved) is loaded bound again, its edits kept, and keeps editing every audio clip of its track;
-  the first **Edit with** or `clip.setAra` there makes it the clip host and names those clips. A
+  saved) is loaded bound again unless explicitly switched to an insert. With no clip hosts it keeps editing every audio clip of its track;
+  the first selection of that plug-in through **ARA** or `clip.setAra` there makes it the clip host and names those clips. A
   device without an archive loads as an insert. One whose track has no audio clips it can be
   given loads without a document; the host keeps the archive and gives it back with the
   plug-in's own state, so a save or a restart keeps the edits and the binding until a document
   restores them.
+
+## ARA signal flow and refresh decisions
+
+The diagram follows one enabled arrangement clip. A, B and C stand for different
+editors. The order belongs to the clip. Switching tabs only changes which editor
+receives the selection.
+
+```mermaid
+flowchart TD
+    S["Scan VST3 classes • apply per-plug-in ARA setting"] --> A["Clip menu → ARA → choose live editor A"]
+    A --> Q{"User action"}
+    A -->|Playback| L
+    Q -->|Open a stage| V["Select its region • leave playback unchanged"]
+    V --> Q
+    Q -->|Choose a different live editor| X["Change live assignment • no audio transfer"]
+    Q -->|Render this state| P
+    Q -->|Render A into B| P
+    Q -->|Add B after a printed final stage| B
+    P{"Saved project, available source and host, earlier prints current?"}
+    P -->|No| F["Keep prior playback • show reason"]
+    P -->|Yes| R["Snapshot state → offline editor at song position → new float WAV"]
+    R -->|Failed, silent or nonfinite| F
+    R -->|Written| I{"Same clip and target? Private output on refresh?"}
+    I -->|No| O["Reject install • WAV may remain on disk"]
+    I -->|Yes| J{"Already printed?"}
+    J -->|No| N["Retain host, input and passes • make WAV the clip source"]
+    N -->|Render into B| B["Bind B to the new source"]
+    N -->|Render this state| D["Play the printed WAV"]
+    J -->|Yes| U["Replace only this output • keep content identity"]
+    U -->|Has successor| H["Notify next editor of changed samples • flag later prints *"]
+    H --> K{"Any later print marked *?"}
+    K -->|Yes| W["Keep previous downstream sound until refreshed"]
+    W -->|Render first starred stage| P
+    W -->|Playback| M
+    K -->|No| L["Live final editor"]
+    U -->|No successor| D
+    X --> L
+    B --> L
+    L --> M["Clip gain and fades → track devices → Main"]
+    D --> M
+```
+
+**Example with three editors.** A and B have been printed. C is live.
+
+```mermaid
+flowchart LR
+    O["Original"] --> A["A"] --> WA["WAV A"] --> B["B"] --> WB["WAV B"] --> C["C"] --> Mix["Mix"]
+```
+
+| Action | B reads | C reads | What reaches the mix |
+| --- | --- | --- | --- |
+| Open A and edit | A1 | B1 | C over B1 |
+| Render A | A2 | B1 | C over B1, B marked * |
+| Render B | A2 | B2 | C over B2 |
+| Render C | A2 | B2 | C1 WAV alone |
+| Undo the last print | A2 | B2 | C over B2 |
+
+Each number identifies a file revision. The star tracks a changed upstream print,
+not every unsaved gesture. A live successor can reanalyze immediately. Its own
+note boundaries and edits are plug-in dependent. No stage writes back upstream.
+While stopped, auditions are allowed. During playback only the assigned live host
+can contribute at the clip's frames. A fully printed clip bypasses all clip hosts.
+
+### Where to investigate a broken chain
+
+| Symptom or boundary | First check | Implementation |
+| --- | --- | --- |
+| Wrong editor appears | Class identity and the library ARA override | [Scanner](../../crates/plugins/src/scan.rs), [manager](../../crates/ui/src/settings/plugin_manager.rs) |
+| The wrong stage opens | Compare the selected tab with the live playback owner | [Detail area](../../crates/ui/src/app/detail_area.rs), [clip assignment](../../crates/session/src/clip_ara.rs) |
+| Printing fails | Check duration, previous file, stale predecessors, state capture and offline response. A clip must fit in one hour. | [Prepare, render and install](../../crates/session/src/ara_render.rs) |
+| The next editor reads old audio | Compare WAV versions, source ID, mapping address and modification ID. Check the host update after installation. | [Layout](../../crates/session/src/ara.rs), [rack](../../crates/session/src/rack.rs), [sample access](../../crates/plugin-host/src/ara.rs) |
+| A voice doubles | Check playback masks even when an old renderer returns nonzero samples | [Host gains](../../crates/engine/src/lib.rs), [mix](../../crates/engine/src/chain.rs) |
+| State differs after reopen or undo | Compare ordered host/input IDs, passes, stale flags, live owner, plug-in archives and external WAVs | [Model](../../crates/model/src/clip_audio.rs), [project file](../../crates/project-file/src/lib.rs) |
+
+### Regression cases to keep
+
+- Refresh A with B and C already printed. Refreshing C before B must fail. After B,
+  C stays starred until its own render. Repeat after saving and reopening.
+- Change a clip during the worker render, then try a shared output. Check both the
+  previous sound and any unreferenced WAV. Undo changes references and can need old files.
+- Test a moved, split, trimmed or looped clip and a tempo change. Compare saved passes
+  with the new song range. A duration change currently blocks refresh.
+- Change a pitch by hand upstream. Verify the downstream analysis and hand-edited notes
+  separately. Stable IDs alone cannot prove musical edits still align.
+- Simulate an editor refusing a source update. WAV installation and the host's later
+  response are separate events. Check for disagreement between live playback and reopen.
+
+Start with [the three-stage refresh and undo test](../../crates/session/src/ara_render.rs)
+and [the two-renderer playback tests](../../crates/engine/src/plugin_tests.rs).
+
 
 ## What runs
 
@@ -235,9 +422,9 @@ the list below, in a first form). Where it differs from the decisions above it i
   named differently, say, or a catalog from before the scan read ARA) is then remembered by the
   catalog as an ARA plug-in, in any project. The device is not loaded again: an insert stays an
   insert, and only a clip host is bound to the clips. The answer
-  counts only beside an ARA factory class in its module that can pair with it (by name, or any
-  class when the factory names pair none; `scan::may_edit_clips`): a shell module whose components
-  all answer `IPlugInEntryPoint` but that declares no ARA factory holds no ARA plug-in
+  counts only for a unique matching audio and factory class name, or one audio class and
+  one factory in the entire module (`scan::may_edit_clips`). A shell that answers
+  `IPlugInEntryPoint` on all components cannot qualify them all with one unmatched factory
   ([#1673](https://github.com/suhina-daw/suhina-daw/issues/1673)). A device an earlier build made
   a clip host that way, whose plug-in the catalog does not list as ARA, loses the mark at the next
   device edit, in that edit's undo step, and shows in its chain again.

@@ -290,7 +290,7 @@ fn comp_part(
         if end - start < 1e-9 {
             continue;
         }
-        let offset = content_at(clip, start - clip.start, 1.0);
+        let offset = content_at(clip, start - clip.start, crate::editing::content_rate(p, clip));
         let mut piece = Clip { id: p.new_clip_id()?, start, length: end - start, offset, ..clip.clone() };
         let audio =
             p.content(piece.content).is_some_and(|c| c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))));
@@ -314,13 +314,14 @@ fn comp_part(
             p.arrangement.lanes.len() - 1
         }
     };
-    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+    let mut clips_out = std::mem::take(&mut p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips);
     let clips: Vec<u32> = pieces.iter().map(|c| c.id.0).collect();
     for piece in pieces {
-        make_room(&mut lane.clips, piece.start, piece.start + piece.length);
-        lane.clips.push(piece);
+        make_room(p, &mut clips_out, piece.start, piece.start + piece.length);
+        clips_out.push(piece);
     }
-    lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    clips_out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips = clips_out;
     // The second parts of clips the pieces split get their ids (ADR 0025).
     p.assign_ids()?;
     Ok(clips)
@@ -668,8 +669,13 @@ fn delete_area(
         return Err("the takes have nothing in the area".into());
     }
     for &index in takes {
-        let Some(take) = p.arrangement.takes.get_mut(index) else { continue };
-        make_room(&mut take.clips, start, end);
+        let Some(mut clips) = p.arrangement.takes.get_mut(index).map(|take| std::mem::take(&mut take.clips)) else {
+            continue;
+        };
+        make_room(p, &mut clips, start, end);
+        if let Some(take) = p.arrangement.takes.get_mut(index) {
+            take.clips = clips;
+        }
     }
     Ok(json!({ "track": track.0, "takes": takes.len() }))
 }
@@ -727,11 +733,16 @@ fn move_pieces(session: &mut Session, params: &Value) -> Result<Value, CommandEr
     }
     let mut landed = Vec::with_capacity(going.len());
     for (to, clip) in going {
-        let Some(take) = p.arrangement.takes.get_mut(to) else { continue };
-        make_room(&mut take.clips, clip.start, clip.start + clip.length);
+        let Some(mut clips) = p.arrangement.takes.get_mut(to).map(|take| std::mem::take(&mut take.clips)) else {
+            continue;
+        };
+        make_room(p, &mut clips, clip.start, clip.start + clip.length);
         landed.push((to, clip.start));
-        take.clips.push(clip);
-        take.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        clips.push(clip);
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        if let Some(take) = p.arrangement.takes.get_mut(to) {
+            take.clips = clips;
+        }
     }
     // Where each piece is now, by its take's number and its place in it, so the window keeps them
     // picked there.

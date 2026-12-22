@@ -61,7 +61,7 @@ pub(crate) fn carry(p: &mut Project, spans: &[Span], copy: bool) {
                 .iter()
                 .enumerate()
                 .filter(|(_, take)| take.track == group.0)
-                .map(|(index, take)| (index, pieces_under(take, &mine)))
+                .map(|(index, take)| (index, pieces_under(p, take, &mine)))
                 .filter(|(_, pieces)| !pieces.is_empty())
                 .collect();
             (group, pieces)
@@ -69,8 +69,13 @@ pub(crate) fn carry(p: &mut Project, spans: &[Span], copy: bool) {
         .collect();
     if !copy {
         for span in spans {
-            for take in p.arrangement.takes.iter_mut().filter(|t| t.track == span.from) {
-                make_room(&mut take.clips, span.start, span.end);
+            for index in 0..p.arrangement.takes.len() {
+                if p.arrangement.takes[index].track != span.from {
+                    continue;
+                }
+                let mut clips = std::mem::take(&mut p.arrangement.takes[index].clips);
+                make_room(p, &mut clips, span.start, span.end);
+                p.arrangement.takes[index].clips = clips;
             }
         }
     }
@@ -80,7 +85,7 @@ pub(crate) fn carry(p: &mut Project, spans: &[Span], copy: bool) {
 }
 
 /// What `take` holds under `spans`, cut to them and moved as far as each goes.
-fn pieces_under(take: &TakeLane, spans: &[&Span]) -> Vec<Clip> {
+fn pieces_under(p: &Project, take: &TakeLane, spans: &[&Span]) -> Vec<Clip> {
     let mut out = Vec::new();
     for span in spans {
         for clip in &take.clips {
@@ -91,7 +96,7 @@ fn pieces_under(take: &TakeLane, spans: &[&Span]) -> Vec<Clip> {
             out.push(Clip {
                 start: (start + span.by).max(0.0),
                 length: end - start,
-                offset: content_at(clip, start - clip.start, 1.0),
+                offset: content_at(clip, start - clip.start, crate::editing::content_rate(p, clip)),
                 fade_in: 0.0,
                 fade_out: 0.0,
                 ..clip.clone()
@@ -104,13 +109,18 @@ fn pieces_under(take: &TakeLane, spans: &[&Span]) -> Vec<Clip> {
 /// What of `piece` is not on `track`'s takes yet: a clip of the same content lined up the same way
 /// plays the same audio at the same place, so that much of the piece is there already.
 fn not_there_yet(p: &Project, track: TrackId, piece: Clip) -> Vec<Clip> {
-    let lined_up = piece.offset - piece.start;
+    let piece_rate = crate::editing::content_rate(p, &piece);
+    let lined_up = piece.offset - piece.start * piece_rate;
     let mut rest = vec![piece];
     let on_track = p.arrangement.takes.iter().filter(|t| t.track == track).flat_map(|t| &t.clips);
     for clip in on_track {
+        let rate = crate::editing::content_rate(p, clip);
         let same = rest.first().is_some_and(|r| r.content == clip.content);
-        if same && (clip.offset - clip.start - lined_up).abs() < ALIGNED {
-            make_room(&mut rest, clip.start, clip.start + clip.length);
+        if same
+            && (rate - piece_rate).abs() < f64::EPSILON
+            && (clip.offset - clip.start * rate - lined_up).abs() < ALIGNED
+        {
+            make_room(p, &mut rest, clip.start, clip.start + clip.length);
         }
     }
     rest

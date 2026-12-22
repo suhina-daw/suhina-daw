@@ -589,14 +589,21 @@ impl EditorPlacer {
 
 impl HostProcess {
     /// Starts `launch.host` and says hello.
-    fn start(launch: &Launch) -> Result<Self, PluginError> {
+    fn start(launch: &Launch, background: bool) -> Result<Self, PluginError> {
         let (address, name) = control_name()?;
         let listener = ListenerOptions::new().name(name).nonblocking(ListenerNonblockingMode::Accept).create_sync()?;
-        let mut child = host_command(&launch.host)
-            .args(["--control", &address])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()?;
+        let mut command = host_command(&launch.host);
+        if background {
+            command.env("SUHINA_NO_REALTIME", "1");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // Keep CREATE_NO_WINDOW and lower only this private process.
+                const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+                command.creation_flags(0x0800_0000 | BELOW_NORMAL_PRIORITY_CLASS);
+            }
+        }
+        let mut child = command.args(["--control", &address]).stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
         let began = Instant::now();
         crate::trace!("host process started");
         let deadline = Instant::now() + launch.timeout;
@@ -687,6 +694,8 @@ struct Group {
     ara_notes: Vec<(u32, String, Vec<protocol::AraNote>)>,
     /// How far each ARA instance's analysis has come, as last said, not yet taken in.
     ara_analysis: Vec<(u32, Option<f32>)>,
+    ara_revision: u64,
+    background: bool,
     /// What is read of the process without the group's lock ([`HostReport`]). Shared with the
     /// register and the group's instances, so the control bar and the trace read it while a
     /// request holds the group ([`host_processes`]).
@@ -709,6 +718,8 @@ impl Group {
             latencies: Vec::new(),
             ara_notes: Vec::new(),
             ara_analysis: Vec::new(),
+            ara_revision: 0,
+            background: false,
             report: Arc::default(),
             next_ping: 0,
             look_sent: None,
@@ -770,7 +781,7 @@ impl Group {
     fn spawn(&mut self, launch: &Launch) -> Result<(), PluginError> {
         self.end();
         self.generation = next_generation();
-        let process = HostProcess::start(launch)?;
+        let process = HostProcess::start(launch, self.background)?;
         self.report.id.store(process.child.id(), Ordering::Relaxed);
         self.process = Some(process);
         let hello = self.request(None, &Message::Hello { version: VERSION }, "hello", launch.timeout, |m| {
@@ -815,6 +826,8 @@ impl Group {
                     self.ara_notes.push((*instance, region.clone(), notes.clone()));
                 }
             }
+            // Several instances can share one document in this process.
+            Message::AraChanged { .. } => self.ara_revision = self.ara_revision.wrapping_add(1),
             Message::AraAnalysis { instance, progress } => {
                 self.ara_analysis.retain(|(i, _)| i != instance);
                 if self.ara_analysis.len() < MAX_CLOSED_EDITORS {
@@ -1031,6 +1044,50 @@ fn next_instance() -> u32 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Reads the live state on a worker without taking the editor's control half.
+pub struct RenderReader {
+    group: std::sync::Weak<Mutex<Group>>,
+    instance: u32,
+    generation: u64,
+    timeout: Duration,
+}
+
+impl RenderReader {
+    pub fn snapshot(&self) -> Option<(SavedState, Vec<ParamInfo>)> {
+        let group = self.group.upgrade()?;
+        let mut group = try_lock(&group)?;
+        if group.generation != self.generation {
+            return None;
+        }
+        let instance = self.instance;
+        let Message::State { data, controller, .. } = group
+            .request(
+                Some(instance),
+                &Message::GetState { instance },
+                "state",
+                self.timeout,
+                |m| matches!(m, Message::State { instance: i, .. } if *i == instance),
+            )
+            .ok()?
+        else {
+            return None;
+        };
+        let Message::Params { params, .. } = group
+            .request(
+                Some(instance),
+                &Message::GetParams { instance },
+                "params",
+                self.timeout,
+                |m| matches!(m, Message::Params { instance: i, .. } if *i == instance),
+            )
+            .ok()?
+        else {
+            return None;
+        };
+        Some((SavedState { data, controller }, params))
+    }
+}
+
 /// The control half: one plug-in instance in a host process.
 pub struct Plugin {
     /// Shared with the retained audio half so a later crash restart uses its current rate.
@@ -1068,7 +1125,17 @@ impl Plugin {
     /// Loads the plug-in into a host process and returns both halves: into the running process
     /// of its group ([`Launch::group`]), or a new one when the group has none running or the
     /// instance has no group.
-    pub fn start(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+    pub fn start(launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        Self::start_with_priority(launch, false)
+    }
+
+    /// Never change a live group's priority or run speculative work on its editor thread.
+    pub fn start_background(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        launch.group = None;
+        Self::start_with_priority(launch, true)
+    }
+
+    fn start_with_priority(mut launch: Launch, background: bool) -> Result<(Self, PluginAudio), PluginError> {
         // A 32-bit plug-in runs in the 32-bit host beside this one, when it is there; its group
         // is then that host's ([`bridge`]).
         launch.host = bridge::host_for_spec(&launch.host, &launch.plugin);
@@ -1076,6 +1143,7 @@ impl Plugin {
         let instance = next_instance();
         let (generation, latency, edits_clips, link, edits, report) = {
             let mut locked = lock(&group);
+            locked.background = background;
             let (generation, latency, edits_clips, link) = locked.load(&launch, instance)?;
             (generation, latency, edits_clips, link, locked.edit_inbox(), Arc::clone(&locked.report))
         };
@@ -1271,6 +1339,23 @@ impl Plugin {
         reply
     }
 
+    /// Nonblocking document revision, shared by the process's ARA instances.
+    pub fn ara_revision(&self) -> Option<u64> {
+        let mut group = try_lock(&self.group)?;
+        group.drain();
+        (group.generation == self.generation).then_some(group.ara_revision)
+    }
+
+    /// A read-only handle for speculative work. It cannot change restart state.
+    pub fn render_reader(&self) -> RenderReader {
+        RenderReader {
+            group: Arc::downgrade(&self.group),
+            instance: self.instance,
+            generation: self.generation,
+            timeout: self.launch.timeout,
+        }
+    }
+
     /// The state last read from or given to the plug-in, without asking it.
     pub fn last_state(&self) -> Option<&SavedState> {
         self.kept.get()
@@ -1314,11 +1399,20 @@ impl Plugin {
     /// Hands `state` to the plug-in (and keeps it for a restart). A plug-in that does not take
     /// it answers with an error and keeps the state it had.
     pub fn load_state(&mut self, state: impl Into<SavedState>) -> Result<(), PluginError> {
-        let state = state.into();
+        self.apply_state(state.into(), true)
+    }
+
+    /// One-shot renders never save or restart the instance. Skip the costly archive
+    /// of its empty document used only to detect delayed restore on a later save.
+    pub fn load_render_state(&mut self, state: SavedState) -> Result<(), PluginError> {
+        self.apply_state(state, false)
+    }
+
+    fn apply_state(&mut self, state: SavedState, remember: bool) -> Result<(), PluginError> {
         let instance = self.instance;
         // What it reports before it is given the state: one that answers the load with exactly
         // that has not applied the state yet ([`KeptState`]). A read that fails leaves it unknown.
-        let before = self.read_state().ok();
+        let before = if remember { self.read_state().ok() } else { None };
         let message = Message::SetState { instance, data: state.data.clone(), controller: state.controller.clone() };
         let reply =
             self.request(&message, "set_state", |m| matches!(m, Message::State { instance: i, .. } if *i == instance))?;
@@ -1327,7 +1421,9 @@ impl Plugin {
             Message::State { data, controller, .. } => SavedState { data, controller },
             _ => state.clone(),
         };
-        self.kept.given(state, reply, before);
+        if remember {
+            self.kept.given(state, reply, before);
+        }
         lock(&self.params_since).clear();
         Ok(())
     }
@@ -2031,6 +2127,7 @@ fn read_lines_into(stream: Stream, edits: Option<EditInbox>) -> Receiver<Message
                                 | Message::ShortcutsToggled { .. }
                                 | Message::AraPlayback(_)
                                 | Message::AraNotes { .. }
+                                | Message::AraChanged { .. }
                                 | Message::AraAnalysis { .. }
                                 | Message::EditorClosed { .. }
                                 | Message::ParamChanged { .. }

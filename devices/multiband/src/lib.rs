@@ -504,6 +504,19 @@ impl Device for Multiband {
                 let gain_db = f64::from(band.gain.next_value());
                 let above_threshold = f64::from(band.above_threshold.next_value());
                 let below_threshold = f64::from(band.below_threshold.next_value());
+                let input = db_to_gain_f64(input_db * amount);
+                let (scaled_left, scaled_right) = (l * input, r * input);
+                // Follow even while the band is off, so switching it back on starts from the
+                // level the signal has now rather than the level it had before the bypass.
+                let detected = if peak {
+                    0.5 * (scaled_left.abs() + scaled_right.abs())
+                } else {
+                    0.5 * (scaled_left * scaled_left + scaled_right * scaled_right)
+                };
+                band.level = band.follower.rise(band.level, detected);
+                if band.level < 1e-30 {
+                    band.level = 0.0;
+                }
                 if !on {
                     sum[0] += l * audible;
                     sum[1] += r * audible;
@@ -518,13 +531,7 @@ impl Device for Multiband {
                     }
                     continue;
                 }
-                let input = db_to_gain_f64(input_db * amount);
-                let (l, r) = (l * input, r * input);
-                let detected = if peak { 0.5 * (l.abs() + r.abs()) } else { 0.5 * (l * l + r * r) };
-                band.level = band.follower.rise(band.level, detected);
-                if band.level < 1e-30 {
-                    band.level = 0.0;
-                }
+                let (l, r) = (scaled_left, scaled_right);
                 let level_db =
                     if peak { 20.0 * band.level.max(1e-12).log10() } else { 10.0 * band.level.max(1e-24).log10() }
                         .max(LEVEL_FLOOR_DB);

@@ -26,10 +26,25 @@ pub const TRANSPOSE_RANGE: std::ops::RangeInclusive<f64> = -48.0..=48.0;
 /// The lowest and highest tempo a clip's audio is set to, in beats per minute.
 pub const CLIP_TEMPO_RANGE: std::ops::RangeInclusive<f64> = 20.0..=999.0;
 
+/// A committed ARA step. Its input stays addressable when its output is refreshed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AraStage {
+    /// The clip host that owns the edits.
+    pub host: crate::DeviceId,
+    /// The source before this step.
+    pub input: crate::ContentId,
+    /// The original loop passes as start and duration in beats and offset in seconds.
+    pub passes: Vec<[f64; 3]>,
+    /// An earlier render changed since this output was printed.
+    pub stale: bool,
+}
+
 /// The audio state of one clip. A clip whose content has no audio keeps the starting values and
 /// ignores them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipAudio {
+    /// Printed ARA steps in signal order, before the optional live editor.
+    pub ara_stages: Vec<AraStage>,
     /// Linear gain; 1.0 is unity.
     pub gain: f64,
     /// The gain envelope: offsets in dB from `gain`, at beats of the content. Empty is flat at
@@ -173,6 +188,7 @@ impl Default for ClipAudio {
     /// Unity gain, no envelope, no transpose, unwarped, no tempo.
     fn default() -> Self {
         Self {
+            ara_stages: Vec::new(),
             gain: 1.0,
             gain_envelope: Vec::new(),
             transpose: 0.0,
@@ -258,7 +274,21 @@ impl ClipAudio {
 
     /// Whether the envelope, fields and markers hold values a clip can have.
     pub fn is_valid(&self) -> bool {
-        self.gain.is_finite()
+        self.ara_stages.len() <= 32
+            && self.ara_stages.iter().enumerate().all(|(i, stage)| {
+                stage.host.is_some()
+                    && !self.ara_stages.iter().take(i).any(|s| s.host == stage.host)
+                    && !stage.passes.is_empty()
+                    && stage.passes.iter().all(|[from, len, offset]| {
+                        from.is_finite()
+                            && *from >= 0.0
+                            && len.is_finite()
+                            && *len > 0.0
+                            && offset.is_finite()
+                            && *offset >= 0.0
+                    })
+            })
+            && self.gain.is_finite()
             && self.gain >= 0.0
             && self.gain <= max_clip_gain()
             && self.transpose.is_finite()
