@@ -164,8 +164,9 @@ impl WriteMode {
     }
 }
 
-/// The error a write returns when it was cancelled before it finished.
-const WRITE_CANCELLED: &str = "the export was cancelled";
+/// The error a write returns when it was cancelled before it finished; shared with the session's
+/// export cancellation so the app recognizes both as the same cancellation.
+pub const WRITE_CANCELLED: &str = "the export was cancelled";
 
 /// Watches a writer's blocks: reports how far the encode got and whether the caller asked it to
 /// stop. The public write functions hand it no-ops; the export gives it the window's shared

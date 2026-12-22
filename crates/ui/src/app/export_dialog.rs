@@ -277,8 +277,10 @@ fn draw_export(
     // Title row, then file, format, rate, depth, the mp3 rate when the format is mp3, the
     // checkboxes, the note (and the progress bar while an export runs), and the buttons.
     let mp3 = state.resolved_format() == Some("mp3");
+    let busy = state.busy;
+    let enabled = !busy;
     let mut rows = if mp3 { 7.0 * LINE + LINE + 4.0 } else { 7.0 * LINE };
-    if state.busy {
+    if busy {
         rows += PROGRESS_ROW;
     }
     let size = Vec2::new(SAVE_WIDTH, rows + PAD + dialog::BUTTON_HEIGHT);
@@ -296,18 +298,20 @@ fn draw_export(
     widgets::text_in(&painter, file_row, Align2::LEFT_CENTER, "File", small.clone(), caption);
     let browse =
         Rect::from_min_size(Pos2::new(file_row.right() - 64.0, file_row.top() + 1.0), Vec2::new(64.0, BUTTON.y));
-    let browse_clicked = button(ui, &painter, browse, "Browse…", "Browse for the file to export to");
+    let browse_cell = widgets::cell(ui, browse, enabled);
+    let browse_clicked = button(&browse_cell, &painter, browse, "Browse…", "Browse for the file to export to");
     let input = Rect::from_min_max(
         Pos2::new(file_row.left() + label_width, file_row.top()),
         Pos2::new(browse.left() - 4.0, file_row.bottom()),
     );
     let focus = std::mem::take(&mut state.focus);
-    let edit = ui.put(input, egui::TextEdit::singleline(&mut state.path).font(small.clone()));
-    edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "File to export to"));
-    if focus {
+    let mut file_cell = widgets::cell(ui, input, enabled);
+    let edit = file_cell.put(input, egui::TextEdit::singleline(&mut state.path).font(small.clone()));
+    edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, "File to export to"));
+    if focus && enabled {
         edit.request_focus();
     }
-    entered |= edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    entered |= enabled && edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     y += LINE + 4.0;
 
     // A label on the left; the widget goes over the rest of the row, in a scoped `Ui`.
@@ -326,6 +330,9 @@ fn draw_export(
     let format_at = label_row(&mut y, "Format");
     let shown = FORMATS[state.format].0;
     ui.scope_builder(egui::UiBuilder::new().max_rect(format_at), |ui| {
+        if !enabled {
+            ui.disable();
+        }
         let response = widgets::combo_box(
             ui,
             egui::ComboBox::from_id_salt("export-format")
@@ -333,7 +340,7 @@ fn draw_export(
                 .width(170.0),
             |ui| {
                 for (index, (name, ext)) in FORMATS.iter().enumerate() {
-                    if crate::kit::menu::item(ui, name, state.format == index).clicked() {
+                    if enabled && crate::kit::menu::item(ui, name, state.format == index).clicked() {
                         ui.close();
                         state.format = index;
                         // The file name follows the choice, as the spec's dialog does; from
@@ -350,7 +357,7 @@ fn draw_export(
             },
         )
         .response;
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Format {shown}")));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("Format {shown}")));
     });
 
     // The sample rate; mp3 offers the rates its encoder writes.
@@ -360,6 +367,9 @@ fn draw_export(
     let rate_shown = format!("{rate} Hz");
     let mut chosen_rate = state.rate;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rate_at), |ui| {
+        if !enabled {
+            ui.disable();
+        }
         let response = widgets::combo_box(
             ui,
             egui::ComboBox::from_id_salt("export-rate")
@@ -367,7 +377,7 @@ fn draw_export(
                 .width(170.0),
             |ui| {
                 for hz in rates {
-                    if crate::kit::menu::item(ui, &format!("{hz} Hz"), rate == *hz).clicked() {
+                    if enabled && crate::kit::menu::item(ui, &format!("{hz} Hz"), rate == *hz).clicked() {
                         chosen_rate = *hz;
                         ui.close();
                     }
@@ -375,8 +385,9 @@ fn draw_export(
             },
         )
         .response;
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Sample rate {rate_shown}")));
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("Sample rate {rate_shown}"))
+        });
     });
     state.rate = chosen_rate;
 
@@ -392,6 +403,9 @@ fn draw_export(
         let depth_shown = depth.0;
         let mut chosen_depth = state.depth;
         ui.scope_builder(egui::UiBuilder::new().max_rect(depth_at), |ui| {
+            if !enabled {
+                ui.disable();
+            }
             let response = widgets::combo_box(
                 ui,
                 egui::ComboBox::from_id_salt("export-depth")
@@ -399,7 +413,7 @@ fn draw_export(
                     .width(170.0),
                 |ui| {
                     for (index, (name, _)) in DEPTHS.iter().enumerate() {
-                        if crate::kit::menu::item(ui, name, state.depth == index).clicked() {
+                        if enabled && crate::kit::menu::item(ui, name, state.depth == index).clicked() {
                             chosen_depth = index;
                             ui.close();
                         }
@@ -408,7 +422,7 @@ fn draw_export(
             )
             .response;
             response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Bit depth {depth_shown}"))
+                egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("Bit depth {depth_shown}"))
             });
         });
         state.depth = chosen_depth;
@@ -420,6 +434,9 @@ fn draw_export(
         let mp3_shown = MP3_RATES[state.mp3_rate.min(MP3_RATES.len() - 1)].0;
         let mut chosen_mp3 = state.mp3_rate;
         ui.scope_builder(egui::UiBuilder::new().max_rect(mp3_at), |ui| {
+            if !enabled {
+                ui.disable();
+            }
             let response = widgets::combo_box(
                 ui,
                 egui::ComboBox::from_id_salt("export-mp3-rate")
@@ -427,7 +444,7 @@ fn draw_export(
                     .width(170.0),
                 |ui| {
                     for (index, (name, _)) in MP3_RATES.iter().enumerate() {
-                        if crate::kit::menu::item(ui, name, state.mp3_rate == index).clicked() {
+                        if enabled && crate::kit::menu::item(ui, name, state.mp3_rate == index).clicked() {
                             chosen_mp3 = index;
                             ui.close();
                         }
@@ -435,8 +452,9 @@ fn draw_export(
                 },
             )
             .response;
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("MP3 rate {mp3_shown}")));
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("MP3 rate {mp3_shown}"))
+            });
         });
         state.mp3_rate = chosen_mp3;
     }
@@ -446,10 +464,11 @@ fn draw_export(
     let at = |left: f32, width: f32| {
         Rect::from_min_size(Pos2::new(checks.left() + left, checks.top() + 1.0), Vec2::new(width, LINE - 2.0))
     };
-    let check = |ui: &Ui, rect: Rect, label: (&str, &str), on: bool| {
+    let check = |ui: &mut Ui, rect: Rect, label: (&str, &str), on: bool, enabled: bool| {
+        let cell = widgets::cell(ui, rect, enabled);
         crate::kit::widgets::check_box_named(
-            ui,
-            ui.painter(),
+            &cell,
+            &painter,
             rect,
             egui::Id::unique(("export-check", label.0)),
             label,
@@ -457,21 +476,15 @@ fn draw_export(
         )
         .clicked()
     };
-    if check(ui, at(0.0, 96.0), ("Normalize", "Normalize"), state.normalize) {
+    if check(ui, at(0.0, 96.0), ("Normalize", "Normalize"), state.normalize, enabled) {
         state.normalize = !state.normalize;
     }
-    if state.dither_applies() {
-        if check(ui, at(100.0, 84.0), ("Dither", "Dither"), state.dither) {
-            state.dither = !state.dither;
-        }
-    } else {
-        // Grayed where it does not apply: 32f needs none, and ogg takes no depth.
-        ui.scope(|scope| {
-            scope.disable();
-            check(scope, at(100.0, 84.0), ("Dither", "Dither does not apply"), false);
-        });
+    let dither_applies = state.dither_applies();
+    let dither_label = if dither_applies { "Dither" } else { "Dither does not apply" };
+    if check(ui, at(100.0, 84.0), ("Dither", dither_label), dither_applies && state.dither, dither_applies && enabled) {
+        state.dither = !state.dither;
     }
-    if check(ui, at(188.0, 120.0), ("Overwrite", "Overwrite"), state.overwrite) {
+    if check(ui, at(188.0, 120.0), ("Overwrite", "Overwrite"), state.overwrite, enabled) {
         state.overwrite = !state.overwrite;
     }
     y += LINE + 8.0;

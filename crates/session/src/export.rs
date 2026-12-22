@@ -26,8 +26,9 @@ const BLOCK_FRAMES: usize = 512;
 /// Both a range and the whole arrangement are capped at what the engine itself takes for one
 /// render, an hour of audio, checked before the first block against the render's own seconds.
 const MAX_RANGE_SECONDS: f64 = suhina_engine::MAX_RENDER_SECONDS;
-/// The error a cancelled export returns, and what a worker's cancellation says.
-pub const EXPORT_CANCELLED: &str = "the export was cancelled";
+/// The error a cancelled export returns, and what a worker's cancellation says. The writer's
+/// cancelled error is the same text so the app can tell a real cancellation from other failures.
+pub const EXPORT_CANCELLED: &str = suhina_media::write::WRITE_CANCELLED;
 
 /// Where an export is between reading the plug-ins' state and putting the finished file in place.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,12 +105,16 @@ pub struct ExportProgress {
 }
 
 impl ExportProgress {
-    /// The progress as it stands now.
+    /// The progress as it stands now, with the stage and counters from one state: a stage change
+    /// resets the counters, so a reader rereads them when the stage moved between loads.
     pub fn snapshot(&self) -> ExportProgressSnapshot {
-        ExportProgressSnapshot {
-            stage: ExportStage::from_byte(self.stage.load(Ordering::Acquire)),
-            done: self.done.load(Ordering::Relaxed),
-            total: self.total.load(Ordering::Relaxed),
+        loop {
+            let stage = self.stage.load(Ordering::Acquire);
+            let done = self.done.load(Ordering::Relaxed);
+            let total = self.total.load(Ordering::Relaxed);
+            if self.stage.load(Ordering::Acquire) == stage {
+                return ExportProgressSnapshot { stage: ExportStage::from_byte(stage), done, total };
+            }
         }
     }
 

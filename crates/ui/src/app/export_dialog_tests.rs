@@ -194,6 +194,16 @@ fn a_running_export_dialog_shows_its_progress_bar_and_continues_in_the_backgroun
     assert_eq!(bar.accesskit_node().numeric_value(), Some(25.0), "the bar shows frames rendered against total");
     harness.get_by_label("Exporting… rendering 25%");
     assert!(harness.query_by_label("Export the mix to the file").is_none(), "no second export while one runs");
+    assert!(harness.get_by_label("File to export to").accesskit_node().is_disabled(), "the file waits while busy");
+    assert!(
+        harness.get_by_label("Format From the file name").accesskit_node().is_disabled(),
+        "the format waits while busy"
+    );
+    assert!(
+        harness.get_by_label("Browse for the file to export to").accesskit_node().is_disabled(),
+        "Browse waits while busy"
+    );
+    assert!(harness.get_by_label("Normalize").accesskit_node().is_disabled(), "options wait while busy");
     harness.get_by_label("Continue in background").click();
     harness.run();
     assert!(matches!(harness.state().choice, Some(ExportChoice::Background)));

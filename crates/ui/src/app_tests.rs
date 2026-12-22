@@ -1763,6 +1763,95 @@ fn another_projects_export_dialog_starts_fresh() {
     assert!(app.export_form.is_none(), "the first project's remembered dialog is dropped");
 }
 
+/// Another project opening Export while a backgrounded job runs shows that job's settings, but
+/// does not restore them for its project after the job finishes.
+#[test]
+fn another_projects_export_during_a_running_export_drops_the_remembered_form() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects.switch(first).unwrap();
+    let name = app.projects.name(first).unwrap_or("the mix").to_string();
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress);
+    app.export_project = Some((first, name));
+    let mut form = ExportDialog::new("/mixes/First.ogg".into());
+    form.format = 3;
+    form.busy = true;
+    app.export_form = Some((first, form));
+
+    app.projects.switch(second).unwrap();
+    app.open_export();
+    let running = app.export_dialog.as_ref().unwrap();
+    assert!(running.busy);
+    assert_eq!(running.format, 3, "the other project still shows the running job's settings");
+
+    // Backgrounding from the second project must not remember the first project's form again.
+    let dialog = app.export_dialog.take().unwrap();
+    app.remember_export_dialog(dialog);
+    assert!(app.export_form.is_none());
+
+    done.send(Ok(json!({ "path": "/mixes/First.ogg", "warnings": [] }))).unwrap();
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    app.projects.switch(first).unwrap();
+    app.open_export();
+    let reopened = app.export_dialog.as_ref().unwrap();
+    assert_eq!(reopened.format, 0, "the first project's dialog starts fresh");
+    assert!(reopened.path.ends_with(".wav"), "{}", reopened.path);
+}
+
+/// A real worker failure after Cancel keeps its error instead of being reported as cancelled.
+#[test]
+fn a_worker_failure_after_cancel_is_reported_as_a_failure() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let name = app.projects.name(id).unwrap_or("the mix").to_string();
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress.clone());
+    app.export_project = Some((id, name));
+    app.open_export();
+    app.cancel_export();
+    assert!(progress.cancelled());
+
+    done.send(Err("disk full".into())).unwrap();
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    assert!(matches!(&app.status, Status::Error(text) if text.contains("disk full")), "{:?}", app.status);
+    assert!(app.export_dialog.is_some(), "a failed export keeps its dialog");
+}
+
+/// A worker that ends without a result is an error even when Cancel was pressed.
+#[test]
+fn a_worker_that_stops_without_a_result_after_cancel_is_an_error() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let name = app.projects.name(id).unwrap_or("the mix").to_string();
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress);
+    app.export_project = Some((id, name));
+    app.open_export();
+    app.cancel_export();
+    drop(done);
+
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    assert!(
+        matches!(&app.status, Status::Error(text) if text.contains("stopped without a result")),
+        "{:?}",
+        app.status
+    );
+    assert!(app.export_dialog.is_some(), "a failed export keeps its dialog");
+}
+
 #[test]
 fn a_panel_the_theme_lays_over_the_view_is_drawn_above_it() {
     let ctx = egui::Context::default();

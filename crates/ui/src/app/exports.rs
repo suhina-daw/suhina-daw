@@ -19,15 +19,13 @@ impl App {
             return;
         }
         let running = self.export.is_some() || self.export_gather.is_some();
-        let saved = match self.export_form.as_ref() {
-            Some((project, form)) if *project == id || running => Some(form.clone()),
-            Some(_) => {
-                // The remembered settings were for another project: this dialog starts afresh.
-                self.export_form = None;
-                None
-            }
-            None => None,
-        };
+        let saved =
+            self.export_form.as_ref().and_then(|(project, form)| (*project == id || running).then(|| form.clone()));
+        // Another project opened Export: show a running job's settings now if there is one, but
+        // do not restore them for its project after it finishes.
+        if self.export_form.as_ref().is_some_and(|(project, _)| *project != id) {
+            self.export_form = None;
+        }
         let mut export = match saved {
             Some(mut form) => {
                 form.focus = false;
@@ -54,7 +52,9 @@ impl App {
             .map(|(id, _)| *id)
             .or_else(|| self.export_gather.as_ref().map(|(id, ..)| *id))
             .or_else(|| self.projects.active());
-        if let Some(project) = project {
+        if let Some(project) = project
+            && self.projects.active() == Some(project)
+        {
             self.export_form = Some((project, state));
         }
     }
@@ -255,7 +255,7 @@ impl App {
                         }
                     }
                     // Cancellation is not a failure: the dialog is gone and the status says so.
-                    Err(_) if cancelled => {
+                    Err(e) if cancelled && e == suhina_session::EXPORT_CANCELLED => {
                         self.export_dialog = None;
                         Status::Hint(format!("the export of {name} was cancelled"))
                     }
@@ -278,7 +278,6 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(wait));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                let cancelled = self.export_progress.as_ref().is_some_and(|progress| progress.cancelled());
                 self.export_progress = None;
                 self.export_project = None;
                 if let Some(dialog) = self.export_dialog.as_mut() {
@@ -286,11 +285,7 @@ impl App {
                     dialog.gathering = false;
                     dialog.progress = suhina_session::ExportProgressSnapshot::default();
                 }
-                self.status = if cancelled {
-                    Status::Hint(format!("the export of {name} was cancelled"))
-                } else {
-                    Status::Error(format!("the export of {name} stopped without a result"))
-                };
+                self.status = Status::Error(format!("the export of {name} stopped without a result"));
             }
         }
     }
