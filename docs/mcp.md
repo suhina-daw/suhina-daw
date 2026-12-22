@@ -581,7 +581,10 @@ suhina-cli mcp --attach
 - **The person lets agents in.** Nothing listens until **Settings › Agents and updates › Agents › Let agents
   work on open projects** is on. Each connection then waits: the window asks whether to allow the
   client (by the name it gives at `initialize`), and tool calls wait for the answer; Deny ends the
-  connection. The control bar shows each agent let in with a **Disconnect** button.
+  connection. Tick **Remember decision** with Allow or Deny to give that answer to later
+  connections without asking again, until the last open project closes, the person clicks
+  **Disconnect**, turns agents off or quits Suhina; it is not saved and is not tied to the name.
+  The control bar shows each agent let in with a **Disconnect** button.
 - **Tabs.** The agent works on the window's tabs: `project.list`, `project.switch` and the
   `project` argument act on them. `project_open` is refused (the person opens projects), and so is
   `project.close`: closing loses a tab's unsaved changes and its undo history.

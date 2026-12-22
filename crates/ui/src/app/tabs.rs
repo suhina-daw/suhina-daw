@@ -193,6 +193,9 @@ impl App {
                 self.shown_project = None;
                 self.view = SessionViewState::default();
                 self.timeline = None;
+                // A remembered agent decision lasts only while a project is open.
+                self.agent_remembered = None;
+                self.agent_remember = false;
             }
         }
     }
