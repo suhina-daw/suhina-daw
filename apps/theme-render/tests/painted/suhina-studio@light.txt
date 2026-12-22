@@ -30,7 +30,7 @@ expanded-multiband suhina-studio@light 7ca57386ffdcd524
 expanded-reverb suhina-studio@light 8640af78310bc068
 expanded-subtractive suhina-studio@light e10a5bab2b5eb6f4
 expanded-vinyl-distortion suhina-studio@light 22453c38231440ef
-export-dialog suhina-studio@light 518d22895529e855
+export-dialog suhina-studio@light 6c84981a32b9299b
 grid-menu suhina-studio@light cb112180fa450352
 instrument-instrument suhina-studio@light b6b0a26f2c885143
 instrument-sampler suhina-studio@light 3d816fda98162b3f

@@ -30,7 +30,7 @@ expanded-multiband nord bc7f6411e6f8fa59
 expanded-reverb nord e9d01de6532aaab7
 expanded-subtractive nord fcca33c105f97fae
 expanded-vinyl-distortion nord f36c2cc8fdd3dcf4
-export-dialog nord 676ae7febae2e594
+export-dialog nord 08a4cd0aebce21ee
 grid-menu nord 188b2e05307722b1
 instrument-instrument nord a5be3c26dab11b53
 instrument-sampler nord 5278d043b6b8e0e9
