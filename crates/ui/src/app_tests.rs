@@ -1127,6 +1127,21 @@ fn the_quick_add_palette_adds_effects_to_main() {
     assert_eq!(app.track_name(TrackId::MAIN), "Main");
 }
 
+/// The chain's + action targets its own track, not the track worked on otherwise, and lists
+/// only devices.
+#[test]
+fn the_chains_add_action_targets_its_track_with_devices_only() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    app.shown = View::Arrangement;
+    app.arrangement.selected_tracks = vec![TrackId(1)];
+    app.arrangement.track_focus = true;
+    let action = Action::new("view.quickAdd", json!({ "track": 2, "devices": true }));
+    assert!(app.window_action(&action), "the window handles it");
+    assert_eq!(app.quick_add_target().and_then(|(track, _)| track), Some(TrackId(2)), "the chain's track");
+    assert!(app.quick_add_devices_only(), "the palette lists devices only");
+}
+
 /// Ctrl+A with a track header clicked last selects every track but the returns, in both views,
 /// and leaves the clips and the scroll alone; with a clip or lane clicked last it still selects
 /// every clip.

@@ -5221,6 +5221,13 @@ impl App {
             // The ARA editor's ×: hides the editor as the piano roll's × does (View › Hide
             // editor); the plug-in keeps the clip and its edits.
             "view.editor" => self.hide_editor(),
+            // The + after a chain's last device opens quick add for that track, listing only
+            // what adds a device (instruments, effects and presets).
+            "view.quickAdd" => {
+                let track = number("track").map(TrackId);
+                let devices_only = action.params["devices"].as_bool().unwrap_or(false);
+                self.open_quick_add_for(track, devices_only);
+            }
             // A clip's menu opens it in its plug-in that edits clips, or in the one picked from
             // its ARA submenu (`plugin`).
             "view.araSize" => {
