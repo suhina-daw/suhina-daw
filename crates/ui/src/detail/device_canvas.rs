@@ -1616,9 +1616,9 @@ fn cycling_scope(
     actions: &mut Vec<Action>,
     tokens: &Tokens,
     style: Option<&crate::kit::element::Computed>,
-) {
+) -> Option<egui::Response> {
     let (Some(tilt), Some(hold)) = (scope_parameter(parameters, tilt_id), scope_parameter(parameters, hold_id)) else {
-        return;
+        return None;
     };
     let response = ui.interact(
         bounds,
@@ -1678,6 +1678,7 @@ fn cycling_scope(
     if response.clicked() || response.dragged() {
         response.request_focus();
     }
+    Some(response)
 }
 
 fn rgba(color: egui::Color32) -> [u8; 4] {
@@ -3133,7 +3134,17 @@ pub(crate) fn show(
         if let Some(Widget::CyclingScope { tilt, hold }) = &control.widget {
             let role = crate::kit::element::ENVELOPE.enter();
             let style = role.style();
-            cycling_scope(ui, bounds, control, tilt, hold, parameters, track, at, actions, &tokens, style.as_ref());
+            let from = actions.len();
+            let response =
+                cycling_scope(ui, bounds, control, tilt, hold, parameters, track, at, actions, &tokens, style.as_ref());
+            // Both axes follow the macros: a mapped axis is left to its macro while the other
+            // still moves, the scope is marked, and its menu maps or unmaps each axis.
+            let bound: Vec<(&str, &str)> = [tilt, hold]
+                .into_iter()
+                .filter_map(|id| parameters.iter().find(|p| &p.id == id))
+                .map(|p| (p.id.as_str(), p.name.as_str()))
+                .collect();
+            follow_macros(ui, &painter, bounds, &bound, (track, at), response.as_ref(), actions, from);
             continue;
         }
         if matches!(control.widget, Some(Widget::SampleRecording)) {
