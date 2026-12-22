@@ -91,36 +91,48 @@ fn the_export_dialog_writes_the_wav_the_demo_names() {
     );
 }
 
-/// The dialog exports FLAC and Ogg too; each finishes, writes its file, and closes the dialog.
+/// The dialog offers FLAC and Ogg Vorbis, following the file name's extension and the format's
+/// own note; their encoding is covered by the session and media export tests.
 #[test]
-fn the_export_dialog_writes_flac_and_ogg_without_hanging() {
+fn the_export_dialog_offers_flac_and_ogg_formats() {
     let mut harness = window(demo_app());
-    let dir = crate::temp_dir::TempDir::new("export-compressed");
-    for (format, extension, magic) in [("FLAC", "flac", &b"fLaC"[..]), ("Ogg Vorbis", "ogg", &b"OggS"[..])] {
-        let typed = dir.join("Demo mix.wav");
-        let path = dir.join(format!("Demo mix.{extension}"));
-        harness.get_by_label("File").click();
-        harness.run();
-        harness.get_by_label("Export…").click();
-        harness.run();
-        harness.get_by_label("File to export to").click();
-        harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
-        harness.get_by_label("File to export to").type_text(typed.display().to_string().as_str());
-        harness.run();
-        harness.get_by_label("Format From the file name").click();
-        harness.run();
-        harness.get_by_label(format).click();
-        harness.run();
-        harness.get_by_label("Export the mix to the file").click();
-        waits_for_export(&mut harness);
-        assert!(
-            matches!(harness.state().status(), Status::Done(text) if text.contains("Exported")),
-            "{format}: {:?}",
-            harness.state().status()
-        );
-        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{format} wrote {}: {e}", path.display()));
-        assert!(bytes.starts_with(magic), "{format}: the file starts with its magic bytes");
-    }
+    let dir = crate::temp_dir::TempDir::new("export-compressed-dialog");
+    let typed = dir.join("Demo mix.wav");
+
+    harness.get_by_label("File").click();
+    harness.run();
+    harness.get_by_label("Export…").click();
+    harness.run();
+    harness.get_by_label("File to export to").click();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.get_by_label("File to export to").type_text(typed.display().to_string().as_str());
+    harness.run();
+    harness.get_by_label("Format From the file name").click();
+    harness.run();
+    harness.get_by_label("FLAC").click();
+    harness.run();
+    harness.get_by_label("Format FLAC");
+    harness.get_by_label("FLAC at 48000 Hz, 24-bit PCM");
+    assert_eq!(
+        harness.get_by_label("File to export to").value().as_deref(),
+        Some(dir.join("Demo mix.flac").display().to_string().as_str()),
+        "FLAC swaps the file name's extension"
+    );
+
+    harness.get_by_label("Format FLAC").click();
+    harness.run();
+    harness.get_by_label("Ogg Vorbis").click();
+    harness.run();
+    harness.get_by_label("Format Ogg Vorbis");
+    harness.get_by_label("OGG at 48000 Hz");
+    assert_eq!(
+        harness.get_by_label("File to export to").value().as_deref(),
+        Some(dir.join("Demo mix.ogg").display().to_string().as_str()),
+        "Ogg Vorbis swaps the file name's extension"
+    );
+    harness.get_by_label("Cancel exporting").click();
+    harness.run();
+    assert!(harness.query_by_label("File to export to").is_none(), "Cancel closes the idle dialog");
 }
 
 #[test]
