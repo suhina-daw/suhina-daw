@@ -1161,8 +1161,12 @@ impl App {
         }
     }
 
-    /// A connection ended: its question, if still open, goes away.
+    /// A connection ended: its question, if still open, goes away. If it was the question on
+    /// screen, its Remember decision box is cleared for the next connection's question.
     pub fn agent_gone(&mut self, connection: u64) {
+        if self.agent_asks.first().is_some_and(|(c, _)| *c == connection) {
+            self.agent_remember = false;
+        }
         self.agent_asks.retain(|(c, _)| *c != connection);
     }
 
@@ -1258,6 +1262,12 @@ impl App {
             self.closed.push(active);
             if self.shown_project == Some(active) {
                 self.shown_project = None;
+            }
+            if self.projects.ids().is_empty() {
+                // Replacing the last project closes it: a remembered agent decision does not
+                // carry over to the replacement.
+                self.agent_remembered = None;
+                self.agent_remember = false;
             }
         }
         self.stash_shown();

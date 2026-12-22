@@ -10,7 +10,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::json;
 use suhina_session::Session;
 use suhina_ui::demo::demo_project;
-use suhina_ui::{App, kit::theme};
+use suhina_ui::{App, OpenAs, kit::theme};
 
 fn window(app: App) -> Harness<'static, App> {
     let mut harness = Harness::builder()
@@ -124,9 +124,66 @@ fn remembering_allow_answers_later_agents_until_a_disconnect_or_the_last_project
     let id = harness.state().projects().active().expect("open project");
     harness.state_mut().projects_mut().execute("project.close", &json!({"project": id.0})).unwrap();
     harness.run();
+    // Reopen a project before asking: the question must come from clearing the remembered
+    // answer, not from `ask_agent`'s guard for a window with no project.
+    harness.state_mut().set_session(Session::new(demo_project()), &[]);
+    harness.run();
     harness.state_mut().ask_agent(11, "Fifth agent".into());
     harness.run();
     assert!(harness.query_by_label("Allow Fifth agent").is_some(), "closing the last project forgets it");
+    assert!(harness.state_mut().take_agent_answers().is_empty());
+
+    // Replacing the only open project closes it too, so the replacement starts fresh.
+    harness.get_by_label("Remember decision").click();
+    harness.run();
+    harness.get_by_label("Allow Fifth agent").click();
+    harness.run();
+    assert_eq!(harness.state_mut().take_agent_answers(), vec![(11, true)]);
+    harness.state_mut().ask_agent(12, "Sixth agent".into());
+    harness.run();
+    assert_eq!(harness.state_mut().take_agent_answers(), vec![(12, true)], "remembered before the replacement");
+    harness.state_mut().set_session(Session::new(demo_project()), &[]);
+    harness.run();
+    harness.state_mut().ask_agent(13, "Seventh agent".into());
+    harness.run();
+    assert!(harness.query_by_label("Allow Seventh agent").is_some(), "replacing the last project forgets it");
+    assert!(harness.state_mut().take_agent_answers().is_empty());
+
+    // Replacing one of two open projects leaves the other open, so a remembered answer stays.
+    harness.get_by_label("Remember decision").click();
+    harness.run();
+    harness.get_by_label("Allow Seventh agent").click();
+    harness.run();
+    assert_eq!(harness.state_mut().take_agent_answers(), vec![(13, true)]);
+    harness.state_mut().open_project(Session::new(demo_project()), &[], OpenAs::NewTab);
+    harness.run();
+    harness.state_mut().open_project(Session::new(demo_project()), &[], OpenAs::Replace);
+    harness.run();
+    harness.state_mut().ask_agent(14, "Eighth agent".into());
+    harness.run();
+    assert_eq!(harness.state_mut().take_agent_answers(), vec![(14, true)]);
+    assert!(harness.query_by_label("Allow Eighth agent").is_none(), "the other project kept it");
+}
+
+#[test]
+fn a_leaving_agent_clears_the_remember_box_for_the_next_question() {
+    let mut app = agents_app();
+    app.ask_agent(1, "First agent".into());
+    let mut harness = window(app);
+    harness.get_by_label("Remember decision").click();
+    harness.run();
+    harness.state_mut().agent_gone(1);
+    harness.run();
+    harness.state_mut().ask_agent(2, "Second agent".into());
+    harness.run();
+    assert!(harness.query_by_label("Allow Second agent").is_some());
+    // The abandoned question's ticked box is not carried over to the next agent's question.
+    harness.get_by_label("Allow Second agent").click();
+    harness.run();
+    assert_eq!(harness.state_mut().take_agent_answers(), vec![(2, true)]);
+    harness.state_mut().ask_agent(3, "Third agent".into());
+    harness.run();
+    assert!(harness.query_by_label("Allow Third agent").is_some(), "the second answer was not remembered");
     assert!(harness.state_mut().take_agent_answers().is_empty());
 }
 

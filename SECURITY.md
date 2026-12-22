@@ -34,7 +34,7 @@ which part failed:
   Suhina (and, on Windows, administrators and the system) can open it for writing.
 - Every connection waits for the person to allow it in the window; Deny closes it. The person may
   tick **Remember decision** to give the same answer (Allow or Deny) to later connections until the
-  last open project closes, they click **Disconnect**, turn agents off or quit Suhina; it is held
+  last open project closes or is replaced, they click **Disconnect**, turn agents off or quit Suhina; it is held
   in memory only and is not tied to the client's self-reported name. Clients are not trusted by
   the name they report.
 - An attached agent writes only inside the folder of the project it acts on, reads only that folder

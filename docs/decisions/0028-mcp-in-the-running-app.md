@@ -81,8 +81,8 @@ stdout to it and back, so a client changes only its arguments.
   tool call a connection's calls wait while the window asks "*client name* wants to work on your
   open projects: Allow / Deny", with a **Remember decision** box. Without it, Allow lasts as long as
   that connection does and Deny closes it. With it ticked, the same answer (Allow or Deny) is given
-  to connections already waiting and later ones without asking, until the person closes the last
-  open project, clicks **Disconnect**, turns agents off or quits Suhina. The remembered answer
+  to connections already waiting and later ones without asking, until the person closes or
+  replaces the last open project, clicks **Disconnect**, turns agents off or quits Suhina. The remembered answer
   lives only in the window's memory: it is never saved and is not keyed to the client's name
   (which can be faked), only the person's choice for the time the project stays open.
 - **The person sees and can end it.** While an agent is connected the control bar says so, with a

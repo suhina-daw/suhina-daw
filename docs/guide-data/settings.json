@@ -3369,7 +3369,7 @@
       ],
       "sourceFingerprint": "370ce8a26f0f5ae015c2e4b71977ab779dd10395c21e858fcd24be7fad3cd388",
       "helpStatus": "reviewed",
-      "description": "An agent is an external tool that can inspect and edit a project through Suhina’s command interface. Turning this on enables attachment with suhina-cli mcp --attach. Each connection requires your approval in Suhina, unless you tick Remember decision when you answer it; that repeats the same Allow or Deny answer to later connections until the last open project closes, you disconnect an agent, turn this setting off or quit Suhina. Approved changes appear in the open projects and project edits can be undone. Turning the setting off disconnects attached agents.",
+      "description": "An agent is an external tool that can inspect and edit a project through Suhina’s command interface. Turning this on enables attachment with suhina-cli mcp --attach. Each connection requires your approval in Suhina, and one Allow covers every edit on that connection. If you tick Remember decision when you answer it, the same Allow or Deny answer is given to connections already waiting and later ones without asking, until the last open project closes or is replaced, you disconnect an agent, turn this setting off or quit Suhina. Approved changes appear in the open projects and project edits can be undone. Turning the setting off disconnects attached agents.",
       "options": [
         {
           "name": "On",
@@ -3380,7 +3380,7 @@
           "description": "Refuse agent attachment and disconnect existing agents. This is the default."
         }
       ],
-      "whenToChange": "Turn this on when you want an assistant to work in the project you are viewing, then approve the intended connection in Suhina. Tick Remember decision in the question if it should make many edits without asking again.",
+      "whenToChange": "Turn this on when you want an assistant to work in the project you are viewing, then approve the intended connection in Suhina. One Allow lasts for that connection. Tick Remember decision only when connections already waiting and later ones should receive the same Allow or Deny answer without a prompt.",
       "workInProgress": false
     },
     {
