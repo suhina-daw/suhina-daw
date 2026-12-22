@@ -940,6 +940,14 @@ impl Rack {
         self.known_states()
     }
 
+    /// The parameter ranges of the plug-in `key` (`id`, `min`, `max`) as if a list had answered
+    /// them; macro tests use it without a host.
+    #[cfg(test)]
+    pub(crate) fn set_ranges_for_test(&mut self, key: u64, ranges: Vec<(u32, f64, f64)>) {
+        let instance = self.instances.entry(key).or_insert_with(|| Instance::new(PluginStatus::Missing, None, 0));
+        instance.ranges = Some(ranges);
+    }
+
     /// A state for the plug-in `key` as if a read had answered it; group preset tests use it
     /// without a host.
     #[cfg(test)]

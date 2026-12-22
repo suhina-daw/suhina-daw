@@ -514,6 +514,67 @@ fn a_mapped_plugin_parameter_past_16_bits_reaches_the_running_plug_in() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
+/// A macro dragging a grouped plug-in's parameter past 16 bits (`70000`, more than a
+/// `MIXER_NESTED` message holds) plays from the next block by the plug-in's key (`MIXER_PLUGIN`),
+/// with no new graph on any frame of the drag.
+#[test]
+fn a_macro_drag_of_a_grouped_plugin_parameter_past_16_bits_needs_no_new_graph() {
+    let mut project = mapped_project();
+    if let Some(group) = project.channels[0].devices[0].as_group_mut() {
+        group.macros[0].mappings[0].param = "70000".into();
+    }
+    if let Some(plugin) = suhina_model::device_at_mut(&mut project.channels[0].devices, &[0, 0, 0]) {
+        plugin.params.push(DeviceParam::new("70000", 0.25));
+    }
+    let mut session = Session::new(project);
+    let project = session.project().clone();
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    session.plugins.set_ranges_for_test(key, vec![(70_000, 0.0, 1.0)]);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut plugins = suhina_engine::Plugins::new();
+    plugins.insert(
+        key,
+        suhina_engine::PluginSlotInfo { instrument: true, note_instances: false, latency: 0 },
+        Box::new(Recorder(std::sync::Arc::clone(&seen))),
+    );
+    let mut renderer = suhina_engine::Renderer::build(
+        &project,
+        suhina_engine::RenderInputs::new(crate::devices()).with_plugins(plugins),
+        48_000,
+        suhina_engine::RenderOptions::STOPPED,
+    )
+    .unwrap();
+    session.attach_player(crate::Player::new(renderer.controller(), None));
+    let mut out = vec![0.0f32; 256 * 2];
+    renderer.process(&mut out);
+    seen.lock().unwrap().clear();
+    for (frame, value) in [0.25, 0.5, 0.75].into_iter().enumerate() {
+        // What a frame of the drag sends: a keyed message, not `None` (a new graph).
+        let call = json!({ "track": 1, "device": 0 });
+        let messages = crate::macros::apply(&mut session, &call, &[0], 1, value).unwrap();
+        let messages = messages.unwrap_or_else(|| panic!("frame {frame} of the drag needs a new graph"));
+        let stored = suhina_model::device_at(&session.project().channels[0].devices, &[0, 0, 0])
+            .unwrap()
+            .params
+            .iter()
+            .find(|p| p.id == "70000")
+            .unwrap()
+            .value;
+        assert_eq!(
+            messages.iter().map(|m| (m.device, m.param, m.key)).collect::<Vec<_>>(),
+            [(suhina_engine::MIXER_PLUGIN, 70_000, key)],
+            "frame {frame}"
+        );
+        let player = session.sync.player.as_mut().unwrap();
+        for message in messages {
+            player.set_device_param(message).unwrap();
+        }
+        renderer.process(&mut out);
+        let got = seen.lock().unwrap().iter().rev().find(|(id, _)| *id == 70_000).copied();
+        assert_eq!(got, Some((70_000, stored)), "frame {frame}: the running plug-in has the macro's value");
+    }
+}
+
 #[test]
 fn a_poll_of_another_parameter_keeps_the_record_of_a_move_sent_back() {
     let project = mapped_project();

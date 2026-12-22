@@ -3146,7 +3146,7 @@ impl LiveDevice {
     /// parameter id past 16 bits, say), which then takes a new graph.
     fn edit(self, track: suhina_model::TrackId, param: usize, value: f64) -> Option<ParamEdit> {
         Some(match self {
-            Self::Top(device) => ParamEdit { track, device, param, value },
+            Self::Top(device) => ParamEdit { track, device, param, value, key: 0 },
             Self::Nested { group, branch, index }
                 if group >= 1 << 20 || branch >= 1 << 12 || index >= 1 << 12 || param >= 1 << 16 =>
             {
@@ -3157,6 +3157,7 @@ impl LiveDevice {
                 device: suhina_engine::MIXER_NESTED,
                 param: suhina_engine::nested_param(group, branch, index, param),
                 value,
+                key: 0,
             },
         })
     }
@@ -3202,7 +3203,7 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
     // its branch and its index there (`MIXER_NESTED`).
     let edit = |param: usize, value: f64| -> Result<ParamEdit, CommandError> {
         Ok(match path.as_slice() {
-            [index] => ParamEdit { track, device: *index, param, value },
+            [index] => ParamEdit { track, device: *index, param, value, key: 0 },
             [group @ .., branch, index] => {
                 let number = suhina_engine::group_number(&channel.devices, group).ok_or("the EQ's group is missing")?;
                 ParamEdit {
@@ -3210,6 +3211,7 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
                     device: suhina_engine::MIXER_NESTED,
                     param: suhina_engine::nested_param(number, *branch, *index, param),
                     value,
+                    key: 0,
                 }
             }
             [] => return Err("the device is missing".into()),
@@ -3351,7 +3353,14 @@ fn set_plugin_param(
     let off = crate::automation::override_lane(&mut device.automation, |l| param_id(&l.param) == Some(id));
     // A plug-in's parameter goes to the engine by its id.
     let param = usize::try_from(id).map_err(|_| "the parameter id is too large")?;
-    if !off && let Some(edit) = live.and_then(|live| live.edit(track, param, value)) {
+    // Inside a group, an id past a `MIXER_NESTED` message's 16 bits goes by the plug-in's key
+    // (`MIXER_PLUGIN`), so a macro dragging it plays without a new graph on every frame.
+    let edit = live.and_then(|live| live.edit(track, param, value)).or_else(|| {
+        live?;
+        let key = crate::plugin_key_at_path(&session.project, track, path)?;
+        Some(ParamEdit { track, device: suhina_engine::MIXER_PLUGIN, param, value, key })
+    });
+    if !off && let Some(edit) = edit {
         session.sync.param_edits = vec![edit];
     }
     Ok(with_override(json!({ "device": path_value(path), "param": id, "value": value }), off))

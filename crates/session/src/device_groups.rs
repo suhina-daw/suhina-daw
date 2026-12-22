@@ -1417,6 +1417,7 @@ fn live_branch(
             device: suhina_engine::MIXER_BRANCH,
             param: suhina_engine::branch_param(group, branch, what),
             value: level,
+            key: 0,
         }];
     }
     value
@@ -1442,6 +1443,7 @@ fn live_pad_send(
             device: suhina_engine::MIXER_PAD_SEND,
             param: suhina_engine::pad_send_param(group, pad, return_index),
             value: amount,
+            key: 0,
         }];
     }
     value

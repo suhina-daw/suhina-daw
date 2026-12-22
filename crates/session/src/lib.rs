@@ -378,6 +378,9 @@ pub struct ParamEdit {
     /// The parameter's index in the device's info.
     pub param: usize,
     pub value: f64,
+    /// The plug-in device's key for a message to [`suhina_engine::MIXER_PLUGIN`], whose `param`
+    /// is the plug-in's own parameter id; 0 for any other.
+    pub key: u64,
 }
 
 /// A DAWproject copy prepared on the session's thread, ready to be packaged on a worker
@@ -1721,7 +1724,7 @@ impl Session {
             && value.is_finite()
             && let Some(player) = self.sync.player.as_mut()
         {
-            return player.set_device_param(ParamEdit { track, device, param, value }).is_ok();
+            return player.set_device_param(ParamEdit { track, device, param, value, key: 0 }).is_ok();
         }
         false
     }
