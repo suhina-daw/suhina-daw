@@ -164,6 +164,57 @@ fn a_flac_export_decodes_to_the_source() {
     assert_eq!(error, "flac is written at 24 or 16 bits, not 32f");
 }
 
+/// Every format exports to a decodable file and finishes its progress at 100%; the formats'
+/// tests above check the sound, this one the shared export path and its progress report.
+#[test]
+fn every_format_exports_and_finishes_its_progress() {
+    let mut session = crate::support::toned(one_track());
+    let data = session.export_data();
+    for extension in ["wav", "flac", "ogg", "mp3"] {
+        let path = temp_file(&format!("all-formats-{extension}"), extension);
+        let progress = suhina_session::ExportProgress::default();
+        let result =
+            suhina_session::export_from_with_progress(&data, &json!({ "path": path.display().to_string() }), &progress)
+                .unwrap();
+        assert_eq!(result["format"], extension, "{extension} reported its own format");
+        let snapshot = progress.snapshot();
+        assert_eq!(snapshot.stage, suhina_session::ExportStage::Finished, "{extension} finished");
+        assert!(snapshot.total > 0, "{extension} knew its frame count");
+        assert_eq!(snapshot.done, snapshot.total, "{extension} reached the end of its total");
+        assert_eq!(snapshot.percent(), 100, "{extension} says 100%");
+        let decoded = suhina_media::decode_file(&path).unwrap();
+        assert_eq!(decoded.sample_rate, SR, "{extension} keeps the sample rate");
+        assert_eq!(decoded.channels, 2, "{extension} keeps stereo");
+        assert!(!decoded.samples.is_empty(), "{extension} decoded no audio");
+    }
+}
+
+/// A cancelled export writes nothing and leaves no part file behind.
+#[test]
+fn a_cancelled_export_writes_nothing() {
+    let mut session = crate::support::toned(one_track());
+    let data = session.export_data();
+    let path = temp_file("cancelled", "wav");
+    let progress = suhina_session::ExportProgress::default();
+    progress.cancel();
+    let error = suhina_session::export_from_with_progress(
+        &data,
+        &json!({ "path": path.display().to_string(), "overwrite": true }),
+        &progress,
+    )
+    .unwrap_err();
+    assert_eq!(error.message(), suhina_session::EXPORT_CANCELLED);
+    assert!(!path.exists(), "a cancelled export wrote its destination");
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let staged_prefix = format!(".{name}.suhina-part-");
+    let leftovers = std::fs::read_dir(path.parent().unwrap_or(Path::new(".")))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&staged_prefix))
+        .count();
+    assert_eq!(leftovers, 0, "a cancelled export left a staged file");
+}
+
 #[test]
 fn tail_goes_with_a_range() {
     let mut session = crate::support::toned(one_track());

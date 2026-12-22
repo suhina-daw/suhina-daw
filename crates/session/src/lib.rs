@@ -120,7 +120,10 @@ pub use commands::{
 };
 pub use demo::{demo_project, grouped_project};
 pub use devices::{VALUE_EDITS, faust_instrument, reads_a_key};
-pub use export::{ExportData, ExportGather, export_from};
+pub use export::{
+    EXPORT_CANCELLED, ExportData, ExportGather, ExportProgress, ExportProgressSnapshot, ExportStage, export_from,
+    export_from_with_progress,
+};
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
 pub use freeze::FreezeState;

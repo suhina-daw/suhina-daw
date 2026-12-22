@@ -1,6 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::exports::RememberedExport;
 use super::*;
 
 /// A project tab keeps its picked devices and its piano-roll selection; another project's tab
@@ -1643,6 +1644,258 @@ fn a_project_closed_during_the_gather_stops_the_export_with_its_name() {
         app.status
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cancelling a rendering export from its dialog asks the worker to stop and, when the worker
+/// answers with the cancellation, closes the dialog and says so in the status.
+#[test]
+fn cancelling_a_rendering_export_asks_its_worker_to_stop_and_reports_it() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let name = app.projects.name(id).unwrap_or("the mix").to_string();
+    let cancelled = format!("the export of {name} was cancelled");
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress.clone());
+    app.export_project = Some((id, name));
+    let mut form = ExportDialog::new("/mixes/cancel.ogg".into());
+    form.format = 3;
+    app.export_form = Some(RememberedExport { project: id, form, restore_after_finish: true });
+    app.open_export();
+    assert!(app.export_dialog.as_ref().is_some_and(|dialog| dialog.busy), "the reopened dialog shows the export");
+    assert_eq!(app.export_dialog.as_ref().unwrap().path, "/mixes/cancel.ogg");
+
+    app.cancel_export();
+    assert!(progress.cancelled(), "the worker was asked to stop");
+    assert!(matches!(&app.status, Status::Hint(text) if text == &cancelled), "{:?}", app.status);
+
+    done.send(Err(suhina_session::EXPORT_CANCELLED.to_string())).unwrap();
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    assert!(app.export.is_none(), "the cancelled export's receiver went with it");
+    assert!(app.export_progress.is_none(), "its progress went with it");
+    assert!(app.export_dialog.is_none(), "a cancelled export closes the dialog");
+    assert!(matches!(&app.status, Status::Hint(text) if text == &cancelled), "{:?}", app.status);
+    assert!(app.export_form.is_none(), "Cancel reverts the next dialog to the project's defaults");
+    app.open_export();
+    let reopened = app.export_dialog.as_ref().unwrap();
+    assert_eq!(reopened.format, 0, "format returns to From the file name");
+    assert!(reopened.path.ends_with(".wav"), "file returns to the project's .wav: {}", reopened.path);
+}
+
+/// Backgrounded export settings stay with the project: reopening while the job runs or after
+/// it has finished shows its Ogg format and file name again, not a fresh `.wav` dialog.
+#[test]
+fn a_backgrounded_export_keeps_its_settings_after_it_finishes() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let name = app.projects.name(id).unwrap_or("the mix").to_string();
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress);
+    app.export_project = Some((id, name));
+    app.open_export();
+    let mut dialog = app.export_dialog.take().unwrap();
+    dialog.format = 3; // Ogg Vorbis
+    dialog.path = "/mixes/Song.ogg".into();
+    dialog.busy = true;
+    app.remember_export_dialog(dialog);
+    assert!(app.export_dialog.is_none(), "Continue in background hides the dialog");
+
+    // While it runs, reopening shows the job's settings and progress state.
+    app.open_export();
+    let running = app.export_dialog.as_ref().unwrap();
+    assert!(running.busy);
+    assert_eq!(running.format, 3);
+    assert_eq!(running.path, "/mixes/Song.ogg");
+
+    // Once it finishes, reopening still remembers them.
+    done.send(Ok(json!({ "path": "/mixes/Song.ogg", "warnings": [] }))).unwrap();
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    assert!(app.export_dialog.is_none(), "finishing closes the open dialog");
+    app.open_export();
+    let reopened = app.export_dialog.as_ref().unwrap();
+    assert!(!reopened.busy);
+    assert_eq!(reopened.format, 3);
+    assert_eq!(reopened.path, "/mixes/Song.ogg");
+}
+
+/// A new export remembers its own settings through a failed export; Cancel reverts to defaults.
+#[test]
+fn a_new_export_remembers_its_settings_until_cancel_reverts_to_defaults() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let mut form = ExportDialog::new("/mixes/Old.ogg".into());
+    form.format = 3;
+    app.export_form = Some(RememberedExport { project: id, form, restore_after_finish: true });
+    app.open_export();
+    let dialog = app.export_dialog.as_mut().unwrap();
+    assert_eq!(dialog.format, 3, "the old remembered form opens");
+    dialog.format = 1; // WAV
+    dialog.path = "/mixes/cancel.wav".into();
+    let state = dialog.clone();
+    app.remember_new_export_dialog(state);
+
+    let job = ExportJob {
+        path: "/mixes/cancel.wav".into(),
+        format: Some("wav"),
+        sample_rate: 0,
+        bit_depth: None,
+        normalize: false,
+        dither: None,
+        mp3_rate: None,
+        overwrite: false,
+    };
+    app.start_export(job);
+    assert!(
+        matches!(&app.export_form, Some(remembered) if remembered.project == id && remembered.form.format == 1 && remembered.form.path == "/mixes/cancel.wav"),
+        "a new export keeps its own settings: {:?}",
+        app.export_form
+    );
+    // The worker answers on its channel; waiting on it is an explicit signal, not a clock.
+    let result = app.export.take().unwrap().recv().unwrap();
+    assert!(result.is_err(), "the bad sample rate is refused by the worker");
+    let (done, receive) = std::sync::mpsc::channel();
+    done.send(result).unwrap();
+    app.export = Some(receive);
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+
+    app.export_dialog = None;
+    app.open_export();
+    let reopened = app.export_dialog.as_ref().unwrap();
+    assert_eq!(reopened.format, 1, "the failed export kept its new settings");
+    assert_eq!(reopened.path, "/mixes/cancel.wav");
+
+    // Cancel closes the dialog and resets the next one to the project's defaults.
+    app.cancel_export();
+    app.export_dialog = None;
+    app.open_export();
+    let after_cancel = app.export_dialog.as_ref().unwrap();
+    assert_eq!(after_cancel.format, 0);
+    assert!(after_cancel.path.ends_with(".wav"));
+}
+
+/// Remembered settings belong to one project; opening Export in another starts fresh.
+#[test]
+fn another_projects_export_dialog_starts_fresh() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    let mut form = ExportDialog::new("/mixes/First.ogg".into());
+    form.format = 3;
+    app.export_form = Some(RememberedExport { project: first, form, restore_after_finish: true });
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    assert_ne!(first, second, "the second project is active");
+    app.open_export();
+    let dialog = app.export_dialog.as_ref().unwrap();
+    assert_eq!(dialog.format, 0, "format resets to From the file name");
+    assert!(dialog.path.ends_with(".wav"), "file resets to the project's .wav: {}", dialog.path);
+    assert!(app.export_form.is_none(), "the first project's remembered dialog is dropped");
+}
+
+/// Another project opening Export while a backgrounded job runs keeps the running form to show
+/// that job, but does not restore it for its project after the job finishes.
+#[test]
+fn another_projects_export_during_a_running_export_drops_restoration_but_keeps_the_form() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    app.projects.switch(first).unwrap();
+    let name = app.projects.name(first).unwrap_or("the mix").to_string();
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress);
+    app.export_project = Some((first, name));
+    let mut form = ExportDialog::new("/mixes/First.ogg".into());
+    form.format = 3;
+    form.busy = true;
+    app.export_form = Some(RememberedExport { project: first, form, restore_after_finish: true });
+
+    app.projects.switch(second).unwrap();
+    app.open_export();
+    let running = app.export_dialog.as_ref().unwrap();
+    assert!(running.busy);
+    assert_eq!(running.format, 3, "the other project still shows the running job's settings");
+
+    // Backgrounding from the second project does not overwrite or restore the first's form.
+    let dialog = app.export_dialog.take().unwrap();
+    app.remember_export_dialog(dialog);
+    assert!(
+        matches!(&app.export_form, Some(remembered) if remembered.project == first && !remembered.restore_after_finish),
+        "the running form is kept but marked non-restorable"
+    );
+
+    // Opening Export again while it still runs keeps showing that job's settings.
+    app.open_export();
+    let again = app.export_dialog.as_ref().unwrap();
+    assert!(again.busy);
+    assert_eq!(again.format, 3);
+    assert_eq!(again.path, "/mixes/First.ogg");
+
+    done.send(Ok(json!({ "path": "/mixes/First.ogg", "warnings": [] }))).unwrap();
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    app.projects.switch(first).unwrap();
+    app.open_export();
+    let reopened = app.export_dialog.as_ref().unwrap();
+    assert_eq!(reopened.format, 0, "the first project's dialog starts fresh after finishing");
+    assert!(reopened.path.ends_with(".wav"), "{}", reopened.path);
+}
+
+/// A real worker failure after Cancel keeps its error instead of being reported as cancelled.
+#[test]
+fn a_worker_failure_after_cancel_is_reported_as_a_failure() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let name = app.projects.name(id).unwrap_or("the mix").to_string();
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress.clone());
+    app.export_project = Some((id, name));
+    app.open_export();
+    app.cancel_export();
+    assert!(progress.cancelled());
+
+    done.send(Err("disk full".into())).unwrap();
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    assert!(matches!(&app.status, Status::Error(text) if text.contains("disk full")), "{:?}", app.status);
+    assert!(app.export_dialog.is_some(), "a failed export keeps its dialog");
+}
+
+/// A worker that ends without a result is an error even when Cancel was pressed.
+#[test]
+fn a_worker_that_stops_without_a_result_after_cancel_is_an_error() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let name = app.projects.name(id).unwrap_or("the mix").to_string();
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress);
+    app.export_project = Some((id, name));
+    app.open_export();
+    app.cancel_export();
+    drop(done);
+
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    assert!(
+        matches!(&app.status, Status::Error(text) if text.contains("stopped without a result")),
+        "{:?}",
+        app.status
+    );
+    assert!(app.export_dialog.is_some(), "a failed export keeps its dialog");
 }
 
 #[test]
