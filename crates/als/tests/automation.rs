@@ -567,6 +567,182 @@ fn a_samplers_switch_holds_back_the_parameter_it_takes_away() {
     }
 }
 
+/// [`sample_player`] with an LFO as Live stores an untouched one, `lfo` replacing some of its values:
+/// the switch (720), shape (721), rate (722), rate type (723), synced rate (724), attack (725), key
+/// scaling (726), retrigger (727) and the amounts to pitch (728), filter (729), volume (730) and
+/// pan (731).
+fn lfo_player(lfo: &[(&str, &str)]) -> String {
+    let element = |name: &str, untouched: &str, target: u32| {
+        let value = lfo.iter().find(|(n, _)| *n == name).map_or(untouched, |(_, v)| *v);
+        param(name.trim_start_matches("Lfo"), value, target)
+    };
+    let slot = [
+        element("Type", "0", 721),
+        element("Frequency", "1", 722),
+        element("RateType", "0", 723),
+        element("BeatRate", "4", 724),
+        element("Attack", "0.1000000015", 725),
+        element("FrequencyKeyScale", "0", 726),
+        element("Retrigger", "true", 727),
+    ]
+    .concat();
+    let switch = element("LfoIsOn", "true", 720);
+    let block = format!("<Lfo>{switch}<Slot><Value><SimplerLfo>{slot}</SimplerLfo></Value></Slot></Lfo>");
+    sample_player("OriginalSimpler", "true")
+        .replace("<Pitch>", &format!("{block}<Pitch>{}", element("PitchLfoAmount", "0", 728)))
+        .replace("</SimplerFilter>", &format!("{}</SimplerFilter>", element("ModByLfo", "0", 729)))
+        .replace(
+            "<VolumeAndPan>",
+            &format!(
+                "<VolumeAndPan>{}{}",
+                element("VolumeLfoAmount", "0", 730),
+                element("PanoramaLfoAmount", "0", 731)
+            ),
+        )
+}
+
+/// The value the imported sampler gives `id`, if it gives one.
+fn value_of(device: &suhina_model::Device, id: &str) -> Option<f64> {
+    device.params.iter().find(|p| p.id == id).map(|p| p.value)
+}
+
+/// Live leaves a sampler's LFO on with nothing to move: that, and one switched off, is no loss and
+/// gives no warning.
+#[test]
+fn a_samplers_lfo_that_moves_nothing_is_not_warned_about() {
+    let untouched: &[(&str, &str)] = &[];
+    let off: &[(&str, &str)] = &[("LfoIsOn", "false"), ("PitchLfoAmount", "1"), ("ModByLfo", "24")];
+    for lfo in [untouched, off] {
+        let (p, warnings) = import(&set(&lfo_player(lfo), "", ""));
+        assert!(warnings.is_empty(), "{lfo:?}: {warnings:?}");
+        let device = &channel(&p, "Audio").devices[0];
+        assert!(device.params.iter().all(|p| !p.id.starts_with("lfo_")), "{:?}", device.params);
+        assert_eq!(value_of(device, "filter"), Some(0.0));
+    }
+}
+
+/// An LFO that moves something is the sampler's, with the filter it moves kept, and what Suhina's
+/// has no counterpart for is named.
+#[test]
+fn a_samplers_lfo_is_imported() {
+    let free = [("Type", "3"), ("Frequency", "2.5"), ("Retrigger", "false"), ("ModByLfo", "18")];
+    let (p, warnings) = import(&set(&lfo_player(&free), "", ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let device = &channel(&p, "Audio").devices[0];
+    for (id, value) in [
+        ("lfo_shape", 3.0),
+        ("lfo_rate_mode", 0.0),
+        ("lfo_rate", 2.5),
+        ("lfo_filter", 1.5),
+        ("lfo_volume", 0.0),
+        ("lfo_pan", 0.0),
+        ("filter", 1.0),
+    ] {
+        assert_eq!(value_of(device, id), Some(value), "{id}");
+    }
+
+    // Each of Live's shapes by its stored index: sine, square, triangle, saw down, saw up, random.
+    for (stored, shape) in [("0", 0.0), ("1", 4.0), ("2", 1.0), ("3", 3.0), ("4", 2.0), ("5", 5.0)] {
+        let lfo = [("Type", stored), ("Retrigger", "false"), ("VolumeLfoAmount", "1")];
+        let (p, _) = import(&set(&lfo_player(&lfo), "", ""));
+        assert_eq!(value_of(&channel(&p, "Audio").devices[0], "lfo_shape"), Some(shape), "{stored}");
+    }
+
+    let more = [("PitchLfoAmount", "0.5"), ("Attack", "500"), ("FrequencyKeyScale", "1")];
+    let (_, warnings) = import(&set(&lfo_player(&more), "", ""));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("LFO pitch amount, attack, key scaling, retrigger is not mapped"), "{warnings:?}");
+}
+
+/// A synced rate is the sampler's mode and division that last as long; a cycle longer than its
+/// longest, or a rate above its fastest, is that limit with a warning.
+#[test]
+fn a_samplers_lfo_keeps_its_rate() {
+    let bars = [
+        4.0,
+        4.0,
+        4.0,
+        3.0,
+        2.0,
+        1.5,
+        1.0,
+        0.75,
+        0.5,
+        0.375,
+        1.0 / 3.0,
+        0.3125,
+        0.25,
+        0.1875,
+        1.0 / 6.0,
+        0.125,
+        1.0 / 12.0,
+        0.0625,
+        1.0 / 24.0,
+        0.03125,
+        1.0 / 48.0,
+        0.015625,
+    ];
+    for (index, bars) in bars.into_iter().enumerate() {
+        let stored = index.to_string();
+        let lfo =
+            [("RateType", "1"), ("BeatRate", stored.as_str()), ("Retrigger", "false"), ("PanoramaLfoAmount", "1")];
+        let (p, warnings) = import(&set(&lfo_player(&lfo), "", ""));
+        let device = &channel(&p, "Audio").devices[0];
+        let division = value_of(device, "lfo_division").unwrap();
+        // Mode 2 counts notes of 1/division, 5 sixteenths.
+        let length = match value_of(device, "lfo_rate_mode") {
+            Some(2.0) => 1.0 / division,
+            Some(5.0) => division / 16.0,
+            mode => panic!("{index}: {mode:?}"),
+        };
+        assert!((length - bars).abs() < 1e-9, "{index}: {length}");
+        assert_eq!(warnings.iter().filter(|w| w.contains("above 4 bars")).count(), usize::from(index < 2), "{index}");
+    }
+
+    let fast = [("Frequency", "30"), ("Retrigger", "false"), ("PanoramaLfoAmount", "1")];
+    let (p, warnings) = import(&set(&lfo_player(&fast), "", ""));
+    assert_eq!(value_of(&channel(&p, "Audio").devices[0], "lfo_rate"), Some(20.0));
+    assert!(warnings.iter().any(|w| w.contains("above 20 Hz")), "{warnings:?}");
+}
+
+/// The LFO's parameters have lanes, its amounts even from a stored zero; its switch, which takes
+/// them all away, and what the sampler has no counterpart for are named.
+#[test]
+fn a_samplers_lfo_parameters_become_lanes() {
+    let ramp = |from: &str, to: &str| [float("0", from), float("8", to)].concat();
+    let lfo = lfo_player(&[("Retrigger", "false")]);
+    let envelopes = [
+        envelope(721, &[choice("0", "0"), choice("4", "1"), choice("8", "4")].concat()),
+        envelope(722, &ramp("0.01", "10")),
+        envelope(729, &ramp("0", "24")),
+        envelope(730, &ramp("0", "1")),
+        envelope(731, &ramp("0", "0.5")),
+    ];
+    let (p, warnings) = import(&set(&lfo, &envelopes.concat(), ""));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let device = &channel(&p, "Audio").devices[0];
+    assert_eq!(points(lane(&device.automation, "lfo_shape")), [(0.0, 0.0), (4.0, 4.0), (8.0, 2.0)]);
+    assert_eq!(points(lane(&device.automation, "lfo_rate")), [(0.0, 0.01), (8.0, 10.0)]);
+    assert_eq!(points(lane(&device.automation, "lfo_filter")), [(0.0, 0.0), (8.0, 2.0)]);
+    assert_eq!(points(lane(&device.automation, "lfo_volume")), [(0.0, 0.0), (8.0, 1.0)]);
+    assert_eq!(points(lane(&device.automation, "lfo_pan")), [(0.0, 0.0), (8.0, 0.5)]);
+    // The filter the LFO moves is there from the start.
+    assert_eq!(value_of(device, "filter"), Some(1.0));
+
+    let held = [
+        envelope(700, &ramp("-12", "-24")),
+        envelope(720, &[boolean("0", "true"), boolean("8", "false")].concat()),
+        envelope(728, &ramp("0", "1")),
+        envelope(730, &ramp("0", "1")),
+    ];
+    let (p, warnings) = import(&set(&lfo, &held.concat(), ""));
+    let device = &channel(&p, "Audio").devices[0];
+    assert!(has(device, "gain") && !has(device, "lfo_volume"), "{:?}", device.automation);
+    for name in ["IsOn", "PitchLfoAmount", "VolumeLfoAmount"] {
+        assert!(warnings.iter().any(|w| w.contains(&format!("OriginalSimpler {name}"))), "{name}: {warnings:?}");
+    }
+}
+
 /// An event whose time or value is not a number, or of a kind not known, is left out with a
 /// warning; a curve that cannot be read is straight; an envelope with only its default event
 /// gives no lane.

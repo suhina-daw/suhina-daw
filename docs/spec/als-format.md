@@ -533,13 +533,23 @@ in `<path>/Manual@Value`. A Sampler with more than one zone stays a placeholder 
 | `SimplerFilter/Freq`, `Res`, `Slope` | Hz: `22000`; `0`, `0.09`; `true` | `cutoff` (20 … 20 000); `resonance` = 0.707 · 14.14^Res (no resonance at 0, about 10 at 1); `filter_slope` 24 dB when true |
 | `SimplerFilter/Envelope/IsOn`, `Amount`, the times and sustain | semitones, ms | `filter_env` = Amount / 12 octaves; `filter_attack`, `filter_decay`, `filter_sustain`, `filter_release` |
 | `Pitch/Envelope/IsOn`; `…/SimplerPitchEnvelope/Amount`, `AttackTime`, `DecayTime` | `true`, `0`, ms | when on: `pitch_env` semitones, `pitch_attack`, `pitch_decay` |
-| `Lfo/IsOn` | `true` on the Simpler | not mapped yet (warning when on) |
+| `Lfo/IsOn` | `true` on an untouched Simpler, with every amount below at `0` | the LFO is read when it is on and an amount is above 0 or automated; otherwise it does nothing and is left out without a warning |
+| `Pitch/PitchLfoAmount` | `0` … `1`; its semitones are not measured | not mapped yet (warning when above 0) |
+| `SimplerFilter/ModByLfo` | `0` … `24` | `lfo_filter` = value / 12 octaves, semitones as the envelope's `Amount` **(hypothesis)**; a low-pass it moves is kept as a filter |
+| `VolumeAndPan/VolumeLfoAmount`, `PanoramaLfoAmount` | `0` … `1` | `lfo_volume`, `lfo_pan` **(hypothesis: the same depth)** |
+| `Lfo/Slot/Value/SimplerLfo/Type` | `0` … `5` | `lfo_shape`: Sine, Square, Triangle, Saw down, Saw up, Random, in the public manual's order **(hypothesis)** |
+| `SimplerLfo/RateType`, `Frequency` | `0` Hz, `1` synced; `0.01` … `30` Hz | `lfo_rate_mode`; `lfo_rate`, at most 20 Hz (warning above) |
+| `SimplerLfo/BeatRate` | `0` … `21`, `4` untouched | `lfo_rate_mode` and `lfo_division`, by the 22 synced rates of the Delay's LFO, 8 Bars first ([delay.md](delay.md)) **(hypothesis)**; 8 and 6 Bars are 4 Bars, the sampler's longest, with a warning |
+| `SimplerLfo/Attack`, `FrequencyKeyScale`, `Retrigger` | ms: `0.1` … `20000`; `0` … `1`; `true` | not mapped yet (warning when the attack is above 1 ms, the scale above 0, the LFO retriggered): Suhina's LFO runs free, one for all voices |
+| `SimplerLfo/Offset` | `0` … `360` | not read: it is where a retriggered LFO starts |
+| `AuxLfos.0/IsOn`, `AuxLfos.1/IsOn` | `false` on the Simpler | not mapped yet (warning when on) |
 | `Globals/NumVoices@Value` | `5` with 6 voices shown | an index into 1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 20, 24, 32: `poly`; one voice is `voice_mode` Mono **(hypothesis beyond 5)** |
 | `Globals/RetriggerMode@Value` | `true` | `retrigger` |
 | `Globals/PortamentoMode`, `PortamentoTime` | `0`; ms | above 0: `glide` in seconds |
 
 Still open: Slicing's first note (Suhina uses the part's `RootKey`; whether Live starts slices at
-another key needs a set with a MIDI clip playing them), the Beat grid's values, the LFO's units,
+another key needs a set with a MIDI clip playing them), the Beat grid's values, the LFO's pitch
+amount and the hypotheses in its rows,
 and which of the stored onsets Live plays at a sensitivity (on the loop, at 100 % Live drew about
 50 of its 440).
 
@@ -794,8 +804,9 @@ and named in a notice; lanes of other parameters play as ever
 Volume and Gain under the VST2 one's indices, `0` and `1`, and names.
 
 Simpler's and Sampler's filter is read as a filter while its switch, type, frequency, resonance,
-slope or envelope amount is automated, where an open or switched-off one is otherwise no filter at
-all.
+slope, envelope amount or LFO amount is automated, where an open or switched-off one is otherwise no
+filter at all. Its LFO is read while one of its amounts is automated, where one with every amount at
+zero is otherwise left out.
 
 Each point of a Simpler or Sampler lane is converted with the device's other values as stored. That
 is right only while two automated parameters act apart, so two that act on each other get no lanes
