@@ -708,7 +708,7 @@ fn multiband_dynamics_holds_ratios_in_range() {
 
 /// More than the interaction limit holds every automated target back without probing pairs.
 #[test]
-fn more_than_sixteen_automated_parameters_are_all_held_back() {
+fn automated_parameters_above_the_limit_are_all_held_back() {
     let parameters: String = (0..=MAX_INTERACTING_PARAMETERS)
         .map(|index| format!(r#"<Parameter{index}><Manual Value="false"/></Parameter{index}>"#))
         .collect();
@@ -727,9 +727,9 @@ fn more_than_sixteen_automated_parameters_are_all_held_back() {
     assert!(automated.iter().all(|(manual, _)| held_back.contains(&manual.id())));
 }
 
-/// Exactly sixteen automated parameters do not trigger the safety cutoff.
+/// Exactly as many automated parameters as the limit do not trigger the safety cutoff.
 #[test]
-fn sixteen_automated_parameters_do_not_trigger_the_interaction_cutoff() {
+fn automated_parameters_at_the_limit_do_not_trigger_the_interaction_cutoff() {
     let parameters: String = (0..MAX_INTERACTING_PARAMETERS)
         .map(|index| format!(r#"<Parameter{index}><Manual Value="false"/></Parameter{index}>"#))
         .collect();

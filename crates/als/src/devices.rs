@@ -50,8 +50,9 @@ const PROBE_NUMBERS: [Stored; 10] = [
     Stored::Number(10_000.0),
 ];
 
-/// Above this many automated parameters, skip the quadratic probe and hold every lane back.
-const MAX_INTERACTING_PARAMETERS: usize = 16;
+/// Above this many automated parameters, skip the quadratic probe and hold every lane back. A pair
+/// took about 2 ms on a desktop, so this many take about a second.
+const MAX_INTERACTING_PARAMETERS: usize = 32;
 
 /// The value the mapping reads at `<name>/Manual` below `node` while it is probed, if that is the
 /// element being probed.

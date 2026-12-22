@@ -815,10 +815,10 @@ its type both set `filter`), or one that changes what the other converts to (the
 `SampleStart` and `SampleLength` together make its `end`; the switch of the filter's envelope, the
 glide or the loop takes away what its amount, time or length sets). The importer finds such pairs by
 reading the device with both at test values and comparing that with each alone
-(`devices::interacting`). To bound this pairwise work, it checks at most 16 automated parameters on
-one sample player. The count is the sample player's automation targets that have both a `Manual`
-value and a non-empty envelope; it includes targets the sampler mapping does not read. At 16 or
-fewer, pairs are still probed. Above 16, pair probing is skipped and every one of those lanes stays
+(`devices::interacting`). To bound this pairwise work, it checks at most 32 automated parameters on
+one sample player (about a second on a desktop, at 2 ms a pair). The count is the sample player's automation targets that have both a `Manual`
+value and a non-empty envelope; it includes targets the sampler mapping does not read. At 32 or
+fewer, pairs are still probed. Above 32, pair probing is skipped and every one of those lanes stays
 in the import warning.
 
 An event whose `Time` or `Value`
