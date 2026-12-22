@@ -937,6 +937,8 @@ pub struct App {
     agent_remembered: Option<bool>,
     /// The Remember decision box of the agent question on screen.
     agent_remember: bool,
+    /// A remembered decision ended with the last project; allowed connections must ask again.
+    agent_reask: bool,
 }
 
 impl Default for App {
@@ -1143,6 +1145,7 @@ impl App {
             agent_disconnects: Vec::new(),
             agent_remembered: None,
             agent_remember: false,
+            agent_reask: false,
         }
     }
 
@@ -1150,9 +1153,11 @@ impl App {
     /// work on the open projects (ADR 0028); the answer comes back from
     /// [`App::take_agent_answers`]. A remembered decision answers without showing a question.
     pub fn ask_agent(&mut self, connection: u64, client: String) {
-        if self.projects.active().is_none() || !self.settings.agents {
+        if !self.settings.agents {
             self.agent_remembered = None;
             self.agent_remember = false;
+        } else if self.projects.active().is_none() {
+            self.expire_agent_decision();
         }
         if let Some(allow) = self.agent_remembered {
             self.agent_answers.push((connection, allow));
@@ -1189,6 +1194,23 @@ impl App {
             self.agent_remember = false;
         }
         disconnects
+    }
+
+    /// Whether a remembered agent decision ended with the last project, so allowed connections
+    /// must ask again before their next work.
+    pub fn take_agent_reask(&mut self) -> bool {
+        std::mem::take(&mut self.agent_reask)
+    }
+
+    /// Ends a remembered agent decision with its project: an allowed remembered decision makes
+    /// current connections ask again; a remembered Deny just goes.
+    fn expire_agent_decision(&mut self) {
+        let allowed = self.agent_remembered == Some(true);
+        self.agent_remembered = None;
+        self.agent_remember = false;
+        if allowed {
+            self.agent_reask = true;
+        }
     }
 
     /// The projects changed outside the window's own commands (an agent's, ADR 0028): what the
@@ -1266,8 +1288,7 @@ impl App {
             if self.projects.ids().is_empty() {
                 // Replacing the last project closes it: a remembered agent decision does not
                 // carry over to the replacement.
-                self.agent_remembered = None;
-                self.agent_remember = false;
+                self.expire_agent_decision();
             }
         }
         self.stash_shown();

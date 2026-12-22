@@ -124,6 +124,7 @@ fn remembering_allow_answers_later_agents_until_a_disconnect_or_the_last_project
     let id = harness.state().projects().active().expect("open project");
     harness.state_mut().projects_mut().execute("project.close", &json!({"project": id.0})).unwrap();
     harness.run();
+    assert!(harness.state_mut().take_agent_reask(), "closing the last project makes allowed agents ask again");
     // Reopen a project before asking: the question must come from clearing the remembered
     // answer, not from `ask_agent`'s guard for a window with no project.
     harness.state_mut().set_session(Session::new(demo_project()), &[]);
@@ -144,6 +145,7 @@ fn remembering_allow_answers_later_agents_until_a_disconnect_or_the_last_project
     assert_eq!(harness.state_mut().take_agent_answers(), vec![(12, true)], "remembered before the replacement");
     harness.state_mut().set_session(Session::new(demo_project()), &[]);
     harness.run();
+    assert!(harness.state_mut().take_agent_reask(), "replacing the last project makes allowed agents ask again");
     harness.state_mut().ask_agent(13, "Seventh agent".into());
     harness.run();
     assert!(harness.query_by_label("Allow Seventh agent").is_some(), "replacing the last project forgets it");
@@ -159,10 +161,21 @@ fn remembering_allow_answers_later_agents_until_a_disconnect_or_the_last_project
     harness.run();
     harness.state_mut().open_project(Session::new(demo_project()), &[], OpenAs::Replace);
     harness.run();
+    assert!(!harness.state_mut().take_agent_reask(), "another open project keeps the allowed agent");
     harness.state_mut().ask_agent(14, "Eighth agent".into());
     harness.run();
     assert_eq!(harness.state_mut().take_agent_answers(), vec![(14, true)]);
     assert!(harness.query_by_label("Allow Eighth agent").is_none(), "the other project kept it");
+}
+
+#[test]
+fn closing_the_last_project_without_a_remembered_decision_keeps_connected_agents() {
+    let app = agents_app();
+    let mut harness = window(app);
+    let id = harness.state().projects().active().expect("open project");
+    harness.state_mut().projects_mut().execute("project.close", &json!({"project": id.0})).unwrap();
+    harness.run();
+    assert!(!harness.state_mut().take_agent_reask(), "only a remembered decision is made to ask again");
 }
 
 #[test]
@@ -204,6 +217,10 @@ fn remembering_deny_answers_later_agents_without_asking() {
     harness.run();
     assert_eq!(harness.state_mut().take_agent_answers(), vec![(9, false)]);
     assert!(harness.query_by_label("Allow Later").is_none());
+    let id = harness.state().projects().active().expect("open project");
+    harness.state_mut().projects_mut().execute("project.close", &json!({"project": id.0})).unwrap();
+    harness.run();
+    assert!(!harness.state_mut().take_agent_reask(), "a remembered Deny leaves no allowed agent to ask again");
 }
 
 #[test]

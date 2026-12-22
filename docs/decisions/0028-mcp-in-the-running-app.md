@@ -82,9 +82,11 @@ stdout to it and back, so a client changes only its arguments.
   open projects: Allow / Deny", with a **Remember decision** box. Without it, Allow lasts as long as
   that connection does and Deny closes it. With it ticked, the same answer (Allow or Deny) is given
   to connections already waiting and later ones without asking, until the person closes or
-  replaces the last open project, clicks **Disconnect**, turns agents off or quits Suhina. The remembered answer
-  lives only in the window's memory: it is never saved and is not keyed to the client's name
-  (which can be faked), only the person's choice for the time the project stays open.
+  replaces the last open project, clicks **Disconnect**, turns agents off or quits Suhina. When a
+  remembered Allow ends with the last project, connections it let in ask again before their next
+  work. The remembered answer lives only in the window's memory: it is never saved and is not
+  keyed to the client's name (which can be faked), only the person's choice for the time the
+  project stays open.
 - **The person sees and can end it.** While an agent is connected the control bar says so, with a
   **Disconnect** button. Turning the setting off disconnects every agent.
 
@@ -123,7 +125,8 @@ window's own audio output, as the window's transport buttons do.
 Closing a tab loses its unsaved changes and its undo history and cannot be undone, so
 `project.close`, and anything else that closes a project, is refused over an attached connection.
 Only the person closes tabs. When the person closes a tab, commands aimed at it return an error and
-the connection stays open.
+the connection stays open; a remembered Allow that ends with the last project makes it ask again
+(decision 3).
 
 ### 8. One instance per build
 
