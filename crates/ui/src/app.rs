@@ -31,6 +31,7 @@ pub mod menus;
 pub mod missing_files;
 pub mod name_clash_dialog;
 mod pad_controller;
+mod plugin_configure_dialog;
 mod plugin_host;
 pub mod project_dialog;
 mod quick_add;
@@ -865,6 +866,11 @@ pub struct App {
     /// The device whose expanded panel is open over the main area this frame, as the detail
     /// area found it (ADR 0021 › Amendment: device panels, 6).
     expanded_panel: Option<(TrackId, detail_view::DeviceBox)>,
+    /// The plug-in device whose Configure dialog the detail area found open this frame.
+    plugin_configure: Option<(TrackId, detail_view::DeviceBox)>,
+    /// The project the Configure dialog was opened in. A project opened or switched to closes it:
+    /// its track and device places would otherwise name a device in the new project.
+    plugin_configure_project: Option<ProjectId>,
     sample_drops: Vec<crate::detail::device_canvas::SampleTarget>,
     /// A drum kit's pads under the pointer this frame, for a sample dropped on one.
     pad_drops: Vec<crate::detail::device_canvas::PadTarget>,
@@ -1104,6 +1110,8 @@ impl App {
             pending_drop: None,
             detail_drop: None,
             expanded_panel: None,
+            plugin_configure: None,
+            plugin_configure_project: None,
             sample_drops: Vec::new(),
             pad_drops: Vec::new(),
             piano_roll: PianoRollState::default(),
@@ -4077,8 +4085,9 @@ impl App {
         // A surface program's View buttons reach the window as commands; run their window
         // actions now (the commands only queue them). A dialog holds the window's actions, as
         // it holds the menu's and the keys': the queued view actions wait for the next frame
-        // after it closes rather than being lost, so a program's request is not dropped.
-        if !self.dialog_holds_actions() {
+        // after it closes rather than being lost, so a program's request is not dropped. The
+        // Configure dialog holds them too.
+        if !self.dialog_holds_actions() && self.plugin_configure.is_none() {
             let view_actions = self.projects.take_view_actions();
             let mut actions = Vec::new();
             for (id, _) in view_actions {
@@ -4104,7 +4113,7 @@ impl App {
         // A menu bar item chosen while a dialog asks something is passed over, as its key is.
         let queued = std::mem::take(&mut self.queued);
         let menu_items = std::mem::take(&mut self.queued_menu_items);
-        if !self.dialog_holds_actions() {
+        if !self.dialog_holds_actions() && self.plugin_configure.is_none() {
             for id in queued {
                 self.do_action(&id, &mut actions);
             }
@@ -4411,6 +4420,19 @@ impl App {
             // devices staying in view while clips are picked, and the clip editor showing the clip
             // clicked when it was the editor that showed. A double-click opens the editor.
             self.expanded_panel = None;
+            // The Configure dialog lives with the detail area and its project: a hidden detail
+            // area or another project closes it, and the detail area sets this again below when
+            // the dialog is open.
+            let active_project = self.projects.active();
+            if self.plugin_configure_project.is_some_and(|project| Some(project) != active_project) {
+                detail_view::close_configure(ui.ctx());
+                self.plugin_configure_project = None;
+            }
+            self.plugin_configure = None;
+            if !self.detail_open {
+                detail_view::close_configure(ui.ctx());
+                self.plugin_configure_project = None;
+            }
             // The EQ panel's analyser reads the meter monitor's spectrum rings; the monitor's
             // arc goes to the panels through the frame's temp data, published here, before
             // any panel renders (docs/spec/eq.md › The panel › The analyser). A session
@@ -4861,6 +4883,13 @@ impl App {
                     let modifiers = ui.input(|i| i.modifiers.command || i.modifiers.shift);
                     self.press_device(track, device.at.clone(), &picks, modifiers);
                 }
+            }
+            // A plug-in device's Configure dialog, over the views as its expanded panel would be.
+            if let Some((track, device)) = self.plugin_configure.as_ref()
+                && !self.settings_open
+                && !self.dialog_holds_actions()
+            {
+                plugin_configure_dialog::show(ui, inner, *track, device, &mut actions);
             }
             // Collect after the expanded canvas too: its waveform is a first-class drop target.
             self.sample_drops = ui

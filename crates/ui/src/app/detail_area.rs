@@ -1008,8 +1008,18 @@ impl App {
             self.detail_drop = Some((side.unwrap_or(detail), shown_track));
         }
         let nam_lists = self.nam_lists();
+        // The device whose Configure dialog is open builds its full parameter catalog; no other
+        // plug-in pays for one.
+        let configured = detail_view::configured(ui.ctx()).map(|(track, at, _)| (track, at));
         let mut shown = self.session().map_or(detail_view::Detail::Nothing, |s| {
-            detail_view::build_with(s.project(), track, clip, &mut |t, p| reports.remove(&(t, p.to_vec())), nam_lists)
+            detail_view::build_with_configured(
+                s.project(),
+                track,
+                clip,
+                &mut |t, p| reports.remove(&(t, p.to_vec())),
+                nam_lists,
+                configured,
+            )
         });
         if clip.is_none() && !self.track_devices && self.detail_showing == detail_view::Showing::Clip {
             shown = detail_view::Detail::NoClip;
@@ -1105,6 +1115,8 @@ impl App {
             expanded.as_ref().map(|(track, device)| (*track, device.at.clone())),
         );
         self.expanded_panel = expanded;
+        self.plugin_configure = self.projects.active().and_then(|_| detail_view::configure_device(ui.ctx(), &shown));
+        self.plugin_configure_project = self.plugin_configure.as_ref().and(self.projects.active());
         if let Some(session) = self.session() {
             for channel in session.project().channels.iter().filter(|channel| {
                 session
