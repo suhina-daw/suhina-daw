@@ -2893,11 +2893,9 @@ impl App {
                 }
                 // The dialog closed with Cancel: over a gathering export the gather is cancelled,
                 // over a rendering one its worker is asked to stop at its next block. Over an
-                // idle form there is nothing to cancel; the settings are kept for the project.
-                Some(ExportChoice::Cancel) => {
-                    self.remember_export_dialog(state);
-                    self.cancel_export();
-                }
+                // idle form there is nothing to cancel; Cancel reverts the next dialog to the
+                // project's defaults.
+                Some(ExportChoice::Cancel) => self.cancel_export(),
                 // Continue in background (or the close button over a rendering export): the
                 // dialog hides and the worker goes on, its result still taken. Its settings are
                 // remembered per project.

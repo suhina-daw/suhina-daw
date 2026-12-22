@@ -160,7 +160,9 @@ impl App {
 
     /// Cancels the export in flight: a gathering one stops reading its plug-ins' state, a
     /// rendering or encoding one is asked to stop at its next block and remove its staged file.
+    /// Cancel reverts the next dialog to the project's defaults.
     pub(super) fn cancel_export(&mut self) {
+        self.export_form = None;
         if self.export_gather.is_some() {
             self.cancel_export_gather();
             return;

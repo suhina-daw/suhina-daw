@@ -1677,15 +1677,11 @@ fn cancelling_a_rendering_export_asks_its_worker_to_stop_and_reports_it() {
     assert!(app.export_progress.is_none(), "its progress went with it");
     assert!(app.export_dialog.is_none(), "a cancelled export closes the dialog");
     assert!(matches!(&app.status, Status::Hint(text) if text == &cancelled), "{:?}", app.status);
-    assert!(
-        matches!(&app.export_form, Some((project, saved)) if *project == id && saved.format == 3 && saved.path == "/mixes/cancel.ogg"),
-        "Cancel keeps the dialog settings: {:?}",
-        app.export_form
-    );
+    assert!(app.export_form.is_none(), "Cancel reverts the next dialog to the project's defaults");
     app.open_export();
     let reopened = app.export_dialog.as_ref().unwrap();
-    assert_eq!(reopened.format, 3);
-    assert_eq!(reopened.path, "/mixes/cancel.ogg");
+    assert_eq!(reopened.format, 0, "format returns to From the file name");
+    assert!(reopened.path.ends_with(".wav"), "file returns to the project's .wav: {}", reopened.path);
 }
 
 /// Backgrounded export settings stay with the project: reopening while the job runs or after
@@ -1728,10 +1724,9 @@ fn a_backgrounded_export_keeps_its_settings_after_it_finishes() {
     assert_eq!(reopened.path, "/mixes/Song.ogg");
 }
 
-/// A new export remembers its own settings, and cancelling it keeps those settings for the
-/// next time Export opens.
+/// A new export remembers its own settings through a failed export; Cancel reverts to defaults.
 #[test]
-fn a_new_export_and_cancel_keep_their_remembered_settings() {
+fn a_new_export_remembers_its_settings_until_cancel_reverts_to_defaults() {
     let mut app = App::new();
     app.set_session(Session::new(crate::demo::demo_project()), &[]);
     let id = app.projects.active().unwrap();
@@ -1776,6 +1771,14 @@ fn a_new_export_and_cancel_keep_their_remembered_settings() {
     let reopened = app.export_dialog.as_ref().unwrap();
     assert_eq!(reopened.format, 1, "the failed export kept its new settings");
     assert_eq!(reopened.path, "/mixes/cancel.wav");
+
+    // Cancel closes the dialog and resets the next one to the project's defaults.
+    app.cancel_export();
+    app.export_dialog = None;
+    app.open_export();
+    let after_cancel = app.export_dialog.as_ref().unwrap();
+    assert_eq!(after_cancel.format, 0);
+    assert!(after_cancel.path.ends_with(".wav"));
 }
 
 /// Remembered settings belong to one project; opening Export in another starts fresh.
