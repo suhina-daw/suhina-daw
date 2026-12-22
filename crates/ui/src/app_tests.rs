@@ -1645,6 +1645,36 @@ fn a_project_closed_during_the_gather_stops_the_export_with_its_name() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Cancelling a rendering export from its dialog asks the worker to stop and, when the worker
+/// answers with the cancellation, closes the dialog and says so in the status.
+#[test]
+fn cancelling_a_rendering_export_asks_its_worker_to_stop_and_reports_it() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let name = app.projects.name(id).unwrap_or("the mix").to_string();
+    let cancelled = format!("the export of {name} was cancelled");
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress.clone());
+    app.export_project = Some((id, name));
+    app.open_export();
+    assert!(app.export_dialog.as_ref().is_some_and(|dialog| dialog.busy), "the reopened dialog shows the export");
+
+    app.cancel_export();
+    assert!(progress.cancelled(), "the worker was asked to stop");
+    assert!(matches!(&app.status, Status::Hint(text) if text == &cancelled), "{:?}", app.status);
+
+    done.send(Err(suhina_session::EXPORT_CANCELLED.to_string())).unwrap();
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    assert!(app.export.is_none(), "the cancelled export's receiver went with it");
+    assert!(app.export_progress.is_none(), "its progress went with it");
+    assert!(app.export_dialog.is_none(), "a cancelled export closes the dialog");
+    assert!(matches!(&app.status, Status::Hint(text) if text == &cancelled), "{:?}", app.status);
+}
+
 #[test]
 fn a_panel_the_theme_lays_over_the_view_is_drawn_above_it() {
     let ctx = egui::Context::default();

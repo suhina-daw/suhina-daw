@@ -18,16 +18,37 @@ impl App {
         if !self.close_settings() {
             return;
         }
-        let mut export = ExportDialog::new(folder.join(format!("{name}.wav")));
-        // A restarted dialog over an export the worker is still running shows it, Exporting…;
-        // over one still gathering its states the Cancel works (its close cancels the gather).
-        export.busy = self.export.is_some() || self.export_gather.is_some();
-        export.gathering = self.export_gather.is_some();
+        let mut export =
+            match self.export_form.as_ref().filter(|_| self.export.is_some() || self.export_gather.is_some()) {
+                Some(form) => {
+                    let mut form = form.clone();
+                    form.focus = false;
+                    form
+                }
+                None => ExportDialog::new(folder.join(format!("{name}.wav"))),
+            };
+        // A restarted dialog over an export the worker is still running shows its settings and
+        // progress; over one still gathering its states it shows Preparing… with a working Cancel.
+        self.fill_export_dialog(&mut export);
         self.export_dialog = Some(export);
     }
 
+    /// Keeps an open export dialog in step with the running export: busy while its worker or
+    /// its state gather is going, and the worker's progress snapshot while it is.
+    pub(super) fn fill_export_dialog(&self, dialog: &mut ExportDialog) {
+        dialog.busy = self.export.is_some() || self.export_gather.is_some();
+        dialog.gathering = self.export_gather.is_some();
+        dialog.progress = if dialog.busy {
+            self.export_progress
+                .as_ref()
+                .map_or_else(suhina_session::ExportProgressSnapshot::default, |progress| progress.snapshot())
+        } else {
+            suhina_session::ExportProgressSnapshot::default()
+        };
+    }
+
     /// Runs `project.export` on a worker, so the window keeps living while it renders and a
-    /// plug-in that answers slowly cannot freeze it. The dialog stays up showing Exporting…;
+    /// plug-in that answers slowly cannot freeze it. The dialog stays up showing its progress;
     /// [`App::poll_export`] takes the result in.
     pub(super) fn start_export(&mut self, job: ExportJob) {
         let Some(id) = self.projects.active() else { return };
@@ -36,8 +57,15 @@ impl App {
         // user closed while its worker was still rendering — and shows the running job again.
         if self.export.is_some() || self.export_gather.is_some() {
             self.status = Status::Error("an export is already running".into());
+            let gathering = self.export_gather.is_some();
+            let progress = self
+                .export_progress
+                .as_ref()
+                .map_or_else(suhina_session::ExportProgressSnapshot::default, |progress| progress.snapshot());
             if let Some(dialog) = self.export_dialog.as_mut() {
                 dialog.busy = true;
+                dialog.gathering = gathering;
+                dialog.progress = progress;
             }
             return;
         }
@@ -46,8 +74,12 @@ impl App {
         // window drawing, and the export starts once the states are in, at most a second out.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let Some(session) = self.projects.get_mut(id) else { return };
+        self.export_progress = Some(std::sync::Arc::new(suhina_session::ExportProgress::default()));
         match session.begin_export_gather(deadline) {
-            Err(e) => self.status = Status::Error(e.message().to_owned()),
+            Err(e) => {
+                self.export_progress = None;
+                self.status = Status::Error(e.message().to_owned());
+            }
             Ok(ExportGather::Ready(data)) => {
                 let name = self.projects.name(id).unwrap_or("the mix").to_string();
                 self.launch_export(id, name, job, *data);
@@ -58,6 +90,7 @@ impl App {
                 if let Some(dialog) = self.export_dialog.as_mut() {
                     dialog.busy = true;
                     dialog.gathering = true;
+                    dialog.progress = suhina_session::ExportProgressSnapshot::default();
                 }
                 self.status = Status::Hint(format!("Exporting {name}…"));
             }
@@ -77,6 +110,9 @@ impl App {
             // The project was closed while the export gathered: the job stops, said with the
             // name it set out under, and nothing is lost silently. A later export starts over.
             self.export_gather = None;
+            self.export_progress = None;
+            self.export_project = None;
+            self.export_form = None;
             self.export_dialog = None;
             self.status = Status::Error(format!("the export of {name} stopped: the project closed"));
             return;
@@ -87,20 +123,36 @@ impl App {
         }
     }
 
-    /// The export dialog closed: over a gathering export the close cancels the gather — its
-    /// reads stand where they are, the late replies change nothing and start nothing; over a
-    /// rendering one the worker goes on, its result still taken ([`App::poll_export`]).
+    /// The export dialog closed over a gathering export: the gather is cancelled — its reads
+    /// stand where they are, the late replies change nothing and start nothing. A rendering
+    /// export is cancelled by [`App::cancel_export`], which asks the worker to stop.
     pub(super) fn cancel_export_gather(&mut self) {
         let Some((id, _, _, name)) = self.export_gather.take() else { return };
         if let Some(session) = self.projects.get_mut(id) {
             session.cancel_export_gather();
         }
+        self.export_progress = None;
+        self.export_form = None;
         self.status = Status::Hint(format!("the export of {name} was cancelled"));
+    }
+
+    /// Cancels the export in flight: a gathering one stops reading its plug-ins' state, a
+    /// rendering or encoding one is asked to stop at its next block and remove its staged file.
+    pub(super) fn cancel_export(&mut self) {
+        if self.export_gather.is_some() {
+            self.cancel_export_gather();
+            return;
+        }
+        let Some(progress) = self.export_progress.as_ref() else { return };
+        progress.cancel();
+        if let Some((_, name)) = &self.export_project {
+            self.status = Status::Hint(format!("the export of {name} was cancelled"));
+        }
     }
 
     /// Spawns the export's worker with already gathered data ([`ExportData`](suhina_session::ExportData)), so the render,
     /// the encoding and every plug-in's part run off the window's thread. The dialogs stay up
-    /// showing Exporting…; [`App::poll_export`] takes the result in. The feedback names the
+    /// showing the progress; [`App::poll_export`] takes the result in. The feedback names the
     /// project the export belongs to, whatever tab shows after.
     pub(super) fn launch_export(
         &mut self,
@@ -110,9 +162,16 @@ impl App {
         data: suhina_session::ExportData,
     ) {
         let params = job.params();
+        let progress = self
+            .export_progress
+            .get_or_insert_with(|| std::sync::Arc::new(suhina_session::ExportProgress::default()))
+            .clone();
+        let worker_progress = progress.clone();
         let (done, receive) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("suhina-export".into()).spawn(move || {
-            let _unheard = done.send(suhina_session::export_from(&data, &params).map_err(String::from));
+            let _unheard = done.send(
+                suhina_session::export_from_with_progress(&data, &params, &worker_progress).map_err(String::from),
+            );
         });
         match spawned {
             Ok(_) => {
@@ -121,10 +180,20 @@ impl App {
                 if let Some(dialog) = self.export_dialog.as_mut() {
                     dialog.busy = true;
                     dialog.gathering = false;
+                    dialog.progress = progress.snapshot();
                 }
                 self.status = Status::Hint(format!("Exporting {name}…"));
             }
-            Err(e) => self.status = Status::Error(format!("could not start the export: {e}")),
+            Err(e) => {
+                self.export_progress = None;
+                self.export_form = None;
+                if let Some(dialog) = self.export_dialog.as_mut() {
+                    dialog.busy = false;
+                    dialog.gathering = false;
+                    dialog.progress = suhina_session::ExportProgressSnapshot::default();
+                }
+                self.status = Status::Error(format!("could not start the export: {e}"));
+            }
         }
     }
 
@@ -138,6 +207,10 @@ impl App {
         let Some(receive) = self.export.take() else { return };
         match receive.try_recv() {
             Ok(result) => {
+                let cancelled = self.export_progress.as_ref().is_some_and(|progress| progress.cancelled());
+                self.export_progress = None;
+                self.export_project = None;
+                self.export_form = None;
                 self.status = match result {
                     Ok(summary) => {
                         self.export_dialog = None;
@@ -155,11 +228,17 @@ impl App {
                             Status::Hint(format!("Exported {name} to {where_to}. Warnings: {warnings}"))
                         }
                     }
+                    // Cancellation is not a failure: the dialog is gone and the status says so.
+                    Err(_) if cancelled => {
+                        self.export_dialog = None;
+                        Status::Hint(format!("the export of {name} was cancelled"))
+                    }
                     // A failed export keeps the dialog open with its settings.
                     Err(e) => {
                         if let Some(dialog) = self.export_dialog.as_mut() {
                             dialog.busy = false;
                             dialog.gathering = false;
+                            dialog.progress = suhina_session::ExportProgressSnapshot::default();
                         }
                         Status::Error(format!("{name}: {e}"))
                     }
@@ -167,14 +246,26 @@ impl App {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 self.export = Some(receive);
-                ctx.request_repaint_after(std::time::Duration::from_millis(100))
+                // A frame every 16 ms while the dialog shows its progress bar; 100 ms while the
+                // export runs in the background, enough to pick up its result promptly.
+                let wait = if self.export_dialog.is_some() { 16 } else { 100 };
+                ctx.request_repaint_after(std::time::Duration::from_millis(wait));
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                let cancelled = self.export_progress.as_ref().is_some_and(|progress| progress.cancelled());
+                self.export_progress = None;
+                self.export_project = None;
+                self.export_form = None;
                 if let Some(dialog) = self.export_dialog.as_mut() {
                     dialog.busy = false;
                     dialog.gathering = false;
+                    dialog.progress = suhina_session::ExportProgressSnapshot::default();
                 }
-                self.status = Status::Error(format!("the export of {name} stopped without a result"));
+                self.status = if cancelled {
+                    Status::Hint(format!("the export of {name} was cancelled"))
+                } else {
+                    Status::Error(format!("the export of {name} stopped without a result"))
+                };
             }
         }
     }

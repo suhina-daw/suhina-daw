@@ -956,8 +956,11 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   −0.3 dBFS and an overwrite question ([spec](docs/spec/export.md)). The same `project.export`
   command serves the MCP server and scripts, and adds a range and tail, and a source (one node
   of the track tree), which the command line reaches with `suhina-cli render --source` too. One
-  export runs at a time — a second is refused — and the export reads the running plug-ins'
-  state as it is heard, without changing anything in the project.
+  export runs at a time — a second is refused — while its dialog shows a progress bar, with
+  Cancel (stopping the render or encode without leaving a partial file) and Continue in
+  background (closing the dialog while the export keeps going, and reopening it shows the
+  progress again). The export reads the running plug-ins' state as it is heard, without changing
+  anything in the project.
 - A change made only in a plug-in's editor counts as an unsaved change: the dot appears within
   about a minute, and closing or quitting asks whether to save it.
 - The **browser** (Ctrl+B shows and hides it, left or right of the view): search (Ctrl+F),

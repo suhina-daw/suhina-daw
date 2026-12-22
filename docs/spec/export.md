@@ -15,6 +15,8 @@ covers:
   - crates/session/src/export.rs
   - crates/session/src/editing.rs
   - crates/ui/src/interaction/pick.rs
+  - crates/ui/src/app/export_dialog.rs
+  - crates/ui/src/app/exports.rs
   - crates/ui/src/app.rs
   - apps/suhina-cli/src/main.rs
 ---
@@ -171,7 +173,9 @@ when a user asks; it changes nothing above the writer.
 The export holds one whole-file buffer — the render itself — whichever format is written. FLAC
 quantizes and encodes frame by frame and writes its bytes out as they come, where the encoder's
 own whole-stream `ByteSink` would hold the whole file in memory again before writing it; the
-staged rules keep the file's landing atomic all the same.
+staged rules keep the file's landing atomic all the same. Ogg Vorbis is fed to libvorbis in
+4096-frame blocks, the size its bindings recommend for speed, and checks cancellation between
+blocks.
 
 The MP3 file's ID3v2 header carries the title — the project's own name, the stem of the file
 it was opened from; an unsaved project writes none, and so does `suhina-cli render --source`
@@ -182,8 +186,8 @@ gapless playback and the true length.
 ## In the app
 
 The basic dialog is in: file (typed or browsed), format, sample rate, depth, normalise, dither
-and overwrite. The source and range rows, and the progress bar with cancel, are the slices after
-it; the command carries them already.
+and overwrite. Its progress bar with Cancel and Continue in background is in too; the source and
+range rows are the slices after it. The command carries them already.
 
 **File › Export…**, beside Save as…, enabled when a project is open and not empty.
 
@@ -204,22 +208,24 @@ The dialog:
   **Tail** in beats; **Normalize**; **Dither**.
 
 Export runs while playback keeps playing: the render happens on a worker off the audio thread,
-like recording's WAV writing and the previews do. The dialog turns into a progress bar (frames
-rendered against the total) with **Cancel**; a cancelled export stops at the next block and
-deletes its partial file. One export at a time; starting another is refused with `"an export is
-already running"`. When it finishes the dialog says where and how long:
-`"Exported to <name> (2:31.4)"`; a failed export keeps the dialog open with the error.
+like recording's WAV writing and the previews do. The dialog turns into a progress bar with
+**Cancel** and **Continue in background**: while the running plug-ins' states are gathered the
+bar shows preparing, while the mix renders it shows frames rendered against the total, and while
+the file encodes it shows the encoded frames. A cancelled export stops at the next block or
+frame, removes its staged file and leaves the destination untouched. One export at a time;
+starting another is refused with `"an export is already running"`. When it finishes the status
+says where the file went: `"Exported <project> to <path>"` (with the warnings when there are
+any); a failed export keeps the dialog open with the error.
 
-In what is in today, the render and the encoding run on a worker of their own and the window
-keeps drawing; the dialog shows **Exporting…** while the job is out. Until the worker starts,
-the running plug-ins' states are gathered over the window's frames, at most a second; while they
-are, the dialog's **Cancel** and its close cancel the gather — a late reply changes nothing and
-starts nothing, and the next export gathers its own round. Once the render runs, the buttons
-wait (cancelling a render is the progress bar's slice): a dialog closed over a rendering export
-leaves the worker on, its result taken, and the status bar says where the file went. The
-feedback names the project the export belongs to — whatever tab is showing after, and once that
-project is closed — and a project closed while its export is gathering stops the export with it
-said.
+**Continue in background**, the close button over a rendering export, or Escape hide the dialog
+and leave the worker running; File › Export… again shows the running job, with its settings and
+progress, and the status bar says where the file went when it finishes. Until the worker starts, the running
+plug-ins' states are gathered over the window's frames, at most a second; while they are,
+**Cancel**, the close button and Escape cancel the gather — a late reply changes nothing and
+starts nothing, and the next export gathers its own round — while Continue in background hides
+the dialog and lets the gather go on. The feedback names the project the export belongs to —
+whatever tab is showing after, and once that project is closed — and a project closed while its
+export is gathering stops the export with it said.
 
 ## Tests
 
@@ -245,8 +251,8 @@ said.
   several tracks is refused with the id guidance in the text (`track_at`'s words). The export
   and a `suhina-cli render` of the same project and settings are the same bytes — the
   determinism the promises build on.
-- **In the app:** the menu item, the dialog's fields, and the cancel path deleting the partial
-  file, as window tests.
+- **In the app:** the menu item, the dialog's fields, its progress bar with Continue in
+  background, and the cancel path deleting the partial file, as window tests.
 
 ## The engine's promises
 

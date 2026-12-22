@@ -9,8 +9,9 @@
 
 use std::path::Path;
 
-use egui::{Align2, Id, Key, Pos2, Rect, Ui, Vec2};
+use egui::{Align2, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
 use serde_json::{Value, json};
+use suhina_session::{ExportProgressSnapshot, ExportStage};
 
 use crate::app::project_dialog::{BUTTON, CloseChoice, LINE, SAVE_WIDTH, panel};
 use crate::kit::dialog;
@@ -47,6 +48,10 @@ const MP3_RATES: [(&str, &str); 6] = [
     ("VBR V2", "v2"),
 ];
 
+/// How tall the progress bar is, and the room its row adds to the dialog while an export runs.
+const PROGRESS_BAR: f32 = 4.0;
+const PROGRESS_ROW: f32 = PROGRESS_BAR + 6.0;
+
 /// What the export dialog keeps between frames.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportDialog {
@@ -64,12 +69,15 @@ pub struct ExportDialog {
     pub normalize: bool,
     pub dither: bool,
     pub overwrite: bool,
-    /// The export is running on its worker; the note says so and the buttons wait.
+    /// The export is running on its worker: the dialog shows its progress, with Cancel and
+    /// Continue in background.
     pub busy: bool,
-    /// The export's state reads are being gathered over the frames: the Cancel works, and
-    /// closing the dialog cancels. The render that follows has no cancel yet (the render
-    /// matrix's slice); while the render runs the buttons wait as before.
+    /// The export's state reads are being gathered over the frames before its worker starts:
+    /// the progress shows Preparing, Continue in background hides the dialog while the gather
+    /// goes on, and Cancel (or the close button) cancels the gather.
     pub gathering: bool,
+    /// How far the running export got; only meaningful while `busy`.
+    pub progress: ExportProgressSnapshot,
     /// The file field takes the keys when the dialog appears.
     pub focus: bool,
 }
@@ -90,6 +98,7 @@ impl ExportDialog {
             overwrite: false,
             busy: false,
             gathering: false,
+            progress: ExportProgressSnapshot::default(),
             focus: true,
         }
     }
@@ -230,7 +239,10 @@ pub enum ExportChoice {
     Export(ExportJob),
     /// Browse… beside the file: the system's dialog for it; the dialog stays.
     Browse,
+    /// Cancel the running export (or close an idle dialog).
     Cancel,
+    /// Continue the running export in the background: the dialog closes and the worker goes on.
+    Background,
 }
 
 impl CloseChoice for ExportChoice {
@@ -263,9 +275,12 @@ fn draw_export(
 ) -> Option<ExportChoice> {
     let mut closed: Option<ExportChoice> = None;
     // Title row, then file, format, rate, depth, the mp3 rate when the format is mp3, the
-    // checkboxes, the note, and the buttons.
+    // checkboxes, the note (and the progress bar while an export runs), and the buttons.
     let mp3 = state.resolved_format() == Some("mp3");
-    let rows = if mp3 { 7.0 * LINE + LINE + 4.0 } else { 7.0 * LINE };
+    let mut rows = if mp3 { 7.0 * LINE + LINE + 4.0 } else { 7.0 * LINE };
+    if state.busy {
+        rows += PROGRESS_ROW;
+    }
     let size = Vec2::new(SAVE_WIDTH, rows + PAD + dialog::BUTTON_HEIGHT);
     let panel = panel(ui, dialog, area, size, "Export audio", &mut closed);
     let painter = ui.painter_at(area);
@@ -461,20 +476,21 @@ fn draw_export(
     }
     y += LINE + 8.0;
 
-    // What the export will run as, or why it will not; while it runs, that.
+    // What the export will run as, or why it will not; while it runs, how far it got.
     let note = Rect::from_min_size(Pos2::new(panel.left(), y), Vec2::new(panel.width(), LINE));
     let path = Path::new(state.path.trim());
     let empty = path.as_os_str().is_empty();
-    let (text, color) = if state.busy {
-        ("Exporting…".to_string(), hint)
+    let (text, color, fraction) = if state.busy {
+        let (text, fraction) = busy_text(state);
+        (text, hint, Some(fraction))
     } else if let Some(said) = state.refusal().filter(|_| !empty) {
-        (said.to_string(), fault)
+        (said.to_string(), fault, None)
     } else if empty {
-        ("Name the file to write".to_string(), hint)
+        ("Name the file to write".to_string(), hint, None)
     } else if state.resolved_format().is_none() {
-        ("The file name decides: .wav, .flac, .ogg or .mp3".to_string(), hint)
+        ("The file name decides: .wav, .flac, .ogg or .mp3".to_string(), hint, None)
     } else if path.exists() && !state.overwrite {
-        (format!("{} is there already; overwrite replaces it", path.display()), fault)
+        (format!("{} is there already; overwrite replaces it", path.display()), fault, None)
     } else {
         let format = state.resolved_format().unwrap_or_default();
         let rate = state.sample_rate();
@@ -485,33 +501,86 @@ fn draw_export(
         } else {
             String::new()
         };
-        (format!("{} at {} Hz{}", format.to_uppercase(), rate, what), hint)
+        (format!("{} at {} Hz{}", format.to_uppercase(), rate, what), hint, None)
     };
     widgets::text_in(&painter, note, Align2::LEFT_CENTER, &text, small, color);
-
-    // While the export renders on its worker the buttons wait: the job was sent whole, and
-    // cancelling it is the render matrix's slice. While the states are being gathered the
-    // Cancel works: the close cancels the gather, the late replies changing nothing.
-    let cancels = !state.busy || state.gathering;
-    let mut buttons = Vec::new();
-    if cancels {
-        buttons.push(dialog::Action::new("Cancel", "Cancel exporting"));
+    let note_response = ui.interact(note, Id::unique("export-note"), Sense::hover());
+    note_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    if let Some(fraction) = fraction {
+        let fraction = fraction.clamp(0.0, 1.0);
+        let bar =
+            Rect::from_min_size(Pos2::new(panel.left(), note.bottom() + 2.0), Vec2::new(panel.width(), PROGRESS_BAR));
+        let percent = (fraction * 100.0).floor() as u32;
+        let response = ui.interact(bar, Id::unique("export-progress"), Sense::hover());
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, "Export progress");
+            info.value = Some(f64::from(percent));
+            info
+        });
+        // `progress` (its background and radius) and `progress-fill` (its background) style the bar.
+        let track = crate::kit::element::PROGRESS.enter();
+        let radius = track.radius_or(0.0);
+        painter.rect_filled(bar, radius, track.background());
+        let fill = crate::kit::element::PROGRESS_FILL.enter().background();
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, Vec2::new(bar.width() * fraction, PROGRESS_BAR)),
+            radius,
+            fill,
+        );
+        drop(track);
     }
-    if !state.busy {
+
+    // While the export runs the dialog offers Cancel and Continue in background; an idle form
+    // offers Cancel and Export instead.
+    let mut buttons = vec![dialog::Action::new("Cancel", "Cancel exporting")];
+    if state.busy {
+        buttons.push(dialog::Action::new("Continue in background", "Continue in background").wide(150.0));
+    } else {
         buttons.push(dialog::Action::new("Export", "Export the mix to the file"));
     }
     let clicked = dialog::actions(ui, &painter, panel, &buttons).and_then(|index| buttons.get(index)).map(|b| b.text);
-    let chosen = if state.busy { None } else { state.job().filter(|_| clicked == Some("Export") || entered) };
-    if cancels && (clicked == Some("Cancel") || ui.input(|i| i.key_pressed(Key::Escape))) {
+    if clicked == Some("Continue in background") {
+        return Some(ExportChoice::Background);
+    }
+    if clicked == Some("Cancel") {
         return Some(ExportChoice::Cancel);
     }
+    if ui.input(|i| i.key_pressed(Key::Escape)) {
+        // Escape while a rendering export runs hides the dialog like Continue in background;
+        // while its states are gathered (or idle) it cancels, as the close button does.
+        return Some(if state.busy && !state.gathering { ExportChoice::Background } else { ExportChoice::Cancel });
+    }
     if closed.is_some() {
-        return Some(ExportChoice::Cancel);
+        // The close button over a rendering export continues in the background (the worker goes
+        // on); over a gathering export or an idle form it cancels/closes.
+        return Some(if state.busy && !state.gathering { ExportChoice::Background } else { ExportChoice::Cancel });
     }
     if browse_clicked {
         return Some(ExportChoice::Browse);
     }
+    if state.busy {
+        return None;
+    }
+    let chosen = state.job().filter(|_| clicked == Some("Export") || entered);
     chosen.map(ExportChoice::Export)
+}
+
+/// The line the dialog shows while an export runs, with the bar's fraction: Preparing… before
+/// the render knows its length, the rendered percentage while it renders, and the encoded
+/// percentage while the file is written.
+fn busy_text(state: &ExportDialog) -> (String, f32) {
+    if state.gathering {
+        return ("Exporting…".to_string(), 0.0);
+    }
+    let snapshot = state.progress;
+    let fraction = snapshot.fraction().clamp(0.0, 1.0);
+    let text = match snapshot.stage {
+        ExportStage::Preparing => "Exporting…".to_string(),
+        ExportStage::Rendering => format!("Exporting… rendering {}%", snapshot.percent()),
+        ExportStage::Encoding => format!("Exporting… encoding {}%", snapshot.percent()),
+        ExportStage::Finished => "Exporting… 100%".to_string(),
+    };
+    (text, fraction)
 }
 
 /// `path` with its extension swapped for `ext`, keeping the folder and the rest of the name —

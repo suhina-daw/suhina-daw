@@ -791,13 +791,19 @@ pub struct App {
     save_prompt: Option<SavePrompt>,
     /// The export dialog (File › Export…) while it shows.
     export_dialog: Option<ExportDialog>,
+    /// The settings of the export sent to the background, so a dialog reopened while it runs
+    /// shows its file, format and options instead of resetting to the project's `.wav`.
+    export_form: Option<ExportDialog>,
     /// A Faust device's source editor while it shows.
     source_editor: Option<source_editor::SourceEditor>,
     /// The track a Faust device is being added to while the file picker is open.
     faust_pick_track: Option<TrackId>,
     /// The export running on its worker (ADR 0011's previews, the scan's thread): the result
-    /// lands here, and the dialog stays up showing Exporting… until it does.
+    /// lands here, and the dialog stays up showing its progress until it does.
     export: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
+    /// How far the running export got, shared with its worker (and created before the gather,
+    /// so a dialog opened over a preparing export has a snapshot of its own).
+    export_progress: Option<std::sync::Arc<suhina_session::ExportProgress>>,
     /// The project the running export belongs to, its name as it stood at the launch: the
     /// feedback names it whatever tab shows after, and once it is closed, too.
     export_project: Option<(ProjectId, String)>,
@@ -1087,9 +1093,11 @@ impl App {
             pick_request: None,
             save_prompt: None,
             export_dialog: None,
+            export_form: None,
             source_editor: None,
             faust_pick_track: None,
             export: None,
+            export_progress: None,
             export_project: None,
             export_gather: None,
             save_worker: None,
@@ -2868,9 +2876,10 @@ impl App {
             }
         }
         if let Some(mut state) = self.export_dialog.take() {
+            self.fill_export_dialog(&mut state);
             match export_dialog::show_export(ui, window, &mut state) {
-                // The dialog stays up while the export runs on its worker (Exporting…), and a
-                // failure keeps it with its settings.
+                // The dialog stays up while the export runs on its worker (showing its progress),
+                // and a failure keeps it with its settings.
                 Some(ExportChoice::Export(job)) => {
                     self.export_dialog = Some(state);
                     self.start_export(job);
@@ -2879,9 +2888,18 @@ impl App {
                     self.export_dialog = Some(state);
                     self.ask_pick(PickField::ExportFile);
                 }
-                // The dialog closed: over a gathering export the close cancels the gather;
-                // over a rendering one the worker goes on, its result still taken.
-                Some(ExportChoice::Cancel) => self.cancel_export_gather(),
+                // The dialog closed with Cancel: over a gathering export the gather is cancelled,
+                // over a rendering one its worker is asked to stop at its next block. Over an
+                // idle form there is nothing to cancel.
+                Some(ExportChoice::Cancel) => self.cancel_export(),
+                // Continue in background (or the close button over a rendering export): the
+                // dialog hides and the worker goes on, its result still taken. Its settings are
+                // kept for a dialog reopened while the export runs.
+                Some(ExportChoice::Background) => {
+                    if self.export_form.is_none() {
+                        self.export_form = Some(state);
+                    }
+                }
                 None => self.export_dialog = Some(state),
             }
         }
