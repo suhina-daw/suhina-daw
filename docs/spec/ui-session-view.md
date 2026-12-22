@@ -549,7 +549,8 @@ options) and its controls. Instruments come first on MIDI tracks; effects follow
 panel, a narrow **+** slot scrolls with the chain at the panels' height: a click opens quick add
 for that track with devices only (instruments, effects, MIDI effects and presets, no samples or
 MIDI files: [browser](browser.md) › Quick add), and a drop on it or anywhere in the empty area
-at the end adds a device at the chain's end. An empty chain keeps its hint and accepts drops.
+at the end adds the device to the chain in its usual place: audio effects at the end, instruments
+and MIDI effects among their roles. An empty chain keeps its hint and accepts drops.
 Plug-ins show their name and an option to open their own window. Suhina shows where the plug-in
 stands (loading, running, missing, crashed) and a
 button that opens or closes its editor, or restarts it after a crash, and a **Configure** button

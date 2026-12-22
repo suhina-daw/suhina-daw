@@ -107,10 +107,12 @@ fn a_library_refresh_runs_the_quick_add_search_again() {
     let mut app = blank_app();
     app.set_file_library(library);
     app.set_library_base(dir.clone());
+    let project = app.projects.active().unwrap();
     app.quick_add_filter = Filter { kinds: vec![Kind::Presets], formats: Vec::new() };
     app.quick_add = Some(QuickAdd {
         text: "squeeze".into(),
         picked: 0,
+        project,
         track: None,
         beat: 0.0,
         devices_only: false,
@@ -178,9 +180,11 @@ fn the_search_hint_names_only_what_the_palette_lists() {
 #[test]
 fn a_device_only_palette_drops_samples_from_the_results() {
     let mut app = blank_app();
+    let project = app.projects.active().unwrap();
     app.quick_add = Some(QuickAdd {
         text: String::new(),
         picked: 0,
+        project,
         track: Some(TrackId(1)),
         beat: 0.0,
         devices_only: true,
@@ -208,6 +212,35 @@ fn a_device_only_palette_drops_samples_from_the_results() {
     ]);
     let names: Vec<String> = app.quick_add.as_ref().unwrap().found.iter().map(|f| f.name.clone()).collect();
     assert_eq!(names, ["FM Synth", "Home Squeeze", "EQ"], "only what adds a device");
+}
+
+#[test]
+fn switching_projects_closes_quick_add_instead_of_retargeting_it() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(suhina_session::blank_project()), &[], OpenAs::NewTab).unwrap();
+    app.shown = View::Arrangement;
+    app.arrangement.selected_tracks = vec![TrackId(1)];
+    app.arrangement.track_focus = true;
+    app.do_action("view.quickAdd", &mut Vec::new());
+    assert!(app.quick_add_open());
+    assert_eq!(app.quick_add.as_ref().unwrap().project, first);
+
+    let second = app.open_project(Session::new(suhina_session::blank_project()), &[], OpenAs::NewTab).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(app.projects.active(), Some(second), "the new project is active");
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| app.quick_add_ui(ui.ctx()));
+    output.textures_delta.clear();
+
+    assert!(!app.quick_add_open(), "the palette closes when its project is no longer active");
+    for id in [first, second] {
+        let session = app.projects.get(id).unwrap();
+        assert!(
+            session.project().channels.iter().all(|c| c.devices.is_empty()),
+            "nothing was added to project {}",
+            id.0
+        );
+    }
 }
 
 /// The tracks' names and devices, to compare two ways of adding.

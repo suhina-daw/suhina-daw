@@ -134,6 +134,9 @@ pub(super) struct QuickAdd {
     text: String,
     /// The lit row.
     picked: usize,
+    /// The project the target track and its commands belong to; switching project closes the
+    /// palette instead of resolving the same track id in the project switched to.
+    project: ProjectId,
     /// The track a device goes on, and after which a new track goes; `None` for new tracks at
     /// the end.
     track: Option<TrackId>,
@@ -306,6 +309,7 @@ impl App {
     /// samples or MIDI files.
     pub(super) fn open_quick_add_for(&mut self, track: Option<TrackId>, devices_only: bool) {
         let track = track.or_else(|| self.paste_track());
+        let Some(project_id) = self.projects.active() else { return };
         let Some(session) = self.session() else { return };
         let project = session.project();
         // Main takes effects as any track does (#1356's feedback): it plays no notes.
@@ -316,6 +320,7 @@ impl App {
             // What was typed before it was closed without adding (to select a track, say).
             text: self.quick_add_kept.clone(),
             picked: 0,
+            project: project_id,
             track,
             beat,
             devices_only,
@@ -424,6 +429,11 @@ impl App {
         }
         if self.session().is_none() {
             self.quick_add = None;
+            return;
+        }
+        let on_project = self.quick_add.as_ref().is_some_and(|p| self.projects.active() == Some(p.project));
+        if !on_project {
+            self.close_quick_add();
             return;
         }
         if take_key(ctx, Key::Escape) {
