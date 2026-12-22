@@ -791,9 +791,10 @@ pub struct App {
     save_prompt: Option<SavePrompt>,
     /// The export dialog (File › Export…) while it shows.
     export_dialog: Option<ExportDialog>,
-    /// The settings of the export sent to the background, so a dialog reopened while it runs
-    /// shows its file, format and options instead of resetting to the project's `.wav`.
-    export_form: Option<ExportDialog>,
+    /// The last dialog settings of an export sent to the background, with the project they
+    /// belong to, so File › Export… remembers its file, format and options even after the job
+    /// finishes. Cleared when a new export starts or the active project changes.
+    export_form: Option<(ProjectId, ExportDialog)>,
     /// A Faust device's source editor while it shows.
     source_editor: Option<source_editor::SourceEditor>,
     /// The track a Faust device is being added to while the file picker is open.
@@ -2894,12 +2895,8 @@ impl App {
                 Some(ExportChoice::Cancel) => self.cancel_export(),
                 // Continue in background (or the close button over a rendering export): the
                 // dialog hides and the worker goes on, its result still taken. Its settings are
-                // kept for a dialog reopened while the export runs.
-                Some(ExportChoice::Background) => {
-                    if self.export_form.is_none() {
-                        self.export_form = Some(state);
-                    }
-                }
+                // kept per project until a new export starts or the project changes.
+                Some(ExportChoice::Background) => self.remember_export_dialog(state),
                 None => self.export_dialog = Some(state),
             }
         }

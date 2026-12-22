@@ -1675,6 +1675,94 @@ fn cancelling_a_rendering_export_asks_its_worker_to_stop_and_reports_it() {
     assert!(matches!(&app.status, Status::Hint(text) if text == &cancelled), "{:?}", app.status);
 }
 
+/// Backgrounded export settings stay with the project: reopening while the job runs or after
+/// it has finished shows its Ogg format and file name again, not a fresh `.wav` dialog.
+#[test]
+fn a_backgrounded_export_keeps_its_settings_after_it_finishes() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let name = app.projects.name(id).unwrap_or("the mix").to_string();
+    let progress = std::sync::Arc::new(suhina_session::ExportProgress::default());
+    let (done, receive) = std::sync::mpsc::channel();
+    app.export = Some(receive);
+    app.export_progress = Some(progress);
+    app.export_project = Some((id, name));
+    app.open_export();
+    let mut dialog = app.export_dialog.take().unwrap();
+    dialog.format = 3; // Ogg Vorbis
+    dialog.path = "/mixes/Song.ogg".into();
+    dialog.busy = true;
+    app.remember_export_dialog(dialog);
+    assert!(app.export_dialog.is_none(), "Continue in background hides the dialog");
+
+    // While it runs, reopening shows the job's settings and progress state.
+    app.open_export();
+    let running = app.export_dialog.as_ref().unwrap();
+    assert!(running.busy);
+    assert_eq!(running.format, 3);
+    assert_eq!(running.path, "/mixes/Song.ogg");
+
+    // Once it finishes, reopening still remembers them.
+    done.send(Ok(json!({ "path": "/mixes/Song.ogg", "warnings": [] }))).unwrap();
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+    assert!(app.export_dialog.is_none(), "finishing closes the open dialog");
+    app.open_export();
+    let reopened = app.export_dialog.as_ref().unwrap();
+    assert!(!reopened.busy);
+    assert_eq!(reopened.format, 3);
+    assert_eq!(reopened.path, "/mixes/Song.ogg");
+}
+
+/// Starting a new export drops the remembered background dialog until that new one is sent to
+/// the background itself.
+#[test]
+fn starting_a_new_export_clears_the_remembered_background_settings() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let id = app.projects.active().unwrap();
+    let mut form = ExportDialog::new("/mixes/Old.ogg".into());
+    form.format = 3;
+    app.export_form = Some((id, form));
+    app.open_export();
+    assert_eq!(app.export_dialog.as_ref().unwrap().format, 3);
+
+    let job = ExportJob {
+        path: "/mixes/never-written.wav".into(),
+        format: None,
+        sample_rate: 0,
+        bit_depth: None,
+        normalize: false,
+        dither: None,
+        mp3_rate: None,
+        overwrite: false,
+    };
+    app.export_dialog = None;
+    app.start_export(job);
+    assert!(app.export_form.is_none(), "a new export forgets the old background dialog");
+    // The worker answers on its channel; waiting on it is an explicit signal, not a clock.
+    let result = app.export.take().unwrap().recv().unwrap();
+    assert!(result.is_err(), "the bad sample rate is refused by the worker");
+}
+
+/// Remembered settings belong to one project; opening Export in another starts fresh.
+#[test]
+fn another_projects_export_dialog_starts_fresh() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    let mut form = ExportDialog::new("/mixes/First.ogg".into());
+    form.format = 3;
+    app.export_form = Some((first, form));
+    let second = app.open_project(Session::new(crate::demo::demo_project()), &[], OpenAs::NewTab).unwrap();
+    assert_ne!(first, second, "the second project is active");
+    app.open_export();
+    let dialog = app.export_dialog.as_ref().unwrap();
+    assert_eq!(dialog.format, 0, "format resets to From the file name");
+    assert!(dialog.path.ends_with(".wav"), "file resets to the project's .wav: {}", dialog.path);
+    assert!(app.export_form.is_none(), "the first project's remembered dialog is dropped");
+}
+
 #[test]
 fn a_panel_the_theme_lays_over_the_view_is_drawn_above_it() {
     let ctx = egui::Context::default();

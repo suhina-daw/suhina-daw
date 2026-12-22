@@ -18,19 +18,45 @@ impl App {
         if !self.close_settings() {
             return;
         }
-        let mut export =
-            match self.export_form.as_ref().filter(|_| self.export.is_some() || self.export_gather.is_some()) {
-                Some(form) => {
-                    let mut form = form.clone();
-                    form.focus = false;
-                    form
-                }
-                None => ExportDialog::new(folder.join(format!("{name}.wav"))),
-            };
+        let running = self.export.is_some() || self.export_gather.is_some();
+        let saved = match self.export_form.as_ref() {
+            Some((project, form)) if *project == id || running => Some(form.clone()),
+            Some(_) => {
+                // The remembered settings were for another project: this dialog starts afresh.
+                self.export_form = None;
+                None
+            }
+            None => None,
+        };
+        let mut export = match saved {
+            Some(mut form) => {
+                form.focus = false;
+                form
+            }
+            None => ExportDialog::new(folder.join(format!("{name}.wav"))),
+        };
         // A restarted dialog over an export the worker is still running shows its settings and
         // progress; over one still gathering its states it shows Preparing… with a working Cancel.
         self.fill_export_dialog(&mut export);
         self.export_dialog = Some(export);
+    }
+
+    /// Hides the dialog for an export continuing in the background, keeping its settings with
+    /// the project that owns the job so File › Export… remembers them while it runs and after it
+    /// finishes. A dialog already hidden keeps the settings of the job that started it.
+    pub(super) fn remember_export_dialog(&mut self, state: ExportDialog) {
+        if self.export_form.is_some() {
+            return;
+        }
+        let project = self
+            .export_project
+            .as_ref()
+            .map(|(id, _)| *id)
+            .or_else(|| self.export_gather.as_ref().map(|(id, ..)| *id))
+            .or_else(|| self.projects.active());
+        if let Some(project) = project {
+            self.export_form = Some((project, state));
+        }
     }
 
     /// Keeps an open export dialog in step with the running export: busy while its worker or
@@ -69,6 +95,9 @@ impl App {
             }
             return;
         }
+        // A new export starts its own settings; a dialog sent to the background remembers them
+        // again when it closes.
+        self.export_form = None;
         // The running plug-ins' states are gathered over this window's frames, never waited
         // for on its thread ([`App::gather_export`]): a plug-in that answers slowly keeps the
         // window drawing, and the export starts once the states are in, at most a second out.
@@ -132,7 +161,6 @@ impl App {
             session.cancel_export_gather();
         }
         self.export_progress = None;
-        self.export_form = None;
         self.status = Status::Hint(format!("the export of {name} was cancelled"));
     }
 
@@ -186,7 +214,6 @@ impl App {
             }
             Err(e) => {
                 self.export_progress = None;
-                self.export_form = None;
                 if let Some(dialog) = self.export_dialog.as_mut() {
                     dialog.busy = false;
                     dialog.gathering = false;
@@ -210,7 +237,6 @@ impl App {
                 let cancelled = self.export_progress.as_ref().is_some_and(|progress| progress.cancelled());
                 self.export_progress = None;
                 self.export_project = None;
-                self.export_form = None;
                 self.status = match result {
                     Ok(summary) => {
                         self.export_dialog = None;
@@ -255,7 +281,6 @@ impl App {
                 let cancelled = self.export_progress.as_ref().is_some_and(|progress| progress.cancelled());
                 self.export_progress = None;
                 self.export_project = None;
-                self.export_form = None;
                 if let Some(dialog) = self.export_dialog.as_mut() {
                     dialog.busy = false;
                     dialog.gathering = false;
