@@ -442,12 +442,13 @@ fn chain_panels_in(
             places.push(editor_place(ui, area, content, editor, chain.track, device, origin));
         }
     }
-    // After the last panel, as tall as the panels, the slot a dropped effect goes in: a + in
-    // `drop-target[kind="append"]`, in the chain's row so it scrolls with it and never covers a
-    // panel (#1487 L11, B13: a hint centered in the room left ran over the last panel).
+    // After the last panel, as tall as the panels, the slot a dropped effect goes in and a click
+    // adds a device: a + in `drop-target[kind="append"]`, in the chain's row so it scrolls with
+    // it and never covers a panel (#1487 L11, B13: a hint centered in the room left ran over the
+    // last panel).
     let append = Rect::from_min_size(Pos2::new(x, area.top()), Vec2::new(APPEND_SLOT, tallest.min(area.height())));
     if append.right() >= area.left() && append.left() <= area.right() {
-        append_slot(ui, &painter.with_clip_rect(area), append, chain.track);
+        append_slot(ui, &painter.with_clip_rect(area), append, chain.track, &chain.name, actions);
     }
     ui.set_clip_rect(outer_clip);
     // A device of this chain carried over it: a line where it would go (#688).
@@ -1483,16 +1484,26 @@ fn clip_for_readers(ui: &Ui, rect: Rect, info: &ClipInfo) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
 }
 
-/// The width of the slot after a chain's last panel that takes a dropped effect.
+/// The width of the slot after a chain's last panel that adds or takes a device.
 const APPEND_SLOT: f32 = 24.0;
 
+/// What the slot after a chain's last panel says for a pointer and what it is named for screen
+/// readers.
+const ADD_DEVICE_HINT: &str = "Add a device";
+
+/// What the slot after a chain's last panel is called for screen readers and tests.
+fn append_label(name: &str) -> String {
+    format!("{ADD_DEVICE_HINT} to {name}")
+}
+
 /// The slot after a chain's last panel, `drop-target[kind="append"]`: its box as the sheet styles
-/// it and a + in its `color`, named "Drop audio effects here" for a pointer over it and for
-/// screen readers. A drop anywhere after the last panel lands at the chain's end, so the slot
-/// only shows where that is.
-fn append_slot(ui: &Ui, painter: &egui::Painter, rect: Rect, track: TrackId) {
-    let response = ui.interact(rect, Id::unique(("chain-append", track.0)), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, APPEND_HINT));
+/// it and a + in its `color`, named "Add a device to …" for screen readers with "Add a device"
+/// as its pointer tooltip. A click opens quick add for this track with devices only; a drop
+/// anywhere after the last panel lands at the chain's end, so the slot only shows where that is.
+fn append_slot(ui: &Ui, painter: &egui::Painter, rect: Rect, track: TrackId, name: &str, actions: &mut Vec<Action>) {
+    let response = ui.interact(rect, Id::unique(("chain-append", track.0)), Sense::click());
+    let label = append_label(name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let el =
         crate::kit::element::DROP_TARGET.attribute("kind", "append").pointer(response.hovered(), false, false).enter();
     let boxed = el.paint(painter, rect);
@@ -1503,11 +1514,11 @@ fn append_slot(ui: &Ui, painter: &egui::Painter, rect: Rect, track: TrackId) {
     painter.hline(egui::Rangef::new(center.x - arm, center.x + arm), center.y, stroke);
     painter.vline(center.x, egui::Rangef::new(center.y - arm, center.y + arm), stroke);
     drop(el);
-    response.on_hover_text(APPEND_HINT);
+    if response.clicked() {
+        actions.push(Action::new("view.quickAdd", json!({ "track": track.0, "devices": true })));
+    }
+    response.on_hover_text(ADD_DEVICE_HINT);
 }
-
-/// What the slot after a chain's last panel does.
-const APPEND_HINT: &str = "Drop audio effects here";
 
 fn hint(painter: &egui::Painter, area: Rect, text: &str) {
     painter.text(area.center(), Align2::CENTER_CENTER, text, theme::ui_font(theme::TEXT), hint_ink());

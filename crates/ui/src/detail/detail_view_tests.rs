@@ -2717,6 +2717,7 @@ fn the_slot_after_a_chains_last_device_never_covers_it() {
         project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
     }
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let label = append_label(&chain.name);
     let css = "device { background-color: #0000FF; } drop-target[kind=\"append\"] { background-color: #00FF00; }";
     let draw = |width: f32| {
         crate::kit::skin::configure(&crate::kit::skin::Skin { css: Some(css.into()), ..Default::default() });
@@ -2742,7 +2743,7 @@ fn the_slot_after_a_chains_last_device_never_covers_it() {
                 })
                 .collect()
         };
-        let texts = shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == APPEND_HINT));
+        let texts = shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label));
         (fills(egui::Color32::BLUE), fills(egui::Color32::from_rgb(0, 0xFF, 0)), texts)
     };
     let (panels, slots, hint_text) = draw(1400.0);

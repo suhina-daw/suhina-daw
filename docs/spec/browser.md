@@ -483,6 +483,11 @@ The target track is the one worked on, the same one copied devices are pasted on
 or slot clicked last (so the clip shown in the piano roll takes what is added), else the
 selected track header's.
 
+The **+** after a device chain opens the palette for that chain's track with devices only: its
+header reads `Track: Audio 1 · Add a device`, its row lists built-in and plug-in instruments and
+effects, and presets (never samples or MIDI files), and its kind buttons leave Samples out. The
+choice goes on that track's chain as any device added from the palette does.
+
 - **The list:** the built-in instruments, effects and MIDI effects, the installed plug-ins, the
   samples and MIDI files in the browser's folders, and presets, best matches first, at most 200
   of each kind; each row shows the name and, on a smaller dimmed line under it, what it is (Instrument, Effect, MIDI effect, Plug-in
