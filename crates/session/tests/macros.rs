@@ -562,3 +562,69 @@ fn the_eq_audition_is_not_mappable() {
     let ordinary = info.params.iter().find(|p| !p.id.starts_with("audition")).unwrap().id.to_string();
     map(&mut s, 1, &ordinary, 0.0, 1.0);
 }
+
+#[test]
+fn a_slice_edit_refuses_to_switch_a_mapped_mode_to_slices() {
+    let mut s = session_with(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
+    run(&mut s, "device.setParam", json!({ "track": 1, "device": "0/0/0", "param": "slice_by", "value": 2 })).unwrap();
+    map(&mut s, 1, "mode", 0.0, 0.5);
+    set_macro(&mut s, json!(0), 1, 0.0);
+    let before = s.project().clone();
+    let error = run(
+        &mut s,
+        "device.editSampleSlice",
+        json!({ "track": 1, "device": "0/0/0", "operation": "add", "point": 0.5 }),
+    )
+    .unwrap_err();
+    assert!(error.contains("mode") && error.contains("macro 1"), "{error}");
+    assert_eq!(s.project(), &before);
+    // Unmapped, the edit switches the playback to Slices.
+    run(&mut s, "macro.unmap", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "mode" }))
+        .unwrap();
+    run(&mut s, "device.editSampleSlice", json!({ "track": 1, "device": "0/0/0", "operation": "add", "point": 0.5 }))
+        .unwrap();
+    assert_eq!(value(&s, &[0, 0, 0], "mode"), Some(2.0));
+}
+
+#[test]
+fn an_sd_update_refuses_to_rename_a_mapped_parameter() {
+    use suhina_device_sdk::{
+        Connection, DeviceGraph, DeviceMigration, DeviceRole, Node, Parameter, ParameterIdMigration,
+    };
+    let mut old = DeviceGraph::new("org.example.versioned", "Old Gain", DeviceRole::Effect);
+    old.parameters.push(Parameter::new("gain", "Gain", (0.0, 2.0), 1.0));
+    old.nodes = vec![Node::audio_input("in"), Node::gain("gain", "gain"), Node::audio_output("out")];
+    old.connections = vec![Connection::new("in", "gain"), Connection::new("gain", "out")];
+    let mut newer = DeviceGraph::new("org.example.versioned", "New Gain", DeviceRole::Effect);
+    newer.device_version = 2;
+    newer.migrations.push(DeviceMigration {
+        from_version: 1,
+        parameter_ids: vec![ParameterIdMigration { from: "gain".into(), to: "level".into() }],
+    });
+    newer.parameters.push(Parameter::new("level", "Level", (0.0, 4.0), 0.5));
+    newer.nodes = vec![Node::audio_input("in"), Node::gain("gain", "level"), Node::audio_output("out")];
+    newer.connections = vec![Connection::new("in", "gain"), Connection::new("gain", "out")];
+    let folder = crate::temp_dir::TempDir::new("macro-sd-update");
+    let new_path = folder.join("new.sd");
+    std::fs::write(&new_path, newer.to_sd().unwrap()).unwrap();
+    let mut device = Device::new("Old Gain", DeviceKind::Sd);
+    device.state = Some(old.to_sd().unwrap().into_bytes().into());
+    device.params = vec![DeviceParam::new("gain", 1.0)];
+    let mut s = session_with(device);
+    map(&mut s, 1, "gain", 0.0, 1.0);
+    let before = s.project().clone();
+    let error = run(
+        &mut s,
+        "device.updateSd",
+        json!({ "track": 1, "device": "0/0/0", "path": new_path.display().to_string() }),
+    )
+    .unwrap_err();
+    assert!(error.contains("remove gain") && error.contains("macro 1"), "{error}");
+    assert_eq!(s.project(), &before);
+    // Unmapped, the update migrates the parameter.
+    run(&mut s, "macro.unmap", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "gain" }))
+        .unwrap();
+    run(&mut s, "device.updateSd", json!({ "track": 1, "device": "0/0/0", "path": new_path.display().to_string() }))
+        .unwrap();
+    assert!(value(&s, &[0, 0, 0], "level").is_some());
+}

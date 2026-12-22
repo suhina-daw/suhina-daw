@@ -236,6 +236,14 @@ pub(crate) fn edit_sample_slice(session: &mut Session, params: &Value) -> Result
     };
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
+    // A slice edit switches playback to Slices (`mode` 2): a `mode` a macro maps keeps the
+    // macro's value, so the edit is refused unless the mode already is Slices.
+    if device_at(&channel.devices, &path).is_some_and(|d| {
+        matches!(&d.kind, DeviceKind::Builtin(id) if id == "sampler")
+            && d.params.iter().find(|p| p.id == "mode").is_none_or(|p| p.value != 2.)
+    }) {
+        crate::macros::refuse_direct_write(&channel.devices, &path, &["mode"], "device.editSampleSlice")?;
+    }
     let device = device_at_mut(&mut channel.devices, &path).ok_or("device is missing")?;
     if !matches!(&device.kind, DeviceKind::Builtin(id) if id == "sampler") {
         return Err("slice editing needs a Sampler instrument".into());
@@ -1750,6 +1758,7 @@ pub(crate) fn update_sd(session: &mut Session, params: &Value) -> Result<Value, 
     let channel = device_channel(session, params)?;
     let at = device_path(&channel.devices, params, "device")?;
     let index = path_value(&at);
+    let mapped = crate::macros::mapped_params(&channel.devices, &at);
     let device = device_at_mut(&mut channel.devices, &at).ok_or("the device is missing")?;
     if device.kind != DeviceKind::Sd {
         return Err("device.updateSd only updates .sd devices".into());
@@ -1766,6 +1775,25 @@ pub(crate) fn update_sd(session: &mut Session, params: &Value) -> Result<Value, 
     }
     let values = device.params.iter().map(|parameter| (parameter.id.clone(), parameter.value)).collect::<Vec<_>>();
     let migrated = newer.migrate_parameter_values(current.device_version, &values).map_err(|e| e.to_string())?;
+    // A parameter a macro maps has the macro as its one source: a migration that renames, drops
+    // or clamps it would take it from under its mapping, so the update is refused until it is
+    // unmapped.
+    for m in &mapped {
+        let before = values.iter().find(|(id, _)| *id == m.param).map(|(_, value)| *value);
+        let after = migrated.iter().find(|(id, _)| *id == m.param).map(|(_, value)| *value);
+        if before.is_some() && before != after {
+            return Err(format!(
+                "device.updateSd would {} {}, which follows macro {} ({:?}) of the device group {:?} at {}; macro.unmap frees it",
+                if after.is_some() { "change" } else { "remove" },
+                m.param,
+                m.number,
+                m.name,
+                m.group_name,
+                path_value(&m.group)
+            )
+            .into());
+        }
+    }
     let state = newer.to_sd().map_err(|e| e.to_string())?.into_bytes();
     let from_version = current.device_version;
     device.name = newer.name.clone();
