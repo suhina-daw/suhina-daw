@@ -1659,8 +1659,12 @@ fn cancelling_a_rendering_export_asks_its_worker_to_stop_and_reports_it() {
     app.export = Some(receive);
     app.export_progress = Some(progress.clone());
     app.export_project = Some((id, name));
+    let mut form = ExportDialog::new("/mixes/cancel.ogg".into());
+    form.format = 3;
+    app.export_form = Some((id, form));
     app.open_export();
     assert!(app.export_dialog.as_ref().is_some_and(|dialog| dialog.busy), "the reopened dialog shows the export");
+    assert_eq!(app.export_dialog.as_ref().unwrap().path, "/mixes/cancel.ogg");
 
     app.cancel_export();
     assert!(progress.cancelled(), "the worker was asked to stop");
@@ -1673,6 +1677,15 @@ fn cancelling_a_rendering_export_asks_its_worker_to_stop_and_reports_it() {
     assert!(app.export_progress.is_none(), "its progress went with it");
     assert!(app.export_dialog.is_none(), "a cancelled export closes the dialog");
     assert!(matches!(&app.status, Status::Hint(text) if text == &cancelled), "{:?}", app.status);
+    assert!(
+        matches!(&app.export_form, Some((project, saved)) if *project == id && saved.format == 3 && saved.path == "/mixes/cancel.ogg"),
+        "Cancel keeps the dialog settings: {:?}",
+        app.export_form
+    );
+    app.open_export();
+    let reopened = app.export_dialog.as_ref().unwrap();
+    assert_eq!(reopened.format, 3);
+    assert_eq!(reopened.path, "/mixes/cancel.ogg");
 }
 
 /// Backgrounded export settings stay with the project: reopening while the job runs or after
@@ -1715,10 +1728,10 @@ fn a_backgrounded_export_keeps_its_settings_after_it_finishes() {
     assert_eq!(reopened.path, "/mixes/Song.ogg");
 }
 
-/// Starting a new export drops the remembered background dialog until that new one is sent to
-/// the background itself.
+/// A new export remembers its own settings, and cancelling it keeps those settings for the
+/// next time Export opens.
 #[test]
-fn starting_a_new_export_clears_the_remembered_background_settings() {
+fn a_new_export_and_cancel_keep_their_remembered_settings() {
     let mut app = App::new();
     app.set_session(Session::new(crate::demo::demo_project()), &[]);
     let id = app.projects.active().unwrap();
@@ -1726,11 +1739,16 @@ fn starting_a_new_export_clears_the_remembered_background_settings() {
     form.format = 3;
     app.export_form = Some((id, form));
     app.open_export();
-    assert_eq!(app.export_dialog.as_ref().unwrap().format, 3);
+    let dialog = app.export_dialog.as_mut().unwrap();
+    assert_eq!(dialog.format, 3, "the old remembered form opens");
+    dialog.format = 1; // WAV
+    dialog.path = "/mixes/cancel.wav".into();
+    let state = dialog.clone();
+    app.remember_export_dialog(state);
 
     let job = ExportJob {
-        path: "/mixes/never-written.wav".into(),
-        format: None,
+        path: "/mixes/cancel.wav".into(),
+        format: Some("wav"),
         sample_rate: 0,
         bit_depth: None,
         normalize: false,
@@ -1738,12 +1756,26 @@ fn starting_a_new_export_clears_the_remembered_background_settings() {
         mp3_rate: None,
         overwrite: false,
     };
-    app.export_dialog = None;
     app.start_export(job);
-    assert!(app.export_form.is_none(), "a new export forgets the old background dialog");
+    assert!(
+        matches!(&app.export_form, Some((project, saved)) if *project == id && saved.format == 1 && saved.path == "/mixes/cancel.wav"),
+        "a new export keeps its own settings: {:?}",
+        app.export_form
+    );
     // The worker answers on its channel; waiting on it is an explicit signal, not a clock.
     let result = app.export.take().unwrap().recv().unwrap();
     assert!(result.is_err(), "the bad sample rate is refused by the worker");
+    let (done, receive) = std::sync::mpsc::channel();
+    done.send(result).unwrap();
+    app.export = Some(receive);
+    let ctx = egui::Context::default();
+    app.poll_export(&ctx);
+
+    app.export_dialog = None;
+    app.open_export();
+    let reopened = app.export_dialog.as_ref().unwrap();
+    assert_eq!(reopened.format, 1, "the failed export kept its new settings");
+    assert_eq!(reopened.path, "/mixes/cancel.wav");
 }
 
 /// Remembered settings belong to one project; opening Export in another starts fresh.

@@ -791,9 +791,9 @@ pub struct App {
     save_prompt: Option<SavePrompt>,
     /// The export dialog (File › Export…) while it shows.
     export_dialog: Option<ExportDialog>,
-    /// The last dialog settings of an export sent to the background, with the project they
-    /// belong to, so File › Export… remembers its file, format and options even after the job
-    /// finishes. Cleared when a new export starts or the active project changes.
+    /// The last dialog settings of an export in this project, so File › Export… remembers its
+    /// file, format and options through backgrounding, Cancelling and completion. Cleared when
+    /// another project opens Export.
     export_form: Option<(ProjectId, ExportDialog)>,
     /// A Faust device's source editor while it shows.
     source_editor: Option<source_editor::SourceEditor>,
@@ -2880,8 +2880,10 @@ impl App {
             self.fill_export_dialog(&mut state);
             match export_dialog::show_export(ui, window, &mut state) {
                 // The dialog stays up while the export runs on its worker (showing its progress),
-                // and a failure keeps it with its settings.
+                // and a failure keeps it with its settings. Its settings are remembered for the
+                // project so reopening Export shows them again.
                 Some(ExportChoice::Export(job)) => {
+                    self.remember_export_dialog(state.clone());
                     self.export_dialog = Some(state);
                     self.start_export(job);
                 }
@@ -2891,11 +2893,14 @@ impl App {
                 }
                 // The dialog closed with Cancel: over a gathering export the gather is cancelled,
                 // over a rendering one its worker is asked to stop at its next block. Over an
-                // idle form there is nothing to cancel.
-                Some(ExportChoice::Cancel) => self.cancel_export(),
+                // idle form there is nothing to cancel; the settings are kept for the project.
+                Some(ExportChoice::Cancel) => {
+                    self.remember_export_dialog(state);
+                    self.cancel_export();
+                }
                 // Continue in background (or the close button over a rendering export): the
                 // dialog hides and the worker goes on, its result still taken. Its settings are
-                // kept per project until a new export starts or the project changes.
+                // remembered per project.
                 Some(ExportChoice::Background) => self.remember_export_dialog(state),
                 None => self.export_dialog = Some(state),
             }

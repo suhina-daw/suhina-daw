@@ -41,11 +41,8 @@ impl App {
 
     /// Hides the dialog for an export continuing in the background, keeping its settings with
     /// the project that owns the job so File › Export… remembers them while it runs and after it
-    /// finishes. A dialog already hidden keeps the settings of the job that started it.
+    /// finishes. Also called when a new export or Cancel stores the dialog's latest settings.
     pub(super) fn remember_export_dialog(&mut self, state: ExportDialog) {
-        if self.export_form.is_some() {
-            return;
-        }
         let project = self
             .export_project
             .as_ref()
@@ -95,9 +92,6 @@ impl App {
             }
             return;
         }
-        // A new export starts its own settings; a dialog sent to the background remembers them
-        // again when it closes.
-        self.export_form = None;
         // The running plug-ins' states are gathered over this window's frames, never waited
         // for on its thread ([`App::gather_export`]): a plug-in that answers slowly keeps the
         // window drawing, and the export starts once the states are in, at most a second out.

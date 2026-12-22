@@ -219,8 +219,9 @@ any); a failed export keeps the dialog open with the error.
 
 **Continue in background**, the close button over a rendering export, or Escape hide the dialog
 and leave the worker running; File › Export… again shows the running job, with its settings and
-progress, and those settings are remembered after it finishes until a new export starts or the
-project changes. The status bar says where the file went when it finishes. Until the worker starts, the running
+progress. The dialog's latest settings are remembered for the project through backgrounding,
+completion, failure and Cancel, until another project opens Export. The status bar says where
+the file went when it finishes. Until the worker starts, the running
 plug-ins' states are gathered over the window's frames, at most a second; while they are,
 **Cancel**, the close button and Escape cancel the gather — a late reply changes nothing and
 starts nothing, and the next export gathers its own round — while Continue in background hides
