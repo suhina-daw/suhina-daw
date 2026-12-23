@@ -836,6 +836,22 @@ pub trait Device: Send {
         Err(DeviceError::InvalidModelState("this device has no continuation"))
     }
 
+    /// The values parameter `index` may take while the project plays besides the one it is set
+    /// to: those its automation lane reaches. Told once per lane when the device is built, before
+    /// [`Device::reset`], off the audio thread. A device that builds something only for some
+    /// values builds it for these too, so a lane that reaches them is heard: an EQ builds its
+    /// spectral transform, and reports its delay, for a lane that makes a band Spectral. Ignored
+    /// by default.
+    fn reachable(&mut self, index: usize, values: &[f64]) {
+        let _ = (index, values);
+    }
+
+    /// The device is built: its values and its lanes' reach ([`Device::reachable`]) are set.
+    /// Told once, before [`Device::reset`], off the audio thread: a device that builds something
+    /// only for some values builds it here, allocating what it needs (an EQ's spectral transform,
+    /// at its resolution and way). Ignored by default.
+    fn built(&mut self) {}
+
     /// Live values for the device's panel (a band's level, its gain change), read after each
     /// block: up to [`MAX_READOUTS`], in an order the device's panel knows. `None` for a device
     /// that shows none. Runs on the audio thread: no allocation.

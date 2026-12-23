@@ -234,6 +234,7 @@ impl Reader {
             controller_mappings: Vec::new(),
             lane_layouts: Vec::new(),
             panel_pages: Vec::new(),
+            collapsed_devices: Vec::new(),
             next_id: 0,
         };
         self.untangle_groups(&mut project);

@@ -81,9 +81,9 @@ The pages (`#page`) are:
       ([sdk-custom-ui.md](sdk-custom-ui.md) › Reusable functional widgets) shows the body's
       sound: its ribbons flow at rest, a note's modes (the Instrument's live values,
       [instrument.md](instrument.md) › Live values for the panel) lift them and raise a ribbon
-      each, and a strike throws sparks out of the centre. Width sets how far they spread, Mallet
+      each, and a strike throws sparks out of the center. Width sets how far they spread, Mallet
       weight how wide they are, Hardness how fast they flow, and Resonator how strongly they show.
-    - At its centre the page's one large dial, Hardness (Touch for Kalimba, Brightness for
+    - At its center the page's one large dial, Hardness (Touch for Kalimba, Brightness for
       Struck, which has no mallet): a machined ivory knob on an espresso rim inside a scale of
       ticks, with a brass arc and pointer, its name and value inside it, the sound fullest around
       it.
@@ -106,14 +106,16 @@ The pages (`#page`) are:
   behind it.
 - **Sample layer** (page 1), from top to bottom:
   - At the left the loaded file's name in spaced capitals and its facts under it (sample rate,
-    mono or stereo, length), or "No sample" (`SampleFile`); at the right Playback as three
-    choices, Gate, One shot and Loop, each with a dot before it.
-  - The loop's ends above the waveform, in brass, as values that are dragged.
+    mono or stereo, length), or "No sample" (`SampleFile`); at the right Playback as five
+    choices, Gate, One shot, Loop, Sustain ([sampler.md](sampler.md) › Sustain playback) and
+    Continue ([held-note continuation](instrument-held-continuation.md)), each with a dot before
+    it.
   - The local sample's waveform and drop target across the page, its times along its bottom. Its
     markers are dragged on it: the source's Start and End, or the loop's with Loop playback.
-    With no sample it invites a drop. Under it Start at the left and End at the right as values
-    that are dragged too, so the region and the loop stay reachable with any Playback. Then a
-    hairline.
+    With no sample it invites a drop. Under it Start at the left, the loop's two ends in brass
+    between, and End at the right, as values that are dragged too, so the region and the loop
+    stay reachable with any Playback. At the right past End, **Hold** opens the held-note page
+    (page 5). Then a hairline.
   - At the left **Envelope**: Attack, Decay and Sustain as small knobs with their name and value
     beside them, shared by the sample layer and fitted models.
   - Past a short upright hairline, **Root key** as a large note name that is dragged up and
@@ -121,7 +123,9 @@ The pages (`#page`) are:
     **Suggested**, the root the analysis proposes between ‹ and › that correct it, with
     **Accept** (one undoable change) and its cents and frequency (or a loop's key) under it;
     **Again** analyzes once more; **Fit model** and **Fit folder…** fit a model from the sample
-    or a folder of notes, and **Discard** drops a proposal. Nothing changes until a proposal is
+    or a folder of notes, **Fit hold** fits a held note's continuation on the loop region (a line
+    with its partials, pitch, vibrato and where it takes over, **Accept** and **Discard**), and
+    **Discard** drops a proposal. Nothing changes until a proposal is
     accepted. While a fitted sound waits for acceptance it covers the envelope and the root,
     drawn on the page's own surface and taking the pointer, so the controls under it wait until
     the result is settled:
@@ -147,8 +151,18 @@ The pages (`#page`) are:
     dragged as lines; the lowest and highest velocity stand at the right as values that are
     dragged too.
   - After a hairline, the **Soft pedal** switch (una corda for fitted models, the same as
-    controller 67 held down) and a line with the keyboard's facts: C3 is key 60 and the pitch
-    wheel bends ±2 semitones; its tooltip adds that the sustain pedal holds keys.
+    controller 67 held down), **Legato glide** and **Glide time** (seconds; a fitted note played
+    while another key is held glides from that key's pitch, [modal
+    profiles](instrument-modal-profile.md) › Glide), and a line with the keyboard's facts: C3 is
+    key 60 and the pitch wheel bends ±2 semitones; the Soft pedal's tooltip adds that the sustain
+    pedal holds keys.
+
+- **Held note** (page 5, from the sample layer's **Hold**; **Done** goes back to it): on a ground
+  of the surface, the title and **Done**, then Width, Vibrato depth, Vibrato rate and Hold morph
+  as small knobs with their name and value beside them, the controls of the fitted continuation
+  that Continue playback carries a held note on with
+  ([held-note continuation](instrument-held-continuation.md) › Controls), and two lines: what
+  Continue does, and that Fit hold fits it.
 
 A layer's page while that layer is off shows a note over its picture, on a card: that the layer
 is off, and **Turn it on**, which plays both layers. Its controls stay, faded, so values can be
@@ -160,15 +174,12 @@ A control that has no effect in the current Source is drawn faded, in both canva
 the canvas's own background lies over it at about 55 % strength. The veil takes no input, so the
 control still takes edits and a value can be prepared before Source changes; dimming changes no
 parameter, automation or saved state. The sample layer's controls (the file, Playback, the loop,
-the waveform, Start, End and Root) are dimmed with the sample layer off; the envelope (Attack,
+the waveform, Start, End, Root, Hold and the held-note page's knobs) are dimmed with the sample
+layer off; the envelope (Attack,
 Decay, Sustain) too, except for fitted models (revision 4), which it shapes; the body's Decay and
 Brightness in the compact panel with the body layer off; Blend with one layer on. Gain, Release,
 Soft pedal and the key and velocity ranges act on both layers and are never dimmed. The veil
 draws no tooltip, so a dimmed control does not say why.
-
-In both presentations a control that cannot change the sound in the current Source is drawn
-dimmed, with a tooltip that says why; it still takes edits (the table is in
-[Instrument](instrument.md#what-each-control-affects) › What each control affects).
 
 All sound controls use the existing stable parameter IDs and `device.setParam`, including
 gesture coalescing, automation overrides, reset and undo/redo. All sound parameters are
@@ -178,7 +189,7 @@ same project values rather than keeping local copies of sound controls.
 ## Navigation and host contract
 
 The built-in SDK reserves `#page` as a bounded UI-only selector, initially zero and at most
-15; the editor uses 0 the body layer, 1 the sample layer, 2 Advanced, and 3 and 4 the keys over the body and over the sample layer. A native built-in canvas may bind a button's `Set` or `Expand` gesture to it and read it
+15; the editor uses 0 the body layer, 1 the sample layer, 2 Advanced, 3 and 4 the keys over the body and over the sample layer, and 5 the held note. A native built-in canvas may bind a button's `Set` or `Expand` gesture to it and read it
 in expressions such as `visible_when`. Other gestures/bindings are rejected. It is not a
 DeviceInfo parameter, is never sent to the engine, is never automated, and does not create
 an undo entry or dirty the project. The host keeps it in temporary view memory keyed by

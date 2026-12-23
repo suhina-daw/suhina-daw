@@ -25,6 +25,7 @@ mod clip;
 mod device;
 mod effect_returns;
 mod history;
+mod instrument;
 mod instrument_profile;
 mod launcher;
 mod mapping;

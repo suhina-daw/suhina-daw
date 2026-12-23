@@ -84,6 +84,13 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
             }
             None => {}
         }
+        // A drum kit preset carries the files its pads read; they are not command parameters,
+        // so the path loop above cannot see them. Check every one that exists against the same root.
+        for file in suhina_session::group_preset_audio_files(Path::new(preset)).map_err(|e| e.to_string())? {
+            if file.exists() {
+                workspace.readable(&file.display().to_string())?;
+            }
+        }
     }
     Ok(params)
 }

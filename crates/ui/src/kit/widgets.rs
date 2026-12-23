@@ -2037,9 +2037,7 @@ pub(crate) fn play_glyph(painter: &egui::Painter, center: Pos2, playing: bool, c
 /// A push button the caller made `response` for (with [`button_area`]): [`push_face`] of the
 /// button with `id`, named `label`.
 pub(crate) fn push_button(ui: &Ui, painter: &Painter, rect: Rect, id: &str, response: &Response, label: &str) {
-    let hover = hover(ui, response);
-    let el = BUTTON.id(id).response(response).enter();
-    push_face(painter, rect, &el, hover, label);
+    push_face(ui, painter, rect, response, (label, Push::Plain), Some(id));
 }
 
 /// `text` laid out on one line in `font` with `spacing` points after each letter, in `color`: the
@@ -2071,8 +2069,9 @@ pub(crate) fn caps_button(
     enabled: bool,
 ) -> Response {
     let galley = spaced_galley(ui, &text.to_uppercase(), font, spacing, ink);
-    // The last letter's spacing is not part of the word; the line sits 4 points under it.
-    let size = Vec2::new((galley.size().x - spacing).max(1.0), galley.size().y + 6.0);
+    // As wide as the laid-out word, so it never runs past the space it takes; the line sits 4
+    // points under it.
+    let size = Vec2::new(galley.size().x.max(1.0), galley.size().y + 6.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
@@ -2091,39 +2090,6 @@ pub(crate) fn caps_button(
         }
     }
     response
-}
-
-/// [`push_button`] of the button `el`, its caller entered.
-pub(crate) fn push_face(painter: &Painter, rect: Rect, el: &Entered, hover: f32, label: &str) {
-    let fill = el.hover_fade(hover, Look::background);
-    el.paint_with(painter, rect, super::element::Native { radius: 0.0, fill });
-    if !el.style().is_some_and(|s| s.authored.border || s.authored.border_width) {
-        painter.rect_stroke(rect, 0.0, theme::hairline(el.border()), egui::StrokeKind::Inside);
-    }
-    text_in(painter, rect, Align2::CENTER_CENTER, label, theme::ui_font(theme::TEXT_SMALL), el.color());
-}
-
-/// A button the view paints itself, in a flat fill: `button` entered with its `response` (of its
-/// `kind`, when it has one: `button[kind="secondary"]` for one that stands back), its fill its
-/// `background-color`, fading to the one it has under the pointer; its text its `color`, in a font
-/// of `size`.
-pub(crate) fn flat_button(
-    ui: &Ui,
-    painter: &Painter,
-    rect: Rect,
-    response: &Response,
-    label: &str,
-    (size, kind): (f32, Option<&str>),
-) {
-    let builder = BUTTON.response(response);
-    let el = match kind {
-        Some(kind) => builder.attribute("kind", kind),
-        None => builder,
-    }
-    .enter();
-    let fill = el.hover_fade(hover(ui, response), Look::background);
-    painter.rect_filled(rect, 0.0, fill);
-    text_in(painter, rect, Align2::CENTER_CENTER, label, theme::ui_font(size), el.color());
 }
 
 /// A button with `text` on it, `label` for screen readers and tests; true when clicked. Its id is

@@ -24,6 +24,7 @@
 //! on any input.
 
 pub mod analyser;
+pub mod band_dynamics;
 pub mod bar;
 pub mod biquad;
 pub mod continuation;

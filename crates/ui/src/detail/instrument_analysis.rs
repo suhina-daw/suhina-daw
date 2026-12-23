@@ -8,8 +8,8 @@ use egui::{Align, Color32, FontId, Id, Layout, Pos2, Rect, RichText, Ui, Vec2};
 use serde_json::json;
 use suhina_engine::model::TrackId;
 use suhina_session::{
-    AnalysisKind, AnalysisPhase, AnalysisView, FolderFileOutcome, ModalFitOutcome, ProjectId, SampleAnalysisOutcome,
-    Session,
+    AnalysisKind, AnalysisPhase, AnalysisView, FolderFileOutcome, ModalFitEngine, ModalFitOutcome, ProjectId,
+    SampleAnalysisOutcome, Session,
 };
 
 use super::device_canvas::remember_keyboard_owner;
@@ -98,7 +98,7 @@ impl Look {
 const CARD: Color32 = Color32::from_rgba_premultiplied(236, 225, 207, 246);
 /// Where the analysis's own block starts in its bounds, and how wide it is, in canvas units.
 const BLOCK_LEFT: f32 = 596.0;
-const BLOCK_WIDTH: f32 = 172.0;
+const BLOCK_WIDTH: f32 = 164.0;
 
 /// A text button in spaced capitals in the canvas's ink; `primary` underlines it in the accent.
 fn button(ui: &mut Ui, look: &Look, label: &str, text: &str, primary: bool, enabled: bool) -> egui::Response {
@@ -202,7 +202,8 @@ pub(crate) fn show(ui: &mut Ui, bounds: Rect, look: Look, track: TrackId, at: &D
     let place =
         |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(bounds.min + Vec2::new(x, y) * s, Vec2::new(w, h) * s);
     ui.scope_builder(egui::UiBuilder::new().max_rect(bounds).id_salt(("instrument-analysis", track.0, &at.0)), |ui| {
-        ui.set_clip_rect(ui.clip_rect().intersect(bounds));
+        // A little room past the bounds' edge, so a word's last letter is never cut.
+        ui.set_clip_rect(ui.clip_rect().intersect(bounds.expand2(Vec2::new(6.0 * s, 0.0))));
         ui.visuals_mut().override_text_color = Some(look.ink);
         let running = view.is_some_and(|v| v.phase == AnalysisPhase::Running);
         let wide = view.filter(|v| v.phase == AnalysisPhase::Ready && (v.folder.is_some() || v.modal.is_some()));
@@ -216,6 +217,7 @@ pub(crate) fn show(ui: &mut Ui, bounds: Rect, look: Look, track: TrackId, at: &D
             Some((AnalysisKind::Root, AnalysisPhase::Running)) => "Analyzing",
             Some((_, AnalysisPhase::Running)) => "Fitting",
             Some((AnalysisKind::Modal | AnalysisKind::Folder, AnalysisPhase::Accepted)) => "Model fit",
+            Some((AnalysisKind::Continuation, AnalysisPhase::Accepted)) => "Held note",
             _ => "Suggested",
         };
         caption(ui, &look, header, caption_text);
@@ -240,11 +242,15 @@ pub(crate) fn show(ui: &mut Ui, bounds: Rect, look: Look, track: TrackId, at: &D
                 if button(ui, &look, "Fit folder…", "Fit folder…", false, !running).clicked() {
                     actions.push(Action::new("ui.instrumentFitFolder",json!({"track":track_value,"device":device_value})));
                 }
+                // A held note carried on past its recording, fitted on the loop region.
+                if button(ui, &look, "Fit hold", "Fit hold", false, has_sample && !running).clicked() {
+                    actions.push(Action::new("instrument.fitContinuation",json!({"track":track_value,"device":device_value})));
+                }
             });
         };
         let Some(view) = view else {
             // Two short lines that fit the block; the rest in their tooltip.
-            let more = "Analyze checks the file's root. Fit model fits one decaying strike, Fit folder… a folder of notes. Fitting is experimental: inspect the result before accepting; the source stays playable.";
+            let more = "Analyze checks the file's root. Fit model fits one decaying strike, Fit folder… a folder of notes, Fit hold a held note's continuation over the loop region. Fitting is experimental: inspect the result before accepting; the source stays playable.";
             line_in(ui, &look, block(26.0, 16.0), "Check the file's root,", 10.5, Some(more));
             line_in(ui, &look, block(42.0, 16.0), "or fit a model from it.", 10.5, Some(more));
             fit_buttons(ui, actions);
@@ -271,6 +277,10 @@ pub(crate) fn show(ui: &mut Ui, bounds: Rect, look: Look, track: TrackId, at: &D
                 ui.ctx().request_repaint();
             }
             AnalysisPhase::Ready => {
+                if let Some(fitted) = view.continuation {
+                    continuation_ready(ui, &look, block, fitted, view, (&track_value, &device_value), actions);
+                    return;
+                }
                 let Some(report) = &view.report else { return; };
                 // One stable note, or else the tonal center of a loop or phrase.
                 let proposed = report.proposal.map(|proposal| (
@@ -355,6 +365,9 @@ pub(crate) fn show(ui: &mut Ui, bounds: Rect, look: Look, track: TrackId, at: &D
                         Some(count) => format!("Fitted model holds {count} recording(s). Play it and edit the model controls."),
                         None => "Experimental modal profile accepted. Play it and edit the model controls.".to_owned(),
                     });
+                }
+                if view.kind == AnalysisKind::Continuation {
+                    lines.push("Continuation accepted: Sample playback is Continue, and held notes carry on past the loop region.".to_owned());
                 }
                 if let Some(root) = view.accepted_root {
                     lines.push(format!("Root key {} accepted.", key_name(root)));
@@ -637,6 +650,18 @@ fn fit_result(
         report.range.end,
         report.analyzed_seconds
     );
+    // What Accept will play: the recording itself for a held tone, the fitted resonances for a
+    // struck or plucked sound.
+    let engine = match report.engine {
+        ModalFitEngine::Recording => {
+            "A held tone: the body layer plays the sample itself, its held part sustained in segments; Source Modal plays the fitted resonances instead."
+        }
+        ModalFitEngine::Resonance => {
+            "A struck or plucked sound: the body layer plays the fitted resonances; Source Sample plays the recording instead."
+        }
+    };
+    let hover = format!("{engine}\n{hover}");
+    let replace_explain = format!("{replace_explain} {engine}");
     line_in(ui, look, summary_rect, &summary, 11.0, Some(&hover));
     row(ui, look, actions_rect, false, |ui| {
         if choice(ui, look, "Accept model", replace, true, &replace_explain, &mut hint) {

@@ -11,7 +11,7 @@ covers:
   - crates/session/src/instrument_analysis.rs
 ---
 
-# 0041: Pure sample analysis and host-owned adoption
+# 0045: Pure sample analysis and host-owned adoption
 
 - **Date:** 2026-11-20
 - **Issue:** [#1596](https://github.com/suhina-daw/suhina-daw/issues/1596), part of

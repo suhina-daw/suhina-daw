@@ -335,6 +335,8 @@ pub struct ModelSet {
     /// Morph rank of each source present, or `None`; and how many sources are present.
     source_ranks: [Option<usize>; MAX_SOURCES],
     sources: usize,
+    /// Each recording's spectral envelope (dB on the 1/8-octave ratio grid).
+    envelopes: Vec<[f32; ENVELOPE_POINTS]>,
 }
 
 impl ModelSet {
@@ -379,7 +381,11 @@ impl ModelSet {
                 sources += 1;
             }
         }
-        Ok(Self { recordings, matches, decay_laws, source_ranks, sources })
+        let envelopes = recordings
+            .iter()
+            .map(|r| envelope(&r.modes.iter().map(|m| (m.ratio, m.magnitude)).collect::<Vec<_>>()))
+            .collect();
+        Ok(Self { recordings, matches, decay_laws, source_ranks, sources, envelopes })
     }
 
     /// This set with one more recording, validated as a whole.
@@ -446,7 +452,6 @@ impl ModelSet {
             MODEL_SCHEMA_VERSION
         };
         bytes.extend_from_slice(MODEL_MAGIC);
-        let schema = if held { MODEL_SCHEMA_HELD } else { MODEL_SCHEMA_VERSION };
         bytes.extend_from_slice(&schema.to_le_bytes());
         bytes.extend_from_slice(&MODEL_REVISION.to_le_bytes());
         bytes.extend_from_slice(&[self.recordings.len() as u8, 0, 0, 0]);
@@ -781,7 +786,7 @@ impl ModelSet {
         }
         let dispersion = |s: f64, r: f64| ((1.0 + s * r * r) / (1.0 + s)).sqrt();
         let excitation = |n: usize, strike: f64| 0.25 + 0.75 * (PI * n as f64 * strike).sin().abs();
-        // Body envelope: a held recording's smoothed spectral envelope stays in Hz.
+        // Body envelope: a held recording's spectral envelope stays in Hz.
         let body_fixed = anchor_recording.sustain.map_or(0.0, |s| f64::from(s.body_fixed));
         let transpose = 2.0_f64.powf((f64::from(key) - f64::from(anchor_recording.key)) / 12.0);
         let body = self.envelopes.get(anchor);
@@ -808,13 +813,23 @@ impl ModelSet {
                     .zip(self.decay_laws.get(recording))
                     .map_or(1.0, |(r, law)| 2.0_f64.powf((f64::from(key) - f64::from(r.key)) / 12.0 * law));
                 fused.add(mode, weight / total, decay_scale);
+                if let (Some(j), Some(_)) = (matched, mode) {
+                    held.add(self.recordings.get(recording).and_then(|r| r.sustain.as_ref()), j, weight / total);
+                }
             }
             let Some(mode) = fused.mode(anchor_mode.phase) else { continue };
             let held = held.mode();
+            let correction = match body {
+                Some(table) if body_fixed > 0.0 => (body_fixed
+                    * (envelope_at(table, mode.ratio * transpose) - envelope_at(table, mode.ratio)))
+                .clamp(-MAX_CORRECTION_DB, MAX_CORRECTION_DB),
+                _ => 0.0,
+            };
             let ratio = mode.ratio * dispersion(controls.structure, mode.ratio) / dispersion(0.002, mode.ratio);
             let decay_scale = controls.decay / 2.0;
             let magnitude = mode.magnitude * mode.ratio.powf(tilt) * excitation(index + 1, controls.strike)
-                / excitation(index + 1, 0.25);
+                / excitation(index + 1, 0.25)
+                * 10.0_f64.powf(correction / 20.0);
             let frequency = fundamental * ratio;
             let slow = magnitude * (1.0 - mode.fast_share);
             // The soft pedal strikes fewer strings: no beating partner.

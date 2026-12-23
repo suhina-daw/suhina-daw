@@ -79,7 +79,7 @@ enum LayoutSource {
 }
 
 /// The built-in effects, instruments and MIDI effects, in the order a device browser lists them.
-pub const ENTRIES: [Entry; 18] = [
+pub const ENTRIES: [Entry; 19] = [
     Entry {
         info: &suhina_device_instrument::INFO,
         make: |rate| boxed(suhina_device_instrument::Instrument::with_rate(rate)),
@@ -663,6 +663,8 @@ pub fn layout_files() -> impl Iterator<Item = (&'static str, &'static str)> {
 pub fn new_device_params(id: &str) -> &'static [(&'static str, f64)] {
     if id == suhina_device_fm_synth::INFO.id {
         &suhina_device_fm_synth::params::NEW_DEVICE
+    } else if id == suhina_device_eq::INFO.id {
+        &suhina_device_eq::NEW_DEVICE
     } else if id == suhina_device_instrument::INFO.id {
         &[("model_revision", suhina_device_instrument::MODEL_REVISION as f64)]
     } else {
@@ -1277,14 +1279,16 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
     if file["format"] != "suhina-preset" {
         return Err("not a preset file".into());
     }
-    let version = file["version"].as_u64().filter(|v| matches!(v, 1 | 2));
-    if version.is_none() {
+    let version = file["version"].as_u64().filter(|v| (1..=PRESET_VERSION).contains(v));
+    let Some(version) = version else {
         return Err("a preset file of a version this Suhina does not know".into());
     };
     let id = file["device"].as_str().ok_or("a preset file names its device")?;
     let info = info(id).ok_or_else(|| format!("a preset for {id:?}, which is not a built-in device"))?;
-    if version == Some(2) && id != "instrument" {
-        return Err("preset version 2 is for native Instrument state".into());
+    // Native Instrument state rides in its own `instrument` object, from version 2 on.
+    let native = file.get("instrument").is_some();
+    if native && id != "instrument" {
+        return Err("native Instrument state is for an Instrument preset".into());
     }
     let role = match info.role {
         suhina_device_api::Role::Effect => "effect",
@@ -1324,13 +1328,13 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
         params.push((&*param.id, value));
     }
     let tags = file["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect();
-    let instrument = if version == Some(2) {
+    let instrument = if native {
+        if version < 2 {
+            return Err("Instrument state requires preset version 2".into());
+        }
         let revision = params.iter().find(|(id, _)| *id == "model_revision").map_or(1.0, |(_, v)| *v);
         Some(InstrumentPreset::read(&file["instrument"], revision)?)
     } else {
-        if file.get("instrument").is_some() {
-            return Err("Instrument state requires preset version 2".into());
-        }
         if id == "instrument" && params.iter().any(|(id, value)| *id == "model_revision" && *value != 1.0) {
             return Err("an Instrument profile revision requires preset version 2 and its profile".into());
         }
@@ -1363,7 +1367,7 @@ pub fn write_instrument_preset(
     instrument.validate(revision)?;
     let bytes = write_preset_file("instrument", name, None, params)?;
     let mut value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    value["version"] = 2.into();
+    value["version"] = PRESET_VERSION.into();
     value["instrument"] = instrument.value();
     let mut encoded = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
     encoded.push(b'\n');

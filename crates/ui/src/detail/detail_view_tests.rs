@@ -2819,7 +2819,18 @@ fn a_devices_menu_renames_it() {
     let at = crate::detail::detail_view::DeviceAt(vec![2]);
     let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(300.0, 300.0)).build_ui_state(
         |ui, actions: &mut Vec<Action>| {
-            crate::interaction::menus::device_menu(ui, TrackId(3), &at, None, true, false, "Utility", None, actions);
+            crate::interaction::menus::device_menu(
+                ui,
+                TrackId(3),
+                &at,
+                None,
+                true,
+                false,
+                false,
+                "Utility",
+                None,
+                actions,
+            );
         },
         Vec::new(),
     );
@@ -2844,7 +2855,18 @@ fn instrument_menu_saves_a_collected_preset_with_the_entered_name() {
     let at = crate::detail::detail_view::DeviceAt(vec![0]);
     let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(360.0, 450.0)).build_ui_state(
         |ui, actions: &mut Vec<Action>| {
-            crate::interaction::menus::device_menu(ui, TrackId(1), &at, None, true, true, "Instrument", None, actions);
+            crate::interaction::menus::device_menu(
+                ui,
+                TrackId(1),
+                &at,
+                None,
+                true,
+                true,
+                false,
+                "Instrument",
+                None,
+                actions,
+            );
         },
         Vec::new(),
     );

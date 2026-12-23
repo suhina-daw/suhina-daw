@@ -59,6 +59,7 @@ fn push(
         y,
         drawing: vec![],
         visible_when: None,
+        active_when: None,
     });
 }
 

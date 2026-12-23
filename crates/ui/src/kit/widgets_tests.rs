@@ -470,8 +470,10 @@ fn a_caps_button_fits_its_spaced_word_and_a_disabled_one_takes_no_click() {
     assert_eq!((seen[0].1, seen[1].1), (true, false));
 }
 
-/// A flat button paints its fill and its words in the palette's colours where no rule reaches it,
-/// and the colours of a rule for `button` where one does.
+/// A push face paints its fill, its words and its edge in the base sheet's colors where no theme's
+/// rule reaches it, and the colors of a rule for `button` where one does. Drawn as its CSS shape
+/// (`image: none`), so its fill is a rectangle's color, its corners rounded 4px by the base sheet's
+/// `button[kind="push"]`, with no edge unless a rule gives it a border.
 #[test]
 fn a_push_face_takes_the_buttons_rule_and_else_the_base_sheet() {
     let rgb = egui::Color32::from_rgb;

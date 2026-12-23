@@ -62,6 +62,8 @@ mod freeze_lock;
 mod freeze_render;
 mod group_presets;
 mod history;
+mod instrument_analysis;
+mod instrument_folder;
 mod instrument_presets;
 pub(crate) mod instrument_profile;
 mod lane_layout;
@@ -90,6 +92,7 @@ mod record_writer;
 mod recording;
 mod relink;
 pub use instrument_presets::{InstrumentPresetReference, instrument_preset_reference};
+mod sample_audition;
 mod scales;
 mod selection;
 mod sends;
@@ -128,6 +131,9 @@ pub use export::{
 };
 pub use files::stage_and_rename;
 pub use files::{MAX_FILES, file_tempo};
+pub use freeze::FreezeState;
+pub use freeze_render::FrozenFiles;
+pub use group_presets::{group_preset_audio_files, group_preset_sample_files};
 pub use instrument_analysis::{AnalysisKind, AnalysisPhase, AnalysisView, ContinuationSummary};
 pub use instrument_folder::{FileOutcome as FolderFileOutcome, FolderFile, FolderReport};
 pub use library::{
@@ -2629,7 +2635,7 @@ impl Session {
         let undone = std::mem::replace(&mut self.project, previous_project);
         self.keep_counter(&undone);
         self.keep_view(&undone);
-        self.history.redo.push(undone);
+        self.history.redo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
         Ok(true)
     }
@@ -2644,7 +2650,7 @@ impl Session {
         let undone = std::mem::replace(&mut self.project, next_project);
         self.keep_counter(&undone);
         self.keep_view(&undone);
-        self.history.undo.push(undone);
+        self.history.undo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
         Ok(true)
     }

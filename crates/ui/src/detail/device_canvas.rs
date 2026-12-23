@@ -188,43 +188,6 @@ pub(crate) fn owns_keyboard(ctx: &egui::Context) -> bool {
         })
 }
 
-fn remember_keyboard_owner(response: &egui::Response) {
-    let in_editor = response.ctx.data_mut(|data| {
-        let collecting = data.get_temp::<bool>(keyboard_owner_id().with("collecting")).unwrap_or(false);
-        if collecting {
-            data.get_temp_mut_or_default::<Vec<egui::Id>>(keyboard_owner_id()).push(response.id);
-        }
-        collecting
-    });
-    if in_editor && response.has_focus() {
-        response.scroll_to_me(None);
-    }
-}
-
-fn keyboard_owner_id() -> egui::Id {
-    egui::Id::unique("device-editor-keyboard-controls")
-}
-
-/// Register only controls drawn in the expanded canvas, including the next Tab destination.
-pub(super) fn collect_editor_keyboard(ctx: &egui::Context, collecting: bool) {
-    ctx.data_mut(|data| {
-        data.insert_temp(keyboard_owner_id().with("collecting"), collecting);
-        if collecting {
-            data.get_temp_mut_or_default::<Vec<egui::Id>>(keyboard_owner_id()).clear();
-        }
-    });
-}
-
-/// Focused native editor controls retain keys across frames, instead of launching the grid
-/// behind them. Closing the editor or focusing another part of the app restores its shortcuts.
-pub(crate) fn owns_keyboard(ctx: &egui::Context) -> bool {
-    crate::detail::detail_view::expanded(ctx).is_some()
-        && ctx.memory(|memory| memory.focused()).is_some_and(|focused| {
-            ctx.data(|data| data.get_temp::<Vec<egui::Id>>(keyboard_owner_id()))
-                .is_some_and(|ids| ids.contains(&focused))
-        })
-}
-
 pub(super) fn remember_keyboard_owner(response: &egui::Response) {
     let in_editor = response.ctx.data_mut(|data| {
         let collecting = data.get_temp::<bool>(keyboard_owner_id().with("collecting")).unwrap_or(false);
@@ -672,11 +635,11 @@ fn sample_waveform(
         }
         // Shared waveform clients expose only commands their parameter contract supports.
         if parameters.iter().any(|p| p.id == "grid_division") {
-            ui.menu_button("Grid", |ui| {
+            menu::submenu(ui, "Grid", false, |ui| {
                 for (index, label) in
                     ["Off", "1/4", "1/8", "1/16", "1/32", "1/8 triplet", "1/16 triplet"].iter().enumerate()
                 {
-                    if ui.selectable_label(value("grid_division") as usize == index, *label).clicked() {
+                    if menu::item(ui, label, value("grid_division") as usize == index).clicked() {
                         actions.push(Action::new(
                             "device.setParam",
                             json!({"track":track.0,"device":address,"param":"grid_division","value":index}),
@@ -687,18 +650,27 @@ fn sample_waveform(
             });
         }
         if ["source_numerator", "source_denominator"].iter().all(|id| parameters.iter().any(|p| p.id == *id)) {
-            ui.menu_button("Source time signature", |ui| {
+            // Its count and its note value are set inside, then applied: a click in it keeps it open.
+            menu::Entry::new("Source time signature").keep_open().submenu(ui, |ui| {
                 let meter_id = source_id.with("meter-edit");
                 let mut meter = ui
                     .ctx()
                     .data(|d| d.get_temp::<(f64, usize)>(meter_id))
                     .unwrap_or((f64::from(value("source_numerator")).max(1.), value("source_denominator") as usize));
-                ui.add(egui::DragValue::new(&mut meter.0).range(1. ..=16.).speed(1.));
+                ui.horizontal(|ui| {
+                    crate::kit::controls::text(ui, "Beats");
+                    let number = egui::DragValue::new(&mut meter.0).range(1. ..=16.).speed(1.);
+                    crate::kit::widgets::number_input(ui, None, number);
+                });
+                menu::heading(ui, "Note value");
                 for (index, label) in ["2", "4", "8", "16"].iter().enumerate() {
-                    ui.radio_value(&mut meter.1, index, *label);
+                    if menu::item(ui, label, meter.1 == index).clicked() {
+                        meter.1 = index;
+                    }
                 }
                 ui.ctx().data_mut(|d| d.insert_temp(meter_id, meter));
-                if ui.button("Apply time signature").clicked() {
+                menu::separator(ui);
+                if menu::entry(ui, "Apply time signature", None, true).clicked() {
                     // One undo step: both values in one gesture.
                     for (param, value) in
                         [("source_numerator", meter.0.round()), ("source_denominator", meter.1 as f64)]
@@ -711,15 +683,6 @@ fn sample_waveform(
                     ui.close();
                 }
             });
-        }
-        if parameters.iter().any(|p| p.id == "grid_snap") {
-            let mut snapping = value("grid_snap") > 0.;
-            if ui.checkbox(&mut snapping, "Snap to grid (Alt bypasses)").changed() {
-                actions.push(Action::new(
-                    "device.setParam",
-                    json!({"track":track.0,"device":address,"param":"grid_snap","value":u8::from(snapping)}),
-                ));
-            }
         }
         if parameters.iter().any(|p| p.id == "grid_snap") {
             let snapping = value("grid_snap") > 0.;
@@ -998,7 +961,7 @@ fn sample_waveform(
                 let x = field.left() + i as f32 / 1024. * field.width();
                 let point = view.point(x, field);
                 let color = if point < f64::from(source_start) || point > f64::from(source_end) {
-                    colors.text_primary.gamma_multiply(0.18)
+                    look.text_primary.gamma_multiply(0.18)
                 } else {
                     look.accent
                 };
@@ -3023,7 +2986,15 @@ pub(crate) fn show_scaled(
     // bar. Any other canvas shown larger is stretched the same way; one shown shorter is fitted by
     // its controls (`fitted_size`), not squeezed.
     let stretch = Vec2::new(rect.width() / canvas.size[0].max(1.0), rect.height() / canvas.size[1].max(1.0));
-    let stretch = if scales { stretch } else { stretch.max(Vec2::splat(1.0)) };
+    // A canvas that follows its room grows its display instead (`fitted_size`); one scaled with
+    // a strip or a floating window is stretched to it.
+    let stretch = if scales {
+        stretch
+    } else if follows_room(canvas) {
+        Vec2::splat(1.0)
+    } else {
+        stretch.max(Vec2::splat(1.0))
+    };
     let stretch = if (stretch - Vec2::splat(1.0)).length() < 0.001 { Vec2::splat(1.0) } else { stretch };
     // Shared by a device's compact and expanded canvases, but never part of its sound state.
     let page_id = crate::detail::detail_view::list_fold_id(ui, track, at).with("device-local-page");
@@ -3147,7 +3118,83 @@ pub(crate) fn show_scaled(
             let style = role.style();
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
-            envelope(ui, bounds, control, parameters, (track, device), actions, style.as_ref(), inactive);
+            let address = at.value();
+            envelope(ui, bounds, control, parameters, (track, &at.0, &address), actions, style.as_ref(), inactive);
+            continue;
+        }
+        if let Some(Widget::OscillatorScope { wave, shape }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-osc-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            oscillator_scope(&painter, bounds, wave, shape.as_deref(), parameters, &tokens, style.as_ref());
+            continue;
+        }
+        if let Some(Widget::OscillatorMixScope { sources, noise }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-mix-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            oscillator_mix_scope(&painter, bounds, sources, noise.as_ref(), parameters, &tokens, style.as_ref());
+            continue;
+        }
+        if let Some(Widget::ModulationScope { shape, amount, enabled }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-mod-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            modulation_scope(
+                &painter,
+                bounds,
+                shape,
+                amount.as_deref(),
+                enabled.as_deref(),
+                parameters,
+                &tokens,
+                style.as_ref(),
+            );
+            continue;
+        }
+        if let Some(Widget::FilterScope { mode, cutoff, resonance }) = &control.widget {
+            let role = crate::kit::element::WAVEFORM.enter();
+            let style = role.style();
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-filter-scope", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&control.tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &control.name));
+            let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
+            filter_scope(&painter, bounds, mode, cutoff, resonance.as_deref(), parameters, &tokens, style.as_ref());
+            continue;
+        }
+        if let Some(Widget::CyclingScope { tilt, hold }) = &control.widget {
+            let role = crate::kit::element::ENVELOPE.enter();
+            let style = role.style();
+            cycling_scope(ui, bounds, control, tilt, hold, parameters, track, at, actions, &tokens, style.as_ref());
             continue;
         }
         if matches!(control.widget, Some(Widget::SampleRecording)) {
@@ -3622,15 +3669,23 @@ pub(crate) fn show_scaled(
         }
         let focused = response.has_focus();
         remember_keyboard_owner(&response);
-        if focused {
-            // The arrows step the focused control instead of also moving the focus on, which
-            // took the keyboard away from the editor.
-            ui.memory_mut(|m| {
-                let arrows = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
-                m.set_focus_lock_filter(response.id, arrows);
-            });
-        }
-        let (dx, dy, button, fine) = ui.input(|i| {
+        // In a docked panel the window takes egui's focus from every control but a text field at
+        // each frame's start, so the shortcuts keep the keys: a value control takes the arrows
+        // (Shift with them too) and a typed number the way every value control does, once clicked,
+        // until a click elsewhere (`widgets::value_keys`), docked or in a device's own window. It
+        // takes the arrow events, so the focus's own reading below sees none of them twice.
+        let takes_values = !matches!(
+            control.gesture,
+            UiGesture::Toggle | UiGesture::Momentary | UiGesture::Set(_) | UiGesture::Tab(_) | UiGesture::Menu
+        );
+        // A number typed shows on the control's value text, not over the whole knob.
+        let typed_at = readout_line(control, drawings, bounds, &values).unwrap_or(response.rect);
+        let (held_steps, held_shift, typed) =
+            if takes_values { crate::kit::widgets::value_keys_at(ui, &response, typed_at) } else { (0, false, None) };
+        let typed_value = typed.and_then(|t| t.trim().replace(',', ".").parse::<f64>().ok());
+        // A typed number is in the unit the value is shown in (50 on a percentage is 50 %).
+        let shown = shown_format(control, drawings);
+        let (mut dx, mut dy, button, fine) = ui.input(|i| {
             (
                 i32::from(focused && i.key_pressed(egui::Key::ArrowRight))
                     - i32::from(focused && i.key_pressed(egui::Key::ArrowLeft)),

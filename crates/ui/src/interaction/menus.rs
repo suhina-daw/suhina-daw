@@ -1162,6 +1162,7 @@ pub fn device_menu(
     branches: Option<usize>,
     is_builtin: bool,
     collect_instrument: bool,
+    faust: bool,
     name: &str,
     sidechain: Option<&crate::detail::detail_view::SidechainBox>,
     actions: &mut Vec<Action>,
@@ -1202,13 +1203,10 @@ pub fn device_menu(
         ui.ctx().data_mut(|d| d.insert_temp(id, draft.clone()));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Preset name for {name}")));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        let collect = if collect_instrument {
-            let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(190.0), 24.0));
-            crate::kit::widgets::button(ui, ui.painter(), rect, "Save collected preset…", "Save collected preset…")
-        } else {
-            false
-        };
-        if (enter || collect || ui.button("Save as preset…").clicked()) && !draft.trim().is_empty() {
+        // Drawn every frame, Enter or not, so the rows under it keep their place.
+        let clicked = menu::entry(ui, "Save as preset…", None, true).clicked();
+        let collect = collect_instrument && menu::entry(ui, "Save collected preset…", None, true).clicked();
+        if (enter || clicked || collect) && !draft.trim().is_empty() {
             actions.push(Action::new(
                 "device.savePreset",
                 json!({ "track": track.0, "device": device, "name": draft.trim(), "collect": collect }),

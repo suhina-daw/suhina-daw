@@ -3,7 +3,7 @@
 
 //! The Model and Advanced pages of the struck, bar and tine bodies (revision 3, and 1 read as 3):
 //! the body tabs, the sound drawn across the page (`Widget::Strands`, from the Instrument's live
-//! values), the large dial at its centre, the body's name and one even row of dials, and the
+//! values), the large dial at its center, the body's name and one even row of dials, and the
 //! Advanced page's shaping dials and engine choices (docs/spec/instrument-editor.md).
 
 use super::editor::{ADVANCED, BODY, KEYS_OVER_BODY};
@@ -17,15 +17,16 @@ const STRUCK_BARS: &[u16] = &[1, 2, 3, 4];
 const KALIMBA: &[u16] = &[5];
 const STRUCK: &[u16] = &[0];
 
-/// Palette tokens (`[3, 1, k]`): the theme's text, fainter text, a hairline, a groove and the
-/// accent, so the page reads in a dark theme too; over the light artwork the panel's sheet makes
-/// them espresso and brass.
-const INK: [u8; 4] = [3, 1, 1, 255];
-const MUTED: [u8; 4] = [3, 1, 1, 170];
-const HAIRLINE: [u8; 4] = [3, 1, 1, 56];
-const GROOVE: [u8; 4] = [3, 1, 1, 34];
-const ACCENT: [u8; 4] = [3, 1, 5, 255];
-const GLOW: [u8; 4] = [3, 1, 5, 52];
+/// The page's own colors over the ivory artwork, the same with every theme: espresso ink,
+/// fainter text, a hairline, the dial's groove and ticks, and brass with its glow.
+const INK: [u8; 4] = super::INK;
+const MUTED: [u8; 4] = [107, 85, 67, 255];
+const HAIRLINE: [u8; 4] = [52, 38, 29, 56];
+const GROOVE: [u8; 4] = [52, 38, 29, 34];
+const TICK: [u8; 4] = [52, 38, 29, 96];
+const TICK_MINOR: [u8; 4] = [52, 38, 29, 46];
+const ACCENT: [u8; 4] = [184, 116, 47, 255];
+const GLOW: [u8; 4] = [214, 160, 86, 70];
 
 /// The bodies in Body's order: their name and a line on each.
 const BODIES: [(u16, &str, &str); 6] = [
@@ -63,7 +64,7 @@ fn large_dial(parameter: &str, caption: &str, k: f32) -> Vec<Draw> {
         drawing.push(line(
             [c + inner * angle.cos(), c + inner * angle.sin()],
             [c + outer * angle.cos(), c + outer * angle.sin()],
-            if major { [3, 1, 1, 96] } else { [3, 1, 1, 46] },
+            if major { TICK } else { TICK_MINOR },
             if major { 1.6 } else { 1.0 },
         ));
     }
@@ -160,7 +161,7 @@ const BRIGHTNESS: DialSpec = ("brightness", "Brightness", "Energy in the higher 
 const STRIKE: DialSpec = (
     "strike",
     "Strike",
-    "Where the mallet or finger meets the body: a bar from its centre to its end, a tine from its free end. Next strike",
+    "Where the mallet or finger meets the body: a bar from its center to its end, a tine from its free end. Next strike",
 );
 const STRUCTURE: DialSpec = ("structure", "Structure", "Stretch the resonance frequencies; next strike");
 const WIDTH: DialSpec = ("stereo_width", "Width", "Spread the bars from left (low) to right (high)");
@@ -211,7 +212,7 @@ pub(super) fn body_page(ui: &mut Canvas) {
     );
     ui.show_when(both(any_of("model_revision", BODY_REVISIONS), any_of(PAGE_ID, &[BODY, ADVANCED, KEYS_OVER_BODY])));
 
-    // The large dial at the centre: Hardness for a struck bar, Touch for the tine, Brightness for
+    // The large dial at the center: Hardness for a struck bar, Touch for the tine, Brightness for
     // the abstract body, which has no mallet.
     for (bodies, parameter, name, tooltip) in [
         (

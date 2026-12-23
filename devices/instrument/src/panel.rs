@@ -84,9 +84,9 @@ impl Canvas {
         }
     }
 
-    /// The canvas's background artwork, behind every control and on every page: `bytes` as the
-    /// asset `artwork-light`, shown with a light theme. An image the SDK refuses leaves the
-    /// canvas without it rather than failing the panel.
+    /// The canvas's background artwork, behind every control and on every page, with every
+    /// theme: `bytes` as the asset `artwork-light`, and the sheet that colors the controls for
+    /// it. An image the SDK refuses leaves the canvas without it rather than failing the panel.
     pub(super) fn artwork(&mut self, bytes: &[u8]) {
         self.artwork_cropped(bytes, [0.0, 0.0, 1.0, 1.0]);
     }
@@ -103,6 +103,7 @@ impl Canvas {
         }
         self.artwork_uv = Some(uv);
         self.ui.controls.push(CustomControl {
+            active_when: None,
             id: "artwork-light".into(),
             name: "Instrument artwork".into(),
             tooltip: String::new(),
@@ -146,12 +147,10 @@ impl Canvas {
         gesture: UiGesture,
         tooltip: &str,
     ) {
-        // A control that cannot change the sound in the current Source is drawn dimmed.
-        let active_when = binding.and_then(crate::active::active_rule);
         let binding = binding.map(UiBinding::new);
         let vertical = gesture == UiGesture::Drag && binding.is_some();
         self.ui.controls.push(CustomControl {
-            active_when,
+            active_when: None,
             id: format!("control_{}", self.ui.controls.len()),
             name: name.into(),
             tooltip: tooltip.into(),
@@ -174,13 +173,13 @@ impl Canvas {
         self.when(1, &revision_is(revision));
     }
 
-    /// The last `controls` controls are shown for every revision but `revision`.
-    pub(super) fn except_revision(&mut self, revision: u16, controls: usize) {
-        let condition = UiValue::Expression(Box::new(UiExpression::Add {
-            a: 1.0_f32.into(),
-            b: UiValue::Expression(Box::new(UiExpression::Multiply { a: (-1.0_f32).into(), b: revision_is(revision) })),
-        }));
-        self.when(controls, &condition);
+    /// The last `controls` controls are shown only for `revisions` (distinct values).
+    pub(super) fn only_revisions(&mut self, revisions: &[u16], controls: usize) {
+        let condition = revisions
+            .iter()
+            .map(|revision| revision_is(*revision))
+            .reduce(|a, b| UiValue::Expression(Box::new(UiExpression::Add { a, b })));
+        self.when(controls, &condition.unwrap_or_else(|| 0.0_f32.into()));
     }
 
     /// The last `controls` controls show only while parameter `id` has one of `values`.
@@ -206,28 +205,6 @@ impl Canvas {
                 None => condition.clone(),
             });
         }
-    }
-
-    pub(super) fn title(&mut self, text: &str, bounds: [f32; 4], size: f32) {
-        self.add(
-            text,
-            Widget::Graphic {
-                drawing: vec![Draw::Text {
-                    position: [0.0.into(), 0.0.into()],
-                    text: text.into(),
-                    size,
-                    color: [3, 1, 1, 255],
-                    parameter: None,
-                    decimals: 0,
-                    align: TextAlign::Left,
-                    format: TextFormat::Number,
-                }],
-            },
-            bounds,
-            None,
-            UiGesture::Drag,
-            "",
-        );
     }
 
     pub(super) fn group(&mut self, title: &str, bounds: [f32; 4]) {
@@ -264,7 +241,7 @@ impl Canvas {
         };
         self.add(
             name,
-            Widget::Dial { label: name.into(), decimals, format, image: None },
+            Widget::Dial { label: name.into(), decimals, format, image: None, readout: None },
             bounds,
             Some(id),
             UiGesture::Drag,
@@ -333,20 +310,12 @@ impl Canvas {
             UiGesture::Position,
             "Drop a local audio file here; drag the source or loop boundaries",
         );
-        self.caption_of(crate::active::WAVEFORM);
     }
 
     /// An image asset of the canvas, under `id`. An image the SDK refuses is left out.
     pub(super) fn asset(&mut self, id: &str, bytes: &[u8]) {
         if let Ok(asset) = ImageAsset::from_bytes(id, bytes) {
             self.ui.assets.push(asset);
-        }
-    }
-
-    /// Gives the last control the id `id`, for the panel's style sheet (`#id`).
-    pub(super) fn set_id(&mut self, id: &str) {
-        if let Some(control) = self.ui.controls.last_mut() {
-            control.id = id.into();
         }
     }
 
@@ -357,8 +326,7 @@ impl Canvas {
         }
     }
 
-    /// Text drawn as a graphic: `align` against `bounds`' left or centre, in `color` (a palette
-    /// token, `[3, 1, k]`, follows the theme and the panel's sheet).
+    /// Text drawn as a graphic: `align` against `bounds`' left or center, in `color`.
     pub(super) fn text(
         &mut self,
         name: &str,
@@ -436,6 +404,7 @@ impl Canvas {
         tooltip: &str,
     ) {
         self.ui.controls.push(CustomControl {
+            active_when: None,
             id: format!("control_{}", self.ui.controls.len()),
             name: name.into(),
             tooltip: tooltip.into(),
@@ -453,6 +422,7 @@ impl Canvas {
     /// pointer anywhere along `bounds` and moves the value to it ([`Widget::Handle`], unseen).
     pub(super) fn slider(&mut self, id: &str, name: &str, bounds: [f32; 4], tooltip: &str) {
         self.ui.controls.push(CustomControl {
+            active_when: None,
             id: format!("control_{}", self.ui.controls.len()),
             name: name.into(),
             tooltip: tooltip.into(),
@@ -506,6 +476,7 @@ impl Canvas {
     /// A control drawn entirely by `drawing` that sets `id` by vertical drags, as a dial does.
     pub(super) fn drawn_dial(&mut self, id: &str, name: &str, bounds: [f32; 4], drawing: Vec<Draw>, tooltip: &str) {
         self.ui.controls.push(CustomControl {
+            active_when: None,
             id: format!("control_{}", self.ui.controls.len()),
             name: name.into(),
             tooltip: tooltip.into(),

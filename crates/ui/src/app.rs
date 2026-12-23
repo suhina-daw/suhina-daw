@@ -3574,6 +3574,12 @@ impl App {
             self.carry = None;
             self.color_history_changed();
         }
+        // Fit folder… asks for the folder first; the pick runs instrument.fitFolder.
+        if action.id == "ui.instrumentFitFolder" {
+            self.fit_folder_target = Some(action.params.clone());
+            self.ask_pick(PickField::InstrumentFitFolder);
+            return;
+        }
         if action.id == "ui.addFaust" {
             let track =
                 action.params.get("track").and_then(serde_json::Value::as_u64).map(|track| TrackId(track as u32));
@@ -3614,12 +3620,6 @@ impl App {
                 }
                 Err(e) => self.status = Status::Error(e.message().to_owned()),
             }
-            return;
-        }
-        // Fit folder… asks for the folder first; the pick runs instrument.fitFolder.
-        if action.id == "ui.instrumentFitFolder" {
-            self.fit_folder_target = Some(action.params.clone());
-            self.ask_pick(PickField::InstrumentFitFolder);
             return;
         }
         if action.id == "ui.renameClip" {
@@ -4212,7 +4212,7 @@ impl App {
         self.frame_trace.mark("sample map analysis");
         let dropped = self.dropped_files(ui);
         let device_keyboard = crate::detail::device_canvas::owns_keyboard(ui.ctx());
-        if !self.colour_window_owns_keyboard(ui.ctx()) && !device_keyboard {
+        if !self.color_window_owns_keyboard(ui.ctx()) && !device_keyboard {
             keys_for_shortcuts(ui.ctx());
         }
         if !device_keyboard {
@@ -4989,7 +4989,20 @@ impl App {
                     .into_iter()
                     .filter_map(|r| layout.rect(r))
                     .fold(main, |all, r| all.union(r));
-                detail_view::show_expanded(ui, inner, workspace, track, &device, &mut actions);
+                // A press on it picks its device as a press on its panel in the chain does: the
+                // edit keys and the mute key then act on the device, not on the clip shown.
+                if detail_view::show_expanded(ui, inner, workspace, track, &device, &mut actions) {
+                    let picks = self.device_picks();
+                    let modifiers = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                    self.press_device(track, device.at.clone(), &picks, modifiers);
+                }
+            }
+            // A plug-in device's Configure dialog, over the views as its expanded panel would be.
+            if let Some((track, device)) = self.plugin_configure.as_ref()
+                && !self.settings_open
+                && !self.dialog_holds_actions()
+            {
+                plugin_configure_dialog::show(ui, inner, *track, device, &mut actions);
             }
             // Collect after the expanded canvas too: its waveform is a first-class drop target.
             self.sample_drops = ui
@@ -4997,6 +5010,14 @@ impl App {
                 .data(|d| {
                     d.get_temp::<Vec<crate::detail::device_canvas::SampleTarget>>(
                         crate::detail::device_canvas::sample_targets_id(),
+                    )
+                })
+                .unwrap_or_default();
+            self.pad_drops = ui
+                .ctx()
+                .data(|d| {
+                    d.get_temp::<Vec<crate::detail::device_canvas::PadTarget>>(
+                        crate::detail::device_canvas::pad_targets_id(),
                     )
                 })
                 .unwrap_or_default();
@@ -5657,3 +5678,7 @@ mod instrument_analysis_tests;
 #[cfg(test)]
 #[path = "app/instrument_editor_tests.rs"]
 mod instrument_editor_tests;
+
+#[cfg(test)]
+#[path = "app/selection_tests.rs"]
+mod selection_tests;

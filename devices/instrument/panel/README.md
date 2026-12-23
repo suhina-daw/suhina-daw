@@ -22,7 +22,7 @@ current Source is dimmed by the same background drawn over it, translucent.
   library. `editor-surface.jpg` comes from a surface without a logo (a 1254 × 1254 PNG), its
   middle 798 rows cropped and scaled to 1250 × 795, then blurred (Gaussian, sigma 12) and its
   contrast lowered to 0.86 with ffmpeg, so the relief stays behind the controls.
-- **Logo.** The Suhina wordmark, the maintainer's own (an SVG), coloured `#34261d` and drawn to
+- **Logo.** The Suhina wordmark, the maintainer's own (an SVG), colored `#34261d` and drawn to
   PNG with headless Chrome.
 - **Dial faces.** Suhina's own: drawn from CSS (gradients, shadows and a conic sheen, no image
   inputs) and captured with headless Chrome at three times their size.

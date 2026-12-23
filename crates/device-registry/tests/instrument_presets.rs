@@ -89,10 +89,12 @@ fn unknown_or_malformed_state_never_turns_into_a_default_instrument() {
 }
 
 #[test]
-fn legacy_parameters_and_nam_files_remain_version_one() {
+fn plain_parameters_and_nam_files_carry_no_instrument_state() {
     for (device, file) in [("instrument", None), ("nam-amp-modeler", Some("Models/own.nam"))] {
         let encoded = suhina_device_registry::write_preset_file(device, "Own", file, &[]).unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&encoded).unwrap()["version"], 1);
+        let value = serde_json::from_slice::<Value>(&encoded).unwrap();
+        assert_eq!(value["version"], suhina_device_registry::PRESET_VERSION);
+        assert!(value.get("instrument").is_none());
         let read = preset(&encoded, 1).unwrap();
         assert!(read.instrument.is_none());
         assert_eq!(read.file.as_deref(), file);

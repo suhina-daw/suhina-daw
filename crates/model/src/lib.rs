@@ -142,6 +142,10 @@ pub struct Project {
     /// expanded panels), for the devices that left the first one, so a panel opens where it was
     /// left. View state: saved with the project, never part of the sound or an undo step.
     pub panel_pages: Vec<PanelPage>,
+    /// The devices shown folded to a strip in their chain (#1082), by id: how the device chains
+    /// look, saved with the project, nothing the engine plays. A device that is gone stays,
+    /// unused, so an undo of its removal brings it back folded.
+    pub collapsed_devices: Vec<DeviceId>,
     /// The next id a clip, an arrangement lane or a scene gets: the three kinds share this
     /// counter, and a value is never handed out twice, deleted objects' included
     /// ([ADR 0025](../../docs/decisions/0025-object-identity.md)). Allocate with

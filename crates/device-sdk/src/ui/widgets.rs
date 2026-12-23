@@ -122,7 +122,7 @@ fn knob(ui: &mut DeviceUi, id: &str, label: &str, b: [f32; 4], log: bool) {
     });
 }
 
-/// `Strands`' colours when a layout leaves them out: warm ivory, champagne gold, deep bronze and
+/// `Strands`' colors when a layout leaves them out: warm ivory, champagne gold, deep bronze and
 /// a brass thread.
 pub const STRAND_LIGHT: [u8; 4] = [255, 249, 237, 255];
 pub const STRAND_MID: [u8; 4] = [222, 189, 135, 255];
@@ -143,6 +143,18 @@ fn strand_shadow() -> [u8; 4] {
 
 fn strand_thread() -> [u8; 4] {
     STRAND_THREAD
+}
+
+/// A dial's computed readout: the number its panel shows, with a prefix and suffix, in place of
+/// the bound parameter's own value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialReadout {
+    pub value: UiValue,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub suffix: String,
 }
 
 /// Reusable functional UI nodes. Each instance uses its control's bindings and bounds.
@@ -326,8 +338,8 @@ pub enum Widget {
     DeviceNote,
     /// Host-drawn ribbons of very fine dots that show sound as light: they flow at rest, swell
     /// and raise a ribbon per further mode with the modes' energies, and throw a shell of sparks
-    /// out of the centre at a strike (docs/spec/sdk-custom-ui.md › Reusable functional widgets).
-    /// Every field but the colours is a value expression read each frame; it has no binding.
+    /// out of the center at a strike (docs/spec/sdk-custom-ui.md › Reusable functional widgets).
+    /// Every field but the colors is a value expression read each frame; it has no binding.
     Strands {
         /// 1 to 6 energies, 0 to 1. The first carries the ribbons that always flow.
         modes: Vec<crate::ui::UiValue>,
@@ -693,7 +705,13 @@ impl Widget {
             | Self::SampleAnalysis
             | Self::SampleFile
             | Self::Envelope { .. }
-            | Self::EqCurve => {}
+            | Self::OscillatorScope { .. }
+            | Self::OscillatorMixScope { .. }
+            | Self::ModulationScope { .. }
+            | Self::CyclingScope { .. }
+            | Self::FilterScope { .. }
+            | Self::EqCurve
+            | Self::CompressorDisplay => {}
             // Host-rendered: the host draws them from its own state.
             Self::DeviceSwitch | Self::DeviceFiles { .. } | Self::DeviceNote | Self::Strands { .. } => {}
             Self::Knob { label } => {

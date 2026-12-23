@@ -1006,3 +1006,54 @@ fn modal_profile_identity_changes_without_losing_sample_identity() {
     stored.set_sample_file("different.wav");
     assert_ne!(second, identity(&stored));
 }
+
+/// A key switched off (`DeviceInput::enabled`) is not read: the compressor hears its own input, as
+/// without a key, and switched back on it ducks again.
+#[test]
+fn a_key_switched_off_is_not_read() {
+    let compressor = || device("compressor", &[("threshold", -30.0), ("ratio", 20.0), ("knee", 0.0), ("attack", 0.1)]);
+    let render = |p: &Project| render_offline(p, SR, 512, suhina_device_registry::factory()).unwrap();
+    let tail = |out: &[f32]| peak(out.get(SR as usize * 4 / 5..SR as usize * 8 / 5).unwrap_or_default());
+    let plain = render(&keyed_pair(vec![compressor()]));
+    let mut off = keyed_pair(vec![compressor()]);
+    off.channels[0].devices[0].inputs =
+        vec![DeviceInput { enabled: false, ..DeviceInput::key(ChannelId(2), TapPoint::PostFx) }];
+    assert!((tail(&render(&off)) - tail(&plain)).abs() < 1e-5, "switched off, nothing is ducked");
+    off.channels[0].devices[0].inputs[0].enabled = true;
+    assert!(tail(&render(&off)) < tail(&plain) * 0.5, "switched on, it ducks");
+}
+
+/// A watched device inside a group lands in its spectrum ring as one on the top level does,
+/// watched by its path's key ([`crate::spectrum::device_key`]): the utility in the group's branch
+/// 12 dB down, its ring holds the tone 12 dB under the group's input (docs/spec/eq.md › The
+/// analyser).
+#[test]
+fn a_watched_device_inside_a_group_holds_its_output() {
+    let inner = device("utility", &[("gain", -12.0)]);
+    let group =
+        Device::group("Group", DeviceGroup::with_branches(vec![Branch { devices: vec![inner], ..Branch::new("") }]));
+    let grouped = project(vec![note(0.0, 8.0, 60)], 8.0, vec![group]);
+    let mut renderer = Renderer::build(
+        &grouped,
+        RenderInputs::from_audio(&crate::AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let monitor = renderer.controller().meter_monitor_arc();
+    let spectrum = monitor.spectrum();
+    let key = crate::spectrum::device_key(&[0, 0, 0]);
+    assert!(key >= 1 << 31, "a grouped device's key is apart from the top level's indices: {key}");
+    spectrum.watch(key % crate::spectrum::ROWS, TrackId(1), key);
+    spectrum.hear_input(key % crate::spectrum::ROWS, true);
+    blocks(&mut renderer, 4, 480);
+    let (samples, valid) = spectrum.samples(TrackId(1), key).expect("the grouped device has output");
+    assert!(valid >= 4 * 480, "{valid} frames of a 4-block play");
+    let output = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let (input, _) = spectrum.input_samples(TrackId(1), key).expect("and its input");
+    let input = input.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(input > 0.01, "the tone reaches the grouped device, peak {input}");
+    assert!((output - input * 0.25).abs() < 0.02, "the ring heard the grouped device's gain, {output} against {input}");
+    assert_ne!(crate::spectrum::device_key(&[0, 0, 0]), crate::spectrum::device_key(&[0, 1, 0]), "another branch");
+    assert_ne!(crate::spectrum::device_key(&[0, 0, 0]), crate::spectrum::device_key(&[1, 0, 0]), "another group");
+}

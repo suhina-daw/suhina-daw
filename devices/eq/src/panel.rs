@@ -41,6 +41,7 @@ fn strip() -> DeviceUi {
 /// The host-drawn widget over `bounds`.
 fn curve(bounds: [f32; 4]) -> CustomControl {
     CustomControl {
+        active_when: None,
         id: "eq-curve".into(),
         name: "EQ curve".into(),
         tooltip: "Double-click the display to make a band. Drag a band's dot to move its frequency                   and gain, the wheel over it sets its Q, Alt+click switches it, a double-click types its frequency, a right                   click picks its shape. The column edits the selected band."
@@ -65,43 +66,13 @@ fn panel() -> DeviceUi {
         hidden_parameters: crate::INFO.params.iter().map(|p| p.id.to_string()).collect(),
         ..DeviceUi::default()
     };
-    ui.controls.push(CustomControl {
-        active_when: None,
-        id: "eq-curve".into(),
-        name: "EQ curve".into(),
-        tooltip: "Drag a band's dot to move its frequency and gain; double-click resets the \
-                  band. The number buttons select a band and switch it; the strips edit the \
-                  selected band's frequency, gain and Q."
-            .into(),
-        bounds: [0., 0., WIDTH, COMPACT_HEIGHT],
-        widget: Some(Widget::EqCurve),
-        gesture: UiGesture::Drag,
-        x: None,
-        y: None,
-        drawing: vec![],
-        visible_when: None,
-    });
-    caption(&mut ui, "Mode", 4.0);
-    // The globals' column: a row every 28 px, 8 px between rows, from the caption at 4 to the
-    // Edit switch at 135 (which the curve display's host side draws, `eq_curve.rs`).
-    ui.controls.push(CustomControl {
-        active_when: None,
-        id: "mode".into(),
-        name: "Mode".into(),
-        tooltip: "Stereo runs curve A on both sides; Left/Right and Mid/Side run curve A on the \
-                  left or mid and curve B on the right or side."
-            .into(),
-        bounds: [GLOBALS_X, 23.0, GLOBALS_WIDTH, 20.0],
-        widget: Some(Widget::Menu),
-        gesture: UiGesture::Menu,
-        x: Some(UiBinding::new("mode")),
-        y: None,
-        drawing: vec![],
-        visible_when: None,
-    });
-    toggle(&mut ui, "Adapt. Q", 51.0);
-    number(&mut ui, "scale", "Scale", "Scale ", TextFormat::Percent, 79.0);
-    number(&mut ui, "output", "Output", "Output ", TextFormat::Decibels, 107.0);
+    ui.controls.push(curve([0., 0., WIDTH, COMPACT_HEIGHT]));
+    // The globals' column: Adaptive Q, then Scale and Output each under its caption.
+    toggle(&mut ui, "Adapt. Q", 4.0);
+    caption(&mut ui, "Scale", 28.0);
+    number(&mut ui, "scale", "Scale", TextFormat::Percent, 42.0);
+    caption(&mut ui, "Output", 66.0);
+    number(&mut ui, "output", "Output", TextFormat::Decibels, 80.0);
     ui
 }
 

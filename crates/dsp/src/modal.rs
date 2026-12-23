@@ -114,6 +114,7 @@ impl<const N: usize> ModalBank<N> {
             mode.cosine = cosine * mode.radius;
             mode.sine = sine * mode.radius;
         }
+        self.active = self.modes.iter().any(|m| m.real.abs() + m.imaginary.abs() >= 1e-12);
     }
 
     /// Advance one sample. Silent banks return immediately; tiny tails are cleared before
@@ -144,6 +145,88 @@ impl<const N: usize> ModalBank<N> {
     /// not move with its phase. Zero past the bank's modes.
     pub fn level(&self, n: usize) -> f64 {
         self.modes.get(n).map_or(0.0, |mode| mode.real.hypot(mode.imaginary))
+    }
+
+    /// Like [`next_sample`](Self::next_sample), with mode `i` weighted by `gains[i]`, which then
+    /// moves by `steps[i]`: per-mode levels ramped by the caller without touching phase or decay.
+    /// All gains 1 and steps 0 give exactly `next_sample`.
+    pub fn next_sample_gained(&mut self, gains: &mut [f32; N], steps: &[f32; N]) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        let mut output = 0.0;
+        let mut active = false;
+        for ((mode, gain), step) in self.modes.iter_mut().zip(gains.iter_mut()).zip(steps) {
+            if mode.real.abs() + mode.imaginary.abs() < 1e-12 {
+                mode.real = 0.0;
+                mode.imaginary = 0.0;
+                continue;
+            }
+            output += mode.imaginary * f64::from(*gain);
+            *gain += *step;
+            let real = mode.real * mode.cosine - mode.imaginary * mode.sine;
+            mode.imaginary = mode.real * mode.sine + mode.imaginary * mode.cosine;
+            mode.real = real;
+            active = true;
+        }
+        self.active = active;
+        output as f32
+    }
+
+    /// Sets mode `i`'s second output to `weights[i]` (see [`next_stereo`](Self::next_stereo)):
+    /// `[g cos d, g sin d]` plays the mode `g` times as loud and `d` radians later. Modes without
+    /// an entry keep `[1, 0]`, the same sine. Nonfinite weights are `[1, 0]`.
+    pub fn set_other(&mut self, weights: &[[f32; 2]]) {
+        for (index, mode) in self.modes.iter_mut().enumerate() {
+            mode.other = weights.get(index).copied().filter(|w| w.iter().all(|v| v.is_finite())).unwrap_or([1.0, 0.0]);
+        }
+    }
+
+    /// Like [`next_sample`](Self::next_sample), with a second output: `[first, second]`, where
+    /// the second weighs each mode by its [`set_other`](Self::set_other) weights. Without them
+    /// both outputs equal `next_sample`.
+    pub fn next_stereo(&mut self) -> [f32; 2] {
+        self.next_pair(None)
+    }
+
+    /// [`next_sample_gained`](Self::next_sample_gained) into two outputs, as
+    /// [`next_stereo`](Self::next_stereo).
+    pub fn next_stereo_gained(&mut self, gains: &mut [f32; N], steps: &[f32; N]) -> [f32; 2] {
+        self.next_pair(Some((gains, steps)))
+    }
+
+    fn next_pair(&mut self, mut gains: Option<(&mut [f32; N], &[f32; N])>) -> [f32; 2] {
+        if !self.active {
+            return [0.0; 2];
+        }
+        let (mut first, mut second) = (0.0, 0.0);
+        let mut active = false;
+        for (index, mode) in self.modes.iter_mut().enumerate() {
+            if mode.real.abs() + mode.imaginary.abs() < 1e-12 {
+                mode.real = 0.0;
+                mode.imaginary = 0.0;
+                continue;
+            }
+            let gain = match gains.as_mut() {
+                Some((gains, steps)) => match (gains.get_mut(index), steps.get(index)) {
+                    (Some(gain), Some(step)) => {
+                        let value = f64::from(*gain);
+                        *gain += *step;
+                        value
+                    }
+                    _ => 1.0,
+                },
+                None => 1.0,
+            };
+            first += mode.imaginary * gain;
+            second += (mode.imaginary * f64::from(mode.other[0]) + mode.real * f64::from(mode.other[1])) * gain;
+            let real = mode.real * mode.cosine - mode.imaginary * mode.sine;
+            mode.imaginary = mode.real * mode.sine + mode.imaginary * mode.cosine;
+            mode.real = real;
+            active = true;
+        }
+        self.active = active;
+        [first as f32, second as f32]
     }
 
     pub fn is_active(&self) -> bool {

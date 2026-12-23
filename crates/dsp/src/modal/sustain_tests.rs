@@ -185,17 +185,19 @@ fn vibrato_moves_the_pitch_by_its_depth_at_its_rate_after_its_delay() {
 }
 
 #[test]
-fn onsets_swell_in_and_the_measured_release_falls_and_ends() {
+fn onsets_swell_in_and_the_release_sets_the_damper_and_fades_the_noise() {
     let mut held = Held::NONE;
     held.onset[0] = 0.1;
     held.rise[0] = 0.2;
     held.release_seconds = 0.5;
+    held.noise[5] = 1e-4;
     let mut bank = one_sine();
     let mut performer = Performer::default();
     performer.start(&held, RATE, 0.0, 1);
     let output: Vec<f32> = (0..48000).map(|_| performer.next(&mut bank)).collect();
     let peak = |range: std::ops::Range<usize>| output[range].iter().fold(0.0_f32, |m, x| m.max(x.abs()));
-    assert!(peak(0..4500) < 1e-3, "silent before the onset");
+    // Before the onset only the noise (well under the sine) sounds.
+    assert!(peak(0..4500) < 0.05, "{}", peak(0..4500));
     // 90 % at onset + rise (0.3 s), within the control ramp.
     // The sine itself decays with its 60 s T60: 10^(-3 t / 60) of 0.5 at time t.
     let level = |t: f64| 0.5 * 10.0_f64.powf(-3.0 * t / 60.0);
@@ -207,17 +209,20 @@ fn onsets_swell_in_and_the_measured_release_falls_and_ends() {
     assert!((performer.release(0.25) - 0.5).abs() < 1e-9);
     assert!(performer.sounding());
     let mut fallen = 0;
-    while !performer.finished() && fallen < 48000 {
+    while !performer.finished() && fallen < 96000 {
         performer.next(&mut bank);
         fallen += 1;
     }
-    // -60 dB after T60 = 0.5 s.
+    // The noise is 60 dB down after T60 = 0.5 s.
     assert!((fallen as f64 / RATE - 0.5).abs() < 0.01, "{fallen}");
-    let mut none = Performer::default();
+    assert!(!performer.sounding());
     let mut plain = held;
     plain.release_seconds = 0.0;
+    let mut none = Performer::default();
     none.start(&plain, RATE, 0.0, 1);
-    assert!(!none.release(1.0), "no measured release: the caller ramps its gate");
+    assert_eq!(none.release(0.3), 0.3, "no measured release: the Release control");
+    let mut inactive = Performer::default();
+    assert_eq!(inactive.release(0.7), 0.7);
 }
 
 #[test]
@@ -232,9 +237,9 @@ fn one_noise_band_has_the_level_its_density_asks_for() {
     let output: Vec<f64> = (0..96000).map(|_| f64::from(performer.next(&mut bank))).collect();
     let tail = &output[4800..];
     let variance = tail.iter().map(|x| x * x).sum::<f64>() / tail.len() as f64;
-    let centre = noise_center_hz(band);
+    let center = noise_center_hz(band);
     // Unit noise through a unity-peak band-pass: (2 / fs) * (pi / 2) * (f0 / Q).
-    let expected = (noise_gain(RATE) * 2e-3).powi(2) * PI * centre / (NOISE_Q * RATE);
+    let expected = (noise_gain(RATE) * 2e-3).powi(2) * PI * center / (NOISE_Q * RATE);
     let error_db = 10.0 * (variance / expected).log10();
     assert!(error_db.abs() < 0.5, "{error_db} dB");
     // The same seed repeats exactly.

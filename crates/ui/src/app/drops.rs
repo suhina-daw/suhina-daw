@@ -741,6 +741,8 @@ impl App {
             && items.len() >= 2
             && items.iter().all(|i| i.kind == crate::interaction::drop::ItemKind::Sample)
             && let Some((_, track, device)) = self.sample_drops.iter().find(|(area, _, _)| area.contains(pointer))
+            // The fit commands name an Instrument on the track itself, not one inside a group.
+            && let [device] = device.as_slice()
             && self.is_instrument(*track, *device)
         {
             return Some(DropTarget::InstrumentFit { track: *track, device: *device });

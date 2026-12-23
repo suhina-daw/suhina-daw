@@ -98,6 +98,13 @@
                     "time": 16.0
                   }
                 ],
+                "warp_settings": {
+                  "envelope": 40.0,
+                  "grain": 120.0,
+                  "scatter": 60.0,
+                  "slice": "1/16",
+                  "tail": "back-and-forth"
+                },
                 "warped": true
               },
               "content": 2,
@@ -869,12 +876,6 @@
       ]
     },
     "next_id": 23,
-    "panel_pages": [
-      {
-        "device": 5,
-        "page": 3
-      }
-    ],
     "tracks": [
       {
         "audio": true,

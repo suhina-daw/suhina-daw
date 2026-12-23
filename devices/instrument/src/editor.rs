@@ -27,16 +27,17 @@ const THUMB: [u8; 4] = [251, 246, 236, 255];
 /// The card a switched-off layer's note stands on.
 const CARD: [u8; 4] = [239, 228, 210, 236];
 
-/// The editor's pages (`#page`): the body layer, the sample layer, the body's Advanced page, and
-/// the keys and velocities over the body layer or over the sample layer, so Done goes back to the
-/// layer it came from.
+/// The editor's pages (`#page`): the body layer, the sample layer, the body's Advanced page, the
+/// keys and velocities over the body layer or over the sample layer, so Done goes back to the
+/// layer it came from, and the sample layer's held-note continuation.
 pub(crate) const BODY: u16 = 0;
 pub(crate) const SAMPLE: u16 = 1;
 pub(crate) const ADVANCED: u16 = 2;
 pub(crate) const KEYS_OVER_BODY: u16 = 3;
 pub(crate) const KEYS_OVER_SAMPLE: u16 = 4;
+pub(crate) const HOLD: u16 = 5;
 /// The editor's last page.
-pub(crate) const LAST_PAGE: u16 = KEYS_OVER_SAMPLE;
+pub(crate) const LAST_PAGE: u16 = HOLD;
 
 /// The small knob's turn, as the large dial's: from 150° left of the top to 150° right of it.
 const TURN_START: f32 = 2.094_395;
@@ -58,7 +59,6 @@ pub(super) fn canvas() -> DeviceUi {
         UiGesture::Drag,
         "",
     );
-    ui.set_id("logo-light");
     for (revision, name) in [
         (1, "Struck modal · experimental"),
         (2, "Modal profile · experimental"),
@@ -79,6 +79,8 @@ pub(super) fn canvas() -> DeviceUi {
     super::editor_pages::sample_page(&mut ui);
     // The keys and velocities, over either layer.
     super::editor_pages::keys_page(&mut ui);
+    // The held note's continuation, from the sample layer (Continue playback).
+    super::editor_pages::hold_page(&mut ui);
     layer_off(&mut ui, BODY, "body", 1);
     layer_off(&mut ui, SAMPLE, "sample", 0);
     strip(&mut ui);
@@ -136,7 +138,7 @@ fn layers(ui: &mut Canvas) {
     ui.graphic("Body layer underline", underline(348.0, 403.0));
     ui.show_when(any_of(PAGE_ID, &[ADVANCED, KEYS_OVER_BODY]));
     ui.graphic("Sample layer underline", underline(481.0, 561.0));
-    ui.show_when(page_is(KEYS_OVER_SAMPLE));
+    ui.show_when(any_of(PAGE_ID, &[KEYS_OVER_SAMPLE, HOLD]));
 }
 
 /// The keys at the top right: the playable range, which opens the keys and velocities over the
@@ -148,7 +150,7 @@ fn keys_button(ui: &mut Canvas) {
     let tooltip = "Playable keys, velocities and the soft pedal";
     for (from, to) in [
         (&[BODY, ADVANCED][..], KEYS_OVER_BODY),
-        (&[SAMPLE][..], KEYS_OVER_SAMPLE),
+        (&[SAMPLE, HOLD][..], KEYS_OVER_SAMPLE),
         (&[KEYS_OVER_BODY][..], BODY),
         (&[KEYS_OVER_SAMPLE][..], SAMPLE),
     ] {
@@ -166,7 +168,7 @@ fn keys_button(ui: &mut Canvas) {
         "Keys closed",
         vec![line([816.0, 39.0], [819.5, 42.5], INK, 1.2), line([819.5, 42.5], [823.0, 39.0], INK, 1.2)],
     );
-    ui.show_when(any_of(PAGE_ID, &[BODY, SAMPLE, ADVANCED]));
+    ui.show_when(any_of(PAGE_ID, &[BODY, SAMPLE, ADVANCED, HOLD]));
     ui.graphic(
         "Keys open",
         vec![line([816.0, 42.5], [819.5, 39.0], INK, 1.2), line([819.5, 39.0], [823.0, 42.5], INK, 1.2)],
@@ -365,6 +367,11 @@ fn profile_page(ui: &mut Canvas) {
         ),
         ("damper_noise", "Damper noise", "The short noise of a damper landing on note-off"),
         ("pedal_resonance", "Pedal resonance", "Undamped strings ringing along while the sustain pedal is down"),
+        (
+            "model_tune",
+            "Model tune",
+            "Moves the model's pitch in semitones, for a model fitted at the wrong root or a few cents off",
+        ),
     ]
     .into_iter()
     .enumerate()

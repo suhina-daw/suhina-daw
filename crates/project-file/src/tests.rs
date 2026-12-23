@@ -320,6 +320,7 @@ fn everything() -> Project {
             }],
         }],
         panel_pages: vec![suhina_model::PanelPage { device: DeviceId(5), page: 3 }],
+        collapsed_devices: Vec::new(),
         next_id: 0,
     };
     // Every lane, clip and scene gets an id, as a project in the app has.
@@ -1979,8 +1980,8 @@ fn a_file_of_every_version_reads() {
             expected.tracks.retain(|t| !t.folder);
             expected.channels[0].devices.retain(|d| d.name != "Lost synth");
         }
-        if version < 16 {
-            // Panel pages came with version 16.
+        if version < 30 {
+            // Panel pages came with version 30.
             expected.panel_pages.clear();
         }
         if version < 13 {
@@ -2632,8 +2633,13 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
-    // Panel pages came after version 24 (version 26), so this project has none.
+    // Panel pages came after version 24 (version 30), so this project has none.
     project.panel_pages.clear();
+    // A drum kit needs version 27; version 24 could not hold one.
+    for channel in &mut project.channels {
+        channel.devices.retain(|d| d.name != "Kit");
+    }
+    project = renumbered(project);
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
     }
