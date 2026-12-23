@@ -2113,6 +2113,7 @@ fn diagnostic_slot(processor: Box<dyn PluginProcessor>) -> crate::plugin::Plugin
         late_followers: Box::default(),
         release: false,
         sounding: crate::plugin::Sounding::default(),
+        pending_release: crate::plugin::Sounding::default(),
         released: crate::plugin::PluginSlot::released_events(),
         params: crate::plugin_params::SlotParams::new(&plug(vst3()), BEAT as f64, &[]),
     }
@@ -2671,8 +2672,9 @@ fn the_release_names_each_held_key_on_its_channel() {
     );
     let mut room = crate::plugin::PluginSlot::released_events();
     let new = [(10, NoteEvent::On { key: 67, velocity: 1.0 })];
-    let out = released(&mut room, true, &sounding, &new);
+    let (out, prefix) = released(&mut room, true, &sounding, &new);
     let off = |key| NoteEvent::Off { key, velocity: 0.5 };
+    assert_eq!(prefix, 5);
     assert_eq!(
         out,
         [
@@ -2686,8 +2688,9 @@ fn the_release_names_each_held_key_on_its_channel() {
     );
     // Not delivered, a note off does not count: the key may still sound.
     sounding.hear(&[(0, off(60))], false);
-    assert!(released(&mut room, true, &sounding, &[]).contains(&(0, off(60))));
-    assert_eq!(released(&mut room, false, &sounding, &new), new);
+    assert!(released(&mut room, true, &sounding, &[]).0.contains(&(0, off(60))));
+    let (out, prefix) = released(&mut room, false, &sounding, &new);
+    assert_eq!((out, prefix), (&new[..], 0));
 }
 
 /// A plug-in switched on again releases what it held also when it ignores an all-notes-off
@@ -2899,17 +2902,17 @@ fn joint_blocks_update_what_each_plug_in_may_hold() {
     let mut lead = diagnostic_slot(Box::new(Joined));
     let mut span = [0.0f32; 2];
     assert_eq!(lead.send_joint(&mut span, &on, &[], None), Sent::Out);
-    assert!(released(&mut room, true, &lead.sounding, &[]).contains(&released_event), "lead");
+    assert!(released(&mut room, true, &lead.sounding, &[]).0.contains(&released_event), "lead");
     let mut follower = diagnostic_slot(Box::new(Joined));
     follower.followed(&mut span, &on, Followed::Answered);
-    assert!(released(&mut room, true, &follower.sounding, &[]).contains(&released_event), "follower");
+    assert!(released(&mut room, true, &follower.sounding, &[]).0.contains(&released_event), "follower");
     follower.followed(&mut span, &off, Followed::Refused);
     assert!(
-        released(&mut room, true, &follower.sounding, &[]).contains(&released_event),
+        released(&mut room, true, &follower.sounding, &[]).0.contains(&released_event),
         "a refused block must not clear a held note"
     );
     follower.followed(&mut span, &off, Followed::Answered);
-    assert!(released(&mut room, true, &follower.sounding, &[]).is_empty(), "an answered block delivers the note off");
+    assert!(released(&mut room, true, &follower.sounding, &[]).0.is_empty(), "an answered block delivers the note off");
 }
 
 /// Identified notes are tracked by their occurrence id, cleared by a delivered off or choke,
@@ -2931,21 +2934,22 @@ fn identified_notes_are_released_by_their_id() {
     let mut sounding = Sounding::default();
     let mut room = PluginSlot::released_events();
     sounding.hear(&on, true);
-    let out = released(&mut room, true, &sounding, &[]).to_vec();
+    let (out, _) = released(&mut room, true, &sounding, &[]);
+    let out = out.to_vec();
     assert_eq!(out, [(0, off)], "the held identified note is released by id");
     sounding.hear(&out, true);
-    assert!(released(&mut room, true, &sounding, &[]).is_empty(), "a delivered release clears it");
+    assert!(released(&mut room, true, &sounding, &[]).0.is_empty(), "a delivered release clears it");
     sounding.hear(&on, true);
     sounding.hear(&[(5, off)], true);
-    assert!(released(&mut room, true, &sounding, &[]).is_empty(), "a delivered off clears it");
+    assert!(released(&mut room, true, &sounding, &[]).0.is_empty(), "a delivered off clears it");
     sounding.hear(&on, true);
     sounding.hear(&[(5, choke)], true);
-    assert!(released(&mut room, true, &sounding, &[]).is_empty(), "a delivered choke clears it");
+    assert!(released(&mut room, true, &sounding, &[]).0.is_empty(), "a delivered choke clears it");
     sounding.hear(&on, true);
     sounding.hear(&[(5, off)], false);
-    assert_eq!(released(&mut room, true, &sounding, &[]), [(0, off)], "an undelivered off keeps it");
+    assert_eq!(released(&mut room, true, &sounding, &[]).0, [(0, off)], "an undelivered off keeps it");
     sounding.hear(&[(0, NoteEvent::AllNotesOff)], true);
-    assert!(released(&mut room, true, &sounding, &[]).is_empty(), "all notes off clears it");
+    assert!(released(&mut room, true, &sounding, &[]).0.is_empty(), "all notes off clears it");
     let id2 = NoteInstanceId::from_parts(7, 2).unwrap();
     let on2 = NoteEvent::Instance {
         id: id2,
@@ -2954,11 +2958,55 @@ fn identified_notes_are_released_by_their_id() {
     let mut channeled = Sounding::default();
     channeled.hear(&[(0, NoteEvent::Channel(3)), (0, on2)], true);
     assert_eq!(
-        released(&mut room, true, &channeled, &[]),
+        released(&mut room, true, &channeled, &[]).0,
         [
             (0, NoteEvent::Channel(3)),
             (0, NoteEvent::Instance { id: id2, event: NoteInstanceEvent::Off { key: 64, velocity: 0.5 } }),
         ]
+    );
+}
+
+/// Releases take more than one block when the held keys exceed one batch, and a note that
+/// starts in the first block back is not released with them.
+#[test]
+fn releases_continue_across_blocks_without_releasing_notes_started_meanwhile() {
+    use crate::plugin::{PluginSlot, released};
+    let stand = Stand::new(Behavior::Gain(1.0));
+    let seen = Arc::clone(&stand.seen);
+    let mut slot = diagnostic_slot(Box::new(stand));
+    // 127 keys on channel 1 and 127 on channel 2 need 508 release entries; two more keys on
+    // channel 3 fill the batch, and its third key waits for the next block. Key 127 stays out
+    // of the held notes for the new note below.
+    let mut held = Vec::new();
+    for (channel, key) in (1u8..=2).flat_map(|c| (0u8..127).map(move |k| (c, k))) {
+        held.push((0, NoteEvent::Channel(channel)));
+        held.push((0, NoteEvent::On { key, velocity: 1.0 }));
+    }
+    for key in 0u8..3 {
+        held.push((0, NoteEvent::Channel(3)));
+        held.push((0, NoteEvent::On { key, velocity: 1.0 }));
+    }
+    slot.sounding.hear(&held, true);
+    slot.begin_release();
+    let new_note = [(0, NoteEvent::On { key: 127, velocity: 1.0 })];
+    let mut span = [0.0f32; 2];
+    slot.run(&mut span, &new_note, None);
+    assert!(slot.release, "the third key on channel 3 still waits");
+    assert!(!slot.pending_release.is_empty(), "the pending release is kept until delivered");
+    slot.run(&mut span, &[], None);
+    assert!(!slot.release, "the remaining key is released in the next block");
+    let seen: Vec<NoteEvent> = seen.lock().unwrap().iter().map(|(_, event)| *event).collect();
+    let offs = seen.iter().filter(|event| matches!(event, NoteEvent::Off { .. })).count();
+    assert_eq!(offs, 257, "every held key is released once: {offs} releases");
+    assert!(
+        !seen.iter().any(|event| matches!(event, NoteEvent::Off { key: 127, .. })),
+        "the note started in the first block back is not released"
+    );
+    let mut room = PluginSlot::released_events();
+    assert_eq!(
+        released(&mut room, true, &slot.sounding, &[]).0,
+        [(0, NoteEvent::Off { key: 127, velocity: 0.5 })],
+        "the new note stays tracked as sounding"
     );
 }
 

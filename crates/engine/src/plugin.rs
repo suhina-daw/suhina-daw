@@ -750,11 +750,15 @@ pub(crate) struct PluginSlot {
     /// that follows the song (a tempo-synced shape, an arpeggio) lines up with what it hears.
     pub(crate) song_delay: u32,
     /// It was switched off, or kept in a switched-off group, and is on again: it heard none of
-    /// the note offs meanwhile, so the next block it runs starts by releasing what it may still
+    /// the note offs meanwhile, so the next blocks it runs start by releasing what it may still
     /// hold ([`Sounding`]), and a note that ended while it was off does not sound on.
     pub(crate) release: bool,
-    /// The keys and pedals it may still hold, from the events it was handed.
+    /// The keys and pedals it may hold from the events it has been handed since any release
+    /// began; notes that start in the first blocks back stay tracked here, not in the release.
     pub(crate) sounding: Sounding,
+    /// What it held when it was switched off, released a batch of [`RELEASE_EVENTS`] per block
+    /// until this is empty. Never allocates once the slot is made.
+    pub(crate) pending_release: Sounding,
     /// That block's events, the releases first; made with the slot, with room for
     /// [`RELEASE_EVENTS`] and [`SLOT_EVENTS`] after them, so the audio thread only fills it.
     pub(crate) released: Vec<(usize, NoteEvent)>,
@@ -867,24 +871,51 @@ impl Sounding {
             self.instances.remove(index);
         }
     }
+
+    /// Moves everything `other` holds into this one without allocating: keys and pedals are
+    /// united, and identified occurrences are added when not already here.
+    fn absorb(&mut self, other: &mut Sounding) {
+        for (keys, other_keys) in self.keys.iter_mut().zip(&mut other.keys) {
+            *keys |= *other_keys;
+            *other_keys = 0;
+        }
+        self.pedals |= other.pedals;
+        other.pedals = 0;
+        for held in other.instances.drain(..) {
+            if self.instances.iter().any(|own| own.id == held.id) {
+                continue;
+            }
+            if self.instances.len() < self.instances.capacity() {
+                self.instances.push(held);
+            } else if let Some(keys) = self.keys.get_mut(usize::from(held.channel)) {
+                *keys |= 1u128.checked_shl(u32::from(held.key)).unwrap_or(0);
+            }
+        }
+    }
+
+    /// Whether this holds no key, pedal or identified occurrence.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pedals == 0 && self.instances.is_empty() && self.keys.iter().all(|&keys| keys == 0)
+    }
 }
 
 /// The MIDI controller of the sustain pedal.
 const SUSTAIN_PEDAL: u8 = 64;
 
-/// `events`, after the release of what `sounding` says the plug-in may hold when `release`
-/// (copied into `released`, which has the room): the pedal up, a note-off for each key, and an
-/// identified note-off for each occurrence, on its own channel, at frame 0. No all-notes-off:
-/// many plug-ins ignore it, and many apply it to the whole block, which would silence the notes
-/// that start in this one. Never allocates.
+/// `events`, after a batch of the release of what `pending` says the plug-in still holds when
+/// `release` (copied into `released`, which has the room): the pedal up, a note-off for each
+/// key, and an identified note-off for each occurrence, on its own channel, at frame 0, at most
+/// [`RELEASE_EVENTS`] entries. Also returns how many events at the front are releases. No
+/// all-notes-off: many plug-ins ignore it, and many apply it to the whole block, which would
+/// silence the notes that start in this one. Never allocates.
 pub(crate) fn released<'a>(
     released: &'a mut Vec<(usize, NoteEvent)>,
     release: bool,
-    sounding: &Sounding,
+    pending: &Sounding,
     events: &'a [(usize, NoteEvent)],
-) -> &'a [(usize, NoteEvent)] {
+) -> (&'a [(usize, NoteEvent)], usize) {
     if !release {
-        return events;
+        return (events, 0);
     }
     released.clear();
     let mut push = |c: u8, event: NoteEvent| {
@@ -896,23 +927,31 @@ pub(crate) fn released<'a>(
         }
         released.push((0, event));
     };
-    for (c, keys) in (0..16u8).zip(sounding.keys) {
-        if sounding.pedals & (1 << c) != 0 {
+    for (c, keys) in (0..16u8).zip(pending.keys) {
+        if pending.pedals & (1 << c) != 0 {
             push(c, NoteEvent::Controller { number: SUSTAIN_PEDAL, value: 0.0 });
         }
         for key in (0..128u8).filter(|&key| keys & (1u128 << key) != 0) {
             push(c, NoteEvent::Off { key, velocity: 0.5 });
         }
     }
-    for &HeldInstance { id, key, channel } in &sounding.instances {
+    for &HeldInstance { id, key, channel } in &pending.instances {
         push(channel, NoteEvent::Instance { id, event: NoteInstanceEvent::Off { key, velocity: 0.5 } });
     }
+    let prefix = released.len();
     let room = released.capacity().saturating_sub(released.len());
     released.extend_from_slice(events.get(..room).unwrap_or(events));
-    released
+    (released, prefix)
 }
 
 impl PluginSlot {
+    /// Starts, or extends, a release: everything `sounding` holds becomes pending release events
+    /// and `sounding` starts empty for the notes that begin from now on. Never allocates.
+    pub(crate) fn begin_release(&mut self) {
+        self.pending_release.absorb(&mut self.sounding);
+        self.release = true;
+    }
+
     /// An empty [`PluginSlot::released`], with its room. Allocates.
     pub(crate) fn released_events() -> Vec<(usize, NoteEvent)> {
         Vec::with_capacity(RELEASE_EVENTS + SLOT_EVENTS)
@@ -922,7 +961,9 @@ impl PluginSlot {
     /// processor when one reached it (a restart), which then gets the set values again. Never
     /// allocates.
     pub(crate) fn adopt(&mut self, fresh: &mut PluginSlot) {
-        self.release |= !self.enabled && fresh.enabled;
+        if !self.enabled && fresh.enabled {
+            self.begin_release();
+        }
         self.enabled = fresh.enabled;
         self.instrument = fresh.instrument;
         self.note_instances = fresh.note_instances;
@@ -963,14 +1004,19 @@ impl PluginSlot {
         }
         let timeout = deadline.map_or(OFFLINE_TIMEOUT, |d| d.saturating_duration_since(crate::clock::now()));
         let started = crate::clock::now();
-        let events = released(&mut self.released, self.release, &self.sounding, events);
+        let (events, prefix) = released(&mut self.released, self.release, &self.pending_release, events);
         let answered = match self.processor.as_mut() {
             Some(processor) => processor.process(span, events, timeout),
             None => false,
         };
-        self.sounding.hear(events, answered);
-        if answered {
-            self.release = false;
+        if self.release {
+            if answered {
+                self.pending_release.hear(&events[..prefix], true);
+                self.release = !self.pending_release.is_empty();
+            }
+            self.sounding.hear(&events[prefix..], answered);
+        } else {
+            self.sounding.hear(events, answered);
         }
         if deadline.is_some() && answered {
             self.longest_us = self.longest_us.max(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
@@ -998,11 +1044,17 @@ impl PluginSlot {
         }
         let Some(processor) = self.processor.as_mut() else { return Sent::Unsupported };
         let patience = if deadline.is_some() { Duration::ZERO } else { OFFLINE_TIMEOUT };
-        let events = released(&mut self.released, self.release, &self.sounding, events);
+        let (events, prefix) = released(&mut self.released, self.release, &self.pending_release, events);
         let sent = processor.send(span, events, patience);
-        self.sounding.hear(events, sent == Sent::Out);
-        if sent == Sent::Out {
-            self.release = false;
+        let delivered = sent == Sent::Out;
+        if self.release {
+            if delivered {
+                self.pending_release.hear(&events[..prefix], true);
+                self.release = !self.pending_release.is_empty();
+            }
+            self.sounding.hear(&events[prefix..], delivered);
+        } else {
+            self.sounding.hear(events, delivered);
         }
         if deadline.is_some() {
             self.sent_at = match sent {

@@ -207,6 +207,7 @@ impl SlotFactory<'_> {
             late_followers: Box::default(),
             release: false,
             sounding: crate::plugin::Sounding::default(),
+            pending_release: crate::plugin::Sounding::default(),
             released: PluginSlot::released_events(),
             params: SlotParams::new(
                 stored,

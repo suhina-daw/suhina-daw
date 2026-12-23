@@ -477,8 +477,13 @@ impl Renderer {
                     slot.params.adopt(&mut running.params);
                     // Off there (switched off, or kept in a switched-off group) and on here, it
                     // missed the note offs meanwhile.
-                    slot.release = running.release || !running.enabled;
+                    let off = !running.enabled;
+                    slot.release = running.release || off;
                     std::mem::swap(&mut slot.sounding, &mut running.sounding);
+                    std::mem::swap(&mut slot.pending_release, &mut running.pending_release);
+                    if off {
+                        slot.begin_release();
+                    }
                 }
                 if slot.processor.is_none()
                     && let Some(index) = self.swap.parked.iter().position(|(key, _)| *key == slot.key)
