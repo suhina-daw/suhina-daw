@@ -180,8 +180,10 @@ restart, and has the new latency when it is active again. The host serves that b
 messages and reports the latency before it answers the next one. So the render gives each plug-in
 its settings, asks its host once more, and plans with the latency known when the answer comes; a
 new one is asked about again, at most eight times. Nothing waits for a length of time. When the
-host does not answer, or still has news after the eighth time, the render plans with the last
-latency known and says so in its notices: the file may start late. The render commits to that
+host does not answer, or still has news after the eighth time, a project's export plans with the
+last latency known and says so in its notices: the file may start late. A single plug-in render,
+a freeze or an ARA stage render refuses with an error instead of rendering with an unconfirmed
+latency. The render commits to that
 one settled latency: the frame count, the skip at the start and the transport events of an ARA
 stage all use the same value, so the stage is not planned for one latency and rendered with
 another. A latency over two seconds is refused, as on a project's render. A latency that a

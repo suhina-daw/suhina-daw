@@ -161,6 +161,19 @@ fn settling_latency_stops_when_cancelled_during_an_unanswered_ping() {
     assert!(calls >= 20, "the wait was not polled while the host did not answer: {calls}");
 }
 
+/// A render whose latency cannot be confirmed is refused: the host keeps reporting a new value
+/// every time the settling ping asks, so the eight allowed rounds do not reach a fixed one.
+#[test]
+fn a_render_refuses_a_latency_the_host_keeps_changing() {
+    let (mut plugin, _audio) = start("test:changing-latency");
+    let refused = suhina_plugins::offline::plan_render(&mut plugin, 0, 64, FRAMES as u32);
+    assert!(
+        matches!(&refused, Err(PluginError::Host(why)) if why.contains("latency could not be confirmed")),
+        "{:?}",
+        refused.err()
+    );
+}
+
 /// Runs a real CLAP file through the host when `SUHINA_TEST_CLAP` names one
 /// (`path/to/plugin.clap`, optionally `#plugin.id`); skipped otherwise.
 #[test]

@@ -131,8 +131,8 @@ pub fn render_with_progress(
 }
 
 /// Settles the plug-in's latency once and checks that a render of `input_frames` plus
-/// `tail_frames` fits its limits, before any buffer is sized. A host that cannot confirm the
-/// latency still plans with the last one it reported, as the render would miss its blocks too.
+/// `tail_frames` fits its limits, before any buffer is sized. Refuses with an error when the
+/// host cannot confirm the latency.
 pub fn plan_render(
     plugin: &mut Plugin,
     input_frames: usize,
@@ -151,10 +151,13 @@ pub fn plan_render_while(
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<RenderPlan, PluginError> {
     validate_block(plugin, block_frames)?;
-    let latency = plugin.settle_latency_while(&mut cancelled).unwrap_or_else(|| plugin.latency());
+    let settled = plugin.settle_latency_while(&mut cancelled);
     if cancelled() {
         return Err(PluginError::Protocol("offline render cancelled".into()));
     }
+    let Some(latency) = settled else {
+        return Err(PluginError::Host("the plug-in's latency could not be confirmed".into()));
+    };
     plan_latency(plugin, latency, input_frames, tail_frames, block_frames)
 }
 
