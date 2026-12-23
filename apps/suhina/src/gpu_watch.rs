@@ -293,6 +293,7 @@ fn indices(shape: &Shape) -> usize {
         Shape::QuadraticBezier(b) => outline(ROUND_POINTS, b.fill.a() > 0, !b.stroke.is_empty(), b.closed),
         Shape::CubicBezier(b) => outline(ROUND_POINTS, b.fill.a() > 0, !b.stroke.is_empty(), b.closed),
         Shape::Band(_) => 6 * ROUND_POINTS,
+        Shape::Clear(_) => 6,
     }
 }
 

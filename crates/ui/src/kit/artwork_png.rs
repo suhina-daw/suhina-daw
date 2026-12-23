@@ -151,8 +151,8 @@ mod tests {
     fn png_pixels_keep_authored_colors_and_alpha_and_reject_bombs_or_corruption() {
         let source = fixture(2, 2, [20, 80, 160, 128]);
         let image = raster(&source, 4, 3).unwrap();
-        assert_eq!(image.size, [4, 3]);
-        assert!(image.pixels.iter().all(|pixel| *pixel == egui::Color32::from_rgba_unmultiplied(20, 80, 160, 128)));
+        assert_eq!(image.resolution(), [4, 3]);
+        assert!(image.pixels().iter().all(|pixel| *pixel == egui::Color32::from_rgba_unmultiplied(20, 80, 160, 128)));
         assert!(decode(&fixture(4097, 1, [0, 0, 0, 255])).is_err());
         assert!(decode(&fixture(2049, 2049, [0, 0, 0, 255])).is_err());
         let invalid = super::super::skin::encode_png(b"\x89PNG\r\n\x1a\ninvalid").unwrap();
@@ -178,8 +178,8 @@ mod tests {
     fn a_contained_png_keeps_its_proportions_centered_in_the_rectangle() {
         // A 2:1 image in a square: full width, half the height, transparent above and below.
         let image = raster_contained(&fixture(20, 10, [200, 30, 40, 255]), 40, 40).unwrap();
-        assert_eq!(image.size, [40, 40]);
-        let at = |x: usize, y: usize| image.pixels[y * 40 + x];
+        assert_eq!(image.resolution(), [40, 40]);
+        let at = |x: usize, y: usize| image.pixels()[y * 40 + x];
         assert_eq!(at(20, 20), egui::Color32::from_rgb(200, 30, 40), "the image in the middle");
         assert_eq!(at(0, 20), egui::Color32::from_rgb(200, 30, 40), "it fills the width");
         assert_eq!(at(20, 2), egui::Color32::TRANSPARENT, "nothing stretched into the top");

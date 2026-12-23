@@ -2382,7 +2382,7 @@ fn paint_scaled(
                         Some(Ok(texture)) => {
                             let mut r = rectangle(rect);
                             let mut uv = Rect::from_min_max(Pos2::new(uv[0], uv[1]), Pos2::new(uv[2], uv[3]));
-                            let size = texture.size_vec2() * uv.size();
+                            let size = texture.resolution_vec2() * uv.size();
                             if let Some([w, h]) = tile_size {
                                 uv.max = uv.min + Vec2::new(r.width() / (w * scale.x), r.height() / (h * scale.y));
                             } else if size.x > 0.0 && size.y > 0.0 && r.width() > 0.0 && r.height() > 0.0 {
