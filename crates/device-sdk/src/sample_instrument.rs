@@ -650,6 +650,12 @@ impl Sampler {
         self.continuation_controls = controls;
     }
 
+    /// How many continuation generators a voice holds.
+    #[cfg(test)]
+    pub(crate) fn claimed_generators(&self) -> usize {
+        self.continuation.as_deref().map_or(0, |player| player.owners.iter().filter(|owner| owner.is_some()).count())
+    }
+
     /// Frees generators whose voice no longer plays them, and passes the vibrato controls on.
     fn tend_continuation(&mut self) {
         let Some(player) = self.continuation.as_deref_mut() else { return };
@@ -676,6 +682,15 @@ impl Sampler {
         let source = self.source.as_ref().as_ref();
         if let Some(splice) = player.splice(slot, source, self.channels, self.source_rate, v.step) {
             v.model.splice = Some(splice);
+        }
+    }
+}
+/// Frees every continuation generator, for when the voices that played them are dropped: a note
+/// started before the next block must find them free.
+fn free_generators(player: Option<&mut ContinuationPlayer>) {
+    if let Some(player) = player {
+        for slot in 0..crate::sample_continuation::POOL {
+            player.free(slot);
         }
     }
 }
@@ -755,6 +770,7 @@ fn continue_voice(
         if k + 1 >= crossfade {
             // The recording carries on from here; the generator is free for another note.
             v.model.splicing = None;
+            v.model.spliced = true;
             v.model.generator = None;
             v.model.joined = false;
             player.free(slot);
@@ -877,11 +893,7 @@ impl Device for Sampler {
         for voice in &mut self.warp {
             voice.restart();
         }
-        if let Some(player) = self.continuation.as_deref_mut() {
-            for slot in 0..crate::sample_continuation::POOL {
-                player.free(slot);
-            }
-        }
+        free_generators(self.continuation.as_deref_mut());
         self.next_voice = 0;
         self.seed = 1;
         self.phase = 0.;
@@ -918,6 +930,7 @@ impl Device for Sampler {
             if matches!(p.id.as_ref(), "playback" | "mode") && next != *v {
                 self.lifetimes.finish_all();
                 self.voices.fill(Voice::default());
+                free_generators(self.continuation.as_deref_mut());
                 for voice in &mut self.warp {
                     voice.restart();
                 }
@@ -1420,7 +1433,15 @@ impl Sampler {
                     self.channels,
                     width,
                 );
-                if sustaining && !v.hold.active && v.model.generator.is_none() && hold_high > lo && v.position >= lo {
+                // Without a generator a note holds in segments, but not one whose model has handed
+                // over to the recording's release: that release plays on as recorded.
+                if sustaining
+                    && !v.hold.active
+                    && v.model.generator.is_none()
+                    && !v.model.spliced
+                    && hold_high > lo
+                    && v.position >= lo
+                {
                     v.hold.enter(&from, v.position, self.rate, &mut self.seed);
                 }
                 if let Some(model) = continued {

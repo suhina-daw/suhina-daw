@@ -137,6 +137,9 @@ pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value
                 device.set_instrument_source_identity(identity);
             }
             device.clear_sample_edits();
+            // The continuation was fitted to the old recording: its join, release and model are
+            // that recording's. The morph target is another Instrument's and stays.
+            device.clear_instrument_continuation();
             if let Some(source) = device.params.iter_mut().find(|param| param.id == "source") {
                 source.value = 1.0;
             } else {

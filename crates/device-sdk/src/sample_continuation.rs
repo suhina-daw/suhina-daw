@@ -205,6 +205,9 @@ pub(crate) struct ModelHold {
     /// A splice planned: samples until it starts, its gain and the release's start frame.
     pub(crate) splice: Option<(usize, f64, f64)>,
     pub(crate) splicing: Option<usize>,
+    /// The release splice is done: the recording plays on from the release, never held in
+    /// segments.
+    pub(crate) spliced: bool,
     /// What the recording is multiplied by after a splice.
     pub(crate) gain: f64,
 }
@@ -221,6 +224,7 @@ impl Default for ModelHold {
             step: 1.0,
             splice: None,
             splicing: None,
+            spliced: false,
             gain: 1.0,
         }
     }

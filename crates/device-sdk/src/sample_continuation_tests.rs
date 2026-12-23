@@ -14,6 +14,12 @@ const RATE: f64 = 48000.0;
 /// One second of a 220 Hz tone (root key 57), and a continuation of it: one partial matching
 /// the tone, taking over at 0.6 s.
 fn setup(enabled: bool) -> Sampler {
+    setup_with(enabled, 0.0, 0.1)
+}
+
+/// [`setup`] with the recording's release starting at `release_start` seconds (0 for none) and
+/// the Release control at `release` seconds.
+fn setup_with(enabled: bool, release_start: f32, release: f64) -> Sampler {
     let frames = RATE as usize;
     let tone: Vec<f32> = (0..frames)
         .flat_map(|n| {
@@ -23,7 +29,8 @@ fn setup(enabled: bool) -> Sampler {
         .collect();
     let mut sampler = Sampler::with_rate(RATE).unwrap();
     sampler.load_sample(RATE as u32, 2, tone.into());
-    for (id, value) in [("playback", 4.0), ("root", 57.0), ("loop_start", 0.2), ("loop_end", 0.6), ("release", 0.1)] {
+    for (id, value) in [("playback", 4.0), ("root", 57.0), ("loop_start", 0.2), ("loop_end", 0.6), ("release", release)]
+    {
         sampler.set_param(INFO.param_index(id).unwrap(), value);
     }
     let continuation = Continuation {
@@ -35,7 +42,7 @@ fn setup(enabled: bool) -> Sampler {
         phase: 0.0,
         deviation_phase: 0.0,
         join: 0.6,
-        release_start: 0.0,
+        release_start,
         jitter_ar: [0.0; 4],
         jitter_innovation: 0.0,
         jitter_cents: 0.0,
@@ -113,4 +120,39 @@ fn without_continue_the_note_holds_in_segments() {
     assert!(out.iter().all(|v| v.is_finite()));
     // Sustain's segments hold the note too: what continues is the recording's own sound.
     assert!(rms(&out[(1.5 * RATE) as usize * 2..]) > 0.05);
+}
+
+#[test]
+fn after_the_release_splice_the_recording_plays_out_and_ends() {
+    // A long Release, so the envelope would keep a note held in segments sounding: only the
+    // recording reaching its end silences this one.
+    let mut sampler = setup_with(true, 0.8, 10.0);
+    sampler.event(NoteEvent::On { key: 57, velocity: 1.0 });
+    let held = render(&mut sampler, 1.5, 256);
+    assert!(rms(&held[(1.2 * RATE) as usize * 2..]) > 0.05, "the model holds the note");
+    sampler.event(NoteEvent::Off { key: 57, velocity: 0.0 });
+    let after = render(&mut sampler, 1.2, 256);
+    assert!(after.iter().all(|v| v.is_finite()));
+    // The splice comes within 0.25 s, and the release from 0.8 s to the recording's end lasts
+    // 0.2 s: then the note has ended, never held in the loop region's segments.
+    assert!(rms(&after[..(0.1 * RATE) as usize * 2]) > 0.05, "the release starts from the model's level");
+    assert!(rms(&after[(0.8 * RATE) as usize * 2..]) < 1e-4, "the release played out to the recording's end");
+}
+
+#[test]
+fn a_note_started_right_after_a_playback_change_gets_a_generator() {
+    let mut sampler = setup(true);
+    for key in 50..58 {
+        sampler.event(NoteEvent::On { key, velocity: 1.0 });
+    }
+    render(&mut sampler, 0.1, 256);
+    assert_eq!(sampler.claimed_generators(), 8, "every note continues");
+    // Leaving Continue and coming back drops the voices; a note before the next block must
+    // find their generators free.
+    let playback = INFO.param_index("playback").unwrap();
+    sampler.set_param(playback, 0.0);
+    sampler.set_param(playback, 4.0);
+    assert_eq!(sampler.claimed_generators(), 0);
+    sampler.event(NoteEvent::On { key: 57, velocity: 1.0 });
+    assert_eq!(sampler.claimed_generators(), 1);
 }

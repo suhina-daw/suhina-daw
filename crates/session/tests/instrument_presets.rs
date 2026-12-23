@@ -217,3 +217,111 @@ fn outside_sources_require_collection_and_conflicting_assets_do_not_replace_a_sa
     assert_eq!(std::fs::read(&preset).unwrap(), encoded);
     assert_eq!(std::fs::read(target).unwrap(), b"conflicting bytes");
 }
+
+/// Saves the Instrument on track 1 as "Bell" with no source, reloads it in a clean session and
+/// returns what was saved, the preset and the reload.
+fn round_trip(author: &mut Session) -> (Project, PathBuf, Session) {
+    let preset = save(author, false);
+    let mut receiver = session();
+    receiver.execute("device.add", &json!({"track":1,"preset":preset})).unwrap();
+    (author.project().clone(), preset, receiver)
+}
+
+fn value(device: &Device, id: &str) -> Option<f64> {
+    device.params.iter().find(|p| p.id == id).map(|p| p.value)
+}
+
+#[test]
+fn a_new_instrument_and_a_bar_body_save_and_reload_at_revision_three() {
+    let root = TempDir::new("instrument-default-body-preset");
+    let mut author = session();
+    author.set_library_base(root.to_path_buf());
+    author.execute("device.add", &json!({"track":1,"id":"instrument"})).unwrap();
+    for body in [0.0, 1.0] {
+        author.execute("device.setParam", &json!({"track":1,"device":0,"param":"body","value":body})).unwrap();
+        let expected = render(author.project(), author.audio());
+        assert!(expected.iter().any(|v| v.abs() > 0.001), "body {body} sounds");
+        let (saved, _, receiver) = round_trip(&mut author);
+        let device = &receiver.project().channels[0].devices[0];
+        assert_eq!(value(device, "model_revision"), Some(3.0));
+        assert_eq!(value(device, "body"), Some(body));
+        assert!(device.instrument_modal_profile().is_none());
+        assert_eq!(value(device, "model_revision"), value(&saved.channels[0].devices[0], "model_revision"));
+        assert_eq!(render(receiver.project(), receiver.audio()), expected);
+    }
+}
+
+/// An Instrument playing a one-recording fitted model set (revision 4).
+fn fitted(library: &Path) -> Session {
+    use suhina_dsp::modal::model::{ModelMode, ModelRecording, ModelSet};
+    let mut author = session();
+    author.execute("device.add", &json!({"track":1,"id":"instrument"})).unwrap();
+    let recording = ModelRecording {
+        key: 60,
+        source: 0,
+        velocity: 0.8,
+        level: 0.5,
+        modes: vec![ModelMode::plain(1.0, 0.6, 1.2), ModelMode::plain(2.756, 0.3, 0.4)],
+        attack_rate: 22050,
+        attack: (0..2205).map(|i| (i as f32 * 0.01).sin() * 0.1).collect(),
+        sustain: None,
+        stereo: None,
+        tail: None,
+        glide: None,
+    };
+    let mut project = author.project().clone();
+    let device = &mut project.channels[0].devices[0];
+    device.set_instrument_modal_profile(&ModelSet::new(vec![recording]).unwrap().encode()).unwrap();
+    for (id, value) in [("model_revision", 4.0), ("source", 0.0)] {
+        match device.params.iter_mut().find(|p| p.id == id) {
+            Some(param) => param.value = value,
+            None => device.params.push(DeviceParam::new(id, value)),
+        }
+    }
+    let mut author = Session::new(project);
+    author.set_library_base(library.to_path_buf());
+    author
+}
+
+#[test]
+fn a_fitted_model_set_is_saved_beside_the_preset_and_moves_with_it() {
+    let root = TempDir::new("instrument-fitted-model-preset");
+    let library = root.join("library");
+    let mut author = fitted(&library);
+    let expected = render(author.project(), author.audio());
+    assert!(expected.iter().any(|v| v.abs() > 0.001));
+    let preset = save(&mut author, false);
+    let state = suhina_device_registry::preset(&std::fs::read(&preset).unwrap(), 1).unwrap().instrument.unwrap();
+    let model = state.model.unwrap();
+    assert!(state.profile.is_none());
+    assert!(model.path.starts_with("Bell.assets/") && model.path.ends_with("/fitted-model.bin"), "{}", model.path);
+    let set = author.project().channels[0].devices[0].instrument_modal_profile().unwrap().to_vec();
+    assert_eq!(std::fs::read(preset.parent().unwrap().join(&model.path)).unwrap(), set);
+    // Saving again reuses the same asset.
+    assert_eq!(save(&mut author, false), preset);
+
+    let moved = root.join("moved");
+    std::fs::rename(preset.parent().unwrap(), &moved).unwrap();
+    let preset = moved.join(preset.file_name().unwrap());
+    let mut receiver = session();
+    let before = receiver.project().clone();
+    receiver.execute("device.add", &json!({"track":1,"preset":preset})).unwrap();
+    let device = &receiver.project().channels[0].devices[0];
+    assert_eq!(device.instrument_modal_profile(), Some(set.as_slice()));
+    assert_eq!(value(device, "model_revision"), Some(4.0));
+    assert_eq!(render(receiver.project(), receiver.audio()), expected);
+    receiver.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(receiver.project(), &Project { next_id: receiver.project().next_id, ..before.clone() });
+
+    // A model file that changed, or is gone, refuses the preset and changes nothing.
+    let file = moved.join(&model.path);
+    let mut changed = set.clone();
+    changed[16] ^= 1;
+    std::fs::write(&file, &changed).unwrap();
+    let mut refused = session();
+    let empty = refused.project().clone();
+    assert!(refused.execute("device.add", &json!({"track":1,"preset":preset})).is_err());
+    std::fs::remove_file(&file).unwrap();
+    assert!(refused.execute("track.add", &json!({"preset":preset})).is_err());
+    assert_eq!(refused.project(), &empty);
+}

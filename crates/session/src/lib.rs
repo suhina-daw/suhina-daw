@@ -91,7 +91,7 @@ mod range;
 mod record_writer;
 mod recording;
 mod relink;
-pub use instrument_presets::{InstrumentPresetReference, instrument_preset_reference};
+pub use instrument_presets::{InstrumentPresetReference, instrument_preset_references};
 mod sample_audition;
 mod scales;
 mod selection;
@@ -135,7 +135,7 @@ pub use freeze::FreezeState;
 pub use freeze_render::FrozenFiles;
 pub use group_presets::{group_preset_audio_files, group_preset_sample_files};
 pub use instrument_analysis::{AnalysisKind, AnalysisPhase, AnalysisView, ContinuationSummary};
-pub use instrument_folder::{FileOutcome as FolderFileOutcome, FolderFile, FolderReport};
+pub use instrument_folder::{FileOutcome as FolderFileOutcome, FolderFile, FolderReport, folder_audio_files};
 pub use library::{
     Category, Found, PreparedSearch, UserPreset, file_info, library_commands, prepare_search, search_items,
     user_preset, user_presets,

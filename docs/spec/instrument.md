@@ -304,8 +304,10 @@ block; nothing allocates or locks.
 `device.loadSample` accepts Instrument and loads an ordinary local audio file. The command is
 one undoable project edit and selects Sample, so the next note plays the imported source.
 Like manually selecting Source, import overrides an enabled Source automation lane while keeping
-its points. Undo restores the previous source reference, Source value and lane state together;
-redo restores the complete import.
+its points. A held-note continuation was fitted to the previous recording, so the import removes
+it in the same edit ([held continuation](instrument-held-continuation.md)); a morph target, another
+Instrument's, stays. Undo restores the previous source reference, Source value, continuation and
+lane state together; redo restores the complete import.
 Root defaults to MIDI 60. The explicit [local analysis workflow](instrument-analysis.md) can
 propose a root from the loaded audio; the person checks it and accepts it in one undo step,
 including the normal root-automation override. Completion itself changes nothing. Automatic

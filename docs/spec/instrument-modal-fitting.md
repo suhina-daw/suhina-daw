@@ -437,7 +437,9 @@ on the shared preparation worker (the same two-worker admission budget, cancella
 checks as a single fit):
 
 1. It lists the folder's audio files (not its subfolders), sorted by name. A folder without
-   audio files, or with more than 128, is refused before any work starts.
+   audio files, or with more than 128, is refused before any work starts. For an agent the
+   folder and every file it lists must be inside the read root: a link in the folder that leads
+   out of it refuses the command (`crates/automation/src/confine.rs`).
 2. For each file, on the worker: decode it; if it has more than two channels or no frames it is
    skipped with that reason. Root analysis over the first eight seconds proposes its key: a
    stable single-note proposal, or else the file is skipped as having no stable pitch (a folder

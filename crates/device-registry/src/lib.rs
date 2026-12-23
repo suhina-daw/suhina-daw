@@ -19,7 +19,8 @@ use suhina_device_sdk::ui::{UiExpression, UiValue, Widget};
 
 mod instrument_preset;
 pub use instrument_preset::{
-    InstrumentPreset, MAX_PRESET_SAMPLE_BYTES, PresetSample, PresetSourceScope, portable_relative_path,
+    InstrumentPreset, MAX_PRESET_MODEL_BYTES, MAX_PRESET_SAMPLE_BYTES, PRESET_MODEL_FILE, PresetModel, PresetSample,
+    PresetSourceScope, portable_relative_path,
 };
 pub use suhina_dsp::modal::profile::ModalProfile;
 

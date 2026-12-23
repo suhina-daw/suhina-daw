@@ -667,6 +667,23 @@ fn continuation_lifecycle() {
         session.execute("edit.undo", &json!({})).unwrap();
     }
     assert!(session.project().channels[0].devices[0].instrument_continuation().is_none());
+
+    // A new source drops the continuation fitted to the old one, in the same undo step; the
+    // morph target, another Instrument's continuation, stays.
+    session.execute("edit.redo", &json!({})).unwrap();
+    session
+        .execute("instrument.setContinuationMorph", &json!({"track":1,"device":0,"fromTrack":1,"fromDevice":0}))
+        .unwrap();
+    let held = session.project().clone();
+    let other = folder.join("authored-other-tone.wav");
+    let short: Vec<f32> = tone.iter().take(8_000).copied().collect();
+    suhina_test_support::write_wav(&other, 16_000, 1, suhina_test_support::WavFormat::Float32, &short);
+    run(&mut session, "device.loadSample", json!({"path":other}));
+    let device = &session.project().channels[0].devices[0];
+    assert!(device.instrument_continuation().is_none(), "the continuation was fitted to the old source");
+    assert_eq!(device.instrument_continuation_morph(), Some(bytes.as_slice()));
+    session.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(session.project(), &held, "undo brings the old source back with its continuation");
 }
 
 /// The test project with a second instrument track.

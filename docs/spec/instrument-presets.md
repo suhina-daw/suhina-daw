@@ -1,6 +1,6 @@
 ---
 description: Instrument preset version 2 preserves the accepted modal model and one verified referenced or collected source
-read_when: Instrument save preset, collected preset, preset v2, source hash, modal profile state
+read_when: Instrument save preset, collected preset, preset v2, source hash, modal profile state, fitted model set in a preset, model revision
 type: spec
 status: draft
 last_verified: 2026-11-20
@@ -23,12 +23,20 @@ covers:
 
 Instrument writes the existing `suhina-preset` JSON format, version 2, with its stable
 `instrument` device id, role, name and parameter values. A required `instrument` object holds
-an optional `profile` array of the canonical modal codec's bytes and an optional `sample`:
+an optional `profile` array of the canonical modal codec's bytes, an optional `sample`:
 `scope` (`library` or `preset`), `path`, `sha256` (64 lowercase hexadecimal characters), and
-`bytes` (1 through 128 MiB). Profile bytes must decode through the one shared modal-profile
-codec. Profile presence and `model_revision` agree; only the retained default renderer and the
-implemented profile renderer are accepted. A missing required field, unknown version, malformed
-payload or unsupported revision is an error, never a default-model substitution.
+`bytes` (1 through 128 MiB), and an optional `model`: `path`, `sha256` and `bytes` (1 through
+4 MiB) of a fitted model set. A first version-2 preset without the `model` field has none; any
+other field is an error. Profile bytes must decode through the one shared modal-profile codec.
+The model state and `model_revision` agree: neither a profile nor a model for the default modal
+body (revision 1, or 3 with its bar and tine bodies, which a new Instrument has), a profile for
+revision 2, a fitted model set for revision 4; a profile and a model at once is an error. A
+missing required field, unknown version, malformed payload or unsupported revision is an error,
+never a default-model substitution.
+
+A fitted model set (recordings with their attacks) is far larger than the document, so it is a
+file of the preset's assets, `<preset-name>.assets/<sha256>/fitted-model.bin`, the set's
+canonical bytes, always relative to the preset's folder.
 
 The entire document is at most 64 KiB and carries at most one source. Paths use `/`, are at
 most 1024 bytes, and contain only normal portable components: no empty, dot, parent, absolute,
@@ -43,8 +51,10 @@ loaded source to be inside the library; an outside source must be explicitly col
 Collection stores the source below `<preset-name>.assets/<sha256>/<original-name>` beside the
 preset and writes a `preset`-relative reference. It copies the encoded source, not decoded PCM.
 
-Hash the bounded source and verify its current identity. Publish each complete asset before
-the preset, then publish the preset through the shared atomic writer. An existing matching
+A fitted model set is written to the preset's assets whether or not the source is collected,
+after it decodes through the shared model-set codec. Hash the bounded source and verify its
+current identity. Publish each complete asset before the preset, then publish the preset
+through the shared atomic writer. An existing matching
 asset is reused; a conflicting asset is not overwritten. A failed save leaves an older preset
 whole. Unreferenced completed assets after an interrupted save are harmless and are not removed
 by deleting unrelated files. Saving does not alter the loaded instrument or its undo history.
@@ -60,7 +70,10 @@ unsupported revisions or invalid paths change neither the target nor its history
 
 A genuinely missing source remains recorded, is reported in the command result and appears in
 the ordinary missing-files workflow. It does not silently select another source. The accepted
-modal profile is independent of that reference. A located replacement for a hashed missing
+modal profile is independent of that reference. A fitted model is the preset's sound, not a
+file of the project: it is read below the preset's folder without following a link out of it,
+its length and digest are checked and it is decoded before the project changes, and a model
+that is missing, changed or malformed refuses the preset. A located replacement for a hashed missing
 source must match its identity. An intentional new source uses `device.loadSample`, which
 replaces the old source identity in the same undoable edit. If the same filesystem path is
 already decoded as different audio, loading refuses it; choose a new filename or reopen the
@@ -73,7 +86,7 @@ Existing caller file-access policies and the agent-origin restriction on `device
 remain in effect; recording a digest does not authorize a file read.
 
 For agent-originated preset loads, the existing automation read-root guard checks a collected
-source's canonical path in addition to the preset. A library-scoped Instrument source is refused
+source's and a fitted model's canonical paths in addition to the preset. A library-scoped Instrument source is refused
 with an instruction to use a collected preset inside the read root: the current guard cannot
 prove the session's library root is authorized. Profile-only presets remain usable. Desktop and
 CLI loads retain their library-relative semantics. Missing collected sources can be retained by
@@ -88,6 +101,8 @@ second sets `collect: true`. Move the preset file together with its sibling `.as
 ## Verification
 
 CI covers codec round trips and malformed fields; unknown model versions; v1 and NAM behavior;
+saving and reloading a new Instrument and a bar body at revision 3, and a fitted model set that
+moves with its preset folder and is refused when its file changed or is gone;
 source hash mismatch, traversal and oversize refusal; save failures; missing-source and matching
 relink; one-step add undo/redo; and matching renders after relocating a collected preset folder
 into a clean project. Verification never re-runs fitting.
