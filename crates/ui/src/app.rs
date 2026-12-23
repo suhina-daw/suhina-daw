@@ -860,6 +860,9 @@ pub struct App {
     map_window: MapWindow,
     /// Samples Copy to folder… copies once the system's dialog has picked the folder (#865).
     copy_to: Vec<PathBuf>,
+    /// The Instrument (track and device) Fit folder… fits once the system's dialog has picked
+    /// the folder.
+    fit_folder_target: Option<serde_json::Value>,
     /// Samples a drag carried out of every Suhina window, for the desktop app to hand the
     /// system as a drag of files the file manager copies (#865).
     drag_out: Option<Vec<PathBuf>>,
@@ -1121,6 +1124,7 @@ impl App {
             sample_map: crate::browser::sample_map_panel::Panel::default(),
             map_window: MapWindow::default(),
             copy_to: Vec::new(),
+            fit_folder_target: None,
             drag_out: None,
             system_separate: None,
             pending_drop: None,
@@ -2441,6 +2445,7 @@ impl App {
             PickField::BrowserFolder
             | PickField::McpWriteFolder
             | PickField::CopyToFolder
+            | PickField::InstrumentFitFolder
             | PickField::PluginFolder
             | PickField::BackgroundImage
             | PickField::ThemePackage => None,
@@ -2547,6 +2552,13 @@ impl App {
                     self.status = copied_status(
                         self.projects.execute("library.copyTo", &json!({ "items": items, "folder": text })),
                     );
+                }
+                return;
+            }
+            PickField::InstrumentFitFolder => {
+                if let Some(mut params) = self.fit_folder_target.take() {
+                    params["path"] = json!(text);
+                    self.run(&Action::new("instrument.fitFolder", params));
                 }
                 return;
             }
@@ -3562,6 +3574,12 @@ impl App {
             self.carry = None;
             self.color_history_changed();
         }
+        // Fit folder… asks for the folder first; the pick runs instrument.fitFolder.
+        if action.id == "ui.instrumentFitFolder" {
+            self.fit_folder_target = Some(action.params.clone());
+            self.ask_pick(PickField::InstrumentFitFolder);
+            return;
+        }
         if action.id == "ui.addFaust" {
             let track =
                 action.params.get("track").and_then(serde_json::Value::as_u64).map(|track| TrackId(track as u32));
@@ -4119,6 +4137,11 @@ impl App {
         self.arrangement.grid_in_clips = self.settings.view.grid_in_clips;
         self.arrangement.header_buttons = self.settings.view.track_buttons;
         let take_crossfade = f64::from(self.settings.view.take_crossfade_ms());
+        crate::detail::instrument_analysis::publish(
+            ui.ctx(),
+            self.projects.active(),
+            self.projects.session_mut(None).ok(),
+        );
         if let Ok(session) = self.projects.session_mut(None) {
             session.set_take_crossfade_ms(take_crossfade);
         }
@@ -4961,9 +4984,14 @@ impl App {
                 && !self.settings_open
                 && !self.dialog_holds_actions()
             {
+                // It floats over the whole workspace: the browser and the detail area too.
+                let workspace = [Region::Browser, Region::Detail]
+                    .into_iter()
+                    .filter_map(|r| layout.rect(r))
+                    .fold(main, |all, r| all.union(r));
                 // A press on it picks its device as a press on its panel in the chain does: the
                 // edit keys and the mute key then act on the device, not on the clip shown.
-                if detail_view::show_expanded(ui, inner, track, &device, &mut actions) {
+                if detail_view::show_expanded(ui, inner, workspace, track, &device, &mut actions) {
                     let picks = self.device_picks();
                     let modifiers = ui.input(|i| i.modifiers.command || i.modifiers.shift);
                     self.press_device(track, device.at.clone(), &picks, modifiers);
@@ -5645,6 +5673,8 @@ enum CopiedLast {
     Other,
 }
 
+#[cfg(test)]
+mod instrument_analysis_tests;
 #[cfg(test)]
 #[path = "app/instrument_editor_tests.rs"]
 mod instrument_editor_tests;

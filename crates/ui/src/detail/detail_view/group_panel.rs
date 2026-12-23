@@ -331,6 +331,7 @@ pub(super) fn group_panel(
             (!group.drum_kit).then_some(group.branches.len()),
             device.is_builtin || group.drum_kit,
             false,
+            false,
             &device.name,
             None,
             actions,

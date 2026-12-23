@@ -182,6 +182,8 @@ pub enum DropTarget {
     /// Replace a sampler source, without creating a clip or a track. `device` is its path on the
     /// track: a Sampler inside a group is named by the path, as the device commands name it.
     Sampler { track: TrackId, device: Vec<usize> },
+    /// Fit several samples into an Instrument's model (`instrument.fitFiles`), loading none.
+    InstrumentFit { track: TrackId, device: usize },
     /// A drum kit's pad on the track: a sample dropped there fills its Sampler (adding one to
     /// an empty pad). A kit inside a group is filled from the Sampler panel its pad shows.
     Pad { track: TrackId, device: usize, pad: usize },
@@ -418,6 +420,23 @@ pub fn plan(
     stack: bool,
     track_name: &dyn Fn(TrackId) -> String,
 ) -> Option<DropPlan> {
+    if let DropTarget::InstrumentFit { track, device } = &target {
+        let paths: Vec<String> = items
+            .iter()
+            .filter(|i| i.kind == ItemKind::Sample)
+            .filter_map(|i| i.path())
+            .map(|p| p.display().to_string())
+            .collect();
+        if paths.len() < 2 || paths.len() != items.len() {
+            return None;
+        }
+        let label = format!("Fit {} samples into one model", paths.len());
+        return Some(DropPlan {
+            commands: vec![("instrument.fitFiles", json!({"track": track.0, "device": device, "paths": paths}))],
+            samples: Vec::new(),
+            label,
+        });
+    }
     // A drum kit's pad is filled by `app::plan_drop`, which knows whether it holds a Sampler.
     if matches!(&target, DropTarget::Pad { .. }) {
         return None;
@@ -461,7 +480,11 @@ pub fn plan(
                 params["scene"] = json!(scene);
                 label.push(spread(&count, files.len(), separate, &track_name(*track)));
             }
-            DropTarget::Track(_) | DropTarget::Chain(_) | DropTarget::Sampler { .. } | DropTarget::Pad { .. } => {
+            DropTarget::Track(_)
+            | DropTarget::Chain(_)
+            | DropTarget::Sampler { .. }
+            | DropTarget::Pad { .. }
+            | DropTarget::InstrumentFit { .. } => {
                 return None;
             }
             DropTarget::NewTracks { beat, scene } => {
@@ -522,7 +545,8 @@ pub fn plan(
             | DropTarget::Track(track)
             | DropTarget::Chain(track)
             | DropTarget::Sampler { track, .. }
-            | DropTarget::Pad { track, .. } => {
+            | DropTarget::Pad { track, .. }
+            | DropTarget::InstrumentFit { track, .. } => {
                 params["track"] = json!(track.0);
                 commands.push((id, params));
                 label.push(format!("Add {} to {}", device.name, track_name(*track)));

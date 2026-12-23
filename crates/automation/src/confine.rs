@@ -72,15 +72,37 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
             PathKind::WriteFile | PathKind::WriteFolder => {}
         }
     }
-    // A drum kit preset carries the files its pads read; they are not command parameters, so
-    // the path loop above cannot see them. Check every one that exists against the same root.
     if matches!(id, "device.add" | "track.add")
         && let Some(preset) = params.get("preset").and_then(Value::as_str)
     {
+        for reference in suhina_session::instrument_preset_references(Path::new(preset))? {
+            match reference {
+                suhina_session::InstrumentPresetReference::Library => {
+                    return Err("an agent cannot load a library-referenced Instrument source through a preset; use a collected preset inside the read root".into());
+                }
+                // A collected source or a fitted model beside the preset.
+                suhina_session::InstrumentPresetReference::Collected(file) => {
+                    workspace.readable(file.to_str().ok_or("a file the preset reads has no Unicode path")?)?;
+                }
+            }
+        }
+        // A drum kit preset carries the files its pads read; they are not command parameters,
+        // so the path loop above cannot see them. Check every one that exists against the same root.
         for file in suhina_session::group_preset_audio_files(Path::new(preset)).map_err(|e| e.to_string())? {
             if file.exists() {
                 workspace.readable(&file.display().to_string())?;
             }
+        }
+    }
+    if id == "instrument.fitFolder"
+        && let Some(folder) = params.get("path").and_then(Value::as_str)
+    {
+        // The folder is below the read root, but a link inside it can lead out of it, and the fit
+        // reads every audio file the folder lists. Each must be below the read root too.
+        for file in suhina_session::folder_audio_files(Path::new(folder))? {
+            workspace
+                .readable(&file.display().to_string())
+                .map_err(|_| format!("{} leads outside the read root", file.display()))?;
         }
     }
     Ok(params)

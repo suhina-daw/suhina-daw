@@ -62,6 +62,10 @@ mod freeze_lock;
 mod freeze_render;
 mod group_presets;
 mod history;
+mod instrument_analysis;
+mod instrument_folder;
+mod instrument_presets;
+pub(crate) mod instrument_profile;
 mod lane_layout;
 mod launch;
 mod library;
@@ -87,6 +91,7 @@ mod range;
 mod record_writer;
 mod recording;
 mod relink;
+pub use instrument_presets::{InstrumentPresetReference, instrument_preset_references};
 mod sample_audition;
 mod scales;
 mod selection;
@@ -129,6 +134,8 @@ pub use files::{MAX_FILES, file_tempo};
 pub use freeze::FreezeState;
 pub use freeze_render::FrozenFiles;
 pub use group_presets::{group_preset_audio_files, group_preset_sample_files};
+pub use instrument_analysis::{AnalysisKind, AnalysisPhase, AnalysisView, ContinuationSummary};
+pub use instrument_folder::{FileOutcome as FolderFileOutcome, FolderFile, FolderReport, folder_audio_files};
 pub use library::{
     Category, Found, PreparedSearch, UserPreset, file_info, library_commands, prepare_search, search_items,
     user_preset, user_presets,
@@ -158,6 +165,10 @@ pub use relink::COLLECTED;
 pub use relink::{MAX_RELINK, search as find_candidates};
 pub use sample_audition::SampleReplacement;
 pub use soundmap::{scope_files, sound_map_commands};
+pub use suhina_instrument_analysis::Outcome as SampleAnalysisOutcome;
+pub use suhina_instrument_analysis::modal::Engine as ModalFitEngine;
+pub use suhina_instrument_analysis::modal::Outcome as ModalFitOutcome;
+pub use suhina_instrument_analysis::{KeyCandidate as SampleKey, KeyMode as SampleKeyMode};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
 pub use track_kind::takes_any_kind;
@@ -404,6 +415,7 @@ impl PreparedDawproject {
 }
 
 pub struct Session {
+    analysis: instrument_analysis::Jobs,
     project: Project,
     /// This open project's identity, counted from the process's first session: a reading that
     /// must be told apart from another tab's (`project.info`), never saved.
@@ -522,6 +534,7 @@ impl Session {
         // columns in track order, as the view and surface programs show them.
         project.order_launcher_columns();
         Self {
+            analysis: instrument_analysis::Jobs::default(),
             project,
             identity: NEXT_IDENTITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             source: None,
@@ -2621,6 +2634,7 @@ impl Session {
         let history::Step { project: previous_project, disk } = previous;
         let undone = std::mem::replace(&mut self.project, previous_project);
         self.keep_counter(&undone);
+        self.keep_view(&undone);
         self.history.redo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
         Ok(true)
@@ -2635,6 +2649,7 @@ impl Session {
         let history::Step { project: next_project, disk } = next;
         let undone = std::mem::replace(&mut self.project, next_project);
         self.keep_counter(&undone);
+        self.keep_view(&undone);
         self.history.undo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
         Ok(true)
@@ -2645,6 +2660,12 @@ impl Session {
     /// the undo took away (ADR 0025).
     fn keep_counter(&mut self, left: &Project) {
         self.project.next_id = self.project.next_id.max(left.next_id);
+    }
+
+    /// Keeps the view state of the project an undo or redo stepped away from: the pages the
+    /// devices' panels show are no undo step, so stepping through the history never turns them.
+    fn keep_view(&mut self, left: &Project) {
+        self.project.panel_pages.clone_from(&left.panel_pages);
     }
 }
 
