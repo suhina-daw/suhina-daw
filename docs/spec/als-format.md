@@ -537,7 +537,7 @@ in `<path>/Manual@Value`. A Sampler with more than one zone stays a placeholder 
 | `Pitch/PitchLfoAmount` | `0` … `1`; its semitones are not measured | not mapped yet (warning when above 0) |
 | `SimplerFilter/ModByLfo` | `0` … `24` | `lfo_filter` = value / 12 octaves, semitones as the envelope's `Amount` **(hypothesis)**; a low-pass it moves is kept as a filter |
 | `VolumeAndPan/VolumeLfoAmount`, `PanoramaLfoAmount` | `0` … `1` | `lfo_volume`, `lfo_pan` **(hypothesis: the same depth)** |
-| `Lfo/Slot/Value/SimplerLfo/Type` | `0` … `5` | `lfo_shape`: Sine, Square, Triangle, Saw down, Saw up, Random, in the public manual's order **(hypothesis)** |
+| `Lfo/Slot/Value/SimplerLfo/Type` | `0` … `5` | `lfo_shape`: Sine, Square, Triangle, Saw down, Saw up, Random, read off the automation lane and the menu in Live 12.4.7 |
 | `SimplerLfo/RateType`, `Frequency` | `0` Hz, `1` synced; `0.01` … `30` Hz | `lfo_rate_mode`; `lfo_rate`, at most 20 Hz (warning above) |
 | `SimplerLfo/BeatRate` | `0` … `21`, `4` untouched | `lfo_rate_mode` and `lfo_division`, shortest first: 1/64, 1/48, 1/32, 1/24, 1/16, 1/12, 1/8, 1/6, 3/16, 1/4, 5/16, 1/3, 3/8, 1/2, 3/4, then 1, 1.5, 2, 3, 4, 6, 8 bars. `0` … `20` were read off the automation lane in Live 12.4.7, `21` continues the list **(hypothesis)**; 6 and 8 bars are 4 bars, the sampler's longest, with a warning |
 | `SimplerLfo/Attack`, `FrequencyKeyScale`, `Retrigger` | ms: `0.1` … `20000`; `0` … `1`; `true` | not mapped yet (warning when the attack is above 1 ms, the scale above 0, the LFO retriggered): Suhina's LFO runs free, one for all voices |
