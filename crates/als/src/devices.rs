@@ -73,12 +73,19 @@ pub(crate) type Driven = (String, Vec<Option<f64>>);
 /// parameter drives none of its counterpart's parameters. A Simpler or Sampler is read as
 /// [`sampler`] reads it with its filter moving; one of its parameters that drives several of
 /// Suhina's, or one that is only there at some values (a loop switch, a glide mode), has no lane
-/// of its own and is `None` too.
-pub(crate) fn automated(device: Node, manual: Node, values: &[Stored]) -> Option<(Vec<Driven>, Vec<String>)> {
+/// of its own and is `None` too; `moves` is what the device's envelopes move
+/// ([`SamplerMoves::of`]).
+pub(crate) fn automated(
+    device: Node,
+    manual: Node,
+    values: &[Stored],
+    moves: SamplerMoves,
+) -> Option<(Vec<Driven>, Vec<String>)> {
+    let moves = SamplerMoves { lfo_heard: moves.lfo_heard, ..SamplerMoves::ALL };
     let convert = |stored: Stored, warn: &mut dyn FnMut(String)| {
         PROBE.with(|p| p.set([Some((manual.id(), stored)), None]));
         let params = if plays_in_sampler(device) {
-            sampler(device, SamplerMoves::ALL, warn).map(|import| import.params)
+            sampler(device, moves, warn).map(|import| import.params)
         } else {
             builtin(device, warn).map(|(_, _, params)| params)
         };
@@ -645,15 +652,20 @@ const SAMPLER_LFO: [&[&str]; 4] = [LFO_TO_PITCH, LFO_TO_FILTER, LFO_TO_VOLUME, L
 pub(crate) struct SamplerMoves {
     filter: bool,
     lfo: bool,
+    /// Whether an envelope makes the LFO move something: what it lacks is then warned about while
+    /// its amounts are at zero too. Not implied by `lfo`, which only says to read it.
+    lfo_heard: bool,
 }
 
 impl SamplerMoves {
-    const ALL: Self = Self { filter: true, lfo: true };
+    /// Everything read, for finding what an element drives.
+    const ALL: Self = Self { filter: true, lfo: true, lfo_heard: false };
 
     /// The parts of the sampler `node` with an element that `automated` says is automated.
     pub(crate) fn of(node: Node, automated: impl Fn(Node) -> bool) -> Self {
         let any = |elements: &[&[&str]]| elements.iter().any(|names| path(node, names).is_some_and(&automated));
-        Self { filter: any(&SAMPLER_FILTER), lfo: any(&SAMPLER_LFO) }
+        let lfo = any(&SAMPLER_LFO);
+        Self { filter: any(&SAMPLER_FILTER), lfo, lfo_heard: lfo }
     }
 }
 
@@ -958,8 +970,12 @@ pub(crate) fn sampler(node: Node, moves: SamplerMoves, warn: &mut dyn FnMut(Stri
         p.set("pitch_attack", seconds(node, &pitch_env, "AttackTime"));
         p.set("pitch_decay", seconds(node, &pitch_env, "DecayTime"));
     }
-    if lfo_on && (moves.lfo || SAMPLER_LFO.iter().any(|names| auto(node, names).unwrap_or(0.) > 0.)) {
+    let lfo_heard = moves.lfo_heard || SAMPLER_LFO.iter().any(|names| auto(node, names).unwrap_or(0.) > 0.);
+    if lfo_on && lfo_heard {
         sampler_lfo(node, &mut p, warn);
+    } else if lfo_on && moves.lfo {
+        // Read for a lane beside it: it moves nothing, so nothing is lost.
+        sampler_lfo(node, &mut p, &mut |_| {});
     }
     // A Sampler's second and third LFO.
     if ["AuxLfos.0", "AuxLfos.1"].iter().any(|name| auto_on(node, &[name, "IsOn"])) {

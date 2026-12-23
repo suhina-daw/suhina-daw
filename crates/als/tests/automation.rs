@@ -607,17 +607,21 @@ fn value_of(device: &suhina_model::Device, id: &str) -> Option<f64> {
 }
 
 /// Live leaves a sampler's LFO on with nothing to move: that, and one switched off, is no loss and
-/// gives no warning.
+/// gives no warning, also beside a lane, whose conversion reads the LFO.
 #[test]
 fn a_samplers_lfo_that_moves_nothing_is_not_warned_about() {
     let untouched: &[(&str, &str)] = &[];
     let off: &[(&str, &str)] = &[("LfoIsOn", "false"), ("PitchLfoAmount", "1"), ("ModByLfo", "24")];
     for lfo in [untouched, off] {
-        let (p, warnings) = import(&set(&lfo_player(lfo), "", ""));
-        assert!(warnings.is_empty(), "{lfo:?}: {warnings:?}");
-        let device = &channel(&p, "Audio").devices[0];
-        assert!(device.params.iter().all(|p| !p.id.starts_with("lfo_")), "{:?}", device.params);
-        assert_eq!(value_of(device, "filter"), Some(0.0));
+        let gain = envelope(700, &[float("0", "-12"), float("8", "-24")].concat());
+        for envelopes in ["", &gain] {
+            let (p, warnings) = import(&set(&lfo_player(lfo), envelopes, ""));
+            assert!(warnings.is_empty(), "{lfo:?}: {warnings:?}");
+            let device = &channel(&p, "Audio").devices[0];
+            assert_eq!(has(device, "gain"), !envelopes.is_empty());
+            assert!(device.params.iter().all(|p| !p.id.starts_with("lfo_")), "{:?}", device.params);
+            assert_eq!(value_of(device, "filter"), Some(0.0));
+        }
     }
 }
 
@@ -728,6 +732,12 @@ fn a_samplers_lfo_parameters_become_lanes() {
     assert_eq!(points(lane(&device.automation, "lfo_pan")), [(0.0, 0.0), (8.0, 0.5)]);
     // The filter the LFO moves is there from the start.
     assert_eq!(value_of(device, "filter"), Some(1.0));
+
+    // An amount that only its envelope lifts from zero makes what the LFO lacks a loss.
+    let retriggered = envelopes[3].clone();
+    let (_, warnings) = import(&set(&lfo_player(&[]), &retriggered, ""));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("LFO retrigger"), "{warnings:?}");
 
     let held = [
         envelope(700, &ramp("-12", "-24")),

@@ -198,6 +198,8 @@ impl Reader {
         } else {
             HashSet::new()
         };
+        // Before the loop takes the envelopes away one by one.
+        let moves = devices::SamplerMoves::of(node, |element| self.is_automated(element));
         for (id, element) in targets {
             let Some(manual) = child(element, "Manual") else { continue };
             if interacting.contains(&manual.id()) {
@@ -205,7 +207,7 @@ impl Reader {
             }
             let Some(events) = self.envelopes.remove(&id) else { continue };
             let stored: Vec<Stored> = events.iter().map(|e| e.value).collect();
-            match devices::automated(node, manual, &stored) {
+            match devices::automated(node, manual, &stored, moves) {
                 Some((driven, warnings)) => {
                     // Every point is converted with the device's other values as stored, so what
                     // those warn about is already in the track's warnings once.
