@@ -143,34 +143,47 @@ impl SlotFactory<'_> {
     }
 
     /// Keeps a slot that never runs for each plug-in inside `group`, a switched-off group at
-    /// `path` (`depth` groups deep), in its nested groups too. A switched-off group has no slots
-    /// of its own: without these, its plug-ins' processors went back with the graph it replaced
-    /// and were dropped, and the group stayed silent once switched on again. Kept, a processor
-    /// moves to its running slot with what it was sent, as at any edit, and goes back with the
-    /// graph once its device is removed. Allocates.
+    /// `path` (`depth` groups deep), in its nested groups, returns and effect returns too. A
+    /// switched-off group has no slots of its own: without these, its plug-ins' processors went
+    /// back with the graph it replaced and were dropped, and the group stayed silent once
+    /// switched on again. Kept, a processor moves to its running slot with what it was sent, as
+    /// at any edit, and goes back with the graph once its device is removed. Allocates.
     fn keep_plugins(&mut self, group: &suhina_model::DeviceGroup, depth: usize, path: &[usize]) {
         if depth >= suhina_model::MAX_DEVICE_GROUP_DEPTH {
             return;
         }
-        for (b, branch) in group.branches.iter().enumerate().take(suhina_model::MAX_BRANCHES) {
+        for (b, branch) in group.branches.iter().enumerate().take(suhina_model::MAX_DRUM_PADS) {
             for (i, device) in branch.devices.iter().enumerate() {
                 let mut inner = path.to_vec();
                 inner.extend([b, i]);
-                match &device.kind {
-                    DeviceKind::Group(nested) => self.keep_plugins(nested, depth + 1, &inner),
-                    DeviceKind::Clap { .. }
-                    | DeviceKind::Vst3 { .. }
-                    | DeviceKind::Vst2 { .. }
-                    | DeviceKind::Au { .. }
-                    | DeviceKind::Au3 { .. } => {
-                        if let Some(Built { slot: DeviceSlot::Plugin(mut slot), .. }) = self.plugin(device, &inner) {
-                            slot.enabled = false;
-                            self.kept.push(DeviceSlot::Plugin(slot));
-                        }
-                    }
-                    _ => {}
+                self.keep_plugin(device, depth, &inner);
+            }
+        }
+        for (r, ret) in group.returns.iter().enumerate().take(suhina_model::MAX_RETURNS) {
+            for (i, device) in ret.devices.iter().enumerate() {
+                let mut inner = path.to_vec();
+                inner.extend([suhina_model::MAX_DRUM_PADS + r, i]);
+                self.keep_plugin(device, depth, &inner);
+            }
+        }
+    }
+
+    /// Keeps the hosted plug-in `device`, or the plug-ins of a nested group, at `path`.
+    fn keep_plugin(&mut self, device: &suhina_model::Device, depth: usize, path: &[usize]) {
+        match &device.kind {
+            DeviceKind::Group(nested) => self.keep_plugins(nested, depth + 1, path),
+            DeviceKind::Clap { .. }
+            | DeviceKind::Vst3 { .. }
+            | DeviceKind::Vst2 { .. }
+            | DeviceKind::Au { .. }
+            | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. } => {
+                if let Some(Built { slot: DeviceSlot::Plugin(mut slot), .. }) = self.plugin(device, path) {
+                    slot.enabled = false;
+                    self.kept.push(DeviceSlot::Plugin(slot));
                 }
             }
+            _ => {}
         }
     }
 

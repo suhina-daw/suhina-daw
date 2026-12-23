@@ -2792,6 +2792,176 @@ fn many_plug_ins_in_groups_switched_off_and_on_all_play_again() {
     assert_eq!(gone, vec![0], "the removed plug-in goes back, and only it");
 }
 
+/// A plug-in in a drum kit return and a plug-in on a high pad keep their processors when the kit
+/// is switched off and on: the kept-slot walk must cover all `MAX_DRUM_PADS` pads and returns.
+#[test]
+fn a_drum_kit_plug_in_on_a_high_pad_or_return_survives_the_kit_switched_off_and_on() {
+    let notes: Vec<Note> = (0..32).map(|i| note(f64::from(i) * 0.25, 0.2, 0)).collect();
+    let mut high_pad = (0..MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect::<Vec<_>>();
+    high_pad[MAX_DRUM_PADS - 1].devices = vec![plug(vst3())];
+    for (name, kit, notes) in [
+        ("return", drum_kit_with_return_plugin(1.0), notes.clone()),
+        (
+            "high pad",
+            Device::drum_kit("Kit", high_pad),
+            (0..32).map(|i| note(f64::from(i) * 0.25, 0.2, (MAX_DRUM_PADS - 1) as u8)).collect(),
+        ),
+    ] {
+        let mut p = project(notes, 8., vec![kit]);
+        p.assign_ids().unwrap();
+        let stand = Stand::new(if name == "return" { Behavior::Gain(0.5) } else { Behavior::Instrument });
+        let dropped = Arc::clone(&stand.dropped);
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
+                .with_plugins(plugins(&p, vec![(stand, if name == "return" { EFFECT } else { INSTRUMENT })])),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        assert!(peak(&blocks(&mut renderer, 25, 480)) > 0.01, "{name}: plays first");
+        for on in [false, true] {
+            p.channels[0].devices[0].enabled = on;
+            controller.update(&p).unwrap();
+            let heard = peak(&blocks(&mut renderer, 50, 480)[24_000..]);
+            if on {
+                assert!(heard > 0.01, "{name}: plays again once switched on: {heard}");
+            } else {
+                assert_eq!(heard, 0., "{name}: silent while off");
+            }
+        }
+        controller.collect();
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "{name}: plug-in was dropped");
+    }
+}
+
+/// A Faust device inside a switched-off group keeps its processor too, like the other hosted
+/// kinds.
+#[test]
+fn a_faust_plug_in_in_a_group_switched_off_and_on_plays_again() {
+    let notes: Vec<_> = (0..32).map(|i| note(f64::from(i) * 0.25, 0.2, 60)).collect();
+    let mut faust = plug(DeviceKind::Faust { path: "/plugins/synth.dsp".into() });
+    faust.instrument = true;
+    let grouped =
+        Device::group("G", DeviceGroup::with_branches(vec![Branch { devices: vec![faust], ..Branch::new("B") }]));
+    let mut p = project(notes, 8., vec![grouped]);
+    p.assign_ids().unwrap();
+    let stand = Stand::new(Behavior::Instrument);
+    let dropped = Arc::clone(&stand.dropped);
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
+            .with_plugins(plugins(&p, vec![(stand, INSTRUMENT)])),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    assert!(peak(&blocks(&mut renderer, 25, 480)) > 0.4, "plays first");
+    for on in [false, true] {
+        p.channels[0].devices[0].enabled = on;
+        controller.update(&p).unwrap();
+        let heard = peak(&blocks(&mut renderer, 50, 480)[24_000..]);
+        if on {
+            assert!(heard > 0.4, "plays again once switched on: {heard}");
+        } else {
+            assert_eq!(heard, 0., "silent while off");
+        }
+    }
+    controller.collect();
+    assert_eq!(dropped.load(Ordering::SeqCst), 0, "the plug-in was dropped");
+}
+
+/// A joint block records its events on the lead and on every follower, so switching either off
+/// and on again releases what it held; a refused follower block did not deliver the events.
+#[test]
+fn joint_blocks_update_what_each_plug_in_may_hold() {
+    use crate::plugin::{PluginSlot, released};
+    use crate::{Followed, Joint};
+    struct Joined;
+    impl PluginProcessor for Joined {
+        fn process(&mut self, _: &mut [f32], _: &[(usize, NoteEvent)], _: Duration) -> bool {
+            true
+        }
+        fn joint(&self) -> Option<Joint> {
+            Some(Joint { process: 1, member: 1 })
+        }
+        fn send_joint(&mut self, _: &[f32], _: &[(usize, NoteEvent)], _: &[u32], _: Duration) -> Sent {
+            Sent::Out
+        }
+        fn followed(&mut self, _: &[(usize, NoteEvent)], _: Followed) {}
+    }
+    let on = [(0, NoteEvent::On { key: 60, velocity: 1.0 })];
+    let off = [(5, NoteEvent::Off { key: 60, velocity: 0.5 })];
+    let released_event = (0, NoteEvent::Off { key: 60, velocity: 0.5 });
+    let mut room = PluginSlot::released_events();
+    let mut lead = diagnostic_slot(Box::new(Joined));
+    let mut span = [0.0f32; 2];
+    assert_eq!(lead.send_joint(&mut span, &on, &[], None), Sent::Out);
+    assert!(released(&mut room, true, &lead.sounding, &[]).contains(&released_event), "lead");
+    let mut follower = diagnostic_slot(Box::new(Joined));
+    follower.followed(&mut span, &on, Followed::Answered);
+    assert!(released(&mut room, true, &follower.sounding, &[]).contains(&released_event), "follower");
+    follower.followed(&mut span, &off, Followed::Refused);
+    assert!(
+        released(&mut room, true, &follower.sounding, &[]).contains(&released_event),
+        "a refused block must not clear a held note"
+    );
+    follower.followed(&mut span, &off, Followed::Answered);
+    assert!(released(&mut room, true, &follower.sounding, &[]).is_empty(), "an answered block delivers the note off");
+}
+
+/// Identified notes are tracked by their occurrence id, cleared by a delivered off or choke,
+/// and released with matching `NoteInstanceEvent`s rather than an ordinary note off.
+#[test]
+fn identified_notes_are_released_by_their_id() {
+    use crate::plugin::{PluginSlot, Sounding, released};
+    use suhina_device_api::{NoteExpressionState, NoteInstanceEvent, NoteInstanceId};
+    let id = NoteInstanceId::from_parts(7, 1).unwrap();
+    let on = [(
+        0,
+        NoteEvent::Instance {
+            id,
+            event: NoteInstanceEvent::On { key: 60, velocity: 1.0, expression: NoteExpressionState::NEUTRAL },
+        },
+    )];
+    let off = NoteEvent::Instance { id, event: NoteInstanceEvent::Off { key: 60, velocity: 0.5 } };
+    let choke = NoteEvent::Instance { id, event: NoteInstanceEvent::Choke { key: 60 } };
+    let mut sounding = Sounding::default();
+    let mut room = PluginSlot::released_events();
+    sounding.hear(&on, true);
+    let out = released(&mut room, true, &sounding, &[]).to_vec();
+    assert_eq!(out, [(0, off)], "the held identified note is released by id");
+    sounding.hear(&out, true);
+    assert!(released(&mut room, true, &sounding, &[]).is_empty(), "a delivered release clears it");
+    sounding.hear(&on, true);
+    sounding.hear(&[(5, off)], true);
+    assert!(released(&mut room, true, &sounding, &[]).is_empty(), "a delivered off clears it");
+    sounding.hear(&on, true);
+    sounding.hear(&[(5, choke)], true);
+    assert!(released(&mut room, true, &sounding, &[]).is_empty(), "a delivered choke clears it");
+    sounding.hear(&on, true);
+    sounding.hear(&[(5, off)], false);
+    assert_eq!(released(&mut room, true, &sounding, &[]), [(0, off)], "an undelivered off keeps it");
+    sounding.hear(&[(0, NoteEvent::AllNotesOff)], true);
+    assert!(released(&mut room, true, &sounding, &[]).is_empty(), "all notes off clears it");
+    let id2 = NoteInstanceId::from_parts(7, 2).unwrap();
+    let on2 = NoteEvent::Instance {
+        id: id2,
+        event: NoteInstanceEvent::On { key: 64, velocity: 1.0, expression: NoteExpressionState::NEUTRAL },
+    };
+    let mut channeled = Sounding::default();
+    channeled.hear(&[(0, NoteEvent::Channel(3)), (0, on2)], true);
+    assert_eq!(
+        released(&mut room, true, &channeled, &[]),
+        [
+            (0, NoteEvent::Channel(3)),
+            (0, NoteEvent::Instance { id: id2, event: NoteInstanceEvent::Off { key: 64, velocity: 0.5 } }),
+        ]
+    );
+}
+
 /// A drum kit with one FM Synth pad sending `send` into a return holding one VST3 plug-in.
 fn drum_kit_with_return_plugin(send: f64) -> Device {
     let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();

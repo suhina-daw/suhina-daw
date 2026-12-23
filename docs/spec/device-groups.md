@@ -86,7 +86,7 @@ off, as a switched-off plug-in does: switched on again, each goes on with its ow
 values it was sent (only values changed meanwhile go to it), and its first block starts by
 releasing what it may still hold, as a switched-off plug-in's does
 ([plugin hosting](plugin-hosting.md)), so a note that ended while the group was off does not
-sound on.
+sound on. This includes plug-ins in a drum kit's pads and effect returns and Faust devices.
 
 ### Mute and solo
 
