@@ -617,8 +617,8 @@ impl Reader {
         // sample file (docs/spec/als-format.md › Simpler and Sampler).
         if devices::plays_in_sampler(node) {
             let mut notes = Vec::new();
-            let filter_moves = devices::sampler_filter_moves(node, |element| self.is_automated(element));
-            let import = devices::sampler(node, filter_moves, &mut |w| notes.push(w));
+            let moves = devices::SamplerMoves::of(node, |element| self.is_automated(element));
+            let import = devices::sampler(node, moves, &mut |w| notes.push(w));
             for note in notes {
                 self.warn(format!("track {track_name}: {note}"));
             }
