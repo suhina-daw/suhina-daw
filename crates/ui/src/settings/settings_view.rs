@@ -174,6 +174,21 @@ pub struct PluginRow {
     /// It edits clips over ARA: its instances share their document's process, never one each.
     pub ara: bool,
     pub ara_disabled: bool,
+    /// The types of preset it opens that another installed plug-in opens too.
+    pub presets: Vec<PresetRow>,
+}
+
+/// A type of preset more than one installed plug-in opens (`plugin.setPresetPlugin`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PresetRow {
+    /// What the command calls it.
+    pub key: String,
+    /// The files it is, such as `.fxp and .fxb`.
+    pub files: String,
+    /// The plug-in (by spec) it opens in now.
+    pub plugin: String,
+    /// The plug-ins (by spec) to choose from, the default first.
+    pub choices: Vec<String>,
 }
 
 /// What the page or the plug-in manager asks the app to do with the plug-in library.
@@ -201,6 +216,9 @@ pub enum PluginRequest {
     /// How several plug-ins' (by spec) instances share host processes, from their next start:
     /// `binary`, `vendor` or `instance` (`plugin.setHosting`).
     SetHostingMany(Vec<String>, String),
+    /// The plug-in (by spec) a type of preset opens in, or the default again
+    /// (`plugin.setPresetPlugin`).
+    SetPresetPlugin(String, Option<String>),
     /// Read these files again now, one after another.
     ScanFiles(Vec<String>),
     /// Show a file in the system's file manager (Explorer, Finder), picked in its folder.

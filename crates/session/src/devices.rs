@@ -3637,22 +3637,54 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
     add_plugin_with(session, params, None)
 }
 
-/// The installed plug-in the preset file at `path` was saved from, and the state the file gives
-/// it (`docs/spec/plugin-hosting.md` › Preset files).
+/// The type of the preset file at `path` when only its plug-in reads it and it can be handed to
+/// that plug-in here: the file is there, and this system can hand it over.
+fn own_preset(path: &std::path::Path) -> Result<Option<&'static suhina_plugins::preset_file::OwnPreset>, CommandError> {
+    use suhina_plugins::preset_file;
+    let Some(own) = preset_file::own(path) else { return Ok(None) };
+    if !path.is_file() {
+        return Err(format!("{}: no such file", path.display()).into());
+    }
+    if !preset_file::HANDS_FILES {
+        return Err(format!(
+            "only {} reads a .{} file, and Suhina can hand it one on Windows only; load it in the plug-in's own window",
+            own.plugin, own.extension
+        )
+        .into());
+    }
+    Ok(Some(own))
+}
+
+/// The installed plug-in that opens the preset file at `path`, and the state the file gives it
+/// (`docs/spec/plugin-hosting.md` › Preset files); `None` for a file only the plug-in itself
+/// reads, which is handed to its window ([`crate::rack::Rack::hand_file`]).
 pub(crate) fn plugin_of_preset(
     session: &Session,
     path: &std::path::Path,
-) -> Result<(suhina_plugins::scan::PluginInfo, suhina_plugins::SavedState), CommandError> {
-    use suhina_plugins::scan::PluginFormat;
+) -> Result<(suhina_plugins::scan::PluginInfo, Option<suhina_plugins::SavedState>), CommandError> {
+    use suhina_plugins::preset_file::PresetType;
+    use suhina_plugins::vst2;
+    const NO_CATALOG: &str = "no plug-in catalog is open; plugin.scan looks for installed ones";
+    if let Some(own) = own_preset(path)? {
+        let env = session.plugins.env().ok_or(NO_CATALOG)?;
+        let plugin = env.preset_plugin(PresetType::Own(own), false).ok_or_else(|| {
+            format!("the preset is for {}, which is not installed; plugin.list lists the installed ones", own.plugin)
+        })?;
+        return Ok((plugin.clone(), None));
+    }
     let file = read_preset_file(path)?;
     let preset = suhina_plugins::preset_file::describe(&file)
         .ok_or_else(|| format!("{}: not a VST2 program or bank or a VST3 preset", path.display()))?;
-    let format = if preset.format == "vst3" { PluginFormat::Vst3 } else { PluginFormat::Vst2 };
-    let env = session.plugins.env().ok_or("no plug-in catalog is open; plugin.scan looks for installed ones")?;
-    let plugin = env
-        .catalog
-        .plugins()
-        .find(|p| p.plugin_format() == format && p.id.eq_ignore_ascii_case(&preset.plugin))
+    let env = session.plugins.env().ok_or(NO_CATALOG)?;
+    let found = if preset.format == "vst3" {
+        env.catalog.plugins().find(|p| p.format() == "vst3" && p.id.eq_ignore_ascii_case(&preset.plugin))
+    } else {
+        // Its own VST2, or a VST3 that stands in for it.
+        let values = vst2::program_values(&file).is_some();
+        let kind = u32::from_str_radix(&preset.plugin, 16).ok().map(PresetType::Vst2);
+        kind.and_then(|kind| env.preset_plugin(kind, values))
+    };
+    let plugin = found
         .ok_or_else(|| {
             format!(
                 "the preset is for a {} plug-in that is not installed (id {}); plugin.list lists the installed ones",
@@ -3661,11 +3693,12 @@ pub(crate) fn plugin_of_preset(
         })?
         .clone();
     let (state, _) = preset_state(&crate::rack::device_kind(&plugin), &file)?;
-    Ok((plugin, state))
+    Ok((plugin, Some(state)))
 }
 
-/// Adds the plug-in a preset file was saved from, starting on that preset: `device.add` with a
-/// plug-in's preset file as its `preset`.
+/// Adds the plug-in that opens a preset file, starting on that preset: `device.add` with a
+/// plug-in's preset file as its `preset`. A file only the plug-in reads is handed to its window,
+/// which opens for it as soon as the plug-in runs.
 fn add_plugin_preset(session: &mut Session, params: &Value, path: &std::path::Path) -> Result<Value, CommandError> {
     let (plugin, state) = plugin_of_preset(session, path)?;
     let mut inner = params.clone();
@@ -3674,8 +3707,17 @@ fn add_plugin_preset(session: &mut Session, params: &Value, path: &std::path::Pa
         map.remove("voice");
         map.insert("plugin".into(), json!(plugin.spec()));
     }
-    let mut out = add_plugin_with(session, &inner, Some(state))?;
+    let hand_over = state.is_none();
+    let mut out = add_plugin_with(session, &inner, state)?;
     out["preset"] = json!(path.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+    if hand_over {
+        // The running plug-in is known by the device's id, which it has only now.
+        session.project.assign_ids()?;
+        inner["device"] = out["device"].clone();
+        let key = plugin_key(session, &inner)?;
+        session.plugins.hand_file(key, crate::files::absolute(path))?;
+        out["preset_loads"] = json!("when the plug-in's window is open");
+    }
     Ok(out)
 }
 
@@ -3852,9 +3894,15 @@ fn preset_state(kind: &DeviceKind, file: &[u8]) -> Result<(suhina_plugins::Saved
             let controller = preset.controller.map(<[u8]>::to_vec);
             Ok((SavedState { data: preset.component.to_vec(), controller }, "vstpreset"))
         }
-        // A VST3 plug-in that stands in for a VST2 one reads its bank; the host says when it does not.
-        DeviceKind::Vst3 { .. } if vst2_shaped() => Ok((whole(), "vst2")),
-        DeviceKind::Vst3 { .. } => Err("a VST3 plug-in loads a .vstpreset file, or a VST2 bank (.fxb)".into()),
+        // A VST3 plug-in that stands in for a VST2 one reads its bank, so a program's chunk goes to
+        // it as a bank of one; the host says when it does not take it.
+        DeviceKind::Vst3 { .. } if vst2_shaped() => {
+            let data = vst2::bank_of_program(file).unwrap_or_else(|| file.to_vec());
+            Ok((SavedState { data, controller: None }, "vst2"))
+        }
+        DeviceKind::Vst3 { .. } => {
+            Err("a VST3 plug-in loads a .vstpreset file, or a VST2 program or bank (.fxp, .fxb)".into())
+        }
         DeviceKind::Vst2 { .. } if vst2_shaped() => Ok((whole(), "vst2")),
         DeviceKind::Vst2 { .. } => Err("a VST2 plug-in loads a program (.fxp) or a bank (.fxb)".into()),
         DeviceKind::Clap { .. } => Err("CLAP plug-ins have no preset file Suhina reads yet".into()),
@@ -3885,6 +3933,19 @@ pub(crate) fn load_preset(session: &mut Session, params: &Value) -> Result<Value
     let devices = &device_channel_read(session, params)?.devices;
     let at = device_path(devices, params, "device")?;
     let kind = device_at(devices, &at).ok_or("device is missing")?.kind.clone();
+    if let Some(own) = own_preset(&path)? {
+        let openers = session.plugins.env().map(|env| {
+            let kind = suhina_plugins::preset_file::PresetType::Own(own);
+            env.catalog.preset_openers(kind).into_iter().map(crate::rack::device_kind).collect::<Vec<_>>()
+        });
+        if !openers.is_some_and(|openers| openers.contains(&kind)) {
+            return Err(format!("only {} reads a .{} file, not this device", own.plugin, own.extension).into());
+        }
+        session.plugins.load_file(key, path.clone())?;
+        return Ok(json!({
+            "device": path_value(&at), "path": path.display().to_string(), "read_as": "handed to the plug-in's window",
+        }));
+    }
     let file = read_preset_file(&path)?;
     let (state, read_as) = preset_state(&kind, &file)?;
     session.plugins.load_state(key, state)?;

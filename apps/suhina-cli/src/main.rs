@@ -36,12 +36,13 @@ usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>]
                              | add-folder <dir> [--format (any | vst3 | clap | vst2 | au)] | remove-folder <dir>
                              | (folder-on | folder-off) <dir> | (enable | disable) <plug-in>
                              | (own | disown) <plug-in>
-                             | check <project.als> | set-hosting <plug-in> (binary | vendor | instance))
+                             | check <project.als> | set-hosting <plug-in> (binary | vendor | instance)
+                             | preset-plugin <type> [<plug-in>])
        suhina-cli plugin run <plug-in> (<in-audio> | -) <out.wav> [--tail <seconds>] [--state <file>]
        suhina-cli plugin run-device <project.als> <device> (<in-audio> | -) <out.wav> [--tail <seconds>]
                                      [--from <bar>] [--seconds <seconds>]
        suhina-cli plugin (params <plug-in> | params-device <project.als> <device>)
-       suhina-cli plugin (edit <plug-in> | edit-device <project.als> <device>) [--save <file>]
+       suhina-cli plugin (edit <plug-in> [--drop <file>] | edit-device <project.als> <device>) [--save <file>]
 
 commands:
   render    render a project offline to a 32-bit float stereo WAV file; --source renders one
@@ -70,7 +71,9 @@ commands:
             disown mark a plug-in as the user's own or take the mark away; check
             lists a project's plug-ins and the installed plug-in found for each, or none;
             set-hosting chooses whether a plug-in's instances share a process per file (the
-            default), per vendor, or each run in one of their own
+            default), per vendor, or each run in one of their own; preset-plugin chooses the
+            plug-in a type of preset opens in (list gives the types and the choices), or without
+            one the default again
   fm-synth  fm-synth voices: list the voices in a DX7 voice or bank file (.syx)
   theme     theme pack: pack a theme's folder (its theme.css and files) into a theme package
             with a manifest of each file's SHA-256 sum, after checking it as an import does;

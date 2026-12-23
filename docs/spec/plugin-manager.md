@@ -1,6 +1,6 @@
 ---
 description: The plug-in manager and the plug-in folders: every plug-in and every file that gave none in one table, plug-ins switched on and off, failed files scanned again, folders per format and switched off, Audio Units from the system registry, and the scan results that are settled
-read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU, AUv3
+read_when: plug-in manager, which plug-in opens a preset, plugin.setPresetPlugin, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU, AUv3
 type: spec
 status: current
 last_verified: 2026-12-21
@@ -172,6 +172,22 @@ switched off whole. **Owned first**, beside the search, lists the marked plug-in
 group in the sort chosen (by name in natural order, for one), and is kept in the UI settings
 (`plugin_manager_owned_first`). The selected plug-in's panel has an **Owned** switch, and with several picked
 one switch marks them all (or, when all are marked, takes every mark away).
+
+## Which plug-in opens a preset
+
+A preset file can be for more than one installed plug-in: the `.fxp` files of a synthesizer
+installed both as VST2 and as VST3, or the presets of a plug-in with a later version beside it.
+The selected plug-in's panel then has a drop-down for each such type, **.fxp and .fxb presets open
+in**, listing those plug-ins with their formats. It decides which one a preset dropped on a track
+adds. The first in the list is the default: a VST3 before a VST2. A type only one plug-in opens has
+no drop-down, and a plug-in switched off is not offered; when the one chosen is switched off or
+gone, the default opens the presets again.
+
+`plugin.setPresetPlugin { type, plugin }` sets it (`suhina-cli plugins preset-plugin <type>
+[<plug-in>]`), without `plugin` back to the default. `plugin.list` gives each plug-in's `presets`:
+the `type` (`vst2:<id>` or an extension), its `files`, the `plugin` it opens in now and the
+`choices`. Choices are kept across starts in `plugin-presets.json` in the settings folder. A device
+already in a project never changes.
 
 ## Files that gave no plug-ins
 

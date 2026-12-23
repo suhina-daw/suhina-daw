@@ -1468,6 +1468,14 @@ pub fn file_info(path: &Path, item: &Item) -> Result<Value, CommandError> {
                 out["voice"] = json!(voice);
             }
         }
+        FileKind::PluginPreset if suhina_plugins::preset_file::own(path).is_some() => {
+            // Only the plug-in reads it: its extension is all that is known of it.
+            let own = suhina_plugins::preset_file::own(path);
+            out["format"] = json!("own");
+            out["shape"] = json!("preset");
+            out["plugin"] = json!(own.map(|own| own.vst3));
+            out["plugin_name"] = json!(own.map(|own| own.plugin));
+        }
         FileKind::PluginPreset => {
             use std::io::Read as _;
             let mut head = Vec::new();

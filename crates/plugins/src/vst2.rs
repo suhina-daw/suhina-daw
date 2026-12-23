@@ -237,6 +237,22 @@ pub fn single_program(file: &[u8]) -> Option<Program<'_>> {
     }
 }
 
+/// A program chunk (`FPCh`, an `.fxp` file's) as a bank of that one program: the form a VST3
+/// version of the plug-in reads. `None` for anything else, a program of values too.
+pub fn bank_of_program(file: &[u8]) -> Option<Vec<u8>> {
+    let Program::Chunk(chunk) = single_program(file)? else { return None };
+    let header = Preset {
+        kind: CHUNK_BANK,
+        id: word(file, PROGRAM_ID)?,
+        version: word(file, PROGRAM_ID + 4)?.cast_signed(),
+        programs: 1,
+        current: 0,
+        parameters: 0,
+        little_endian: false,
+    };
+    bank(&header, chunk).ok()
+}
+
 /// Whether `data` begins as a single program does: `CcnK`, then `FxCk` or `FPCh` in its place.
 /// One that [`single_program`] does not read is cut short or lies about its size.
 pub fn program_shaped(data: &[u8]) -> bool {

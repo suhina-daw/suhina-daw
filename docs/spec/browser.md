@@ -53,7 +53,7 @@ project.
 | Sample | `.wav` `.aif` `.aiff` `.flac` `.mp3` `.ogg` `.oga` | Samples |
 | Stems file | `.stem.mp4` `.stem.m4a` (a master and its stems, [spec](stems-format.md)) | Samples |
 | MIDI file | `.mid` `.midi` | MIDI |
-| Plug-in preset | `.fxp`, `.fxb` (a VST2 program or bank), `.vstpreset` (a VST3 preset); dragged to a track it adds the plug-in it was saved from, starting on the preset; `device.loadPreset` loads it into a running one ([plug-in hosting](plugin-hosting.md) › Preset files) | Presets |
+| Plug-in preset | `.fxp`, `.fxb` (a VST2 program or bank), `.vstpreset` (a VST3 preset), `.SerumPreset` (one only its plug-in reads); dragged to a track it adds the plug-in it is for, starting on the preset; `device.loadPreset` loads it into a running one ([plug-in hosting](plugin-hosting.md) › Preset files) | Presets |
 | Preset | `.preset.suhina` (one device's values, [ADR 0014](../decisions/0014-stock-presets.md)); `.syx` (DX7 voice data: one voice, or a bank of 32; [spec](dx7-voice-format.md)) | Presets |
 | Project | `.suhina` other than a preset, `.als` | All only |
 | Device effect | `.sd` (data-only Suhina graph) | All, Effects |

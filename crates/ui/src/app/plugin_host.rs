@@ -400,6 +400,17 @@ impl App {
                             hosting: p["hosting"].as_str().unwrap_or("binary").to_string(),
                             ara: p["ara"].as_bool().unwrap_or(false),
                             ara_disabled: p["ara_disabled"].as_bool().unwrap_or(false),
+                            presets: p["presets"]
+                                .as_array()
+                                .unwrap_or(&empty)
+                                .iter()
+                                .map(|row| settings_view::PresetRow {
+                                    key: text(&row["type"]),
+                                    files: text(&row["files"]),
+                                    plugin: text(&row["plugin"]),
+                                    choices: row["choices"].as_array().unwrap_or(&empty).iter().map(text).collect(),
+                                })
+                                .collect(),
                         }
                     })
                     .collect();
@@ -443,6 +454,7 @@ impl App {
                     | PluginRequest::SetEnabledMany(..)
                     | PluginRequest::SetOwnedMany(..)
                     | PluginRequest::SetHostingMany(..)
+                    | PluginRequest::SetPresetPlugin(..)
             )
         {
             self.status =
@@ -545,6 +557,14 @@ impl App {
                             crate::settings::plugin_manager::hosting_label(&hosting).to_lowercase()
                         ))
                     }
+                };
+                self.plugins_read = false;
+            }
+            PluginRequest::SetPresetPlugin(kind, spec) => {
+                let params = json!({ "type": kind, "plugin": spec });
+                self.status = match self.projects.execute("plugin.setPresetPlugin", &params) {
+                    Ok(_) => Status::Done("Presets dropped on a track open in the plug-in chosen".into()),
+                    Err(e) => Status::Error(e.message().to_owned()),
                 };
                 self.plugins_read = false;
             }

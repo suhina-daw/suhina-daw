@@ -1669,6 +1669,20 @@ impl Plugin {
         Ok(true)
     }
 
+    /// Hands the file at `path` to the open editor as a file dropped on its window, for a preset
+    /// only the plug-in reads. Fails when the window does not take it; one that does reads it
+    /// after this returns, so its state changes a moment later.
+    pub fn drop_file(&mut self, path: &std::path::Path) -> Result<(), PluginError> {
+        let instance = self.instance;
+        let path = path.to_str().ok_or_else(|| PluginError::Host("the file's path is not Unicode".into()))?;
+        self.request(
+            &Message::DropFile { instance, path: path.to_string() },
+            "drop_file",
+            |m| matches!(m, Message::FileDropped { instance: i } if *i == instance),
+        )?;
+        Ok(())
+    }
+
     /// Closes the plug-in's editor, if it is open.
     pub fn close_editor(&mut self) -> Result<(), PluginError> {
         let instance = self.instance;

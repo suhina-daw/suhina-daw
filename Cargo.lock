@@ -6830,6 +6830,8 @@ dependencies = [
  "suhina-realtime",
  "suhina-session",
  "vst3",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.101.0",
  "winresource",
  "x11rb 0.14.0",

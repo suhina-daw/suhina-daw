@@ -456,6 +456,14 @@ fn a_preset_file_is_read_by_the_devices_format_and_the_files_first_bytes() {
     assert!(preset_state(&vst3, &other).unwrap_err().message().contains("another plug-in"));
     let (state, read_as) = preset_state(&vst3, &bank).unwrap();
     assert_eq!((state.data.as_slice(), state.controller, read_as), (bank.as_slice(), None, "vst2"));
+    // A single program's chunk goes to a VST3 as a bank of one, the form it reads.
+    let mut program = b"CcnK\0\0\0\0FPCh\0\0\0\x01\0\0\0\x07\0\0\0\x01\0\0\0\0".to_vec();
+    program.resize(56, 0);
+    program.extend_from_slice(&5u32.to_be_bytes());
+    program.extend_from_slice(b"chunk");
+    let (state, _) = preset_state(&vst3, &program).unwrap();
+    assert_eq!(state.data.as_slice(), bank.as_slice());
+    assert_eq!(preset_state(&vst2_device, &program).unwrap().0.data.as_slice(), program.as_slice());
     assert!(preset_state(&vst3, b"neither").unwrap_err().message().contains(".vstpreset"));
     // A `.vstpreset` cut short is refused, not handed over as something else.
     assert!(preset_state(&vst3, &own[..own.len() - 1]).is_err());

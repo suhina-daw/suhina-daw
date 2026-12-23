@@ -24,7 +24,8 @@ pub enum FileKind {
     Project,
     Effect,
     /// A plug-in's preset file: a VST2 program or bank (`.fxp`, `.fxb`) or a VST3 preset
-    /// (`.vstpreset`), loaded into its plug-in (`device.loadPreset`).
+    /// (`.vstpreset`), loaded into its plug-in (`device.loadPreset`), or one of the plug-in's own
+    /// format, which only the plug-in reads.
     PluginPreset,
 }
 
@@ -73,7 +74,8 @@ pub fn kind_of(path: &Path) -> Option<FileKind> {
         "syx" => Some(FileKind::Preset),
         "als" | "flp" => Some(FileKind::Project),
         "sd" => Some(FileKind::Effect),
-        "fxp" | "fxb" | "vstpreset" => Some(FileKind::PluginPreset),
+        // The last is one only its plug-in reads (`suhina_plugins::preset_file::OWN`).
+        "fxp" | "fxb" | "vstpreset" | "serumpreset" => Some(FileKind::PluginPreset),
         _ => None,
     }
 }
@@ -409,6 +411,7 @@ mod tests {
         assert_eq!(kind_of(Path::new("Bass.fxp")), Some(FileKind::PluginPreset));
         assert_eq!(kind_of(Path::new("Bank.FXB")), Some(FileKind::PluginPreset));
         assert_eq!(kind_of(Path::new("Lead.vstpreset")), Some(FileKind::PluginPreset));
+        assert_eq!(kind_of(Path::new("Lead.SerumPreset")), Some(FileKind::PluginPreset));
         assert_eq!(kind_of(Path::new("readme.txt")), None);
         assert_eq!(kind_of(Path::new("noextension")), None);
         for kind in [

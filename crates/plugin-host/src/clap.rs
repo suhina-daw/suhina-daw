@@ -682,6 +682,11 @@ impl ClapPlugin {
         self.editor.as_mut().and_then(|e| e.resized.take())
     }
 
+    /// The window the open editor is in.
+    pub(crate) fn editor_window(&self) -> Option<crate::window::WindowId> {
+        self.editor.as_ref().map(|editor| editor.window.id())
+    }
+
     pub(crate) fn close_editor(&mut self) {
         let Some(editor) = self.editor.take() else { return };
         let destroyed = self.instance.access_shared_handler(|s| s.gui_destroyed.swap(false, Ordering::AcqRel));

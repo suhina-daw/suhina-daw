@@ -312,6 +312,7 @@ fn a_plug_ins_preset_files_are_listed_as_presets_and_name_their_plug_in() {
     )
     .unwrap();
     std::fs::write(folder.join("Not One.fxp"), b"just some text").unwrap();
+    std::fs::write(folder.join("Bright.SerumPreset"), b"never read").unwrap();
     wav(&folder.join("Kick.wav"));
     let mut p = projects(&settings);
     run(&mut p, "library.addFolder", json!({ "folder": folder.display().to_string() })).unwrap();
@@ -320,7 +321,7 @@ fn a_plug_ins_preset_files_are_listed_as_presets_and_name_their_plug_in() {
         run(&mut p, "library.search", json!({ "category": "presets", "place": folder.display().to_string() })).unwrap();
     let mut listed = names(&found);
     listed.sort();
-    assert_eq!(listed, ["Big Bank.fxb", "Not One.fxp", "Soft Pad.vstpreset", "Warm Lead.fxp"]);
+    assert_eq!(listed, ["Big Bank.fxb", "Bright.SerumPreset", "Not One.fxp", "Soft Pad.vstpreset", "Warm Lead.fxp"]);
     let samples =
         run(&mut p, "library.search", json!({ "category": "samples", "place": folder.display().to_string() })).unwrap();
     assert_eq!(names(&samples), ["Kick.wav"], "a preset file is not a sample");
@@ -342,6 +343,9 @@ fn a_plug_ins_preset_files_are_listed_as_presets_and_name_their_plug_in() {
         (&preset["format"], &preset["shape"], &preset["plugin"]),
         (&json!("vst3"), &json!("preset"), &json!(class_id))
     );
+    // One only its plug-in reads is known by its extension.
+    let own = info(&mut p, "Bright.SerumPreset").unwrap();
+    assert_eq!((&own["format"], &own["plugin_name"]), (&json!("own"), &json!("Serum 2")));
     // The name alone makes no preset: the file's first bytes do.
     assert!(info(&mut p, "Not One.fxp").is_err());
     let _ = std::fs::remove_dir_all(&settings);

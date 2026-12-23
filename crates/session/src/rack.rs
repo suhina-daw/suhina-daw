@@ -91,6 +91,9 @@ pub struct PluginEnv {
     pub host: PathBuf,
     /// The process group of a plug-in (`None`: a process of its own).
     pub group: ProcessGroup,
+    /// The plug-in (by spec) chosen for a type of preset (`plugin.setPresetPlugin`), by the
+    /// type's key.
+    pub presets: std::collections::BTreeMap<String, String>,
 }
 
 impl PluginEnv {
@@ -103,7 +106,31 @@ impl PluginEnv {
     /// `catalog` with plug-ins run by `host`, every instance of one plug-in file in one process
     /// (the default).
     pub fn new(catalog: Catalog, host: PathBuf) -> Self {
-        Self { catalog, host, group: Box::new(|plugin| group_for(Hosting::default(), plugin)) }
+        Self {
+            catalog,
+            host,
+            group: Box::new(|plugin| group_for(Hosting::default(), plugin)),
+            presets: Default::default(),
+        }
+    }
+
+    /// The installed plug-in that opens presets of `kind`: the one chosen for them, else the
+    /// first of [`Catalog::preset_openers`], where a VST3 comes before a VST2. A program of plain
+    /// parameter `values` goes to the VST2 plug-in unless another was chosen: its numbers follow
+    /// that plug-in's own list of parameters.
+    pub(crate) fn preset_plugin(
+        &self,
+        kind: suhina_plugins::preset_file::PresetType,
+        values: bool,
+    ) -> Option<&PluginInfo> {
+        let openers = self.catalog.preset_openers(kind);
+        let chosen = self.presets.get(&kind.key());
+        openers
+            .iter()
+            .find(|p| chosen.is_some_and(|spec| p.spec() == *spec))
+            .or_else(|| openers.iter().find(|p| values && p.format() == "vst2"))
+            .or_else(|| openers.first())
+            .copied()
     }
 
     /// What `library` gives: its catalog without the plug-ins switched off, its host, and how
@@ -126,7 +153,8 @@ impl PluginEnv {
             .collect();
         let group: ProcessGroup =
             Box::new(move |plugin| group_for(chosen.get(&plugin.spec()).copied().unwrap_or_default(), plugin));
-        Self { catalog, host, group }
+        let presets = library.preset_plugins().clone();
+        Self { catalog, host, group, presets }
     }
 }
 
@@ -274,6 +302,8 @@ fn retire_started<T: Send + 'static>(started: T) {
 enum Done {
     Opened(Result<(u32, u32), String>),
     Closed(Result<(), String>),
+    /// A preset file was handed to its editor's window ([`Rack::hand_file`]).
+    FileHanded(Result<(), String>),
     /// Its state was read (now and then, for a restart, and to notice changes made in its
     /// editor); `None` when it did not answer.
     Saved(Option<SavedState>),
@@ -773,6 +803,9 @@ pub struct Rack {
     rebinding: std::collections::HashSet<u64>,
     /// Of those, the ones whose editor was open: it opens again once the plug-in runs.
     reopen_after_rebind: std::collections::HashSet<u64>,
+    /// Preset files only the plug-in itself reads, by plug-in device key: each is handed to the
+    /// editor's window once that is open ([`Rack::hand_file`]).
+    files: HashMap<u64, PathBuf>,
     /// The key of the ARA documents this rack's plug-ins share in their host processes: one a
     /// plug-in per project, each track a region sequence of it ([`suhina_plugins::protocol::AraDocument::document`]).
     ara_document: String,
@@ -833,6 +866,7 @@ impl Default for Rack {
             edits: PluginEdits::default(),
             rebinding: std::collections::HashSet::new(),
             reopen_after_rebind: std::collections::HashSet::new(),
+            files: HashMap::new(),
             ara_selection: HashMap::new(),
             ara_notes: HashMap::new(),
             ara_notes_hidden: std::collections::HashSet::new(),
@@ -1338,6 +1372,7 @@ impl Rack {
                                 fall_back = true;
                             } else {
                                 notices.push(format!("{name}: its editor did not open ({why})"));
+                                self.files.remove(&key);
                             }
                         }
                         Done::Closed(result) => {
@@ -1346,6 +1381,10 @@ impl Rack {
                             if let Err(why) = result {
                                 notices.push(format!("{name}: its editor did not close ({why})"));
                             }
+                        }
+                        Done::FileHanded(Ok(())) => {}
+                        Done::FileHanded(Err(why)) => {
+                            notices.push(format!("{name}: the preset was not loaded ({why})"));
                         }
                         Done::AraUpdated(Ok(())) | Done::AraExported(..) | Done::AraImported(..) => {}
                         Done::AraUpdated(Err(why)) => {
@@ -1381,7 +1420,7 @@ impl Rack {
                 Some(false) if self.instances.get(&key).is_some_and(|i| i.editor_open) => self.close_editor(key),
                 _ => Ok(()),
             };
-            if let Err(e) = result {
+            if let Err(e) = result.and_then(|()| self.hand_waiting(key)) {
                 notices.push(e.message);
             }
         }
@@ -1633,6 +1672,8 @@ impl Rack {
             self.sample_rate = sample_rate;
         }
         let mut devices = plugin_devices(project);
+        // A preset file waits only for a device that is still in the project.
+        self.files.retain(|key, _| devices.iter().any(|d| d.key == *key));
         let mut changed = self.rest_plugins(&mut devices, player);
         for device in &devices {
             let Some(instance) = self.instances.get_mut(&device.key) else { continue };
@@ -2083,6 +2124,7 @@ impl Rack {
     fn receive(&mut self, player: &mut Player, notices: &mut Vec<String>) -> bool {
         let mut changed = false;
         let mut reopen = Vec::new();
+        let mut running = Vec::new();
         while let Ok(started) = self.receiver.try_recv() {
             let Some(instance) = self.instances.get_mut(&started.key) else {
                 retire_started(started);
@@ -2146,8 +2188,10 @@ impl Rack {
                     if self.reopen_after_rebind.remove(&started.key) || wanted {
                         reopen.push(started.key);
                     }
+                    running.push(started.key);
                 }
                 Err(why) => {
+                    self.files.remove(&started.key);
                     notices.push(format!("{name} could not start: {why}"));
                     instance.status = PluginStatus::Failed(why);
                     self.ara_awaited.remove(&instance.spec);
@@ -2158,6 +2202,11 @@ impl Rack {
         for key in reopen {
             if let Err(e) = self.open_editor(key) {
                 notices.push(format!("the editor did not open again: {}", e.message));
+            }
+        }
+        for key in running {
+            if let Err(e) = self.hand_waiting(key) {
+                notices.push(e.message);
             }
         }
         changed
@@ -2554,6 +2603,50 @@ impl Rack {
     /// does not take the new one, and the error says so.
     pub fn load_state(&mut self, key: u64, state: SavedState) -> Result<(), CommandError> {
         self.running(key)?.load_state(state).map_err(|e| CommandError::new(e.to_string()))
+    }
+
+    /// Hands the preset file at `path`, one only the plug-in itself reads, to the plug-in device
+    /// `key` as a file dropped on its editor's window
+    /// (`docs/spec/plugin-hosting.md` › Presets only the plug-in reads). The editor opens for it;
+    /// a plug-in that is still starting or busy gets the file when it can. A plug-in that does
+    /// not take it is told of by [`Rack::sync`].
+    pub(crate) fn hand_file(&mut self, key: u64, path: PathBuf) -> Result<(), CommandError> {
+        self.files.insert(key, path);
+        self.hand_waiting(key)
+    }
+
+    /// [`Rack::hand_file`] for a plug-in that must be running already.
+    pub(crate) fn load_file(&mut self, key: u64, path: PathBuf) -> Result<(), CommandError> {
+        if !self.instances.get(&key).is_some_and(|i| i.status == PluginStatus::Running) {
+            self.running(key)?;
+        }
+        self.hand_file(key, path)
+    }
+
+    /// Takes the file waiting for plug-in device `key` one step on: opens the editor, or hands the
+    /// file to the open one. Nothing while the plug-in starts or its control half is out:
+    /// [`Rack::receive`] and [`Rack::take_returned`] ask again.
+    fn hand_waiting(&mut self, key: u64) -> Result<(), CommandError> {
+        if !self.files.contains_key(&key) {
+            return Ok(());
+        }
+        let Some(control) =
+            self.instances.get_mut(&key).filter(|i| i.status == PluginStatus::Running).and_then(|i| i.control.as_mut())
+        else {
+            return Ok(());
+        };
+        if !control.editor_open() {
+            match self.open_editor(key) {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(()),
+                Err(e) => {
+                    self.files.remove(&key);
+                    return Err(e);
+                }
+            }
+        }
+        let Some(path) = self.files.remove(&key) else { return Ok(()) };
+        self.lend(key, move |control| Done::FileHanded(control.drop_file(&path).map_err(|e| e.to_string())))
     }
 
     /// The range of parameter `id` of the plug-in device `key`: `None` when its parameters

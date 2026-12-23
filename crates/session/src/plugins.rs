@@ -135,6 +135,21 @@ static PLUGIN_COMMANDS: &[CommandSpec<Projects>] = &[
         policy: Policy { agents: Agents::NotWhenAttached(Agents::SETTINGS), ..Policy::DEFAULT },
     },
     CommandSpec {
+        id: "plugin.setPresetPlugin",
+        label: "Choose which installed plug-in a type of preset opens in when it is dropped on a track or added with device.add: one of those plugin.list gives in the type's choices; by default a VST3 comes before a VST2",
+        params: &[
+            param(
+                "type",
+                ParamType::Text,
+                "the type of preset, from the presets of plugin.list: vst2:<id> (.fxp and .fxb of that VST2 plug-in) or an extension",
+            ),
+            optional("plugin", ParamType::Text, "plug-in spec, id or name (without it: the default again)"),
+        ],
+        kind: CommandKind::on(crate::commands::Target::Plugins, crate::commands::Effect::Change),
+        run: set_preset_plugin,
+        policy: Policy { agents: Agents::NotWhenAttached(Agents::SETTINGS), ..Policy::DEFAULT },
+    },
+    CommandSpec {
         id: "plugin.check",
         label: "List a project's plug-in devices and the installed plug-in found for each: how it was found (same, declared, vst2-id, same-name, newer-version) and whether its saved settings are promised to carry over",
         params: &[optional("project", ParamType::Integer, "project id, from project.list (default the active one)")],
@@ -172,11 +187,13 @@ fn list(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> 
         hosting.keys().filter(|spec| !library.is_enabled(spec)).cloned().collect();
     // A mark names the product (vendor and name), so every format of it is owned.
     let marks: std::collections::HashSet<String> = library.owned_keys().into_iter().collect();
+    let presets = preset_choices(projects);
     let catalog = projects.library_mut().catalog();
     let plugins: Vec<Value> = catalog
         .plugins()
         .map(|p| {
             json!({
+                "presets": presets.get(&p.spec()).cloned().unwrap_or_default(),
                 "format": p.format(),
                 "id": p.id,
                 "spec": p.spec(),
@@ -278,6 +295,63 @@ fn set_folder_enabled(projects: &mut Projects, params: &Value) -> Result<Value, 
     let enabled = Args::new(params).bool("enabled")?;
     let changed = projects.library_mut().set_folder_enabled(folder_param(params)?, enabled)?;
     Ok(json!({ "changed": changed, "enabled": enabled }))
+}
+
+/// For each plug-in (by spec) that opens a type of preset another installed one opens too: those
+/// types, each with the files it is, the plug-in it opens in now and the ones to choose from.
+/// Plug-ins switched off are neither offered nor chosen.
+fn preset_choices(projects: &mut Projects) -> std::collections::HashMap<String, Vec<Value>> {
+    use suhina_plugins::matching::preset_types;
+    use suhina_plugins::preset_file::PresetType;
+    let env = projects.plugin_env();
+    // Each plug-in is looked at once; only the types several of them open are looked up.
+    let mut counted: std::collections::BTreeMap<String, (PresetType, usize)> = Default::default();
+    for kind in env.catalog.plugins().flat_map(preset_types) {
+        counted.entry(kind.key()).or_insert((kind, 0)).1 += 1;
+    }
+    let mut choices: std::collections::HashMap<String, Vec<Value>> = Default::default();
+    for (key, (kind, _)) in counted.into_iter().filter(|(_, (_, count))| *count > 1) {
+        let openers: Vec<String> = env.catalog.preset_openers(kind).into_iter().map(|p| p.spec()).collect();
+        if openers.len() < 2 {
+            continue;
+        }
+        let row = json!({
+            "type": key,
+            "files": kind.files(),
+            "plugin": env.preset_plugin(kind, false).map(|p| p.spec()),
+            "choices": openers,
+        });
+        for spec in openers {
+            choices.entry(spec).or_default().push(row.clone());
+        }
+    }
+    choices
+}
+
+fn set_preset_plugin(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
+    let args = Args::new(params);
+    let kind = args
+        .raw_str("type")
+        .and_then(suhina_plugins::preset_file::PresetType::parse)
+        .ok_or("type must be a type of preset as the presets of plugin.list give it: vst2:<id> or an extension")?;
+    let library = projects.library_mut();
+    let Some(name) = args.opt_text("plugin")? else {
+        library.set_preset_plugin(kind, None)?;
+        return Ok(json!({ "type": kind.key(), "plugin": null }));
+    };
+    let catalog = library.enabled_catalog();
+    let openers = catalog.preset_openers(kind);
+    let plugin = openers
+        .iter()
+        .find(|p| p.spec() == name)
+        .or_else(|| openers.iter().find(|p| p.id == name || p.name == name))
+        .ok_or_else(|| {
+            let names: Vec<String> = openers.iter().map(|p| p.spec()).collect();
+            format!("{name:?} does not open {} presets of this type; these do: {}", kind.files(), names.join(", "))
+        })?;
+    let spec = plugin.spec();
+    library.set_preset_plugin(kind, Some(&spec))?;
+    Ok(json!({ "type": kind.key(), "plugin": spec }))
 }
 
 /// The plug-ins a switch or a mark acts on: `plugin`, one name, id or spec, or `plugins`, a list

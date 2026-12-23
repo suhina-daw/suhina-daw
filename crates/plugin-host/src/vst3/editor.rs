@@ -199,11 +199,16 @@ impl Editor {
         self.resized = Some(got);
     }
 
-    /// Puts an embedded editor where the engine says.
+    pub(crate) fn window_id(&self) -> WindowId {
+        self.window.id()
+    }
+
+    /// Sets what the title bar of its window says.
     pub(crate) fn set_title(&self, title: &str) {
         window::set_title(self.window.id(), title);
     }
 
+    /// Puts an embedded editor where the engine says.
     pub(crate) fn place(&self, placement: window::Placement) {
         window::place(self.window.id(), placement);
     }

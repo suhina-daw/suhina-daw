@@ -692,11 +692,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.loadPreset",
-        label: "Load a preset file into a running plug-in device: a VST3 preset (.vstpreset) saved from that plug-in, or a VST2 program or bank (.fxp, .fxb); the plug-in keeps what it had when it does not take the file",
+        label: "Load a preset file into a running plug-in device: a VST3 preset (.vstpreset) saved from that plug-in, a VST2 program or bank (.fxp, .fxb), or one only the plug-in reads (.SerumPreset, on Windows), which is handed to its window; the plug-in keeps what it had when it does not take the file",
         params: &[
             DEVICE_TRACK,
             DEVICE,
-            param("path", ParamType::Path(PathKind::File), "the preset file: .vstpreset, .fxp or .fxb"),
+            param("path", ParamType::Path(PathKind::File), "the preset file: .vstpreset, .fxp, .fxb or .SerumPreset"),
         ],
         kind: CommandKind::on(crate::commands::Target::Plugin, crate::commands::Effect::Change),
         run: devices::load_preset,

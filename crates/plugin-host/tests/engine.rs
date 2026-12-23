@@ -1039,7 +1039,7 @@ fn plug_ins_sharing_a_process_render_the_same_as_each_in_its_own() {
     let devices = vec![plugin_device("gain"), plugin_device("clap"), plugin_device("gain"), plugin_device("clap")];
     let p = project(2.0, true, devices);
     let render = |group: suhina_session::ProcessGroup| {
-        let env = PluginEnv { catalog: catalog(), host: host(), group };
+        let env = PluginEnv { group, ..PluginEnv::new(catalog(), host()) };
         let started = suhina_session::start_offline(&p, &AudioPool::new(), &env, SR);
         assert_eq!(started.running(), 4, "{:?}", started.notices);
         let processes = started.process_ids();

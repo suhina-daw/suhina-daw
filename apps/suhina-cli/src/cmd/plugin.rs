@@ -14,7 +14,7 @@ pub(crate) fn plugin(args: &[String]) -> Result<(), String> {
        suhina-cli plugin run-device <project.als> <device> (<in-audio> | -) <out.wav> [--tail <seconds>]
                                      [--from <bar>] [--seconds <seconds>]
        suhina-cli plugin (params <plug-in> | params-device <project.als> <device>)
-       suhina-cli plugin (edit <plug-in> | edit-device <project.als> <device>) [--save <file>]
+       suhina-cli plugin (edit <plug-in> [--drop <file>] | edit-device <project.als> <device>) [--save <file>]
 
 {USAGE}"
         )
@@ -232,6 +232,10 @@ pub(crate) fn plugins(args: &[String]) -> Result<(), String> {
         ["remove-folder", folder] => ("plugin.removeFolder", serde_json::json!({ "folder": folder })),
         ["set-hosting", plugin, hosting] => {
             ("plugin.setHosting", serde_json::json!({ "plugin": plugin, "hosting": hosting }))
+        }
+        ["preset-plugin", kind] => ("plugin.setPresetPlugin", serde_json::json!({ "type": kind })),
+        ["preset-plugin", kind, plugin] => {
+            ("plugin.setPresetPlugin", serde_json::json!({ "type": kind, "plugin": plugin }))
         }
         _ => {
             return Err(format!(
@@ -462,7 +466,10 @@ fn edit_device<'a>(
     env: std::sync::Arc<suhina_session::PluginEnv>,
     words: impl Iterator<Item = &'a str>,
 ) -> Result<(), String> {
-    let (save, close_after) = edit_options(words)?;
+    let EditOptions { save, close_after, drop } = edit_options(words)?;
+    if drop.is_some() {
+        return Err("--drop goes with plugin edit".into());
+    }
     let mut hosted = Hosted::start(device, env)?;
     let opened = hosted.execute("device.openEditor")?;
     match (
@@ -539,14 +546,15 @@ fn render_device(
 
 /// Starts the plug-in `spec` with `state`, opens its editor and waits until its window is
 /// closed (or `--close-after` seconds pass); with `--save <file>`, writes the state it has then
-/// (a VST3 controller's own state next to it, in `<file>.controller`).
+/// (a VST3 controller's own state next to it, in `<file>.controller`); `--drop <file>` hands the
+/// open window a preset file only the plug-in reads.
 pub(crate) fn edit_plugin<'a>(
     library: &suhina_plugins::library::Library,
     spec: String,
     state: Option<suhina_plugins::SavedState>,
     words: impl Iterator<Item = &'a str>,
 ) -> Result<(), String> {
-    let (save, close_after) = edit_options(words)?;
+    let EditOptions { save, close_after, drop } = edit_options(words)?;
     let launch = suhina_plugins::Launch {
         host: library.host().to_path_buf(),
         plugin: spec,
@@ -565,6 +573,11 @@ pub(crate) fn edit_plugin<'a>(
     }
     let (width, height) = plugin.open_editor().map_err(|e| e.to_string())?;
     eprintln!("editor open ({width} × {height}); close its window to finish");
+    if let Some(file) = drop {
+        let path = std::path::absolute(&file).map_err(|e| format!("{file}: {e}"))?;
+        plugin.drop_file(&path).map_err(|e| format!("{file}: {e}"))?;
+        eprintln!("handed {file} to the plug-in's window");
+    }
     let started = std::time::Instant::now();
     while plugin.editor_open() {
         if plugin.health() != suhina_plugins::Health::Running {
@@ -583,27 +596,35 @@ pub(crate) fn edit_plugin<'a>(
     Ok(())
 }
 
-/// `edit`'s and `edit-device`'s options: `--save <file>` and `--close-after <seconds>`.
-fn edit_options<'a>(
-    mut words: impl Iterator<Item = &'a str>,
-) -> Result<(Option<String>, Option<std::time::Duration>), String> {
-    let mut save: Option<String> = None;
-    let mut close_after: Option<std::time::Duration> = None;
+/// What `edit` and `edit-device` are told besides the plug-in.
+#[derive(Default)]
+struct EditOptions {
+    save: Option<String>,
+    close_after: Option<std::time::Duration>,
+    /// `edit` only.
+    drop: Option<String>,
+}
+
+/// `edit`'s and `edit-device`'s options: `--save <file>`, `--close-after <seconds>` and
+/// `--drop <file>`.
+fn edit_options<'a>(mut words: impl Iterator<Item = &'a str>) -> Result<EditOptions, String> {
+    let mut options = EditOptions::default();
     while let Some(word) = words.next() {
         match word {
-            "--save" => save = Some(words.next().ok_or("--save needs a file")?.to_string()),
+            "--save" => options.save = Some(words.next().ok_or("--save needs a file")?.to_string()),
+            "--drop" => options.drop = Some(words.next().ok_or("--drop needs a file")?.to_string()),
             "--close-after" => {
                 let seconds = words
                     .next()
                     .and_then(|s| s.parse::<f64>().ok())
                     .filter(|s| s.is_finite() && (0.0..=86_400.0).contains(s))
                     .ok_or("--close-after needs seconds")?;
-                close_after = Some(std::time::Duration::from_secs_f64(seconds));
+                options.close_after = Some(std::time::Duration::from_secs_f64(seconds));
             }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    Ok((save, close_after))
+    Ok(options)
 }
 
 /// Writes a plug-in's state to `file` (a VST3 controller's own state next to it, in

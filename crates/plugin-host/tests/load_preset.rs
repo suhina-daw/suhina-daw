@@ -29,10 +29,15 @@ const PATIENT: Duration = Duration::from_secs(20);
 
 /// A catalog with the host's VST3 test plug-in (a gain) under [`CLASS_ID`].
 fn env() -> Arc<PluginEnv> {
+    env_with(CLASS_ID)
+}
+
+/// [`env`] with the test plug-in under the class id `id`.
+fn env_with(id: &str) -> Arc<PluginEnv> {
     let path = PathBuf::from("test:vst3");
     let info = PluginInfo {
         path: path.clone(),
-        id: CLASS_ID.into(),
+        id: id.into(),
         name: "Test vst3".into(),
         vendor: "Suhina".into(),
         version: "1".into(),
@@ -167,4 +172,47 @@ fn a_preset_file_adds_its_plug_in_starting_on_the_preset() {
     for path in [own, foreign] {
         let _gone = std::fs::remove_file(path);
     }
+}
+
+/// A preset only its plug-in reads: one `device.add` adds the plug-in, opens its window as soon as
+/// it runs and hands the file to it. The test plug-in's window takes no files, which is told. On
+/// the systems where no file can be handed over the command says so and adds nothing.
+#[test]
+fn a_preset_only_the_plug_in_reads_opens_its_window_and_is_handed_to_it() {
+    let project = suhina_session::blank_project();
+    let mut renderer = Renderer::stopped(&project, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    let mut session = Session::new(project);
+    session.attach_player(Player::new(renderer.controller(), None));
+    let own = &suhina_plugins::preset_file::OWN[0];
+    let preset = file(&format!("lead.{}", own.extension), b"only the plug-in reads this");
+    let add = json!({ "track": 1, "preset": preset.display().to_string() });
+
+    if !suhina_plugins::preset_file::HANDS_FILES {
+        session.rack_mut().set_env(env_with(own.vst3));
+        let refused = session.execute("device.add", &add).unwrap_err();
+        assert!(refused.message().contains("Windows only"), "{}", refused.message());
+        assert!(suhina_engine::plugin_devices(session.project()).is_empty());
+        let _gone = std::fs::remove_file(preset);
+        return;
+    }
+    session.rack_mut().set_env(env());
+    let refused = session.execute("device.add", &add).unwrap_err();
+    assert!(refused.message().contains("not installed"), "{}", refused.message());
+
+    session.rack_mut().set_env(env_with(own.vst3));
+    let added = session.execute("device.add", &add).unwrap();
+    assert_eq!(added["format"], "vst3");
+    let mut told = Vec::new();
+    let mut block = vec![0.0f32; 256 * 2];
+    let deadline = Instant::now() + PATIENT;
+    while !told.iter().any(|notice: &String| notice.contains("the preset was not loaded")) {
+        assert!(Instant::now() < deadline, "the window is never offered the file: {told:?}");
+        told.extend(session.sync_plugins());
+        renderer.process(&mut block);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(told.iter().any(|notice| notice.contains("takes no dropped files")), "{told:?}");
+    let shown = session.execute("device.plugin", &json!({ "track": 1, "device": 0 })).unwrap();
+    assert_eq!((&shown["status"], &shown["editor_open"]), (&json!("running"), &json!(true)), "{shown}");
+    let _gone = std::fs::remove_file(preset);
 }

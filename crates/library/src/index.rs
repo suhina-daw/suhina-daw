@@ -20,9 +20,10 @@ pub const MAX_DEPTH: usize = 32;
 pub const MAX_NAME: usize = 1024;
 /// Largest index file read back.
 const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
-/// Version 3 lists plug-ins' preset files (`.fxp`, `.fxb`, `.vstpreset`): an index of an earlier
-/// version lacks them, so it is not read and its folder is scanned again.
-const HEADER: &str = "suhina-library-index 3";
+/// Version 3 lists plug-ins' preset files (`.fxp`, `.fxb`, `.vstpreset`), version 4 also the ones
+/// only their plug-in reads (`.SerumPreset`): an index of an earlier version lacks them, so it is
+/// not read and its folder is scanned again.
+const HEADER: &str = "suhina-library-index 4";
 
 /// Which of a folder's files its index lists: what the person keeps the folder for
 /// (`docs/spec/browser.md` › Places). A folder of presets often holds audio of its plug-in's

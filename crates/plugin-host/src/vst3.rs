@@ -1379,6 +1379,11 @@ impl Vst3Plugin {
         }
     }
 
+    /// The window the open editor is in.
+    pub(crate) fn editor_window(&self) -> Option<crate::window::WindowId> {
+        self.editor.as_ref().map(|editor| editor.window_id())
+    }
+
     pub(crate) fn close_editor(&mut self) {
         if let Some(editor) = self.editor.take() {
             editor.close();

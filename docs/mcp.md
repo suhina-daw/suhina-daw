@@ -636,7 +636,7 @@ suhina-cli mcp --attach
   operations and exports still gathering state; it does not cancel a render already started.
 - **Settings.** Commands that change the app's settings or the person's library rather than a
   project are refused: `audio.setOutput`, `audio.setTrackInput`, `output.setCuePair`, `output.setCueVolume`,
-  `midi.setInput`, `plugin.setHosting`, `library.setPluginsView`, `library.pin`, `library.unpin`,
+  `midi.setInput`, `plugin.setHosting`, `plugin.setPresetPlugin`, `library.setPluginsView`, `library.pin`, `library.unpin`,
   `library.tag`, `library.setTag`, `library.removeTag`, `soundmap.setKind`, and
   `project.autosave` with `interval` or `cleanUp`. Transport commands play on the window's output.
 - **Plug-ins.** `plugin.setEnabled`, `plugin.setOwned` and `plugin.setFolderEnabled` change the

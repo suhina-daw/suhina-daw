@@ -1,6 +1,6 @@
 ---
 description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats including Audio Units, VST2 projects, scanning, editors, the generated parameter panel and its Configure dialog, plug-ins in groups, latency, output changes and stopping instruments
-read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
+read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3, preset file, fxp, SerumPreset, drop a preset
 type: spec
 status: current
 last_verified: 2026-12-22
@@ -408,8 +408,10 @@ state. Which files a device reads follows its format:
 |---|---|---|
 | VST3 | `.vstpreset` | the file's component state, and its controller state when it has one |
 | VST3 | a VST2 bank (`.fxb`) | the bank, as a VST3 that stands in for a VST2 plug-in reads it (*Handing over the state*) |
+| VST3 | a VST2 program (`.fxp`) | a program's chunk as a bank of that one program, with the plug-in's id and version kept; a program of values as it is |
 | VST2 | a program (`.fxp`) or a bank (`.fxb`) | the file as it is |
 | CLAP | | refused: CLAP has no preset file Suhina reads yet |
+| any | one only the plug-in reads (`.SerumPreset`) | the file itself, to the editor's window (*Presets only the plug-in reads*, below) |
 
 - **A `.vstpreset` file** is the VST3 SDK's preset file (`vstpresetfile.h`, MIT), little-endian:
   `VST3`, the format version, the plug-in's class id as 32 ASCII hex digits, the offset of the
@@ -423,11 +425,16 @@ state. Which files a device reads follows its format:
 - **Limits:** a file of at most 64 MiB; the device must be running (one that is loading, crashed
   or missing is refused with that reason); a frozen track's devices are not changed.
 - **As a new device.** `device.add` and `track.add` take such a file as their `preset`: they
-  add the installed plug-in the file was saved from (the same format and id, as `plugin.list`
-  gives it) with the file's state as the state it starts on, in one undo step; an instrument
-  replaces the track's instrument, as `device.addPlugin` does. Dragging the file from the
-  browser to a track does this. A preset of a plug-in that is not installed is refused with
-  its format and id.
+  add the installed plug-in the file is for with the file's state as the state it starts on, in
+  one undo step; an instrument replaces the track's instrument, as `device.addPlugin` does.
+  Dragging the file from the browser or the system's file manager to a track does this. A preset
+  of a plug-in that is not installed is refused with its format and id.
+- **Which plug-in opens it.** A `.vstpreset` opens in the VST3 with its class id. A VST2 program
+  or bank opens in a VST3 that stands in for that VST2 plug-in (it names the id in
+  `IPluginCompatibility`, or its class id is derived from it) and, where there is none, in the
+  VST2 itself; a program of plain parameter values goes to the VST2 first, since its numbers
+  follow that plug-in's own parameter list. When more than one installed plug-in opens a type,
+  the person chooses ([plug-in manager](plugin-manager.md) › Which plug-in opens a preset).
 - **Loading is not an undo step.** The plug-in's state changes as it does when the person turns a knob in
   its editor: the project becomes unsaved, and the state is saved with the project.
 - **Finding the files** is the browser's job: `.fxp`, `.fxb` and `.vstpreset` files in a folder
@@ -435,8 +442,37 @@ state. Which files a device reads follows its format:
   from a file's first 48 bytes which plug-in it was saved from, as the id `plugin.list` gives.
   Over MCP `path` must be inside the server's read roots ([`mcp.md`](../mcp.md)).
 - **Not built:** dropping a file onto a plug-in's device to load it there, choosing one
-  program of a bank, listing a plug-in's own preset browser (no format lets a host read it), a
-  plug-in's own preset formats, CLAP's preset-load extension, saving a preset file.
+  program of a bank, listing a plug-in's own preset browser (no format lets a host read it),
+  CLAP's preset-load extension, saving a preset file.
+
+#### Presets only the plug-in reads
+
+Some plug-ins keep presets in a file format of their own. Suhina does not read, convert or
+describe such a file: it knows the extension and which plug-in it belongs to
+(`suhina_plugins::preset_file::OWN`; `.SerumPreset` for Serum 2), and hands the file to that
+plug-in, which loads it as it does when the person drags the file onto its window.
+
+- **One step for the person.** `device.add` or `track.add` with the file as `preset`, which is
+  what a drop on a track runs, adds the plug-in; as soon as it runs its editor opens and the file
+  is handed over. `device.loadPreset` does the same for a running device, opening its editor when
+  it is closed. The file waits in the rack by device (`Rack::hand_file`) and is forgotten when the
+  device is removed, or the plug-in or its editor does not start.
+- **How it is handed over** (`drop_file`, [protocol](plugin-protocol.md) version 24;
+  `crates/plugin-host/src/window/file_drop.rs`). In the plug-in's own process the host finds the
+  OLE drop target the view registered for its window, or for a window inside it, and calls it as
+  a drag from the file manager does: `DragEnter` and `DragOver` with the shell's data object for
+  the file, at the window's middle and then near its top, and `Drop` when the view answers that it
+  takes it. The pointer is not moved and no other window is involved. A refused file ends with
+  `DragLeave`.
+- **Windows only.** Windows has no documented call that returns a window's drop target; the host
+  reads the window property OLE keeps it in (`OleDropTargetInterface`). Should that change, the
+  plug-in is reported as taking no files and nothing else is affected. Elsewhere the commands say
+  that the file is loaded in the plug-in's own window.
+- **What is reported.** A window that takes no files, or not this one, is told in the status line;
+  the plug-in stays on the track as it was. After a drop the plug-in reads the file on its own, and
+  its new state is saved with the project like a change made in its editor. Suhina cannot see
+  whether the plug-in could read the file.
+- **`library.info`** gives such a file `format: "own"` with the plug-in's class id and name.
 
 ## Formats
 
