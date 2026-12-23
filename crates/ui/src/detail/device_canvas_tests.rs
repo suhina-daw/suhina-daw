@@ -389,6 +389,7 @@ fn sample_waveform_draws_a_line_for_each_active_voice() {
             Rect::from_min_size(Pos2::ZERO, Vec2::new(550., 180.)),
             &[],
             TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
             0,
             &[],
             serde_json::json!(0),
@@ -1892,6 +1893,7 @@ fn unknown_tempo_has_a_time_grid_under_its_times_whatever_the_grid() {
                 Rect::from_min_size(Pos2::ZERO, Vec2::new(832., 110.)),
                 &parameters,
                 TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
                 0,
                 &[],
                 serde_json::json!(0),
@@ -4117,4 +4119,95 @@ fn envelope_edits_and_resets_keep_the_selected_nested_device_path() {
         assert_eq!(param(&session, 37, param_id), None, "{param_id}: undo takes back the drag");
         assert_eq!(param(&session, 40, param_id), None);
     }
+}
+
+/// A Sampler waveform marker whose parameter a macro maps: the drag sends nothing, the marker
+/// has no own edit, and its right-click offers Unmap from the macro.
+#[test]
+fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let parameter =
+        |id: &str, value: f64| GraphParameter::new(&suhina_device_sdk::Parameter::new(id, id, (0., 1.), 0.), value);
+    let parameters =
+        vec![parameter("start", 0.5), parameter("end", 0.6), parameter("mode", 0.), parameter("playback", 0.)];
+    let canvas = Arc::new(DeviceUi {
+        size: [200., 80.],
+        controls: vec![CustomControl {
+            id: "sample".into(),
+            name: "Sample".into(),
+            tooltip: String::new(),
+            bounds: [0., 0., 200., 80.],
+            widget: Some(Widget::SampleWaveform),
+            gesture: UiGesture::Position,
+            visible_when: None,
+            x: None,
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "start".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 2,
+            name: "Macro 2".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 220.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(200., 80.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    // Start is at 0.5 in the 200 px control: the waveform field is inset 6 px each side, so its
+    // marker sits at x = 6 + 0.5 * 188, near the top of the field.
+    let centre = Pos2::new(100., 10.);
+    harness.hover_at(centre);
+    harness.run();
+    harness.drag_at(centre);
+    harness.run();
+    harness.hover_at(centre + Vec2::new(18., 0.));
+    harness.run();
+    harness.drop_at(centre + Vec2::new(18., 0.));
+    harness.run();
+    assert!(
+        !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "start"),
+        "a mapped marker drag sends nothing: {:?}",
+        harness.state()
+    );
+    harness.state_mut().clear();
+    harness.hover_at(centre);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: centre,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.run();
+    }
+    harness.run();
+    harness.get_by_label("Unmap from Macro 2").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1, "{:?}", harness.state());
+    assert_eq!(unmap[0].params["param"], "start");
 }

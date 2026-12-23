@@ -56,7 +56,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[TRACK, GROUP, MACRO, TARGET, MAPPED_PARAM],
         kind: CommandKind::EDIT,
         run: crate::macros::unmap,
-        policy: Policy::DEFAULT,
+        policy: Policy::UNHEARD,
     },
     CommandSpec {
         id: "macro.list",

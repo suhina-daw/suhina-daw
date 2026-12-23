@@ -27,6 +27,39 @@ pub(crate) fn macro_number(param: &str) -> Option<usize> {
     (1..=MACROS).contains(&n).then_some(n)
 }
 
+/// The device paths inside the group at `group` that macros `numbers` (1 … 8) can change: each
+/// mapped target, and for a mapping to a nested group's own macro, its mapped targets in turn.
+/// The group itself is left out: its own values are kept with it. Used by the light path of a
+/// drag to keep and restore only what a macro edit can touch (`devices::values_of`).
+pub(crate) fn touched_paths(devices: &[Device], group: &[usize], numbers: &[usize]) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut seen: Vec<(Vec<usize>, usize)> = Vec::new();
+    let mut queue: Vec<(Vec<usize>, usize)> = numbers.iter().map(|&number| (group.to_vec(), number)).collect();
+    while let Some((at, number)) = queue.pop() {
+        if seen.iter().any(|(path, n)| *path == at && *n == number) {
+            continue;
+        }
+        seen.push((at.clone(), number));
+        let Some(holder) = device_at(devices, &at).and_then(Device::as_group) else { continue };
+        let Some(macro_) = holder.macros.get(number.saturating_sub(1)) else { continue };
+        for mapping in &macro_.mappings {
+            let Some(relative) = holder.mapped_path(mapping.device) else { continue };
+            let mut path = at.clone();
+            path.extend(relative.iter().map(|&i| i as usize));
+            if !out.contains(&path) {
+                out.push(path.clone());
+            }
+            if device_at(devices, &path).is_some_and(|d| matches!(d.kind, DeviceKind::Group(_)))
+                && let Some(deeper) = macro_number(&mapping.param)
+                && suhina_engine::group_param_index(&mapping.param).is_some()
+            {
+                queue.push((path, deeper));
+            }
+        }
+    }
+    out
+}
+
 /// Whether two parameter ids of one device name the same parameter: the same text, or for a
 /// plug-in (`plugin`) the same number written two ways (`"7"`, `"07"`). A `.sd` device may name two
 /// parameters `"7"` and `"07"`, so its ids compare as text.

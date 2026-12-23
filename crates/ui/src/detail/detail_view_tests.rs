@@ -3159,6 +3159,32 @@ fn a_parameter_s_menu_maps_it_to_a_macro_and_unmaps_it() {
     assert_eq!(unmap[0].params["param"], "drive");
 }
 
+/// A plug-in parameter's id is a number: a project mapping stored as "07" matches the control
+/// whose id is "7", as the model and session already treat them as one parameter.
+#[test]
+fn a_plugin_mapping_with_a_noncanonical_id_matches_its_parameter() {
+    use suhina_engine::model::{Branch, Channel, ChannelId, DeviceGroup, MacroMapping, MappedDevice, Track};
+    let mut project = Project::default();
+    project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+    let branch =
+        Branch { devices: vec![Device::new("Plug", DeviceKind::Clap { id: "test:plug".into() })], ..Branch::new("B") };
+    let mut group = DeviceGroup::with_branches(vec![branch]);
+    group.macros[0].mappings.push(MacroMapping {
+        device: MappedDevice::Nth(0),
+        param: "07".into(),
+        min: 0.0,
+        max: 1.0,
+    });
+    let mut channel = Channel::new(ChannelId(1), "T");
+    channel.devices = vec![Device::group("G", group)];
+    project.channels.push(channel);
+    assert!(project.assign_ids().is_ok());
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!("the track's devices") };
+    let inner = &chain.devices[0].group.as_ref().unwrap().branches[0].devices[0];
+    let mapped = inner.macros.mapping("7").expect("the plug-in control's parameter id finds its mapping");
+    assert_eq!(mapped.param, "7");
+}
+
 /// A nested group's Mix that an outer macro maps follows that macro: its drag sends nothing and
 /// its right-click unmaps it.
 #[test]

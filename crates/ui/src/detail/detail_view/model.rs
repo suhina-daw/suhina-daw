@@ -1330,8 +1330,26 @@ fn give_macro_targets(boxed: &mut GroupBox, group: &suhina_engine::model::Device
             let mut at = path.to_vec();
             at.extend(relative.iter().map(|&i| i as usize));
             let Some(device) = boxed.branches.iter_mut().find_map(|b| find(&mut b.devices, &at)) else { continue };
+            // A plug-in parameter id is a number, so its canonical text is what its controls
+            // name: the session and the model treat "7" and "07" as the same parameter.
+            let plugin = group.device_at(&relative).is_some_and(|d| {
+                matches!(
+                    d.kind,
+                    DeviceKind::Clap { .. }
+                        | DeviceKind::Vst3 { .. }
+                        | DeviceKind::Vst2 { .. }
+                        | DeviceKind::Au { .. }
+                        | DeviceKind::Au3 { .. }
+                        | DeviceKind::Faust { .. }
+                )
+            });
+            let param = if plugin {
+                suhina_engine::param_id(&mapping.param).map_or_else(|| mapping.param.clone(), |id| id.to_string())
+            } else {
+                mapping.param.clone()
+            };
             device.macros.mapped.push(Mapped {
-                param: mapping.param.clone(),
+                param,
                 group: here.clone(),
                 target: relative.iter().map(ToString::to_string).collect::<Vec<_>>().join("/"),
                 number: m + 1,

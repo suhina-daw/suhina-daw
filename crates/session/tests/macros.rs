@@ -305,6 +305,44 @@ fn the_randomizer_leaves_a_mapped_parameter_to_its_macro() {
 }
 
 #[test]
+fn a_failed_macro_drag_call_restores_the_group_s_inner_devices() {
+    let mut s = session();
+    run(&mut s, "macro.map", json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "drive" }))
+        .unwrap();
+    let before_drag = s.project().clone();
+    // The drag's first call opens the step; a later call takes the light path.
+    run(
+        &mut s,
+        "device.setParam",
+        json!({ "track": 1, "device": 0, "param": "macro.1", "value": 0.5, "gesture": "macro-drag" }),
+    )
+    .unwrap();
+    let dragged = s.project().clone();
+    assert_eq!(value(&s, &[0, 0, 0], "drive"), Some(at_travel("overdrive", "drive", 0.5)));
+    // The later call moves the macro and its mapped drive, then fails on a missing parameter:
+    // the light path restores both the macro and the device inside the group.
+    let error = run(
+        &mut s,
+        "device.setParams",
+        json!({
+            "track": 1, "device": 0, "ids": ["macro.1", "missing"], "values": [1.0, 0.0],
+            "gesture": "macro-drag"
+        }),
+    );
+    assert!(error.is_err());
+    assert_eq!(s.project(), &dragged);
+    run(&mut s, "history.endGesture", json!({ "gesture": "macro-drag" })).unwrap();
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(s.project(), &before_drag);
+}
+
+#[test]
+fn unmapping_a_macro_changes_nothing_the_engine_plays() {
+    let spec = suhina_session::commands().iter().find(|c| c.id == "macro.unmap").unwrap();
+    assert!(!spec.policy.heard, "unmapping changes only the mapping table");
+}
+
+#[test]
 fn unmapping_undoes_and_every_macro_edit_redoes() {
     let mut s = session();
     let map = json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "drive" });

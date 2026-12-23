@@ -3239,36 +3239,64 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
 pub const VALUE_EDITS: [&str; 2] = ["device.setParam", "device.setParams"];
 
 /// What a [`VALUE_EDITS`] call may change: the named device's parameter values and its
-/// automation lanes, and for a device group the devices inside it, whose parameters its macros
-/// set.
-pub(crate) type DeviceValues = (Vec<DeviceParam>, Vec<AutomationLane>, Option<DeviceKind>);
+/// automation lanes, and for a group macro the parameter values and automation lanes of the
+/// devices its mappings touch, by path.
+#[derive(Debug, PartialEq)]
+pub(crate) struct DeviceValues {
+    params: Vec<DeviceParam>,
+    lanes: Vec<AutomationLane>,
+    inside: Vec<(Vec<usize>, Vec<DeviceParam>, Vec<AutomationLane>)>,
+}
 
-/// The parameter values and automation lanes of the device `params` names, and what a group
-/// holds.
+/// The parameter values and automation lanes of the device `params` names, and of the devices
+/// inside it that a group macro it sets can change.
 pub(crate) fn values_of(session: &mut Session, params: &Value) -> Result<DeviceValues, CommandError> {
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
     // Only a group macro can change parameters of the devices inside it; a group's own Mix,
-    // Gain or other parameter needs only its own values kept.
-    let touches_macro = matches!(device.kind, DeviceKind::Group(_))
-        && (Args::new(params).raw_str("param").and_then(crate::macros::macro_number).is_some()
-            || Args::new(params).value("ids").and_then(Value::as_array).is_some_and(|ids| {
-                ids.iter().filter_map(Value::as_str).any(|id| crate::macros::macro_number(id).is_some())
-            }));
-    let inside = touches_macro.then(|| device.kind.clone());
-    Ok((device.params.clone(), device.automation.clone(), inside))
+    // Gain or other parameter needs only its own values kept. A macro edit touches just the
+    // devices its mappings reach, not the whole group: keeping those keeps a drag's later calls
+    // light on a large group.
+    let mut numbers = Vec::new();
+    if matches!(device.kind, DeviceKind::Group(_)) {
+        if let Some(number) = Args::new(params).raw_str("param").and_then(crate::macros::macro_number) {
+            numbers.push(number);
+        }
+        if let Some(ids) = Args::new(params).value("ids").and_then(Value::as_array) {
+            for number in ids.iter().filter_map(Value::as_str).filter_map(crate::macros::macro_number) {
+                if !numbers.contains(&number) {
+                    numbers.push(number);
+                }
+            }
+        }
+    }
+    let inside = if numbers.is_empty() {
+        Vec::new()
+    } else {
+        crate::macros::touched_paths(&channel.devices, &path, &numbers)
+            .into_iter()
+            .filter_map(|at| {
+                let device = device_at(&channel.devices, &at)?;
+                Some((at, device.params.clone(), device.automation.clone()))
+            })
+            .collect()
+    };
+    Ok(DeviceValues { params: device.params.clone(), lanes: device.automation.clone(), inside })
 }
 
 /// Puts back what [`values_of`] kept, after a call that failed part of the way.
-pub(crate) fn restore_values(session: &mut Session, params: &Value, (values, lanes, inside): DeviceValues) {
+pub(crate) fn restore_values(session: &mut Session, params: &Value, kept: DeviceValues) {
     let Ok(channel) = device_channel(session, params) else { return };
     let Ok(path) = device_path(&channel.devices, params, "device") else { return };
     if let Some(device) = device_at_mut(&mut channel.devices, &path) {
-        device.params = values;
-        device.automation = lanes;
-        if let Some(kind) = inside {
-            device.kind = kind;
+        device.params = kept.params;
+        device.automation = kept.lanes;
+    }
+    for (at, params, lanes) in kept.inside {
+        if let Some(device) = device_at_mut(&mut channel.devices, &at) {
+            device.params = params;
+            device.automation = lanes;
         }
     }
 }
@@ -3598,12 +3626,13 @@ pub(crate) struct MacroRestore {
 }
 
 /// The edits of `edits` that moved a parameter a device group's macro maps away from the value
-/// the macro gave it (`docs/spec/device-groups.md` › Macros). A value within the parameter's
-/// step of the macro's is the plug-in's own rounding of it, and a switch or a list of choices
-/// plays the step it rounds to, so neither is one. `restored` holds the moves sent back before,
-/// as (plug-in, parameter, reported value, macro's value): the same move again is kept with
-/// `send` false, so the record lasts while the plug-in keeps that value and a new value, a moved
-/// macro or a removed mapping ends it.
+/// the macro gave it (`docs/spec/device-groups.md` › Macros). A switch or a list of choices
+/// plays the step it rounds to, so a move in the editor is not one. A stepped knob's value is
+/// already rounded to its nearest step when the macro sets it, so a reported neighbour step is
+/// a move too; only the floating-point rounding of the stored value is not. `restored` holds the
+/// moves sent back before, as (plug-in, parameter, reported value, macro's value): the same move
+/// again is kept with `send` false, so the record lasts while the plug-in keeps that value and a
+/// new value, a moved macro or a removed mapping ends it.
 pub(crate) fn macro_restores(
     project: &Project,
     edits: &[(u64, u32, f64)],
@@ -3623,12 +3652,10 @@ pub(crate) fn macro_restores(
         let Some(stored) = device.params.iter().rev().find(|p| param_id(&p.id) == Some(*id)).map(|p| p.value) else {
             continue;
         };
-        let step = match echo_of(stepped, *key, *id) {
-            Some(Echo::Holds) => continue,
-            Some(Echo::Step(step)) if step.is_finite() && step > 0.0 => step,
-            _ => 0.0,
-        };
-        if (stored - value).abs() <= 1e-6f64.max(stored.abs() * 1e-4).max(step) {
+        if matches!(echo_of(stepped, *key, *id), Some(Echo::Holds)) {
+            continue;
+        }
+        if (stored - value).abs() <= 1e-6f64.max(stored.abs() * 1e-4) {
             continue;
         }
         let send = !restored.iter().any(|&(k, i, v, s)| k == *key && i == *id && v == *value && s == stored);

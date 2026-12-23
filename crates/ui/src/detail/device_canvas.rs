@@ -344,6 +344,7 @@ fn sample_waveform(
     bounds: Rect,
     parameters: &[GraphParameter],
     track: TrackId,
+    at: &crate::detail::detail_view::DeviceAt,
     device: usize,
     path: &[usize],
     address: serde_json::Value,
@@ -352,6 +353,7 @@ fn sample_waveform(
     style: Option<&crate::kit::element::Computed>,
 ) {
     let sample_marker_color = || color(styled_palette(widget_palette(), style).accent);
+    let targets = crate::detail::macro_map::of(ui.ctx(), track, at);
     let visible = bounds.intersect(ui.clip_rect());
     if visible.is_positive() {
         // MIDI can start a voice while the transport and read head are idle.
@@ -1047,6 +1049,14 @@ fn sample_waveform(
             .interact(marker, ui.scope_id().with(("sample-marker", track.0, device, id)), egui::Sense::click_and_drag())
             .on_hover_text(format!("Drag {}", id.replace('_', " ")))
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if let Some(p) = parameters.iter().find(|p| p.id == id)
+            && let Some(targets) = &targets
+        {
+            crate::detail::macro_map::menu(&response, track, targets, &[(&p.id, &p.name)], actions);
+            if targets.mapping(&p.id).is_some() {
+                crate::detail::macro_map::mark(&painter, marker, crate::detail::device_canvas::colors().accent);
+            }
+        }
         if response.double_clicked() {
             if let Some(p) = parameters.iter().find(|p| p.id == id) {
                 actions.push(Action::new(
@@ -3178,6 +3188,7 @@ pub(crate) fn show(
                 bounds,
                 parameters,
                 track,
+                at,
                 device,
                 &at.0,
                 at.value(),

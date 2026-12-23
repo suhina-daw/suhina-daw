@@ -442,9 +442,19 @@ fn an_editor_move_of_a_mapped_parameter_keeps_the_macro_s_value() {
     // A moved macro, or another reported value, is sent back again.
     assert!(macro_restores(&project, &[(key, 0, 0.9)], &[], &[(key, 0, 0.9, 0.5)])[0].send);
     assert!(macro_restores(&project, &[(key, 0, 0.8)], &[], &restored)[0].send);
-    // The macro's own value echoed back, or rounded within the parameter's step, is not a move.
+    // The macro's own value echoed back is not a move.
     assert!(macro_restores(&project, &[(key, 0, 0.25)], &[], &[]).is_empty());
-    assert!(macro_restores(&project, &[(key, 0, 0.3)], &[(key, 0, Echo::Step(0.1))], &[]).is_empty());
+    // A stepped knob's stored value is already rounded to its step: a reported neighbour step
+    // is a move and goes back, while the stored value with floating-point noise is not.
+    let mut stepped = mapped_project();
+    if let Some(plugin) = suhina_model::device_at_mut(&mut stepped.channels[0].devices, &[0, 0, 0]) {
+        plugin.params.iter_mut().find(|p| p.id == "0").unwrap().value = 0.3;
+    }
+    let step = [(key, 0, Echo::Step(0.1))];
+    let moved = macro_restores(&stepped, &[(key, 0, 0.2)], &step, &[]);
+    assert_eq!(moved.len(), 1, "a neighbouring step is a move");
+    assert!(moved[0].send);
+    assert!(macro_restores(&stepped, &[(key, 0, 0.3 + 1e-9)], &step, &[]).is_empty());
 }
 
 /// What a plug-in device's processor was handed as parameter events, for the tests that check
