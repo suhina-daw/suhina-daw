@@ -628,7 +628,7 @@
       ],
       "sourceFingerprint": "8174d7c3343cbd373c86419a6f860400ea8174acbdf66fecbc979c1f348ad503",
       "helpStatus": "reviewed",
-      "description": "When this is on, adding a plug-in to a track (from the browser, the quick-add palette or a drop) opens its editor by itself once the plug-in has loaded, where Plug-in editors open in says. Built-in devices are not affected.\n\nA plug-in that fails to load, or takes more than about ten seconds, opens no editor; open it with the P key or the device panel's button.",
+      "description": "When this is on, adding a plug-in to a track (from the browser, the quick-add palette or a drop) opens its editor by itself once the plug-in has loaded, where Plug-in editors open in says. Built-in devices are not affected. A plug-in added by dropping one of its preset files opens its editor whether this is on or off.\n\nA plug-in that fails to load, or takes more than about ten seconds, opens no editor; open it with the P key or the device panel's button.",
       "options": [
         {
           "name": "On",

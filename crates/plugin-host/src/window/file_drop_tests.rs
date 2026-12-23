@@ -24,6 +24,27 @@ struct Seen {
     dropped: RefCell<Vec<PathBuf>>,
 }
 
+/// A pointer of a test's own, which the view may ask instead of the system's.
+#[derive(Default)]
+struct TestPointer {
+    at: Cell<(i32, i32)>,
+    puts: Cell<u32>,
+}
+
+impl Pointer for TestPointer {
+    fn at(&self) -> Option<(i32, i32)> {
+        Some(self.at.get())
+    }
+    fn put(&self, to: (i32, i32)) -> bool {
+        self.puts.set(self.puts.get() + 1);
+        self.at.set(to);
+        true
+    }
+}
+
+/// Far from every window of the tests.
+const AWAY: (i32, i32) = (-30_000, -30_000);
+
 /// A view that takes files of one extension.
 #[implement(IDropTarget)]
 struct View {
@@ -31,6 +52,17 @@ struct View {
     seen: Rc<Seen>,
     /// What it said to the drag that entered, for the moves that carry no data.
     said: Cell<DROPEFFECT>,
+    /// The window and the pointer a view asks that goes by where the pointer is, not by the place
+    /// it is given.
+    asks: Option<(HWND, Rc<TestPointer>)>,
+    /// How far the person moves the pointer while the file is dropped.
+    moves: (i32, i32),
+}
+
+impl View {
+    fn here(&self) -> bool {
+        self.asks.as_ref().is_none_or(|(window, pointer)| pointer_on(*window, pointer.as_ref()))
+    }
 }
 
 /// The first file of a drag, as a plug-in reads it.
@@ -57,7 +89,7 @@ fn file_of(data: Ref<IDataObject>) -> Option<PathBuf> {
 
 impl View_Impl {
     fn answer(&self, file: Option<PathBuf>, effect: *mut DROPEFFECT) {
-        let taken = file.is_some_and(|f| f.extension().is_some_and(|e| e == self.takes));
+        let taken = self.here() && file.is_some_and(|f| f.extension().is_some_and(|e| e == self.takes));
         self.said.set(if taken { DROPEFFECT_COPY } else { DROPEFFECT_NONE });
         // SAFETY: the caller's effect, valid for the call.
         unsafe { effect.write(self.said.get()) };
@@ -78,7 +110,7 @@ impl IDropTarget_Impl for View_Impl {
     }
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         // SAFETY: the caller's effect, valid for the call.
-        unsafe { effect.write(self.said.get()) };
+        unsafe { effect.write(if self.here() { self.said.get() } else { DROPEFFECT_NONE }) };
         Ok(())
     }
     fn DragLeave(&self) -> windows::core::Result<()> {
@@ -92,18 +124,32 @@ impl IDropTarget_Impl for View_Impl {
         _: &POINTL,
         _: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        self.seen.dropped.borrow_mut().extend(file_of(data));
+        if self.here() {
+            self.seen.dropped.borrow_mut().extend(file_of(data));
+        }
+        if let Some((_, pointer)) = &self.asks {
+            let (x, y) = pointer.at.get();
+            pointer.at.set((x + self.moves.0, y + self.moves.1));
+        }
         Ok(())
     }
 }
 
 /// An editor's window whose view takes `.preset` files, and what the view saw.
 fn editor() -> (Window, Rc<Seen>) {
+    editor_asking(None, (0, 0))
+}
+
+/// [`editor`] with a view that goes by where `pointer` is, which the person moves by `moves`
+/// during the drop.
+fn editor_asking(pointer: Option<&Rc<TestPointer>>, moves: (i32, i32)) -> (Window, Rc<Seen>) {
     // SAFETY: a null reserved argument, as the function requires; asking twice is allowed.
     let _ = unsafe { OleInitialize(None) };
     let window = Window::open("file drop", Size { width: 300, height: 200 }, false).unwrap();
     let seen = Rc::new(Seen::default());
-    let view: IDropTarget = View { takes: "preset", seen: Rc::clone(&seen), said: Cell::new(DROPEFFECT_NONE) }.into();
+    let asks = pointer.map(|p| (window.handle(), Rc::clone(p)));
+    let view: IDropTarget =
+        View { takes: "preset", seen: Rc::clone(&seen), said: Cell::new(DROPEFFECT_NONE), asks, moves }.into();
     // SAFETY: a live window of this thread and a live target.
     unsafe { RegisterDragDrop(OleWindow(window.handle()), &view) }.unwrap();
     (window, seen)
@@ -126,24 +172,76 @@ fn file(test: &str, name: &str) -> PathBuf {
 #[test]
 fn a_file_the_view_takes_is_dropped_once_at_the_next_turn() {
     let (window, seen) = editor();
+    let pointer = TestPointer::default();
+    pointer.at.set(AWAY);
     let path = file("takes", "Lead ä.preset");
-    offer(window.id(), &path).unwrap();
+    offer_with(window.id(), &path, &pointer).unwrap();
     assert!(seen.dropped.borrow().is_empty(), "the answer goes out before the drop");
-    finish();
-    finish();
+    finish_with(&pointer);
+    finish_with(&pointer);
     let dropped = seen.dropped.borrow().clone();
     assert_eq!(dropped.len(), 1);
     assert_eq!(dropped[0].file_name(), path.file_name());
     assert_eq!(seen.left.get(), 0);
+    assert_eq!(pointer.puts.get(), 0, "a view that goes by the place it is given leaves the pointer alone");
     done(window);
+}
+
+#[test]
+fn a_view_that_asks_where_the_pointer_is_gets_it_for_the_calls_and_it_goes_back() {
+    let pointer = Rc::new(TestPointer::default());
+    pointer.at.set(AWAY);
+    let (window, seen) = editor_asking(Some(&pointer), (0, 0));
+    offer_with(window.id(), &file("asks", "Lead.preset"), pointer.as_ref()).unwrap();
+    assert_eq!(pointer.at.get(), AWAY, "back after the offer");
+    assert!(seen.dropped.borrow().is_empty());
+    finish_with(pointer.as_ref());
+    assert_eq!(seen.dropped.borrow().len(), 1);
+    assert_eq!(pointer.at.get(), AWAY, "back after the drop");
+    assert_eq!(seen.entered.get(), seen.left.get() + 1, "each refused drag left, the taken one was dropped");
+    done(window);
+}
+
+#[test]
+fn a_pointer_that_leaves_the_window_before_the_drop_is_put_on_it_for_the_drop() {
+    let pointer = Rc::new(TestPointer::default());
+    let (window, seen) = editor_asking(Some(&pointer), (0, 0));
+    let middle = points(window.handle())[0];
+    pointer.at.set((middle.x, middle.y));
+    offer_with(window.id(), &file("leaves", "Lead.preset"), pointer.as_ref()).unwrap();
+    assert_eq!(pointer.puts.get(), 0, "it was on the window already");
+    pointer.at.set(AWAY);
+    finish_with(pointer.as_ref());
+    assert_eq!(seen.dropped.borrow().len(), 1);
+    assert_eq!(pointer.at.get(), AWAY);
+    done(window);
+}
+
+#[test]
+fn a_pointer_moved_during_the_drop_goes_back_by_as_much_and_one_taken_away_stays() {
+    for (moves, kept) in [((7, -3), false), ((MOVED_ON + 1, 0), true)] {
+        let pointer = Rc::new(TestPointer::default());
+        pointer.at.set(AWAY);
+        let (window, seen) = editor_asking(Some(&pointer), moves);
+        let middle = points(window.handle())[0];
+        offer_with(window.id(), &file("moves", "Lead.preset"), pointer.as_ref()).unwrap();
+        finish_with(pointer.as_ref());
+        assert_eq!(seen.dropped.borrow().len(), 1);
+        let from = if kept { (middle.x, middle.y) } else { AWAY };
+        assert_eq!(pointer.at.get(), (from.0 + moves.0, from.1 + moves.1));
+        done(window);
+    }
 }
 
 #[test]
 fn a_file_the_view_does_not_take_is_refused_and_never_dropped() {
     let (window, seen) = editor();
-    let refused = offer(window.id(), &file("refuses", "Lead.txt")).unwrap_err();
+    let pointer = TestPointer::default();
+    pointer.at.set(AWAY);
+    let refused = offer_with(window.id(), &file("refuses", "Lead.txt"), &pointer).unwrap_err();
+    assert_eq!(pointer.at.get(), AWAY, "the pointer went back");
     assert!(refused.contains("does not take"), "{refused}");
-    finish();
+    finish_with(&pointer);
     assert!(seen.dropped.borrow().is_empty());
     assert_eq!(seen.entered.get(), seen.left.get(), "every drag that entered left again");
     done(window);
@@ -152,23 +250,26 @@ fn a_file_the_view_does_not_take_is_refused_and_never_dropped() {
 #[test]
 fn a_window_without_a_drop_target_and_a_missing_file_are_errors() {
     let (window, _) = editor();
+    let pointer = TestPointer::default();
     let missing = std::env::temp_dir().join("suhina-file-drop-missing.preset");
-    assert!(offer(window.id(), &missing).unwrap_err().contains("no such file"));
-    assert!(offer(window.id(), Path::new("Lead.preset")).unwrap_err().contains("absolute"));
+    assert!(offer_with(window.id(), &missing, &pointer).unwrap_err().contains("no such file"));
+    assert!(offer_with(window.id(), Path::new("Lead.preset"), &pointer).unwrap_err().contains("absolute"));
     let id = window.id();
     // SAFETY: the window `editor` registered.
     unsafe { RevokeDragDrop(OleWindow(window.handle())) }.unwrap();
-    assert!(offer(id, &file("no-target", "Lead.preset")).unwrap_err().contains("no dropped files"));
+    let refused = offer_with(id, &file("no-target", "Lead.preset"), &pointer).unwrap_err();
+    assert!(refused.contains("no dropped files"), "{refused}");
 }
 
 #[test]
 fn an_editor_closed_before_the_drop_gets_none() {
     let (window, seen) = editor();
-    offer(window.id(), &file("closed", "Lead.preset")).unwrap();
+    let pointer = TestPointer::default();
+    offer_with(window.id(), &file("closed", "Lead.preset"), &pointer).unwrap();
     // SAFETY: the window `editor` registered.
     unsafe { RevokeDragDrop(OleWindow(window.handle())) }.unwrap();
     drop(window);
-    finish();
+    finish_with(&pointer);
     assert!(seen.dropped.borrow().is_empty());
 }
 

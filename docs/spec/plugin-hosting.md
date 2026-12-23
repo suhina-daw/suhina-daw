@@ -427,7 +427,9 @@ state. Which files a device reads follows its format:
 - **As a new device.** `device.add` and `track.add` take such a file as their `preset`: they
   add the installed plug-in the file is for with the file's state as the state it starts on, in
   one undo step; an instrument replaces the track's instrument, as `device.addPlugin` does.
-  Dragging the file from the browser or the system's file manager to a track does this. A preset
+  Dragging the file from the browser or the system's file manager to a track does this, and the
+  desktop app then opens the plug-in's editor once it runs, whatever *Open editor when added* says
+  (it is for plug-ins added by themselves). A preset
   of a plug-in that is not installed is refused with its format and id.
 - **Which plug-in opens it.** A `.vstpreset` opens in the VST3 with its class id. A VST2 program
   or bank opens in a VST3 that stands in for that VST2 plug-in (it names the id in
@@ -462,8 +464,14 @@ plug-in, which loads it as it does when the person drags the file onto its windo
   OLE drop target the view registered for its window, or for a window inside it, and calls it as
   a drag from the file manager does: `DragEnter` and `DragOver` with the shell's data object for
   the file, at the window's middle and then near its top, and `Drop` when the view answers that it
-  takes it. The pointer is not moved and no other window is involved. A refused file ends with
-  `DragLeave`.
+  takes it. No other window is involved. A refused file ends with `DragLeave`.
+- **The pointer.** Those calls say where the file is, yet some views ask Windows where the pointer
+  is instead and refuse the file while it is outside their window (seen with Serum 2: taken every
+  time with the window under the pointer, refused every time with it elsewhere, 2026-12-23; the
+  open-source VSTGUI library's `CDropTarget` works this way). When every view has refused the file,
+  the host asks again with the pointer put on the window, and repeats that for the drop. The pointer
+  is there only for as long as each call takes and then goes back, by as much as the person moved it
+  meanwhile. A view that goes by the place it is given never has the pointer moved.
 - **Windows only.** Windows has no documented call that returns a window's drop target; the host
   reads the window property OLE keeps it in (`OleDropTargetInterface`). Should that change, the
   plug-in is reported as taking no files and nothing else is affected. Elsewhere the commands say

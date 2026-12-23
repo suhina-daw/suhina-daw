@@ -3688,10 +3688,10 @@ impl App {
             }
         }
         // The fields themselves, not `note_added_plugin`: `session` still borrows the projects.
+        let always = self.settings.plugin_editor_on_add;
+        let now = std::time::Instant::now();
         if let Ok(result) = &ran
-            && self.settings.plugin_editor_on_add
-            && let Some(added) =
-                plugin_host::pending_editor(active_project, action.id, params, result, std::time::Instant::now())
+            && let Some(added) = plugin_host::pending_editor(active_project, action.id, params, result, always, now)
         {
             self.pending_editors.push(added);
         }

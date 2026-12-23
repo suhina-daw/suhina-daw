@@ -79,13 +79,15 @@ pub(super) fn beside_removed(hosts: &[bool], removed: &[usize]) -> Option<usize>
 /// How long an added plug-in may take to start before its editor is no longer opened for it.
 pub(super) const EDITOR_WAIT: Duration = Duration::from_secs(10);
 
-/// A plug-in just added whose editor opens once it runs (Settings › Plug-ins › Open editor when
-/// added): its project, its track and place in the chain, and when it is let go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A plug-in just added whose editor opens once it runs (added by a preset file, or with Settings
+/// › Plug-ins › Open editor when added on): its project, its track and place in the chain, and when
+/// it is let go.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PendingEditor {
     pub(super) project: Option<ProjectId>,
     pub(super) track: TrackId,
-    pub(super) device: usize,
+    /// Its place, by path: a plug-in added inside a device group too.
+    pub(super) device: Vec<usize>,
     /// The add's moment and [`EDITOR_WAIT`]: a deadline in time, not in window frames, which come
     /// many times a second while the transport runs and a few times when it does not.
     pub(super) until: Instant,
@@ -146,14 +148,12 @@ impl App {
         self.run(&Action::new(command, json!({ "track": track.0, "device": index })));
     }
 
-    /// Remembers a plug-in a command just added, when Settings say its editor opens by itself:
-    /// `device.addPlugin` on a track (or Main), or `track.add` with a plug-in as its device. The
-    /// editor opens once the plug-in runs ([`App::open_pending_editors`]), since the plug-in
+    /// Remembers a plug-in a command just added whose editor opens by itself ([`pending_editor`]).
+    /// The editor opens once the plug-in runs ([`App::open_pending_editors`]), since the plug-in
     /// loads in its host after the command.
     pub(super) fn note_added_plugin(&mut self, id: &str, params: &serde_json::Value, result: &serde_json::Value) {
-        if self.settings.plugin_editor_on_add
-            && let Some(added) = pending_editor(self.projects.active(), id, params, result, Instant::now())
-        {
+        let always = self.settings.plugin_editor_on_add;
+        if let Some(added) = pending_editor(self.projects.active(), id, params, result, always, Instant::now()) {
             self.pending_editors.push(added);
         }
     }
@@ -175,8 +175,11 @@ impl App {
         let mut open = Vec::new();
         for entry in pending {
             // Read in the project it was added to, never in another that holds a device there.
-            let report =
-                self.projects.session_mut(entry.project).ok().and_then(|s| s.plugin_report(entry.track, entry.device));
+            let report = self
+                .projects
+                .session_mut(entry.project)
+                .ok()
+                .and_then(|s| s.plugin_report_at(entry.track, &entry.device));
             let state = report.map(|r| (r.status, r.editor_open));
             match pending_step(state, entry.project == active, now < entry.until) {
                 PendingStep::Open => open.push(entry),
@@ -185,7 +188,11 @@ impl App {
             }
         }
         for entry in open {
-            self.run(&Action::new("device.openEditor", json!({ "track": entry.track.0, "device": entry.device })));
+            let device = match entry.device.as_slice() {
+                [index] => json!(index),
+                path => json!(path.iter().map(ToString::to_string).collect::<Vec<_>>().join("/")),
+            };
+            self.run(&Action::new("device.openEditor", json!({ "track": entry.track.0, "device": device })));
         }
     }
 
@@ -716,23 +723,34 @@ impl App {
 }
 
 /// The plug-in a command just added in `project`, as a pending editor let go [`EDITOR_WAIT`]
-/// after `now`, or `None` when the command added none. A free function so a caller that holds
-/// the session can still record it ([`App::note_added_plugin`]).
+/// after `now`, or `None` when its editor is not to open by itself. One added by a preset file opens
+/// it: the person chose a sound, and sees which one the plug-in is on. One added by itself
+/// (`device.addPlugin`, or `track.add` with a plug-in as its device) opens it with `always`,
+/// Settings › Plug-ins › Open editor when added. A free function so a caller that holds the session
+/// can still record it ([`App::note_added_plugin`]).
 pub(super) fn pending_editor(
     project: Option<ProjectId>,
     id: &str,
     params: &serde_json::Value,
     result: &serde_json::Value,
+    always: bool,
     now: Instant,
 ) -> Option<PendingEditor> {
-    let index = |v: &serde_json::Value| v.as_u64().and_then(|i| usize::try_from(i).ok());
+    let place = super::source_editor::device_path;
     let track = |v: &serde_json::Value| v.as_u64().and_then(|t| u32::try_from(t).ok()).map(TrackId);
+    // A plug-in's answer names its format; a built-in device's preset gives none. A preset only the
+    // plug-in reads opens the editor itself, to be handed over in it.
+    let by_preset = |added: &serde_json::Value| {
+        params["preset"].is_string() && added["format"].is_string() && added["preset_loads"].is_null()
+    };
     let added = match id {
-        "device.addPlugin" => track(&params["track"]).zip(index(&result["device"])),
-        "track.add" if params["device"].is_string() => {
+        "device.add" if by_preset(result) => track(&params["track"]).zip(place(&result["device"])),
+        "track.add" if by_preset(&result["device"]) => track(&result["track"]).zip(place(&result["device"]["device"])),
+        "device.addPlugin" if always => track(&params["track"]).zip(place(&result["device"])),
+        "track.add" if always && params["device"].is_string() => {
             // A plug-in's spec, not a built-in device's id: the new track's device runs in a host.
             let builtin = params["device"].as_str().is_some_and(|d| suhina_device_registry::info(d).is_some());
-            (!builtin).then(|| track(&result["track"]).zip(index(&result["device"]["device"]))).flatten()
+            (!builtin).then(|| track(&result["track"]).zip(place(&result["device"]["device"]))).flatten()
         }
         _ => None,
     };

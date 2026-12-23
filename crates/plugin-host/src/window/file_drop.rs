@@ -1,11 +1,15 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Hands a file to a plug-in's editor as a file dragged onto its window, without the pointer
+//! Hands a file to a plug-in's editor as a file dragged onto its window
 //! (`docs/spec/plugin-hosting.md` › Presets only the plug-in reads). Windows only: the editor's
 //! view registered an OLE drop target for its window in this process, and that target is given
 //! the same calls a drag from the file manager gives it, with the shell's own data object for
 //! the file. What is in the file is never read here.
+//!
+//! A drag's calls say where the file is, but some views ask the system where the pointer is
+//! instead, and take nothing while it is outside their window. For those the pointer is put on
+//! the window for as long as each call takes, and then back ([`Held`]).
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -17,11 +21,11 @@ use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget}
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName};
 use windows::core::{HSTRING, Interface, w};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GWL_STYLE, GetPropW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-    WS_VISIBLE,
+    EnumChildWindows, GWL_STYLE, GetCursorPos, GetPropW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    IsWindow, SetCursorPos, WS_VISIBLE,
 };
 
 use super::WindowId;
@@ -29,12 +33,80 @@ use super::WindowId;
 /// The most windows of one editor that are looked at.
 const MAX_WINDOWS: usize = 256;
 
+/// How far, in pixels each way, the pointer may have moved during a call for that to be the person
+/// moving it on: it then goes back by as much. Farther off it is where they took it, such as to a
+/// dialog the plug-in opened, and it stays there.
+const MOVED_ON: i32 = 200;
+
+/// The pointer, which the tests keep one of their own of: the real one is the whole system's.
+trait Pointer {
+    /// Where it is on the screen, `None` where the system does not say.
+    fn at(&self) -> Option<(i32, i32)>;
+    /// Puts it at `to`; whether the system did.
+    fn put(&self, to: (i32, i32)) -> bool;
+}
+
+/// The system's pointer.
+struct SystemPointer;
+
+impl Pointer for SystemPointer {
+    fn at(&self) -> Option<(i32, i32)> {
+        let mut point = POINT { x: 0, y: 0 };
+        // SAFETY: a point of our own to fill.
+        (unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y))
+    }
+    fn put(&self, (x, y): (i32, i32)) -> bool {
+        // SAFETY: takes two numbers; any are allowed.
+        unsafe { SetCursorPos(x, y) != 0 }
+    }
+}
+
+/// The pointer held on a plug-in's window, put back when this is dropped.
+struct Held<'a> {
+    pointer: &'a dyn Pointer,
+    before: (i32, i32),
+    /// Where the system put it, which at the edge of a screen is not where it was asked to.
+    held: (i32, i32),
+}
+
+impl<'a> Held<'a> {
+    fn on(pointer: &'a dyn Pointer, at: POINTL) -> Option<Self> {
+        let before = pointer.at()?;
+        if !pointer.put((at.x, at.y)) {
+            return None;
+        }
+        Some(Self { pointer, before, held: pointer.at().unwrap_or((at.x, at.y)) })
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let Some(now) = self.pointer.at() else { return };
+        let moved = (now.0.saturating_sub(self.held.0), now.1.saturating_sub(self.held.1));
+        if moved.0.saturating_abs() <= MOVED_ON && moved.1.saturating_abs() <= MOVED_ON {
+            self.pointer.put((self.before.0.saturating_add(moved.0), self.before.1.saturating_add(moved.1)));
+        }
+    }
+}
+
 /// A file a drop target said yes to, dropped at the next turn of the main loop.
 struct Accepted {
     window: HWND,
     target: IDropTarget,
     data: IDataObject,
     at: POINTL,
+    asked: Asked,
+}
+
+/// Where the pointer was when a view said yes, which the drop repeats.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Outside the window: the view goes by the place it is given.
+    Outside,
+    /// On the window by itself: the view may go by either.
+    Inside,
+    /// Put there, after the view had refused the file.
+    Held,
 }
 
 thread_local! {
@@ -45,6 +117,10 @@ thread_local! {
 /// file is dropped by the next [`finish`], after the engine has its answer: what a plug-in does
 /// on a drop (a dialog of its own among it) then runs as after a drop by hand.
 pub(crate) fn offer(editor: WindowId, path: &Path) -> Result<(), String> {
+    offer_with(editor, path, &SystemPointer)
+}
+
+fn offer_with(editor: WindowId, path: &Path, pointer: &dyn Pointer) -> Result<(), String> {
     let name = shell_name(path)?;
     if !path.is_file() {
         return Err(format!("{name}: no such file"));
@@ -54,11 +130,24 @@ pub(crate) fn offer(editor: WindowId, path: &Path) -> Result<(), String> {
         return Err("the plug-in's window takes no dropped files".into());
     }
     let data = data_object(&name)?;
-    for (window, target) in targets {
-        for at in points(window) {
-            if takes(&target, &data, at) {
-                ACCEPTED.with(|a| a.borrow_mut().push(Accepted { window, target, data, at }));
-                return Ok(());
+    // The pointer is left alone unless every view refuses the file without it.
+    for hold in [false, true] {
+        for (window, target) in &targets {
+            for at in points(*window) {
+                let asked = match (hold, pointer_on(*window, pointer)) {
+                    (true, _) => Asked::Held,
+                    (false, true) => Asked::Inside,
+                    (false, false) => Asked::Outside,
+                };
+                let held = if hold { Held::on(pointer, at) } else { None };
+                if hold && held.is_none() {
+                    continue;
+                }
+                if takes(target, &data, at) {
+                    let accepted = Accepted { window: *window, target: target.clone(), data, at, asked };
+                    ACCEPTED.with(|a| a.borrow_mut().push(accepted));
+                    return Ok(());
+                }
             }
         }
     }
@@ -67,12 +156,23 @@ pub(crate) fn offer(editor: WindowId, path: &Path) -> Result<(), String> {
 
 /// Drops the files [`offer`] found a taker for. Called from the host's main loop.
 pub(crate) fn finish() {
+    finish_with(&SystemPointer);
+}
+
+fn finish_with(pointer: &dyn Pointer) {
     // Taken out first: a drop can run the main loop's messages again from inside the plug-in.
-    for Accepted { window, target, data, at } in ACCEPTED.with(|a| std::mem::take(&mut *a.borrow_mut())) {
+    for Accepted { window, target, data, at, asked } in ACCEPTED.with(|a| std::mem::take(&mut *a.borrow_mut())) {
         // SAFETY: only asks whether the handle still names a window; any value is allowed.
         if unsafe { IsWindow(window) } == 0 {
             continue;
         }
+        // The person may have moved the pointer off the window since the view said yes.
+        let hold = match asked {
+            Asked::Outside => false,
+            Asked::Inside => !pointer_on(window, pointer),
+            Asked::Held => true,
+        };
+        let _held = if hold { Held::on(pointer, at) } else { None };
         let mut effect = DROPEFFECT_COPY;
         // SAFETY: a live target of a window of this thread, and a live data object.
         if let Err(e) = unsafe { target.Drop(&data, MODIFIERKEYS_FLAGS(0), at, &mut effect) } {
@@ -126,14 +226,23 @@ fn takes(target: &IDropTarget, data: &IDataObject, at: POINTL) -> bool {
     taken
 }
 
+/// Where `window` is on the screen; `None` for one that is gone.
+fn place(window: HWND) -> Option<RECT> {
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: a rectangle of our own to fill; a window that is gone fails.
+    (unsafe { GetWindowRect(window, &mut rect) } != 0).then_some(rect)
+}
+
+/// Whether the pointer is within `window`.
+fn pointer_on(window: HWND, pointer: &dyn Pointer) -> bool {
+    let (Some(rect), Some((x, y))) = (place(window), pointer.at()) else { return false };
+    (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
+}
+
 /// Where on the window the file is offered, in the screen's pixels: its middle, then its top,
 /// where synthesizers show the name of their preset.
 fn points(window: HWND) -> Vec<POINTL> {
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    // SAFETY: a rectangle of our own to fill; a window that is gone fails.
-    if unsafe { GetWindowRect(window, &mut rect) } == 0 {
-        return Vec::new();
-    }
+    let Some(rect) = place(window) else { return Vec::new() };
     let (width, height) = (rect.right.saturating_sub(rect.left), rect.bottom.saturating_sub(rect.top));
     if width <= 0 || height <= 0 {
         return Vec::new();
