@@ -50,7 +50,7 @@ sample-map suhina-meadow 5e346cb8d8f353b6
 save-dialog suhina-meadow e123d69535ecc41e
 settings suhina-meadow 8f3d092acd7d66c3
 settings-agents suhina-meadow 17dce334fb4ce689
-settings-appearance suhina-meadow 85ebab68665236b2
+settings-appearance suhina-meadow 31d3bc47eb78f2b6
 settings-audio suhina-meadow cbbcba2dd141ab01
 settings-browser suhina-meadow 694d21b64e525b4f
 settings-devices suhina-meadow ae81f626983740e9

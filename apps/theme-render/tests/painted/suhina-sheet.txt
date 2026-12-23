@@ -50,7 +50,7 @@ sample-map suhina-sheet 8ab201c8cd26ae3e
 save-dialog suhina-sheet 815b8dc6a7bfed9b
 settings suhina-sheet 2413e47bc185ec3b
 settings-agents suhina-sheet 3072800bc17d2cc5
-settings-appearance suhina-sheet 44113f6004dc6a80
+settings-appearance suhina-sheet 1f8a6853e1e70558
 settings-audio suhina-sheet c8480533a0b2d594
 settings-browser suhina-sheet 85a165c4d19ebc7f
 settings-devices suhina-sheet af72d249b2c0e34e

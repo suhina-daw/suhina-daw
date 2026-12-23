@@ -50,7 +50,7 @@ sample-map suhina-blocks 5c9686ff60af8ebd
 save-dialog suhina-blocks 15328e067c7e4b46
 settings suhina-blocks 60b1255a12e71b78
 settings-agents suhina-blocks b7f6083ac9eb6738
-settings-appearance suhina-blocks dadf2a9c5ad616a0
+settings-appearance suhina-blocks 250a8f59cc23c8f6
 settings-audio suhina-blocks 8c5c958eb13145c0
 settings-browser suhina-blocks 8a9d9ddf01c9b361
 settings-devices suhina-blocks 94ade6270eaf7347
