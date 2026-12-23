@@ -79,7 +79,7 @@ fn gain() -> ParamInfo {
 
 #[test]
 fn every_message_round_trips() {
-    assert_eq!(VERSION, 23);
+    assert_eq!(VERSION, 24);
     let messages = [
         Message::Hello { version: VERSION },
         Message::AraChanged { instance: 7 },
