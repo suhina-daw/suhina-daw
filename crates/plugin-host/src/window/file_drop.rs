@@ -13,7 +13,7 @@ use std::path::Path;
 
 use windows::Win32::Foundation::POINTL;
 use windows::Win32::System::Com::IDataObject;
-use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget};
+use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName};
 use windows::core::{HSTRING, Interface, w};

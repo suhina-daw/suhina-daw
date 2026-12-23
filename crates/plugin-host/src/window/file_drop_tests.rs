@@ -8,7 +8,7 @@ use std::rc::Rc;
 use windows::Win32::Foundation::HWND as OleWindow;
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{
-    CF_HDROP, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+    CF_HDROP, DROPEFFECT, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::{Ref, implement};
