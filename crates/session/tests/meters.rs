@@ -184,6 +184,46 @@ fn raw_sample_and_reference_measure_only_selected_frames() {
     }
 }
 
+/// A low drum every 0.37 s for ten seconds, longer than the analysis holds at once: its events are
+/// the note starts `clip.transients` finds in the whole file, one for each hit and none for the
+/// swings of the drum's 50 Hz tone, which the level alone counts (85 for these 26).
+#[test]
+fn the_events_of_a_low_drum_are_its_hits() {
+    let (rate, every) = (44_100u32, 0.37);
+    let samples: Vec<i16> = (0..rate * 10)
+        .flat_map(|i| {
+            let age = (f64::from(i) / f64::from(rate)) % every;
+            let fade = ((0.3 - age) / 0.15).clamp(0.0, 1.0);
+            let level = 0.8 * (age * 50.0 * std::f64::consts::TAU).sin() * (-14.0 * age).exp() * fade;
+            [(level * 32_767.0) as i16; 2]
+        })
+        .collect();
+    let path = std::env::temp_dir().join(format!("suhina-analysis-drum-{}.wav", std::process::id()));
+    let spec =
+        hound::WavSpec { channels: 2, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for sample in &samples {
+        writer.write_sample(*sample).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut session = Session::new(Project::default());
+    let measured = run(&mut session, "audio.analyze", json!({"sample":path})).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let events: Vec<f64> =
+        measured["events"]["transient_seconds"].as_array().unwrap().iter().map(|s| s.as_f64().unwrap()).collect();
+    // The hit the file starts on is not listed, as `clip.transients` does not list it.
+    assert_eq!(events.len(), 26, "{events:?}");
+    for (k, at) in (1u32..).zip(&events) {
+        assert!((at - f64::from(k) * every).abs() < 0.005, "hit {k} at {at}");
+    }
+    let data = suhina_engine::AudioData {
+        sample_rate: rate,
+        channels: 2,
+        samples: samples.iter().map(|s| f32::from(*s) / 32_768.0).collect(),
+    };
+    assert_eq!(events, suhina_session::transient_seconds(&data));
+}
+
 #[test]
 fn isolated_launcher_and_arrangement_clips_ignore_overlaps_and_keep_the_same_phrase() {
     let mut project = project_built(1.0);

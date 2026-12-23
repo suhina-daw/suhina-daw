@@ -82,8 +82,10 @@ describe the last 400 ms and 3 s. A missing
 window, undefined correlation or silent logarithmic level returns null. A stereo
 1 kHz sine at −23 dBFS per side should measure −23 LUFS within 0.1 LU.
 
-`events.transient_seconds` lists attacks relative to the selection, using the
-stretch engine's transient detector. `unavailable` explains null measurements.
+`events.transient_seconds` lists where notes start, relative to the selection, found
+as `clip.transients` finds them: one for each hit of a low drum, not one for each
+swing of its tone. A note the selection starts on is not listed. `unavailable`
+explains null measurements.
 Spectrum fractions divide energy at 60, 250, 2000, 6000 and 12000 Hz. Correlation
 is the channel dot product divided by their norms. Width is the energy of L−R
 divided by the sum of the energies of L+R and L−R.

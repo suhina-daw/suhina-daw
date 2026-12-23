@@ -451,25 +451,33 @@ fn marker_on(markers: &[suhina_model::WarpMarker], beat: f64) -> Option<&suhina_
 /// level: the level places an attack to the millisecond, the spectrum within a window's length.
 const SNAP_SECONDS: f64 = 0.025;
 /// Two transients a marker goes on are at least this far apart (as `note_onsets` keeps them).
-const MARKER_GAP_SECONDS: f64 = 0.1;
+pub(crate) const MARKER_GAP_SECONDS: f64 = 0.1;
 
 /// The file seconds of `data`'s transients a warp marker goes on, in order: what
-/// `clip.addWarpMarkersAtTransients` pins markers on and the audio editor suggests. They are where
-/// notes start (`suhina_stretch::note_onsets`: where the spectrum rises and the pitches sounding
-/// change or the level jumps, so a legato arpeggio's notes count and a held chord's wobble does
-/// not), each moved onto the attack the level finds within 25 ms of it
-/// (`suhina_stretch::transients`, the Rhythmic mode's), at least [`MARKER_GAP_SECONDS`] apart.
-/// Empty for a file with no sample rate.
+/// `clip.addWarpMarkersAtTransients` pins markers on and the audio editor suggests
+/// ([`note_start_frames`]). Empty for a file with no sample rate.
 pub fn transient_seconds(data: &suhina_engine::AudioData) -> Vec<f64> {
-    let rate = f64::from(data.sample_rate);
-    let channels = usize::from(data.channels).max(1);
+    note_start_frames(&data.samples, usize::from(data.channels), data.sample_rate)
+        .into_iter()
+        .map(|frame| frame as f64 / f64::from(data.sample_rate))
+        .collect()
+}
+
+/// The frames of `samples` (interleaved) where notes start, in order
+/// (`suhina_stretch::note_onsets`: where the spectrum rises and the pitches sounding change or the
+/// level jumps, so a legato arpeggio's notes count and a held chord's wobble does not), each moved
+/// onto the attack the level finds within 25 ms of it (`suhina_stretch::transients`, the Rhythmic
+/// mode's), at least [`MARKER_GAP_SECONDS`] apart. Empty with no sample rate.
+pub(crate) fn note_start_frames(samples: &[f32], channels: usize, sample_rate: u32) -> Vec<usize> {
+    let rate = f64::from(sample_rate);
+    let channels = channels.max(1);
     if rate <= 0.0 {
         return Vec::new();
     }
-    let attacks = suhina_stretch::transients(&data.samples, channels, data.sample_rate as f32);
+    let attacks = suhina_stretch::transients(samples, channels, sample_rate as f32);
     let snap = (SNAP_SECONDS * rate) as usize;
-    let mut found: Vec<f64> = Vec::new();
-    for onset in suhina_stretch::note_onsets(&data.samples, channels, data.sample_rate as f32) {
+    let mut found: Vec<usize> = Vec::new();
+    for onset in suhina_stretch::note_onsets(samples, channels, sample_rate as f32) {
         // The attacks are in order: the nearest is one of the two either side of the onset.
         let at = attacks.partition_point(|a| *a < onset);
         let nearest = [at.checked_sub(1), Some(at)]
@@ -478,9 +486,9 @@ pub fn transient_seconds(data: &suhina_engine::AudioData) -> Vec<f64> {
             .filter_map(|i| attacks.get(i).copied())
             .filter(|a| a.abs_diff(onset) <= snap)
             .min_by_key(|a| a.abs_diff(onset));
-        let seconds = nearest.unwrap_or(onset) as f64 / rate;
-        if found.last().is_none_or(|last| seconds - last >= MARKER_GAP_SECONDS) {
-            found.push(seconds);
+        let frame = nearest.unwrap_or(onset);
+        if found.last().is_none_or(|last| frame as f64 / rate - *last as f64 / rate >= MARKER_GAP_SECONDS) {
+            found.push(frame);
         }
     }
     found

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Read-only excerpts for local analysis and explicitly requested MCP audio.
+use crate::clip_audio::{MARKER_GAP_SECONDS, note_start_frames};
 use crate::commands::{Args, CommandKind, CommandSpec, ParamType, PathKind, named_clip, optional, track_at};
 use crate::{CommandError, ExportData, Policy, Session};
 use serde_json::{Value, json};
@@ -114,17 +115,28 @@ impl Analysis {
         Ok(())
     }
 
-    // Keep context on both sides of each boundary for the stretch detector's 100 ms mean.
+    /// Finds the note starts of what the buffer holds: the ones `clip.transients` lists, not every
+    /// jump of the level, which counts the swings of a low drum. A window at a time, so an hour of
+    /// audio is never held whole: the 400 ms kept on both sides of a boundary are more than the
+    /// detector looks at around a note, and a window starts on its 5 ms grid.
     fn detect(&mut self, last: bool) {
         let rate = self.rate as usize;
         let hop = ((0.005 * self.rate as f32) as usize).max(16);
-        let context = (rate / 5).div_ceil(hop) * hop;
+        let context = (rate * 2 / 5).div_ceil(hop) * hop;
         let frames = self.buffer.len() / 2;
         let keep_from = if self.origin == 0 { 0 } else { context };
-        let end = if last { frames } else { (frames - context) / hop * hop };
-        for frame in suhina_stretch::transients(&self.buffer, 2, self.rate as f32) {
-            if (keep_from..end).contains(&frame) {
-                self.transients.push((self.origin + frame) as f64 / f64::from(self.rate));
+        let end = if last { frames } else { frames.saturating_sub(context) / hop * hop };
+        // At a very low rate the buffer may not hold more than the context yet.
+        if !last && end <= context {
+            return;
+        }
+        for frame in note_start_frames(&self.buffer, 2, self.rate) {
+            if !(keep_from..end).contains(&frame) {
+                continue;
+            }
+            let seconds = (self.origin + frame) as f64 / f64::from(self.rate);
+            if self.transients.last().is_none_or(|last| seconds - last >= MARKER_GAP_SECONDS) {
+                self.transients.push(seconds);
             }
         }
         if !last {
