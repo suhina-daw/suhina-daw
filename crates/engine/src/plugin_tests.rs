@@ -3010,6 +3010,86 @@ fn releases_continue_across_blocks_without_releasing_notes_started_meanwhile() {
     );
 }
 
+/// A new note on a key whose old release is still waiting in a later batch cancels that
+/// pending release, so the later batch does not end the new note.
+#[test]
+fn a_new_note_cancels_a_pending_release_for_its_key() {
+    use crate::plugin::{PluginSlot, released};
+    let stand = Stand::new(Behavior::Gain(1.0));
+    let seen = Arc::clone(&stand.seen);
+    let mut slot = diagnostic_slot(Box::new(stand));
+    let mut held = Vec::new();
+    for (channel, key) in (1u8..=2).flat_map(|c| (0u8..127).map(move |k| (c, k))) {
+        held.push((0, NoteEvent::Channel(channel)));
+        held.push((0, NoteEvent::On { key, velocity: 1.0 }));
+    }
+    for key in 125u8..128 {
+        held.push((0, NoteEvent::Channel(3)));
+        held.push((0, NoteEvent::On { key, velocity: 1.0 }));
+    }
+    slot.sounding.hear(&held, true);
+    slot.begin_release();
+    // Channel 3 key 127 is the one release entry that did not fit in the first batch.
+    let new_note = [(0, NoteEvent::Channel(3)), (0, NoteEvent::On { key: 127, velocity: 1.0 })];
+    let mut span = [0.0f32; 2];
+    slot.run(&mut span, &new_note, None);
+    assert!(!slot.release, "the new note superseded the pending key, emptying the release");
+    slot.run(&mut span, &[], None);
+    let seen: Vec<NoteEvent> = seen.lock().unwrap().iter().map(|(_, event)| *event).collect();
+    assert!(
+        !seen.iter().any(|event| matches!(event, NoteEvent::Off { key: 127, .. })),
+        "the delayed release must not end the new note on key 127: {seen:?}"
+    );
+    let mut room = PluginSlot::released_events();
+    assert_eq!(
+        released(&mut room, true, &slot.sounding, &[]).0,
+        [(0, NoteEvent::Channel(3)), (0, NoteEvent::Off { key: 127, velocity: 0.5 })],
+        "the new note stays tracked as sounding"
+    );
+}
+
+/// `Sounding::retire` forgets keys, pedals, occurrences and all-notes-off state superseded by
+/// delivered events without adding new held state.
+#[test]
+fn retire_clears_pending_state_superseded_by_newer_events() {
+    use crate::plugin::Sounding;
+    use suhina_device_api::{NoteExpressionState, NoteInstanceEvent, NoteInstanceId};
+    let id = NoteInstanceId::from_parts(9, 1).unwrap();
+    let on_instance = NoteEvent::Instance {
+        id,
+        event: NoteInstanceEvent::On { key: 60, velocity: 1.0, expression: NoteExpressionState::NEUTRAL },
+    };
+    let off_instance = NoteEvent::Instance { id, event: NoteInstanceEvent::Off { key: 60, velocity: 0.5 } };
+    let mut sounding = Sounding::default();
+    sounding.hear(
+        &[
+            (0, NoteEvent::On { key: 60, velocity: 1.0 }),
+            (0, NoteEvent::Channel(3)),
+            (0, NoteEvent::Controller { number: 64, value: 1.0 }),
+            (0, on_instance),
+        ],
+        true,
+    );
+    sounding.retire(&[
+        (0, NoteEvent::On { key: 60, velocity: 1.0 }),
+        (0, NoteEvent::Channel(3)),
+        (0, NoteEvent::Controller { number: 64, value: 0.0 }),
+        (0, off_instance),
+    ]);
+    assert!(sounding.is_empty(), "newer key, pedal and occurrence events retire the old ones");
+    let mut sounding = Sounding::default();
+    sounding.hear(
+        &[
+            (0, NoteEvent::On { key: 62, velocity: 1.0 }),
+            (0, NoteEvent::Controller { number: 64, value: 1.0 }),
+            (0, on_instance),
+        ],
+        true,
+    );
+    sounding.retire(&[(0, NoteEvent::AllNotesOff)]);
+    assert!(sounding.is_empty(), "all-notes-off retires the keys, pedal and occurrences");
+}
+
 /// A drum kit with one FM Synth pad sending `send` into a return holding one VST3 plug-in.
 fn drum_kit_with_return_plugin(send: f64) -> Device {
     let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();

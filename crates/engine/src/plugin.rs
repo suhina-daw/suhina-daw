@@ -893,6 +893,44 @@ impl Sounding {
         }
     }
 
+    /// Forgets held state that `events`, delivered after a release prefix, supersede: a key a
+    /// note on or off addresses, a pedal a sustain controller addresses, identified occurrences
+    /// an on, off or choke addresses, and all keys or occurrences an all-notes-off addresses.
+    /// Never adds held state and never allocates.
+    pub(crate) fn retire(&mut self, events: &[(usize, NoteEvent)]) {
+        let mut channel: Option<(usize, u8)> = None;
+        for &(frame, event) in events {
+            if let NoteEvent::Channel(c) = event {
+                channel = Some((frame, c.min(15)));
+                continue;
+            }
+            let c = channel.take().filter(|&(at, _)| at == frame).map_or(0, |(_, c)| c);
+            let index = usize::from(c);
+            let bit = |key: u8| 1u128.checked_shl(u32::from(key)).unwrap_or(0);
+            match event {
+                NoteEvent::On { key, .. } | NoteEvent::Off { key, .. } => {
+                    if let Some(keys) = self.keys.get_mut(index) {
+                        *keys &= !bit(key);
+                    }
+                }
+                NoteEvent::Instance {
+                    id,
+                    event:
+                        NoteInstanceEvent::On { .. } | NoteInstanceEvent::Off { .. } | NoteInstanceEvent::Choke { .. },
+                } => self.drop_instance(id),
+                NoteEvent::Controller { number: SUSTAIN_PEDAL, .. } => self.pedals &= !(1 << c),
+                NoteEvent::AllNotesOff => {
+                    if let Some(keys) = self.keys.get_mut(index) {
+                        *keys = 0;
+                    }
+                    self.pedals &= !(1 << c);
+                    self.instances.clear();
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Whether this holds no key, pedal or identified occurrence.
     pub(crate) fn is_empty(&self) -> bool {
         self.pedals == 0 && self.instances.is_empty() && self.keys.iter().all(|&keys| keys == 0)
@@ -1012,6 +1050,7 @@ impl PluginSlot {
         if self.release {
             if answered {
                 self.pending_release.hear(&events[..prefix], true);
+                self.pending_release.retire(&events[prefix..]);
                 self.release = !self.pending_release.is_empty();
             }
             self.sounding.hear(&events[prefix..], answered);
@@ -1050,6 +1089,7 @@ impl PluginSlot {
         if self.release {
             if delivered {
                 self.pending_release.hear(&events[..prefix], true);
+                self.pending_release.retire(&events[prefix..]);
                 self.release = !self.pending_release.is_empty();
             }
             self.sounding.hear(&events[prefix..], delivered);
