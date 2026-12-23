@@ -1336,6 +1336,14 @@ pub(crate) static ROWS: &[Entry] = &[
     ),
     row(
         Page::Agents,
+        "Agents",
+        "Share audio over MCP",
+        "You’re responsible for the audio you share",
+        &["mcp_audio"],
+        |cx, r| cx.audio_sharing(r),
+    ),
+    row(
+        Page::Agents,
         "MCP write permissions",
         "Project folder for agents",
         "An AI agent can save files in the open project's folder and the folders inside it",

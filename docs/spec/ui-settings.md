@@ -125,6 +125,7 @@ what is inside it).
 | Themes | Theme | The themes, their variants, the theme in use and its settings; Edit current variant |
 | Themes | Folder | Themes folder (changing it asks, backs up and moves the themes) |
 | Agents and updates | Agents | AI agents edit projects (off by default; [ADR 0028](../decisions/0028-mcp-in-the-running-app.md)) |
+| Agents and updates | Agents | Share audio over MCP (off by default). An approved connection may request bounded audio excerpts. Turning sharing off cancels pending responses. |
 | Agents and updates | MCP write permissions | Project folder for agents (on by default, with the active folder shown), More agent write folders (Add folder… and Remove); all grants include subfolders |
 | Agents and updates | Updates | Check for updates, Update source (Test builds only in developer mode) ([spec](updates.md)) |
 | Agents and updates | Advanced | Developer mode |

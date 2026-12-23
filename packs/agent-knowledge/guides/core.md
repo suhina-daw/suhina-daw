@@ -68,7 +68,17 @@ After each layer:
    out-of-scale note stays, and you name it in your report.
 3. Compare the registers with the genre guide. Two layers in the same octave fight.
 4. When an audio output plays, `mixer.levels` shows whether a track is silent or clipping.
-5. Before you say the work is done, `project_render` the result, so the person can listen.
+   Use `audio.analyze` for local measurements with playback stopped. Its transient times
+   are relative to the measured range. For editing, read `clip.transients` and
+   `clip.warpMarkers` on the source clip. Pass the clip id to `clip.splitAtTransients`
+   only when the person wants cuts. It follows the clip's timing and loops.
+5. Offer a render for the person to hear. Request `audio.listen` only when the person
+   wants the client to receive audio and sharing is enabled. For what just played, use
+   `audio.listen` with `{"recent":true,"seconds":4}`. It reads the active main output
+   without starting another render. Add `"before":4` for the preceding four seconds
+   after stopping. Up to 30 seconds are kept. If empty, ask for playback. Selecting
+   a track, clip or arrangement time separately can reload plug-ins and render from
+   the beginning of the song.
 
 A check that passes does not mean the music is good. It means the obvious mistakes are gone.
 

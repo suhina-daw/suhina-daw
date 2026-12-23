@@ -3384,6 +3384,31 @@
       "workInProgress": false
     },
     {
+      "id": "Agents/Agents/mcp_audio",
+      "page": "Agents",
+      "section": "Agents",
+      "name": "Share audio over MCP",
+      "note": "You’re responsible for the audio you share",
+      "keys": [
+        "mcp_audio"
+      ],
+      "sourceFingerprint": "f0567b405b90cf59e57357e7a409bce21b085f91e11c81806e0c034e48245eec",
+      "helpStatus": "reviewed",
+      "description": "An approved AI client can request samples, clips, individual tracks, groups, references or the mix in short sections. While sharing is on, Suhina keeps up to 30 seconds of the active project’s main output in memory during playback. This includes any monitored input audible in that mix. An approved client can request recent playback even after you stop. Turning sharing off clears access to that history. With a model that supports audio, you can compare two synth sounds or ask how clearly the bass comes through in the chorus.\n\nYou choose the client, configure its MCP connection and select the model. Suhina runs locally and returns audio directly to the connected client. Your client may forward it to an external AI service. Check how that service uses and stores audio.\n\nFor example, you could export a drum track as a WAV file and upload it in Firefox. With sharing enabled, your client can request the track directly through MCP. Suhina does not check sample licences or ask for confirmation for each excerpt. Check that you have permission to share the material with your chosen service. A licence to use a sample in a song may have different terms for sharing the isolated sample.",
+      "options": [
+        {
+          "name": "On",
+          "description": "Allow approved clients to request audio from open projects and permitted files."
+        },
+        {
+          "name": "Off",
+          "description": "Block new audio responses and cancel pending previews. This is the default. Copies already received stay with the client."
+        }
+      ],
+      "whenToChange": "Turn this on when you want an approved client to hear audio. Local measurements work with sharing off.",
+      "workInProgress": false
+    },
+    {
       "id": "Agents/MCP write permissions/mcp_project_folder",
       "page": "Agents",
       "section": "MCP write permissions",

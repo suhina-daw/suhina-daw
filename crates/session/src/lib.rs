@@ -51,6 +51,7 @@ mod device_files;
 mod device_groups;
 mod devices;
 mod editing;
+pub mod excerpt;
 mod execute;
 mod export;
 pub mod extensions;

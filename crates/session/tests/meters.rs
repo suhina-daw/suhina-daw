@@ -72,6 +72,203 @@ fn played(volume: f64) -> (Session, Renderer) {
 }
 
 #[test]
+fn recent_playback_is_main_only_and_expires_on_project_switch() {
+    let (session, mut renderer) = played(1.0);
+    let mut projects = suhina_session::Projects::new();
+    projects.set_implicit_tones(true);
+    let id = projects.add(session, None).unwrap();
+    projects.set_mcp_audio(true);
+    let reader = projects.recent_playback(id).unwrap().reader();
+    assert!(reader.read(1., 0.).is_err());
+    let mut main = [0.; 512];
+    renderer.set_offline(true);
+    renderer.process(&mut main);
+    assert!(reader.read(1., 0.).is_err());
+    renderer.set_offline(false);
+    renderer.process_with_cue(&mut main, &mut [0.; 512]);
+    let (first, rate, samples) = reader.read(1., 0.).unwrap();
+    assert_eq!((first, rate, samples.len()), (0, SR, main.len()));
+    assert!(main.iter().any(|s| s.abs() > 0.01));
+    assert!(samples.iter().zip(main).all(|(a, b)| (a - b).abs() <= 1. / 32768.));
+    projects.add(crate::support::toned(project(0.5)), None).unwrap();
+    assert!(projects.recent_playback(id).is_none());
+    assert!(reader.read(1., 0.).is_err());
+}
+
+#[test]
+fn offline_measurements_are_local_and_clip_ranges_are_source_relative() {
+    let mut session = crate::support::toned(project(1.0));
+    let before = session.project().clone();
+    let id = before.all_clips().next().unwrap().id.0;
+    let measurement = run(&mut session, "audio.analyze", json!({"clip":id,"start":1.0,"seconds":0.5})).unwrap();
+    assert_eq!(measurement["seconds"], 0.5);
+    assert_eq!(measurement["next_start"], 1.5);
+    assert!((measurement["channels"][0]["peak_dbfs"].as_f64().unwrap() + 12.04).abs() < 0.1);
+    assert!(measurement["loudness"]["short_term_lufs"].is_null());
+    assert_eq!(session.project(), &before);
+    let quiet = run(&mut session, "audio.analyze", json!({"track":"Quiet"})).unwrap();
+    assert!(quiet["channels"][0]["peak_dbfs"].is_null());
+    assert!(quiet["loudness"]["integrated_lufs"].is_null());
+    assert!(quiet["stereo"]["correlation"].is_null());
+    for bad in [
+        json!({"track":1,"clip":id}),
+        json!({"seconds":0}),
+        json!({"start":-1}),
+        json!({"start":1e80}),
+        json!({"clip":"missing"}),
+        json!({"track":900}),
+        json!({"sample":false}),
+        json!({"reference":""}),
+        json!({"unknown":1}),
+    ] {
+        assert!(run(&mut session, "audio.analyze", bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn raw_sample_and_reference_measure_only_selected_frames() {
+    let mut session = Session::new(Project::default());
+    for rate in [8000, 44100, 96000] {
+        let path = std::env::temp_dir().join(format!("suhina-analysis-{}-{rate}.wav", std::process::id()));
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..rate * 3 {
+            let sample: i16 = if i == 0 || i == rate * 3 - 1 {
+                30000
+            } else if i == rate * 2 {
+                8192
+            } else {
+                0
+            };
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+        let selected = run(&mut session, "audio.analyze", json!({"sample":path,"start":0.5,"seconds":2.25})).unwrap();
+        assert_eq!(selected["sample_rate"], rate);
+        assert_eq!(selected["channels"][0], selected["channels"][1]);
+        assert!((selected["channels"][0]["peak_dbfs"].as_f64().unwrap() + 12.04).abs() < 0.01);
+        assert_eq!(selected["events"]["transient_seconds"], json!([1.5]));
+        let full = run(&mut session, "audio.analyze", json!({"reference":path})).unwrap();
+        assert_eq!(full["seconds"], 3.0);
+        assert!(full["next_start"].is_null());
+        assert!(full["channels"][0]["peak_dbfs"].as_f64().unwrap() > -1.0);
+        let raw = suhina_session::excerpt::listen(
+            session.export_data(),
+            &json!({"reference":path,"start":2.0,"seconds":0.05}),
+            || true,
+        )
+        .unwrap();
+        assert_eq!(raw.samples[..2], [0.25, 0.25]);
+        let last = suhina_session::excerpt::listen(
+            session.export_data(),
+            &json!({"sample":path,"start":2.5,"seconds":1.0}),
+            || true,
+        )
+        .unwrap();
+        assert_eq!(last.description["missing_tail"], json!({"start":3.0,"seconds":0.5}));
+        assert!(last.description["next_start"].is_null());
+        if rate == 96000 {
+            let chunk =
+                suhina_session::excerpt::listen(session.export_data(), &json!({"sample":path,"seconds":3.0}), || true)
+                    .unwrap();
+            assert!(chunk.description["missing_tail"].is_null());
+            assert_eq!(chunk.samples.len(), 384000);
+            assert_eq!(chunk.description["next_start"], 2.0);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn isolated_launcher_and_arrangement_clips_ignore_overlaps_and_keep_the_same_phrase() {
+    let mut project = project_built(1.0);
+    let clip = Clip::new(ContentId(1), 0.0, 16.0);
+    project.arrangement.lanes[0].clips.push(clip.clone());
+    project.launcher = Launcher {
+        scenes: vec![Scene::default()],
+        columns: vec![LauncherColumn {
+            track: TrackId(1),
+            slots: vec![Slot { clip: Some(clip), ..Default::default() }],
+        }],
+    };
+    let project = suhina_test_support::with_ids(project);
+    let arrangement = project.arrangement.lanes[0].clips[0].id.0;
+    let slot = project.launcher.columns[0].slots[0].clip.as_ref().unwrap().id.0;
+    let mut session = crate::support::toned(project.clone());
+    let original = session.project().clone();
+    let render = |session: &mut Session, id| {
+        suhina_session::excerpt::listen(session.export_data(), &json!({"clip":id,"seconds":0.5}), || true)
+            .unwrap()
+            .samples
+    };
+    let first = render(&mut session, arrangement);
+    assert_eq!(first, render(&mut session, slot));
+    assert!(first.iter().any(|x| x.abs() > 0.24));
+    assert!(first.iter().all(|x| x.abs() < 0.26));
+    assert_eq!(session.project(), &original);
+    let mut alternate = project;
+    alternate.channels[0].volume = 0.5;
+    let second = render(&mut crate::support::toned(alternate), arrangement);
+    assert!(first.iter().zip(second).all(|(a, b)| (a * 0.5 - b).abs() < 0.00001));
+}
+
+#[test]
+fn two_synth_settings_use_the_same_phrase_without_adding_undo_steps() {
+    let mut session = Session::new(project(1.0));
+    let id = session.project().all_clips().next().unwrap().id.0;
+    run(&mut session, "device.add", json!({"track":1,"id":"fm-synth"})).unwrap();
+    let preview = |session: &mut Session| {
+        let before = session.project().clone();
+        let undo = session.undo_steps();
+        let params = json!({"clip":id,"seconds":0.5});
+        let audio = suhina_session::excerpt::listen(session.export_data(), &params, || true).unwrap();
+        let measured = run(session, "audio.analyze", params).unwrap();
+        assert_eq!(session.undo_steps(), undo);
+        assert_eq!(session.project(), &before);
+        assert!(measured["channels"][0]["peak_dbfs"].is_number());
+        audio.samples
+    };
+    let original = preview(&mut session);
+    run(&mut session, "device.setParam", json!({"track":1,"device":0,"param":"transpose","value":12})).unwrap();
+    let octave = preview(&mut session);
+    assert_eq!(original.len(), octave.len());
+    assert!(original.iter().zip(&octave).any(|(a, b)| (a - b).abs() > 0.01));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(original, preview(&mut session));
+}
+
+#[test]
+fn previews_continue_without_skipping_frames_and_can_be_revoked() {
+    let mut session = crate::support::toned(project(1.0));
+    let mut projects = suhina_session::Projects::new();
+    assert!(projects.mcp_audio_grant().is_none());
+    projects.set_mcp_audio(true);
+    let grant = projects.mcp_audio_grant().unwrap();
+    let first = suhina_session::excerpt::listen(session.export_data(), &json!({}), || true).unwrap();
+    assert_eq!(first.samples.len(), 4 * 48000 * 2);
+    assert_eq!(first.description["next_start"], 4.0);
+    let next = suhina_session::excerpt::listen(session.export_data(), &json!({"start":4.0}), || true).unwrap();
+    assert_eq!(next.description["start"], 4.0);
+    assert_eq!(first.description["end_frame"], next.description["start_frame"]);
+    assert_eq!(next.description["start_frame"], 192000);
+    let checks = std::cell::Cell::new(0);
+    let cancelled = suhina_session::excerpt::listen(session.export_data(), &json!({}), || {
+        checks.set(checks.get() + 1);
+        checks.get() < 10
+    });
+    assert!(cancelled.is_err());
+    assert_eq!(checks.get(), 10);
+    projects.set_mcp_audio(false);
+    projects.set_mcp_audio(true);
+    assert!(suhina_session::excerpt::listen(session.export_data(), &json!({}), || grant.strong_count() > 0).is_err());
+}
+
+#[test]
 fn levels_reads_the_main_output_and_every_track_in_db() {
     let (mut session, _renderer) = played(1.0);
     let levels = run(&mut session, "mixer.levels", json!({})).unwrap();

@@ -1,9 +1,9 @@
 # Agent knowledge — a prototype pack
 
-Guides and pattern records an agent reads before it writes music in Suhina. **A prototype:**
-nothing in Suhina reads this folder yet, the executable does not carry it, and its format is
-not decided. It exists so the content can be tried with the MCP server as it is today, by
-handing an agent these files.
+Suhina embeds these guides and draft patterns in the MCP server. Call `agent_knowledge`
+with no arguments for the index, with `{"id":"core"}` for a guide, or with
+`{"query":"house drums"}` to search pattern records. All search words must match,
+regardless of case. An exact pattern id returns one record. Rebuild after editing the files.
 
 ## What is here
 
@@ -57,5 +57,3 @@ text was copied from it.
 - No pattern has been listened to. `"status": "draft"` on every record says so.
 - The mapping from a drum lane's role to a key on a track's instrument is left to the agent.
 - Only one genre. The base form is written to be shared by the next ones.
-- No command reads the records (`guide.list`, `guide.get`, a pattern search): an agent is
-  given the files.

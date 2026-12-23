@@ -140,6 +140,9 @@ struct Devices {
 /// belongs to Suhina rather than to any one project.
 #[derive(Default)]
 pub struct Projects {
+    /// Dropping the current grant cancels in-flight audio responses, including across re-enabling.
+    mcp_audio: Option<std::sync::Arc<()>>,
+    playback_history: Option<(ProjectId, suhina_engine::PlaybackHistory)>,
     /// Host-owned MCP write permissions, never exposed through project commands.
     mcp_write_folders: Vec<PathBuf>,
     /// Defaults to allowing the saved project's folder, preserving attached MCP behavior.
@@ -285,6 +288,41 @@ impl Projects {
     /// The host's current permissions; checked anew for each MCP operation.
     pub fn mcp_write_folders(&self) -> (bool, &[PathBuf]) {
         (!self.mcp_project_writes_disabled, &self.mcp_write_folders)
+    }
+
+    pub fn set_mcp_audio(&mut self, enabled: bool) {
+        if enabled {
+            self.mcp_audio.get_or_insert_with(Default::default);
+        } else {
+            self.mcp_audio = None;
+        }
+        let active = self.active().filter(|_| enabled);
+        if self
+            .playback_history
+            .as_ref()
+            .is_some_and(|(id, _)| Some(*id) == active && self.recent_playback(*id).is_some())
+        {
+            return;
+        }
+        self.playback_history = None;
+        if let Some(id) = active
+            && let Some(player) = self.get(id).and_then(Session::player)
+            && let Some(history) =
+                suhina_engine::PlaybackHistory::start(player.meter_monitor_arc(), player.sample_rate())
+        {
+            self.playback_history = Some((id, history));
+        }
+    }
+
+    /// Reject stale taps immediately, even between a player change and the next UI frame.
+    pub fn recent_playback(&self, id: ProjectId) -> Option<&suhina_engine::PlaybackHistory> {
+        let (owner, history) = self.playback_history.as_ref()?;
+        let player = self.get(id)?.player()?;
+        (*owner == id && self.active() == Some(id) && history.belongs_to(player.meter_monitor())).then_some(history)
+    }
+
+    pub fn mcp_audio_grant(&self) -> Option<std::sync::Weak<()>> {
+        self.mcp_audio.as_ref().map(std::sync::Arc::downgrade)
     }
 
     pub fn new() -> Self {
@@ -1609,6 +1647,7 @@ impl Projects {
     }
 
     fn suspend_active(&mut self) -> Result<(), CommandError> {
+        self.playback_history = None;
         let sender = self.devices.midi.input.disconnect();
         if let Some(previous) = self.tabs.active.and_then(|a| self.get_mut(a)) {
             if let Some(player) = previous.sync.player.as_mut()

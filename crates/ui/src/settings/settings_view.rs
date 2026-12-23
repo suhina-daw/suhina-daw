@@ -861,6 +861,16 @@ impl Cx<'_> {
         }
     }
 
+    pub fn audio_sharing(&mut self, row: Rect) {
+        self.on_off(row, |s| &mut s.mcp_audio);
+        let start = Pos2::new(control_x(row) + SWITCH_WIDTH + 10.0, row.top());
+        let rect = Rect::from_min_size(start, Vec2::new(90.0, SEGMENT));
+        self.ui.put(
+            rect,
+            egui::Hyperlink::from_label_and_url("Learn more", "https://suhina.org/settings/?category=Agents"),
+        );
+    }
+
     /// A switch for the yes/no setting `field` gives.
     pub fn on_off(&mut self, row: Rect, field: impl FnOnce(&mut Settings) -> &mut bool) {
         let value = field(self.settings);
@@ -1399,7 +1409,8 @@ fn page_body(
                 draw(&mut cx, r);
                 let status = cx.note.take();
                 let name_rect = cx.label.take().unwrap_or(r);
-                let how = cx.settings.setting_descriptions;
+                let how =
+                    if entry.keys == ["mcp_audio"] { Descriptions::Shown } else { cx.settings.setting_descriptions };
                 // Shown under the name, the description is the row's second line, with what the
                 // setting reports now (the last backup) after it.
                 let second = match (how, status) {

@@ -10,7 +10,7 @@ mod track_notes;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use cmd::audio::audio_devices;
+use cmd::audio::audio;
 use cmd::mcp::mcp;
 use cmd::plugin::{plugin, plugins};
 use cmd::theme::theme;
@@ -30,6 +30,8 @@ usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>]
        suhina-cli mcp [--read-root <dir>] [--write-root <dir>] [--audio]
        suhina-cli mcp --attach
        suhina-cli audio devices
+       suhina-cli audio analyze (<project> | --demo | --sample <file> | --reference <file>)
+                         [--track <id or name> | --clip <id or name>] [--start <seconds>] [--seconds <duration>]
        suhina-cli plugins (scan [--all] | scan-file <file> | list [--ignored] | folders
                              | add-folder <dir> [--format (any | vst3 | clap | vst2 | au)] | remove-folder <dir>
                              | (folder-on | folder-off) <dir> | (enable | disable) <plug-in>
@@ -58,7 +60,7 @@ commands:
             projects open in the running suhina app of this build instead, once the app
             lets agents in (Settings › Agents and updates) and the person allows the connection
   audio     audio devices: list the audio hosts (WASAPI, ASIO, ALSA...) and each one's output
-            devices with their sample rates and buffer sizes
+            devices with their sample rates and buffer sizes. audio analyze prints local measurements as JSON
   plugins   find installed plug-ins: scan looks in the standard folders and the added ones
             (new and changed files and failed ones again, or every file with --all; scan-file
             reads one file again), list shows what was found, what failed and what is built for
@@ -220,7 +222,7 @@ fn subcommand(name: &str) -> Option<Subcommand> {
         "fm-synth" => fm_synth,
         "theme" => theme,
         "plugin" => plugin,
-        "audio" => audio_devices,
+        "audio" => audio,
         "plugins" => plugins,
         "commands" => list_commands,
         "mcp" => mcp,

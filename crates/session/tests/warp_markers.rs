@@ -687,6 +687,68 @@ fn the_transients_of_a_clip_are_listed_without_adding_markers() {
     assert!(run(&mut session, "clip.transients", json!({ "clip": id, "transients": [-1.0] })).is_err());
 }
 
+/// Preview and measure the same generated loop before and after splitting it.
+#[test]
+fn a_drum_loop_can_be_measured_sliced_and_auditioned_without_moving_the_hits() {
+    let dir = TempDir::new("loop-audition");
+    // A bar of kick and offbeat hats, synthesized here at 120 BPM.
+    let mut noise = 12345u32;
+    let samples: Vec<f32> = (0..2 * SR)
+        .map(|frame| {
+            noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
+            let t = (frame % (SR / 2)) as f32 / SR as f32;
+            if t < 0.25 {
+                let phase = std::f32::consts::TAU * (55.0 * t + 1.5 * (1.0 - (-60.0 * t).exp()));
+                0.8 * phase.sin() * (-24.0 * t).exp()
+            } else {
+                let hat = (noise >> 9) as f32 / (1u32 << 23) as f32 - 0.5;
+                hat * (-55.0 * (t - 0.25)).exp()
+            }
+        })
+        .collect();
+    let (mut session, id) = warped(&wav(&dir, "drums.wav", &samples));
+    let before = session.project().clone();
+    let params = json!({"clip":id});
+    let preview = |s: &mut Session| suhina_session::excerpt::listen(s.export_data(), &params, || true).unwrap().samples;
+    let original = preview(&mut session);
+    let metrics = run(&mut session, "audio.analyze", params.clone()).unwrap();
+    assert!(metrics["channels"][0]["peak_dbfs"].is_number());
+    let points = run(&mut session, "clip.transients", params.clone()).unwrap();
+    let expected: Vec<_> = points["transients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|point| point["at"].as_f64())
+        .filter(|beat| *beat > 0.0 && *beat < 4.0)
+        .collect();
+    let markers = run(&mut session, "clip.warpMarkers", params.clone()).unwrap();
+    assert_eq!(markers["markers"].as_array().unwrap().len(), 2);
+    assert_eq!(&before, session.project());
+    let split = run(&mut session, "clip.splitAtTransients", params.clone()).unwrap();
+    let cuts = split["ats"].as_array().unwrap();
+    assert_eq!(split["ats"], json!(expected));
+    assert_eq!(cuts.len(), 7);
+    // At 48 kHz one spectral window spans 1024 frames. The marker may precede
+    // the hit, but cutting must leave the sound on the original timeline.
+    let track =
+        suhina_session::excerpt::listen(session.export_data(), &json!({"track":3,"seconds":2.0}), || true).unwrap();
+    for (index, cut) in cuts.iter().enumerate() {
+        let frame = (index + 1) * 12000;
+        let offset = cut.as_f64().unwrap() * 24000.0 - frame as f64;
+        assert!(offset.abs() <= 1024.0, "{cuts:?}");
+        // Compare the body of each hit clear of the 2 ms cut ramp.
+        let body = (frame + 240) * 2..(frame + 960) * 2;
+        let a = &original[body.clone()];
+        let b = &track.samples[body];
+        assert!(a.iter().any(|x| x.abs() > 0.1));
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.001), "hit {index}");
+    }
+    let first = preview(&mut session);
+    assert!(first.len() < original.len() && first.iter().any(|s| s.abs() > 0.1));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(preview(&mut session), original);
+}
+
 /// `clip.splitAtTransients` cuts the clip at each click it plays, in one undo step, and the
 /// parts play on as the clip did.
 #[test]
