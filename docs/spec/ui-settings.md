@@ -116,7 +116,7 @@ what is inside it).
 | Browser | Tags | Color tag limit |
 | Keys | Mouse and key behavior | The clip editor's workflow settings (click, right click, double-click, duplicate key); kept in `keymap.json` |
 | Keys | Shortcuts | The preset, every action's keys, Reset all |
-| Appearance | Window | Window zoom, Animations, Hide pointer while dragging (On by default; a theme's `drag-pointer` wins for its controls), Menu bar in window |
+| Appearance | Window | Window zoom, Animations, Hide pointer while dragging (On by default; a theme's `drag-pointer` wins for its controls), Menu bar in window, View switch (Text or Icons, Text by default) |
 | Appearance | Waveforms | Waveform scale |
 | Appearance | Selection | Selection color (From theme, the default; Clip's own color; Custom, #1218), Custom selection color (shown with Custom; a color and its opacity) |
 | Appearance | Background | Background image, Surface opacity, Background blur |
