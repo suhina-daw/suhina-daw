@@ -679,32 +679,32 @@ const NOTES: f64 = 2.;
 const SIXTEENTHS: f64 = 5.;
 
 /// The sampler's `lfo_rate_mode` and `lfo_division` for each synced rate, by the index
-/// `SimplerLfo/BeatRate` stores: 8, 6, 4, 3, 2, 1.5 and 1 bars, 3/4, 1/2, 3/8, 1/3, 5/16, 1/4,
-/// 3/16, 1/6, 1/8, 1/12, 1/16, 1/24, 1/32, 1/48, 1/64 (`docs/spec/als-format.md` › Simpler and
-/// Sampler). The sampler's longest cycle is 4 bars, which the first two are read as.
+/// `SimplerLfo/BeatRate` stores: 1/64, 1/48, 1/32, 1/24, 1/16, 1/12, 1/8, 1/6, 3/16, 1/4, 5/16,
+/// 1/3, 3/8, 1/2, 3/4, then 1, 1.5, 2, 3, 4, 6 and 8 bars (`docs/spec/als-format.md` › Simpler and
+/// Sampler). The sampler's longest cycle is 4 bars, which the last two are read as.
 const LFO_BEAT_RATES: [(f64, f64); 22] = [
-    (SIXTEENTHS, 64.),
-    (SIXTEENTHS, 64.),
-    (SIXTEENTHS, 64.),
-    (SIXTEENTHS, 48.),
-    (SIXTEENTHS, 32.),
-    (SIXTEENTHS, 24.),
-    (SIXTEENTHS, 16.),
-    (SIXTEENTHS, 12.),
-    (SIXTEENTHS, 8.),
-    (SIXTEENTHS, 6.),
-    (NOTES, 3.),
-    (SIXTEENTHS, 5.),
-    (SIXTEENTHS, 4.),
-    (SIXTEENTHS, 3.),
-    (NOTES, 6.),
-    (SIXTEENTHS, 2.),
-    (NOTES, 12.),
-    (SIXTEENTHS, 1.),
-    (NOTES, 24.),
-    (NOTES, 32.),
-    (NOTES, 48.),
     (NOTES, 64.),
+    (NOTES, 48.),
+    (NOTES, 32.),
+    (NOTES, 24.),
+    (SIXTEENTHS, 1.),
+    (NOTES, 12.),
+    (SIXTEENTHS, 2.),
+    (NOTES, 6.),
+    (SIXTEENTHS, 3.),
+    (SIXTEENTHS, 4.),
+    (SIXTEENTHS, 5.),
+    (NOTES, 3.),
+    (SIXTEENTHS, 6.),
+    (SIXTEENTHS, 8.),
+    (SIXTEENTHS, 12.),
+    (SIXTEENTHS, 16.),
+    (SIXTEENTHS, 24.),
+    (SIXTEENTHS, 32.),
+    (SIXTEENTHS, 48.),
+    (SIXTEENTHS, 64.),
+    (SIXTEENTHS, 64.),
+    (SIXTEENTHS, 64.),
 ];
 
 /// The LFO of the sampler `node`, which is on and moves something (or has an envelope that does):
@@ -731,11 +731,11 @@ fn sampler_lfo(node: Node, p: &mut Params, warn: &mut dyn FnMut(String)) {
             warn("sampler LFO rates above 20 Hz are not mapped yet; using 20 Hz".into());
         }
         let beats = step(lfo, "BeatRate", LFO_BEAT_RATES.len(), "sampler LFO synced rate", warn);
-        if synced && beats.is_some_and(|i| i < 2.) {
-            warn("sampler LFO rates above 4 bars are not mapped yet; using 4 bars".into());
+        if synced && beats.is_some_and(|i| i >= 20.) {
+            warn("sampler LFO cycles above 4 bars are not mapped yet; using 4 bars".into());
         }
         // The division is set in both modes, so the rate's type changes the mode alone.
-        let (mode, division) = beats.and_then(|i| LFO_BEAT_RATES.get(i as usize).copied()).unwrap_or((SIXTEENTHS, 32.));
+        let (mode, division) = beats.and_then(|i| LFO_BEAT_RATES.get(i as usize).copied()).unwrap_or((SIXTEENTHS, 1.));
         p.set("lfo_rate_mode", Some(if synced { mode } else { 0. }));
         p.set("lfo_division", Some(division));
         // Live's shortest attack is 0.1 ms.

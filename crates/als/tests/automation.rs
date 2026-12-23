@@ -663,28 +663,28 @@ fn a_samplers_lfo_is_imported() {
 #[test]
 fn a_samplers_lfo_keeps_its_rate() {
     let bars = [
-        4.0,
-        4.0,
-        4.0,
-        3.0,
-        2.0,
-        1.5,
-        1.0,
-        0.75,
-        0.5,
-        0.375,
-        1.0 / 3.0,
-        0.3125,
-        0.25,
-        0.1875,
-        1.0 / 6.0,
-        0.125,
-        1.0 / 12.0,
-        0.0625,
-        1.0 / 24.0,
-        0.03125,
-        1.0 / 48.0,
         0.015625,
+        1.0 / 48.0,
+        0.03125,
+        1.0 / 24.0,
+        0.0625,
+        1.0 / 12.0,
+        0.125,
+        1.0 / 6.0,
+        0.1875,
+        0.25,
+        0.3125,
+        1.0 / 3.0,
+        0.375,
+        0.5,
+        0.75,
+        1.0,
+        1.5,
+        2.0,
+        3.0,
+        4.0,
+        4.0,
+        4.0,
     ];
     for (index, bars) in bars.into_iter().enumerate() {
         let stored = index.to_string();
@@ -700,7 +700,7 @@ fn a_samplers_lfo_keeps_its_rate() {
             mode => panic!("{index}: {mode:?}"),
         };
         assert!((length - bars).abs() < 1e-9, "{index}: {length}");
-        assert_eq!(warnings.iter().filter(|w| w.contains("above 4 bars")).count(), usize::from(index < 2), "{index}");
+        assert_eq!(warnings.iter().filter(|w| w.contains("above 4 bars")).count(), usize::from(index >= 20), "{index}");
     }
 
     let fast = [("Frequency", "30"), ("Retrigger", "false"), ("PanoramaLfoAmount", "1")];
