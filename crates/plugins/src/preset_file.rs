@@ -6,9 +6,8 @@
 //! (`library.info`, `docs/spec/plugin-hosting.md` › Preset files). The layouts are those of
 //! [`crate::vst2`] and [`crate::vstpreset`].
 
-/// A type of preset file only its own plug-in reads: Suhina knows its extension and the plug-in it
-/// belongs to, and hands the file to that plug-in's window as a file dropped on it, unread
-/// (`docs/spec/plugin-hosting.md` › Presets only the plug-in reads).
+/// A plug-in-specific preset. The exact VST3 class can have a state reader.
+/// Other matches can receive the original file in their editor on Windows.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OwnPreset {
     /// The extension, as the plug-in writes it.

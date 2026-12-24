@@ -29,16 +29,16 @@ const PATIENT: Duration = Duration::from_secs(20);
 
 /// A catalog with the host's VST3 test plug-in (a gain) under [`CLASS_ID`].
 fn env() -> Arc<PluginEnv> {
-    env_with(CLASS_ID)
+    env_with(CLASS_ID, "Test vst3")
 }
 
 /// [`env`] with the test plug-in under the class id `id`.
-fn env_with(id: &str) -> Arc<PluginEnv> {
+fn env_with(id: &str, name: &str) -> Arc<PluginEnv> {
     let path = PathBuf::from("test:vst3");
     let info = PluginInfo {
         path: path.clone(),
         id: id.into(),
-        name: "Test vst3".into(),
+        name: name.into(),
         vendor: "Suhina".into(),
         version: "1".into(),
         features: vec!["audio-effect".into()],
@@ -174,7 +174,43 @@ fn a_preset_file_adds_its_plug_in_starting_on_the_preset() {
     }
 }
 
-/// A preset only its plug-in reads: one `device.add` adds the plug-in, opens its window as soon as
+/// A malformed file for the exact class is refused on every platform before
+/// the command can add a device, start a host or insert a track.
+#[test]
+fn instrument_presets_resolve_to_state_before_changing_the_project() {
+    let own = &suhina_plugins::preset_file::OWN[0];
+    let mut session = Session::new(suhina_session::blank_project());
+    session.rack_mut().set_env(env_with(own.vst3, own.plugin));
+    let path = file("instrument.SerumPreset", b"broken");
+    let tracks = session.project().tracks.len();
+    let add = json!({ "track": 1, "preset": path.display().to_string() });
+    let new_track = json!({ "preset": path.display().to_string() });
+    for (command, args) in [("device.add", &add), ("track.add", &new_track)] {
+        let err = session.execute(command, args).unwrap_err();
+        assert!(err.message().contains("invalid Serum 2 preset"), "{}", err.message());
+        assert_eq!(session.project().tracks.len(), tracks);
+        assert!(suhina_engine::plugin_devices(session.project()).is_empty());
+    }
+    // A single raw block in a Zstandard frame, independent of the state writer.
+    let header = br#"{"fileType":"SerumPreset","version":10,"productVersion":"2.1.4"}"#;
+    let raw = b"\xa3\x67version\x0a\x6eproductVersion\x652.1.4\x6apresetName\x64Test";
+    let mut bytes = b"XferJson\0".to_vec();
+    bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(header);
+    bytes.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&2u32.to_le_bytes());
+    bytes.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x20, raw.len() as u8]);
+    bytes.extend_from_slice(&(((raw.len() as u32) << 3) | 1).to_le_bytes()[..3]);
+    bytes.extend_from_slice(raw);
+    std::fs::write(&path, bytes).unwrap();
+    let result = session.execute("track.add", &new_track).unwrap();
+    assert_eq!(result["device"]["read_as"], "serumpreset");
+    assert!(result["device"]["preset_loads"].is_null());
+    let _gone = std::fs::remove_file(path);
+}
+
+/// An alternative opener matched only by name still gets the original file.
+/// One 'device.add' adds the plug-in, opens its window as soon as
 /// it runs and hands the file to it. The test plug-in's window takes no files, which is told. On
 /// the systems where no file can be handed over the command says so and adds nothing.
 #[test]
@@ -188,7 +224,7 @@ fn a_preset_only_the_plug_in_reads_opens_its_window_and_is_handed_to_it() {
     let add = json!({ "track": 1, "preset": preset.display().to_string() });
 
     if !suhina_plugins::preset_file::HANDS_FILES {
-        session.rack_mut().set_env(env_with(own.vst3));
+        session.rack_mut().set_env(env_with(CLASS_ID, own.plugin));
         let refused = session.execute("device.add", &add).unwrap_err();
         assert!(refused.message().contains("Windows only"), "{}", refused.message());
         assert!(suhina_engine::plugin_devices(session.project()).is_empty());
@@ -199,7 +235,7 @@ fn a_preset_only_the_plug_in_reads_opens_its_window_and_is_handed_to_it() {
     let refused = session.execute("device.add", &add).unwrap_err();
     assert!(refused.message().contains("not installed"), "{}", refused.message());
 
-    session.rack_mut().set_env(env_with(own.vst3));
+    session.rack_mut().set_env(env_with(CLASS_ID, own.plugin));
     let added = session.execute("device.add", &add).unwrap();
     assert_eq!(added["format"], "vst3");
     let mut told = Vec::new();

@@ -43,6 +43,7 @@ pub mod preset_file;
 pub mod protocol;
 pub mod scan;
 pub mod scan_pool;
+pub mod serum_preset;
 pub mod surface;
 pub mod trace;
 pub mod vst2;

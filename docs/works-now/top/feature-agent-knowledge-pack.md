@@ -5,8 +5,8 @@
   dragged there or from the file manager to a track or to the empty area adds the plug-in it is for,
   starting on the preset. Where two installed plug-ins open a type, the plug-in manager says which
   one does, a VST3 by default.
-- On Windows a preset only its plug-in reads (`.SerumPreset`) works the same way: dropped on a track
-  it adds the plug-in, opens its window and loads the preset there.
+- Serum 2 VST3 loads `.SerumPreset` files directly from the browser or with `device.loadPreset`
+  without moving the pointer or requiring an open plug-in window.
 - A folder of the browser is kept for all files, for samples or for presets, chosen when it is added
   and in its right-click menu: a folder of presets keeps a plug-in's own audio files out of the
   sample search and the sample map.

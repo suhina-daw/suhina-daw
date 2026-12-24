@@ -724,7 +724,7 @@ impl App {
 
 /// The plug-in a command just added in `project`, as a pending editor let go [`EDITOR_WAIT`]
 /// after `now`, or `None` when its editor is not to open by itself. One added by a preset file opens
-/// it: the person chose a sound, and sees which one the plug-in is on. One added by itself
+/// it unless the instrument loads its own preset directly. That case and a plug-in added by itself
 /// (`device.addPlugin`, or `track.add` with a plug-in as its device) opens it with `always`,
 /// Settings › Plug-ins › Open editor when added. A free function so a caller that holds the session
 /// can still record it ([`App::note_added_plugin`]).
@@ -741,7 +741,10 @@ pub(super) fn pending_editor(
     // A plug-in's answer names its format; a built-in device's preset gives none. A preset only the
     // plug-in reads opens the editor itself, to be handed over in it.
     let by_preset = |added: &serde_json::Value| {
-        params["preset"].is_string() && added["format"].is_string() && added["preset_loads"].is_null()
+        params["preset"].is_string()
+            && added["format"].is_string()
+            && added["preset_loads"].is_null()
+            && (always || added["read_as"] != "serumpreset")
     };
     let added = match id {
         "device.add" if by_preset(result) => track(&params["track"]).zip(place(&result["device"])),

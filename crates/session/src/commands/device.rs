@@ -692,7 +692,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.loadPreset",
-        label: "Load a preset file into a running plug-in device: a VST3 preset (.vstpreset) saved from that plug-in, a VST2 program or bank (.fxp, .fxb), or one only the plug-in reads (.SerumPreset, on Windows), which is handed to its window; the plug-in keeps what it had when it does not take the file",
+        label: "Load a preset file into a running plug-in device: a VST3 preset (.vstpreset) saved from that plug-in, a VST2 program or bank (.fxp, .fxb), or a Serum 2 instrument preset (.SerumPreset) as VST3 state; the plug-in keeps what it had when it does not take the file",
         params: &[
             DEVICE_TRACK,
             DEVICE,

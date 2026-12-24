@@ -1239,6 +1239,9 @@ fn a_plugin_added_by_a_preset_file_opens_its_editor_with_the_setting_off() {
     let inside = json!({ "device": "2/1/0", "name": "Nova", "format": "vst2", "preset": "Lead" });
     let builtin = json!({ "device": 0, "id": "fm-synth", "name": "FM Synth", "preset": "Lead" });
     let handed = json!({ "device": 0, "name": "Nova", "format": "vst3", "preset": "Lead", "preset_loads": "later" });
+    let direct = json!({ "device": 1, "format": "vst3", "preset": "Lead", "read_as": "serumpreset" });
+    app.note_added_plugin("device.add", &on_track, &direct);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": direct }));
     app.note_added_plugin("device.add", &on_track, &builtin);
     app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": builtin }));
     app.note_added_plugin("device.add", &on_track, &handed);

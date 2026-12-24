@@ -201,13 +201,17 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
         return Err("a drum kit takes no preset, stock preset, .sd or Faust source, or file".into());
     }
     // A plug-in's preset file brings the plug-in it was saved from (`devices::add` adds it).
-    let plugin_preset_role = match preset.map(Path::new) {
+    // Resolve and validate once, before inserting the track. Use the same
+    // state for the device even if the file changes in the meantime.
+    let plugin_preset = match preset.map(Path::new) {
         Some(path) if kind_of(path) == Some(FileKind::PluginPreset) => {
-            let (plugin, _) = crate::devices::plugin_of_preset(session, path)?;
-            Some(if crate::is_instrument(&plugin) { Role::Instrument } else { Role::Effect })
+            Some((path, crate::devices::plugin_of_preset(session, path)?))
         }
         _ => None,
     };
+    let plugin_preset_role = plugin_preset
+        .as_ref()
+        .map(|(_, (plugin, _))| if crate::is_instrument(plugin) { Role::Instrument } else { Role::Effect });
     // A drum kit preset is a device group, not one device's values; the group reader says
     // whether the file is one, and the track it makes is a MIDI track.
     let group_preset = match preset {
@@ -414,7 +418,10 @@ pub(crate) fn add_track(session: &mut Session, params: &Value) -> Result<Value, 
                 device_params["plugin"] = json!(id);
                 crate::devices::add_plugin(session, &device_params)?
             }
-            _ => crate::devices::add(session, &device_params)?,
+            _ => match plugin_preset {
+                Some((path, resolved)) => crate::devices::add_plugin_preset(session, &device_params, path, resolved)?,
+                None => crate::devices::add(session, &device_params)?,
+            },
         };
     }
     Ok(

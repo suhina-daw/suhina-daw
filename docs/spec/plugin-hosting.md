@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3, preset file, fxp, SerumPreset, drop a preset
 type: spec
 status: current
-last_verified: 2026-12-22
+last_verified: 2026-12-24
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -411,7 +411,8 @@ state. Which files a device reads follows its format:
 | VST3 | a VST2 program (`.fxp`) | a program's chunk as a bank of that one program, with the plug-in's id and version kept; a program of values as it is |
 | VST2 | a program (`.fxp`) or a bank (`.fxb`) | the file as it is |
 | CLAP | | refused: CLAP has no preset file Suhina reads yet |
-| any | one only the plug-in reads (`.SerumPreset`) | the file itself, to the editor's window (*Presets only the plug-in reads*, below) |
+| VST3 | `.SerumPreset` for the Serum 2 instrument | component and controller state (*Serum 2 presets*, below) |
+| other matches | a plug-in-specific file | the file itself, to the editor's window on Windows |
 
 - **A `.vstpreset` file** is the VST3 SDK's preset file (`vstpresetfile.h`, MIT), little-endian:
   `VST3`, the format version, the plug-in's class id as 32 ASCII hex digits, the offset of the
@@ -429,7 +430,7 @@ state. Which files a device reads follows its format:
   one undo step; an instrument replaces the track's instrument, as `device.addPlugin` does.
   Dragging the file from the browser or the system's file manager to a track does this, and the
   desktop app then opens the plug-in's editor once it runs, whatever *Open editor when added* says
-  (it is for plug-ins added by themselves). A preset
+  (except for the instrument described under *Serum 2 presets*). A preset
   of a plug-in that is not installed is refused with its format and id.
 - **Which plug-in opens it.** A `.vstpreset` opens in the VST3 with its class id. A VST2 program
   or bank opens in a VST3 that stands in for that VST2 plug-in (it names the id in
@@ -447,12 +448,39 @@ state. Which files a device reads follows its format:
   program of a bank, listing a plug-in's own preset browser (no format lets a host read it),
   CLAP's preset-load extension, saving a preset file.
 
+#### Serum 2 presets
+
+For the Serum 2 VST3 instrument class in `suhina_plugins::preset_file::OWN`, convert
+`.SerumPreset` to a pair of VST3 states before adding a device or changing a running one.
+The browser, desktop and MCP use the same commands. Loading needs no editor, file drop or
+pointer movement. The normal desktop preference for opening an added instrument still applies.
+An invalid file fails before changing the project. A refusal from a running instrument is
+reported by `device.loadPreset`. A new device reports a refusal through `device.plugin`.
+
+- The container starts with `XferJson` and a zero byte, then a little-endian 64-bit length
+  and that many bytes of JSON metadata. Next come two little-endian 32-bit words (decoded
+  length and encoding 2) and one Zstandard frame containing a definite-length CBOR map.
+  Check the file type, lengths, encoding and optional MD5 checksum of the compressed data.
+  Limit the header to 1 MiB, decoded data and decoder window to 64 MiB each, nesting to
+  32 levels and a map to 4096 entries.
+- Keep the preset's versions for the plug-in's own migration. In the processor map set
+  `component` to `processor`, omit browser and panel fields, start the arpeggiator on clip
+  zero if unspecified and replace a module's default parameter marker with an empty map.
+  Preserve encoded sound values, including their floating-point widths and binary data.
+- Give the controller its own `component`, product and version fields, preset name, author,
+  description and macro and clip names. Leave out local paths, FX proxy assignments and
+  MIDI controller mappings. Recompute lengths and checksums for both states.
+- Sources: [container and state descriptions in serum2-preset-loader, README.md](https://github.com/wiillownet/serum2-preset-loader/blob/1603b40f12638322192238c5d680664d3095c2ca/README.md),
+  [CBOR, RFC 8949](https://www.rfc-editor.org/rfc/rfc8949), and observation with Serum
+  2.1.4 VST3 on Windows through the Suhina plug-in host. Passing the file unchanged or
+  changing just its JSON header was refused. With separate processor and controller maps
+  the instrument changed parameters and reported the selected name. Switching back to the
+  first of three sounds reproduced its parameter values. Tests use synthetic data.
+
 #### Presets only the plug-in reads
 
-Some plug-ins keep presets in a file format of their own. Suhina does not read, convert or
-describe such a file: it knows the extension and which plug-in it belongs to
-(`suhina_plugins::preset_file::OWN`; `.SerumPreset` for Serum 2), and hands the file to that
-plug-in, which loads it as it does when the person drags the file onto its window.
+For other matches, including a different plug-in class chosen to open the extension,
+Suhina hands the file to the plug-in as if dragged onto its window.
 
 - **One step for the person.** `device.add` or `track.add` with the file as `preset`, which is
   what a drop on a track runs, adds the plug-in; as soon as it runs its editor opens and the file

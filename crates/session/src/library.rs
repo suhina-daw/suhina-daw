@@ -1469,7 +1469,7 @@ pub fn file_info(path: &Path, item: &Item) -> Result<Value, CommandError> {
             }
         }
         FileKind::PluginPreset if suhina_plugins::preset_file::own(path).is_some() => {
-            // Only the plug-in reads it: its extension is all that is known of it.
+            // Identify the target by extension without decoding the preset during a listing.
             let own = suhina_plugins::preset_file::own(path);
             out["format"] = json!("own");
             out["shape"] = json!("preset");
