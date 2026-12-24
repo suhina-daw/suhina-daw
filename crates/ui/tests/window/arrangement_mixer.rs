@@ -111,6 +111,23 @@ fn shift_m_shows_and_hides_it_and_the_setting_keeps_it() {
     assert!(strip(&harness, "Bass").is_none());
 }
 
+/// What the mixer paints is seen: its strips lie under the main view, whose box cuts away all that
+/// is painted while it is open.
+#[test]
+fn its_strips_are_painted_inside_their_panel() {
+    let mut harness = mixer(demo_app());
+    suhina_ui::kit::element::overflow_cuts();
+    harness.run_steps(2);
+    assert_eq!(suhina_ui::kit::element::overflow_cuts(), 0, "a region cuts nothing of the mixer");
+    let strip = strip(&harness, "Bass").unwrap();
+    let seen = |shape: &egui::epaint::ClippedShape| shape.shape.visual_bounding_rect().intersect(shape.clip_rect);
+    let painted = harness.output().shapes.iter().filter(|shape| {
+        let seen = seen(shape);
+        seen.is_positive() && strip.contains_rect(seen)
+    });
+    assert!(painted.count() > 5, "the strip's fader, meter and buttons");
+}
+
 /// The Mixer button is the last thing in the window's bottom right corner; the Launcher view, whose
 /// mixer is always there, has none, and a theme can hide it.
 #[test]

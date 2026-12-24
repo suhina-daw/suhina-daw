@@ -139,6 +139,8 @@ impl App {
         if self.view.folded != self.arrangement.folds.groups() {
             self.arrangement.folds.set_groups(&self.view.folded);
         }
+        // The splitter lies in the gap outside the panel, whose box would cut it away.
+        drop(panel);
         if follows {
             self.mixer_splitter(ui, main, rect, inside);
         }

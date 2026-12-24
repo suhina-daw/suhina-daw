@@ -4590,11 +4590,6 @@ impl App {
                 .into_iter()
                 .chain(self.mixer_rect)
                 .fold(main, |all, panel| Rect::from_x_y_ranges(main.x_range(), all.union(panel).y_range()));
-            let main_style = crate::kit::element::WORKSPACE_PANEL.id("panel-main").attribute("kind", "main").enter();
-            // The panel's own box, as every element's: its background and border (none unless the
-            // sheet gives them), then it clips what the view paints (`overflow`); the view goes in
-            // its content box (#1336).
-            let inner = main_style.paint(ui.painter(), inner).content;
             // A clip whose drag or held press the view switch carried becomes the carry first,
             // so the probe below reads it on the switch's first frame.
             self.begin_clip_carry(ui.ctx());
@@ -4671,6 +4666,12 @@ impl App {
                 over_view(ui, "panel-mixer", rect, main, |ui| self.mixer_area(ui, geometry, grid, &mut actions));
                 self.frame_trace.mark("mixer panel");
             }
+            let main_style = crate::kit::element::WORKSPACE_PANEL.id("panel-main").attribute("kind", "main").enter();
+            // The panel's own box, as every element's: its background and border (none unless the
+            // sheet gives them), then it clips what the view paints (`overflow`); the view goes in
+            // its content box (#1336). Opened after the mixer is drawn: the clip takes in all that is
+            // painted on the layer while the box is open, a panel beside the view too.
+            let inner = main_style.paint(ui.painter(), inner).content;
             // The large sample map takes the main area, except while something is dragged, so
             // the drop can land on a track.
             let styled_ui = main_style.ui(ui);
