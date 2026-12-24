@@ -124,9 +124,9 @@ pub(crate) struct SwapState {
     recent: Vec<ParamChange>,
     recent_next: usize,
     mappings: Option<Consumer<MappingChange>>,
-    /// The last mapping range messages, oldest overwritten first.
+    /// The latest mapping range message per `(track, source, slot)`, bounded by
+    /// [`RECENT_MAPPINGS`]; when full, the oldest distinct mapping gives way.
     recent_mappings: Vec<MappingChange>,
-    recent_mapping_next: usize,
     plugins: Option<Consumer<(u64, Processor)>>,
     retired_plugins: Option<Producer<Processor>>,
     /// Processors whose slot no graph has had yet; allocated with room for `PLUGIN_QUEUE`.
@@ -239,7 +239,6 @@ impl Renderer {
         self.swap.recent_next = 0;
         self.swap.mappings = Some(mapping_consumer);
         self.swap.recent_mappings = Vec::with_capacity(RECENT_MAPPINGS);
-        self.swap.recent_mapping_next = 0;
         self.swap.plugins = Some(plugin_consumer);
         self.swap.retired_plugins = Some(retired_plugins_producer);
         self.swap.parked = Vec::with_capacity(PLUGIN_QUEUE);
@@ -410,13 +409,7 @@ impl Renderer {
         let Some(consumer) = self.swap.mappings.as_mut() else { return };
         while let Ok(change) = consumer.pop() {
             apply_mapping(&mut self.graph, change);
-            let recent = &mut self.swap.recent_mappings;
-            if recent.len() < RECENT_MAPPINGS {
-                recent.push(change);
-            } else if let Some(slot) = recent.get_mut(self.swap.recent_mapping_next) {
-                *slot = change;
-            }
-            self.swap.recent_mapping_next = (self.swap.recent_mapping_next + 1) % RECENT_MAPPINGS;
+            remember_mapping(&mut self.swap.recent_mappings, change);
         }
     }
 
@@ -868,6 +861,28 @@ fn live_volumes(graph: &Graph) -> Vec<TrackId> {
 /// The sends of `chains` a knob's turn reaches as a message: (track, return).
 fn live_sends(chains: &[crate::chain::Chain]) -> Vec<(TrackId, TrackId)> {
     chains.iter().flat_map(|c| c.live_sends().map(move |target| (c.track, target))).collect()
+}
+
+/// Keeps the latest mapping range message per mapping (`track`, `source`, `slot`), bounded to
+/// [`RECENT_MAPPINGS`] distinct mappings. A newer message for a known mapping replaces it; when
+/// the table is full, the oldest distinct mapping gives way. Never allocates.
+fn remember_mapping(recent: &mut Vec<MappingChange>, change: MappingChange) {
+    if let Some(existing) = recent
+        .iter_mut()
+        .find(|old| old.track == change.track && old.source == change.source && old.slot == change.slot)
+    {
+        *existing = change;
+        return;
+    }
+    if recent.len() < RECENT_MAPPINGS {
+        recent.push(change);
+        return;
+    }
+    if let Some(oldest) = recent.iter_mut().min_by_key(|old| old.seq)
+        && change.seq >= oldest.seq
+    {
+        *oldest = change;
+    }
 }
 
 /// Applies one LFO mapping range message to the matching chain without a graph rebuild.
@@ -1334,5 +1349,47 @@ mod after_loop_tests {
         assert_eq!(after_loop(4_800, 500, None), 5_300);
         // A playhead past the loop end plays on without wrapping.
         assert_eq!(after_loop(6_000, 500, looping), 6_500);
+    }
+
+    #[test]
+    fn mapping_replay_keeps_the_latest_range_for_each_mapping() {
+        use super::{MappingChange, RECENT_MAPPINGS, remember_mapping};
+        use suhina_model::{DeviceId, TrackId};
+        let change = |seq: u64, source: u32, slot: u8, max: f64| MappingChange {
+            seq,
+            track: TrackId(1),
+            source: DeviceId(source),
+            slot,
+            min: 0.0,
+            max,
+            bipolar: true,
+        };
+        let mut recent = Vec::with_capacity(RECENT_MAPPINGS);
+        remember_mapping(&mut recent, change(1, 1, 1, 0.25));
+        remember_mapping(&mut recent, change(2, 1, 1, 0.75));
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].seq, 2);
+        assert_eq!(recent[0].max, 0.75, "a later range replaces the same mapping");
+        // Repeating one mapping more than the table holds keeps only its latest message.
+        let mut repeatedly = Vec::with_capacity(RECENT_MAPPINGS);
+        for seq in 1..=(RECENT_MAPPINGS as u64 * 2) {
+            remember_mapping(&mut repeatedly, change(seq, 9, 1, seq as f64));
+        }
+        assert_eq!(repeatedly.len(), 1);
+        assert_eq!(repeatedly[0].seq, RECENT_MAPPINGS as u64 * 2);
+        assert_eq!(repeatedly[0].max, (RECENT_MAPPINGS * 2) as f64);
+        // More distinct mappings than the table holds: the original mapping's latest message
+        // remains until a newer one replaces it, never its stale first message.
+        for i in 2..=(RECENT_MAPPINGS as u32 + 1) {
+            remember_mapping(&mut recent, change(u64::from(i) + 1, i, 1, 0.5));
+        }
+        assert_eq!(recent.len(), RECENT_MAPPINGS);
+        assert!(
+            !recent.iter().any(|c| c.source == DeviceId(1)),
+            "the oldest distinct mapping gives way when the bounded table is full"
+        );
+        remember_mapping(&mut recent, change(1_000, 2, 1, 0.9));
+        let updated = recent.iter().find(|c| c.source == DeviceId(2)).expect("mapping kept");
+        assert_eq!((updated.seq, updated.max), (1_000, 0.9));
     }
 }

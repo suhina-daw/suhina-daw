@@ -375,10 +375,14 @@ fn merged_param_info(
 ) -> std::sync::Arc<[suhina_engine::PluginParamInfo]> {
     let fresh = param_info(list);
     let Some(previous) = previous else { return fresh };
+    let mut known: HashMap<u32, f64> = HashMap::with_capacity(previous.len());
+    for old in previous {
+        known.entry(old.id).or_insert(old.value);
+    }
     fresh
         .iter()
         .map(|param| {
-            let value = previous.iter().find(|old| old.id == param.id).map_or(param.value, |old| old.value);
+            let value = known.get(&param.id).copied().unwrap_or(param.value);
             suhina_engine::PluginParamInfo { value, ..*param }
         })
         .collect()
@@ -1671,6 +1675,24 @@ impl Rack {
             .collect()
     }
 
+    /// Keeps the parameter and step maps pending until the graph update carrying them succeeds;
+    /// a failed update leaves them unsent so the next sync sends them again.
+    fn settle_plugin_maps(
+        &mut self,
+        result: Result<(), CommandError>,
+        steps: Option<suhina_engine::PluginSteps>,
+        params: Option<suhina_engine::PluginParams>,
+    ) -> Result<(), CommandError> {
+        result?;
+        if let Some(steps) = steps {
+            self.steps_sent = steps;
+        }
+        if let Some(params) = params {
+            self.param_info_sent = params;
+        }
+        Ok(())
+    }
+
     /// Brings the running plug-ins in line with `project`: starts the ones new devices need
     /// (in the background), stops the ones whose devices are gone, takes in the ones that have
     /// started and looks after their health. Returns what the user should hear about.
@@ -1835,20 +1857,23 @@ impl Rack {
         // The parameters that take steps, from the lists the plug-ins gave as they started
         // (#1205): the engine holds their lanes' values.
         let steps = self.step_map();
-        if steps != self.steps_sent {
+        let steps_changed = steps != self.steps_sent;
+        if steps_changed {
             player.set_plugin_steps(steps.clone());
-            self.steps_sent = steps;
             changed = true;
         }
         let params = self.param_info_map();
-        if params != self.param_info_sent {
+        let params_changed = params != self.param_info_sent;
+        if params_changed {
             player.set_plugin_params(params.clone());
-            self.param_info_sent = params;
             changed = true;
         }
         if changed {
             player.set_plugin_info(self.slot_info());
-            if let Err(e) = player.update(project) {
+            let result = player.update(project);
+            if let Err(e) =
+                self.settle_plugin_maps(result, steps_changed.then_some(steps), params_changed.then_some(params))
+            {
                 notices.push(format!("plug-ins: {}", e.message));
             }
         }

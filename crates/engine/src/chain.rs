@@ -1142,6 +1142,7 @@ impl Chain {
             behind,
             caught_up,
             positions,
+            device_ids,
             ara,
             key_reads,
             ..
@@ -1159,8 +1160,10 @@ impl Chain {
                         capture.append_input(position, buffer, from, to);
                     }
                     run_device_keyed(device, *stage, buffer, run, pending, device_lanes, context, key);
-                    if let (Some(scope), Some(&position)) = (&scope_capture, positions.get(*stage)) {
-                        scope.take(position, device.as_mut());
+                    if let (Some(scope), Some(&position), Some(&device_id)) =
+                        (&scope_capture, positions.get(*stage), device_ids.get(*stage))
+                    {
+                        scope.take(position, device_id, device.as_mut());
                     }
                     // The analyser hears the device's output, so its line shows what the
                     // device made of the sound (docs/spec/eq.md › The panel › The analyser).
@@ -1854,6 +1857,7 @@ impl Chain {
             device_lanes,
             joined,
             positions,
+            device_ids,
             ara,
             key_reads,
             ..
@@ -1871,8 +1875,10 @@ impl Chain {
                         capture.append_input(position, buffer, from, to);
                     }
                     run_device_keyed(device, index, buffer, run, pending, device_lanes, context, key);
-                    if let (Some(scope), Some(&position)) = (&scope_capture, positions.get(index)) {
-                        scope.take(position, device.as_mut());
+                    if let (Some(scope), Some(&position), Some(&device_id)) =
+                        (&scope_capture, positions.get(index), device_ids.get(index))
+                    {
+                        scope.take(position, device_id, device.as_mut());
                     }
                     // The watch is keyed by the device's position in the project: `build`
                     // omits a disabled device, and a slot index would shift the row. `get`,

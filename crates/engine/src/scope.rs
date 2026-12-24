@@ -8,12 +8,13 @@
 //! monitor is built; past samples never change when a live parameter changes, only the samples
 //! appended after it.
 
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use suhina_device_api::{Device, MAX_SCOPE_BATCH};
-use suhina_model::TrackId;
+use suhina_model::{DeviceId, TrackId};
 
-/// How many devices can show a scope at once (rows are picked by `device_key % ROWS`).
+/// How many devices can show a scope at once: rows are allocated by active `(track, device)`
+/// ownership and shared only between views of the same device.
 pub const ROWS: usize = 16;
 /// Samples the scrolling history holds: 512 at 120 Hz is about 4.3 seconds.
 pub const RING: usize = 512;
@@ -21,12 +22,12 @@ pub const RING: usize = 512;
 /// (20 Hz) is below this tick rate's 60 Hz Nyquist frequency, so the stored history does not
 /// alias itself; drawing decimates it across a narrower graph without touching DSP math.
 pub const SAMPLE_HZ: u32 = 120;
-/// The track id of a watch row nobody claims.
-const NO_WATCH: u32 = u32::MAX;
 
 #[derive(Debug)]
 struct Watch {
+    claimed: AtomicBool,
     track: AtomicU32,
+    device_id: AtomicU32,
     device: AtomicU32,
     generation: AtomicU32,
 }
@@ -40,6 +41,7 @@ struct Ring {
 /// One block's watched rows, taken before its devices run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Watched {
+    pub device_id: DeviceId,
     pub device: usize,
     pub generation: u32,
 }
@@ -62,7 +64,9 @@ impl ScopeMonitor {
     pub(crate) fn new() -> Self {
         let watches = (0..ROWS)
             .map(|_| Watch {
-                track: AtomicU32::new(NO_WATCH),
+                claimed: AtomicBool::new(false),
+                track: AtomicU32::new(0),
+                device_id: AtomicU32::new(0),
                 device: AtomicU32::new(0),
                 generation: AtomicU32::new(0),
             })
@@ -76,32 +80,63 @@ impl ScopeMonitor {
         Self { watches, rings }
     }
 
-    /// The UI claims `row` for the device at `device` (its [`crate::spectrum::device_key`]) of
-    /// `track` while its panel is drawn. A new owner resets the ring; the same owner's repeated
-    /// claim changes nothing. Returns the watch generation appends publish under.
-    pub fn watch(&self, row: usize, track: TrackId, device: usize) -> u32 {
-        let Ok(device) = u32::try_from(device) else { return 0 };
-        let Some(watch) = self.watches.get(row % ROWS) else { return 0 };
-        if watch.track.load(Ordering::Relaxed) == track.0 && watch.device.load(Ordering::Relaxed) == device {
-            return watch.generation.load(Ordering::Relaxed);
+    /// Claims a ring row for the device `device_id` at `device` (its
+    /// [`crate::spectrum::device_key`]) on `track` while its panel is drawn. Views of the same
+    /// device share a row; a different device at the same path replaces the old owner and resets
+    /// its ring, as does any new owner. Returns `(row, watch generation)`; appends publish under
+    /// that generation. The caller passes no row, so two distinct devices whose keys collide
+    /// modulo [`ROWS`] still get distinct rows while fewer than [`ROWS`] are active.
+    pub fn watch(&self, track: TrackId, device_id: DeviceId, device: usize) -> (usize, u32) {
+        let Ok(device) = u32::try_from(device) else { return (0, 0) };
+        let matches = |watch: &Watch, id: DeviceId| {
+            watch.claimed.load(Ordering::Acquire)
+                && watch.track.load(Ordering::Relaxed) == track.0
+                && watch.device_id.load(Ordering::Relaxed) == id.0
+                && watch.device.load(Ordering::Relaxed) == device
+        };
+        if let Some((row, watch)) = self.watches.iter().enumerate().find(|(_, watch)| matches(watch, device_id)) {
+            return (row, watch.generation.load(Ordering::Relaxed));
         }
+        // A replacement device at the same path takes over the old row and starts it empty;
+        // history belongs to the device identity, not the path alone.
+        let stale = self.watches.iter().position(|watch| {
+            watch.claimed.load(Ordering::Acquire)
+                && watch.track.load(Ordering::Relaxed) == track.0
+                && watch.device.load(Ordering::Relaxed) == device
+        });
+        let free = self.watches.iter().position(|watch| !watch.claimed.load(Ordering::Acquire));
+        let row = stale.or(free).unwrap_or_else(|| {
+            self.watches
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, watch)| watch.generation.load(Ordering::Relaxed))
+                .map_or(0, |(row, _)| row)
+        });
+        let Some(watch) = self.watches.get(row) else { return (0, 0) };
+        // Hide the row while its owner changes, so the audio thread never snapshots a mix of
+        // the old and new owner fields.
+        watch.claimed.store(false, Ordering::Release);
         watch.track.store(track.0, Ordering::Relaxed);
+        watch.device_id.store(device_id.0, Ordering::Relaxed);
         watch.device.store(device, Ordering::Relaxed);
         let generation = watch.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        if let Some(ring) = self.rings.get(row % ROWS) {
+        if let Some(ring) = self.rings.get(row) {
             ring.written.store(0, Ordering::Release);
         }
-        generation
+        watch.claimed.store(true, Ordering::Release);
+        (row, generation)
     }
 
     /// The rows watching devices of `track`, as the audio thread's snapshot for one block.
     pub(crate) fn watched(&self, track: TrackId) -> [Option<Watched>; ROWS] {
         let mut rows = [None; ROWS];
         for (row, watch) in rows.iter_mut().zip(self.watches.iter()) {
-            if watch.track.load(Ordering::Relaxed) == track.0 {
-                *row = usize::try_from(watch.device.load(Ordering::Relaxed))
-                    .ok()
-                    .map(|device| Watched { device, generation: watch.generation.load(Ordering::Relaxed) });
+            if watch.claimed.load(Ordering::Acquire) && watch.track.load(Ordering::Relaxed) == track.0 {
+                *row = usize::try_from(watch.device.load(Ordering::Relaxed)).ok().map(|device| Watched {
+                    device_id: DeviceId(watch.device_id.load(Ordering::Relaxed)),
+                    device,
+                    generation: watch.generation.load(Ordering::Relaxed),
+                });
             }
         }
         rows
@@ -143,7 +178,9 @@ impl ScopeMonitor {
     /// The row watching `(track, device)`, if any.
     fn row_of(&self, track: TrackId, device: u32) -> Option<usize> {
         self.watches.iter().position(|watch| {
-            watch.track.load(Ordering::Relaxed) == track.0 && watch.device.load(Ordering::Relaxed) == device
+            watch.claimed.load(Ordering::Acquire)
+                && watch.track.load(Ordering::Relaxed) == track.0
+                && watch.device.load(Ordering::Relaxed) == device
         })
     }
 
@@ -177,7 +214,7 @@ impl ScopeMonitor {
     #[cfg(test)]
     pub(crate) fn clear(&self) {
         for watch in self.watches.iter() {
-            watch.track.store(NO_WATCH, Ordering::Relaxed);
+            watch.claimed.store(false, Ordering::Release);
         }
     }
 }
@@ -193,23 +230,31 @@ impl<'a> Capture<'a> {
         Self { watched: scope.watched(track), scope }
     }
 
-    /// Drains the control-tick samples left by the device at top-level `position` and appends
-    /// them to its watched row. Never allocates.
-    pub(crate) fn take(&self, position: usize, device: &mut dyn Device) {
-        self.take_key(position, device);
+    /// Drains the control-tick samples left by the device `device_id` at top-level `position`
+    /// and appends them to its watched row. Never allocates.
+    pub(crate) fn take(&self, position: usize, device_id: DeviceId, device: &mut dyn Device) {
+        self.take_key(position, device_id, device);
     }
 
-    /// Drains the control-tick samples left by the device watched as `key` (its top-level index,
-    /// or inside a group its `device_key`) and appends them to its watched row. Never allocates.
-    pub(crate) fn take_key(&self, key: usize, device: &mut dyn Device) {
-        let row = key % ROWS;
-        let watch = self.watched.get(row).and_then(|watch| watch.as_ref()).filter(|w| w.device == key);
+    /// Drains the control-tick samples left by the device `device_id` watched as `key` (its
+    /// top-level index, or inside a group its `device_key`) and appends them to its watched row.
+    /// Never allocates.
+    pub(crate) fn take_key(&self, key: usize, device_id: DeviceId, device: &mut dyn Device) {
+        // A renderer built before the project gave its devices ids keeps `DeviceId::NONE` in
+        // its chains; that missing id matches whatever id the UI watches at the same path.
+        let watch = self.watched.iter().enumerate().find_map(|(row, watch)| {
+            watch
+                .filter(|w| {
+                    w.device == key && (w.device_id == device_id || !w.device_id.is_some() || !device_id.is_some())
+                })
+                .map(|w| (row, w))
+        });
         let mut samples = [0.0f32; MAX_SCOPE_BATCH];
         let count = device.take_scope(&mut samples);
         if count == 0 {
             return;
         }
-        if let Some(watch) = watch {
+        if let Some((row, watch)) = watch {
             self.scope.append(row, watch.generation, &samples[..count.min(MAX_SCOPE_BATCH)]);
         }
     }

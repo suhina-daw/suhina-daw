@@ -1038,9 +1038,9 @@ fn canonical_modulation_param(device: &suhina_engine::model::Device, param: &str
 }
 
 /// The monitor key of a target parameter, for a built-in or a hosted plug-in: a built-in's
-/// parameter index, or a plug-in parameter's id marked in the high bit so both kinds share the
-/// same table without colliding. An `.sd` graph's index comes from its already-parsed panel
-/// parameters in `annotate_lfo`.
+/// parameter index, or a plug-in parameter's full decimal id. The device id in the monitor key
+/// keeps the two namespaces apart per device. An `.sd` graph's index comes from its already-parsed
+/// panel parameters in `annotate_lfo`.
 pub(crate) fn modulation_param_index(device: &suhina_engine::model::Device, param: &str) -> Option<usize> {
     match &device.kind {
         DeviceKind::Builtin(id) => suhina_device_registry::info(id)?.param_index(param),
@@ -1049,7 +1049,7 @@ pub(crate) fn modulation_param_index(device: &suhina_engine::model::Device, para
         | DeviceKind::Vst2 { .. }
         | DeviceKind::Au { .. }
         | DeviceKind::Au3 { .. }
-        | DeviceKind::Faust { .. } => suhina_engine::param_id(param).map(|id| (1usize << 31) | id as usize),
+        | DeviceKind::Faust { .. } => suhina_engine::param_id(param).map(|id| id as usize),
         _ => None,
     }
 }
@@ -1349,32 +1349,69 @@ fn annotate_lfo(
     // too: (id, name, min, max, unit, travel shape, monitor index). The `.sd` graph is already
     // parsed and cached in the device box, so its parameter index comes from that list rather
     // than parsing the graph text again.
-    let metas: std::collections::HashMap<suhina_engine::model::DeviceId, Vec<ParameterMeta>> = devices
-        .iter()
-        .chain(hosts.iter())
-        .filter_map(|b| {
-            let stored = channel.devices.get(b.index)?;
-            let graph = b.graph.as_ref()?;
-            Some((
-                b.id,
-                graph
-                    .parameters
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, p)| {
-                        if p.is_readout() {
-                            return None;
-                        }
-                        let monitor_index = match &stored.kind {
-                            DeviceKind::Sd | DeviceKind::Builtin(_) => Some(index),
-                            _ => modulation_param_index(stored, &p.id),
-                        };
-                        Some((p.id.clone(), p.name.clone(), p.min, p.max, p.unit.clone(), p.shape(), monitor_index))
-                    })
-                    .collect(),
-            ))
-        })
-        .collect();
+    let mut metas: std::collections::HashMap<suhina_engine::model::DeviceId, Vec<ParameterMeta>> =
+        std::collections::HashMap::new();
+    for b in devices.iter().chain(hosts.iter()) {
+        let Some(stored) = channel.devices.get(b.index) else { continue };
+        let mappings: Vec<&suhina_engine::model::ModulationMapping> =
+            project.modulations.iter().filter(|m| m.target == stored.id).collect();
+        if mappings.is_empty() {
+            continue;
+        }
+        let mut needed: Vec<String> = mappings.iter().map(|m| canonical_modulation_param(stored, &m.param)).collect();
+        needed.sort_unstable();
+        needed.dedup();
+        let mut params: Vec<ParameterMeta> = Vec::new();
+        if let Some(graph) = b.graph.as_ref() {
+            for (index, p) in graph.parameters.iter().enumerate() {
+                if p.is_readout() || !needed.iter().any(|id| id == &p.id) {
+                    continue;
+                }
+                let monitor_index = match &stored.kind {
+                    DeviceKind::Sd | DeviceKind::Builtin(_) => Some(index),
+                    _ => modulation_param_index(stored, &p.id),
+                };
+                params.push((p.id.clone(), p.name.clone(), p.min, p.max, p.unit.clone(), p.shape(), monitor_index));
+            }
+        }
+        // Configure can hide a listed parameter from the generated panel; a mapping still
+        // targets it and needs its name, range and monitor key from the full plugin listing.
+        // Resolve only the mapped ids the panel did not already carry, so an unmapped or huge
+        // catalogue costs nothing per frame.
+        if let Some(listed) = b.plugin.as_ref().and_then(|p| p.listed.as_deref()) {
+            let missing: Vec<u32> = needed
+                .iter()
+                .filter(|param| !params.iter().any(|(known, ..)| known == *param))
+                .filter_map(|param| suhina_engine::param_id(param))
+                .collect();
+            let mut unresolved = missing.len();
+            for p in listed {
+                if unresolved == 0 {
+                    break;
+                }
+                if !missing.contains(&p.id) {
+                    continue;
+                }
+                let id = p.id.to_string();
+                if params.iter().any(|(known, ..)| *known == id) {
+                    continue;
+                }
+                let name = if p.name.is_empty() { id.clone() } else { p.name.clone() };
+                let shape = suhina_device_api::ParamShape {
+                    kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+                    min: p.min,
+                    max: p.max,
+                    default: p.default,
+                    unit: suhina_device_api::Unit::None,
+                };
+                params.push((id, name, p.min, p.max, String::new(), shape, Some(p.id as usize)));
+                unresolved -= 1;
+            }
+        }
+        if !params.is_empty() {
+            metas.insert(b.id, params);
+        }
+    }
     for boxes in [devices, hosts] {
         for device_box in boxes.iter_mut() {
             let Some(stored) = channel.devices.get(device_box.index) else { continue };

@@ -140,6 +140,7 @@ fn a_mapped_dial_shows_its_live_value_beside_its_base() {
             clamped,
         }];
         let state = crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: "Subtractive".into(),
             enabled: true,
             file: "",
@@ -243,6 +244,7 @@ fn a_mapped_shape_moves_the_subtractive_graphs_with_its_live_value() {
             clamped: 0,
         }];
         let state = crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: "Subtractive".into(),
             enabled: true,
             file: "",
@@ -378,6 +380,7 @@ fn a_mapped_tall_filter_frequency_dial_draws_the_curved_live_arc() {
         clamped: 0,
     }];
     let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
         name: "Subtractive".into(),
         enabled: true,
         file: "",
@@ -456,6 +459,7 @@ fn a_mapped_parameter_shows_a_theme_accent_dot() {
         clamped: 0,
     }];
     let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
         name: "Utility".into(),
         enabled: true,
         file: "",
@@ -817,6 +821,7 @@ fn the_device_widgets_show_state_and_dispatch_their_commands() {
         file: &'a str,
     ) -> crate::detail::device_widgets::PanelState<'a> {
         crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: "NAM Amp Modeler".into(),
             enabled,
             file,
@@ -992,6 +997,7 @@ fn a_folder_and_its_file_read_apart_and_the_folder_carries_the_artwork() {
         file: &'a str,
     ) -> crate::detail::device_widgets::PanelState<'a> {
         crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: "NAM Cab Loader".into(),
             enabled: true,
             file,
@@ -3163,6 +3169,7 @@ fn the_pack_dropdown_groups_a_collections_captures() {
     let draw = |ui: &mut egui::Ui, state: &mut (Vec<Action>, String)| {
         crate::kit::theme::install(ui.ctx());
         let panel_state = crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: "NAM Amp Modeler".into(),
             enabled: true,
             file: &state.1,
@@ -4143,7 +4150,7 @@ fn the_lfo_scope_scrolls_its_history_and_marks_the_current_value_on_the_right() 
     let field = Rect::from_min_size(Pos2::new(sx, sy), Vec2::new(sw, sh)).shrink(8.0);
     let monitor = Arc::new(suhina_engine::MeterMonitor::default());
     let scope = monitor.scope();
-    scope.watch(0, TrackId(1), 0);
+    scope.watch(TrackId(1), suhina_engine::model::DeviceId::NONE, 0);
     let render = |offset: f64, monitor: Arc<suhina_engine::MeterMonitor>| {
         let parameters: Vec<_> = panel
             .parameters
@@ -4151,6 +4158,7 @@ fn the_lfo_scope_scrolls_its_history_and_marks_the_current_value_on_the_right() 
             .map(|p| GraphParameter::new(p, if p.id == "offset" { offset } else { p.default }))
             .collect();
         let state = crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: "LFO".into(),
             enabled: true,
             file: "",
@@ -4244,7 +4252,7 @@ fn the_lfo_scope_scrolls_its_history_and_marks_the_current_value_on_the_right() 
     // A held (constant) output draws a flat line at the held level, without retroactive change.
     let (_, _, _) = render(0.0, Arc::clone(&monitor));
     let flat_monitor = Arc::new(suhina_engine::MeterMonitor::default());
-    flat_monitor.scope().watch(0, TrackId(1), 0);
+    flat_monitor.scope().watch(TrackId(1), suhina_engine::model::DeviceId::NONE, 0);
     flat_monitor.scope().push(TrackId(1), 0, &[0.25; 240]);
     let (flat, _, _) = render(0.0, flat_monitor);
     let flat = flat.first().expect("held flat trace");
@@ -4253,7 +4261,7 @@ fn the_lfo_scope_scrolls_its_history_and_marks_the_current_value_on_the_right() 
     assert!(low - high < 0.2, "a held LFO flatlines its trace: {low} .. {high}");
     // A fast 20 Hz LFO at 120 Hz sampling stays finite and bounded after column decimation.
     let fast_monitor = Arc::new(suhina_engine::MeterMonitor::default());
-    fast_monitor.scope().watch(0, TrackId(1), 0);
+    fast_monitor.scope().watch(TrackId(1), suhina_engine::model::DeviceId::NONE, 0);
     let fast: Vec<f32> = (0..512).map(|i| if (i as f32 / 6.0).fract() < 0.5 { 1.0 } else { 0.0 }).collect();
     fast_monitor.scope().push(TrackId(1), 0, &fast);
     let (fast_trace, fast_dots, _) = render(0.0, fast_monitor);
@@ -4274,8 +4282,9 @@ fn the_lfo_scope_repaints_updated_ring_samples_on_consecutive_frames() {
     let field = Rect::from_min_size(Pos2::new(sx, sy), Vec2::new(sw, sh)).shrink(8.0);
     let monitor = Arc::new(suhina_engine::MeterMonitor::default());
     let scope = monitor.scope();
-    scope.watch(0, TrackId(1), 0);
+    scope.watch(TrackId(1), suhina_engine::model::DeviceId::NONE, 0);
     let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
         name: "LFO".into(),
         enabled: true,
         file: "",
@@ -4410,6 +4419,7 @@ fn map_mode_marks_mapped_controls_and_clears_them_when_exited() {
         clamped: 0,
     }];
     let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
         name: "Utility".into(),
         enabled: true,
         file: "",
@@ -4474,13 +4484,25 @@ fn map_mode_marks_mapped_controls_and_clears_them_when_exited() {
     assert!(dot(&plain), "mapped controls keep their accent dot outside Map mode");
     assert!(!active_ring(&plain) && !other_ring(&plain));
 
-    crate::detail::lfo_modulation::arm(&ctx, TrackId(1), &crate::detail::detail_view::DeviceAt::at(0), 1);
+    crate::detail::lfo_modulation::arm(
+        &ctx,
+        TrackId(1),
+        &crate::detail::detail_view::DeviceAt::at(0),
+        suhina_engine::model::DeviceId(1),
+        1,
+    );
     let active = circles(&ctx);
     assert!(active_ring(&active), "the active LFO's mapping gets the prominent Map-mode ring");
     assert!(!other_ring(&active));
     assert!(dot(&active), "the mapping dot stays under the active badge");
 
-    crate::detail::lfo_modulation::arm(&ctx, TrackId(1), &crate::detail::detail_view::DeviceAt::at(2), 2);
+    crate::detail::lfo_modulation::arm(
+        &ctx,
+        TrackId(1),
+        &crate::detail::detail_view::DeviceAt::at(2),
+        suhina_engine::model::DeviceId(3),
+        2,
+    );
     let other = circles(&ctx);
     assert!(!active_ring(&other), "another LFO's mapping is not marked as the active LFO's");
     assert!(other_ring(&other), "another LFO's mapping gets the distinct hollow ring");
@@ -4524,6 +4546,7 @@ fn dragging_a_mapped_canvas_knob_edits_its_base_in_map_mode() {
         clamped: 0,
     }];
     let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
         name: "Utility".into(),
         enabled: true,
         file: "",
@@ -4546,7 +4569,13 @@ fn dragging_a_mapped_canvas_knob_edits_its_base_in_map_mode() {
     }];
     let target = crate::detail::detail_view::DeviceAt::at(1);
     let ctx = egui::Context::default();
-    crate::detail::lfo_modulation::arm(&ctx, TrackId(1), &crate::detail::detail_view::DeviceAt::at(0), 1);
+    crate::detail::lfo_modulation::arm(
+        &ctx,
+        TrackId(1),
+        &crate::detail::detail_view::DeviceAt::at(0),
+        suhina_engine::model::DeviceId(1),
+        1,
+    );
     let start = Pos2::new(20.0, 20.0);
     let end = Pos2::new(20.0, 5.0);
     let mut actions = Vec::new();

@@ -216,12 +216,12 @@ impl SlotParams {
         }
     }
 
-    /// Calls `visit` with each modulated parameter's device id, monitor key, live effective
-    /// value, normalized modulation delta and clamp state. The monitor key carries the plug-in
-    /// parameter id in the high bit.
+    /// Calls `visit` with each modulated parameter's device id, parameter key, live effective
+    /// value, normalized modulation delta and clamp state. The key is the plug-in parameter's full
+    /// decimal id.
     pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8)) {
         for m in &self.modulated {
-            visit(m.device_id, (1usize << 31) | m.id as usize, m.live as f32, m.delta as f32, m.clamped);
+            visit(m.device_id, m.id as usize, m.live as f32, m.delta as f32, m.clamped);
         }
     }
 
@@ -660,12 +660,10 @@ fn lane_events(
             next_point += 1;
         }
         let value = envelope.value_at(time.saturating_add(frame as u64));
-        if value != last {
-            if emit(frame, value) {
-                last_frame = frame;
-                sent += 1;
-            }
+        if value != last && emit(frame, value) {
             last = value;
+            last_frame = frame;
+            sent += 1;
         }
     }
     if let Some(frame) = boundary_end.filter(|&frame| frame > last_frame) {
@@ -818,5 +816,30 @@ mod tests {
             assert!(params.block().windows(2).all(|w| w[0].frame <= w[1].frame));
             assert!(params.block().iter().all(|e| e.frame < 1024 && e.value.is_finite()));
         }
+    }
+    /// A paced-out lane point keeps the previous emitted value, so the same value at the next
+    /// eligible grid point is retried instead of being suppressed.
+    #[test]
+    fn a_rejected_lane_point_is_retried_at_the_next_eligible_frame() {
+        let mut plug = device(&[], &[]);
+        plug.automation = (0..32)
+            .map(|id| {
+                let points: &[(f64, f64)] =
+                    if id == 0 { &[(0.0, 0.0), (64.0, 1.0), (65.0, 2.0), (1024.0, 2.0)] } else { &[(0.0, 0.0)] };
+                AutomationLane {
+                    param: id.to_string(),
+                    points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+                    enabled: true,
+                }
+            })
+            .collect();
+        let mut params = SlotParams::new(&plug, 1.0, &[]);
+        params.plan(Some(0), 0, 1024);
+        let event = params
+            .block()
+            .iter()
+            .find(|event| event.id == 0 && event.frame == 128)
+            .unwrap_or_else(|| panic!("the held value is retried at frame 128: {:?}", params.block()));
+        assert_eq!(event.value, 2.0);
     }
 }

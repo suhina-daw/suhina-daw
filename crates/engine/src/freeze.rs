@@ -234,6 +234,18 @@ pub fn freeze_project(project: &Project, track: TrackId) -> Project {
     if let Some(id) = master {
         out.channels.push(Channel { role: ChannelRole::Master, ..Channel::new(id, "") });
     }
+    out.modulations = project
+        .modulations
+        .iter()
+        .filter(|m| {
+            project.channels.iter().any(|c| {
+                kept.contains(&c.id)
+                    && walk_devices(&c.devices).into_iter().any(|(_, d)| d.id == m.source)
+                    && walk_devices(&c.devices).into_iter().any(|(_, d)| d.id == m.target)
+            })
+        })
+        .cloned()
+        .collect();
     out.arrangement.lanes = project
         .arrangement
         .lanes

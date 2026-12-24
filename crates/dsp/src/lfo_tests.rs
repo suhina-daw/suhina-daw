@@ -264,3 +264,58 @@ fn smooth_and_jitter_shape_the_wave_without_changing_depth_rules() {
     let quiet = Lfo::new(LfoSettings { depth: 0.0, ..clean }).sample(120.0, 0.0, true, 0, 48_000.0);
     assert!((quiet.value - 0.5).abs() < 1e-9, "zero depth stays at the center");
 }
+
+/// Hold keeps its frozen synced phase when the transport stops and starts again under Hold,
+/// and releasing Hold resumes from that frozen phase rather than from the restart beat.
+#[test]
+fn hold_keeps_the_frozen_synced_phase_across_a_stop_and_restart() {
+    let settings = LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(settings);
+    lfo.begin_block(0.25, true);
+    lfo.advance(120.0, 0.25, true, 480, 48_000.0);
+    let next_beat = 0.25 + 480.0 * 120.0 / 60.0 / 48_000.0;
+    lfo.set_settings(LfoSettings { hold: true, ..settings });
+    lfo.begin_block(next_beat, true);
+    lfo.advance(120.0, next_beat, true, 480, 48_000.0);
+    let frozen = lfo.phase();
+    // The held transport reaches 0.5, stops there, and restarts while still held.
+    lfo.begin_block(0.5, true);
+    lfo.advance(120.0, 0.5, true, 480, 48_000.0);
+    lfo.advance(120.0, 0.5, false, 480, 48_000.0);
+    lfo.begin_block(0.5, true);
+    lfo.advance(120.0, 0.5, true, 480, 48_000.0);
+    assert!(
+        (lfo.phase() - frozen).abs() < 1e-9,
+        "held phase stays frozen across the stop: {} vs {frozen}",
+        lfo.phase()
+    );
+    // Releasing Hold at 0.75 continues from the frozen phase.
+    lfo.set_settings(LfoSettings { hold: false, ..settings });
+    lfo.begin_block(0.75, true);
+    let resumed = lfo.sample(120.0, 0.75, true, 0, 48_000.0);
+    assert!(
+        (resumed.phase - frozen).abs() < 1e-3,
+        "resuming hold continues from its frozen phase: {resumed:?} vs {frozen}"
+    );
+}
+
+/// A new playback start under Hold resets the delay/attack clock, so releasing Hold starts the
+/// fade-in from the new playback rather than continuing the old playback's elapsed time.
+#[test]
+fn restarting_under_hold_resets_the_fade_clock() {
+    let running = LfoSettings { synced: false, rate_hz: 1.0, delay: 1.0, attack: 0.0, ..LfoSettings::default() };
+    let held = LfoSettings { hold: true, ..running };
+    let mut lfo = Lfo::new(running);
+    lfo.advance(120.0, 0.0, true, 96_000, 48_000.0); // 2 s: past the 1 s delay, gate 1
+    assert_eq!(lfo.gate(), 1.0);
+    lfo.set_settings(held);
+    lfo.begin_block(2.0, true);
+    lfo.advance(120.0, 2.0, true, 480, 48_000.0);
+    lfo.advance(120.0, 2.0, false, 480, 48_000.0);
+    lfo.begin_block(2.0, true);
+    lfo.advance(120.0, 2.0, true, 480, 48_000.0);
+    lfo.set_settings(running);
+    lfo.begin_block(3.0, true);
+    let resumed = lfo.sample(120.0, 3.0, true, 0, 48_000.0);
+    assert_eq!(resumed.gate, 0.0, "the restarted playback waits through its delay again");
+}

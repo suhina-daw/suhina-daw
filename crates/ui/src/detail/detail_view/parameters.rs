@@ -373,7 +373,7 @@ pub(super) fn parameter_widget(
             let rect = Rect::from_center_size(rect.center(), Vec2::new(ui.spacing().interact_size.y, rect.height()));
             let mut slider_ui =
                 ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));
-            slider_ui.add(
+            let slider = slider_ui.add(
                 egui::Slider::new(value, parameter.min..=parameter.max)
                     .clamping(egui::SliderClamping::Edits)
                     .vertical()
@@ -381,7 +381,11 @@ pub(super) fn parameter_widget(
                     .trailing_fill(style.accent.is_some())
                     .max_decimals(style.decimals)
                     .step_by(style.step),
-            )
+            );
+            // egui's slider senses drag only; a click-sensing response over it keeps a mapped
+            // control's plain click for the mapping menu while drags still edit its base.
+            let click = slider_ui.interact(slider.rect, slider.id.with("click"), Sense::click());
+            slider.union(click)
         }
         control if themed_slider() => themed_slider_widget(ui, parameter, rect, control, value),
         // Edits clamping: the slider rounds a value to its step and decimals only when it is

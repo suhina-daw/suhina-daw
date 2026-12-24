@@ -823,3 +823,20 @@ fn mapping_a_plugin_parameter_uses_the_stable_base_not_a_live_automated_value() 
     let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
     assert_eq!(stored, Some(0.25), "the stable listed base was recorded, not the live 0.9");
 }
+
+/// A parameter map sent to the engine stays pending when the graph update fails, and is kept as
+/// sent once an update succeeds.
+#[test]
+fn plugin_parameter_maps_stay_pending_until_the_graph_update_succeeds() {
+    let mut rack = Rack::default();
+    let params: suhina_engine::PluginParams =
+        [(7u64, Arc::from([suhina_engine::PluginParamInfo { id: 3, min: 0.0, max: 1.0, default: 0.5, value: 0.5 }]))]
+            .into_iter()
+            .collect();
+    let result = rack.settle_plugin_maps(Err(CommandError::from("edits full".to_string())), None, Some(params.clone()));
+    assert!(result.is_err());
+    assert!(rack.param_info_sent.is_empty(), "a failed update leaves the map pending");
+    let result = rack.settle_plugin_maps(Ok(()), None, Some(params.clone()));
+    assert!(result.is_ok());
+    assert_eq!(rack.param_info_sent, params, "a successful update records the sent map");
+}

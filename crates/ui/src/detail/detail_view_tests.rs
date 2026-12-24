@@ -948,8 +948,7 @@ fn a_plugin_parameter_is_mapped_and_gets_live_feedback() {
     let mix = plugin.graph.as_ref().unwrap().parameters.iter().find(|p| p.id == "1").unwrap();
     assert_eq!(mix.value, 0.25, "live modulation feedback never overwrites the base value");
     let live = mix.modulation.expect("plugin live modulation feedback");
-    let (effective, clamped) =
-        monitor.modulation_state(TrackId(1), target, (1usize << 31) | 1).expect("plugin monitor value");
+    let (effective, clamped) = monitor.modulation_state(TrackId(1), target, 1).expect("plugin monitor value");
     assert!((live.effective - f64::from(effective)).abs() < 1e-6);
     assert_eq!(live.clamped, clamped);
     let catalog = plugin.plugin.as_ref().unwrap().parameters.iter().find(|p| p.id == "1").unwrap();
@@ -4148,7 +4147,7 @@ fn the_lfo_panel_traces_the_live_engine_scope() {
 /// exiting Map mode clears the badges again.
 #[test]
 fn map_mode_marks_mapped_generated_parameters_until_exited() {
-    let (project, _, _) = lfo_project(true);
+    let (project, source, _) = lfo_project(true);
     let detail = build(&project, Some(TrackId(1)), None);
     let context = egui::Context::default();
     let rings = |context: &egui::Context| -> usize {
@@ -4179,7 +4178,7 @@ fn map_mode_marks_mapped_generated_parameters_until_exited() {
         }
         rings
     };
-    crate::detail::lfo_modulation::arm(&context, TrackId(1), &DeviceAt::at(0), 1);
+    crate::detail::lfo_modulation::arm(&context, TrackId(1), &DeviceAt::at(0), source, 1);
     assert_eq!(rings(&context), 1, "the mapped Gain shows the active Map-mode badge");
     crate::detail::lfo_modulation::disarm(&context);
     assert_eq!(rings(&context), 0, "exiting Map mode clears the badge");
@@ -4377,4 +4376,148 @@ fn an_sd_target_mapping_caches_its_monitor_parameter_index() {
     assert_eq!(chain.devices[0].modulated_params[0].monitor_index, Some(1));
     let slot = chain.devices[1].lfo_slots.iter().find(|s| s.slot == 1).and_then(|s| s.mapping.as_ref()).unwrap();
     assert_eq!(slot.monitor_index, Some(1));
+}
+
+/// A mapped plug-in parameter hidden in Configure's dialog (or from the generated panel) gets its
+/// name, range and monitor key from the full plug-in listing.
+#[test]
+fn a_hidden_mapped_plugin_parameter_uses_the_listed_metadata() {
+    let (mut project, source, target) = lfo_plugin_project();
+    project.modulations.clear();
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "3".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let hidden = suhina_plugins::ParamInfo {
+        id: 3,
+        name: "Secret Cutoff".into(),
+        group: String::new(),
+        min: 20.0,
+        max: 20_000.0,
+        default: 1_000.0,
+        value: 1_000.0,
+        text: "1000 Hz".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: true,
+    };
+    let report = PluginReport { params: Some(vec![hidden].into()), ..listing(PluginStatus::Running) };
+    let detail = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report.clone()),
+        crate::detail::device_widgets::Lists::default(),
+    );
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let plugin = &chain.devices[1];
+    assert!(plugin.graph.as_ref().unwrap().parameters.is_empty(), "the hidden parameter is not in the panel");
+    let mapped = plugin.modulated_params.iter().find(|m| m.param == "3").expect("mapped box");
+    assert_eq!((mapped.min_bound, mapped.max_bound), (20.0, 20_000.0));
+    assert_eq!(mapped.monitor_index, Some(3));
+    let slot = chain.devices[0].lfo_slots.iter().find(|s| s.slot == 1).and_then(|s| s.mapping.as_ref()).unwrap();
+    assert_eq!(slot.param_name, "Secret Cutoff");
+    assert_eq!((slot.min_bound, slot.max_bound), (20.0, 20_000.0));
+    assert_eq!(slot.monitor_index, Some(3));
+    assert_eq!((slot.shape.min, slot.shape.max), (20.0, 20_000.0));
+}
+
+/// A plain click on a mapped vertical slider opens the mapping menu instead of writing its base;
+/// dragging it still edits the base.
+#[test]
+fn a_plain_click_on_a_mapped_vertical_slider_opens_the_menu_without_writing_the_base() {
+    use egui_kittest::kittest::Queryable;
+    use suhina_device_sdk::{Connection, DeviceGraph, DeviceRole, Node, Parameter, ParameterControl};
+    let mut graph = DeviceGraph::new("org.test.vertical", "Vertical", DeviceRole::Effect);
+    let mut parameter = Parameter::new("gain", "Gain", (0.0, 1.0), 0.5);
+    parameter.control = ParameterControl::VerticalSlider;
+    parameter.ui.size = Some([80.0, 160.0]);
+    parameter.ui.label_position = suhina_device_sdk::LabelPosition::Top;
+    graph.parameters.push(parameter);
+    graph.nodes = vec![Node::audio_input("in"), Node::gain("gain", "gain"), Node::audio_output("out")];
+    graph.connections = vec![Connection::new("in", "gain"), Connection::new("gain", "out")];
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device {
+        params: vec![DeviceParam::new("sync", 1.0)],
+        ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+    });
+    project.channels[0].devices.push(Device {
+        state: graph.to_sd().ok().map(String::into_bytes).map(Into::into),
+        ..Device::new("Vertical", DeviceKind::Sd)
+    });
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "gain".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = panel_harness_tall(detail.clone(), 400.0);
+    harness.run();
+    harness.get_by_label("Gain mapped by LFO").click();
+    harness.run();
+    assert!(harness.query_by_label("Unmap Gain from LFO slot 1").is_some(), "the click opens the mapping menu");
+    assert!(
+        !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "gain"),
+        "a plain click never writes the slider's base value: {:?}",
+        harness.state()
+    );
+
+    let mut harness = panel_harness_tall(detail, 400.0);
+    harness.run();
+    let at = harness.get_by_label("Gain mapped by LFO").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    harness.hover_at(at + egui::vec2(0.0, -30.0));
+    harness.run();
+    harness.hover_at(at + egui::vec2(0.0, -60.0));
+    harness.run();
+    harness.drop_at(at + egui::vec2(0.0, -60.0));
+    harness.run();
+    let edits: Vec<&Action> =
+        harness.state().iter().filter(|a| a.id == "device.setParam" && a.params["param"] == "gain").collect();
+    assert!(!edits.is_empty(), "dragging the vertical slider edits its base: {:?}", harness.state());
+}
+
+/// Removing the armed LFO cancels Map mode even when another LFO shifts into its address.
+#[test]
+fn removing_the_armed_lfo_cancels_map_mode_even_when_another_takes_its_address() {
+    use crate::detail::lfo_modulation::{arm, armed, validate_armed};
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device::new("LFO A", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(Device::new("LFO B", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let replacement = project.channels[0].devices[1].id;
+    let context = egui::Context::default();
+    arm(&context, TrackId(1), &DeviceAt::at(0), source, 1);
+    assert_eq!(armed(&context).unwrap().source_id, source);
+    // Remove A: B shifts to address 0 and is still an LFO, but has another stable id.
+    project.channels[0].devices.remove(0);
+    validate_armed(&context, Some(&project));
+    assert!(armed(&context).is_none(), "removing A cancels Map mode instead of arming B");
+    // Arming B at the same address is a distinct, valid identity.
+    arm(&context, TrackId(1), &DeviceAt::at(0), replacement, 2);
+    validate_armed(&context, Some(&project));
+    assert_eq!(armed(&context).map(|a| a.source_id), Some(replacement));
 }

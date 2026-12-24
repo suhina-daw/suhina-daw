@@ -579,7 +579,8 @@ fn the_lfo_scope_monitor_collects_watched_samples_at_control_ticks() {
     .unwrap();
     let monitor = renderer.meter_monitor().clone();
     let key = crate::spectrum::device_key(&[0]);
-    monitor.scope().watch(key % crate::scope::ROWS, TrackId(1), key);
+    let lfo = project.channels[0].devices[0].id;
+    monitor.scope().watch(TrackId(1), lfo, key);
     let mut block = vec![0.0f32; 4_800 * 2];
     renderer.process(&mut block);
     let (first, count) = monitor.scope().samples(TrackId(1), key).expect("scope samples");
@@ -605,7 +606,8 @@ fn scope_history_survives_shaping_changes_and_old_samples_stay_fixed() {
     let mut controller = renderer.controller();
     let monitor = renderer.meter_monitor();
     let scope = monitor.scope();
-    scope.watch(0, TrackId(1), 0);
+    let lfo = base.channels[0].devices[0].id;
+    scope.watch(TrackId(1), lfo, 0);
     let mut block = vec![0.0f32; 4_800 * 2];
     renderer.process(&mut block);
     let (before, count) = scope.samples(TrackId(1), 0).expect("scope history");
@@ -646,7 +648,8 @@ fn hold_flatlines_the_scope_and_retrigger_steps_it() {
     let mut controller = renderer.controller();
     let monitor = renderer.meter_monitor();
     let scope = monitor.scope();
-    scope.watch(0, TrackId(1), 0);
+    let lfo = base.channels[0].devices[0].id;
+    scope.watch(TrackId(1), lfo, 0);
     let mut block = vec![0.0f32; 4_800 * 2];
     renderer.process(&mut block);
     let (before, _) = scope.samples(TrackId(1), 0).expect("scope history");
@@ -747,7 +750,7 @@ fn parameter_modulation_reaches_a_hosted_plugin_and_clamps() {
     )
     .unwrap();
     let monitor = renderer.meter_monitor().clone();
-    let key = (1usize << 31) | 7;
+    let key = 7;
     let mut block = vec![0.0f32; 512 * 2];
     let mut states = Vec::new();
     for _ in 0..40 {
@@ -821,7 +824,7 @@ fn plugin_modulation_adds_to_automation_without_mutating_the_lane_or_base() {
     )
     .unwrap();
     let monitor = renderer.meter_monitor().clone();
-    let key = (1usize << 31) | 7;
+    let key = 7;
     let mut block = vec![0.0f32; 512 * 2];
     let mut states = Vec::new();
     for _ in 0..40 {
@@ -884,7 +887,7 @@ fn adding_and_removing_a_plugin_mapping_restores_its_base_while_the_plugin_keeps
     let monitor = renderer.meter_monitor().clone();
     let mut block = vec![0.0f32; 512 * 2];
     renderer.process(&mut block);
-    let key = (1usize << 31) | 7;
+    let key = 7;
     assert!(monitor.modulation_state(TrackId(1), target, key).is_none());
     let mut mapped = base.clone();
     mapped.modulations.push(ModulationMapping {
@@ -1245,7 +1248,7 @@ fn dragging_a_mapped_plugin_base_keeps_modulation_and_clamping() {
     .unwrap();
     let mut controller = renderer.controller();
     let monitor = renderer.meter_monitor().clone();
-    let key = (1usize << 31) | 7;
+    let key = 7;
     let mut block = vec![0.0f32; 512 * 2];
     renderer.process(&mut block);
     let before = monitor.modulation_value(TrackId(1), target, key).expect("live feedback");
@@ -1474,7 +1477,7 @@ fn nested_lfo_scope_collects_samples() {
     .unwrap();
     let monitor = renderer.meter_monitor().clone();
     let key = crate::spectrum::device_key(&[0, 0, 0]);
-    monitor.scope().watch(key % crate::scope::ROWS, TrackId(1), key);
+    monitor.scope().watch(TrackId(1), DeviceId::NONE, key);
     let mut block = vec![0.0f32; 4800 * 2];
     renderer.process(&mut block);
     let (samples, count) = monitor.scope().samples(TrackId(1), key).expect("nested scope samples");
@@ -1534,7 +1537,7 @@ fn adding_a_plugin_mapping_while_stopped_sends_the_effective_value() {
     });
     controller.update(&mapped).unwrap();
     renderer.process(&mut block);
-    let key = (1usize << 31) | 7;
+    let key = 7;
     let live = monitor.modulation_value(TrackId(1), target, key).expect("live value");
     assert!((live - 3.0).abs() < 1e-3, "base 2 plus 0.1 * 10 = 3: {live}");
     let seen = seen.lock().unwrap().clone();
@@ -1975,7 +1978,7 @@ fn a_plugin_mapping_loaded_while_stopped_sends_its_effective_value() {
     let monitor = renderer.meter_monitor().clone();
     let mut block = vec![0.0f32; 512 * 2];
     renderer.process(&mut block);
-    let key = (1usize << 31) | 7;
+    let key = 7;
     let live = monitor.modulation_value(TrackId(1), target, key).expect("live value");
     assert!((live - 3.0).abs() < 1e-3, "base 2 plus 0.1 * 10 = 3: {live}");
     let seen = seen.lock().unwrap().clone();
@@ -1984,4 +1987,79 @@ fn a_plugin_mapping_loaded_while_stopped_sends_its_effective_value() {
         values.last().is_some_and(|&v| (v - 3.0).abs() < 1e-3),
         "the stopped plug-in received the effective value: {values:?}"
     );
+}
+
+/// Two hosted plug-in parameter ids that differ only by bit 31 are distinct targets and distinct
+/// monitor keys: both mappings drive their parameter and publish separate feedback.
+#[test]
+fn hosted_plugin_parameter_ids_keep_their_high_bit() {
+    use crate::{PluginParamInfo, PluginSlotInfo, Plugins};
+    use std::sync::{Arc, Mutex};
+    let high = (1u32 << 31) | 7;
+    let mut project = project(
+        vec![note(0.0, 4.0, 60)],
+        4.0,
+        vec![
+            lfo(&[("wave", 0.0), ("sync", 1.0), ("time", DEFAULT_LFO_TIME as f64), ("depth", 1.0)]),
+            Device {
+                params: vec![DeviceParam::new("7", 0.0), DeviceParam::new(high.to_string(), 0.0)],
+                ..Device::new("Plug", DeviceKind::Clap { id: "org.suhina.test.probe".into() })
+            },
+        ],
+    );
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.5,
+        bipolar: false,
+    });
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 2,
+        param: high.to_string(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: false,
+    });
+    let found = crate::plugin_devices(&project)[0].key;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut plugins = Plugins::new();
+    plugins.set_param_info(
+        found,
+        Arc::from([
+            PluginParamInfo { id: 7, min: 0.0, max: 10.0, default: 0.0, value: 0.0 },
+            PluginParamInfo { id: high, min: 0.0, max: 10.0, default: 0.0, value: 0.0 },
+        ]),
+    );
+    plugins.insert(
+        found,
+        PluginSlotInfo::default(),
+        Box::new(Probe { seen: Arc::clone(&seen), pending: Vec::new(), frames: 0 }),
+    );
+    let mut renderer = Renderer::build(
+        &project,
+        crate::RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let monitor = renderer.meter_monitor().clone();
+    let mut block = vec![0.0f32; 512 * 2];
+    for _ in 0..4 {
+        renderer.process(&mut block);
+    }
+    let low_state = monitor.modulation_state(TrackId(1), target, 7).expect("id 7 feedback");
+    let high_state = monitor.modulation_state(TrackId(1), target, high as usize).expect("high-id feedback");
+    assert!(low_state.0 > 0.0 && high_state.0 > low_state.0, "both targets are driven: {low_state:?} {high_state:?}");
+    assert!((high_state.0 - low_state.0 * 2.0).abs() < 1e-3, "both parameters keep separate targets");
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.iter().any(|&(_, id, _)| id == 7), "id 7 reached the plug-in");
+    assert!(seen.iter().any(|&(_, id, _)| id == high), "the high-bit id reached the plug-in");
 }

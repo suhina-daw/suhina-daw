@@ -1933,6 +1933,7 @@ fn device_panel(
         !device.map_candidates.is_empty() && crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at);
     let state = crate::detail::device_widgets::PanelState {
         name: device.name.clone(),
+        device: device.id,
         enabled: device.enabled,
         file: device.file.as_deref().unwrap_or(""),
         lists: Some(nam),

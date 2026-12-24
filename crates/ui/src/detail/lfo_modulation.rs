@@ -19,6 +19,9 @@ use crate::kit::widgets::{self, Action};
 pub(crate) struct Armed {
     pub track: suhina_engine::model::TrackId,
     pub source: DeviceAt,
+    /// The armed source LFO's stable device id, so replacing it at the same address cancels Map
+    /// mode instead of arming the new device.
+    pub source_id: suhina_engine::model::DeviceId,
     /// The mapping slot, 1 to 8.
     pub slot: u8,
     /// The project that was active when the slot was armed, when a window published it.
@@ -63,18 +66,30 @@ pub(crate) fn disarm(ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
-pub(crate) fn arm(ctx: &egui::Context, track: suhina_engine::model::TrackId, source: &DeviceAt, slot: u8) {
+pub(crate) fn arm(
+    ctx: &egui::Context,
+    track: suhina_engine::model::TrackId,
+    source: &DeviceAt,
+    source_id: suhina_engine::model::DeviceId,
+    slot: u8,
+) {
     let project = current_project(ctx);
-    ctx.data_mut(|d| d.insert_temp(armed_id(), Armed { track, source: source.clone(), slot, project }));
+    ctx.data_mut(|d| d.insert_temp(armed_id(), Armed { track, source: source.clone(), source_id, slot, project }));
     ctx.request_repaint();
 }
 
-pub(crate) fn toggle_arm(ctx: &egui::Context, track: suhina_engine::model::TrackId, source: &DeviceAt, slot: u8) {
-    let wanted = Armed { track, source: source.clone(), slot, project: current_project(ctx) };
+pub(crate) fn toggle_arm(
+    ctx: &egui::Context,
+    track: suhina_engine::model::TrackId,
+    source: &DeviceAt,
+    source_id: suhina_engine::model::DeviceId,
+    slot: u8,
+) {
+    let wanted = Armed { track, source: source.clone(), source_id, slot, project: current_project(ctx) };
     if armed(ctx).as_ref() == Some(&wanted) {
         disarm(ctx);
     } else {
-        arm(ctx, track, source, slot);
+        arm(ctx, track, source, source_id, slot);
     }
 }
 
@@ -86,8 +101,10 @@ pub(crate) fn validate_armed(ctx: &egui::Context, project: Option<&suhina_engine
         return;
     };
     let valid = project.channel_of_track(armed.track).is_some_and(|channel| {
-        suhina_engine::model::device_at(&channel.devices, &armed.source.0)
-            .is_some_and(|device| matches!(&device.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo"))
+        suhina_engine::model::device_at(&channel.devices, &armed.source.0).is_some_and(|device| {
+            device.id == armed.source_id
+                && matches!(&device.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo")
+        })
     });
     if !valid {
         disarm(ctx);
@@ -342,6 +359,7 @@ pub(crate) fn show_scope(
     bounds: Rect,
     parameters: &[GraphParameter],
     track: suhina_engine::model::TrackId,
+    device_id: suhina_engine::model::DeviceId,
     at: &DeviceAt,
     accent: Color32,
     ink: Color32,
@@ -378,7 +396,7 @@ pub(crate) fn show_scope(
     let ring = monitor.and_then(|monitor| {
         let scope = monitor.scope();
         let key = suhina_engine::spectrum::device_key(&at.0);
-        scope.watch(key % suhina_engine::scope::ROWS, track, key);
+        scope.watch(track, device_id, key);
         scope.samples(track, key).map(|(samples, count)| (samples, count, key))
     });
     let mut newest = None;
@@ -709,7 +727,9 @@ pub(crate) fn show_mappings(
             }
         }
         // Map button: arms this slot or cancels it.
-        let active = current.as_ref().is_some_and(|a| a.track == track && a.source == *source_at && a.slot == ordinal);
+        let active = current.as_ref().is_some_and(|a| {
+            a.track == track && a.source == *source_at && a.source_id == state.device && a.slot == ordinal
+        });
         let map_width = if expanded { 44.0 } else { 30.0 };
         let map_rect = Rect::from_center_size(
             Pos2::new(left_after_buttons - map_width / 2.0, cy),
@@ -739,7 +759,7 @@ pub(crate) fn show_mappings(
             map_ink,
         );
         if response.clicked() {
-            toggle_arm(ui.ctx(), track, source_at, ordinal);
+            toggle_arm(ui.ctx(), track, source_at, state.device, ordinal);
         }
 
         // Map Matrix range fields and bipolar polarity in the expanded panel, percent of min and

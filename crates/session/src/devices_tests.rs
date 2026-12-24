@@ -457,11 +457,59 @@ fn a_mapped_plugin_echo_of_the_effective_value_is_ignored() {
             &devices,
             key,
             0,
+            0.75,
+            Some(0.754),
+            Some(super::Echo::Step(0.01))
+        ),
+        "a stepped value rounded to its nearest step (within half a step) is an echo"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
             0.74,
             Some(0.75),
             Some(super::Echo::Step(0.01))
         ),
-        "a stepped or rounded effective value within its step tolerance is an echo too"
+        "an adjacent manual edit a full step away is not discarded as an echo"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            99.99,
+            Some(100.0),
+            Some(super::Echo::Step(0.01))
+        ),
+        "the relative tolerance does not swallow a full step at large parameter values"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            999_999.99,
+            Some(1_000_000.0),
+            Some(super::Echo::Step(0.01))
+        ),
+        "the stepped tolerance stays below a full step even where f32 spacing is wide"
+    );
+    assert!(
+        super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            100.0,
+            Some(100.004),
+            Some(super::Echo::Step(0.01))
+        ),
+        "a half-step rounding at large parameter values is still an echo"
     );
     assert!(
         !super::plugin_value_is_modulation_echo(&project, &devices, key, 0, 0.25, Some(0.75), None),
@@ -470,5 +518,11 @@ fn a_mapped_plugin_echo_of_the_effective_value_is_ignored() {
     assert!(
         !super::plugin_value_is_modulation_echo(&project, &devices, key, 1, 0.75, Some(0.75), None),
         "an unmapped parameter is never a modulation echo"
+    );
+    // AUv3 editor reports are manual moves, even when their value equals the LFO's effective one.
+    project.channels[0].devices[0].kind = DeviceKind::Au3 { id: "au3:aumu/0002/MBPX".into() };
+    assert!(
+        !super::plugin_value_is_modulation_echo(&project, &devices, key, 0, 0.75, Some(0.75), None),
+        "an AUv3 editor move is never discarded as a modulation echo"
     );
 }

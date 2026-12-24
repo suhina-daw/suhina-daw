@@ -105,7 +105,10 @@ the panels only controls that present a numeric parameter as a knob, dial, slide
 are offered, and the generated `GraphParameter::modulatable` flag carries the same rule for
 built-in, `.sd` and plug-in panels. A mapping is ignored while either device is disabled, missing
 or moved out of the channel's top-level chain, and the session drops stale mappings after every
-edit.
+edit. Copying, cutting, pasting or duplicating whole tracks keeps the mappings whose source and
+target are both on the copied channels, remapping both endpoints to the copied devices' new ids;
+freezing a track keeps the mappings of its kept channels in the freeze project, so the render
+plays them as the live chain does and a mapping edit makes the frozen file stale.
 
 For a hosted plug-in the parameter id is the plug-in's own id in decimal; the mapping requires the
 running plug-in to list the parameter (`device.pluginParams` / the generated panel's parameter
@@ -137,7 +140,8 @@ base edit while an automation lane is enabled keeps the existing "Off: set by ha
 the lane is disabled, its points are kept, and the engine follows the dragged base. Reports a
 hosted plug-in sends back that match the monitor's live effective value for a mapped parameter
 are treated as echoes of the modulation, not manual edits, so they cannot overwrite the base
-during a drag. For a **bipolar** mapping (the default) the LFO output
+during a drag; for a stepped parameter the echo tolerance stays within half a step, and an AUv3
+editor report is a manual move even when its value matches the live effective value. For a **bipolar** mapping (the default) the LFO output
 `u` in 0..1 gives `delta = (u - 0.5) * (max - min)`, swinging symmetrically around the base; for a
 **unipolar** mapping `delta = min + (max - min) * u`, adding the range directly. For hosted plug-ins
 the shape is the linear range from the plug-in's listed `min`/`max`, the base is the project's
@@ -208,12 +212,15 @@ modulation plan evaluates the same live display waveform the scope shows so mapp
 sweep in real time without touching the stored base or automation. Editing Phase or Retrigger while
 stopped moves both the stopped scope and modulation feedback at once, and a held gated output stays
 held in both. The monitor key packs the device id and parameter key into one nonzero `u64`: a
-built-in/`.sd` parameter index or `(1 << 31) | plug_in_parameter_id` for a plug-in. The same
+built-in/`.sd` parameter index or the full decimal parameter id for a plug-in. The same
 `GraphParameter` feedback fields (`ParamModulation { effective, delta, normalized_delta, clamped }`)
 drive native built-in, `.sd` and hosted plug-in panels, so a modulated parameter shows live
 effective feedback wherever the host exposes that parameter; indicators and base-drag previews use
 the parameter's normalized travel (linear, logarithmic, Gain or whole-number truncation) and the
-normalized delta rather than raw value units. M4L import placeholders carry no runnable parameters yet (see Mappings).
+normalized delta rather than raw value units. The modulation tables use a sequence counter so a
+feedback read that races a publish returns `ModulationFeedback::Busy` instead of a mixed entry;
+the session defers classifying a plug-in editor report in that case rather than treating it as a
+manual edit. M4L import placeholders carry no runnable parameters yet (see Mappings).
 
 ### Thread and buffer ownership
 
@@ -224,9 +231,13 @@ normalized delta rather than raw value units. M4L import placeholders carry no r
   LFO's `take_scope` batch is copied into a fixed `[f32; MAX_SCOPE_BATCH]` buffer and drained into
   the ring through atomics.
 - **Monitor (`MeterMonitor`):** owns `ScopeMonitor` (16 watch rows, one fixed 512-sample atomic ring
-  each) and the modulation tables (64 entries per track). The UI claims a watch row and reads
-  samples with atomic loads; the audio thread appends samples with atomic stores and resets a row's
-  count when its owner changes generation. Past ring samples are immutable; shaping changes affect
+  each) and the modulation tables (64 entries per track). Rows are allocated by active
+  `(track, device id, path)` ownership: views of one device share a row, a replacement device at
+  the same path resets the old owner's ring, and distinct devices get distinct rows even when their
+  path keys collide. The UI claims a watch row and reads samples with atomic loads; the audio
+  thread appends samples with atomic stores under the current device id and generation (a chain
+  built before ids were assigned, whose device id is `NONE`, matches the watched path), and resets
+  a row's count when its owner changes. Past ring samples are immutable; shaping changes affect
   only subsequently appended samples.
 - **Graph build / control thread:** owns the project, `Modulation` source/mapping plan and the
   plug-in `PluginParams` metadata. `SlotFactory` creates `SlotParams` and `Modulation::build`

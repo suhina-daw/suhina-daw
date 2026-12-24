@@ -3218,8 +3218,9 @@ fn set_plugin_param(
 /// hand"), as a change in the parameter list does (#1205): that is an undo step, and the engine
 /// follows at once. A value the lane itself sent, which some plug-ins report back, does not.
 pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
-    let edits = session.plugins.take_param_edits();
-    if edits.is_empty() {
+    let mut pending = std::mem::take(&mut session.deferred_plugin_edits);
+    pending.extend(session.plugins.take_param_edits());
+    if pending.is_empty() {
         return false;
     }
     let at = session.player().map(|p| {
@@ -3229,23 +3230,43 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     // How each parameter plays its lane: a switch or a list of choices holds each value, and so
     // do the echoes of it; a knob listed with steps echoes the step the plug-in rounded to.
     let stepped: Vec<(u64, u32, Echo)> =
-        edits.iter().filter_map(|(key, id, _)| Some((*key, *id, session.plugins.echo(*key, *id)?))).collect();
+        pending.iter().filter_map(|(key, id, _)| Some((*key, *id, session.plugins.echo(*key, *id)?))).collect();
     // The same host feedback loop can echo an LFO's effective value. Ignore reports that match
     // the monitor's live effective value for a mapped parameter, so a mapped knob's base value is
-    // not overwritten by the modulation the engine itself sent while the user drags it.
-    let edits: Vec<(u64, u32, f64)> = {
+    // not overwritten by the modulation the engine itself sent while the user drags it. A report
+    // read while the audio thread rewrites the table is kept for a later frame instead of being
+    // misclassified as a manual edit.
+    let (edits, deferred) = {
         let project = session.project();
         let devices = suhina_engine::plugin_devices(project);
         let monitor = session.player().map(|p| p.meter_monitor());
-        edits
-            .into_iter()
-            .filter(|&(key, id, value)| {
-                !monitor.is_some_and(|monitor| {
+        let mut ready = Vec::with_capacity(pending.len());
+        let mut deferred: Vec<(u64, u32, f64)> = Vec::new();
+        for edit @ (key, id, value) in pending {
+            let status = match monitor {
+                Some(monitor) => {
                     plugin_modulation_echo(project, &devices, monitor, key, id, value, echo_of(&stepped, key, id))
-                })
-            })
-            .collect()
+                }
+                None => Some(false),
+            };
+            match status {
+                Some(true) => {}
+                Some(false) => ready.push(edit),
+                None => {
+                    if let Some(existing) = deferred.iter_mut().find(|(k, i, _)| *k == key && *i == id) {
+                        existing.2 = value;
+                    } else {
+                        if deferred.len() >= MAX_DEFERRED_PLUGIN_EDITS {
+                            deferred.remove(0);
+                        }
+                        deferred.push(edit);
+                    }
+                }
+            }
+        }
+        (ready, deferred)
     };
+    session.deferred_plugin_edits = deferred;
     if edits.is_empty() {
         return false;
     }
@@ -3272,6 +3293,8 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
 
 /// Most parameters moved in plug-ins' editors kept for the window between two frames.
 const MAX_TOUCHED: usize = 64;
+/// Most plug-in editor reports held back while the modulation table was being rewritten.
+const MAX_DEFERRED_PLUGIN_EDITS: usize = 256;
 
 /// Whether a parameter change a plug-in reports is the user's when its lane's recent values
 /// include it: the AUv3 host reports only the unit's editor moves, having already dropped the
@@ -3382,16 +3405,24 @@ fn plugin_modulation_echo(
     id: u32,
     value: f64,
     echo: Option<Echo>,
-) -> bool {
-    let Some(found) = devices.iter().find(|d| d.key == key) else { return false };
-    let Some(track) = found.track else { return false };
-    let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return false };
-    let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return false };
-    let Ok(param) = usize::try_from(id) else { return false };
-    let Some((effective, _)) = monitor.modulation_state(track, device.id, (1usize << 31) | param) else {
-        return false;
-    };
-    plugin_value_is_modulation_echo(project, devices, key, id, value, Some(effective), echo)
+) -> Option<bool> {
+    let Some(found) = devices.iter().find(|d| d.key == key) else { return Some(false) };
+    let Some(track) = found.track else { return Some(false) };
+    let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return Some(false) };
+    let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return Some(false) };
+    // An AUv3 editor reports only the unit editor's moves, so its reports are manual moves
+    // rather than echoes; do not defer them while the modulation table is being rewritten.
+    if au3_editor_reports_by_hand(device) {
+        return Some(false);
+    }
+    let Ok(param) = usize::try_from(id) else { return Some(false) };
+    match monitor.modulation_feedback_state(track, device.id, param) {
+        suhina_engine::ModulationFeedback::Value { value: effective, .. } => {
+            Some(plugin_value_is_modulation_echo(project, devices, key, id, value, Some(effective), echo))
+        }
+        suhina_engine::ModulationFeedback::Absent => Some(false),
+        suhina_engine::ModulationFeedback::Busy => None,
+    }
 }
 
 /// Whether `value` reported for plug-in parameter `id` of `key` matches the live modulated
@@ -3409,6 +3440,9 @@ fn plugin_value_is_modulation_echo(
     let Some(found) = devices.iter().find(|d| d.key == key) else { return false };
     let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return false };
     let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return false };
+    if au3_editor_reports_by_hand(device) {
+        return false;
+    }
     if !project.modulations.iter().any(|m| m.target == device.id && param_id(&m.param) == Some(id)) {
         return false;
     }
@@ -3417,7 +3451,12 @@ fn plugin_value_is_modulation_echo(
         Some(Echo::Step(step)) if step.is_finite() && step > 0.0 => step,
         _ => 0.0,
     };
-    let tolerance = 1e-6f64.max(effective.abs().max(value.abs()) * 1e-4).max(step) + 1e-9;
+    let scale = effective.abs().max(value.abs());
+    let numeric = 1e-6f64.max(scale * f64::from(f32::EPSILON) * 4.0);
+    // A host that rounds a stepped value to its nearest step differs from the effective value
+    // by at most half a step; a full step is the adjacent value a user can move to by hand.
+    // Keep the stepped tolerance below a whole step even for large values or tiny steps.
+    let tolerance = if step > 0.0 { (step * 0.5 + numeric).min(step * 0.75) } else { numeric.max(scale * 1e-4) + 1e-9 };
     (effective - value).abs() <= tolerance
 }
 

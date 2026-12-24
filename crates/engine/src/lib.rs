@@ -145,7 +145,10 @@ pub use live::{
     LIVE_QUEUE, LiveEvent, LiveFilter, LivePorts, LiveSender, LiveSource, MAX_ARMED, MAX_SOURCES, StampClock, live_now,
     port_id,
 };
-pub use meters::{Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MeterMonitor, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS};
+pub use meters::{
+    Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MeterMonitor, ModulationFeedback, PEAK_FALL_DB_PER_SECOND,
+    RMS_SECONDS,
+};
 pub use metronome::{Click, ClickFamily, ClickRoute, ClickSet, MAX_CLICK_SECONDS, built_in_click_families};
 pub use midi_out::{MIDI_OUT_QUEUE, MidiOutMessage, MidiOutReceiver, encode as encode_midi};
 use plugin::{DEADLINE_SHARE, Delay};

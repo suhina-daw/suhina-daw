@@ -26,6 +26,7 @@ fn the_note_names_what_the_file_faulted_with() {
         ..Lists::default()
     };
     let state = |file: &'static str| PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
         name: "NAM Amp Modeler".into(),
         enabled: true,
         file,
@@ -46,6 +47,7 @@ fn the_note_names_what_the_file_faulted_with() {
     assert_eq!(note_of(&state("m.nam")), None, "a known file runs well: no note");
     assert_eq!(
         note_of(&PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: String::new(),
             enabled: true,
             file: "m.nam",
@@ -116,6 +118,7 @@ fn a_state_relative_to_the_library_reads_the_lists_files() {
         library: Some(PathBuf::from("/mine")),
     };
     let state = PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
         name: "NAM Amp Modeler".into(),
         enabled: true,
         file: "Suhina/Amp models/Suhina/lead.nam",

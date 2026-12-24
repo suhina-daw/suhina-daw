@@ -451,6 +451,9 @@ pub struct Session {
     /// Plug-in parameters the user moved in a plug-in's own editor since the window last asked
     /// (track, device on the track's chain, parameter id), for its lanes to show them (#1205).
     pub(crate) touched: Vec<(suhina_model::TrackId, usize, u32)>,
+    /// Plug-in editor reports held back while the modulation feedback table was mid-write, for
+    /// [`crate::devices::keep_plugin_params_in_step`] to classify on a later frame.
+    pub(crate) deferred_plugin_edits: Vec<(u64, u32, f64)>,
     /// When the project was last backed up and where (`backup.rs`).
     pub(crate) backup: backup::SessionBackups,
     pub(crate) live: live_input::LiveInput,
@@ -551,6 +554,7 @@ impl Session {
             freezes: freeze::Freezes::default(),
             sync: player_sync::PlayerSync::default(),
             touched: Vec::new(),
+            deferred_plugin_edits: Vec::new(),
             backup: backup::SessionBackups::default(),
             live: live_input::LiveInput::default(),
             sample_audition: None,

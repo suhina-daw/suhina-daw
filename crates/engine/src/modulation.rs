@@ -415,7 +415,7 @@ impl Modulation {
                     id,
                     shape,
                     base: stored,
-                    key: (1usize << 31) | id as usize,
+                    key: id as usize,
                     device_id: target_stored.id,
                 }
             };

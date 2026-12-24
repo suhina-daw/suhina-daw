@@ -68,6 +68,8 @@ pub struct DeviceMapping<'a> {
 pub struct PanelState<'a> {
     /// The device's shown name, for the controls' accessible names ([`PanelState::label`]).
     pub name: String,
+    /// The device's stable project id, for scope ownership and armed mapping identity.
+    pub device: suhina_engine::model::DeviceId,
     /// Whether the device runs: the body's switch says it with the header's power symbol, and a
     /// click asks for `device.setEnabled`.
     pub enabled: bool,
@@ -95,6 +97,7 @@ impl<'a> PanelState<'a> {
     pub fn none() -> Self {
         Self {
             name: String::new(),
+            device: suhina_engine::model::DeviceId::NONE,
             enabled: true,
             file: "",
             lists: None,

@@ -3130,6 +3130,7 @@ pub(crate) fn show(
                     bounds,
                     parameters,
                     track,
+                    state.device,
                     at,
                     palette.accent,
                     palette.text_primary,

@@ -479,11 +479,13 @@ impl Lfo {
     pub fn advance(&mut self, tempo: f64, beat: f64, playing: bool, frames: usize, sample_rate: f64) {
         if !playing {
             self.was_playing = false;
-            self.hold_beat = None;
             return;
         }
         self.begin_block(beat, playing);
         if self.settings.hold {
+            if !self.was_playing {
+                self.elapsed = 0.0;
+            }
             self.was_playing = true;
             return;
         }

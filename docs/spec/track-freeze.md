@@ -57,8 +57,10 @@ after it: no second render path. The render
 - renders the track **alone**: a copy of the project (`freeze_project`) holding only the track,
   its channel, the tracks its devices' keys listen to (`docs/spec/sidechain.md`) and what plays
   into those, all into a neutral main channel without devices, so no other track's latency moves
-  the file. The chain's own latency is cut from the start, as an export cuts it, so the file's
-  first frame is the project's first and playing it adds no latency;
+  the file. The copy keeps the LFO mappings whose devices are on its kept channels, so mapped
+  parameters render as they do live and a mapping edit makes the key stale. The chain's own latency
+  is cut from the start, as an export cuts it, so the file's first frame is the project's first and
+  playing it adds no latency;
 - leaves out the launcher, names, colors, markers, take lanes, sends and the loop region, which
   are not heard in the arrangement's render of the track;
 - goes past the project's end until the output stays below −96 dBFS for 2 s, at most 30 s, so a
