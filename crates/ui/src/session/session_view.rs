@@ -878,7 +878,7 @@ pub(super) fn main_strip(
         crate::session::mixer_io::show_main(&painter.with_clip_rect(clip), whole, &grid.output_device);
     }
     if let Some(list) = parts.devices {
-        mixer_strip::main_devices(ui, painter, list, &grid.main_devices, state);
+        mixer_strip::main_devices(ui, painter, list, &grid.main_devices, state, actions);
     }
     if let Some(fader) = parts.fader {
         mixer_strip::main_fader(

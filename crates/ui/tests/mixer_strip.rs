@@ -70,6 +70,19 @@ fn window_at(height: f32) -> Harness<'static, App> {
     window_with(settings, false)
 }
 
+#[test]
+fn the_insert_switch_bypasses_the_device_without_opening_it() {
+    let mut harness = window_at(350.0);
+    let switch = harness.get_by_label("Bypass Utility on Drums");
+    assert!(switch.rect().right() <= harness.get_by_label("Show Utility on Drums").rect().left());
+    switch.click();
+    harness.run();
+    assert!(!harness.state().session().unwrap().project().channels[0].devices[0].enabled);
+    harness.get_by_label("Enable Utility on Drums").click();
+    harness.run();
+    assert!(harness.state().session().unwrap().project().channels[0].devices[0].enabled);
+}
+
 /// Which parts Drums' strip shows.
 fn parts(harness: &Harness<'static, App>) -> Vec<&'static str> {
     let mut shown = Vec::new();

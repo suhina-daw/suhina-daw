@@ -273,7 +273,12 @@ fn parts_never_overlap_and_the_fader_is_never_shorter_than_its_least() {
             [parts.output, parts.devices, parts.pan, parts.readout, parts.fader].into_iter().flatten().collect();
         rows.push(parts.toggles);
         if let Some(sends) = parts.sends {
-            rows.push(sends);
+            if height >= RACK_AT {
+                rows.swap(0, 1);
+                rows.insert(1, sends);
+            } else {
+                rows.push(sends);
+            }
             assert_eq!(sends.x_range(), parts.toggles.x_range());
             assert!(sends.bottom() <= height - PAD + 0.01);
         }

@@ -81,13 +81,15 @@ fn button(
     let open = disclosure == Some(true);
     let response = widgets::button_area(ui, rect, id, label.clone()).on_hover_text(label);
     let el = crate::kit::element::BUTTON.response(&response).attr(crate::kit::element::Checked, open).enter();
-    widgets::track_button_face(painter, rect, &el, &response, el.background());
+    let accent = crate::kit::element::DEVICE_LIST.look().accent();
+    let fill = if open { motion::mix(el.background(), accent, 0.24) } else { el.background() };
+    widgets::track_button_face(painter, rect, &el, &response, fill);
     let mut text = rect;
     if disclosure.is_some() {
-        widgets::chevron(painter, Pos2::new(rect.right() - 7.0, rect.center().y), open, el.color());
+        widgets::chevron(painter, Pos2::new(rect.right() - 7.0, rect.center().y), open, accent);
         text.max.x -= 12.0;
         if open {
-            painter.hline(rect.x_range(), rect.bottom() - 0.5, theme::hairline(el.color()));
+            painter.hline(rect.x_range(), rect.bottom() - 0.5, theme::hairline(accent));
         }
     }
     if text.is_positive() {

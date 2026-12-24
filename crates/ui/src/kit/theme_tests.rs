@@ -258,13 +258,9 @@ fn the_themes_that_come_with_suhina_read_whole() {
         assert!(is_built_in(id));
         assert!(id == BUILT_IN || theme.name != Theme::default().name, "{id}");
         if id == BUILT_IN {
-            // Its sheet sets only colors, and it runs the style engine like every theme (#1448).
-            assert!(
-                sheet
-                    .split(":root")
-                    .nth(1)
-                    .is_some_and(|rest| rest.trim_end().ends_with('}') && rest.matches('{').count() == 1)
-            );
+            // Studio also styles the console controls. Keep the palette in a single root.
+            assert_eq!(sheet.matches(":root").count(), 1);
+            assert!(sheet.contains("mixer pan { appearance: knob; }"));
             assert_eq!(built_in_themes()[0].1.skin.css.as_deref(), Some(sheet));
             assert!(built_in_themes()[0].1.colors.is_empty(), "Suhina Studio sets nothing over itself");
         }

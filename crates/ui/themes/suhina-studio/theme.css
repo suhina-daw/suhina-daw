@@ -41,6 +41,39 @@
   --text-playing: contrast-color(var(--ground));
   --recording: #E5484D;
   --recording-background: color-mix(in oklab, var(--surface), var(--recording) 22%);
-  --meter-normal: #8BC48A;
+  --meter-normal: #4ae977;
   --meter-hot: #E3C86A;
 }
+
+/* Console surfaces share the theme's light/dark polarity. */
+mixer {
+  background-color: color-mix(in oklab, var(--surface), #858896 26%);
+}
+mixer[selected] { background-color: color-mix(in oklab, var(--surface), #858896 43%); }
+device-list {
+  background-color: color-mix(in oklab, var(--ground), #626674 16%);
+  accent-color: #31cfe0;
+}
+device-list device-row { background-color: color-mix(in oklab, var(--surface), #818696 36%); color: var(--ink); }
+mixer pan { appearance: knob; }
+mixer knob-body { color: color-mix(in oklab, var(--surface), var(--ink) 32%); }
+mixer knob-pointer { color: var(--ink); }
+mixer send {
+  background-color: color-mix(in oklab, var(--ground), #626674 24%);
+  color: var(--ink);
+  accent-color: #33d2f3;
+}
+#mixer-volume-readout, #arrangement-pan pan {
+  background-color: color-mix(in oklab, var(--ground), #626674 12%);
+  border-radius: 2px;
+}
+fader-scale { color: var(--text-secondary); }
+mixer button, arrangement track-header button {
+  border-radius: 3px;
+  background-image: linear-gradient(to bottom, color-mix(in oklab, transparent, var(--ink) 12%), transparent);
+}
+#arrangement-volume { border-radius: 3px; background-color: var(--ground); }
+mixer button { color: var(--ink); }
+mixer #track-on[checked] { background-color: var(--recording); color: var(--ink); }
+mixer #track-on { color: var(--ink); }
+mixer fader-rail { background-color: var(--ground); }

@@ -32,10 +32,11 @@ struct Native {
 fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, armable: bool) -> Native {
     let inner = rect.shrink(PAD);
     let height = rect.height();
-    let footer = if height >= SENDS_AT { SEND_HEIGHT + SEND_GAP } else { 0.0 };
+    let rack = height >= RACK_AT;
+    let footer = if !rack && height >= SENDS_AT { SEND_HEIGHT + SEND_GAP } else { 0.0 };
     let toggle_bottom = inner.bottom() - footer - if height >= NAME_AT { NAME + UNDER_NAME - PAD } else { 0.0 };
     let toggles = Rect::from_min_max(
-        Pos2::new(inner.left(), (toggle_bottom - theme::TOGGLE).max(inner.top())),
+        Pos2::new(inner.left(), (toggle_bottom - if rack { 24.0 } else { theme::TOGGLE }).max(inner.top())),
         Pos2::new(inner.right(), toggle_bottom),
     );
     let mut parts = Native {
@@ -51,7 +52,8 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
             .buttons
             .push(Rect::from_min_size(toggles.min, Vec2::new(28.0_f32.min(toggles.width()), toggles.height())));
     } else {
-        let small = if armable { (toggles.width() - 6.0) / 5.0 } else { (toggles.width() - 4.0) / 4.0 };
+        let count = if armable { 3.0 } else { 2.0 };
+        let small = (toggles.width() - count * 2.0) / (count + if rack { 1.0 } else { 2.0 });
         let mut right = toggles.right();
         let mut buttons = Vec::new();
         for _ in 0..if armable { 3 } else { 2 } {
@@ -89,15 +91,18 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
     if height >= NAME_AT {
         parts.name = Some(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - NAME), rect.max));
     }
-    if height >= OUTPUT_AT {
+    if height >= OUTPUT_AT && !rack {
         parts.output = Some(row(top, OUTPUT));
         top += OUTPUT + UNDER_OUTPUT;
     }
     let pan = height >= PAN_AT;
-    if height >= SENDS_AT && has_sends {
+    if !rack && height >= SENDS_AT && has_sends {
         parts.sends = Some(row(toggles.bottom() + SEND_GAP, SEND_HEIGHT));
     }
-    let fixed = READOUT + UNDER_READOUT + if pan { KNOB_ROW } else { 0.0 };
+    let fixed = if rack { SEND_RACK + SEND_GAP + 12.0 + 6.0 + OUTPUT + UNDER_OUTPUT } else { 0.0 }
+        + READOUT
+        + UNDER_READOUT
+        + if pan { KNOB_ROW } else { 0.0 };
     let rest = (bottom - top - fixed).max(0.0);
     let fader = if height >= DEVICES_AT {
         let room = rest;
@@ -109,7 +114,13 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
         let list = room - fader - UNDER_DEVICES;
         if list >= DEVICE_ROW {
             parts.devices = Some(row(top, list));
-            top += list + UNDER_DEVICES;
+            top += list;
+            if rack {
+                top += SEND_GAP;
+                parts.sends = has_sends.then(|| row(top, SEND_RACK));
+                top += SEND_RACK;
+            }
+            top += UNDER_DEVICES;
             fader
         } else {
             rest
@@ -117,16 +128,25 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
     } else {
         rest
     };
+    if rack {
+        parts.output = Some(row(top, OUTPUT));
+        top += OUTPUT + UNDER_OUTPUT;
+    }
     if pan {
-        parts.pan = Some(row(top, theme::KNOB));
-        top += KNOB_ROW;
+        let extra = if rack { 12.0 } else { 0.0 };
+        parts.pan = Some(row(top, theme::KNOB + extra));
+        top += KNOB_ROW + extra;
     }
     // Center the whole meter, scale and fader group.
     let group_left = inner.center().x - FADER_COLUMN / 2.0;
     let column =
         |top: f32, height: f32| Rect::from_min_size(Pos2::new(group_left, top), Vec2::new(FADER_COLUMN, height));
-    parts.readout = Some(column(top, READOUT));
-    top += READOUT + UNDER_READOUT;
+    let width = ((inner.width() - 3.0) / 2.0).clamp(FADER_COLUMN, 50.0);
+    parts.readout = Some(Rect::from_min_size(
+        Pos2::new(inner.right() - width, top),
+        Vec2::new(width, if rack { 18.0 } else { READOUT }),
+    ));
+    top += if rack { 18.0 } else { READOUT } + UNDER_READOUT;
     let fader = column(top, fader.min(bottom - top).max(0.0))
         .translate(Vec2::new((METER_WIDTH + SCALE_WIDTH + 8.0) / 2.0, 0.0));
     parts.meter = Some(Rect::from_min_size(
@@ -139,7 +159,7 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
     ));
     parts.fader = Some(fader);
     parts.divider = parts.devices.map(|list| {
-        let line = list.bottom() + UNDER_DEVICES / 2.0;
+        let line = list.bottom() + UNDER_DEVICES / 2.0 + if rack { SEND_RACK + SEND_GAP } else { 0.0 };
         Rect::from_x_y_ranges(inner.x_range(), egui::Rangef::new(line - 3.0, line + 3.0))
     });
     parts

@@ -281,7 +281,11 @@ pub(super) fn track_header(
             notes: lane.plays_notes,
             takes: has_takes,
             sends: if state.send_panel { 0 } else { lane.sends.len() },
-            hidden: state.header_buttons.into(),
+            hidden: if lane.kind == ColumnKind::Return && rect.height() < 30.0 {
+                super::header_layout::Hidden { arm: true, monitor: true, ..state.header_buttons.into() }
+            } else {
+                state.header_buttons.into()
+            },
         },
     );
     // A presentation folder (an imported playlist group) has no mixer channel: no meter, track
@@ -577,6 +581,16 @@ pub(super) fn track_header(
             "track.name",
             crate::kit::skin::State::response(&body, selected),
             name_style.own_color_or(header_fill),
+        );
+        // Keep the type icon and editable name on one inset surface.
+        let ink = theme::text_on(header_fill);
+        let face = motion::mix(header_fill, ink, if selected { 0.17 } else { 0.09 });
+        painter.rect_filled(name.intersect(clip), 3.0, face);
+        painter.rect_stroke(
+            name.intersect(clip),
+            3.0,
+            theme::hairline(motion::mix(header_fill, ink, 0.22)),
+            egui::StrokeKind::Inside,
         );
         // The sheet's own background for the name (`arrangement track-name`).
         name_style.paint(painter, name.intersect(clip));

@@ -238,7 +238,7 @@ group[kind="mixer-output"] { margin-bottom: 4px; }
 /* The divider lies over the gap under the device list, a point into the list and the next part. */
 divider[kind="mixer-divider"] { margin: -1px 0; }
 pan[kind="mixer-pan"] { margin-bottom: 4px; }
-value[kind="mixer-volume-readout"] { margin-bottom: 2px; align-self: center; }
+value[kind="mixer-volume-readout"] { margin-bottom: 2px; align-self: flex-end; }
 /* The fader, its scale and the meter, centered in the strip with the scale before the fader, on
    every strip alike (#1487 B19: only a narrow strip, Main's, was centered). */
 /* It takes the room the other parts leave, or give up. */
