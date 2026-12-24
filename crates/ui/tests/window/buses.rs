@@ -5,6 +5,7 @@
 //! an empty one, and hiding their rows (`docs/spec/buses.md`).
 
 use super::*;
+use egui_kittest::kittest::NodeT;
 
 #[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
 fn track(harness: &Harness<'static, App>, name: &str) -> suhina_engine::model::Track {
@@ -79,11 +80,11 @@ fn an_output_that_would_loop_is_grayed_in_the_list() {
     harness.get_by_label_contains("Two strip output: Main").click();
     harness.run();
     assert!(harness.query_by_label("Buses").is_some(), "the buses have a heading");
-    let one = harness
+    harness
         .query_all_by_label("One")
         .find(|node| node.accesskit_node().is_disabled())
-        .expect("One plays into Two, so Two cannot play into it");
-    one.click();
+        .expect("One plays into Two, so Two cannot play into it")
+        .click();
     harness.run();
     assert_eq!(plays_into(&harness, "Two"), "Main");
 }
