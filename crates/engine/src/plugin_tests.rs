@@ -1954,6 +1954,72 @@ fn play_guard_reaches_a_plugin_note_after_reported_processing_latency() {
     }
 }
 
+/// A latency on Main delays the whole mix after the tracks have been lined up, so the start
+/// and stop guards wait for that delay too.
+#[test]
+fn transport_guards_wait_for_a_latency_on_main() {
+    for beat in [0.0, 2.0] {
+        let mut p = project(vec![note(0.0, 8.0, 69)], 8.0, vec![plug(vst3())]);
+        p.channels.push(Channel {
+            role: ChannelRole::Master,
+            devices: vec![plug(vst3())],
+            ..Channel::new(ChannelId(2), "Main")
+        });
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::Instrument), INSTRUMENT),
+                    (Stand::new(Behavior::Delay(512)), PluginSlotInfo { latency: 512, ..EFFECT }),
+                ],
+            )),
+            SR,
+            RenderOptions::STOPPED,
+        )
+        .unwrap();
+        blocks(&mut renderer, 1, 128);
+        renderer.handle(crate::LaunchCommand::SetPosition { beat });
+        renderer.handle(crate::LaunchCommand::Play);
+        let after = blocks(&mut renderer, 24, 32);
+        assert!(peak(&after) > 0.4, "beat {beat}");
+        let largest_step = left(&after).windows(2).map(|s| (s[1] - s[0]).abs()).fold(0.0, f32::max);
+        assert!(largest_step < 0.01, "main-delayed onset at beat {beat} has step {largest_step}");
+    }
+    for stop in [crate::LaunchCommand::Stop, crate::LaunchCommand::StopHere] {
+        let mut p = project(vec![note(0.0, 8.0, 69)], 8.0, vec![plug(vst3())]);
+        p.channels.push(Channel {
+            role: ChannelRole::Master,
+            devices: vec![plug(vst3())],
+            ..Channel::new(ChannelId(2), "Main")
+        });
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins(
+                &p,
+                vec![
+                    (Stand::new(Behavior::Instrument), INSTRUMENT),
+                    (Stand::new(Behavior::Delay(512)), PluginSlotInfo { latency: 512, ..EFFECT }),
+                ],
+            )),
+            SR,
+            RenderOptions::STOPPED,
+        )
+        .unwrap();
+        renderer.handle(crate::LaunchCommand::SetPosition { beat: 2.0 });
+        renderer.handle(crate::LaunchCommand::Play);
+        let before = blocks(&mut renderer, 32, 32);
+        assert!(before.last().copied().unwrap() > 0.4, "{stop:?}");
+        renderer.handle(stop);
+        let after = blocks(&mut renderer, 32, 32);
+        let mut joined = vec![*before.last().unwrap()];
+        joined.extend(left(&after));
+        let largest_step = joined.windows(2).map(|s| (s[1] - s[0]).abs()).fold(0.0, f32::max);
+        assert!(largest_step < 0.01, "main-delayed stop has step {largest_step}");
+        assert_eq!(*after.last().unwrap(), 0.0, "{stop:?}");
+    }
+}
+
 #[test]
 fn pitch_releases_the_transposed_plugin_note_on_repeated_transport_starts() {
     let p = project(vec![note(0.0, 8.0, 69)], 8.0, vec![device("pitch", &[("pitch", 12.0)]), plug(vst3())]);
