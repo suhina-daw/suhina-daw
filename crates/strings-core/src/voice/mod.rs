@@ -619,12 +619,19 @@ impl Solver {
             && new_stroke
             && self.has_recent_stroke
             && self.bow_reversal_time > 1e-5;
+        let retake_lift = !raw
+            && articulation == Articulation::Retake
+            && new_stroke
+            && self.has_recent_stroke
+            && self.profile.performance.strokes.retake_lift_seconds > 0.0;
         let attack_delay = if reversal {
             self.bow_reversal_window = self.bow_reversal_time;
             self.bow_reversal_left = self.bow_reversal_time;
             self.bow_reversal_captured = self.bow_speed_now;
             self.reversal_damping = 0.0;
             self.bow_reversal_time * 0.55
+        } else if retake_lift {
+            self.profile.performance.strokes.retake_lift_seconds
         } else {
             0.0
         };
@@ -679,9 +686,10 @@ impl Solver {
             let target = f64::from(key);
             let start = if old.active { old.glide_key } else { f64::from(self.last_key) };
             let interval = (target - start).abs();
-            let duration = if self.legato_time > 1e-5 && interval > 1e-4 {
+            let legato_time = self.legato_time * self.profile.performance.legato_time_scale.max(0.0);
+            let duration = if legato_time > 1e-5 && interval > 1e-4 {
                 let distance = (interval / 12.0).min(1.0);
-                self.legato_time * (0.4 + 0.6 * distance) * (1.1 - 0.4 * f64::from(velocity))
+                legato_time * (0.4 + 0.6 * distance) * (1.1 - 0.4 * f64::from(velocity))
             } else {
                 0.0
             };
@@ -731,7 +739,7 @@ impl Solver {
             attack_delay,
             articulation,
             spiccato_left: if articulation == Articulation::Spiccato {
-                self.profile.character.spiccato_seconds
+                self.profile.performance.strokes.spiccato_seconds
             } else {
                 0.0
             },
@@ -805,6 +813,15 @@ impl Solver {
                 return Ok(());
             }
         }
+        for pending in &mut self.pending {
+            if pending.active
+                && let Some((pending_id, expression)) = pending.instance.as_mut()
+                && *pending_id == id
+            {
+                let _ = expression.set(kind, value);
+                return Ok(());
+            }
+        }
         Err(NoteEventError::UnknownInstance)
     }
 
@@ -822,19 +839,19 @@ impl Solver {
         clear_string(string, sample_rate);
         string.note = NoteState::IDLE;
         self.coefficients_dirty = true;
-        // The body and any open strings ringing only from this occurrence are part of its
-        // sounding layers: silence them too, while leaving other held strings' motion alone.
-        self.body.reset();
+        let others_active =
+            self.strings.iter().enumerate().any(|(other_index, other)| other_index != index && other.note.active);
+        if !others_active {
+            // The last sounding occurrence's body knock and strain are part of its layers too.
+            self.body.reset();
+            self.knock_pending = 0.0;
+            self.knock_tail = 0.0;
+        }
+        // Silence only unowned sympathetic strings; leave every other active occurrence,
+        // including a note still releasing, and its lifetime untouched.
         for (other_index, other) in self.strings.iter_mut().enumerate() {
-            if other_index != index && !(other.note.active && other.note.down) {
-                if other.note.active {
-                    let other_id = other.note.instance;
-                    if let Some(other_id) = other_id {
-                        self.lifetimes.finish(other_id);
-                    }
-                }
+            if other_index != index && !other.note.active {
                 clear_string(other, sample_rate);
-                other.note = NoteState::IDLE;
             }
         }
         self.lifetimes.finish(id);

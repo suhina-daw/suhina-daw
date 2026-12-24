@@ -223,9 +223,9 @@ pub fn double_bass_five_string() -> InstrumentProfile {
     profile
 }
 
-/// Both four-string and five-string double-bass presets.
-pub fn all() -> [InstrumentProfile; 4] {
-    [violin(), viola(), cello(), double_bass()]
+/// The built-in four-string presets and the five-string double bass.
+pub fn all() -> [InstrumentProfile; 5] {
+    [violin(), viola(), cello(), double_bass(), double_bass_five_string()]
 }
 /// The default built-in violin profile.
 pub fn violin() -> InstrumentProfile {

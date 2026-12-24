@@ -148,9 +148,9 @@ impl ControlState {
         self.alpha_bend = alpha(BEND_TAU_S * scale);
     }
 
-    /// Snaps every current value to `target` (device reset / parameter reset).
+    /// Snaps every current value to a sanitized `target` (device reset / parameter reset).
     pub fn snap(&mut self, target: Controls) {
-        self.current = target;
+        self.current = target.sanitized();
     }
 
     /// Advances one control tick towards `target`.
@@ -220,6 +220,16 @@ fn db_to_gain(db: f64) -> f64 {
     if db.is_finite() { 10f64.powf(db.clamp(-120.0, 36.0) / 20.0) } else { 1.0 }
 }
 
+#[inline]
+fn sanitize_pan(pan: f64) -> f64 {
+    if pan.is_finite() { pan.clamp(-1.0, 1.0) } else { 0.0 }
+}
+
+#[inline]
+fn sanitize_volume_db(volume_db: f64) -> f64 {
+    if volume_db.is_finite() { volume_db.clamp(-120.0, 36.0) } else { 0.0 }
+}
+
 impl OutputControl {
     pub fn new() -> Self {
         Self::with_values(0.0, 0.0, 0.35, 0.25, 0.5, false)
@@ -228,14 +238,14 @@ impl OutputControl {
     fn with_values(pan: f64, volume_db: f64, mic_blend: f64, room: f64, finish: f64, post_on: bool) -> Self {
         let post_mix = if post_on { 1.0 } else { 0.0 };
         let mut control = Self {
-            pan,
-            volume_db,
+            pan: sanitize_pan(pan),
+            volume_db: sanitize_volume_db(volume_db),
             gain: 1.0,
             left_gain: 1.0,
             right_gain: 1.0,
-            mic_blend,
-            room,
-            finish,
+            mic_blend: if mic_blend.is_finite() { mic_blend.clamp(0.0, 1.0) } else { 0.35 },
+            room: if room.is_finite() { room.clamp(0.0, 1.0) } else { 0.25 },
+            finish: if finish.is_finite() { finish.clamp(0.0, 1.0) } else { 0.5 },
             post_mix,
             alpha: alpha(PAN_TAU_S),
             post_alpha: alpha(POST_TAU_S),
@@ -253,8 +263,8 @@ impl OutputControl {
     }
 
     pub fn snap(&mut self, pan: f64, volume_db: f64, mic_blend: f64, room: f64, finish: f64, post_on: bool) {
-        self.pan = pan;
-        self.volume_db = volume_db;
+        self.pan = sanitize_pan(pan);
+        self.volume_db = sanitize_volume_db(volume_db);
         self.mic_blend = if mic_blend.is_finite() { mic_blend.clamp(0.0, 1.0) } else { 0.35 };
         self.room = if room.is_finite() { room.clamp(0.0, 1.0) } else { 0.25 };
         self.finish = if finish.is_finite() { finish.clamp(0.0, 1.0) } else { 0.5 };
@@ -335,6 +345,35 @@ mod tests {
             output.tick(0.0, 0.0, 0.35, 0.25, 0.5, false);
         }
         assert_eq!(output.post_mix, 0.0);
+    }
+
+    #[test]
+    fn snapping_hostile_controls_keeps_the_smoothers_responsive() {
+        let mut state = ControlState::new();
+        let mut hostile = Controls::DEFAULT;
+        hostile.bow_force = f64::NAN;
+        hostile.expression = f64::INFINITY;
+        hostile.bridge_distance_m = f64::NEG_INFINITY;
+        state.snap(hostile);
+        assert!(state.controls_ref().bow_force.is_finite());
+        assert_eq!(state.controls_ref().expression, 1.0);
+        assert!(state.controls_ref().bridge_distance_m.is_finite());
+        let mut valid = Controls::DEFAULT;
+        valid.bow_force = 1.5;
+        for _ in 0..3000 {
+            state.tick(&valid);
+        }
+        assert!((state.controls_ref().bow_force - 1.5).abs() < 1e-6);
+
+        let mut output = OutputControl::new();
+        output.snap(f64::NAN, f64::INFINITY, f64::NAN, f64::INFINITY, f64::NAN, false);
+        assert!(output.pan.is_finite() && output.volume_db.is_finite());
+        assert!(output.gain.is_finite() && output.left_gain.is_finite() && output.right_gain.is_finite());
+        for _ in 0..3000 {
+            output.tick(0.5, 6.0, 0.35, 0.25, 0.5, false);
+        }
+        assert!((output.pan - 0.5).abs() < 1e-6);
+        assert!((output.volume_db - 6.0).abs() < 1e-6);
     }
 
     #[test]

@@ -270,6 +270,17 @@ impl Violin {
     }
 }
 
+impl Violin {
+    fn sync_transport(&mut self, context: &ProcessContext) {
+        // A transport stop is a panic boundary: clear sounding strings and stick-slip state
+        // immediately rather than leaving a runaway voice ringing into the next transport run.
+        if self.was_playing && !context.playing {
+            self.panic();
+        }
+        self.was_playing = context.playing;
+    }
+}
+
 impl Device for Violin {
     fn info(&self) -> &DeviceInfo {
         &INFO
@@ -304,13 +315,14 @@ impl Device for Violin {
         self.params.param(index)
     }
 
+    fn set_context(&mut self, context: &ProcessContext) {
+        self.sync_transport(context);
+    }
+
     fn process(&mut self, context: &ProcessContext, buffer: &mut [f32]) {
-        // A transport stop is a panic boundary: clear sounding strings and stick-slip state
-        // immediately rather than leaving a runaway voice ringing into the next transport run.
-        if self.was_playing && !context.playing {
-            self.panic();
-        }
-        self.was_playing = context.playing;
+        // Direct process callers and engine-driven blocks share the stop boundary; set_context
+        // handles the engine's pre-dispatch path so a frame-zero live note survives a stop.
+        self.sync_transport(context);
 
         // FTZ/DAZ guard, idle transition and fixed-rate solver resampling all live in the core.
         self.engine.begin_block();

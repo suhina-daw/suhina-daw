@@ -41,7 +41,8 @@ pub trait InstrumentHooks: Send {
         1.0
     }
 
-    fn stroke_force_scale(&self, _profile: &InstrumentProfile, _arbitration: usize) -> f64 {
+    /// Multiplier for the resolved bow stroke's force on string `_string`.
+    fn stroke_force_scale(&self, _profile: &InstrumentProfile, _string: usize) -> f64 {
         1.0
     }
 

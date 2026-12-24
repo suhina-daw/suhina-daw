@@ -104,7 +104,7 @@ impl DelayLine {
     }
 
     /// Reads four taps `whole + 2, whole + 1, whole, whole - 1` (oldest first) with shared
-    /// interpolation weights `[w_oldest2, w_oldest1, w_newest0, w_future]`, as returned by a
+    /// interpolation weights `[w_newest0, w_oldest1, w_oldest2, w_future]`, as returned by a
     /// caller that computes one Hermite tap for several delay lines with the same delay.
     #[inline]
     pub fn read_hermite_weights(&self, whole: usize, weights: [f32; 4]) -> f32 {

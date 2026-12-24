@@ -38,8 +38,9 @@ air blend corner/gain/modal cut, spiccato/tremolo timing and finish room/tilt co
 compensation and three quality levels (each with modal count, solver rate and sympathetic-coupling
 scale). `validate()` checks finite values, counts, ordering, impedance consistency, character
 ranges and all other ranges before anything is prepared.
-`ViolinModel::with_profile` and `Violin::with_profile` swap a validated profile without changing
-the DSP solver, so viola, cello and bass profiles can be added later.
+`strings_core::solver::Solver::with_profile` and `Violin::with_profile` swap a validated profile
+without changing the DSP solver; the viola, cello and double-bass profiles are existing built-in
+presets.
 The default Violin profile is built in Rust, shipped as `devices/violin/profiles/violin.json`
 and round-trips through JSON; no dataset or audio is embedded.
 
@@ -371,11 +372,12 @@ by `devices/violin/src/panel.rs` (`suhina_device_violin::layout`).
 - The bowed pitch compensation table is fitted at the default profile, body, bow force, bow
   speed and 27 mm bridge distance; extreme settings or a light finger stop can leave several
   cents of residual detuning.
-- No reverb, room, or audio-rate bow-hair friction noise beyond the seeded friction perturbation.
-- The profile bank is fixed at 4 strings and 32 body modes; the visible Violin range, modal
-  selection, solver-rate oversampling and sympathetic scale are profile data and Low/Balanced/High
-  quality choices, not runtime-grown arrays. Changing quality while notes ring clears wave tails
-  on a rate change; switching only modal count keeps matching state.
+- No convolution reverb or audio-rate bow-hair friction noise beyond the seeded friction perturbation.
+- The profile bank is fixed at 8 strings and 32 body modes; the default Violin uses four strings
+  while profiles support up to eight. The visible Violin range, modal selection, solver-rate
+  oversampling and sympathetic scale are profile data and Low/Balanced/High quality choices, not
+  runtime-grown arrays. Changing quality while notes ring clears wave tails on a rate change;
+  switching only modal count keeps matching state.
 - The performance layer is a state machine over preallocated per-string note slots, not a
   sample library or script host; it has no hand/arm model. Legato portamento applies to string
   pitch, crossing strings crossfades the two physical strings, and Humanize values are

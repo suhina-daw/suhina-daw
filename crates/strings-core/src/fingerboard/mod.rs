@@ -28,6 +28,9 @@ pub struct FingerContactState {
 pub struct FingerTarget {
     pub pressure: f64,
     pub stopped: bool,
+    /// Whether the note is sounding at a harmonic node.
+    pub harmonic: bool,
+    /// Pad pressure scale at a harmonic node; 1.0 means no scaling.
     pub harmonic_node: f32,
     pub glide: f64,
     pub feathering: f64,
@@ -87,10 +90,11 @@ impl FingerboardModel {
         self.scale_length_m
     }
 
-    /// Pad target impedance for a smoothed pressure and optional harmonic node pressure scale.
-    pub fn pad_impedance(&self, pressure: f64, harmonic_node: f32) -> f64 {
+    /// Pad target impedance for a smoothed pressure and harmonic-node pressure scale (`1.0`
+    /// means neutral).
+    pub fn pad_impedance(&self, pressure: f64, node_scale: f32) -> f64 {
         let p = if pressure.is_finite() { pressure.clamp(0.0, 1.0) } else { 0.0 };
-        let node = if harmonic_node.is_finite() { f64::from(harmonic_node).clamp(0.0, 1.0) } else { 0.0 };
+        let node = if node_scale.is_finite() { f64::from(node_scale).clamp(0.0, 1.0) } else { 0.0 };
         self.pad_impedance_max * (p * node).powf(self.pressure_exponent)
     }
 
@@ -106,14 +110,19 @@ impl FingerboardModel {
         smoothed_pressure: f64,
     ) -> FingerContactState {
         let pressure = if smoothed_pressure.is_finite() { smoothed_pressure.clamp(0.0, 1.0) } else { 0.0 };
-        let pad_impedance = self.pad_impedance(pressure, target.harmonic_node);
+        let node_scale = if target.harmonic {
+            if target.harmonic_node.is_finite() { target.harmonic_node.clamp(0.0, 1.0) } else { 0.0 }
+        } else {
+            1.0
+        };
+        let pad_impedance = self.pad_impedance(pressure, node_scale);
         let Some(contact) = self.contacts.get_mut(string) else {
             return FingerContactState::default();
         };
         contact.pressure = pressure;
         contact.pad_impedance = pad_impedance;
         contact.stopped = target.stopped;
-        contact.harmonic = target.harmonic_node.is_finite() && target.harmonic_node > 0.0;
+        contact.harmonic = target.harmonic;
         contact.buzz = if target.buzz.is_finite() { target.buzz.clamp(0.0, 1.0) } else { 0.0 };
         contact.glide = if target.glide.is_finite() { target.glide.clamp(0.0, 1.0) } else { 0.0 };
         contact.feathering = if target.feathering.is_finite() { target.feathering.clamp(0.0, 1.0) } else { 0.0 };
@@ -131,4 +140,29 @@ impl FingerboardModel {
 pub fn scatter_pad_inv(a: f64, b: f64, inv: f64) -> (f64, f64) {
     let v = 2.0 * (a + b) * inv;
     (v - b, v - a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::presets;
+
+    #[test]
+    fn harmonic_scale_is_separate_from_the_harmonic_flag() {
+        let profile = presets::violin();
+        let mut model = FingerboardModel::new(&profile);
+        let target = FingerTarget { pressure: 0.8, stopped: true, ..FingerTarget::default() };
+        let neutral = model.update_control(0, &target, 0.8);
+        assert!(!neutral.harmonic);
+        assert!((neutral.pad_impedance - profile.fingerboard.pad_impedance_max * 0.8f64.powf(4.0)).abs() < 1e-6);
+
+        let harmonic = FingerTarget { harmonic: true, harmonic_node: 0.6, ..target };
+        let at_node = model.update_control(0, &harmonic, 0.8);
+        assert!(at_node.harmonic);
+        assert!(at_node.pad_impedance < neutral.pad_impedance);
+        assert!(
+            (at_node.pad_impedance - profile.fingerboard.pad_impedance_max * (0.8 * f64::from(0.6f32)).powf(4.0)).abs()
+                < 1e-6
+        );
+    }
 }

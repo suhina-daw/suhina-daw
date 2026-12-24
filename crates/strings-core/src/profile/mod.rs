@@ -19,6 +19,11 @@ pub const MAX_STRINGS: usize = 8;
 pub const MAX_BODY_MODES: usize = 32;
 /// Largest profile pitch-compensation breakpoint count kept.
 pub const MAX_PITCH_POINTS: usize = 128;
+/// Largest open-string delay accepted by [`InstrumentProfile::validate`], frames at the highest
+/// supported storage rate. Bounds the fixed delay-line storage the solver preallocates.
+pub const MAX_OPEN_STRING_DELAY_FRAMES: usize = 16_384;
+/// Highest host sample rate the engine supports; validation budgets include it.
+const MAX_HOST_SAMPLE_RATE_HZ: f64 = 384_000.0;
 
 /// A validation error for an [`InstrumentProfile`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -777,6 +782,19 @@ impl InstrumentProfile {
             previous_modes = mode.modes;
             previous_rate = mode.solver_rate_hz;
         }
+        let storage_rate = self.quality.max_solver_rate_hz().max(MAX_HOST_SAMPLE_RATE_HZ);
+        for (index, string) in self.strings.iter().enumerate() {
+            let open_frequency = frequency_for_key(self.tuning.a4_hz, f64::from(string.open_note));
+            if !open_frequency.is_finite() || open_frequency <= 0.0 {
+                return fail(format!("string {index} open frequency must be positive and finite"));
+            }
+            let delay_frames = storage_rate / (2.0 * open_frequency);
+            if !delay_frames.is_finite() || delay_frames > MAX_OPEN_STRING_DELAY_FRAMES as f64 {
+                return fail(format!(
+                    "string {index} open-string delay {delay_frames:.1} frames exceeds the {MAX_OPEN_STRING_DELAY_FRAMES}-frame storage budget"
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -831,6 +849,18 @@ mod tests {
         assert_eq!(shipped.id, parsed.id);
         assert_eq!(shipped.strings, parsed.strings);
         assert_eq!(shipped.character, parsed.character);
+    }
+
+    #[test]
+    fn validation_bounds_derived_open_string_delay_storage() {
+        let mut tiny_a4 = crate::profile::presets::violin();
+        tiny_a4.tuning.a4_hz = 1.0e-5;
+        assert!(tiny_a4.validate().is_err(), "tiny A4 must be refused before allocating delay buffers");
+
+        // The existing presets, including the five-string bass, stay inside the storage budget.
+        for profile in crate::profile::presets::all() {
+            profile.validate().unwrap_or_else(|error| panic!("{}: {error}", profile.id));
+        }
     }
 
     #[test]

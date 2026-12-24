@@ -439,6 +439,23 @@ fn all_sound_off_and_transport_stop_panic_immediately() {
 }
 
 #[test]
+fn a_frame_zero_live_note_survives_a_transport_stop_boundary() {
+    let mut violin = Violin::new();
+    let playing = ProcessContext { playing: true, ..ProcessContext::default() };
+    Device::set_context(&mut violin, &playing);
+    let mut warm = vec![0.0f32; 2_400 * 2];
+    violin.process(&playing, &mut warm);
+
+    let stopping = ProcessContext { playing: false, ..ProcessContext::default() };
+    Device::set_context(&mut violin, &stopping);
+    // The engine dispatches frame-zero notes after set_context and before process.
+    Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
+    let mut block = vec![0.0f32; 4_800 * 2];
+    violin.process(&stopping, &mut block);
+    assert!(block.iter().any(|v| v.abs() > 1e-3), "frame-zero live note was cleared by the stop");
+}
+
+#[test]
 fn a_second_profile_drives_the_same_solver() {
     let mut profile = violin_profile();
     profile.id = "violin-small".into();

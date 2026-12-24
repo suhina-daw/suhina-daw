@@ -24,7 +24,8 @@ use crate::fingerboard::scatter_pad_inv;
 use crate::friction::{FrictionContact, RosinTables, StrokeKind};
 use crate::profile::hooks::{ContactFault, InstrumentHooks, PrepState};
 use crate::profile::{
-    InstrumentProfile, MAX_STRINGS, ProfileError, QualityLevel, StringSpec, bowed_pitch_sharp_cents, frequency_for_key,
+    InstrumentProfile, MAX_OPEN_STRING_DELAY_FRAMES, MAX_STRINGS, ProfileError, QualityLevel, StringSpec,
+    bowed_pitch_sharp_cents, frequency_for_key,
 };
 use crate::solver::body::Body;
 use crate::voice::{NoteExpressionKind, NoteLifetimes, NoteState, PendingNote};
@@ -213,16 +214,34 @@ pub(crate) struct StringState {
     pub(crate) sympathetic_slot: bool,
 }
 
+/// Delay-line capacity for one open string, bounded before the allocation cap so hostile
+/// storage rates or frequencies can never overflow the capacity padding.
+fn string_delay_capacity_frames(storage_rate: f64, open_freq: f64) -> usize {
+    const MAX_CAPACITY: usize = MAX_OPEN_STRING_DELAY_FRAMES + 16;
+    let open_freq = if open_freq.is_finite() && open_freq > 0.0 { open_freq } else { 440.0 };
+    let requested = if storage_rate.is_finite() && storage_rate > 0.0 {
+        let frames = storage_rate / (2.0 * open_freq);
+        if frames.is_finite() && frames > 0.0 {
+            frames.ceil().min(MAX_OPEN_STRING_DELAY_FRAMES as f64) as usize
+        } else {
+            64
+        }
+    } else {
+        64
+    };
+    requested.max(64).checked_add(16).unwrap_or(MAX_CAPACITY).min(MAX_CAPACITY)
+}
+
 impl StringState {
     fn new(index: usize, sample_rate: f64, storage_rate: f64, profile: &StringSpec, a4_hz: f64) -> Self {
         let open_freq = frequency_for_key(a4_hz, f64::from(profile.open_note));
         let impedance = profile.impedance_ns_per_m.max(1e-6);
-        let torsion_ratio = profile.torsion_frequency_ratio.min(storage_rate / (8.0 * open_freq)).max(1.0);
+        let torsion_ratio = profile.torsion_frequency_ratio.min(storage_rate / (8.0 * open_freq.max(1e-9))).max(1.0);
         let torsion_impedance = impedance * profile.torsion_impedance_ratio;
         let z_inv = 1.0 / impedance;
         let zt_inv = 1.0 / torsion_impedance.max(1e-6);
         let admittance = 0.5 * (z_inv + zt_inv);
-        let capacity = ((storage_rate / (2.0 * open_freq)).ceil() as usize).max(64) + 16;
+        let capacity = string_delay_capacity_frames(storage_rate, open_freq);
         let torsion_freq = open_freq * torsion_ratio;
         Self {
             index,
@@ -622,7 +641,9 @@ impl Solver {
             self.strings[i].prepare(sample_rate, storage_rate, string_profile, a4);
         }
         self.body.prepare(&self.profile.body, sample_rate);
-        let modes = self.profile.quality.level(self.quality_level).modes.min(self.body.mode_count().max(1));
+        let mode = self.profile.quality.level(self.quality_level);
+        self.sympathetic_scale = mode.sympathetic_scale.clamp(0.0, 1.0);
+        let modes = mode.modes.min(self.body.mode_count().max(1));
         self.body.set_active_modes(modes);
         self.rosin_tables = RosinTables::new(self.profile.rosin, sample_rate);
         self.refresh_rate_constants();
@@ -825,13 +846,19 @@ impl Solver {
         self.pressure_vibrato_rate += (pressure_target - self.pressure_vibrato_rate) * rate_alpha;
         self.vibrato_pressure_depth_scale = 1.0 + character.pressure_vibrato_depth_gain * self.pressure_vibrato_depth;
         self.vibrato_pressure_rate_scale = 1.0 + character.pressure_vibrato_rate_gain * self.pressure_vibrato_rate;
-        self.vibrato_phase +=
-            TAU * controls.vibrato_rate.max(0.0) * self.vibrato_pressure_rate_scale * rate_mod * control_dt;
+        let vibrato_rate_scale = self.profile.performance.vibrato_rate_scale.max(0.0);
+        self.vibrato_phase += TAU
+            * controls.vibrato_rate.max(0.0)
+            * self.vibrato_pressure_rate_scale
+            * rate_mod
+            * vibrato_rate_scale
+            * control_dt;
         if self.vibrato_phase > TAU {
             self.vibrato_phase -= TAU;
         }
         // Tremolo pulses the bow speed/force while a tremolo note is down.
-        self.tremolo_phase += TAU * character.tremolo_hz * control_dt;
+        let tremolo_hz = self.profile.performance.strokes.tremolo_hz.max(0.0);
+        self.tremolo_phase += TAU * tremolo_hz * control_dt;
         if self.tremolo_phase > TAU {
             self.tremolo_phase -= TAU;
         }
@@ -991,6 +1018,10 @@ impl Solver {
         let hook_bow_force = hooks.map_or(1.0, |hooks| hooks.bow_force_scale(profile));
         let hook_bow_hair = hooks.map_or(1.0, |hooks| hooks.bow_hair_scale(profile));
         let performance_bow_force = profile.performance.bow_force_scale;
+        let stroke_force_scale = profile.performance.stroke_force_scale;
+        let stroke_noise_scale = profile.performance.stroke_noise_scale.max(0.0);
+        let vibrato_depth_scale = profile.performance.vibrato_depth_scale.max(0.0);
+        let strokes = profile.performance.strokes;
         let pad_impedance_max = profile.fingerboard.pad_impedance_max;
         let pressure_exponent = profile.fingerboard.pressure_exponent;
         let pad_width_m = profile.fingerboard.pad_width_m;
@@ -1002,7 +1033,8 @@ impl Solver {
         let global_pressure = controls.pressure.clamp(0.0, 1.0);
         let vibrato_depth = controls.vibrato_depth_cents.max(0.0)
             * self.vibrato_depth_mod.max(0.0)
-            * self.vibrato_pressure_depth_scale.max(0.0);
+            * self.vibrato_pressure_depth_scale.max(0.0)
+            * vibrato_depth_scale;
         let vibrato_sin = if vibrato_depth > 0.0 { self.vibrato_phase.sin() } else { 0.0 };
         let vibrato_delay = self.vibrato_delay;
         let attack_sharpness = self.attack_sharpness;
@@ -1083,8 +1115,11 @@ impl Solver {
                 1.0
             };
             let hook_gain = hooks.map_or(1.0, |hooks| hooks.register_gain(profile, base_freq));
-            let stroke_scale =
-                StrokeKind::resolve(note.articulation, note.legato).force_scale(&profile.performance.strokes);
+            let hook_stroke_force = hooks.map_or(1.0, |hooks| hooks.stroke_force_scale(profile, index));
+            let hook_stroke_force = if hook_stroke_force.is_finite() { hook_stroke_force } else { 1.0 };
+            let stroke_scale = StrokeKind::resolve(note.articulation, note.legato).force_scale(&strokes)
+                * stroke_force_scale
+                * hook_stroke_force;
             if raw_physics {
                 cache.normal_force = controls.bow_force
                     * (0.45 + 0.65 * velocity)
@@ -1115,7 +1150,7 @@ impl Solver {
                         let entry = t * t * (3.0 - 2.0 * t);
                         force *= (0.45 + 0.55 * entry) * lift;
                         rosin *= 0.5 + 0.5 * entry;
-                        noise_boost += 0.10 * (1.0 - entry);
+                        noise_boost += 0.10 * (1.0 - entry) * stroke_noise_scale;
                     } else {
                         let base = (0.045 - 0.035 * attack_sharpness).clamp(0.008, 0.06);
                         let vel = note.attack_velocity.clamp(0.0, 1.0);
@@ -1130,7 +1165,7 @@ impl Solver {
                         let force_boost = 1.0 + accent * 0.7 * (1.0 - entry);
                         force *= entry * force_boost * lift;
                         rosin *= 1.0 + accent * 0.9 * (1.0 - entry) * (1.0 - entry);
-                        noise_boost += accent * 0.25 * (1.0 - entry) * (1.0 - entry);
+                        noise_boost += accent * 0.25 * (1.0 - entry) * (1.0 - entry) * stroke_noise_scale;
                     }
                     if note.articulation == Articulation::Tremolo && note.down {
                         force *= 0.45 + 0.55 * self.tremolo_gain;
@@ -2719,5 +2754,251 @@ mod tests {
         let (air_rms, air_bright) = run(1.0);
         assert!(dry_rms > 1e-3 && air_rms > 1e-3);
         assert!(air_bright > dry_bright * 1.02, "air did not brighten: {air_bright} vs {dry_bright}");
+    }
+
+    #[test]
+    fn delay_capacity_is_bounded_before_allocation() {
+        let budget = MAX_OPEN_STRING_DELAY_FRAMES + 16;
+        assert_eq!(string_delay_capacity_frames(f64::INFINITY, 0.0), 80);
+        assert_eq!(string_delay_capacity_frames(1e300, 1.0), budget);
+        let bass = string_delay_capacity_frames(384_000.0, 41.2);
+        assert!(bass > 4_600 && bass <= budget, "bass capacity {bass}");
+        assert!(string_delay_capacity_frames(384_000.0, f64::NAN) <= budget);
+    }
+
+    #[test]
+    fn reprofile_reloads_active_sympathetic_scale() {
+        let mut model = Solver::new(192_000.0);
+        let mut profile = crate::profile::presets::viola();
+        profile.quality.balanced.sympathetic_scale = 0.0;
+        profile.quality.high.sympathetic_scale = 0.5;
+        model.set_quality(QualityLevel::Balanced);
+        model.reprofile(profile).expect("reprofile");
+        assert_eq!(model.sympathetic_scale, 0.0, "balanced tier scale was not reloaded");
+        model.set_quality(QualityLevel::High);
+        assert_eq!(model.sympathetic_scale, 0.5, "high tier scale was not loaded");
+    }
+
+    struct StrokeHook {
+        scale: f64,
+    }
+
+    impl InstrumentHooks for StrokeHook {
+        fn stroke_force_scale(&self, _profile: &InstrumentProfile, _string: usize) -> f64 {
+            self.scale
+        }
+    }
+
+    #[test]
+    fn stroke_force_hook_scales_both_force_paths() {
+        let force = |raw: bool, hook: Option<f64>| {
+            let profile = crate::profile::presets::violin();
+            let mut model = match hook {
+                Some(scale) => Solver::with_profile_and_hooks(
+                    192_000.0,
+                    profile,
+                    Some(Box::new(StrokeHook { scale }) as Box<dyn InstrumentHooks>),
+                )
+                .expect("hook solver"),
+                None => Solver::with_profile_and_hooks(192_000.0, profile, None).expect("plain solver"),
+            };
+            if raw {
+                model.set_play_mode(PlayMode::RawPhysics);
+            }
+            model.set_performance_params(0.08, 0.2, 0.55, 0.0);
+            let controls = default_controls();
+            model.note_on(69, 0.8);
+            for _ in 0..8_000 {
+                let _ = model.process_sample(&controls);
+            }
+            model.strings[2].cache.normal_force
+        };
+        for raw in [false, true] {
+            let plain = force(raw, None);
+            let hooked = force(raw, Some(2.0));
+            assert!(plain > 1e-4, "raw {raw} plain {plain}");
+            assert!((hooked / plain - 2.0).abs() < 0.1, "raw {raw}: stroke hook did not apply ({hooked} vs {plain})");
+        }
+    }
+
+    #[test]
+    fn profile_performance_scales_and_strokes_reach_the_solver() {
+        let force_cache = |scale: f64, raw: bool| {
+            let mut model = Solver::new(192_000.0);
+            if raw {
+                model.set_play_mode(PlayMode::RawPhysics);
+            }
+            model.profile.performance.stroke_force_scale = scale;
+            model.set_performance_params(0.08, 0.2, 0.55, 0.0);
+            let controls = default_controls();
+            model.note_on(69, 0.8);
+            for _ in 0..8_000 {
+                let _ = model.process_sample(&controls);
+            }
+            model.strings[2].cache.normal_force
+        };
+        let expr_one = force_cache(1.0, false);
+        let expr_two = force_cache(2.0, false);
+        assert!(expr_one > 1e-4 && (expr_two / expr_one - 2.0).abs() < 0.1, "{expr_one} {expr_two}");
+        let raw_one = force_cache(1.0, true);
+        let raw_two = force_cache(2.0, true);
+        assert!(raw_one > 1e-4 && (raw_two / raw_one - 2.0).abs() < 0.1, "{raw_one} {raw_two}");
+
+        let noise_cache = |scale: f64| {
+            let mut model = Solver::new(192_000.0);
+            model.profile.performance.stroke_noise_scale = scale;
+            let mut controls = default_controls();
+            controls.bow_noise = 0.0;
+            model.note_on(69, 0.8);
+            let _ = model.process_sample(&controls);
+            model.strings[2].cache.noise_boost
+        };
+        let noise_one = noise_cache(1.0);
+        let noise_two = noise_cache(2.0);
+        assert!(noise_one > 1e-4 && (noise_two / noise_one - 2.0).abs() < 0.05, "{noise_one} {noise_two}");
+
+        let vibrato_rate = |scale: f64| {
+            let mut model = Solver::new(192_000.0);
+            model.profile.performance.vibrato_rate_scale = scale;
+            let controls = default_controls();
+            model.note_on(69, 0.8);
+            let _ = model.process_sample(&controls);
+            model.vibrato_phase
+        };
+        let rate_one = vibrato_rate(1.0);
+        let rate_two = vibrato_rate(2.0);
+        assert!(rate_one > 0.0 && (rate_two / rate_one - 2.0).abs() < 0.05, "{rate_one} {rate_two}");
+
+        let vibrato_render = |scale: f64| {
+            let mut model = Solver::new(192_000.0);
+            model.profile.performance.vibrato_depth_scale = scale;
+            model.set_performance_params(0.08, 0.0, 0.55, 0.0);
+            let mut controls = default_controls();
+            controls.vibrato_depth_cents = 60.0;
+            controls.vibrato_rate = 5.5;
+            model.note_on(64, 0.8);
+            (0..24_000).map(|_| model.process_sample(&controls)).collect::<Vec<_>>()
+        };
+        let shallow = vibrato_render(0.5);
+        let deep = vibrato_render(1.5);
+        let depth_diff = shallow.iter().zip(&deep).fold(0.0f64, |max, (a, b)| max.max((a - b).abs()));
+        assert!(depth_diff > 1e-4, "vibrato depth scale was inaudible: {depth_diff}");
+
+        let glide_time = |scale: f64| {
+            let mut model = Solver::new(192_000.0);
+            model.profile.performance.legato_time_scale = scale;
+            model.set_performance_params(0.12, 0.0, 0.55, 0.0);
+            let controls = default_controls();
+            model.note_on(62, 0.8);
+            for _ in 0..4_800 {
+                let _ = model.process_sample(&controls);
+            }
+            model.note_on(64, 0.8);
+            model.strings[1].note.glide_time
+        };
+        let legato_one = glide_time(1.0);
+        let legato_two = glide_time(2.0);
+        assert!(legato_one > 0.0 && (legato_two / legato_one - 2.0).abs() < 0.05, "{legato_one} {legato_two}");
+
+        let mut spiccato = Solver::new(192_000.0);
+        spiccato.set_articulation(Articulation::Spiccato);
+        spiccato.profile.performance.strokes.spiccato_seconds = 0.25;
+        spiccato.note_on(69, 0.8);
+        assert_eq!(spiccato.strings[2].note.spiccato_left, 0.25);
+
+        let tremolo_phase = |hz: f64| {
+            let mut model = Solver::new(192_000.0);
+            model.set_articulation(Articulation::Tremolo);
+            model.profile.performance.strokes.tremolo_hz = hz;
+            let controls = default_controls();
+            model.note_on(69, 0.8);
+            let _ = model.process_sample(&controls);
+            model.tremolo_phase
+        };
+        let tremolo_low = tremolo_phase(10.0);
+        let tremolo_high = tremolo_phase(20.0);
+        assert!(tremolo_low > 0.0 && (tremolo_high / tremolo_low - 2.0).abs() < 0.05, "{tremolo_low} {tremolo_high}");
+
+        let mut retake = Solver::new(192_000.0);
+        retake.set_articulation(Articulation::Retake);
+        retake.profile.performance.strokes.retake_lift_seconds = 0.12;
+        retake.set_performance_params(0.08, 0.2, 0.55, 0.0);
+        retake.set_transition_params(0.02, 0.35, 0.35, 0.0);
+        let controls = default_controls();
+        retake.note_on(69, 0.8);
+        let _ = retake.process_sample(&controls);
+        assert_eq!(retake.strings[2].note.attack_delay, 0.0, "first retake note needs no lift");
+        retake.note_off(69);
+        let _ = retake.process_sample(&controls);
+        retake.note_on(69, 0.8);
+        assert_eq!(retake.strings[2].note.attack_delay, 0.12);
+    }
+
+    #[test]
+    fn expression_updates_apply_to_pending_rolled_notes() {
+        let mut model = Solver::new(192_000.0);
+        model.set_chord_roll_ms(40.0);
+        let controls = default_controls();
+        let first = NoteId::from_parts(1, 1).expect("note id");
+        let second = NoteId::from_parts(1, 2).expect("note id");
+        model.note_on_instance(first, 55, 0.8, NoteExpressionState::NEUTRAL).expect("first note");
+        model.note_on_instance(second, 62, 0.8, NoteExpressionState::NEUTRAL).expect("second note");
+        assert!(
+            model.pending.iter().any(|pending| pending.active && pending.instance.is_some_and(|(id, _)| id == second))
+        );
+        model.expression_instance(second, NoteExpressionKind::Pitch, 2.0).expect("pending expression");
+        for _ in 0..9_600 {
+            let _ = model.process_sample(&controls);
+        }
+        let note = model
+            .strings
+            .iter()
+            .find(|string| string.note.active && string.note.instance == Some(second))
+            .expect("rolled note started");
+        assert!((note.note.expression.value(NoteExpressionKind::Pitch) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn choking_the_last_note_clears_orphaned_knock_state() {
+        let mut model = Solver::new(192_000.0);
+        let id = NoteId::from_parts(1, 1).expect("note id");
+        model.note_on_instance(id, 69, 0.8, NoteExpressionState::NEUTRAL).expect("note on");
+        assert!(model.knock_pending > 0.0);
+        assert!(model.choke_instance(id).expect("choke"));
+        assert_eq!(model.knock_pending, 0.0);
+        assert_eq!(model.knock_tail, 0.0);
+        assert!(model.is_idle());
+
+        let mut ringing = Solver::new(192_000.0);
+        let id = NoteId::from_parts(2, 1).expect("note id");
+        let mut controls = default_controls();
+        controls.body_knock = 0.8;
+        ringing.note_on_instance(id, 69, 0.8, NoteExpressionState::NEUTRAL).expect("note on");
+        let _ = ringing.process_sample(&controls);
+        assert!(ringing.knock_tail > 0.0, "knock tail did not start");
+        assert!(ringing.choke_instance(id).expect("choke"));
+        assert_eq!(ringing.knock_pending, 0.0);
+        assert_eq!(ringing.knock_tail, 0.0);
+        assert!(ringing.is_idle());
+    }
+
+    #[test]
+    fn choking_a_note_preserves_another_releasing_note() {
+        let mut model = Solver::new(192_000.0);
+        let first = NoteId::from_parts(1, 1).expect("note id");
+        let second = NoteId::from_parts(1, 2).expect("note id");
+        let controls = default_controls();
+        model.note_on_instance(first, 55, 0.8, NoteExpressionState::NEUTRAL).expect("first note");
+        model.note_on_instance(second, 62, 0.8, NoteExpressionState::NEUTRAL).expect("second note");
+        for _ in 0..4_800 {
+            let _ = model.process_sample(&controls);
+        }
+        model.note_off_instance(second).expect("release second");
+        assert!(model.strings[1].note.active && model.strings[1].note.releasing);
+        assert!(model.choke_instance(first).expect("choke first"));
+        assert!(model.strings[1].note.active, "another releasing note was cleared");
+        assert!(model.strings[1].note.releasing);
+        assert!(model.lifetimes.contains(second), "another note's lifetime was finished");
+        assert!(!model.lifetimes.contains(first));
     }
 }
