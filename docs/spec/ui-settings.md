@@ -96,7 +96,8 @@ what is inside it).
 | Arrangement | Take lanes | Take crossfade (10 ms, 20 ms, 40 ms, Custom; 10 ms by default), Custom take crossfade (shown with Custom, 1 to 500 ms; [recording](recording.md#take-lanes)) |
 | Arrangement | Time and play | Select time with, Start marker follows selection, Play from, Playhead after Stop |
 | Arrangement | View | Grid inside clips, Waveform size, Waveform and note color (Theme, Auto, Light, Dark, Custom), Custom waveform color (shown with Custom), Audio clip color strength |
-| Arrangement | Tracks | New track color, New clip color, Track header color strength, Track header side (Theme, Left, Right), Return tracks, Bus tracks, Returns in new projects (A and B, or None, #898), Alt+wheel resizes |
+| Arrangement | Tracks | New track color, New clip color, Track header color strength, Track header side (Theme, Left, Right), Alt+wheel resizes |
+| Arrangement | Returns and buses | Return tracks, Bus tracks, Returns in new projects (A and B, or None, #898) |
 | Arrangement | Track header buttons | Show Solo button, Show Cue button (Off by default), Show Arm button, Show Monitor button: which buttons the Arrangement's track headers have ([components](../design/components.md#track-header-levels)); the mixer strips keep theirs |
 | Arrangement | Groups | Empty group processing (Ask, the default, or Remove; desktop consent for removing a dissolving group's processing, never inherited by CLI/MCP) |
 | Arrangement | Tools | Toolbar (On or Off, Off by default, #991), Default grid |

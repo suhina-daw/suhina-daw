@@ -592,6 +592,16 @@ pub(crate) static ROWS: &[Entry] = &[
     row(
         Page::Arrangement,
         "Tracks",
+        "Alt+wheel resizes",
+        "Whether Alt and the mouse wheel resize all tracks and their lanes or only the one under the pointer",
+        &["alt_wheel"],
+        |cx, r| {
+            cx.choose(r, &[("All tracks", false), ("The one under the pointer", true)], |s| &mut s.view.alt_wheel_one)
+        },
+    ),
+    row(
+        Page::Arrangement,
+        "Returns and buses",
         "Return tracks",
         "The return tracks' rows show along the bottom of the Arrangement view",
         &["arrangement_returns"],
@@ -599,7 +609,7 @@ pub(crate) static ROWS: &[Entry] = &[
     ),
     row(
         Page::Arrangement,
-        "Tracks",
+        "Returns and buses",
         "Bus tracks",
         "The bus tracks' rows show under the other tracks in the Arrangement view",
         &["arrangement_buses"],
@@ -607,21 +617,11 @@ pub(crate) static ROWS: &[Entry] = &[
     ),
     row(
         Page::Arrangement,
-        "Tracks",
+        "Returns and buses",
         "Returns in new projects",
         "Whether a new blank project starts with the A and B return tracks or with none",
         &["new_project_returns"],
         |cx, r| cx.choose(r, &[("A and B", true), ("None", false)], |s| &mut s.view.new_returns),
-    ),
-    row(
-        Page::Arrangement,
-        "Tracks",
-        "Alt+wheel resizes",
-        "Whether Alt and the mouse wheel resize all tracks and their lanes or only the one under the pointer",
-        &["alt_wheel"],
-        |cx, r| {
-            cx.choose(r, &[("All tracks", false), ("The one under the pointer", true)], |s| &mut s.view.alt_wheel_one)
-        },
     ),
     row(
         Page::Arrangement,

@@ -118,7 +118,8 @@ fn the_button_in_the_corner_shows_and_hides_it() {
     let mut harness = arrangement_app();
     let window = harness.ctx.content_rect();
     let button = harness.get_by_label("Show mixer").rect();
-    assert!(window.right() - button.right() < 12.0 && window.bottom() - button.bottom() < 12.0, "{button:?}");
+    // The harness draws the window 8 points in from its edges, and the bar pads its items by 6.
+    assert!(window.right() - button.right() < 16.0 && window.bottom() - button.bottom() < 16.0, "{button:?}");
     harness.get_by_label("Show mixer").click();
     harness.run();
     assert_eq!(state(&harness), (true, true));
@@ -238,7 +239,7 @@ fn a_selection_comes_into_view_on_the_other_side() {
         scroll(&mut harness, -1000.0);
     }
     click_strip(&mut harness, "Extra 19", Modifiers::NONE);
-    assert_eq!(selected(&harness), [last.clone()]);
+    assert_eq!(selected(&harness), std::slice::from_ref(&last));
     assert!(row(&harness, &last, top), "the timeline scrolled to the strip's track");
 
     // The other way: the first track visible in the timeline whose strip is scrolled away.

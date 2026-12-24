@@ -1169,8 +1169,8 @@
       "crates/ui/src/kit/style_class.rs"
     ]
   },
-  "Arrangement/Tracks/arrangement_returns": {
-    "sourceFingerprint": "caf8f360bad0adfb05fc9bbf05a0831a74a91dd255f990f0262e731cdde75227",
+  "Arrangement/Returns and buses/arrangement_returns": {
+    "sourceFingerprint": "d54e309ffb728dca16dab0eef6c13b75705228eb85da331c709848dca89acb2d",
     "summary": "Show or hide the Arrangement rows for return tracks.",
     "description": "Return tracks receive sound sent from other channels, often for shared effects. This preference hides or shows their rows at the bottom of the Arrangement. Hiding is visual: it does not remove return tracks or mute their audio. The Hide returns / Show returns button near the ruler changes the same preference; the main output row remains.",
     "options": [
@@ -1193,10 +1193,10 @@
       "docs/spec/arrangement-editing.md"
     ]
   },
-  "Arrangement/Tracks/arrangement_buses": {
-    "sourceFingerprint": "6e340b6061dd45bb2e88b5b1c20e4db7322f8111beb8f66f7b18b1c140b87c9d",
+  "Arrangement/Returns and buses/arrangement_buses": {
+    "sourceFingerprint": "980a08a1b0723d3f9a05d8297d5980576845fd604b36a4c99eb134c7260aa3d1",
     "summary": "Show or hide the Arrangement rows for bus tracks.",
-    "description": "A bus is a track without clips that sums the tracks played or sent into it, so one set of effects and one volume treats them together. This preference hides or shows the bus rows, the last rows of the track list in the Arrangement. Hiding is visual: a hidden bus plays as before and keeps its strip in the Launcher view's mixer. The Hide buses / Show buses button near the ruler changes the same preference; it shows only while the project has a bus.",
+    "description": "A bus is a track without clips that sums the tracks played or sent into it, so one set of effects and one volume treats them together. This preference hides or shows the bus rows, the last rows of the track list in the Arrangement. Hiding is visual: a hidden bus plays as before and keeps its strip in both views' mixers. The Hide buses / Show buses button near the ruler changes the same preference; it shows only while the project has a bus.",
     "options": [
       {
         "name": "Shown",
@@ -1215,8 +1215,8 @@
       "docs/spec/buses.md"
     ]
   },
-  "Arrangement/Tracks/new_project_returns": {
-    "sourceFingerprint": "7914528ff4c1b1a88ad36b8e8bc402fb7e087c4dfb3005225ed0b9e80115144c",
+  "Arrangement/Returns and buses/new_project_returns": {
+    "sourceFingerprint": "08acb9d0e575f400f8f9234665e18cd591db9d6821efdbe29d0ae300e1e5323f",
     "summary": "Choose whether a new blank project starts with return tracks.",
     "description": "Return tracks receive sound sent from other channels, often for shared effects. This preference decides whether a new blank project gets the A and B return tracks.\n\nWith None the project has no returns, so no track shows send controls until you insert a return track. It only affects new blank projects: a project you open that already has returns always shows them, and the New or open dialog offers the other kind for a single project.",
     "options": [

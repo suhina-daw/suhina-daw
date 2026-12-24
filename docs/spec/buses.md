@@ -86,8 +86,8 @@ Main. `project.tracks` lists them in that order.
   show automation and take no clips.
 - **Hide buses** and **Show buses**, beside *Hide returns* in the header column's top corner, take
   the bus rows out of the Arrangement view. It is kept as a setting (Settings › Arrangement ›
-  Bus tracks). A hidden bus plays, and still shows in the mixer. The button shows only while the
-  project has a bus.
+  Returns and buses › Bus tracks). A hidden bus plays, and still shows in the mixer. The button
+  shows only while the project has a bus.
 
 ## What a bus plays
 
