@@ -111,6 +111,33 @@ fn shift_m_shows_and_hides_it_and_the_setting_keeps_it() {
     assert!(strip(&harness, "Bass").is_none());
 }
 
+/// The Mixer button is the last thing in the window's bottom right corner; the Launcher view, whose
+/// mixer is always there, has none, and a theme can hide it.
+#[test]
+fn the_button_in_the_corner_shows_and_hides_it() {
+    let mut harness = arrangement_app();
+    let window = harness.ctx.content_rect();
+    let button = harness.get_by_label("Show mixer").rect();
+    assert!(window.right() - button.right() < 12.0 && window.bottom() - button.bottom() < 12.0, "{button:?}");
+    harness.get_by_label("Show mixer").click();
+    harness.run();
+    assert_eq!(state(&harness), (true, true));
+    assert_eq!(harness.get_by_label("Hide mixer").rect(), button, "it stays in its place");
+    harness.get_by_label("Hide mixer").click();
+    harness.run();
+    assert_eq!(state(&harness), (false, false));
+
+    harness.get_by_label("Launcher view").click();
+    harness.run();
+    assert!(harness.query_by_label("Show mixer").is_none());
+    harness.get_by_label("Arrangement view").click();
+    suhina_ui::kit::native_css::set_user_sheet(Some("#status-mixer { display: none; }".into()));
+    harness.run();
+    let hidden = harness.query_by_label("Show mixer").is_none();
+    suhina_ui::kit::native_css::set_user_sheet(None);
+    assert!(hidden, "no input where it is hidden");
+}
+
 /// The Launcher view has its own mixer: the key does nothing there, while the command, which says
 /// what it wants, sets what the Arrangement view shows.
 #[test]

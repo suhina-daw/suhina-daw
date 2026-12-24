@@ -198,10 +198,12 @@ piano-tool[kind="piano-hide"] { margin-left: 2px; }
 tab-row { gap: 2px; align-items: stretch; }
 /* The project tabs, each as wide as its name, a line between them. */
 project-tabs { gap: 1px; align-items: stretch; }
-/* The status bar: its message, which takes the room left and is cut short, and the counts. */
+/* The status bar: its message, which takes the room left and is cut short, the counts, and the
+   Arrangement view's mixer button in the corner. */
 status-bar { padding: 0 6px; gap: 6px; }
 bar-item[kind="status-message"] { flex: 1; min-width: 0; align-self: stretch; }
 bar-item[kind="status-counts"] { align-self: stretch; }
+bar-item[kind="status-mixer"] { align-self: stretch; }
 
 /* A mixer strip lays its parts out (#1453): the band of its track's color down its left edge, over
    its body, a column of the parts the strip's height has room for, from the bottom up. The app

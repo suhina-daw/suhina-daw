@@ -4,7 +4,7 @@
 //! Buses (`docs/spec/buses.md`): adding one and routing tracks into it, loops through outputs and
 //! sends, where buses stand, what is refused on one, and deleting, copying and pasting them.
 
-#![allow(clippy::unwrap_used)] // test helpers outside #[test] functions
+#![allow(clippy::unwrap_used, clippy::panic)] // test helpers outside #[test] functions
 
 use serde_json::{Value, json};
 use suhina_model::*;

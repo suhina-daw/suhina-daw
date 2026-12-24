@@ -32,7 +32,7 @@ fn measure_short_moving_meter_glow() {
                             ui.painter(),
                             Rect::from_min_size(Pos2::new(20.0 + track as f32 * 20.0, 20.0), Vec2::new(10.0, 38.0)),
                             "test",
-                            Source::Track(TrackId(track)),
+                            (Source::Track(TrackId(track)), "test"),
                             &Level { peak: [amplitude; 2], rms: [amplitude * 0.5; 2], clipped: false },
                             &mut Vec::new(),
                         );
@@ -74,7 +74,7 @@ fn intensity_dims_native_ink_without_changing_geometry_or_clip_light() {
                                 ui.painter(),
                                 Rect::from_min_size(Pos2::new(20.0, 20.0), size),
                                 "Main",
-                                Source::Main,
+                                (Source::Main, "test"),
                                 &Level { peak: [0.5; 2], rms: [0.2; 2], clipped: true },
                                 &mut Vec::new(),
                             );
@@ -150,7 +150,7 @@ fn css_meter_ramps_keep_the_full_scale_anchor_when_signal_and_orientation_change
                         ui.painter(),
                         Rect::from_min_size(egui::pos2(20.0, 20.0), size),
                         "Main",
-                        Source::Main,
+                        (Source::Main, "test"),
                         &Level { peak: [peak; 2], rms: [peak * 0.5; 2], ..Default::default() },
                         &mut Vec::new(),
                     );
@@ -210,7 +210,7 @@ fn custom_frames_follow_signal_and_keep_native_clip_reset() {
                     ui.painter(),
                     Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(100.0, 40.0)),
                     "Main",
-                    Source::Main,
+                    (Source::Main, "test"),
                     &Level {
                         peak: if frame == 0 { [0.0, 0.0] } else { [0.0, 4.0] },
                         clipped: true,
@@ -256,7 +256,7 @@ fn silent_rails_survive_parent_gradients_and_accept_their_own_background() {
                         ui.painter(),
                         Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(WIDTH, 100.0)),
                         "Main",
-                        Source::Main,
+                        (Source::Main, "test"),
                         &Level::default(),
                         &mut Vec::new(),
                     );

@@ -1200,7 +1200,7 @@ grid's tracks).
 | Bar | Its element | Its items |
 |---|---|---|
 | Toolbar | `toolbar` | `group#toolbar-start` and `group#toolbar-end` around `toolbar-module#transport` and `#position`; the modules by id (`#browser`, `#tempo`, `#signature`, `#scale`, `#keys`, `#grid`, `#count-in`, `#metronome`, `#mapping`, `#performance`, `#views`, `#agents`) |
-| Status bar | `status-bar` | `bar-item#status-message`, `bar-item#status-counts` |
+| Status bar | `status-bar` | `bar-item#status-message`, `bar-item#status-counts`, in the Arrangement view `bar-item#status-mixer` around `button#control-mixer-toggle` |
 | Project tabs | `project-tabs` | a `project-tab` per open project, `[selected]` on the one shown; its close button is inside it |
 | Application bar | `application-bar` | `group#app-bar-start`, `#app-bar-center`, `#app-bar-end`; `bar-item#app-name`, `#project-name`, `#project-timing` |
 | Piano roll's toolbar | `piano-roll-toolbar[size]` | `piano-tool` buttons by id (`#piano-select` … `#piano-hide`, `#piano-edit` for the folded clipboard), `separator[kind="bar"]`, `#piano-fold`, `#piano-scale` and `#piano-highlight`, a `flexible-space`, `bar-item#piano-roll-workflow`, `#piano-roll-ghosts`, `#piano-roll-grid` |
