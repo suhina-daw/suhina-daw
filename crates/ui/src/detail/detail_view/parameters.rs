@@ -20,6 +20,7 @@ pub(super) fn rgb([r, g, b]: [u8; 3]) -> egui::Color32 {
 
 /// One parameter in its cell `row`: its panel color, its label, its control and its value, as
 /// its `ui` fields say. A change is one `device.setParam`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn parameter_cell(
     ui: &mut Ui,
     painter: &egui::Painter,
@@ -28,6 +29,8 @@ pub(super) fn parameter_cell(
     track: TrackId,
     at: &DeviceAt,
     actions: &mut Vec<Action>,
+    modulated: Option<&crate::detail::detail_view::ModulatedParamBox>,
+    mapping: Option<&crate::detail::lfo_modulation::Armed>,
 ) {
     let themed = themed_ui(parameter);
     let style = &themed;
@@ -43,10 +46,16 @@ pub(super) fn parameter_cell(
         ControlShape::Pill => 128.0,
         ControlShape::Rounded => style.corner_radius,
     };
+    let cell = row;
     if let Some(color) = style.panel_color {
-        painter.rect_filled(row, radius, rgb(color));
+        painter.rect_filled(cell, radius, rgb(color));
     }
-    let row = row.shrink(4.0);
+    let target_only = mapping.is_some() && modulated.is_none();
+    if target_only {
+        let accent = crate::detail::device_canvas::colors().accent;
+        crate::detail::lfo_modulation::paint_target_fill(painter, cell, accent);
+    }
+    let row = cell.shrink(4.0);
     let name_rect = match style.label_position {
         LabelPosition::Left => Rect::from_min_size(row.min, Vec2::new(row.width() * 0.34, row.height())),
         LabelPosition::Top => Rect::from_min_size(row.min, Vec2::new(row.width(), style.font_size + 4.0)),
@@ -89,6 +98,16 @@ pub(super) fn parameter_cell(
             (Rect::from_min_max(Pos2::new(slider_rect.right(), control_min.y), row.max), Align2::RIGHT_CENTER)
         }
     });
+    let mapped_tip = modulated.map(|mapped| {
+        let live = parameter.modulation.map_or_else(String::new, |m| {
+            crate::detail::lfo_modulation::live_suffix(Some(m.effective), m.clamped, &parameter.unit)
+        });
+        format!(
+            "{} base {:.2}{live} is driven by {} (LFO slot {}) — drag to move its base; click for the mapping menu",
+            parameter.name, parameter.value, mapped.source_name, mapped.slot
+        )
+    });
+    let tooltip = mapped_tip.as_deref().unwrap_or(&style.tooltip);
     let mut value = parameter.value;
     let response = (parameter.min < parameter.max).then(|| {
         let builder = egui::UiBuilder::new()
@@ -132,26 +151,133 @@ pub(super) fn parameter_cell(
                     response.mark_changed();
                 }
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &parameter.name));
-                response.on_hover_text(&style.tooltip)
+                response.on_hover_text(tooltip)
             })
             .inner
         })
         .inner
     });
+    // A plain click opens the mapping menu instead of jumping a mapped slider; drags, typing,
+    // keys and a double-click reset still edit the base anchor.
+    let click_only = response.as_ref().is_some_and(|r| r.clicked() && !r.dragged() && !r.double_clicked());
+    if modulated.is_some() && click_only {
+        value = parameter.value;
+    }
+    let preview_modulation = crate::detail::lfo_modulation::modulation_at_base(
+        parameter.shape(),
+        parameter.modulation,
+        parameter.value,
+        value,
+    );
+    let knob_control = matches!(parameter.control, ParameterControl::Knob | ParameterControl::LogKnob)
+        || (matches!(
+            parameter.control,
+            ParameterControl::Slider | ParameterControl::LogSlider | ParameterControl::Integer
+        ) && slider_as_knob());
+    let knob_arc = knob_control
+        .then(|| {
+            let diameter = slider_rect.width().min(slider_rect.height()).max(8.0);
+            crate::detail::lfo_modulation::KnobArc::around(slider_rect.center(), diameter * 9.0 / 22.0, cell)
+        })
+        .flatten();
+    let mut live_in_value_column = false;
     if let Some((rect, align)) = value_place {
         let color = style
             .text_color
             .map_or_else(|| crate::kit::element::DEVICE_CONTROL.attribute("kind", "value").look().color(), rgb);
-        widgets::text_in(painter, rect, align, &value_text(parameter, value), font, color);
+        let live = modulated
+            .and(preview_modulation)
+            .map(|m| crate::detail::lfo_modulation::live_readout_text(Some(m.effective), m.clamped, &parameter.unit))
+            .unwrap_or_default();
+        if !live.is_empty() && rect.height() >= 18.0 {
+            let top = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.center().y));
+            let bottom = Rect::from_min_max(Pos2::new(rect.left(), rect.center().y), rect.max);
+            widgets::text_in(painter, top, align, &value_text(parameter, value), font.clone(), color);
+            widgets::text_in(
+                painter,
+                bottom,
+                align,
+                &live,
+                theme::ui_font(theme::TEXT_TINY),
+                crate::detail::device_canvas::colors().accent,
+            );
+            live_in_value_column = true;
+        } else {
+            widgets::text_in(painter, rect, align, &value_text(parameter, value), font, color);
+        }
     }
-    if response.as_ref().is_some_and(|r| r.changed() || r.drag_stopped()) {
-        // Every frame of a drag, its last too, is one gesture; the window ends it on mouse up.
-        let gesture =
-            crate::interaction::commands::gesture(format_args!("param:{}:{}:{}", track.0, at.value(), parameter.id));
-        actions.push(Action::new(
-            "device.setParam",
-            json!({ "track": track.0, "device": at.value(), "param": parameter.id, "value": value, "gesture": gesture }),
-        ));
+    if let Some(mapped) = modulated {
+        // Keep the base control and its value; show the live modulation beside it.
+        let colors = crate::detail::device_canvas::colors();
+        crate::detail::lfo_modulation::paint_modulation_indicator(
+            painter,
+            cell,
+            parameter.shape(),
+            value,
+            preview_modulation,
+            knob_arc,
+            colors.accent,
+            colors.border,
+        );
+        if !live_in_value_column {
+            crate::detail::lfo_modulation::paint_live_readout(
+                painter,
+                cell,
+                preview_modulation,
+                &parameter.unit,
+                colors.accent,
+                crate::kit::style_class::surface_or(colors.panel_background),
+            );
+        }
+        if let Some(marker) = crate::detail::lfo_modulation::map_marker(ui.ctx(), track, at, mapped) {
+            crate::detail::lfo_modulation::paint_map_mode_marker(
+                painter,
+                cell,
+                marker,
+                colors.accent,
+                colors.text_secondary,
+                crate::kit::style_class::surface_or(colors.panel_background),
+            );
+        }
+    }
+    if let Some(armed) = mapping.filter(|_| modulated.is_none()) {
+        let accent = crate::detail::device_canvas::colors().accent;
+        crate::detail::lfo_modulation::paint_target_frame(painter, cell, accent);
+        crate::detail::lfo_modulation::target_click(
+            ui,
+            cell,
+            ui.scope_id().with(("lfo-map-target", track.0, &at.0, &parameter.id)),
+            track,
+            at,
+            &parameter.id,
+            &parameter.name,
+            armed,
+            actions,
+        );
+    }
+    if let Some(mapped) = modulated
+        && let Some(response) = response.as_ref()
+    {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::SpinButton, true, format!("{} mapped by LFO", parameter.name))
+        });
+        crate::detail::lfo_modulation::mapped_popup(response, mapped, &parameter.name, track, actions);
+    }
+    if !target_only && response.as_ref().is_some_and(|r| r.changed() || r.drag_stopped()) {
+        let suppress_mapped_click = modulated.is_some() && click_only;
+        if !suppress_mapped_click {
+            // Every frame of a drag, its last too, is one gesture; the window ends it on mouse up.
+            let gesture = crate::interaction::commands::gesture(format_args!(
+                "param:{}:{}:{}",
+                track.0,
+                at.value(),
+                parameter.id
+            ));
+            actions.push(Action::new(
+                "device.setParam",
+                json!({ "track": track.0, "device": at.value(), "param": parameter.id, "value": value, "gesture": gesture }),
+            ));
+        }
     }
 }
 

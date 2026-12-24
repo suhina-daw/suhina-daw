@@ -29,10 +29,10 @@ use suhina_model::{
     GainPoint, InputChannels, LaneData, LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher,
     LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_HIDDEN_PARAMS, MAX_INPUT_CHANNEL, MAX_KNOB_PARAMS,
     MAX_MAPPINGS, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource,
-    MappingTarget, Marker, MidiInput, MidiOutput, MidiPort, MidiTarget, Monitor, Note, Project, Rgb, SWING_RANGE,
-    Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint, TempoPoint,
-    TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation, max_clip_gain,
-    valid_bpm,
+    MappingTarget, Marker, MidiInput, MidiOutput, MidiPort, MidiTarget, ModulationMapping, Monitor, Note, Project, Rgb,
+    SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint,
+    TempoPoint, TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
+    max_clip_gain, valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{
@@ -48,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 29;
+pub const VERSION: u64 = 30;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -381,6 +381,34 @@ fn project_value(p: &Project) -> Value {
     // written as before. The launcher's `mappings` of earlier versions is never written again.
     if !p.controller_mappings.is_empty() {
         out.insert("controller_mappings".into(), p.controller_mappings.iter().map(mapping_value).collect());
+    }
+    // From version 30: LFO modulation mappings, left out when there are none.
+    if !p.modulations.is_empty() {
+        out.insert(
+            "modulations".into(),
+            Value::Array(
+                p.modulations
+                    .iter()
+                    .map(|m| {
+                        let mut value = json!({
+                            "source": m.source.0,
+                            "target": m.target.0,
+                            "slot": m.slot,
+                            "param": m.param,
+                            "min": number(m.min),
+                            "max": number(m.max),
+                        });
+                        // Bipolar is the default; only an explicit unipolar rule is written.
+                        if !m.bipolar
+                            && let Some(o) = value.as_object_mut()
+                        {
+                            o.insert("bipolar".into(), serde_json::Value::Bool(false));
+                        }
+                        value
+                    })
+                    .collect(),
+            ),
+        );
     }
     // From version 11 (#1322); left out when no channel's lanes were laid out.
     if !p.lane_layouts.is_empty() {
@@ -1808,6 +1836,7 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
         extensions: extensions(p, "project")?,
         default_scale: read_scale(p, "default_scale", "project")?,
         controller_mappings,
+        modulations: read_modulations(p, version)?,
         lane_layouts: read_lane_layouts(p)?,
         collapsed_devices: read_collapsed_devices(p)?,
         next_id: optional_whole(p, "next_id", "project")?.unwrap_or(0),
@@ -1866,6 +1895,50 @@ fn lane_layout_value(layout: &LaneLayout) -> Value {
 fn read_lane_ref(value: &Value, at: &str) -> Result<LaneRef, ProjectFileError> {
     let o = object(value, at)?;
     Ok(LaneRef { device: optional_whole(o, "device", at)?.map(DeviceId), param: text(o, "param", at)? })
+}
+
+/// The project's `modulations` (version 30 on): LFO modulation mappings, each whole and within
+/// the model's limits.
+fn read_modulations(p: &Obj, version: u64) -> Result<Vec<ModulationMapping>, ProjectFileError> {
+    if version < 30 {
+        return Ok(Vec::new());
+    }
+    let items = list(p, "modulations", "project")?;
+    if items.len() > suhina_model::MAX_MODULATIONS {
+        return Err("project.modulations: too many modulation mappings".into());
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (i, value) in items.iter().enumerate() {
+        let at = format!("project.modulations[{i}]");
+        let o = object(value, &at)?;
+        let source = whole::<u32>(o, "source", &at)?;
+        let target = whole::<u32>(o, "target", &at)?;
+        if source == 0 || target == 0 {
+            return Err(format!("{at}: source and target must be device ids").into());
+        }
+        let slot = whole::<u8>(o, "slot", &at)?;
+        let param = required_text(o, "param", &at)?;
+        let min = float(o, "min", &at)?;
+        let max = float(o, "max", &at)?;
+        // Earlier version-30 files had no mode; a full range swings bipolar around the base.
+        let bipolar = flag(o, "bipolar", true, &at)?;
+        if !(1..=suhina_model::MAX_LFO_MAPPINGS as u8).contains(&slot) {
+            return Err(format!("{at}.slot: expected a mapping slot from 1 to 8").into());
+        }
+        if !(0.0..=1.0).contains(&min) || !(0.0..=1.0).contains(&max) {
+            return Err(format!("{at}: min and max must be numbers from 0 to 1").into());
+        }
+        out.push(ModulationMapping {
+            source: DeviceId(source),
+            target: DeviceId(target),
+            slot,
+            param,
+            min,
+            max,
+            bipolar,
+        });
+    }
+    Ok(out)
 }
 
 /// The project's `collapsed_devices` (version 18 on): the devices folded to a strip, each a

@@ -80,6 +80,7 @@ exists in `devices/`, passes its tests and runs in track chains.
 | Suhina device | DSP from | Status |
 |---|---|---|
 | utility, auto-pan | own | done |
+| LFO and parameter modulation: an LFO effect with eight mapping slots driving parameters of built-in, .sd and hosted plug-in devices on the same track ([spec](docs/spec/lfo.md)) | own | done |
 | three-band DJ EQ with kills | own crossovers (Linkwitz-Riley) | done |
 | vinyl distortion | own, oversampled | done |
 | overdrive | own, oversampled | done |

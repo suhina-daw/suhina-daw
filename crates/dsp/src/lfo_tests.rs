@@ -1,0 +1,266 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+
+#[test]
+fn signed_sine_oscillates_across_the_full_range_before_depth_and_offset() {
+    let settings = LfoSettings {
+        wave: LfoWave::Sine,
+        depth: 1.0,
+        offset: 0.0,
+        smooth: 0.0,
+        jitter: 0.0,
+        ..LfoSettings::default()
+    };
+    let signed: Vec<f64> = (0..=64).map(|i| settings.wave_at(i as f64 / 64.0)).collect();
+    let high = signed.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let low = signed.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(high > 0.999, "sine reaches the positive lobe: {high}");
+    assert!(low < -0.999, "sine reaches the negative lobe: {low}");
+    // Depth and offset reshape the normalized 0..1 output after the signed wave.
+    let shaped = LfoSettings { depth: 0.5, offset: 0.25, ..settings };
+    assert!((shaped.output_at(0.25, 1.0) - 0.875).abs() < 1e-9);
+    assert!((shaped.output_at(0.75, 1.0) - 0.375).abs() < 1e-9);
+    let quiet = LfoSettings { depth: 0.0, offset: 0.0, ..settings };
+    assert!((quiet.output_at(0.25, 1.0) - 0.5).abs() < 1e-9);
+    // Smoothing and jitter enabled still produce finite, bounded samples.
+    let shaped = LfoSettings { depth: 1.0, offset: 0.0, smooth: 1.0, jitter: 1.0, ..settings };
+    for i in 0..64 {
+        let v = shaped.wave_at(i as f64 / 64.0);
+        assert!(v.is_finite() && (-1.0..=1.0).contains(&v));
+    }
+}
+
+#[test]
+fn shapes_have_their_values() {
+    let at = |shape, c| wave(shape, c);
+    assert!(at(Shape::Sine, 0.25) > 0.999_999);
+    assert!(at(Shape::Sine, 0.0).abs() < 1e-12);
+    assert_eq!(at(Shape::Triangle, 0.25), 1.0);
+    assert_eq!(at(Shape::Triangle, 0.75), -1.0);
+    assert_eq!(at(Shape::Triangle, 0.125), 0.5);
+    assert_eq!(at(Shape::SawUp, 0.0), -1.0);
+    assert_eq!(at(Shape::SawDown, 0.5), 0.0);
+    assert_eq!(at(Shape::Square, 0.49), 1.0);
+    assert_eq!(at(Shape::Square, 0.51), -1.0);
+    // Whole cycles and negative positions wrap.
+    assert_eq!(at(Shape::Triangle, 3.25), 1.0);
+    assert_eq!(at(Shape::Triangle, -0.75), 1.0);
+}
+
+#[test]
+fn every_shape_stays_in_range() {
+    for shape in Shape::ALL {
+        for n in -2_000..2_000 {
+            let v = wave(shape, n as f64 * 0.0137);
+            assert!((-1.0..=1.0).contains(&v), "{shape:?} {n}: {v}");
+        }
+        assert_eq!(wave(shape, f64::NAN), 0.0);
+        assert_eq!(wave(shape, f64::INFINITY), 0.0);
+    }
+}
+
+#[test]
+fn wander_glides_through_the_random_values() {
+    assert_eq!(wander(4.0), wave(Shape::Random, 3.0));
+    assert!((wander(5.0 - 1e-9) - wave(Shape::Random, 4.0)).abs() < 1e-6);
+    let mut last = wander(0.0);
+    for n in 1..10_000 {
+        let v = wander(n as f64 * 0.001);
+        assert!((-1.0..=1.0).contains(&v));
+        assert!((v - last).abs() < 0.01, "{n}: a jump from {last} to {v}");
+        last = v;
+    }
+    assert_eq!(wander(f64::NAN), 0.0);
+}
+
+#[test]
+fn modulation_waves_cover_the_nine_shapes_and_seeded_random() {
+    assert_eq!(ModShape::from_index(8), Some(ModShape::ExponentialEnvelope));
+    assert_eq!(ModShape::from_index(9), None);
+    assert!(ModShape::LinearEnvelope.is_one_shot() && !ModShape::Sine.is_one_shot());
+    assert!((mod_wave(ModShape::LinearEnvelope, 0.0, 0) - 1.0).abs() < 1e-12);
+    assert_eq!(mod_wave(ModShape::LinearEnvelope, 1.0, 0), 0.0);
+    assert!(mod_wave(ModShape::ExponentialEnvelope, 0.5, 0) > 0.0);
+    assert_eq!(mod_wave(ModShape::ExponentialEnvelope, 1.5, 0), 0.0);
+    let a = mod_wave(ModShape::SampleHold, 3.2, 1);
+    let b = mod_wave(ModShape::SampleHold, 3.8, 1);
+    let c = mod_wave(ModShape::SampleHold, 3.2, 2);
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    let w = mod_wave(ModShape::Wander, 2.5, 7);
+    assert!((-1.0..=1.0).contains(&w));
+    let base = wave(Shape::Sine, 0.25);
+    assert!((mod_wave(ModShape::Sine, 0.25, 0) - base).abs() < 1e-12);
+    assert_eq!(mod_wave(ModShape::Sine, f64::NAN, 0), 0.0);
+}
+
+#[test]
+fn random_holds_per_cycle_and_repeats() {
+    assert_eq!(wave(Shape::Random, 5.1), wave(Shape::Random, 5.9));
+    assert_ne!(wave(Shape::Random, 5.5), wave(Shape::Random, 6.5));
+    let values: Vec<f64> = (0..1_000).map(|c| wave(Shape::Random, f64::from(c))).collect();
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    assert!(mean.abs() < 0.1, "{mean}");
+    assert!(values.iter().any(|&v| v > 0.9) && values.iter().any(|&v| v < -0.9));
+}
+
+#[test]
+fn device_waves_cover_seven_shapes_in_order() {
+    assert_eq!(LfoWave::ALL.len(), 7);
+    assert_eq!(LfoWave::from_index(0), LfoWave::Sine);
+    assert_eq!(LfoWave::from_index(6), LfoWave::SmoothRandom);
+    assert_eq!(LfoWave::from_index(99), LfoWave::SmoothRandom);
+    assert_eq!(LfoWave::ALL[2], LfoWave::Square);
+    assert_eq!(LfoWave::ALL[3], LfoWave::SawUp);
+    assert_eq!(LfoWave::ALL[4], LfoWave::SawDown);
+    assert!((LfoWave::Sine.value(0.25) - 1.0).abs() < 1e-12);
+    assert!((LfoWave::Square.value(0.1) - 1.0).abs() < 1e-12);
+    assert!((LfoWave::SawUp.value(0.25) + 0.5).abs() < 1e-12);
+    assert!((LfoWave::SawDown.value(0.25) - 0.5).abs() < 1e-12);
+    assert_eq!(LfoWave::SampleHold.value(3.2), LfoWave::SampleHold.value(3.8));
+    assert_eq!(LFO_TIME_NAMES.len(), LFO_TIME_BEATS.len());
+    assert_eq!(lfo_time_beats(DEFAULT_LFO_TIME as f64), 1.0);
+    assert_eq!(lfo_time_beats(f64::NAN), 1.0);
+    assert_eq!(lfo_time_beats(0.0), 16.0);
+}
+
+#[test]
+fn lfo_synced_follows_the_beat_and_holds_when_stopped() {
+    let settings = LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(settings);
+    // Beat 0.25 is the top of the sine, output 1.
+    let top = lfo.sample(120.0, 0.25, true, 0, 48_000.0);
+    assert!((top.value - 1.0).abs() < 1e-9, "{top:?}");
+    assert!((top.phase - 0.25).abs() < 1e-9);
+    lfo.advance(120.0, 0.25, true, 100, 48_000.0);
+    assert!(lfo.value() > 0.99);
+    // Stopped holds the last value, even at another beat.
+    let held = lfo.sample(120.0, 99.0, false, 0, 48_000.0);
+    assert_eq!(held.value, lfo.value());
+    lfo.advance(120.0, 99.0, false, 100, 48_000.0);
+    assert!(lfo.value() > 0.99);
+}
+
+#[test]
+fn lfo_free_rate_advances_only_while_playing() {
+    let settings = LfoSettings { rate_hz: 1.0, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(settings);
+    // One second at 48 kHz is a whole cycle: before and after match.
+    let before = lfo.sample(120.0, 0.0, true, 0, 48_000.0);
+    lfo.advance(120.0, 0.0, true, 48_000, 48_000.0);
+    let after = lfo.sample(120.0, 0.0, true, 0, 48_000.0);
+    assert!((after.phase - before.phase).abs() < 0.01, "{before:?} {after:?}");
+    let kept = lfo.phase();
+    // A stopped block advances nothing.
+    lfo.advance(120.0, 0.0, false, 48_000, 48_000.0);
+    assert_eq!(lfo.phase(), kept);
+}
+
+#[test]
+fn lfo_depth_offset_phase_delay_and_attack_shape_the_output() {
+    let base = LfoSettings {
+        wave: LfoWave::Sine,
+        synced: true,
+        rate_hz: 1.0,
+        cycle_beats: 1.0,
+        depth: 0.5,
+        offset: 0.0,
+        phase: 0.25,
+        delay: 0.0,
+        attack: 0.0,
+        ..LfoSettings::default()
+    };
+    let lfo = Lfo::new(base);
+    let at_top = lfo.sample(120.0, 0.0, true, 0, 48_000.0);
+    assert!((at_top.value - 0.75).abs() < 1e-9, "{at_top:?}");
+    let offset = Lfo::new(LfoSettings { offset: 0.5, ..base });
+    let shifted = offset.sample(120.0, 0.0, true, 0, 48_000.0);
+    assert!((shifted.value - 1.0).abs() < 1e-9);
+    let delayed = Lfo::new(LfoSettings { delay: 1.0, attack: 1.0, depth: 1.0, ..base });
+    let before = delayed.sample(120.0, 0.0, true, 0, 48_000.0);
+    assert!(before.gate.abs() < 1e-9, "{before:?}");
+    let mut running = delayed.clone();
+    running.advance(120.0, 0.0, true, 24_000, 48_000.0); // 0.5 s: still in the delay
+    assert_eq!(running.gate(), 0.0);
+    let mut mid = delayed.clone();
+    mid.advance(120.0, 0.0, true, 72_000, 48_000.0); // 1.5 s: half-way through the attack
+    assert!((mid.gate() - 0.5).abs() < 1e-3, "{}", mid.gate());
+}
+
+#[test]
+fn lfo_settings_and_samples_are_safe_for_bad_numbers() {
+    let bad = LfoSettings {
+        wave: LfoWave::SmoothRandom,
+        synced: false,
+        rate_hz: f64::NAN,
+        cycle_beats: f64::INFINITY,
+        depth: f64::INFINITY,
+        offset: f64::NAN,
+        phase: f64::NAN,
+        delay: -5.0,
+        attack: f64::NAN,
+        smooth: f64::NAN,
+        jitter: f64::INFINITY,
+        hold: false,
+    }
+    .sanitized();
+    assert_eq!(bad.rate_hz, 1.0);
+    assert_eq!(bad.cycle_beats, 1.0);
+    assert_eq!(bad.depth, 1.0);
+    assert_eq!(bad.offset, 0.0);
+    assert_eq!(bad.delay, 0.0);
+    let mut lfo = Lfo::new(bad);
+    lfo.advance(120.0, f64::NAN, true, 128, 0.0);
+    assert!(lfo.value().is_finite() && (0.0..=1.0).contains(&lfo.value()));
+    let s = lfo.sample(f64::NAN, f64::INFINITY, true, 5, -1.0);
+    assert!(s.value.is_finite() && s.phase.is_finite() && s.gate.is_finite());
+}
+
+#[test]
+fn hold_freezes_output_and_retrigger_jumps_to_phase() {
+    let settings =
+        LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, phase: 0.25, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(settings);
+    lfo.begin_block(0.5, true);
+    lfo.advance(120.0, 0.5, true, 480, 48_000.0);
+    let held = lfo.value();
+    let next_beat = 0.5 + 480.0 * 120.0 / 60.0 / 48_000.0;
+    lfo.set_settings(LfoSettings { hold: true, ..settings });
+    lfo.begin_block(next_beat, true);
+    let before = lfo.sample(120.0, next_beat, true, 0, 48_000.0);
+    assert_eq!(before.value, held);
+    lfo.advance(120.0, next_beat, true, 480, 48_000.0);
+    assert_eq!(lfo.value(), held);
+    let later = lfo.sample(120.0, 2.5, true, 0, 48_000.0);
+    assert_eq!(later.value, held, "hold keeps the output frozen at another beat");
+    lfo.set_settings(LfoSettings { hold: false, ..settings });
+    lfo.begin_block(3.0, true);
+    let resumed = lfo.sample(120.0, 3.0, true, 0, 48_000.0);
+    assert!(
+        (resumed.value - held).abs() < 1e-3,
+        "resuming hold continues from the frozen phase: {resumed:?} vs {held}"
+    );
+    lfo.retrigger(4.0);
+    let jumped = lfo.sample(120.0, 4.0, true, 0, 48_000.0);
+    assert!((jumped.phase - 0.25).abs() < 1e-9, "retrigger jumps to the phase setting: {jumped:?}");
+    assert!((jumped.value - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn smooth_and_jitter_shape_the_wave_without_changing_depth_rules() {
+    let base = LfoSettings { wave: LfoWave::Square, synced: false, rate_hz: 1.0, ..LfoSettings::default() };
+    let raw = Lfo::new(base).sample(120.0, 0.0, true, 0, 48_000.0).value;
+    let smooth = Lfo::new(LfoSettings { smooth: 1.0, ..base }).sample(120.0, 0.0, true, 0, 48_000.0).value;
+    assert!(raw > 0.99);
+    assert!((smooth - raw).abs() > 0.02, "smoothing softens the square edge: {raw} vs {smooth}");
+    let clean = LfoSettings { wave: LfoWave::Triangle, synced: true, ..base };
+    let jittered = LfoSettings { jitter: 1.0, ..clean };
+    let a = Lfo::new(clean).sample(120.0, 0.123, true, 0, 48_000.0).value;
+    let b = Lfo::new(jittered).sample(120.0, 0.123, true, 0, 48_000.0).value;
+    assert!(a.is_finite() && b.is_finite());
+    assert!((a - b).abs() > 1e-4, "jitter offsets the cycle: {a} vs {b}");
+    let quiet = Lfo::new(LfoSettings { depth: 0.0, ..clean }).sample(120.0, 0.0, true, 0, 48_000.0);
+    assert!((quiet.value - 0.5).abs() < 1e-9, "zero depth stays at the center");
+}

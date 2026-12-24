@@ -350,6 +350,40 @@ fn ranges(list: &[suhina_plugins::ParamInfo]) -> Vec<(u32, f64, f64)> {
     list.iter().map(|p| (p.id, p.min.min(p.max), p.max.max(p.min))).collect()
 }
 
+/// A parameter list's shapes and listed values, for the engine's LFO modulation and its live
+/// values. Parameters whose range is not a finite interval are left out.
+fn param_info(list: &[suhina_plugins::ParamInfo]) -> std::sync::Arc<[suhina_engine::PluginParamInfo]> {
+    list.iter()
+        .filter(|p| p.min.is_finite() && p.max.is_finite() && p.min < p.max)
+        .filter(|p| p.default.is_finite() && p.value.is_finite())
+        .filter(|p| !p.hidden && !p.read_only && !p.holds())
+        .map(|p| suhina_engine::PluginParamInfo {
+            id: p.id,
+            min: p.min,
+            max: p.max,
+            default: p.default,
+            value: p.value,
+        })
+        .collect()
+}
+
+/// Like [`param_info`], keeping the first listed value of each already-known parameter as its
+/// stable base fallback; live values change while automation or modulation plays.
+fn merged_param_info(
+    previous: Option<&[suhina_engine::PluginParamInfo]>,
+    list: &[suhina_plugins::ParamInfo],
+) -> std::sync::Arc<[suhina_engine::PluginParamInfo]> {
+    let fresh = param_info(list);
+    let Some(previous) = previous else { return fresh };
+    fresh
+        .iter()
+        .map(|param| {
+            let value = previous.iter().find(|old| old.id == param.id).map_or(param.value, |old| old.value);
+            suhina_engine::PluginParamInfo { value, ..*param }
+        })
+        .collect()
+}
+
 /// How long a clip's edits wait for the other track's plug-in to run with the clip.
 const CARRY_FOR: Duration = Duration::from_secs(60);
 
@@ -473,6 +507,8 @@ struct Instance {
     hung_since: Option<(Instant, u64)>,
     /// Its parameters' ids and ranges (lowest, highest), once listed ([`Rack::params`]).
     ranges: Option<Vec<(u32, f64, f64)>>,
+    /// Its parameter shapes and listed values, once listed, for the engine's modulation.
+    param_info: Option<std::sync::Arc<[suhina_engine::PluginParamInfo]>>,
     /// The ids of its parameters that hold (a switch, a list of choices), once listed: the
     /// engine holds their lanes' values until the next point, as the lanes draw them (#1205,
     /// #1482).
@@ -547,6 +583,7 @@ impl Instance {
         self.list_tried = Some(now);
         if let Some(list) = list {
             self.ranges = Some(ranges(&list));
+            self.param_info = Some(merged_param_info(self.param_info.as_deref(), &list));
             self.steps = Some(steps(&list));
             self.step_sizes = Some(step_sizes(&list));
             self.listed = Some((list.into(), now));
@@ -630,6 +667,7 @@ impl Instance {
             imported: Vec::new(),
             info: PluginSlotInfo::default(),
             ranges: None,
+            param_info: None,
             steps: None,
             step_sizes: None,
             listed: None,
@@ -802,6 +840,8 @@ pub struct Rack {
     next_carry: u64,
     /// The stepped parameters the player was last told of ([`Rack::step_map`]).
     steps_sent: suhina_engine::PluginSteps,
+    /// The parameter shapes the player was last told of.
+    param_info_sent: suhina_engine::PluginParams,
     /// The one plug-in device this rack starts, when it is limited to one ([`Rack::only`]).
     only: Option<u64>,
 }
@@ -844,6 +884,7 @@ impl Default for Rack {
             carries: Vec::new(),
             next_carry: 0,
             steps_sent: Default::default(),
+            param_info_sent: Default::default(),
             only: None,
         }
     }
@@ -1591,6 +1632,19 @@ impl Rack {
         self.instances.iter().filter_map(|(key, i)| Some((*key, std::sync::Arc::clone(i.steps.as_ref()?)))).collect()
     }
 
+    /// The parameter shapes of each listed plug-in device, for the engine's modulation.
+    fn param_info_map(&self) -> suhina_engine::PluginParams {
+        self.instances
+            .iter()
+            .filter_map(|(key, i)| Some((*key, std::sync::Arc::clone(i.param_info.as_ref()?))))
+            .collect()
+    }
+
+    /// The stable base/listed value of parameter `id` of plug-in device `key`, once listed.
+    pub(crate) fn param_base(&self, key: u64, id: u32) -> Option<f64> {
+        self.instances.get(&key)?.param_info.as_ref()?.iter().find(|p| p.id == id).map(|p| p.value)
+    }
+
     /// How parameter `id` of the plug-in device `key` plays its lane, as its plug-in listed it,
     /// for its reports to be matched with what the lane sent: holding each value until the next
     /// point (a switch, a list of choices), or along the line in steps of a size (#1482); `None`
@@ -1784,6 +1838,12 @@ impl Rack {
         if steps != self.steps_sent {
             player.set_plugin_steps(steps.clone());
             self.steps_sent = steps;
+            changed = true;
+        }
+        let params = self.param_info_map();
+        if params != self.param_info_sent {
+            player.set_plugin_params(params.clone());
+            self.param_info_sent = params;
             changed = true;
         }
         if changed {
@@ -2484,9 +2544,11 @@ impl Rack {
         {
             return Ok(list.to_vec());
         }
+        let previous = self.instances.get(&key).and_then(|instance| instance.param_info.clone());
         let list = self.running(key)?.params().map_err(|e| CommandError::new(e.to_string()))?;
         if let Some(instance) = self.instances.get_mut(&key) {
             instance.ranges = Some(ranges(&list));
+            instance.param_info = Some(merged_param_info(previous.as_deref(), &list));
             instance.steps = Some(steps(&list));
             instance.step_sizes = Some(step_sizes(&list));
         }

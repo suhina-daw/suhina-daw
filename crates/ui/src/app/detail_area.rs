@@ -526,6 +526,9 @@ impl App {
     /// rectangle, the area's and whether it follows. Its own rules (a track's devices at one height,
     /// the piano roll pulled to the top) set the size the grid gives it next (`detail_shown`).
     pub(super) fn detail_area(&mut self, ui: &mut Ui, actions: &mut Vec<Action>, geometry: (Rect, Rect, bool)) -> Rect {
+        crate::detail::lfo_modulation::set_project(ui.ctx(), self.projects.active().map(|project| project.0));
+        crate::detail::lfo_modulation::handle_escape(ui.ctx());
+        crate::detail::lfo_modulation::validate_armed(ui.ctx(), self.session().map(|session| session.project()));
         let (main, laid, follows) = geometry;
         // The room the view and the detail area share.
         let area = main.union(laid);
@@ -1036,6 +1039,14 @@ impl App {
             wanted = shown.follow_automation_texts(session.project(), beat, dragged, &mut |t, path| {
                 session.plugin_texts_at(t, path)
             });
+            shown.follow_modulation(session.project(), session.player().map(|p| p.meter_monitor()));
+            if shown.has_modulation() {
+                // Mapped parameters move with the LFO while the transport rolls; keep drawing
+                // their panels even when the LFO's own panel is off screen. While stopped, look
+                // again soon for a new start.
+                let playing = session.player().is_some_and(|p| p.monitor().running());
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(if playing { 33 } else { 100 }));
+            }
             // An audio clip's panel: where the playhead is in the clip, for its Set buttons, and
             // what each source says its tempo is while its Find menu is open
             // (`docs/spec/clip-panel.md`).

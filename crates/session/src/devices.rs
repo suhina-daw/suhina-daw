@@ -2474,8 +2474,11 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
         value = Some(initial_sampler_tempo(session, params, true)?.unwrap_or(0.));
     }
     let track = track_or_main_id(&session.project, params)?;
+    let path = {
+        let channel = device_channel_read(session, params)?;
+        device_path(&channel.devices, params, "device")?
+    };
     let channel = device_channel(session, params)?;
-    let path = device_path(&channel.devices, params, "device")?;
     if device_at(&channel.devices, &path).is_some_and(|d| is_plugin(&d.kind)) {
         let Some(value) = value else {
             return Err("a plug-in's normalized position is not known; send value from device.pluginParams".into());
@@ -3227,6 +3230,25 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     // do the echoes of it; a knob listed with steps echoes the step the plug-in rounded to.
     let stepped: Vec<(u64, u32, Echo)> =
         edits.iter().filter_map(|(key, id, _)| Some((*key, *id, session.plugins.echo(*key, *id)?))).collect();
+    // The same host feedback loop can echo an LFO's effective value. Ignore reports that match
+    // the monitor's live effective value for a mapped parameter, so a mapped knob's base value is
+    // not overwritten by the modulation the engine itself sent while the user drags it.
+    let edits: Vec<(u64, u32, f64)> = {
+        let project = session.project();
+        let devices = suhina_engine::plugin_devices(project);
+        let monitor = session.player().map(|p| p.meter_monitor());
+        edits
+            .into_iter()
+            .filter(|&(key, id, value)| {
+                !monitor.is_some_and(|monitor| {
+                    plugin_modulation_echo(project, &devices, monitor, key, id, value, echo_of(&stepped, key, id))
+                })
+            })
+            .collect()
+    };
+    if edits.is_empty() {
+        return false;
+    }
     let before = turns_lanes_off(&session.project, &edits, at, &stepped).then(|| session.project.clone());
     // The parameters moved by hand, for the window to show in their tracks' lanes.
     for touched in touched_by_hand(&session.project, &edits, at, &stepped) {
@@ -3350,6 +3372,55 @@ fn plugin_device<'a>(project: &'a Project, devices: &[suhina_engine::PluginDevic
     suhina_model::device_at(&channel.devices, &found.path)
 }
 
+/// Whether `value` is the effective value the engine last sent for a mapped plug-in parameter,
+/// reported back by its editor rather than moved by hand.
+fn plugin_modulation_echo(
+    project: &Project,
+    devices: &[suhina_engine::PluginDevice],
+    monitor: &suhina_engine::MeterMonitor,
+    key: u64,
+    id: u32,
+    value: f64,
+    echo: Option<Echo>,
+) -> bool {
+    let Some(found) = devices.iter().find(|d| d.key == key) else { return false };
+    let Some(track) = found.track else { return false };
+    let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return false };
+    let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return false };
+    let Ok(param) = usize::try_from(id) else { return false };
+    let Some((effective, _)) = monitor.modulation_state(track, device.id, (1usize << 31) | param) else {
+        return false;
+    };
+    plugin_value_is_modulation_echo(project, devices, key, id, value, Some(effective), echo)
+}
+
+/// Whether `value` reported for plug-in parameter `id` of `key` matches the live modulated
+/// `effective` feedback (`monitor` already mapped to the parameter's own unit) within the
+/// parameter's rounding step.
+fn plugin_value_is_modulation_echo(
+    project: &Project,
+    devices: &[suhina_engine::PluginDevice],
+    key: u64,
+    id: u32,
+    value: f64,
+    effective: Option<f32>,
+    echo: Option<Echo>,
+) -> bool {
+    let Some(found) = devices.iter().find(|d| d.key == key) else { return false };
+    let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return false };
+    let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return false };
+    if !project.modulations.iter().any(|m| m.target == device.id && param_id(&m.param) == Some(id)) {
+        return false;
+    }
+    let Some(effective) = effective.map(f64::from) else { return false };
+    let step = match echo {
+        Some(Echo::Step(step)) if step.is_finite() && step > 0.0 => step,
+        _ => 0.0,
+    };
+    let tolerance = 1e-6f64.max(effective.abs().max(value.abs()) * 1e-4).max(step) + 1e-9;
+    (effective - value).abs() <= tolerance
+}
+
 /// Whether any of `edits` would turn a lane off ([`take_in_param_edits`]).
 fn turns_lanes_off(
     project: &Project,
@@ -3427,8 +3498,11 @@ pub(crate) fn set_automation(session: &mut Session, params: &Value) -> Result<Va
         return Err(format!("a lane holds at most {MAX_POINTS} points").into());
     }
     let track = track_or_main_id(&session.project, params)?;
+    let path = {
+        let channel = device_channel_read(session, params)?;
+        device_path(&channel.devices, params, "device")?
+    };
     let channel = device_channel(session, params)?;
-    let path = device_path(&channel.devices, params, "device")?;
     let [index] = path.as_slice() else {
         return Err("automation of devices inside a device group does not play yet".into());
     };

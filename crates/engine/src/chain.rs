@@ -37,6 +37,7 @@ use crate::automation::{DeviceLanes, MixLanes};
 use crate::plugin::{
     Delay, Followed, MAX_JOINED, OFFLINE_TIMEOUT, PluginProcessor, PluginSlot, Plugins, Sent, plugin_devices,
 };
+use crate::scope;
 use crate::sends::SendOut;
 use crate::sine::{self, SineTones};
 use crate::spectrum;
@@ -147,6 +148,10 @@ pub(crate) struct Chain {
     pub(crate) crossfade: LiveVolume,
     /// The lanes of its built-in devices' parameters.
     device_lanes: DeviceLanes,
+    /// Its LFO parameter modulation plan, read at the same frames as the lanes.
+    modulation: crate::modulation::Modulation,
+    /// Whether this block's modulation plan has been made.
+    modulated: bool,
     /// The lanes of the track's mixer, which scale `post` frame by frame (#395).
     pub(crate) mix: Option<MixLanes>,
     /// The index of the bus chain this chain's output goes into, or `None` for the output. Bus
@@ -219,6 +224,8 @@ pub(crate) struct Chain {
     /// every path that runs its devices (`advance`, the event overflow's flush and
     /// `complete`'s rest). `None` while there is no monitor — a source render, a test.
     pub(crate) spectrum: Option<std::sync::Arc<spectrum::Spectrum>>,
+    /// The meter monitor's LFO scope rings, installed beside the spectrum rings.
+    pub(crate) scope: Option<std::sync::Arc<scope::ScopeMonitor>>,
     /// When its first slots are the channel's clip hosts, the ARA plug-ins its clips play through
     /// (ADR 0033 › 2, #990, amendment: several ARA plug-ins on a track): what scales each host's
     /// output frame by frame, their sum, and the other clips' sound, added after them.
@@ -642,6 +649,9 @@ impl Chain {
         let mut latency = host_latency;
         for (index, (slot, &slot_latency)) in slots.iter_mut().zip(&latencies).enumerate() {
             let before = if index < hosts { 0 } else { latency };
+            if matches!(slot, DeviceSlot::Plugin(_)) {
+                device_lanes.add_time(index);
+            }
             set_song_delay(slot, before);
             device_lanes.delay_slot(index, before);
             if index >= hosts {
@@ -650,6 +660,14 @@ impl Chain {
         }
         let ara =
             (hosts > 0).then(|| AraHost::new(host_align, host_latency.min(cap) as usize, host_latency, host_layout));
+        let modulation = crate::modulation::Modulation::build(
+            project,
+            channel,
+            &mut slots,
+            &positions,
+            &mut device_lanes,
+            &plugins.param_info,
+        );
         (!slots.is_empty()).then(|| Self {
             ara,
             track,
@@ -678,6 +696,8 @@ impl Chain {
             post: (post.0 / CHAIN_INPUT_GAIN, post.1 / CHAIN_INPUT_GAIN),
             key_post: (post.0 / CHAIN_INPUT_GAIN, post.1 / CHAIN_INPUT_GAIN),
             device_lanes,
+            modulation,
+            modulated: false,
             mix: None,
             target: None,
             is_bus: false,
@@ -709,6 +729,7 @@ impl Chain {
             scale: None,
             mpe: mpe::MpeOut::default(),
             spectrum: None,
+            scope: None,
             built_volume: None,
             built_pan: None,
             pan: (LiveVolume::default(), LiveVolume::default()),
@@ -748,6 +769,8 @@ impl Chain {
             post: (1.0, 1.0),
             key_post: (1.0, 1.0),
             device_lanes: DeviceLanes::none(),
+            modulation: crate::modulation::Modulation::none(),
+            modulated: false,
             mix: None,
             target: None,
             is_bus: false,
@@ -780,6 +803,7 @@ impl Chain {
             scale: None,
             mpe: mpe::MpeOut::default(),
             spectrum: None,
+            scope: None,
             built_volume: None,
             built_pan: None,
             pan: (LiveVolume::default(), LiveVolume::default()),
@@ -990,6 +1014,8 @@ impl Chain {
             }
         }
         self.done = 0;
+        self.modulated = false;
+        self.device_lanes.clear_spans();
         for (frame, _) in &mut self.pending {
             *frame = 0;
         }
@@ -1037,15 +1063,24 @@ impl Chain {
         });
     }
 
-    /// Plans device automation at the time represented by each device's input audio. Call
-    /// after [`Chain::begin`], before any of the block runs or goes to a worker. Never allocates.
-    pub(crate) fn automate(&mut self, songs: &crate::plugin::SongHistory, frames: usize) {
+    /// Plans device automation and LFO modulation at the time represented by each device's
+    /// input audio. Call after [`Chain::begin`], before any of the block runs or goes to a
+    /// worker. Never allocates.
+    pub(crate) fn automate(&mut self, songs: &crate::plugin::SongHistory, frames: usize, context: &ProcessContext) {
         let frames = frames.min(MAX_BLOCK);
         let input = self.input_latency;
+        self.device_lanes.plan_delayed(songs, input, frames);
+        // Modulation is planned after native automation lanes and before the plug-in slots plan
+        // their events, so each slot sees both its base/lane values and this block's deltas.
+        {
+            let Self { modulation, device_lanes, slots, positions, sample_rate, .. } = self;
+            modulation.plan(device_lanes, slots, positions, context, frames, *sample_rate);
+            device_lanes.resolve_modulation();
+        }
+        self.modulated = true;
         self.visit_plugins_mut(&mut |slot| {
             slot.params.plan_delayed(songs, input.saturating_add(slot.song_delay), frames);
         });
-        self.device_lanes.plan_delayed(songs, input, frames);
         for slot in &mut self.slots {
             if let DeviceSlot::Group(group) = slot {
                 group.plan(songs, input, frames);
@@ -1077,6 +1112,10 @@ impl Chain {
         if self.waiting.is_some() {
             return true;
         }
+        if !self.modulated {
+            self.plan_modulation(context, frames);
+            self.modulated = true;
+        }
         self.put_frozen(frames);
         let to = frames.min(MAX_BLOCK);
         let capture = self.spectrum.as_deref().map(|spectrum| Capture {
@@ -1084,6 +1123,7 @@ impl Chain {
             spectrum,
             running: self.context.playing,
         });
+        let scope_capture = self.scope.as_deref().map(|scope| scope::Capture::new(scope, self.track));
         let Self {
             slots,
             buffer,
@@ -1119,6 +1159,9 @@ impl Chain {
                         capture.append_input(position, buffer, from, to);
                     }
                     run_device_keyed(device, *stage, buffer, run, pending, device_lanes, context, key);
+                    if let (Some(scope), Some(&position)) = (&scope_capture, positions.get(*stage)) {
+                        scope.take(position, device.as_mut());
+                    }
                     // The analyser hears the device's output, so its line shows what the
                     // device made of the sound (docs/spec/eq.md › The panel › The analyser).
                     // The watch is keyed by the device's position in the project, not its
@@ -1140,6 +1183,7 @@ impl Chain {
                         sample_rate: *sample_rate,
                         deadline: *deadline,
                         capture: capture.as_ref(),
+                        scope: scope_capture.as_ref(),
                     };
                     group.begin(buffer, pending, &span);
                     if group.is_waiting() {
@@ -1286,6 +1330,7 @@ impl Chain {
                 spectrum,
                 running: self.context.playing,
             });
+            let scope_capture = self.scope.as_deref().map(|scope| scope::Capture::new(scope, self.track));
             let span = crate::group::Span {
                 from,
                 to,
@@ -1293,6 +1338,7 @@ impl Chain {
                 sample_rate: self.sample_rate,
                 deadline: self.deadline,
                 capture: capture.as_ref(),
+                scope: scope_capture.as_ref(),
             };
             group.resume(&span);
             if group.is_waiting() {
@@ -1794,6 +1840,7 @@ impl Chain {
             spectrum,
             running: self.context.playing,
         });
+        let scope_capture = self.scope.as_deref().map(|scope| scope::Capture::new(scope, self.track));
         let Self {
             slots,
             buffer,
@@ -1824,6 +1871,9 @@ impl Chain {
                         capture.append_input(position, buffer, from, to);
                     }
                     run_device_keyed(device, index, buffer, run, pending, device_lanes, context, key);
+                    if let (Some(scope), Some(&position)) = (&scope_capture, positions.get(index)) {
+                        scope.take(position, device.as_mut());
+                    }
                     // The watch is keyed by the device's position in the project: `build`
                     // omits a disabled device, and a slot index would shift the row. `get`,
                     // not an index: a slot without a position skips its capture, and the
@@ -1835,7 +1885,17 @@ impl Chain {
                     index += 1;
                 }
                 DeviceSlot::Group(group) => {
-                    group.run(buffer, from, to, pending, context, *sample_rate, *deadline, capture.as_ref());
+                    group.run(
+                        buffer,
+                        from,
+                        to,
+                        pending,
+                        context,
+                        *sample_rate,
+                        *deadline,
+                        capture.as_ref(),
+                        scope_capture.as_ref(),
+                    );
                     index += 1;
                 }
                 DeviceSlot::MidiDevice(device) => {
@@ -1916,8 +1976,32 @@ impl Chain {
     /// Runs only the devices, leaving the mixer and compensation delay for playback.
     pub(crate) fn run_devices(&mut self, frames: usize, context: &ProcessContext) {
         self.context = *context;
+        if !self.modulated {
+            self.plan_modulation(context, frames);
+            self.modulated = true;
+        }
         self.put_frozen(frames);
         self.run(frames);
+    }
+
+    /// Plans this block's LFO modulation changes into the native lanes and target plug-in slots.
+    /// Never allocates.
+    fn plan_modulation(&mut self, context: &ProcessContext, frames: usize) {
+        let Self { modulation, device_lanes, slots, positions, sample_rate, .. } = self;
+        modulation.plan(device_lanes, slots, positions, context, frames, *sample_rate);
+        device_lanes.resolve_modulation();
+    }
+
+    /// Calls `visit` with each LFO-modulated target's device id, monitor parameter key, live
+    /// effective value in the parameter's own unit, normalized modulation delta and clamp state.
+    /// Never allocates.
+    pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8)) {
+        self.device_lanes.modulation_values(visit);
+        for slot in &self.slots {
+            if let DeviceSlot::Plugin(plugin) = slot {
+                plugin.params.modulation_values(visit);
+            }
+        }
     }
 
     /// Adds what the devices made of the block, through the latency compensation and at the
@@ -2018,17 +2102,31 @@ impl Chain {
         }
     }
 
+    /// Updates the range and polarity of the LFO mapping from source `source`'s `slot` without
+    /// rebuilding the chain. Never allocates.
+    pub(crate) fn set_mapping_range(&mut self, source: DeviceId, slot: u8, min: f64, max: f64, bipolar: bool) -> bool {
+        self.modulation.set_range(source, slot, min, max, bipolar)
+    }
+
     /// Sets parameter `param` of the device at `position` among the channel's devices, as a
     /// parameter message does (ADR 0005, amendment). Never allocates.
     /// For a plug-in, `param` is its parameter id, and the value goes at the start of the next
     /// block.
     pub(crate) fn set_param(&mut self, position: usize, param: usize, value: f64) {
         let Some(index) = self.positions.iter().position(|&p| p == position) else { return };
+        self.modulation.note_param_set(position, param, value);
+        // An LFO-modulated native parameter keeps its base in the modulation plan: the edit
+        // updates that base and the next resolved block sends base + delta. Writing the bare
+        // base to the device here would fight the LFO and snap back on the following modulation
+        // step. Plug-ins already carry their base in `SlotParams` the same way.
+        let modulated = self.device_lanes.set_base(index, param, value);
         match self.slots.get_mut(index) {
             Some(DeviceSlot::Device(device) | DeviceSlot::MidiDevice(device)) => {
-                device.set_param(param, value);
+                if !modulated {
+                    device.set_param(param, value);
+                }
                 if let Some(slot) = self.params.get_mut(index).and_then(|values| values.get_mut(param)) {
-                    *slot = device.param(param).unwrap_or(value);
+                    *slot = if modulated { value } else { device.param(param).unwrap_or(value) };
                 }
             }
             Some(DeviceSlot::Plugin(plugin)) => {
@@ -2062,8 +2160,9 @@ impl Chain {
         // The track's late render blocks are its own, whatever its devices (ADR 0038 › 3).
         self.missed_blocks = old.missed_blocks;
         // To a frozen track's file, from it, or on in it: no devices carry over, and the sound
-        // in the delays after them does.
+        // in the delays after them does. The modulation sources keep their running state too.
         if self.frozen.is_some() || old.frozen.is_some() {
+            self.modulation.adopt(&mut old.modulation);
             if let (Some(frozen), Some(old)) = (&mut self.frozen, &old.frozen) {
                 frozen.adopt(old);
             }
@@ -2087,6 +2186,7 @@ impl Chain {
         } else if !self.take_by_id(old) {
             return false;
         }
+        self.modulation.adopt(&mut old.modulation);
         self.held = old.held;
         // The notes other tracks hold here sound on in the devices taken over: a route that
         // changes with this edit ends them by key (`Renderer::midi_routes_changed`).

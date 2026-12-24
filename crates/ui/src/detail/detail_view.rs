@@ -1941,6 +1941,10 @@ fn device_panel(
             mapped: &device.mapped_dials,
             compact: true,
         }),
+        modulated: &device.modulated_params,
+        lfo_slots: &device.lfo_slots,
+        builtin: device.is_builtin.then_some(device.theme_id.as_str()),
+        expanded: false,
     };
     // The header's controls are the device's, not inside its header element.
     drop(header_el);

@@ -1127,11 +1127,12 @@ impl GroupSlot {
         sample_rate: f64,
         deadline: Option<Instant>,
         capture: Option<&crate::chain::Capture<'_>>,
+        scope: Option<&crate::scope::Capture<'_>>,
     ) {
         if to <= from {
             return;
         }
-        let run = Span { from, to, context, sample_rate, deadline, capture };
+        let run = Span { from, to, context, sample_rate, deadline, capture, scope };
         self.begin(buffer, pending, &run);
         loop {
             while self.is_waiting() {
@@ -1487,6 +1488,8 @@ pub(crate) struct Span<'a> {
     /// The spectrum rings' capture of the chain the group is in: a watched device inside it is
     /// appended as one on the top level is (docs/spec/eq.md › The analyser).
     pub(crate) capture: Option<&'a crate::chain::Capture<'a>>,
+    /// The scope rings' capture of the chain the group is in, for an LFO inside a branch.
+    pub(crate) scope: Option<&'a crate::scope::Capture<'a>>,
 }
 
 /// The most branches' plug-ins one wait watches; past them a branch is looked at in turn.
@@ -1519,7 +1522,7 @@ impl BranchRun {
     /// and [`BranchRun::collect`]. A plug-in still at a block it was late with is waited for
     /// like an answer (#506). Never allocates.
     fn advance(&mut self, midi_scratch: &mut Vec<(usize, NoteEvent)>, run: &Span<'_>) {
-        let &Span { from, to, context, sample_rate, deadline, capture } = run;
+        let &Span { from, to, context, sample_rate, deadline, capture, scope } = run;
         let Self { slots, buffer, lanes, events, span_events, at, out, caught_up, keys, .. } = self;
         while *at < slots.len() {
             // As in a top-level chain, notes stop at the branch's instrument.
@@ -1534,6 +1537,9 @@ impl BranchRun {
                         capture.append_input(key, buffer, from, to);
                     }
                     crate::chain::run_device(device, *at, buffer, from, to, events, lanes, context, sample_rate);
+                    if let (Some(scope), Some(key)) = (scope, key) {
+                        scope.take_key(key, device.as_mut());
+                    }
                     if let (Some(capture), Some(key)) = (capture, key) {
                         capture.append(key, buffer, from, to);
                         capture.respond(key, device.as_ref());

@@ -19,11 +19,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use suhina_model::{ChannelRole, Project, TrackId};
+use suhina_model::{ChannelRole, DeviceId, Project, TrackId};
 
 use crate::buses::gains_until;
 use crate::chain::{CHAIN_INPUT_GAIN, Chain, MAX_BLOCK};
 use crate::route;
+use crate::scope;
 use crate::spectrum;
 
 /// Tracks that are metered; a project's tracks after these have no meter.
@@ -41,6 +42,8 @@ const NO_TRACK: u32 = u32::MAX;
 /// Devices of one track, inside its groups too, whose live values reach their panels; the ones
 /// after these show none.
 pub const MAX_READOUT_DEVICES: usize = 8;
+/// Most LFO-modulated parameter values published per track (and for the main channel).
+pub const MAX_MODULATION_VALUES: usize = 64;
 /// Where a device's path starts ([`readout_step`]).
 pub(crate) const READOUT_PATH: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -86,6 +89,39 @@ struct DeviceReadouts {
     values: Readouts,
 }
 
+/// One LFO-modulated parameter's live feedback: its key (device id and parameter index), its
+/// effective value, and whether that value is clamped at the parameter's minimum or maximum.
+#[derive(Debug, Default)]
+struct ModulationEntry {
+    key: AtomicU64,
+    value: AtomicU32,
+    /// The normalized modulation delta the engine applied.
+    delta: AtomicU32,
+    clamped: AtomicU32,
+}
+
+/// The LFO-modulated values one track (or the main channel) publishes.
+#[derive(Debug)]
+struct ModulationEntries {
+    entries: [ModulationEntry; MAX_MODULATION_VALUES],
+    /// How many leading entries are current; zero clears the table in one store on a graph swap.
+    published: AtomicU32,
+}
+
+impl Default for ModulationEntries {
+    fn default() -> Self {
+        Self { entries: std::array::from_fn(|_| ModulationEntry::default()), published: AtomicU32::new(0) }
+    }
+}
+
+/// The key of one modulated target: device id in the high 32 bits and parameter key in the low
+/// 32 bits (a built-in parameter index, or a plug-in parameter id with bit 31 set), nonzero.
+fn modulation_key(device: DeviceId, param: usize) -> Option<u64> {
+    let param = u32::try_from(param).ok()?;
+    let key = (u64::from(device.0) << 32) | u64::from(param);
+    (key != 0).then_some(key)
+}
+
 #[derive(Debug, Default)]
 struct Row {
     track: AtomicU32,
@@ -95,6 +131,7 @@ struct Row {
     sample: std::sync::atomic::AtomicU64,
     voices: [AtomicU32; 32],
     readouts: [DeviceReadouts; MAX_READOUT_DEVICES],
+    modulations: ModulationEntries,
 }
 
 impl Row {
@@ -124,17 +161,26 @@ impl Row {
 #[derive(Debug)]
 pub struct MeterMonitor {
     main: Row,
+    main_modulations: ModulationEntries,
     tracks: Box<[Row]>,
     /// Shared with the graph's chains, which capture their watched devices' output into it on
     /// every path that runs them.
     pub(crate) spectrum: std::sync::Arc<spectrum::Spectrum>,
+    /// The scrolling LFO scope rings, written by the audio thread and read by the panels.
+    pub(crate) scope: std::sync::Arc<scope::ScopeMonitor>,
 }
 
 impl Default for MeterMonitor {
     fn default() -> Self {
         let tracks: Box<[Row]> =
             (0..MAX_METERED_TRACKS).map(|_| Row { track: AtomicU32::new(NO_TRACK), ..Row::default() }).collect();
-        Self { main: Row::default(), tracks, spectrum: std::sync::Arc::new(spectrum::Spectrum::new()) }
+        Self {
+            main: Row::default(),
+            main_modulations: ModulationEntries::default(),
+            tracks,
+            spectrum: std::sync::Arc::new(spectrum::Spectrum::new()),
+            scope: std::sync::Arc::new(scope::ScopeMonitor::new()),
+        }
     }
 }
 
@@ -169,6 +215,28 @@ impl MeterMonitor {
         Some(std::array::from_fn(|i| f32::from_bits(entry.values[i].load(Ordering::Relaxed))))
     }
 
+    /// The live effective value the LFO drives parameter `param` of the built-in device `device`
+    /// on `track` to, in the parameter's own unit, or `None` when it is not modulated or the
+    /// track has no monitor.
+    pub fn modulation_value(&self, track: TrackId, device: DeviceId, param: usize) -> Option<f32> {
+        self.modulation_state(track, device, param).map(|(value, _)| value)
+    }
+
+    /// The live effective value and clamp state (0 in bounds, 1 clamped at the minimum, 2
+    /// clamped at the maximum) of parameter `param` of `device` on `track`.
+    pub fn modulation_state(&self, track: TrackId, device: DeviceId, param: usize) -> Option<(f32, u8)> {
+        self.modulation_feedback(track, device, param).map(|(value, _, clamped)| (value, clamped))
+    }
+
+    /// The live effective value, normalized modulation delta and clamp state of parameter `param`
+    /// of `device` on `track`. Unlike the effective value, the delta is not clamped, so a UI
+    /// preview can move the base and re-clamp without guessing a truncated offset.
+    pub fn modulation_feedback(&self, track: TrackId, device: DeviceId, param: usize) -> Option<(f32, f32, u8)> {
+        let key = modulation_key(device, param)?;
+        let table = if track == TrackId::MAIN { &self.main_modulations } else { &self.row(track)?.modulations };
+        table.state(key)
+    }
+
     /// The main output's level.
     pub fn main(&self) -> Level {
         self.main.level()
@@ -178,6 +246,11 @@ impl MeterMonitor {
     /// (docs/spec/eq.md › The panel › The analyser).
     pub fn spectrum(&self) -> &spectrum::Spectrum {
         &self.spectrum
+    }
+
+    /// The scrolling LFO scope rings ([`scope::ScopeMonitor`]).
+    pub fn scope(&self) -> &scope::ScopeMonitor {
+        &self.scope
     }
 
     /// The level of `track`, or `None` when the engine plays no such track or it has no meter.
@@ -217,6 +290,39 @@ impl MeterMonitor {
     fn row(&self, track: TrackId) -> Option<&Row> {
         self.tracks.iter().find(|row| row.track.load(Ordering::Relaxed) == track.0)
     }
+}
+
+impl ModulationEntries {
+    fn state(&self, key: u64) -> Option<(f32, f32, u8)> {
+        let published = self.published.load(Ordering::Acquire) as usize;
+        let entries = self.entries.get(..published.min(MAX_MODULATION_VALUES))?;
+        entries.iter().find(|entry| entry.key.load(Ordering::Acquire) == key).map(|entry| {
+            let value = f32::from_bits(entry.value.load(Ordering::Relaxed));
+            let delta = f32::from_bits(entry.delta.load(Ordering::Relaxed));
+            let clamped = entry.clamped.load(Ordering::Relaxed).min(2) as u8;
+            (value, delta, clamped)
+        })
+    }
+
+    fn clear(&self) {
+        self.published.store(0, Ordering::Release);
+    }
+}
+
+/// Publishes a chain's LFO-modulated parameter values into `entries`, in mapping order. Never
+/// allocates.
+fn publish_modulations(entries: &ModulationEntries, chain: &Chain) {
+    let mut index = 0;
+    chain.modulation_values(&mut |device, param, value, delta, clamped| {
+        let Some(key) = modulation_key(device, param) else { return };
+        let Some(entry) = entries.entries.get(index) else { return };
+        entry.value.store(value.to_bits(), Ordering::Relaxed);
+        entry.delta.store(delta.to_bits(), Ordering::Relaxed);
+        entry.clamped.store(u32::from(clamped.min(2)), Ordering::Relaxed);
+        entry.key.store(key, Ordering::Release);
+        index += 1;
+    });
+    entries.published.store(u32::try_from(index).unwrap_or(u32::MAX), Ordering::Release);
 }
 
 /// The meter slot of `track`: its index among the project's tracks, or [`NO_METER`].
@@ -352,7 +458,11 @@ impl Levels {
     pub(crate) fn finish(&mut self, chains: &[Chain], frames: usize, writer: &mut MeterWriter) {
         let frames = frames.min(MAX_BLOCK);
         for (chain, slot) in chains.iter().zip(&self.chain_slots) {
+            if chain.track == TrackId::MAIN {
+                publish_modulations(&writer.monitor.main_modulations, chain);
+            }
             if let Some(row) = slot.and_then(|slot| writer.monitor.tracks.get(slot)) {
+                publish_modulations(&row.modulations, chain);
                 let heads = chain.sample_positions();
                 let positions = heads.as_ref().map_or([None; 32], |(_, positions)| *positions);
                 for (slot, value) in row.voices.iter().zip(positions) {
@@ -471,9 +581,11 @@ impl MeterWriter {
     /// the panels claim their rows again next frame. Never allocates.
     pub(crate) fn assign(&mut self, tracks: &[TrackId]) {
         self.monitor.spectrum.clear();
+        self.monitor.main_modulations.clear();
         for (slot, row) in self.monitor.tracks.iter().enumerate() {
             row.sample.store(0, Ordering::Relaxed);
             row.readouts.iter().for_each(|entry| entry.device.store(0, Ordering::Relaxed));
+            row.modulations.clear();
             let id = tracks.get(slot).map_or(NO_TRACK, |t| t.0);
             if row.track.load(Ordering::Relaxed) == id {
                 continue;
@@ -582,6 +694,30 @@ mod sample_position_tests {
         assert_eq!(writer.monitor.sample_position(TrackId(8), 2), None);
         writer.assign(&[TrackId(7)]);
         assert_eq!(writer.monitor.sample_position(TrackId(7), 2), None);
+    }
+
+    #[test]
+    fn modulation_values_belong_to_their_parameter_and_clear_on_graph_swap() {
+        let mut writer = MeterWriter::new(48000);
+        writer.assign(&[TrackId(7)]);
+        let row = writer.monitor.row(TrackId(7)).unwrap();
+        let key = modulation_key(DeviceId(4), 2).unwrap();
+        row.modulations.entries[0].value.store(1.5f32.to_bits(), Ordering::Relaxed);
+        row.modulations.entries[0].key.store(key, Ordering::Release);
+        row.modulations.published.store(1, Ordering::Release);
+        assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 2), Some(1.5));
+        assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 3), None);
+        assert_eq!(writer.monitor.modulation_value(TrackId(8), DeviceId(4), 2), None);
+        writer.assign(&[TrackId(7)]);
+        assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 2), None);
+        // The main channel has its own table.
+        let main_key = modulation_key(DeviceId(9), 1).unwrap();
+        writer.monitor.main_modulations.entries[0].value.store(0.25f32.to_bits(), Ordering::Relaxed);
+        writer.monitor.main_modulations.entries[0].key.store(main_key, Ordering::Release);
+        writer.monitor.main_modulations.published.store(1, Ordering::Release);
+        assert_eq!(writer.monitor.modulation_value(TrackId::MAIN, DeviceId(9), 1), Some(0.25));
+        writer.assign(&[TrackId(7)]);
+        assert_eq!(writer.monitor.modulation_value(TrackId::MAIN, DeviceId(9), 1), None);
     }
 
     #[test]

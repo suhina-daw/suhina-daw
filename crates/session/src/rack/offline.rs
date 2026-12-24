@@ -99,6 +99,7 @@ pub(crate) fn start_offline_without(
                 let list = started.control.params().ok();
                 if let Some(list) = &list {
                     offline.plugins.set_steps(found.key, super::steps(list));
+                    offline.plugins.set_param_info(found.key, super::param_info(list));
                 }
                 let unmatched = unmatched_parameters(started.imported, list.as_deref());
                 offline.notices.extend(unmatched_notice(&device.name, &unmatched));

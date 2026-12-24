@@ -245,3 +245,94 @@ fn clip_host_receives_saved_and_live_parameters_when_processing_alone() {
     let _ = blocks(&mut renderer, 2, 480);
     assert_eq!(seen.lock().unwrap().as_slice(), [(0, 74, 0.5), (960, 74, 1.0)]);
 }
+
+/// A modulated parameter closes a historical span at its boundary even when its effective value
+/// has not changed, so a VST3 plug-in does not ramp across the boundary.
+#[test]
+fn a_modulated_plugin_parameter_closes_a_historical_span_at_its_boundary() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    assert!(params.push_modulation(7, 0, 0.2));
+    assert!(params.push_modulation(7, 40, 0.4));
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    let position =
+        |position| crate::SongPosition { playing: true, position, tempo: 120.0, beat: 0.0, ..Default::default() };
+    songs.record(position(900), 64);
+    songs.record(position(0), 64);
+    params.plan_delayed(&songs, 32, 128);
+    let frames: Vec<usize> = params.block().iter().filter(|event| event.id == 7).map(|event| event.frame).collect();
+    assert!(frames.contains(&31), "closing point at the span boundary: {frames:?}");
+    assert!(frames.contains(&40), "delta change in the second span: {frames:?}");
+}
+
+/// A full modulation change list does not advance the parameter's current delta, so the next
+/// block retries the dropped change instead of losing it.
+#[test]
+fn a_full_modulation_change_list_keeps_the_previous_delta_for_a_retry() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    for frame in 0..64 {
+        assert!(params.push_modulation(7, frame, 0.1));
+    }
+    assert!(!params.push_modulation(7, 64, 0.9), "the reserved change list is full");
+    params.begin_modulation_block();
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() }, 64);
+    params.plan_delayed(&songs, 0, 64);
+    let first = params.block().iter().find(|event| event.id == 7).expect("modulated event");
+    assert!((first.value - 0.6).abs() < 1e-9, "the dropped 0.9 did not become the current delta: {}", first.value);
+}
+
+/// When many LFO mappings target one plug-in, the block's event budget is shared across them
+/// instead of the first ~16 mappings consuming every event and starving the rest.
+#[test]
+fn many_modulated_parameters_share_the_block_event_budget() {
+    const COUNT: u32 = 20;
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        unit: suhina_device_api::Unit::None,
+    };
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    for id in 1..=COUNT {
+        params.add_modulated(id, shape, 0.5, DeviceId(1));
+        for frame in (0..1024).step_by(32) {
+            assert!(params.push_modulation(id, frame, f64::from(id) * 0.01 + frame as f64 * 1e-4));
+        }
+    }
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(
+        crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() },
+        1024,
+    );
+    params.plan_delayed(&songs, 0, 1024);
+    let block = params.block();
+    assert!(block.len() <= crate::MAX_BLOCK_PARAMS);
+    for id in 1..=COUNT {
+        let frames: Vec<usize> = block.iter().filter(|e| e.id == id).map(|e| e.frame).collect();
+        assert!(frames.len() >= 20, "parameter {id} got too few events: {frames:?}");
+        assert!(frames.iter().any(|&frame| frame > 800), "parameter {id}'s events must span the block: {frames:?}");
+    }
+}

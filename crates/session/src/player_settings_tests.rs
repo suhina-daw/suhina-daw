@@ -237,3 +237,25 @@ fn returning_projects_use_the_current_process_render_pool() {
     }
     assert_eq!(projects.outputs_opened(), 3, "only the settings changes reopen the device");
 }
+
+/// Reconfiguring retained processors to a new sample rate keeps the parameter metadata that
+/// modulation graphs are built from, even when the parked renderer had not been rebuilt with it.
+#[test]
+fn a_sample_rate_change_keeps_plugin_parameter_metadata() {
+    let project = Project::default();
+    let audio = suhina_engine::AudioPool::new();
+    let assets = suhina_engine::DeviceAssets::default();
+    let mut player = Player::prepare(&project, &audio, &assets, 44_100).unwrap();
+    let params: suhina_engine::PluginParams =
+        [(9, Arc::from([suhina_engine::PluginParamInfo { id: 3, min: 0.0, max: 1.0, default: 0.25, value: 0.25 }]))]
+            .into();
+    let steps: suhina_engine::PluginSteps = [(9, Arc::from([3u32]))].into();
+    let controller = player.controller_mut();
+    controller.set_plugin_params(params.clone());
+    controller.set_plugin_steps(steps.clone());
+    let player = player.reconfigure_suspended(&project, &audio, &assets, 48_000).unwrap();
+    assert_eq!(player.sample_rate(), 48_000);
+    let (controller, _) = player.into_parts();
+    assert_eq!(controller.plugin_params(), &params, "a rate change keeps parameter shapes and bases");
+    assert_eq!(controller.plugin_steps(), &steps, "a rate change keeps stepped parameter ids");
+}

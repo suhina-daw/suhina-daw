@@ -426,3 +426,49 @@ fn a_failed_source_save_leaves_the_old_text() {
     assert_eq!(std::fs::read_to_string(&source).unwrap(), old, "the old source is kept");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// A mapped plug-in parameter reporting the LFO's effective value back is an echo, not a manual
+/// base edit: it must not overwrite the stored base or turn an automation lane off.
+#[test]
+fn a_mapped_plugin_echo_of_the_effective_value_is_ignored() {
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(suhina_model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "0".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let devices = suhina_engine::plugin_devices(&project);
+    let key = devices[0].key;
+    assert!(
+        super::plugin_value_is_modulation_echo(&project, &devices, key, 0, 0.75, Some(0.75), None),
+        "the exact effective value is the LFO's echo"
+    );
+    assert!(
+        super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            0.74,
+            Some(0.75),
+            Some(super::Echo::Step(0.01))
+        ),
+        "a stepped or rounded effective value within its step tolerance is an echo too"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(&project, &devices, key, 0, 0.25, Some(0.75), None),
+        "a different value is a manual edit"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(&project, &devices, key, 1, 0.75, Some(0.75), None),
+        "an unmapped parameter is never a modulation echo"
+    );
+}

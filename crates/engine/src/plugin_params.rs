@@ -23,9 +23,10 @@
 //!   opened, a restart) keeps the state it was given until then: opening a project changes
 //!   nothing in its plug-ins.
 
-use suhina_model::{Device, DeviceParam};
+use suhina_device_api::ParamShape;
+use suhina_model::{Device, DeviceId, DeviceParam};
 
-use crate::automation::{Envelope, Position};
+use crate::automation::{Envelope, Position, modulated_value};
 
 /// A parameter value for a plug-in at a frame of the block it goes with, in the plug-in's own
 /// range (a VST3 plug-in's normalized, a CLAP plug-in's plain): automation, or a value set.
@@ -49,12 +50,36 @@ const MAX_LANE_EVENTS: usize = 32;
 const MAX_QUEUED: usize = 256;
 /// Most lanes and set values a slot keeps (a project's numbers are not trusted).
 const MAX_LANES: usize = 256;
+/// Most LFO-modulated parameters one chain can map to a plug-in slot.
+const MAX_MODULATED: usize = crate::modulation::MAX_CHAIN_MODULATIONS;
 const MAX_BASE: usize = 4096;
 /// One automation lane, in arrangement frames.
 struct Lane {
     id: u32,
     envelope: Envelope,
 }
+
+/// One plug-in parameter driven by an LFO: its base value stays in the set values or its lane,
+/// while the normalized delta is added on top for the event sent to the plug-in.
+struct ModulatedParam {
+    id: u32,
+    device_id: DeviceId,
+    shape: ParamShape,
+    /// The base used when neither a set value nor a lane gives one.
+    fallback: f64,
+    /// The delta carried into this block from the previous one.
+    start_delta: f64,
+    /// The delta after the last change pushed into this block.
+    delta: f64,
+    /// This block's delta changes, in block frames, in frame order.
+    changes: Vec<(usize, f64)>,
+    /// The effective value last published for the panel.
+    live: f64,
+    clamped: u8,
+}
+
+/// Delta capacity per modulated parameter for one block (a change at every control step).
+const MAX_MOD_CHANGES: usize = 64;
 
 /// The parameter values a plug-in slot sends: what the project sets, what is set while it
 /// plays, and its automation lanes.
@@ -71,6 +96,8 @@ pub(crate) struct SlotParams {
     span: Vec<ParamEvent>,
     /// What the lanes sent while the transport was stopped.
     parked: Parked,
+    /// This plug-in's LFO-modulated parameters, in the order mapped.
+    modulated: Vec<ModulatedParam>,
 }
 
 /// What a slot's lanes sent while the transport was stopped (#1205).
@@ -141,6 +168,60 @@ impl SlotParams {
             block: Vec::with_capacity(MAX_BLOCK_PARAMS),
             span: Vec::with_capacity(MAX_BLOCK_PARAMS),
             parked: Parked::Fresh,
+            modulated: Vec::new(),
+        }
+    }
+
+    /// Marks parameter `id` as LFO-modulated, with its shape, base fallback and owning device for
+    /// the live monitor. Allocates: call off the audio thread.
+    pub(crate) fn add_modulated(&mut self, id: u32, shape: ParamShape, fallback: f64, device_id: DeviceId) {
+        if self.modulated.iter().any(|m| m.id == id) {
+            return;
+        }
+        let (live, clamped) = modulated_value(shape, fallback, 0.0);
+        self.modulated.push(ModulatedParam {
+            id,
+            device_id,
+            shape,
+            fallback,
+            start_delta: 0.0,
+            delta: 0.0,
+            changes: Vec::with_capacity(MAX_MOD_CHANGES),
+            live,
+            clamped,
+        });
+    }
+
+    /// Starts a new block of modulation changes for every modulated parameter: keeps the last
+    /// delta as this block's starting delta and clears the previous block's changes. Never
+    /// allocates.
+    pub(crate) fn begin_modulation_block(&mut self) {
+        for m in &mut self.modulated {
+            m.start_delta = m.delta;
+            m.changes.clear();
+        }
+    }
+
+    /// Pushes a normalized modulation delta change for parameter `id` at `frame` of the block.
+    /// Returns whether it was kept; when the reserved change list is full the previous delta stays
+    /// current so the caller retries instead of losing the change. Never allocates.
+    pub(crate) fn push_modulation(&mut self, id: u32, frame: usize, delta: f64) -> bool {
+        let Some(m) = self.modulated.iter_mut().find(|m| m.id == id) else { return false };
+        if m.changes.len() < m.changes.capacity().min(MAX_MOD_CHANGES) {
+            m.changes.push((frame, delta));
+            m.delta = delta;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Calls `visit` with each modulated parameter's device id, monitor key, live effective
+    /// value, normalized modulation delta and clamp state. The monitor key carries the plug-in
+    /// parameter id in the high bit.
+    pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8)) {
+        for m in &self.modulated {
+            visit(m.device_id, (1usize << 31) | m.id as usize, m.live as f32, m.delta as f32, m.clamped);
         }
     }
 
@@ -163,7 +244,13 @@ impl SlotParams {
         if all_sent {
             self.base_sent = self.base.len();
         }
-        if self.queued.len() < self.queued.capacity().min(MAX_QUEUED) || self.queued.iter().any(|(i, _)| *i == id) {
+        if is_modulated(&self.modulated, id) {
+            // Modulated set values are combined with the LFO delta and sent by the modulation
+            // plan; while stopped, the effective value still has to reach the plug-in once.
+            self.parked = Parked::Due;
+        } else if self.queued.len() < self.queued.capacity().min(MAX_QUEUED)
+            || self.queued.iter().any(|(i, _)| *i == id)
+        {
             set_in(&mut self.queued, id, value);
         }
     }
@@ -173,10 +260,25 @@ impl SlotParams {
     /// parameters whose lane is gone, go at the start of the next block. Never allocates.
     pub(crate) fn adopt(&mut self, fresh: &mut SlotParams) {
         let all_sent = self.base_sent >= self.base.len();
+        let mut modulated_changed = self.modulated.len() != fresh.modulated.len();
+        for (old, new) in self.modulated.iter().zip(&fresh.modulated) {
+            if old.id != new.id
+                || old.device_id != new.device_id
+                || old.shape != new.shape
+                || old.fallback != new.fallback
+            {
+                modulated_changed = true;
+                break;
+            }
+        }
         for &(id, value) in &fresh.base {
             let same = self.base.iter().any(|&(i, v)| i == id && v == value);
-            if !same && self.queued.len() < self.queued.capacity().min(MAX_QUEUED) {
-                set_in(&mut self.queued, id, value);
+            if !same {
+                if is_modulated(&fresh.modulated, id) {
+                    modulated_changed = true;
+                } else if self.queued.len() < self.queued.capacity().min(MAX_QUEUED) {
+                    set_in(&mut self.queued, id, value);
+                }
             }
         }
         // A parameter whose lane is gone goes back to its set value.
@@ -192,11 +294,27 @@ impl SlotParams {
         // A graph built again for another reason keeps the same lanes: they send nothing new.
         let same_lanes = self.lanes.len() == fresh.lanes.len()
             && self.lanes.iter().zip(&fresh.lanes).all(|(a, b)| a.id == b.id && a.envelope.same_line(&b.envelope));
+        // A parameter that is no longer modulated goes back to its base (or its lane, if it has
+        // one) at the start of the next block. Its stored base lives in `fresh.base`.
+        for old in &self.modulated {
+            if fresh.modulated.iter().any(|m| m.id == old.id) {
+                continue;
+            }
+            if fresh.lanes.iter().any(|l| l.id == old.id) {
+                self.parked = Parked::Due;
+            } else {
+                let value = fresh.base.iter().find(|(id, _)| *id == old.id).map_or(old.fallback, |(_, value)| *value);
+                if self.queued.len() < self.queued.capacity().min(MAX_QUEUED) {
+                    set_in(&mut self.queued, old.id, value);
+                }
+            }
+        }
         std::mem::swap(&mut self.base, &mut fresh.base);
         std::mem::swap(&mut self.lanes, &mut fresh.lanes);
+        std::mem::swap(&mut self.modulated, &mut fresh.modulated);
         self.base_sent = if all_sent { self.base.len() } else { self.base_sent.min(self.base.len()) };
         // Stopped, lanes that changed send their values at the playhead.
-        if !same_lanes {
+        if !same_lanes || modulated_changed {
             self.parked = Parked::Due;
         }
     }
@@ -218,8 +336,9 @@ impl SlotParams {
     /// Plans lanes at the time of the input audio, while set/manual values still go at the
     /// current block's start. History can split a block at a delayed transport transition.
     pub(crate) fn plan_delayed(&mut self, songs: &crate::plugin::SongHistory, delay: u32, frames: usize) {
-        if self.lanes.is_empty() {
-            // Most slots have no lanes. Send their set/manual values without walking history.
+        if self.lanes.is_empty() && self.modulated.is_empty() {
+            // Most slots have no lanes or modulation. Send their set/manual values without
+            // walking history.
             self.plan_spans(std::iter::empty());
             return;
         }
@@ -236,29 +355,52 @@ impl SlotParams {
     }
 
     fn plan_spans(&mut self, spans: impl Iterator<Item = crate::plugin::AutomationSpan> + Clone) {
-        let Self { base, base_sent, lanes, queued, block, parked: parked_state, .. } = self;
+        let Self { base, base_sent, lanes, queued, block, parked: parked_state, modulated, .. } = self;
         block.clear();
         let room = block.capacity().min(MAX_BLOCK_PARAMS);
+        let end = base.len().min(base_sent.saturating_add(BASE_PER_BLOCK));
         let mut push = |event: ParamEvent| {
             if block.len() < room {
                 block.push(event);
             }
         };
-        let end = base.len().min(base_sent.saturating_add(BASE_PER_BLOCK));
         for &(id, value) in base.get(*base_sent..end).unwrap_or_default() {
-            push(ParamEvent { frame: 0, id, value });
+            if !is_modulated(modulated, id) {
+                push(ParamEvent { frame: 0, id, value });
+            }
         }
         *base_sent = end.max(*base_sent);
         for (id, value) in queued.drain(..) {
-            push(ParamEvent { frame: 0, id, value });
+            if !is_modulated(modulated, id) {
+                push(ParamEvent { frame: 0, id, value });
+            }
         }
         let mut spans = spans.peekable();
+        let active_lanes = lanes.iter().filter(|lane| !is_modulated(modulated, lane.id)).count();
+        let participants = active_lanes + modulated.len();
+        let total_frames = spans.clone().map(|span| span.frames).sum::<usize>().max(1);
         let mut counted_state = *parked_state;
-        let mut starts_left = spans
+        let starts_total = spans
             .clone()
             .filter(|span| counted_state.starts(span.time, span.parked))
             .count()
-            .saturating_mul(lanes.len());
+            .saturating_mul(participants);
+        let mut starts_left = starts_total;
+        let available = room.saturating_sub(block.len());
+        let extra_budget = available.saturating_sub(starts_total.min(available));
+        let per_param_extra = extra_budget.checked_div(participants).unwrap_or(0);
+        // Intermediate events are shared fairly among the lanes and modulated parameters:
+        // without a per-parameter share, the first few parameters can fill the block's event
+        // list and starve every later parameter. Each parameter still gets its span-start
+        // events, which `starts_left` reserves above.
+        let mut extra_counts = [0usize; MAX_LANES + MAX_MODULATED];
+        let next_extra_at = |count: usize| -> f64 {
+            if per_param_extra == 0 {
+                f64::INFINITY
+            } else {
+                count as f64 * total_frames as f64 / per_param_extra as f64
+            }
+        };
         while let Some(span) = spans.next() {
             // VST3 joins parameter points with straight lines. Close a historical span
             // before the next one starts, even if its last value has not changed.
@@ -267,37 +409,165 @@ impl SlotParams {
             let frames = if span.advancing { span.frames } else { span.frames.min(1) };
             let fresh = *parked_state == Parked::Fresh;
             let starts = parked_state.starts(time, parked);
-            let mut push = |event: ParamEvent, start: bool| {
+            let mut push = |event: ParamEvent, start: bool| -> bool {
                 // Intermediate and closing points must not consume later spans' first
                 // values. Keep the existing cap even when required values alone exceed it.
                 if start {
                     starts_left = starts_left.saturating_sub(1);
                 }
                 let limit = if start { room } else { room.saturating_sub(starts_left) };
-                if block.len() < limit {
+                let pushed = block.len() < limit;
+                if pushed {
                     block.push(event);
                 }
+                pushed
             };
             match time {
                 Some(time) => {
-                    for lane in lanes.iter() {
+                    for (lane_index, lane) in lanes.iter().enumerate() {
+                        if is_modulated(modulated, lane.id) {
+                            continue;
+                        }
+                        let mut extras = extra_counts.get(lane_index).copied().unwrap_or(0);
                         lane_events(&lane.envelope, time, frames, boundary_end, |frame, value| {
-                            push(ParamEvent { frame: span.offset + frame, id: lane.id, value }, frame == 0)
+                            if frame == 0 {
+                                return push(ParamEvent { frame: span.offset, id: lane.id, value }, true);
+                            }
+                            if extras >= per_param_extra {
+                                return false;
+                            }
+                            let boundary = boundary_end == Some(frame);
+                            if !boundary && ((span.offset + frame) as f64) < next_extra_at(extras) {
+                                return false;
+                            }
+                            let pushed = push(ParamEvent { frame: span.offset + frame, id: lane.id, value }, false);
+                            if pushed {
+                                extras += 1;
+                            }
+                            pushed
                         });
+                        if let Some(count) = extra_counts.get_mut(lane_index) {
+                            *count = extras;
+                        }
+                    }
+                    // Modulated parameters: the base comes from the lane or the set value and
+                    // the LFO delta is added on top; the effective value is what reaches the
+                    // plug-in. A change arrives at the block's first frame, at automation
+                    // points and ramp steps, and wherever the delta changes.
+                    for (modulated_index, m) in modulated.iter_mut().enumerate() {
+                        let lane = lanes.iter().find(|lane| lane.id == m.id).map(|lane| &lane.envelope);
+                        let base_constant = base_value(base, m.fallback, m.id);
+                        let participant_index = lanes.len() + modulated_index;
+                        let mut extras = extra_counts.get(participant_index).copied().unwrap_or(0);
+                        let mut delta = m.start_delta;
+                        let mut change_index = 0usize;
+                        let mut next_point = lane.map_or(0, |envelope| envelope.first_after(time));
+                        let mut last_emitted = f64::NAN;
+                        let mut local = 0usize;
+                        while local < frames {
+                            let global = span.offset + local;
+                            let mut delta_here = false;
+                            while let Some(&(frame, value)) = m.changes.get(change_index) {
+                                if frame <= global {
+                                    delta = value;
+                                    if frame == global {
+                                        delta_here = true;
+                                    }
+                                    change_index += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            let mut candidate = local == 0 || delta_here;
+                            let absolute = time.saturating_add(local as u64);
+                            if let Some(envelope) = lane {
+                                if RAMP_STEP > 0 && local.is_multiple_of(RAMP_STEP) {
+                                    candidate = true;
+                                }
+                                while let Some(frame) = envelope.frame(next_point) {
+                                    if frame < absolute {
+                                        next_point += 1;
+                                    } else if frame == absolute {
+                                        candidate = true;
+                                        next_point += 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                            if Some(local) == boundary_end {
+                                candidate = true;
+                            }
+                            if candidate {
+                                let base_value = lane.map_or(base_constant, |envelope| envelope.value_at(absolute));
+                                let (effective, clamped) = modulated_value(m.shape, base_value, delta);
+                                m.live = effective;
+                                m.clamped = clamped;
+                                let start = local == 0;
+                                let boundary = Some(local) == boundary_end;
+                                if start || boundary || effective != last_emitted {
+                                    let allowed = if start {
+                                        true
+                                    } else {
+                                        extras < per_param_extra && (boundary || global as f64 >= next_extra_at(extras))
+                                    };
+                                    if allowed && push(ParamEvent { frame: global, id: m.id, value: effective }, start)
+                                    {
+                                        last_emitted = effective;
+                                        if !start {
+                                            extras += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            local += 1;
+                        }
+                        if let Some(count) = extra_counts.get_mut(participant_index) {
+                            *count = extras;
+                        }
                     }
                 }
                 // Stopped: each lane's value where the transport stands, once, so the plug-in and
                 // its editor show what plays there (#1205); a processor that just started keeps its
-                // state until the transport moves.
+                // state until the transport moves. A modulated parameter follows its base and the
+                // stopped LFO display at once, including over a loaded state.
                 None => {
                     if !fresh && (starts || boundary_end.is_some()) {
                         for lane in lanes.iter() {
+                            if is_modulated(modulated, lane.id) {
+                                continue;
+                            }
                             let value = lane.envelope.value_at(parked);
                             if starts {
                                 push(ParamEvent { frame: span.offset, id: lane.id, value }, true);
                             }
                             if let Some(frame) = boundary_end.filter(|&frame| frame > 0 || !starts) {
                                 push(ParamEvent { frame: span.offset + frame, id: lane.id, value }, false);
+                            }
+                        }
+                    }
+                    for m in modulated.iter_mut() {
+                        let lane = lanes.iter().find(|lane| lane.id == m.id).map(|lane| &lane.envelope);
+                        let base_constant = base_value(base, m.fallback, m.id);
+                        let base_at_parked = lane.map_or(base_constant, |envelope| envelope.value_at(parked));
+                        let mut delta = m.start_delta;
+                        for &(frame, value) in &m.changes {
+                            if frame <= span.offset {
+                                delta = value;
+                            }
+                        }
+                        let (effective, clamped) = modulated_value(m.shape, base_at_parked, delta);
+                        m.live = effective;
+                        m.clamped = clamped;
+                        let changed =
+                            m.changes.iter().any(|&(frame, _)| frame >= span.offset && frame < span.offset + frames);
+                        let send_start = starts || fresh;
+                        if fresh || starts || boundary_end.is_some() || changed {
+                            if send_start || changed {
+                                push(ParamEvent { frame: span.offset, id: m.id, value: effective }, starts);
+                            }
+                            if let Some(frame) = boundary_end.filter(|&frame| frame > 0 || !send_start) {
+                                push(ParamEvent { frame: span.offset + frame, id: m.id, value: effective }, false);
                             }
                         }
                     }
@@ -333,6 +603,16 @@ impl SlotParams {
     }
 }
 
+/// Whether parameter `id` is LFO-modulated in this slot.
+fn is_modulated(modulated: &[ModulatedParam], id: u32) -> bool {
+    modulated.iter().any(|m| m.id == id)
+}
+
+/// The set value of parameter `id`, or `fallback` when the project has none.
+fn base_value(base: &[(u32, f64)], fallback: f64, id: u32) -> f64 {
+    base.iter().find(|(i, _)| *i == id).map_or(fallback, |(_, value)| *value)
+}
+
 /// Sets `id` to `value` in `list`, within its capacity.
 fn set_in(list: &mut Vec<(u32, f64)>, id: u32, value: f64) {
     if let Some(entry) = list.iter_mut().find(|(i, _)| *i == id) {
@@ -358,12 +638,11 @@ fn lane_events(
     time: u64,
     frames: usize,
     boundary_end: Option<usize>,
-    mut emit: impl FnMut(usize, f64),
+    mut emit: impl FnMut(usize, f64) -> bool,
 ) {
     let first = envelope.value_at(time);
-    emit(0, first);
+    let mut sent = usize::from(emit(0, first));
     let mut last = first;
-    let mut sent = 1;
     let mut last_frame = 0;
     let mut grid = RAMP_STEP;
     let mut next_point = envelope.first_after(time);
@@ -382,15 +661,16 @@ fn lane_events(
         }
         let value = envelope.value_at(time.saturating_add(frame as u64));
         if value != last {
-            emit(frame, value);
-            last_frame = frame;
+            if emit(frame, value) {
+                last_frame = frame;
+                sent += 1;
+            }
             last = value;
-            sent += 1;
         }
     }
     if let Some(frame) = boundary_end.filter(|&frame| frame > last_frame) {
         let at = time.saturating_add(frame.min(frames.saturating_sub(1)) as u64);
-        emit(frame, envelope.value_at(at));
+        let _ = emit(frame, envelope.value_at(at));
     }
 }
 

@@ -1223,3 +1223,88 @@ fn a_strip_without_a_display_drags_lower_than_the_eqs_least() {
     let after = harness.get_by_label("Close expanded panel").rect();
     assert!(after.top() - opened.top() > 100.0, "dragged down from {opened:?} to {after:?}");
 }
+
+/// The LFO panel's graph moves while the real engine renders and the window shows it.
+#[test]
+fn the_lfo_graph_moves_in_the_window_while_the_engine_plays() {
+    let mut project = demo_project();
+    project.channels[0].devices = vec![device("Subtractive"), device("LFO")];
+    let mut renderer =
+        suhina_engine::Renderer::stopped(&project, &suhina_engine::AudioPool::new(), 48_000, suhina_session::devices())
+            .unwrap();
+    let monitor = renderer.meter_monitor().clone();
+    let mut session = Session::new(project);
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size((1900.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    theme::install(&harness.ctx);
+    harness.run();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    // The Subtractive panel has an LFO scope of its own; the LFO device's graph is the larger one.
+    let scope = harness
+        .query_all_by_label("LFO waveform")
+        .map(|node| node.rect())
+        .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+        .expect("the LFO device's panel is shown");
+    assert!(scope.width() > 100.0 && scope.height() > 60.0, "the LFO graph is drawn: {scope:?}");
+    harness.get_by_label("Play").click();
+    harness.run_steps(2);
+    let trace = |harness: &Harness<'static, App>, scope: egui::Rect| -> Vec<egui::Pos2> {
+        let mut points = Vec::new();
+        fn walk(shape: &egui::Shape, scope: egui::Rect, points: &mut Vec<egui::Pos2>) {
+            match shape {
+                egui::Shape::Path(path)
+                    if path.points.len() > 4 && path.points.iter().all(|p| scope.expand(2.0).contains(*p)) =>
+                {
+                    points.extend_from_slice(&path.points);
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, scope, points)),
+                _ => {}
+            }
+        }
+        for clipped in &harness.output().shapes {
+            walk(&clipped.shape, scope, &mut points);
+        }
+        points
+    };
+    let mut block = vec![0.0f32; 480 * 2];
+    let mut traces = Vec::new();
+    for _ in 0..4 {
+        for _ in 0..40 {
+            renderer.process(&mut block);
+        }
+        let readouts = monitor.readouts(TrackId(1), &[1]).expect("the engine published the LFO's readouts");
+        assert_eq!(readouts[6], 1.0, "the LFO reports playing");
+        harness.step();
+        traces.push(trace(&harness, scope));
+    }
+    assert!(traces.iter().all(|trace| trace.len() > 8), "the graph is drawn every frame");
+    assert!(traces.windows(2).any(|w| w[0] != w[1]), "the graph moves while the engine plays");
+    // The expanded panel's graph has live readouts too. The playing panel keeps asking for
+    // frames, so step rather than run to settle.
+    harness.get_by_label("Expand LFO").click();
+    harness.run_steps(4);
+    let expanded = harness
+        .query_all_by_label("LFO waveform")
+        .map(|node| node.rect())
+        .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+        .expect("the expanded LFO graph is drawn");
+    assert!(expanded.width() > 200.0 && expanded.height() > 100.0, "the expanded graph: {expanded:?}");
+    let mut expanded_traces = Vec::new();
+    for _ in 0..3 {
+        for _ in 0..40 {
+            renderer.process(&mut block);
+        }
+        harness.step();
+        expanded_traces.push(trace(&harness, expanded));
+    }
+    assert!(expanded_traces.windows(2).any(|w| w[0] != w[1]), "the expanded graph moves while the engine plays");
+}

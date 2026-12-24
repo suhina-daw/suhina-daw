@@ -71,6 +71,7 @@ pub use lane_layout::{LaneGroup, LaneLayout, LaneRef, MAX_GROUP_NAME, MAX_LAYOUT
 
 mod launch;
 mod mapping;
+mod modulation;
 mod overlap;
 mod roll;
 mod scale;
@@ -78,6 +79,7 @@ mod shared;
 mod swing;
 pub use launch::{LaunchMode, LaunchQuantization, LaunchSettings};
 pub use mapping::{ControllerMapping, KEY_NAME_MAX, MAX_MAPPINGS, MappingSource, MappingTarget};
+pub use modulation::{MAX_LFO_MAPPINGS, MAX_MODULATIONS, ModulationMapping};
 pub use overlap::{AudioOverlap, AudioOverlaps, MAX_AUDIO_OVERLAPS, OverlapClip, TOUCH_TOLERANCE};
 pub use roll::{RollFor, RollPlace, note_roll, played_velocity};
 pub use scale::{ROOT_NAMES, Scale, ScaleMode};
@@ -130,6 +132,10 @@ pub struct Project {
     /// controller mappings). A mapping whose track is gone stays, unused, so an undo brings it back
     /// working; deleting a scene removes the mappings on it, and undo restores them.
     pub controller_mappings: Vec<ControllerMapping>,
+    /// The project's LFO modulation mappings: each LFO device's slots driving parameters of
+    /// built-in, `.sd` or hosted plug-in devices on the same channel (`docs/spec/lfo.md`). A
+    /// mapping whose devices are gone is dropped by the session after an edit.
+    pub modulations: Vec<ModulationMapping>,
     /// How each channel's automation lanes are laid out in the Arrangement view: the lanes
     /// mounted under its track's top lane and their groups (#1322). A channel with none shows
     /// the lanes that have points; a layout of a channel that is gone stays, unused, so an undo
@@ -1856,6 +1862,13 @@ pub enum ValidationError {
     DuplicateMapping(String),
     /// The project has more than [`MAX_MAPPINGS`] controller mappings.
     TooManyMappings(usize),
+    /// Modulation mapping `index` has an invalid range, slot, parameter or device pair, or a
+    /// duplicate slot or target.
+    BadModulation {
+        index: usize,
+    },
+    /// The project has more than [`MAX_MODULATIONS`] modulation mappings.
+    TooManyModulations(usize),
     DuplicateDevice(DeviceId),
     /// Objects of two kinds (a clip, a lane, a scene) have this id; the kinds share one counter,
     /// so a value names at most one object.
@@ -1987,6 +2000,12 @@ impl fmt::Display for ValidationError {
             Self::DuplicateScene(id) => write!(f, "scene id {id} is used twice"),
             Self::DuplicateMapping(source) => write!(f, "{source} is mapped twice"),
             Self::TooManyMappings(n) => write!(f, "the project has {n} mappings, at most {MAX_MAPPINGS} are kept"),
+            Self::BadModulation { index } => {
+                write!(f, "modulation mapping {index} is invalid or repeats a slot or target")
+            }
+            Self::TooManyModulations(n) => {
+                write!(f, "the project has {n} modulation mappings, at most {MAX_MODULATIONS} are kept")
+            }
             Self::DuplicateDevice(id) => write!(f, "device id {id} is used twice"),
             Self::SharedId(id) => write!(f, "object id {id} is used by a clip, a lane or a scene at once"),
             Self::IdAhead(id) => write!(f, "object id {id} is not below the project's next id"),
@@ -2186,6 +2205,7 @@ impl Project {
                 errors.push(ValidationError::DuplicateMapping(m.source.name()));
             }
         }
+        errors.extend(modulation::validate_modulations(self));
         let device_ids = self.all_devices().map(|d| d.id).filter(|id| id.is_some());
         let device_ids = unique(device_ids, ValidationError::DuplicateDevice, &mut errors);
         // The kinds the file holds share one counter, so a value names at most one object of any

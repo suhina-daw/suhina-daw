@@ -70,6 +70,7 @@ mod mapping;
 mod meters;
 mod metronome_sounds;
 mod midi;
+mod modulation;
 mod mpe_config;
 mod named;
 mod note_expression;
@@ -381,6 +382,17 @@ pub struct ParamEdit {
     /// The parameter's index in the device's info.
     pub param: usize,
     pub value: f64,
+}
+
+/// A range/polarity change for one LFO mapping, for the playing engine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MappingEdit {
+    pub(crate) track: suhina_model::TrackId,
+    pub(crate) source: suhina_model::DeviceId,
+    pub(crate) slot: u8,
+    pub(crate) min: f64,
+    pub(crate) max: f64,
+    pub(crate) bipolar: bool,
 }
 
 /// A DAWproject copy prepared on the session's thread, ready to be packaged on a worker
@@ -1681,19 +1693,63 @@ impl Session {
     /// `None` for devices that are not plug-ins or while the project does not play.
     pub fn plugin_report(&mut self, track: suhina_model::TrackId, device: usize) -> Option<PluginReport> {
         let key = plugin_key_at(&self.project, track, device)?;
-        self.plugins.report(key)
+        let mut report = self.plugins.report(key)?;
+        self.adjust_modulated_report(key, &mut report);
+        Some(report)
     }
 
     /// The report of the plug-in device with key `key` ([`suhina_engine::plugin_key`]), such as
     /// the one the engine names as missing the most blocks.
     pub fn plugin_report_by_key(&mut self, key: u64) -> Option<PluginReport> {
-        self.plugins.report(key)
+        let mut report = self.plugins.report(key)?;
+        self.adjust_modulated_report(key, &mut report);
+        Some(report)
     }
 
     /// The report of the plug-in device at `path` on `track`, inside device groups too.
     pub fn plugin_report_at(&mut self, track: suhina_model::TrackId, path: &[usize]) -> Option<PluginReport> {
         let key = plugin_key_at_path(&self.project, track, path)?;
-        self.plugins.report(key)
+        let mut report = self.plugins.report(key)?;
+        self.adjust_modulated_report(key, &mut report);
+        Some(report)
+    }
+
+    /// Reports a mapped plug-in parameter at its stable base value while its live listed value is
+    /// the modulated effective value, when the project stores no base of its own.
+    fn adjust_modulated_report(&self, key: u64, report: &mut PluginReport) {
+        let Some(found) = suhina_engine::plugin_devices(&self.project).into_iter().find(|d| d.key == key) else {
+            return;
+        };
+        let Some(channel) = self.project.channels.iter().find(|c| c.id == found.channel) else { return };
+        let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return };
+        let mapped: Vec<u32> = self
+            .project
+            .modulations
+            .iter()
+            .filter(|m| m.target == device.id)
+            .filter_map(|m| suhina_engine::param_id(&m.param))
+            .filter(|id| !device.params.iter().any(|p| suhina_engine::param_id(&p.id) == Some(*id)))
+            .collect();
+        if mapped.is_empty() {
+            return;
+        }
+        let Some(params) = report.params.as_ref() else { return };
+        let mut list = params.to_vec();
+        let mut changed = false;
+        for param in &mut list {
+            if mapped.contains(&param.id)
+                && let Some(base) = self.plugins.param_base(key, param.id)
+                && base.is_finite()
+                && param.value != base
+            {
+                param.value = base;
+                param.text.clear();
+                changed = true;
+            }
+        }
+        if changed {
+            report.params = Some(list.into());
+        }
     }
 
     /// Sets parameter `id` of the hosted plug-in at `device` on `track`'s chain to `value` for

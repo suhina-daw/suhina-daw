@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rtrb::{Consumer, Producer, RingBuffer};
-use suhina_model::{Project, TrackId};
+use suhina_model::{DeviceId, Project, TrackId};
 
 use crate::ahead::StretchThread;
 use crate::audio::AudioPool;
@@ -47,6 +47,10 @@ const QUEUE: usize = 16;
 const PARAM_QUEUE: usize = 1024;
 /// Parameter messages the audio thread remembers, to apply again to a graph built before them.
 const RECENT_PARAMS: usize = 256;
+/// LFO mapping range messages that can wait for the audio thread.
+const MAPPING_QUEUE: usize = 1024;
+/// Mapping messages the audio thread remembers, to apply again to a graph built before them.
+const RECENT_MAPPINGS: usize = 256;
 /// Plug-in processors that can wait in either direction, and wait for their slot.
 const PLUGIN_QUEUE: usize = 64;
 
@@ -61,6 +65,19 @@ pub(crate) struct ParamChange {
     device: usize,
     param: usize,
     value: f64,
+}
+
+/// A new range and polarity for one LFO mapping, applied without rebuilding the graph.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MappingChange {
+    seq: u64,
+    track: TrackId,
+    source: DeviceId,
+    /// The LFO's mapping slot, 1 to 8.
+    slot: u8,
+    min: f64,
+    max: f64,
+    bipolar: bool,
 }
 
 /// A clip's new gain envelope, sent as a message (`Controller::set_clip_envelope`): the clip by
@@ -84,6 +101,8 @@ pub(crate) struct Swap {
     param_seq: u64,
     /// The last envelope message the graph's project already holds.
     envelope_seq: u64,
+    /// The last mapping range message the graph's project already holds.
+    mapping_seq: u64,
     /// The arrangement frame the graph's stretch voices were moved to for `at`, or `None` if the
     /// transport was stopped (they are at the start).
     arrangement: Option<u64>,
@@ -104,6 +123,10 @@ pub(crate) struct SwapState {
     /// The last parameter messages, oldest overwritten first.
     recent: Vec<ParamChange>,
     recent_next: usize,
+    mappings: Option<Consumer<MappingChange>>,
+    /// The last mapping range messages, oldest overwritten first.
+    recent_mappings: Vec<MappingChange>,
+    recent_mapping_next: usize,
     plugins: Option<Consumer<(u64, Processor)>>,
     retired_plugins: Option<Producer<Processor>>,
     /// Processors whose slot no graph has had yet; allocated with room for `PLUGIN_QUEUE`.
@@ -134,9 +157,12 @@ pub(crate) struct Updater {
     stretch: Option<StretchThread>,
     params: Producer<ParamChange>,
     param_seq: u64,
+    mappings: Producer<MappingChange>,
+    mapping_seq: u64,
     /// What is known about the project's plug-in devices; every graph is built with it.
     plugin_info: HashMap<u64, PluginSlotInfo>,
     plugin_steps: crate::PluginSteps,
+    plugin_params: crate::PluginParams,
     plugins: Producer<(u64, Processor)>,
     retired_plugins: Consumer<Processor>,
     /// The tempo map of the last graph sent, which plays once the swaps before it are done.
@@ -189,6 +215,7 @@ impl Renderer {
         }
         self.receive_plugins();
         self.receive_params();
+        self.receive_mappings();
         self.suspend_project();
         controller.collect();
     }
@@ -198,6 +225,7 @@ impl Renderer {
         let (swaps, incoming) = RingBuffer::new(QUEUE);
         let (retired_producer, retired) = RingBuffer::new(QUEUE);
         let (params, param_consumer) = RingBuffer::new(PARAM_QUEUE);
+        let (mappings, mapping_consumer) = RingBuffer::new(MAPPING_QUEUE);
         let (plugins, plugin_consumer) = RingBuffer::new(PLUGIN_QUEUE);
         let (retired_plugins_producer, retired_plugins) = RingBuffer::new(PLUGIN_QUEUE);
         let (envelopes, envelope_consumer) = RingBuffer::new(ENVELOPE_QUEUE);
@@ -209,6 +237,9 @@ impl Renderer {
         self.swap.params = Some(param_consumer);
         self.swap.recent = Vec::with_capacity(RECENT_PARAMS);
         self.swap.recent_next = 0;
+        self.swap.mappings = Some(mapping_consumer);
+        self.swap.recent_mappings = Vec::with_capacity(RECENT_MAPPINGS);
+        self.swap.recent_mapping_next = 0;
         self.swap.plugins = Some(plugin_consumer);
         self.swap.retired_plugins = Some(retired_plugins_producer);
         self.swap.parked = Vec::with_capacity(PLUGIN_QUEUE);
@@ -223,8 +254,11 @@ impl Renderer {
             stretch: None,
             params,
             param_seq: 0,
+            mappings,
+            mapping_seq: 0,
             plugin_info: self.plugin_info.clone(),
             plugin_steps: self.plugin_steps.clone(),
+            plugin_params: self.plugin_params.clone(),
             plugins,
             retired_plugins,
             tempo: Arc::clone(&self.graph.tempo),
@@ -370,6 +404,22 @@ impl Renderer {
         }
     }
 
+    /// Applies the LFO mapping range messages that have arrived. Never allocates: the list of
+    /// recent messages was allocated with its full capacity.
+    pub(crate) fn receive_mappings(&mut self) {
+        let Some(consumer) = self.swap.mappings.as_mut() else { return };
+        while let Ok(change) = consumer.pop() {
+            apply_mapping(&mut self.graph, change);
+            let recent = &mut self.swap.recent_mappings;
+            if recent.len() < RECENT_MAPPINGS {
+                recent.push(change);
+            } else if let Some(slot) = recent.get_mut(self.swap.recent_mapping_next) {
+                *slot = change;
+            }
+            self.swap.recent_mapping_next = (self.swap.recent_mapping_next + 1) % RECENT_MAPPINGS;
+        }
+    }
+
     /// After an edit while playing, the arrangement notes that sound follow the new graph
     /// (#916): one whose note is gone (deleted, or its clip deleted or moved away) is released,
     /// one still there ends where its note now ends. Arranged time `time`. Never allocates.
@@ -423,6 +473,7 @@ impl Renderer {
         let old_time = self.time();
         let param_seq = swap.param_seq;
         let envelope_seq = swap.envelope_seq;
+        let mapping_seq = swap.mapping_seq;
         let mut old = std::mem::replace(&mut self.graph, swap.graph);
         // The new chains hear the implicit tones as the old did (#1384).
         for chain in &mut self.graph.chains {
@@ -492,6 +543,7 @@ impl Renderer {
         // (docs/spec/eq.md › The panel › The analyser).
         for chain in &mut self.graph.chains {
             chain.spectrum = Some(Arc::clone(&self.meters.monitor.spectrum));
+            chain.scope = Some(Arc::clone(&self.meters.monitor.scope));
         }
         // Parameter messages newer than the new graph's project apply to it again, in order.
         let mut newer = [usize::MAX; RECENT_PARAMS];
@@ -509,6 +561,24 @@ impl Renderer {
         for &i in order.iter() {
             if let Some(&change) = self.swap.recent.get(i) {
                 apply_param(&mut self.graph, change);
+            }
+        }
+        // Mapping range messages newer than the new graph's project apply to it again, in order.
+        let mut newer = [usize::MAX; RECENT_MAPPINGS];
+        let mut count = 0;
+        for (index, change) in self.swap.recent_mappings.iter().enumerate() {
+            if change.seq > mapping_seq
+                && let Some(slot) = newer.get_mut(count)
+            {
+                *slot = index;
+                count += 1;
+            }
+        }
+        let order = newer.get_mut(..count).unwrap_or_default();
+        order.sort_unstable_by_key(|&i| self.swap.recent_mappings.get(i).map_or(0, |c| c.seq));
+        for &i in order.iter() {
+            if let Some(&change) = self.swap.recent_mappings.get(i) {
+                apply_mapping(&mut self.graph, change);
             }
         }
         // Sounding voices follow their track: its mix (volume, pan, mute) and its chain in the
@@ -800,6 +870,13 @@ fn live_sends(chains: &[crate::chain::Chain]) -> Vec<(TrackId, TrackId)> {
     chains.iter().flat_map(|c| c.live_sends().map(move |target| (c.track, target))).collect()
 }
 
+/// Applies one LFO mapping range message to the matching chain without a graph rebuild.
+fn apply_mapping(graph: &mut Graph, change: MappingChange) {
+    if let Some(chain) = graph.chains.iter_mut().find(|chain| chain.track == change.track) {
+        chain.set_mapping_range(change.source, change.slot, change.min, change.max, change.bipolar);
+    }
+}
+
 fn apply_param(graph: &mut Graph, change: ParamChange) {
     // The crossfader scales every chain that carries an assign of its own.
     if change.device == crate::MIXER_CROSSFADE {
@@ -868,6 +945,7 @@ impl Controller {
         let mut plugins = Plugins {
             info: updater.plugin_info.clone(),
             steps: updater.plugin_steps.clone(),
+            param_info: updater.plugin_params.clone(),
             processors: HashMap::new(),
             carried: false,
         };
@@ -936,6 +1014,7 @@ impl Controller {
                 arrangement,
                 param_seq: updater.param_seq,
                 envelope_seq: updater.envelope_seq,
+                mapping_seq: updater.mapping_seq,
                 scenes,
             })
             .map_err(|_| crate::ControlError::Full("edits"))
@@ -977,6 +1056,29 @@ impl Controller {
         Ok(())
     }
 
+    /// Sets the range and polarity of one LFO mapping on `track` from `source`'s `slot` from the
+    /// start of the next audio block, without building a new graph. The project should hold the
+    /// new values already, so the next graph built from it keeps them. Fails if the message queue
+    /// is full.
+    pub fn set_mapping_range(
+        &mut self,
+        track: TrackId,
+        source: DeviceId,
+        slot: u8,
+        min: f64,
+        max: f64,
+        bipolar: bool,
+    ) -> Result<(), crate::ControlError> {
+        let updater = &mut self.updater;
+        let seq = updater.mapping_seq + 1;
+        updater
+            .mappings
+            .push(MappingChange { seq, track, source, slot, min, max, bipolar })
+            .map_err(|_| crate::ControlError::Full("mapping range changes"))?;
+        updater.mapping_seq = seq;
+        Ok(())
+    }
+
     /// Puts `clip`'s gain envelope, the clip at index `index` on arrangement lane `lane`, in place
     /// on what plays from the next audio block, without building a new graph: an envelope is not
     /// how a clip is read or stretched, and a new graph for each frame of a drag handed every
@@ -1014,9 +1116,25 @@ impl Controller {
         self.updater.plugin_steps = steps;
     }
 
+    /// Tells the graphs built from now on the shapes and listed values of each plug-in device's
+    /// parameters ([`Plugins::param_info`]). Takes effect with the next [`Controller::update`].
+    pub fn set_plugin_params(&mut self, params: crate::PluginParams) {
+        self.updater.plugin_params = params;
+    }
+
     /// What the graphs are built with about plug-in devices.
     pub fn plugin_info(&self) -> &HashMap<u64, PluginSlotInfo> {
         &self.updater.plugin_info
+    }
+
+    /// The step-held parameters the graphs are built with.
+    pub fn plugin_steps(&self) -> &crate::PluginSteps {
+        &self.updater.plugin_steps
+    }
+
+    /// The parameter shapes and stable base values the graphs are built with.
+    pub fn plugin_params(&self) -> &crate::PluginParams {
+        &self.updater.plugin_params
     }
 
     /// Sends the running plug-in `processor` for the plug-in device `key` to the audio thread:

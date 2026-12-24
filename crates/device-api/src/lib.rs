@@ -357,6 +357,12 @@ impl ParamInfo {
         ParamShape { kind, min: self.min, max: self.max, default: self.default, unit: self.unit }
     }
 
+    /// Whether its values sit on a numeric travel that an LFO can drive: a continuous or
+    /// whole-number parameter, not a toggle or a choice.
+    pub fn is_modulatable(&self) -> bool {
+        matches!(self.kind, ParamKind::Continuous(_) | ParamKind::Integer)
+    }
+
     /// [`ParamShape::clamp`].
     pub fn clamp(&self, value: f64) -> f64 {
         self.shape().clamp(value)
@@ -743,6 +749,10 @@ impl<const N: usize> ParamBank<N> {
     }
 }
 
+/// Most scope samples a device hands its host after one block ([`Device::take_scope`]): at the
+/// 8 kHz minimum sample rate and a 120 Hz scope tick, a 1024-frame block holds at most 16.
+pub const MAX_SCOPE_BATCH: usize = 64;
+
 /// Most live values a device hands its panel ([`Device::readouts`]): room for the EQ's 24 bands'
 /// gain changes and its Spectral band's live cut at 100 frequencies (ADR 0032 › Amendment).
 pub const MAX_READOUTS: usize = 128;
@@ -850,6 +860,15 @@ pub trait Device: Send {
     fn live_response(&self, out: &mut [f32]) -> bool {
         let _ = out;
         false
+    }
+
+    /// Copies the device's scope samples recorded since the last call (oldest first, at the
+    /// device's own control tick) into `out` and clears them, returning how many were written.
+    /// At most [`MAX_SCOPE_BATCH`] samples are kept; a host that never calls this loses the
+    /// oldest. Runs on the audio thread: no allocation.
+    fn take_scope(&mut self, out: &mut [f32]) -> usize {
+        let _ = out;
+        0
     }
 
     /// The device as a sample player, when it is one; `None` by default.

@@ -145,6 +145,10 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
             mapped: &device.mapped_dials,
             compact: false,
         }),
+        modulated: &device.modulated_params,
+        lfo_slots: &device.lfo_slots,
+        builtin: device.is_builtin.then_some(device.theme_id.as_str()),
+        expanded: true,
     };
     let size = Vec2::new(canvas.size[0], canvas.size[1]);
     // A strip across the bottom of the main area: the canvas scaled to its width (half to two and
@@ -369,7 +373,12 @@ pub(super) fn graph_controls(
             for (parameter, cell) in
                 graph.parameters.iter().filter(|p| !hidden.contains(&p.id) && !p.is_readout()).zip(&cells)
             {
-                parameter_cell(ui, painter, cell.translate(origin), parameter, track, at, actions);
+                let rect = cell.translate(origin);
+                let mappable = crate::detail::lfo_modulation::generated_control_mappable(parameter.control);
+                let armed =
+                    crate::detail::lfo_modulation::target_mode(ui.ctx(), track, at, state.builtin, parameter, mappable);
+                let modulated = state.modulated.iter().find(|m| m.param == parameter.id);
+                parameter_cell(ui, painter, rect, parameter, track, at, actions, modulated, armed.as_ref());
             }
         });
     });

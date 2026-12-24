@@ -697,3 +697,129 @@ fn clip_host_only_takes_over_playback_while_running() {
     rack.instances.get_mut(&1).unwrap().status = PluginStatus::Crashed("exited".into());
     assert!(!rack.slot_info().contains_key(&1));
 }
+
+/// A live parameter listing keeps the first listed value as the stable base fallback, and marks
+/// which parameters an LFO may drive.
+#[test]
+fn a_live_listing_keeps_a_parameters_stable_base_and_drops_non_modulatable_ones() {
+    let param = |id: u32, value: f64, hidden: bool, steps: u32| suhina_plugins::ParamInfo {
+        id,
+        name: String::new(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value,
+        text: String::new(),
+        steps,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden,
+    };
+    let first = param_info(&[param(7, 0.25, false, 0), param(8, 0.5, true, 0), param(9, 0.5, false, 1)]);
+    assert_eq!(first.len(), 1, "hidden parameters and switches are not modulation targets");
+    assert_eq!(first[0].id, 7);
+    let merged = merged_param_info(Some(&first), &[param(7, 0.75, false, 0), param(8, 0.6, true, 0)]);
+    assert_eq!(merged[0].value, 0.25, "the live effective value does not replace the base fallback");
+}
+
+/// A mapped plug-in parameter without a stored project base reports its stable first listed
+/// base (and no live text), while a stored base keeps the live listed report.
+#[test]
+fn a_mapped_plugin_report_uses_the_stable_base_when_the_project_stores_none() {
+    use suhina_model::{ModulationMapping, TrackId};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let mut project = suhina_test_support::with_ids(project);
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.75,
+        text: "0.75".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listed = Some((Arc::from([listed.clone()]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+
+    let report = session.plugin_report(TrackId(1), 0).expect("plug-in report");
+    let param = &report.params.as_ref().unwrap()[0];
+    assert_eq!(param.value, 0.25, "the stable base stands in for the modulated live value");
+    assert_eq!(param.text, "", "text for the live effective value is cleared");
+
+    session.project.channels[0].devices[0].params.push(suhina_model::DeviceParam::new("7", 0.4));
+    let report = session.plugin_report(TrackId(1), 0).expect("plug-in report");
+    let param = &report.params.as_ref().unwrap()[0];
+    assert_eq!((param.value, param.text.as_str()), (0.75, "0.75"), "a stored base is not rewritten");
+}
+
+/// `lfo.map` records the plug-in's stable listed base, not the live automated value the fresh
+/// parameter listing may carry while a lane is playing.
+#[test]
+fn mapping_a_plugin_parameter_uses_the_stable_base_not_a_live_automated_value() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listing = true;
+    instance.listed = Some((Arc::from([listed]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+
+    let mapped = session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect("map plug-in parameter");
+    assert_eq!(mapped["param"], "7");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.25), "the stable listed base was recorded, not the live 0.9");
+}

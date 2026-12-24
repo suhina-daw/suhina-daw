@@ -274,6 +274,7 @@ fn everything() -> Project {
             markers: vec![Marker::new(0.0, "Intro"), Marker::new(16.0, "Verse"), Marker::new(16.0, "")].into(),
             takes: Vec::new(),
         },
+        modulations: Vec::new(),
         controller_mappings: vec![
             ControllerMapping {
                 source: MappingSource::key("Q").unwrap(),
@@ -332,6 +333,39 @@ fn every_part_of_a_project_survives_a_round_trip() {
     let project = everything();
     assert_eq!(project.validate(), Ok(()));
     assert_eq!(from_json(&to_json(&project)), Ok(project));
+}
+
+#[test]
+fn modulation_mappings_round_trip_and_bad_ones_are_refused() {
+    let mut project = everything();
+    project.channels[1].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.assign_ids().unwrap();
+    let channel = &project.channels[1];
+    let source = channel.devices.iter().find(|d| d.name == "LFO").unwrap().id;
+    let target = channel.devices[0].id;
+    project.modulations.push(suhina_model::ModulationMapping {
+        source,
+        target,
+        slot: 2,
+        param: "volume".into(),
+        min: 0.25,
+        max: 0.75,
+        bipolar: true,
+    });
+    assert_eq!(from_json(&to_json(&project)), Ok(project.clone()));
+
+    let mut bad: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    bad["project"]["modulations"][0]["slot"] = json!(9);
+    assert!(from_json(&bad.to_string()).unwrap_err().to_string().contains("slot"));
+    let mut bad: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    bad["project"]["modulations"][0]["min"] = json!(1.5);
+    assert!(from_json(&bad.to_string()).unwrap_err().to_string().contains("min and max"));
+    let mut bad: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    bad["project"]["modulations"][0]["source"] = json!(999);
+    assert!(from_json(&bad.to_string()).is_err());
+    let mut duplicate = project.clone();
+    duplicate.modulations.push(duplicate.modulations[0].clone());
+    assert!(duplicate.validate().is_err(), "one source per slot and one source per parameter");
 }
 
 #[test]
@@ -1862,6 +1896,8 @@ fn every_feature() -> Project {
         group.branches[0].devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
     }
     project.channels[0].devices.push(kit);
+    // Version 30: an LFO device and one modulation mapping of its channel's FM Synth.
+    project.channels[1].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
@@ -1869,6 +1905,10 @@ fn every_feature() -> Project {
     // The channel's second device is its VST3 "Verb", not the device group on channel 1.
     project.channels[1].devices[1].hidden_params = vec![2, 94];
     project.channels[1].devices[1].knob_params = vec![3];
+    let source = project.channels[1].devices.iter().find(|d| d.name == "LFO").unwrap().id;
+    let target = project.channels[1].devices.iter().find(|d| d.name == "FM").unwrap().id;
+    project.modulations =
+        vec![ModulationMapping { source, target, slot: 1, param: "volume".into(), min: 0.1, max: 0.9, bipolar: true }];
     project
 }
 
@@ -2044,6 +2084,13 @@ fn a_file_of_every_version_reads() {
             for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
                 device.hidden_params.clear();
                 device.knob_params.clear();
+            }
+        }
+        if version < 30 {
+            // LFO modulation mappings came with version 30 (docs/spec/lfo.md).
+            expected.modulations.clear();
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "LFO");
             }
         }
         // Devices get their ids in document order when a file before version 6 is read.
@@ -2607,10 +2654,12 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
-    // A drum kit needs version 27; version 24 could not hold one.
+    // A drum kit needs version 27 and an LFO with its mappings version 30; version 24 could not
+    // hold either.
     for channel in &mut project.channels {
-        channel.devices.retain(|d| d.name != "Kit");
+        channel.devices.retain(|d| d.name != "Kit" && d.name != "LFO");
     }
+    project.modulations.clear();
     project = renumbered(project);
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));

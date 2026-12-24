@@ -78,6 +78,14 @@ pub struct PanelState<'a> {
     pub lists: Option<&'a Lists>,
     /// The controller-dial mapping overlay, while parameter mapping is on for this device.
     pub mapping: Option<DeviceMapping<'a>>,
+    /// Built-in parameters on this device that an LFO drives, for the accent dot and unmap menu.
+    pub modulated: &'a [crate::detail::detail_view::ModulatedParamBox],
+    /// For an LFO device on the track's chain: its eight mapping slots.
+    pub lfo_slots: &'a [crate::detail::detail_view::LfoSlotBox],
+    /// The built-in device id for a built-in device, else `None`.
+    pub builtin: Option<&'a str>,
+    /// Whether this canvas is the device's expanded panel.
+    pub expanded: bool,
 }
 
 impl<'a> PanelState<'a> {
@@ -85,7 +93,17 @@ impl<'a> PanelState<'a> {
     /// no lists — the file controls draw nothing.
     #[cfg(test)]
     pub fn none() -> Self {
-        Self { name: String::new(), enabled: true, file: "", lists: None, mapping: None }
+        Self {
+            name: String::new(),
+            enabled: true,
+            file: "",
+            lists: None,
+            mapping: None,
+            modulated: &[],
+            lfo_slots: &[],
+            builtin: None,
+            expanded: false,
+        }
     }
 
     /// The device's shown name without the maker prefix: "NAM Amp Modeler" gives

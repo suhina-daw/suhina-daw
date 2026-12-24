@@ -136,8 +136,11 @@ impl Player {
         rate: u32,
     ) -> Result<Self, String> {
         self.settle_suspended();
+        let steps = self.controller.plugin_steps().clone();
+        let param_info = self.controller.plugin_params().clone();
         let renderer = self.parked.take().ok_or("the project has no retained renderer")?;
         let mut plugins = renderer.into_plugins();
+        plugins.set_param_maps(steps, param_info);
         plugins.reconfigure(rate, std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
         Self::prepare_with_plugins(project, audio, assets, rate, plugins)
     }
@@ -333,6 +336,14 @@ impl Player {
             .map_err(CommandError::from)
     }
 
+    /// Updates one LFO mapping's range and polarity from the next audio block without building a
+    /// new graph.
+    pub(crate) fn set_mapping_range(&mut self, edit: crate::MappingEdit) -> Result<(), CommandError> {
+        self.controller
+            .set_mapping_range(edit.track, edit.source, edit.slot, edit.min, edit.max, edit.bipolar)
+            .map_err(CommandError::from)
+    }
+
     /// Puts a clip's gain envelope, the clip at `index` on arrangement lane `lane`, in place on
     /// what plays, without building a new graph.
     pub fn set_clip_envelope(
@@ -380,6 +391,12 @@ impl Player {
     /// lanes hold each value until the next point (#1205).
     pub fn set_plugin_steps(&mut self, steps: suhina_engine::PluginSteps) {
         self.controller.set_plugin_steps(steps);
+    }
+
+    /// The shapes and listed values of each plug-in device's parameters, for modulation graphs
+    /// built from now on.
+    pub fn set_plugin_params(&mut self, params: suhina_engine::PluginParams) {
+        self.controller.set_plugin_params(params);
     }
 
     /// Builds the engine's graphs from now on with `audio` (ADR 0011).

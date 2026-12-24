@@ -717,6 +717,53 @@ impl DeviceUi {
                             && c.x.is_none()
                             && c.y.is_none()
                     }
+                    Widget::LfoScope { wave, amount, offset } => {
+                        const LFO: [&str; 13] = [
+                            "wave",
+                            "sync",
+                            "rate",
+                            "time",
+                            "depth",
+                            "offset",
+                            "phase",
+                            "delay",
+                            "attack",
+                            "smooth",
+                            "jitter",
+                            "hold",
+                            "retrigger",
+                        ];
+                        LFO.iter().all(|&id| parameters.iter().any(|p| p.id == id))
+                            && wave == "wave"
+                            && amount == "depth"
+                            && offset == "offset"
+                            && c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && c.bounds[2] >= 80.
+                            && c.bounds[3] >= 48.
+                    }
+                    Widget::LfoMappings => {
+                        const LFO: [&str; 13] = [
+                            "wave",
+                            "sync",
+                            "rate",
+                            "time",
+                            "depth",
+                            "offset",
+                            "phase",
+                            "delay",
+                            "attack",
+                            "smooth",
+                            "jitter",
+                            "hold",
+                            "retrigger",
+                        ];
+                        LFO.iter().all(|&id| parameters.iter().any(|p| p.id == id))
+                            && c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                    }
                     Widget::Envelope { attack, decay, level, release } => {
                         let ids: Vec<_> =
                             [Some(attack), Some(decay), Some(level), release.as_ref()].into_iter().flatten().collect();
@@ -1027,6 +1074,8 @@ impl DeviceUi {
                             | Widget::DeviceNote
                             | Widget::EqCurve
                             | Widget::CompressorDisplay
+                            | Widget::LfoScope { .. }
+                            | Widget::LfoMappings
                     )
                 )
             {

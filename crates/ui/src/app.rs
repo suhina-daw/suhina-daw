@@ -4527,9 +4527,11 @@ impl App {
             let monitor = self.session().and_then(|s| s.player()).map(|p| p.meter_monitor_arc());
             ui.ctx().data_mut(|d| match monitor {
                 Some(monitor) => {
+                    d.insert_temp(egui::Id::unique("lfo-scope-monitor"), std::sync::Arc::clone(&monitor));
                     d.insert_temp(egui::Id::unique("eq-spectrum"), monitor);
                 }
                 None => {
+                    d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("lfo-scope-monitor"));
                     d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("eq-spectrum"));
                 }
             });
