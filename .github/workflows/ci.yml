@@ -78,7 +78,7 @@ jobs:
           changed=$(git diff --no-renames --name-only "$BASE" HEAD)
           code=$(printf '%s\n' "$changed" \
             | grep -Ev '^docs/|\.md$|^LICENSE$|^NOTICE$|^scripts/|^\.github/|^deny\.toml$' || true)
-          if printf '%s\n' "$changed" | grep -qx '\.github/workflows/ci\.yml'; then
+          if printf '%s\n' "$changed" | grep -Eqx '\.github/workflows/ci\.yml|\.github/actions/rust/action\.yml'; then
             code=true
           fi
           if [ -n "$code" ]; then echo "code=true"; else echo "code=false"; fi >> "$GITHUB_OUTPUT"
@@ -206,7 +206,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
         with:
           components: rustfmt
       - run: cargo fmt --all --check
@@ -227,7 +227,7 @@ jobs:
       - name: Install ALSA headers (cpal)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       # Only main saves; pull requests and the merge queue restore main's cache. The repository's
@@ -307,7 +307,7 @@ jobs:
       - name: Install ALSA headers (cpal) and an X server for plug-in editors (Xvfb)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev xvfb
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
       # The partitions build the same thing, so they share one cache, which the first saves on
       # main (the other two would only race it to the same key).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -489,7 +489,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       # Only main saves, as in the jobs above.
@@ -549,7 +549,7 @@ jobs:
       - name: Install ALSA headers (cpal)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false

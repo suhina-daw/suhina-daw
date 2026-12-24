@@ -1,0 +1,30 @@
+name: Rust
+description: Installs the Rust version rust-toolchain.toml names. The repository must be checked out.
+
+inputs:
+  targets:
+    description: Comma-separated target triples to install for it
+    required: false
+    default: ""
+  components:
+    description: Comma-separated components to install for it
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - id: version
+      shell: bash
+      run: |
+        channel=$(sed -n 's/^channel = "\([0-9.]*\)".*/\1/p' rust-toolchain.toml)
+        if [ -z "$channel" ]; then
+          echo "::error file=rust-toolchain.toml::no channel = \"1.x.y\" line to read the Rust version from"
+          exit 1
+        fi
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      with:
+        toolchain: ${{ steps.version.outputs.channel }}
+        targets: ${{ inputs.targets }}
+        components: ${{ inputs.components }}
