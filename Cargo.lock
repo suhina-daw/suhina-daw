@@ -6591,6 +6591,7 @@ dependencies = [
  "suhina-device-sdk",
  "suhina-dsp",
  "suhina-ipc",
+ "suhina-strings-core",
 ]
 
 [[package]]
@@ -6869,6 +6870,8 @@ version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
+ "suhina-dsp",
+ "suhina-ipc",
 ]
 
 [[package]]
