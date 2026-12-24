@@ -11,7 +11,6 @@
 use std::fmt;
 
 use suhina_dsp::DcBlocker;
-use suhina_ipc::denormals::Flush;
 
 use crate::articulation::control::{CONTROL_RATE_HZ, ControlState, Controls};
 use crate::articulation::performance::{Articulation, HarmonicMode, PerformanceStyle, PlayMode};
@@ -63,7 +62,6 @@ pub struct StringsEngine {
     dc: DcBlocker,
     mute_lp: f64,
     mute_lp_alpha: f64,
-    denormals: Flush,
 }
 
 impl StringsEngine {
@@ -85,7 +83,6 @@ impl StringsEngine {
             dc: DcBlocker::new(sample_rate),
             mute_lp: 0.0,
             mute_lp_alpha: 0.0,
-            denormals: Flush::detect(),
         };
         engine.set_rates();
         engine.reset();
@@ -112,7 +109,6 @@ impl StringsEngine {
                     dc: DcBlocker::new(48_000.0),
                     mute_lp: 0.0,
                     mute_lp_alpha: 0.0,
-                    denormals: Flush::detect(),
                 };
                 engine.set_rates();
                 engine.reset();
@@ -143,7 +139,6 @@ impl StringsEngine {
             dc: DcBlocker::new(sample_rate),
             mute_lp: 0.0,
             mute_lp_alpha: 0.0,
-            denormals: Flush::detect(),
         };
         engine.set_rates();
         engine.reset();
@@ -254,7 +249,7 @@ impl StringsEngine {
 
     /// Per-block setup: enables FTZ/DAZ and handles the idle/clear transition.
     pub fn begin_block(&mut self) {
-        self.denormals.apply();
+        self.solver.begin_block();
         let model_idle = self.solver.is_idle();
         if model_idle && !self.idle {
             self.solver.clear_idle();

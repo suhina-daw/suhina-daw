@@ -14,6 +14,7 @@ pub mod resample;
 use std::f64::consts::TAU;
 
 use suhina_dsp::DelayLine;
+use suhina_ipc::denormals::Flush;
 
 use crate::articulation::control::{CONTROL_RATE_HZ, Controls};
 use crate::articulation::performance::{
@@ -26,119 +27,117 @@ use crate::profile::{
     InstrumentProfile, MAX_STRINGS, ProfileError, QualityLevel, StringSpec, bowed_pitch_sharp_cents, frequency_for_key,
 };
 use crate::solver::body::Body;
-use crate::voice::{
-    NoteEventError, NoteExpressionKind, NoteExpressionState, NoteId, NoteLifetimes, NoteState, PendingNote,
-};
+use crate::voice::{NoteExpressionKind, NoteLifetimes, NoteState, PendingNote};
 
 /// Number of strings (fixed capacity; the active profile may define fewer).
 pub const STRINGS: usize = MAX_STRINGS;
 /// Horizontal transverse, vertical transverse and torsional channels.
-const CHANNELS: usize = 3;
-const H: usize = 0;
-const V: usize = 1;
-const T: usize = 2;
+pub(crate) const CHANNELS: usize = 3;
+pub(crate) const H: usize = 0;
+pub(crate) const V: usize = 1;
+pub(crate) const T: usize = 2;
 /// Segments between bridge, bow, two pads and nut.
-const SEGMENTS: usize = 4;
+pub(crate) const SEGMENTS: usize = 4;
 /// Highest simultaneous bowed strings (a double stop).
-const MAX_BOWED: usize = 2;
+pub(crate) const MAX_BOWED: usize = 2;
 /// Minimum delay of one waveguide segment, frames.
-const MIN_DELAY: f64 = 1.0;
+pub(crate) const MIN_DELAY: f64 = 1.0;
 /// Sample rate the loss-filter coefficients were fitted at, Hz.
-const REFERENCE_RATE: f64 = 48_000.0;
+pub(crate) const REFERENCE_RATE: f64 = 48_000.0;
 /// High-frequency damping applied to the string loss filter, relative to its 48 kHz one-pole
 /// response. Stronger damping keeps high harmonics and friction chatter from dominating high
 /// notes once the friction loop runs at the oversampled rate.
-const LOSS_FILTER_SCALE: f64 = 0.6;
+pub(crate) const LOSS_FILTER_SCALE: f64 = 0.6;
 /// Maximum loop gain before clamping.
-const MAX_LOOP_GAIN: f64 = 0.9997;
+pub(crate) const MAX_LOOP_GAIN: f64 = 0.9997;
 /// Maximum instances tracked for identified note input.
-const MAX_INSTANCES: usize = 16;
+pub(crate) const MAX_INSTANCES: usize = 16;
 /// Additional string damping and bow-hair buzz at 100% String Prep.
-const PREP_DAMPING: f64 = 0.55;
-const PREP_NOISE: f64 = 0.35;
+pub(crate) const PREP_DAMPING: f64 = 0.55;
+pub(crate) const PREP_NOISE: f64 = 0.35;
 /// String envelope below which an inactive string sleeps (about -160 dB).
-const STRING_SLEEP_LEVEL: f64 = 1e-9;
+pub(crate) const STRING_SLEEP_LEVEL: f64 = 1e-9;
 /// Envelope release time constant for that sleeping detector, seconds.
-const STRING_ENVELOPE_TAU: f64 = 0.02;
+pub(crate) const STRING_ENVELOPE_TAU: f64 = 0.02;
 /// Bridge motion above which a selected sympathetic string wakes.
-const SYMPATHETIC_WAKE: f64 = 1e-8;
+pub(crate) const SYMPATHETIC_WAKE: f64 = 1e-8;
 /// Maximum idle strings coupled sympathetically with bowed notes.
-const MAX_SYMPATHETIC: usize = 2;
+pub(crate) const MAX_SYMPATHETIC: usize = 2;
 /// Total awake string budget while notes sound (active plus sympathetic idle strings).
-const AWAKE_STRING_BUDGET: usize = 3;
+pub(crate) const AWAKE_STRING_BUDGET: usize = 3;
 /// Silence after which bow direction resets to down-bow for the next phrase.
-const PHRASE_GAP_SECONDS: f64 = 0.45;
+pub(crate) const PHRASE_GAP_SECONDS: f64 = 0.45;
 /// Largest interval that still prefers a same-string finger transition in LegatoMono.
-const MAX_SAME_STRING_LEAP: f64 = 19.0;
+pub(crate) const MAX_SAME_STRING_LEAP: f64 = 19.0;
 /// Deterministic seed for per-stroke humanization.
-const HUMANIZE_SEED: u32 = 0x51a7_c3d9;
+pub(crate) const HUMANIZE_SEED: u32 = 0x51a7_c3d9;
 /// Safe floor for the physical bow-energy range: below ~30% the stick-slip friction falls out of
 /// a clean Helmholtz regime, so Expression Min cannot be set lower than this.
-const EXPRESSION_SAFE_FLOOR: f64 = 0.30;
+pub(crate) const EXPRESSION_SAFE_FLOOR: f64 = 0.30;
 /// Default lowest bow-energy fraction used at 0% Expression.
-const EXPRESSION_DEFAULT_MIN: f64 = 0.40;
+pub(crate) const EXPRESSION_DEFAULT_MIN: f64 = 0.40;
 /// Default highest bow-energy fraction used at 100% Expression.
-const EXPRESSION_DEFAULT_MAX: f64 = 1.0;
+pub(crate) const EXPRESSION_DEFAULT_MAX: f64 = 1.0;
 /// Finger-pad stopped/open contact interpolation time constant, seconds.
-const PAD_CONTACT_TAU_S: f64 = 0.0025;
+pub(crate) const PAD_CONTACT_TAU_S: f64 = 0.0025;
 /// Bow-position fraction smoothing time constant for continuous string-length motion.
-const BOW_FRACTION_TAU_S: f64 = 0.004;
+pub(crate) const BOW_FRACTION_TAU_S: f64 = 0.004;
 /// Shift-feathering smoothing time constant, seconds.
-const FEATHER_TAU_S: f64 = 0.006;
+pub(crate) const FEATHER_TAU_S: f64 = 0.006;
 /// Extra loop damping time constant during a bow reversal, seconds.
-const REVERSAL_DAMP_TAU_S: f64 = 0.03;
+pub(crate) const REVERSAL_DAMP_TAU_S: f64 = 0.03;
 /// Duration of the subtle dip while crossing to another string, seconds.
-const STRING_CROSSING_DIP_TIME: f64 = 0.03;
+pub(crate) const STRING_CROSSING_DIP_TIME: f64 = 0.03;
 /// Maximum relative finger-pad pressure reduction from shift feathering.
-const MAX_SHIFT_FEATHER_FRACTION: f64 = 0.35;
+pub(crate) const MAX_SHIFT_FEATHER_FRACTION: f64 = 0.35;
 /// Time constant for smoothing the bow normal force into the friction solver, seconds.
-const FORCE_SMOOTH_TAU_S: f64 = 0.0025;
+pub(crate) const FORCE_SMOOTH_TAU_S: f64 = 0.0025;
 /// Time constant for smoothing loop gain changes at note transitions, seconds.
-const LOSS_GAIN_SMOOTH_TAU_S: f64 = 0.003;
+pub(crate) const LOSS_GAIN_SMOOTH_TAU_S: f64 = 0.003;
 /// Highest pending rolled-chord notes queued.
-const MAX_PENDING_NOTES: usize = 8;
+pub(crate) const MAX_PENDING_NOTES: usize = 8;
 /// Arrival window in which note-ons belong to the same rolled chord, seconds.
-const ROLL_GROUP_WINDOW_S: f64 = 0.05;
+pub(crate) const ROLL_GROUP_WINDOW_S: f64 = 0.05;
 
 /// The pluck pulse of one string.
 #[derive(Debug, Clone, Copy, Default)]
-struct PluckState {
-    left: f64,
-    amplitude: f64,
+pub(crate) struct PluckState {
+    pub(crate) left: f64,
+    pub(crate) amplitude: f64,
 }
 
 /// Control-rate coefficients cached for one string between 3 kHz ticks.
 #[derive(Debug, Clone, Copy)]
-struct StringControlCache {
-    normal_force: f64,
-    rosin_scale: f64,
-    noise_boost: f64,
-    pad_r: f64,
-    pad_inv: f64,
-    loss_a: f64,
-    loss_r: f64,
-    loss_b0: f64,
-    loss_a1: f64,
-    loss_a2: f64,
-    torsion_loss_a: f64,
-    release_gain: f64,
-    torsion_gain: f64,
-    full_target: f64,
-    sound_target: f64,
-    bow_fraction: f64,
-    open_raw: [f64; SEGMENTS],
-    open_min_raw: f64,
-    open_inv_sum: f64,
-    open_inv_free: [f64; 16],
-    pad_raw_gap: f64,
-    torsion_scale: f64,
-    phase_last_loss_a: f64,
-    phase_last_loss_r: f64,
-    phase_last_tuned: f64,
-    phase_last_open: f64,
-    phase_hv: f64,
-    open_phase_hv: f64,
-    phase_valid: bool,
+pub(crate) struct StringControlCache {
+    pub(crate) normal_force: f64,
+    pub(crate) rosin_scale: f64,
+    pub(crate) noise_boost: f64,
+    pub(crate) pad_r: f64,
+    pub(crate) pad_inv: f64,
+    pub(crate) loss_a: f64,
+    pub(crate) loss_r: f64,
+    pub(crate) loss_b0: f64,
+    pub(crate) loss_a1: f64,
+    pub(crate) loss_a2: f64,
+    pub(crate) torsion_loss_a: f64,
+    pub(crate) release_gain: f64,
+    pub(crate) torsion_gain: f64,
+    pub(crate) full_target: f64,
+    pub(crate) sound_target: f64,
+    pub(crate) bow_fraction: f64,
+    pub(crate) open_raw: [f64; SEGMENTS],
+    pub(crate) open_min_raw: f64,
+    pub(crate) open_inv_sum: f64,
+    pub(crate) open_inv_free: [f64; 16],
+    pub(crate) pad_raw_gap: f64,
+    pub(crate) torsion_scale: f64,
+    pub(crate) phase_last_loss_a: f64,
+    pub(crate) phase_last_loss_r: f64,
+    pub(crate) phase_last_tuned: f64,
+    pub(crate) phase_last_open: f64,
+    pub(crate) phase_hv: f64,
+    pub(crate) open_phase_hv: f64,
+    pub(crate) phase_valid: bool,
 }
 
 impl Default for StringControlCache {
@@ -178,40 +177,40 @@ impl Default for StringControlCache {
 }
 
 /// One string: its wave buffers, loss filters and note state.
-struct StringState {
-    index: usize,
-    open_key: u8,
-    open_freq: f64,
-    impedance: f64,
-    admittance: f64,
-    inv_admittance: f64,
-    inv_two_z: f64,
-    inv_two_zt: f64,
-    base_t60_s: f64,
-    loss_pole_ref: f64,
-    torsion_freq: f64,
-    torsion_loss_pole_ref: f64,
-    sympathetic_coupling: f64,
-    right: [[DelayLine; SEGMENTS]; CHANNELS],
-    left: [[DelayLine; SEGMENTS]; CHANNELS],
-    loss_state: [[f64; 2]; CHANNELS],
-    friction: FrictionContact,
-    note: NoteState,
-    pluck: PluckState,
-    pad_pressure: f64,
-    sound_len_now: f64,
-    full_len_now: f64,
-    bow_contact: f64,
-    pad_contact: f64,
-    feather_now: f64,
-    force_now: f64,
-    loss_gain_now: f64,
-    torsion_gain_now: f64,
-    bow_fraction_now: f64,
-    cache: StringControlCache,
-    awake: bool,
-    envelope: f64,
-    sympathetic_slot: bool,
+pub(crate) struct StringState {
+    pub(crate) index: usize,
+    pub(crate) open_key: u8,
+    pub(crate) open_freq: f64,
+    pub(crate) impedance: f64,
+    pub(crate) admittance: f64,
+    pub(crate) inv_admittance: f64,
+    pub(crate) inv_two_z: f64,
+    pub(crate) inv_two_zt: f64,
+    pub(crate) base_t60_s: f64,
+    pub(crate) loss_pole_ref: f64,
+    pub(crate) torsion_freq: f64,
+    pub(crate) torsion_loss_pole_ref: f64,
+    pub(crate) sympathetic_coupling: f64,
+    pub(crate) right: [[DelayLine; SEGMENTS]; CHANNELS],
+    pub(crate) left: [[DelayLine; SEGMENTS]; CHANNELS],
+    pub(crate) loss_state: [[f64; 2]; CHANNELS],
+    pub(crate) friction: FrictionContact,
+    pub(crate) note: NoteState,
+    pub(crate) pluck: PluckState,
+    pub(crate) pad_pressure: f64,
+    pub(crate) sound_len_now: f64,
+    pub(crate) full_len_now: f64,
+    pub(crate) bow_contact: f64,
+    pub(crate) pad_contact: f64,
+    pub(crate) feather_now: f64,
+    pub(crate) force_now: f64,
+    pub(crate) loss_gain_now: f64,
+    pub(crate) torsion_gain_now: f64,
+    pub(crate) bow_fraction_now: f64,
+    pub(crate) cache: StringControlCache,
+    pub(crate) awake: bool,
+    pub(crate) envelope: f64,
+    pub(crate) sympathetic_slot: bool,
 }
 
 impl StringState {
@@ -262,12 +261,12 @@ impl StringState {
         }
     }
 
-    fn prepare(&mut self, sample_rate: f64, storage_rate: f64, profile: &StringSpec, a4_hz: f64) {
+    pub(crate) fn prepare(&mut self, sample_rate: f64, storage_rate: f64, profile: &StringSpec, a4_hz: f64) {
         let fresh = Self::new(self.index, sample_rate, storage_rate, profile, a4_hz);
         *self = fresh;
     }
 
-    fn reset(&mut self, sample_rate: f64) {
+    pub(crate) fn reset(&mut self, sample_rate: f64) {
         for lines in self.right.iter_mut().chain(self.left.iter_mut()) {
             for line in lines.iter_mut() {
                 line.clear();
@@ -295,7 +294,7 @@ impl StringState {
     }
 
     /// Clears the string's wave state after it has decayed below audibility.
-    fn sleep(&mut self, sample_rate: f64) {
+    pub(crate) fn sleep(&mut self, sample_rate: f64) {
         for lines in self.right.iter_mut().chain(self.left.iter_mut()) {
             for line in lines.iter_mut() {
                 line.clear();
@@ -323,96 +322,97 @@ impl StringState {
 
 /// All strings, the bow, the finger pads and the body.
 pub struct Solver {
-    profile: InstrumentProfile,
-    hooks: Option<Box<dyn InstrumentHooks>>,
-    sample_rate: f64,
-    strings: [StringState; STRINGS],
-    string_count: usize,
-    body: Body,
-    quality_level: QualityLevel,
-    sympathetic_scale: f64,
-    rosin_tables: RosinTables,
-    controls: Controls,
-    coefficients_dirty: bool,
-    lifetimes: NoteLifetimes<MAX_INSTANCES>,
-    next_seq: u64,
-    time: f64,
-    vibrato_phase: f64,
-    bow_speed_now: f64,
-    last_release: f64,
-    last_pizzicato: bool,
-    knock_pending: f64,
-    knock_tail: f64,
-    control_clock: u32,
-    dt: f64,
-    control_div: u32,
-    pos_alpha: f64,
-    pad_alpha: f64,
-    contact_alpha: f64,
-    speed_attack_alpha: f64,
-    speed_release_alpha: f64,
-    env_decay: f64,
-    total_impedance: f64,
-    legato_time: f64,
-    vibrato_delay: f64,
-    attack_sharpness: f64,
-    humanize: f64,
-    play_mode: PlayMode,
-    auto_bow: bool,
-    bow_direction: BowDirection,
-    next_bow_direction: BowDirection,
-    phrase_idle: f64,
-    last_string: Option<usize>,
-    last_key: u8,
-    humanizer: Humanizer,
-    vibrato_drift_phase: f64,
-    vibrato_depth_mod: f64,
-    expression_min: f64,
-    expression_max: f64,
-    bow_reversal_time: f64,
-    shift_feathering: f64,
-    string_crossing_dip: f64,
-    legato_threshold_s: f64,
-    bow_reversal_left: f64,
-    bow_reversal_window: f64,
-    bow_reversal_captured: f64,
-    reversal_damping: f64,
-    crossing_dip_left: f64,
-    crossing_dip_window: f64,
-    crossing_dip_envelope: f64,
-    has_recent_stroke: bool,
-    last_note_off_time: f64,
-    pad_contact_alpha: f64,
-    feather_alpha: f64,
-    reversal_damp_coeff: f64,
-    force_alpha: f64,
-    loss_gain_alpha: f64,
-    bow_fraction_alpha: f64,
-    performance_profile: PerformanceStyle,
-    smoothing_scale: f64,
-    vibrato_coupling_scale: f64,
-    bow_noise_floor: f64,
-    resonance_balance: f64,
-    articulation: Articulation,
-    harmonic_mode: HarmonicMode,
-    stroke_variation: f64,
-    chord_roll_s: f64,
-    pending: [PendingNote; MAX_PENDING_NOTES],
-    roll_group_time: f64,
-    roll_index: u32,
-    pressure_vibrato_depth: f64,
-    pressure_vibrato_rate: f64,
-    vibrato_pressure_depth_scale: f64,
-    vibrato_pressure_rate_scale: f64,
-    pv_depth_attack_alpha: f64,
-    pv_depth_release_alpha: f64,
-    pv_rate_attack_alpha: f64,
-    pv_rate_release_alpha: f64,
-    tremolo_phase: f64,
-    tremolo_gain: f64,
-    tremolo_alpha: f64,
-    air_lp: f64,
-    air_alpha: f64,
+    pub(crate) profile: InstrumentProfile,
+    pub(crate) hooks: Option<Box<dyn InstrumentHooks>>,
+    denormals: Flush,
+    pub(crate) sample_rate: f64,
+    pub(crate) strings: [StringState; STRINGS],
+    pub(crate) string_count: usize,
+    pub(crate) body: Body,
+    pub(crate) quality_level: QualityLevel,
+    pub(crate) sympathetic_scale: f64,
+    pub(crate) rosin_tables: RosinTables,
+    pub(crate) controls: Controls,
+    pub(crate) coefficients_dirty: bool,
+    pub(crate) lifetimes: NoteLifetimes<MAX_INSTANCES>,
+    pub(crate) next_seq: u64,
+    pub(crate) time: f64,
+    pub(crate) vibrato_phase: f64,
+    pub(crate) bow_speed_now: f64,
+    pub(crate) last_release: f64,
+    pub(crate) last_pizzicato: bool,
+    pub(crate) knock_pending: f64,
+    pub(crate) knock_tail: f64,
+    pub(crate) control_clock: u32,
+    pub(crate) dt: f64,
+    pub(crate) control_div: u32,
+    pub(crate) pos_alpha: f64,
+    pub(crate) pad_alpha: f64,
+    pub(crate) contact_alpha: f64,
+    pub(crate) speed_attack_alpha: f64,
+    pub(crate) speed_release_alpha: f64,
+    pub(crate) env_decay: f64,
+    pub(crate) total_impedance: f64,
+    pub(crate) legato_time: f64,
+    pub(crate) vibrato_delay: f64,
+    pub(crate) attack_sharpness: f64,
+    pub(crate) humanize: f64,
+    pub(crate) play_mode: PlayMode,
+    pub(crate) auto_bow: bool,
+    pub(crate) bow_direction: BowDirection,
+    pub(crate) next_bow_direction: BowDirection,
+    pub(crate) phrase_idle: f64,
+    pub(crate) last_string: Option<usize>,
+    pub(crate) last_key: u8,
+    pub(crate) humanizer: Humanizer,
+    pub(crate) vibrato_drift_phase: f64,
+    pub(crate) vibrato_depth_mod: f64,
+    pub(crate) expression_min: f64,
+    pub(crate) expression_max: f64,
+    pub(crate) bow_reversal_time: f64,
+    pub(crate) shift_feathering: f64,
+    pub(crate) string_crossing_dip: f64,
+    pub(crate) legato_threshold_s: f64,
+    pub(crate) bow_reversal_left: f64,
+    pub(crate) bow_reversal_window: f64,
+    pub(crate) bow_reversal_captured: f64,
+    pub(crate) reversal_damping: f64,
+    pub(crate) crossing_dip_left: f64,
+    pub(crate) crossing_dip_window: f64,
+    pub(crate) crossing_dip_envelope: f64,
+    pub(crate) has_recent_stroke: bool,
+    pub(crate) last_note_off_time: f64,
+    pub(crate) pad_contact_alpha: f64,
+    pub(crate) feather_alpha: f64,
+    pub(crate) reversal_damp_coeff: f64,
+    pub(crate) force_alpha: f64,
+    pub(crate) loss_gain_alpha: f64,
+    pub(crate) bow_fraction_alpha: f64,
+    pub(crate) performance_profile: PerformanceStyle,
+    pub(crate) smoothing_scale: f64,
+    pub(crate) vibrato_coupling_scale: f64,
+    pub(crate) bow_noise_floor: f64,
+    pub(crate) resonance_balance: f64,
+    pub(crate) articulation: Articulation,
+    pub(crate) harmonic_mode: HarmonicMode,
+    pub(crate) stroke_variation: f64,
+    pub(crate) chord_roll_s: f64,
+    pub(crate) pending: [PendingNote; MAX_PENDING_NOTES],
+    pub(crate) roll_group_time: f64,
+    pub(crate) roll_index: u32,
+    pub(crate) pressure_vibrato_depth: f64,
+    pub(crate) pressure_vibrato_rate: f64,
+    pub(crate) vibrato_pressure_depth_scale: f64,
+    pub(crate) vibrato_pressure_rate_scale: f64,
+    pub(crate) pv_depth_attack_alpha: f64,
+    pub(crate) pv_depth_release_alpha: f64,
+    pub(crate) pv_rate_attack_alpha: f64,
+    pub(crate) pv_rate_release_alpha: f64,
+    pub(crate) tremolo_phase: f64,
+    pub(crate) tremolo_gain: f64,
+    pub(crate) tremolo_alpha: f64,
+    pub(crate) air_lp: f64,
+    pub(crate) air_alpha: f64,
 }
 
 impl Solver {
@@ -452,6 +452,7 @@ impl Solver {
             body: Body::new(&profile.body, sample_rate),
             profile,
             hooks,
+            denormals: Flush::detect(),
             sample_rate,
             strings,
             string_count,
@@ -559,6 +560,11 @@ impl Solver {
         Ok(())
     }
 
+    /// Applies the thread's FTZ/DAZ guard for the upcoming block (solver guard).
+    pub fn begin_block(&mut self) {
+        self.denormals.apply();
+    }
+
     /// The active instrument profile.
     pub fn profile(&self) -> &InstrumentProfile {
         &self.profile
@@ -569,130 +575,7 @@ impl Solver {
         self.sample_rate
     }
 
-    /// Selects Expression, LegatoMono or RawPhysics for future note events.
-    pub fn set_play_mode(&mut self, mode: PlayMode) {
-        if self.play_mode != mode {
-            self.play_mode = mode;
-            self.coefficients_dirty = true;
-        }
-    }
-
-    /// Whether RawPhysics bypasses the expressive/performance layer.
-    pub fn is_raw_physics(&self) -> bool {
-        self.play_mode == PlayMode::RawPhysics
-    }
-
-    /// Enables or disables alternating down/up bow directions on new strokes.
-    pub fn set_auto_bow(&mut self, on: bool) {
-        self.auto_bow = on;
-        if !on {
-            self.bow_direction = BowDirection::Down;
-            self.next_bow_direction = BowDirection::Down;
-        }
-    }
-
-    /// Sets per-block performance controls (clamped, allocation-free).
-    pub fn set_performance_params(
-        &mut self,
-        legato_time: f64,
-        vibrato_delay: f64,
-        attack_sharpness: f64,
-        humanize: f64,
-    ) {
-        self.legato_time = if legato_time.is_finite() { legato_time.clamp(0.0, 0.5) } else { 0.08 };
-        self.vibrato_delay = if vibrato_delay.is_finite() { vibrato_delay.clamp(0.0, 2.0) } else { 0.20 };
-        self.attack_sharpness = if attack_sharpness.is_finite() { attack_sharpness.clamp(0.0, 1.0) } else { 0.55 };
-        self.humanize = if humanize.is_finite() { humanize.clamp(0.0, 1.0) } else { 0.20 };
-    }
-
-    /// Sets the extra seeded stroke variation added to humanize.
-    pub fn set_stroke_variation(&mut self, value: f64) {
-        self.stroke_variation = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
-    }
-
-    /// Selects the stroke/articulation style used for future note starts.
-    pub fn set_articulation(&mut self, articulation: Articulation) {
-        self.articulation = articulation;
-    }
-
-    /// Selects the live harmonic node state.
-    pub fn set_harmonic_mode(&mut self, mode: HarmonicMode) {
-        if self.harmonic_mode != mode {
-            self.harmonic_mode = mode;
-            self.coefficients_dirty = true;
-        }
-    }
-
-    /// Sets the rolled-chord delay, milliseconds (0 bypasses rolling).
-    pub fn set_chord_roll_ms(&mut self, milliseconds: f64) {
-        let roll = if milliseconds.is_finite() { milliseconds.clamp(0.0, 120.0) / 1000.0 } else { 0.0 };
-        if (roll - self.chord_roll_s).abs() <= 1e-9 {
-            return;
-        }
-        self.chord_roll_s = roll;
-        self.roll_group_time = -1.0e9;
-        self.roll_index = 0;
-        if roll <= 1e-6 {
-            for pending in &mut self.pending {
-                if pending.active {
-                    pending.delay_left = 0.0;
-                }
-            }
-        }
-    }
-
-    /// Selects the performance profile tuning smoothing, vibrato coupling, noise and resonance.
-    pub fn set_performance_profile(&mut self, profile: PerformanceStyle) {
-        if self.performance_profile == profile {
-            return;
-        }
-        self.performance_profile = profile;
-        let tuning = profile.tuning();
-        self.smoothing_scale = tuning.smoothing_scale.clamp(0.25, 4.0);
-        self.vibrato_coupling_scale = tuning.vibrato_coupling_scale.clamp(0.0, 4.0);
-        self.bow_noise_floor = tuning.bow_noise_floor.clamp(0.0, 1.0);
-        self.resonance_balance = tuning.resonance_balance.clamp(0.0, 4.0);
-        self.refresh_rate_constants();
-        self.coefficients_dirty = true;
-    }
-
-    /// Sets the physical bow-energy range (fractions of base Bow Speed) mapped from the
-    /// player-facing 0..100% expression control. Both ends stay at or above the safe floor.
-    pub fn set_expression_range(&mut self, min: f64, max: f64) {
-        let low = if min.is_finite() { min.clamp(EXPRESSION_SAFE_FLOOR, 1.0) } else { EXPRESSION_DEFAULT_MIN };
-        let high = if max.is_finite() { max.clamp(EXPRESSION_SAFE_FLOOR, 1.0) } else { EXPRESSION_DEFAULT_MAX };
-        self.expression_min = low;
-        self.expression_max = high.max(low);
-    }
-
-    #[inline]
-    fn physical_expression(&self, expression: f64) -> f64 {
-        let value = if expression.is_finite() { expression.clamp(0.0, 2.0) } else { 1.0 };
-        if value <= 1.0 {
-            self.expression_min + (self.expression_max - self.expression_min) * value
-        } else {
-            // Legacy extension above 100% keeps the sanitized 0..200% control range.
-            self.expression_max + (value - 1.0)
-        }
-    }
-
-    /// Sets transition/glide parameters (clamped, allocation-free).
-    pub fn set_transition_params(
-        &mut self,
-        bow_reversal: f64,
-        shift_feathering: f64,
-        string_crossing_dip: f64,
-        legato_threshold_ms: f64,
-    ) {
-        self.bow_reversal_time = if bow_reversal.is_finite() { bow_reversal.clamp(0.0, 0.08) } else { 0.02 };
-        self.shift_feathering = if shift_feathering.is_finite() { shift_feathering.clamp(0.0, 1.0) } else { 0.35 };
-        self.string_crossing_dip =
-            if string_crossing_dip.is_finite() { string_crossing_dip.clamp(0.0, 1.0) } else { 0.35 };
-        self.legato_threshold_s =
-            if legato_threshold_ms.is_finite() { legato_threshold_ms.clamp(0.0, 250.0) / 1000.0 } else { 0.03 };
-    }
-
-    fn refresh_rate_constants(&mut self) {
+    pub(crate) fn refresh_rate_constants(&mut self) {
         let sr = self.sample_rate.max(1.0);
         let dt = 1.0 / sr;
         self.dt = dt;
@@ -903,658 +786,6 @@ impl Solver {
         if seconds.is_finite() && seconds > 0.0 {
             self.last_release = seconds.clamp(0.02, 1.5);
         }
-    }
-
-    fn finish_instance(&mut self, id: Option<NoteId>) {
-        if let Some(id) = id {
-            self.lifetimes.finish(id);
-        }
-    }
-
-    fn release_string(&mut self, index: usize, release_seconds: f64) {
-        self.release_string_with_lift(index, release_seconds, release_seconds);
-    }
-
-    fn release_string_with_lift(&mut self, index: usize, release_seconds: f64, lift_seconds: f64) {
-        let string = &mut self.strings[index];
-        if !string.note.active {
-            return;
-        }
-        if string.note.releasing {
-            return;
-        }
-        let release_seconds = if release_seconds.is_finite() { release_seconds.clamp(0.02, 1.5) } else { 0.12 };
-        let lift_seconds = if lift_seconds.is_finite() { lift_seconds.clamp(0.005, 1.5) } else { release_seconds };
-        string.note.down = false;
-        string.note.releasing = true;
-        string.note.release_left = release_seconds * 5.0 + 0.02;
-        string.note.release_time = release_seconds;
-        string.note.lifting = self.play_mode != PlayMode::RawPhysics;
-        string.note.lift_elapsed = 0.0;
-        string.note.lift_time = lift_seconds;
-        string.note.gliding = false;
-        string.pluck.left = 0.0;
-        self.coefficients_dirty = true;
-    }
-
-    /// Admit and start an identified note occurrence.
-    pub fn note_on_instance(
-        &mut self,
-        id: NoteId,
-        key: u8,
-        velocity: f32,
-        expression: NoteExpressionState,
-    ) -> Result<(), NoteEventError> {
-        if key > 127 || !velocity.is_finite() {
-            return Err(NoteEventError::InvalidEvent);
-        }
-        if self.lifetimes.contains(id) {
-            return Err(NoteEventError::AlreadyActive);
-        }
-        self.lifetimes.admit(id)?;
-        if !(self.profile.tuning.min_key..=self.profile.tuning.max_key).contains(&key) {
-            self.lifetimes.finish(id);
-            return Ok(());
-        }
-        if self.queue_rolled_note(key, velocity.clamp(0.0, 1.0), Some((id, expression))) {
-            return Ok(());
-        }
-        self.start_note(key, velocity.clamp(0.0, 1.0), Some((id, expression)));
-        Ok(())
-    }
-
-    /// Starts a key, assigning a string.
-    pub fn note_on(&mut self, key: u8, velocity: f32) {
-        if key > 127 || !velocity.is_finite() || velocity <= 0.0 {
-            return;
-        }
-        if !(self.profile.tuning.min_key..=self.profile.tuning.max_key).contains(&key) {
-            return;
-        }
-        let velocity = velocity.clamp(0.0, 1.0);
-        if self.queue_rolled_note(key, velocity, None) {
-            return;
-        }
-        self.start_note(key, velocity, None);
-    }
-
-    /// Delay for a new note in the current rolled-chord group, or zero to start immediately.
-    fn next_roll_delay(&mut self) -> f64 {
-        if self.play_mode == PlayMode::RawPhysics || self.chord_roll_s <= 1e-6 {
-            self.roll_group_time = -1.0e9;
-            self.roll_index = 0;
-            return 0.0;
-        }
-        let elapsed = self.time - self.roll_group_time;
-        if elapsed < 0.0 || elapsed > ROLL_GROUP_WINDOW_S {
-            self.roll_group_time = self.time;
-            self.roll_index = 0;
-            0.0
-        } else {
-            self.roll_index = self.roll_index.saturating_add(1);
-            (f64::from(self.roll_index) * self.chord_roll_s - elapsed).max(0.0)
-        }
-    }
-
-    /// Queues a note if it belongs to a delayed rolled-chord attack; returns whether queued.
-    fn queue_rolled_note(&mut self, key: u8, velocity: f32, instance: Option<(NoteId, NoteExpressionState)>) -> bool {
-        let delay = self.next_roll_delay();
-        if delay <= 1e-6 {
-            return false;
-        }
-        let Some(slot) = self.pending.iter_mut().find(|pending| !pending.active) else {
-            return false;
-        };
-        *slot = PendingNote { active: true, key, velocity, instance, delay_left: delay };
-        true
-    }
-
-    fn cancel_pending_instance(&mut self, id: NoteId) -> bool {
-        if let Some(pending) = self
-            .pending
-            .iter_mut()
-            .find(|pending| pending.active && pending.instance.is_some_and(|(pending_id, _)| pending_id == id))
-        {
-            *pending = PendingNote::IDLE;
-            self.lifetimes.finish(id);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn cancel_pending_legacy(&mut self, key: u8) -> bool {
-        if let Some(pending) =
-            self.pending.iter_mut().find(|pending| pending.active && pending.instance.is_none() && pending.key == key)
-        {
-            *pending = PendingNote::IDLE;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn start_note(&mut self, key: u8, velocity: f32, instance: Option<(NoteId, NoteExpressionState)>) {
-        self.start_note_with(key, velocity, instance, false);
-    }
-
-    fn start_note_with(
-        &mut self,
-        key: u8,
-        velocity: f32,
-        instance: Option<(NoteId, NoteExpressionState)>,
-        force_attack: bool,
-    ) {
-        let pizzicato = self.last_pizzicato;
-        let velocity = velocity.clamp(0.0, 1.0);
-        let raw = self.play_mode == PlayMode::RawPhysics;
-        let articulation = if raw { Articulation::Auto } else { self.articulation };
-        let explicit_articulation = articulation != Articulation::Auto;
-        let separate = force_attack || explicit_articulation;
-        // Candidates: strings whose open pitch is at or below the key, highest first.
-        let mut candidates = [0usize; STRINGS];
-        let mut candidate_count = 0;
-        for index in (0..self.string_count).rev() {
-            if self.strings[index].open_key <= key {
-                candidates[candidate_count] = index;
-                candidate_count += 1;
-            }
-        }
-        if candidate_count == 0 {
-            return;
-        }
-        let busy = |string: &StringState| string.note.active && string.note.down;
-        let held_count = (0..self.string_count).filter(|&i| busy(&self.strings[i])).count();
-        let overlap = held_count > 0;
-        let elapsed_since_off = self.time - self.last_note_off_time;
-        let threshold_legato = !raw
-            && !separate
-            && !overlap
-            && self.last_note_off_time >= 0.0
-            && self.legato_threshold_s > 0.0
-            && elapsed_since_off >= 0.0
-            && elapsed_since_off <= self.legato_threshold_s;
-        let threshold_last =
-            if threshold_legato { self.last_string.filter(|&index| index < self.string_count) } else { None };
-        let mut chosen = None;
-        let mut legato_same = false;
-        let mut crossing = false;
-        let mut lead_index = None;
-
-        if let Some(last) = threshold_last {
-            let prior_key = if self.strings[last].note.active {
-                self.strings[last].note.glide_key
-            } else {
-                f64::from(self.last_key)
-            };
-            let interval = (f64::from(key) - prior_key).abs();
-            if key >= self.strings[last].open_key && interval <= MAX_SAME_STRING_LEAP {
-                chosen = Some(last);
-                legato_same = true;
-            }
-        }
-
-        let legato_mode = self.play_mode == PlayMode::LegatoMono && !raw;
-        if !raw
-            && !separate
-            && overlap
-            && !legato_mode
-            && let Some(lead) = (0..self.string_count)
-                .filter(|&i| busy(&self.strings[i]))
-                .max_by_key(|&i| (self.strings[i].note.seq, i))
-        {
-            let interval = (f64::from(key) - self.strings[lead].note.glide_key).abs();
-            let playable = key >= self.strings[lead].open_key && interval <= MAX_SAME_STRING_LEAP;
-            let higher_free = (0..self.string_count).any(|i| {
-                !busy(&self.strings[i])
-                    && self.strings[i].open_key <= key
-                    && self.strings[i].open_key > self.strings[lead].open_key
-            });
-            if playable && !higher_free {
-                chosen = Some(lead);
-                legato_same = true;
-            }
-        }
-        if !separate && chosen.is_none() && legato_mode && overlap {
-            lead_index = (0..self.string_count)
-                .filter(|&i| busy(&self.strings[i]))
-                .max_by_key(|&i| (self.strings[i].note.seq, i));
-            if let Some(lead) = lead_index {
-                let interval = (f64::from(key) - self.strings[lead].note.glide_key).abs();
-                if key >= self.strings[lead].open_key && interval <= MAX_SAME_STRING_LEAP {
-                    chosen = Some(lead);
-                    legato_same = true;
-                } else {
-                    for &index in &candidates[..candidate_count] {
-                        if !busy(&self.strings[index]) {
-                            chosen = Some(index);
-                            break;
-                        }
-                    }
-                    if chosen.is_none() {
-                        chosen = Some(candidates[0]);
-                    }
-                    if chosen == Some(lead) {
-                        legato_same = true;
-                    } else if chosen.is_some_and(|index| !busy(&self.strings[index])) {
-                        crossing = true;
-                    }
-                }
-            }
-        } else if !separate
-            && chosen.is_none()
-            && legato_mode
-            && !overlap
-            && let Some(last) = self.last_string.filter(|&index| index < self.string_count)
-        {
-            let interval = (f64::from(key) - f64::from(self.last_key)).abs();
-            if key >= self.strings[last].open_key && interval <= MAX_SAME_STRING_LEAP {
-                chosen = Some(last);
-            }
-        }
-        if chosen.is_none() {
-            // Existing allocation: reuse a busy string holding this key, else a free candidate,
-            // else replace the preferred candidate.
-            for &index in &candidates[..candidate_count] {
-                if busy(&self.strings[index]) && self.strings[index].note.key == key {
-                    chosen = Some(index);
-                    break;
-                }
-            }
-            if chosen.is_none() {
-                for &index in &candidates[..candidate_count] {
-                    if !busy(&self.strings[index]) {
-                        chosen = Some(index);
-                        break;
-                    }
-                }
-            }
-            let selected = chosen.unwrap_or(candidates[0]);
-            chosen = Some(selected);
-            if !raw && !separate && overlap && busy(&self.strings[selected]) {
-                legato_same = true;
-            }
-        }
-        let Some(chosen) = chosen else {
-            return;
-        };
-
-        if threshold_legato && let Some(last) = threshold_last {
-            if chosen == last {
-                legato_same = true;
-            } else {
-                crossing = true;
-                if lead_index.is_none() {
-                    lead_index = Some(last);
-                }
-            }
-        }
-
-        // If this would start a third bowed string, release the oldest busy one.
-        let busy_count = (0..self.string_count).filter(|&i| busy(&self.strings[i])).count();
-        if !busy(&self.strings[chosen])
-            && busy_count >= MAX_BOWED
-            && let Some(oldest) = (0..self.string_count)
-                .filter(|&i| busy(&self.strings[i]) && i != chosen)
-                .min_by_key(|&i| (self.strings[i].note.seq, i))
-        {
-            let release = self.last_release;
-            self.release_string_with_lift(oldest, release, 0.006);
-        }
-        // Crossing strings lifts the old lead briefly while keeping its ringing tail alive.
-        if crossing
-            && let Some(lead) = lead_index
-            && lead != chosen
-            && self.strings[lead].note.active
-            && self.strings[lead].note.down
-        {
-            let release = self.last_release.max(0.05);
-            let lift = self.last_release.clamp(0.005, 0.04);
-            self.release_string_with_lift(lead, release, lift);
-        }
-        if !raw && crossing {
-            self.crossing_dip_window = STRING_CROSSING_DIP_TIME;
-            self.crossing_dip_left = STRING_CROSSING_DIP_TIME;
-            self.crossing_dip_envelope = 0.0;
-        }
-
-        let old = self.strings[chosen].note;
-        if old.active
-            && let Some(old_instance) = old.instance
-            && instance.is_none_or(|(new_id, _)| new_id != old_instance)
-        {
-            self.finish_instance(Some(old_instance));
-        }
-
-        // Bow stroke direction: separated notes start a new stroke (alternating when Auto Bow
-        // Direction is on); overlaps and threshold legato keep the current stroke.
-        let new_stroke = (!overlap || explicit_articulation) && !threshold_legato;
-        if !raw && new_stroke {
-            if articulation == Articulation::Retake {
-                self.bow_direction = BowDirection::Down;
-                self.next_bow_direction = BowDirection::Down;
-            } else {
-                let direction = if self.auto_bow { self.next_bow_direction } else { BowDirection::Down };
-                self.bow_direction = direction;
-                if self.auto_bow {
-                    self.next_bow_direction = direction.flipped();
-                }
-            }
-        }
-        let reversal = !raw
-            && articulation != Articulation::Retake
-            && new_stroke
-            && self.has_recent_stroke
-            && self.bow_reversal_time > 1e-5;
-        let attack_delay = if reversal {
-            self.bow_reversal_window = self.bow_reversal_time;
-            self.bow_reversal_left = self.bow_reversal_time;
-            self.bow_reversal_captured = self.bow_speed_now;
-            self.reversal_damping = 0.0;
-            self.bow_reversal_time * 0.55
-        } else {
-            0.0
-        };
-        if !raw && new_stroke {
-            self.has_recent_stroke = true;
-        }
-        let direction = if raw { BowDirection::Down } else { self.bow_direction };
-        let humanize = if raw { 0.0 } else { (self.humanize + self.stroke_variation).clamp(0.0, 1.0) };
-
-        let mut force_scale = 1.0;
-        let mut rosin_scale = 1.0;
-        let mut attack_time_scale = 1.0;
-        let mut intonation_cents = 0.0;
-        if !raw {
-            if legato_same || crossing {
-                let source =
-                    if crossing { lead_index.map(|index| self.strings[index].note).unwrap_or(old) } else { old };
-                force_scale = source.force_scale;
-                rosin_scale = source.rosin_scale;
-                attack_time_scale = source.attack_time_scale;
-                let drift = humanize * self.humanizer.next_bipolar() * 1.2;
-                intonation_cents = (source.intonation_cents * 0.5 + drift).clamp(-3.0, 3.0);
-            } else {
-                let direction_bias = direction.sign() * 0.035;
-                let force_jitter = self.humanizer.next_bipolar() * 0.03;
-                let rosin_jitter = self.humanizer.next_bipolar() * 0.05;
-                let attack_jitter = self.humanizer.next_bipolar() * 0.10;
-                force_scale = (1.0 + humanize * (direction_bias + force_jitter)).clamp(0.75, 1.30);
-                rosin_scale = (1.0 + humanize * rosin_jitter).clamp(0.70, 1.30);
-                attack_time_scale = (1.0 + humanize * attack_jitter).clamp(0.70, 1.40);
-                if new_stroke {
-                    intonation_cents = humanize * self.humanizer.next_bipolar() * 0.25;
-                }
-            }
-        }
-        if !raw {
-            let (art_force, art_rosin, art_attack) = match articulation {
-                Articulation::Detache => (1.04, 1.02, 0.85),
-                Articulation::Martele => (1.18, 1.22, 0.60),
-                Articulation::Spiccato => (0.88, 1.02, 0.45),
-                Articulation::Tremolo => (1.0, 1.0, 0.75),
-                Articulation::Auto | Articulation::Retake => (1.0, 1.0, 1.0),
-            };
-            force_scale = (force_scale * art_force).clamp(0.5, 2.0);
-            rosin_scale = (rosin_scale * art_rosin).clamp(0.5, 2.0);
-            attack_time_scale = (attack_time_scale * art_attack).clamp(0.25, 2.0);
-        }
-
-        let prior_on_string = !raw && !explicit_articulation && !crossing && old.active && old.key != key;
-        let glide_allowed = legato_same || prior_on_string;
-        let (glide_key, glide_from, glide_target, glide_elapsed, glide_time, gliding, age) = if glide_allowed {
-            let target = f64::from(key);
-            let start = if old.active { old.glide_key } else { f64::from(self.last_key) };
-            let interval = (target - start).abs();
-            let duration = if self.legato_time > 1e-5 && interval > 1e-4 {
-                let distance = (interval / 12.0).min(1.0);
-                self.legato_time * (0.4 + 0.6 * distance) * (1.1 - 0.4 * f64::from(velocity))
-            } else {
-                0.0
-            };
-            let continue_age = if legato_same { old.age } else { 0.0 };
-            if duration > 1e-4 {
-                (start, start, target, 0.0, duration, true, continue_age)
-            } else {
-                (target, target, target, 0.0, 0.0, false, continue_age)
-            }
-        } else {
-            let target = f64::from(key);
-            (target, target, target, 0.0, 0.0, false, 0.0)
-        };
-
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-        let string = &mut self.strings[chosen];
-        string.note = NoteState {
-            active: true,
-            down: true,
-            releasing: false,
-            key,
-            velocity,
-            pizzicato,
-            age,
-            release_left: 0.0,
-            instance: instance.map(|(id, _)| id),
-            expression: instance.map_or(NoteExpressionState::NEUTRAL, |(_, expression)| expression),
-            seq,
-            glide_key,
-            glide_from,
-            glide_target,
-            glide_elapsed,
-            glide_time,
-            gliding,
-            legato: legato_same,
-            crossing,
-            attack_velocity: if crossing { f64::from(velocity) * 0.55 } else { f64::from(velocity) },
-            intonation_cents,
-            force_scale,
-            rosin_scale,
-            attack_time_scale,
-            lifting: false,
-            lift_elapsed: 0.0,
-            lift_time: 0.0,
-            release_time: 0.0,
-            attack_delay,
-            articulation,
-            spiccato_left: if articulation == Articulation::Spiccato {
-                self.profile.character.spiccato_seconds
-            } else {
-                0.0
-            },
-        };
-        if pizzicato {
-            let profile = &self.profile;
-            string.pluck.left = profile.bow.pluck_seconds;
-            string.pluck.amplitude = f64::from(velocity) * profile.bow.pluck_force_scale * (string.impedance / 0.2);
-        } else {
-            string.pluck.left = 0.0;
-        }
-        string.awake = true;
-        string.envelope = 1.0;
-        if raw || (!legato_same && !crossing) {
-            self.body.wake();
-            self.knock_pending = (self.knock_pending + f64::from(velocity)).min(8.0);
-        }
-        self.last_string = Some(chosen);
-        self.last_key = key;
-        self.coefficients_dirty = true;
-    }
-
-    /// Releases the legacy note on `key`.
-    pub fn note_off(&mut self, key: u8) {
-        if key > 127 {
-            return;
-        }
-        let pending = self.cancel_pending_legacy(key);
-        let release = self.last_release;
-        if let Some(index) = self.strings.iter().position(|string| {
-            string.note.active && string.note.down && string.note.key == key && string.note.instance.is_none()
-        }) {
-            self.release_string(index, release);
-            self.last_note_off_time = self.time;
-        } else if pending {
-            self.last_note_off_time = self.time;
-        }
-    }
-
-    /// Releases an identified note occurrence.
-    pub fn note_off_instance(&mut self, id: NoteId) -> Result<(), NoteEventError> {
-        if self.cancel_pending_instance(id) {
-            self.last_note_off_time = self.time;
-            return Ok(());
-        }
-        let release = self.last_release;
-        match self.strings.iter().position(|string| string.note.active && string.note.instance == Some(id)) {
-            Some(index) => {
-                self.release_string(index, release);
-                self.last_note_off_time = self.time;
-                Ok(())
-            }
-            None => Err(NoteEventError::UnknownInstance),
-        }
-    }
-
-    /// Applies an identified per-note expression value.
-    pub fn expression_instance(
-        &mut self,
-        id: NoteId,
-        kind: NoteExpressionKind,
-        value: f64,
-    ) -> Result<(), NoteEventError> {
-        let Some(value) = NoteExpressionKind::normalize(kind, value) else {
-            return Err(NoteEventError::InvalidEvent);
-        };
-        for string in &mut self.strings {
-            if string.note.active && string.note.instance == Some(id) {
-                string.note.expression.set(kind, value);
-                self.coefficients_dirty = true;
-                return Ok(());
-            }
-        }
-        Err(NoteEventError::UnknownInstance)
-    }
-
-    /// Immediately silences an identified note occurrence.
-    pub fn choke_instance(&mut self, id: NoteId) -> Result<bool, NoteEventError> {
-        if self.cancel_pending_instance(id) {
-            return Ok(false);
-        }
-        let Some(index) = self.strings.iter().position(|string| string.note.active && string.note.instance == Some(id))
-        else {
-            return Err(NoteEventError::UnknownInstance);
-        };
-        let sample_rate = self.sample_rate;
-        let string = &mut self.strings[index];
-        clear_string(string, sample_rate);
-        string.note = NoteState::IDLE;
-        self.coefficients_dirty = true;
-        // The body and any open strings ringing only from this occurrence are part of its
-        // sounding layers: silence them too, while leaving other held strings' motion alone.
-        self.body.reset();
-        for (other_index, other) in self.strings.iter_mut().enumerate() {
-            if other_index != index && !(other.note.active && other.note.down) {
-                if other.note.active {
-                    let other_id = other.note.instance;
-                    if let Some(other_id) = other_id {
-                        self.lifetimes.finish(other_id);
-                    }
-                }
-                clear_string(other, sample_rate);
-                other.note = NoteState::IDLE;
-            }
-        }
-        self.lifetimes.finish(id);
-        Ok(true)
-    }
-
-    /// Releases every held note.
-    pub fn all_notes_off(&mut self) {
-        let release = self.last_release;
-        for pending in &mut self.pending {
-            if pending.active {
-                if let Some((id, _)) = pending.instance {
-                    self.lifetimes.finish(id);
-                }
-                *pending = PendingNote::IDLE;
-            }
-        }
-        for index in 0..self.string_count {
-            self.release_string(index, release);
-        }
-        self.last_note_off_time = self.time;
-    }
-
-    /// Drains retired identified occurrences.
-    pub fn drain_finished(&mut self, output: &mut [Option<NoteId>]) -> usize {
-        self.lifetimes.drain(output)
-    }
-
-    /// Whether no string has an active note or release timer, no rolled note waits, and no knock rings.
-    pub fn is_idle(&self) -> bool {
-        self.knock_tail <= 0.0
-            && self.pending.iter().all(|pending| !pending.active)
-            && self.strings.iter().take(self.string_count).all(|string| !string.note.active)
-    }
-
-    /// Clears the sounding wave state once all notes have finished their release, keeping
-    /// note lifetimes and the last release/pizzicato settings for the next note.
-    pub fn clear_idle(&mut self) {
-        for string in &mut self.strings {
-            string.reset(self.sample_rate);
-        }
-        self.body.reset();
-        let modes = self.profile.quality.level(self.quality_level).modes.min(self.body.mode_count().max(1));
-        self.body.set_active_modes(modes);
-        self.bow_speed_now = 0.0;
-        self.time = 0.0;
-        self.vibrato_phase = 0.0;
-        self.knock_pending = 0.0;
-        self.knock_tail = 0.0;
-        self.control_clock = 0;
-        self.bow_direction = BowDirection::Down;
-        self.next_bow_direction = BowDirection::Down;
-        self.phrase_idle = 0.0;
-        self.last_string = None;
-        self.last_key = 0;
-        self.vibrato_drift_phase = 0.0;
-        self.vibrato_depth_mod = 1.0;
-        self.bow_reversal_left = 0.0;
-        self.bow_reversal_window = 0.0;
-        self.bow_reversal_captured = 0.0;
-        self.reversal_damping = 0.0;
-        self.crossing_dip_left = 0.0;
-        self.crossing_dip_envelope = 0.0;
-        self.has_recent_stroke = false;
-        self.last_note_off_time = -1.0;
-        self.pending = [PendingNote::IDLE; MAX_PENDING_NOTES];
-        self.roll_group_time = -1.0e9;
-        self.roll_index = 0;
-        self.pressure_vibrato_depth = 0.0;
-        self.pressure_vibrato_rate = 0.0;
-        self.vibrato_pressure_depth_scale = 1.0;
-        self.vibrato_pressure_rate_scale = 1.0;
-        self.tremolo_phase = 0.0;
-        self.tremolo_gain = 1.0;
-        self.air_lp = 0.0;
-        self.coefficients_dirty = true;
-    }
-
-    /// `(key, held)` of each string for tests.
-    /// `(key, held)` of each string slot (diagnostic / device test helper).
-    pub fn bowed_strings(&self) -> [(u8, bool); STRINGS] {
-        std::array::from_fn(|i| {
-            if i >= self.string_count {
-                return (0, false);
-            }
-            let note = &self.strings[i].note;
-            (note.key, note.active && note.down)
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn bowed_strings_for_test(&self) -> [(u8, bool); STRINGS] {
-        self.bowed_strings()
     }
 
     #[cfg(test)]
@@ -2126,31 +1357,6 @@ impl Solver {
         }
     }
 
-    /// Starts rolled-chord notes whose delay has elapsed.
-    fn advance_pending(&mut self, dt: f64) {
-        let mut due = [PendingNote::IDLE; MAX_PENDING_NOTES];
-        let mut due_count = 0usize;
-        for slot in &mut self.pending {
-            if !slot.active {
-                continue;
-            }
-            slot.delay_left -= dt;
-            if slot.delay_left <= 0.0 {
-                due[due_count] = *slot;
-                due_count += 1;
-                *slot = PendingNote::IDLE;
-            }
-        }
-        for pending in due.into_iter().take(due_count) {
-            if let Some((id, _)) = pending.instance
-                && !self.lifetimes.contains(id)
-            {
-                continue;
-            }
-            self.start_note_with(pending.key, pending.velocity, pending.instance, true);
-        }
-    }
-
     /// Advances every string, the bow and the body by one sample, returning the raw body output.
     pub fn process_sample(&mut self, controls: &Controls) -> f64 {
         let sr = self.sample_rate;
@@ -2609,7 +1815,7 @@ impl Solver {
     }
 }
 
-fn clear_string(string: &mut StringState, sample_rate: f64) {
+pub(crate) fn clear_string(string: &mut StringState, sample_rate: f64) {
     for lines in string.right.iter_mut().chain(string.left.iter_mut()) {
         for line in lines.iter_mut() {
             line.clear();
@@ -2855,6 +2061,7 @@ fn water_fill(raw: [f64; SEGMENTS], total: f64, min: f64) -> [f64; SEGMENTS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voice::{NoteExpressionState, NoteId};
 
     #[test]
     fn midi_frequencies_match_equal_temperament() {
