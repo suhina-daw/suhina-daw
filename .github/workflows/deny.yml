@@ -26,6 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # cargo deny runs cargo, which takes the Rust rust-toolchain.toml names: installed here as in
+      # every other job, not by rustup on the first call.
+      - uses: ./.github/actions/rust
       - name: Install cargo-deny
         run: |
           name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
