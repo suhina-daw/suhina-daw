@@ -164,6 +164,21 @@ pub fn cello() -> InstrumentProfile {
         }),
         strokes: PerformanceProfile::default().strokes,
     };
+    profile.bow.bridge_distance_m = 0.045;
+    profile.bow.contact_tau_s = 0.0045;
+    profile.bow.speed_attack_tau_s = 0.016;
+    profile.bow.speed_release_tau_s = 0.024;
+    profile.bow.position_tau_s = 0.0015;
+    profile.bow.pluck_seconds = 0.0045;
+    profile.fingerboard.pad_width_m = 0.010;
+    profile.fingerboard.string_spacing_m = 0.016;
+    profile.fingerboard.pad_smooth_tau_s = 0.0045;
+    profile.character.spiccato_seconds = 0.130;
+    profile.character.spiccato_release_s = 0.065;
+    profile.character.spiccato_lift_s = 0.050;
+    profile.character.tremolo_hz = 8.5;
+    profile.character.tremolo_smooth_s = 0.0045;
+    profile.character.air_corner_hz = 1_400.0;
     profile.pitch_compensation.clear();
     profile
 }

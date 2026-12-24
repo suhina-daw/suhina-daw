@@ -1083,8 +1083,9 @@ impl Solver {
                 1.0
             };
             let hook_gain = hooks.map_or(1.0, |hooks| hooks.register_gain(profile, base_freq));
-            let stroke_scale =
-                StrokeKind::resolve(note.articulation, note.legato).force_scale(&profile.performance.strokes);
+            let stroke_scale = StrokeKind::resolve(note.articulation, note.legato)
+                .force_scale(&profile.performance.strokes)
+                * profile.performance.stroke_force_scale;
             if raw_physics {
                 cache.normal_force = controls.bow_force
                     * (0.45 + 0.65 * velocity)
