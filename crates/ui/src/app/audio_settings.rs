@@ -449,6 +449,7 @@ impl App {
             crate::kit::widgets::set_drag_hides_pointer(ui.ctx(), self.settings.drag_hides_pointer);
             self.arrangement.headers_left = headers_left(self.settings.track_headers);
             self.arrangement.returns_hidden = self.settings.view.returns_hidden;
+            self.arrangement.buses_hidden = self.settings.view.buses_hidden;
             self.arrangement.waveform_zoom = self.settings.view.waveform_zoom as f32 / 100.0;
             self.arrangement.waveform_appearance = self.settings.view.waveform;
             self.arrangement.audio_color_strength = self.settings.view.audio_color_strength;

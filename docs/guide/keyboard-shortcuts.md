@@ -78,6 +78,7 @@ The project you leave stops playing.
 |---|---|---|---|
 | Tab | `view.toggle` | Anywhere | Switches between the Launcher view (clips in a grid of slots, launched by hand) and the Arrangement view (clips on a timeline). |
 | Shift+Tab | `view.detail` | Anywhere | Shows or hides the detail area at the bottom of the window, where the clip editor and the track's effects and instruments are. |
+| Shift+M | `view.mixer` | Arrangement | Shows or hides the mixer under the timeline: a channel strip for every track, group, bus and return, and Main at the right. |
 | Ctrl+Shift+E | `view.editor` | Anywhere | Hides the clip editor, or shows it again. In the piano roll, Escape still only clears the note selection. |
 | Alt+M | `view.araEditor` | Arrangement | Opens the selected audio clip in its track's plug-in that edits clips (such as a pitch editor): the detail area shows the clip with the plug-in's editor. |
 | Ctrl+B | `view.browser` | Anywhere | Shows or hides the browser, the panel on the left that lists your samples, presets, effects, instruments and plug-ins. With the Draw-first preset this is Ctrl+Shift+B. |

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Sends and return tracks: the send of a track to a return (level, before or after the fader)
+//! Sends and return tracks: the send of a track to a return, a bus or a group (level, before or after the fader)
 //! and adding, removing and renaming returns. The engine plays them (`suhina_engine`, sends).
 
 use serde_json::{Value, json};
@@ -34,18 +34,25 @@ fn destination_at(
         .and_then(|t| t.channel)
         .and_then(|id| p.channel(id))
         .filter(|c| c.role == ChannelRole::Effect || (allow_group && c.role == ChannelRole::Submix))
-        .ok_or_else(|| format!("{key} must be a return track; project.tracks lists them"))?;
+        .ok_or_else(|| {
+            format!(
+                "{key} must be a {}; project.tracks lists them",
+                if allow_group { "return track, a bus or a group" } else { "return track" }
+            )
+        })?;
     Ok((track, channel.id))
 }
 
 /// Whether the channel `from` plays, through outputs and sends, into `to`.
-fn plays_into(p: &Project, from: ChannelId, to: ChannelId) -> bool {
+pub(crate) fn plays_into(p: &Project, from: ChannelId, to: ChannelId) -> bool {
+    channels_fed_by(p, from).contains(&to)
+}
+
+/// `from`, then every channel it plays into through outputs and sends, at any distance.
+pub fn channels_fed_by(p: &Project, from: ChannelId) -> Vec<ChannelId> {
     let mut seen = vec![from];
     let mut at = 0;
     while let Some(&id) = seen.get(at) {
-        if id == to {
-            return true;
-        }
         if let Some(c) = p.channel(id) {
             for next in c.output.into_iter().chain(c.sends.iter().map(|s| s.target)) {
                 if !seen.contains(&next) {
@@ -55,7 +62,7 @@ fn plays_into(p: &Project, from: ChannelId, to: ChannelId) -> bool {
         }
         at += 1;
     }
-    false
+    seen
 }
 
 /// The send of the track in `params` to the return in `params.return`, made (silent, after the
@@ -67,7 +74,7 @@ fn send_param<'a>(session: &'a mut Session, params: &Value) -> Result<(&'a mut S
     let p = &session.project;
     let name = p.track(ret).map(|t| t.name.clone()).unwrap_or_default();
     if from == target {
-        return Err("a return cannot send to itself".into());
+        return Err("a track cannot send to itself".into());
     }
     let exists = p.channel(from).is_some_and(|c| c.sends.iter().any(|s| s.target == target));
     if !exists && plays_into(p, target, from) {
@@ -175,6 +182,7 @@ pub(crate) fn add_return(session: &mut Session, params: &Value) -> Result<Value,
         folder: false,
         crossfade_assign: Default::default(),
         frozen: false,
+        bus: false,
         id,
         name: name.clone(),
         color: None,

@@ -19,7 +19,7 @@ pub(crate) struct EmptyMenu<'a> {
 }
 
 /// The empty space's right-click menu on `space`, the response the view has for it: Insert
-/// audio track, Insert MIDI track, Insert return track, then Cut, Copy and Duplicate for the
+/// audio track, Insert MIDI track, Insert return track, Insert bus, then Cut, Copy and Duplicate for the
 /// selected tracks and Paste after the last regular track (#947).
 pub(crate) fn empty_space_menu(space: &egui::Response, menu: &EmptyMenu<'_>, actions: &mut Vec<Action>) {
     space.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Empty space"));

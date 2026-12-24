@@ -601,20 +601,21 @@ browser { color: #D8E8DF; background-color: #101C17;
 ```
 
 **The window is one grid** on `window`: the bars, the lines over and under the views and the
-three panels are its children, in named areas that Suhina's own sheet states, so with no rule of
+four panels are its children, in named areas that Suhina's own sheet states, so with no rule of
 yours the window looks as it always has. Give an element another `grid-area`, or rewrite
 `window`'s `grid-template-areas`, to move it; `display: none`, or a template without its area,
 hides it. The areas are `menu`, `tabs`, `toolbar`, `top` (the line over the views), `notice`,
-`left` and `right` (the browser's sides), `main`, `side` (the detail area stacked beside the view),
-`detail`, `bottom` (the line under the views) and `status`. The status bar at the top and the
+`left` and `right` (the browser's sides), `main`, `mixer` (the Arrangement view's mixer, under the
+view), `side` (the detail area stacked beside the view), `detail`, `bottom` (the line under the views) and `status`. The status bar at the top and the
 toolbar under the views:
 
 ```css
 window {
-  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto auto auto;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto auto auto auto;
   grid-template-areas:
     "status status status status" "menu menu menu menu" "top top top top"
-    "notice notice notice notice" "left main side right" "left detail detail right"
+    "notice notice notice notice" "left main side right" "left mixer side right"
+    "left detail detail right"
     "bottom bottom bottom bottom" "toolbar toolbar toolbar toolbar" "tabs tabs tabs tabs";
 }
 ```
@@ -622,16 +623,21 @@ window {
 The settings that change the layout are attributes on `window`, which your rules can read:
 `[detail="below"]`, `[detail="full-width"]` or `[detail="beside"]` (where the detail area lies),
 `[browser="left"]` or `[browser="right"]` while the browser shows, and `[menu-bar]` while the
-window has its own menu bar. A panel is a `workspace-panel` with `kind` `browser`, `main` or
-`detail`; the closed detail area is `#panel-detail[closed]`.
+window has its own menu bar. A panel is a `workspace-panel` with `kind` `browser`, `main`,
+`mixer` or `detail`; the closed detail area is `#panel-detail[closed]`.
+
+The mixer is there while the user shows it in the Arrangement view and there is room for it. Under
+a template without a `mixer` area it lies along the bottom of `main`, so a theme from before it
+does not lose it; `#panel-mixer { display: none; }` hides it. Its strips and headers are the
+Launcher's elements, inside `session[kind="mixer"]`, so your rules for them there hold here too.
 
 Each panel draws its own background and border, as every element does, and holds its view in
 its content box: `#panel-detail { border-width: 1px; border-color: var(--border); padding: 4px; }`
 frames the detail area. A panel whose size the sheet sets (a `width` on `#panel-browser`, a
-`height` on `#panel-detail`) has no splitter; one whose size it leaves alone keeps its splitter, in
-the gap its margin leaves beside the view (4 points beside the browser, 6 over the detail area),
-and dragging it sets the saved size. The splitters are elements of their own, `#detail-splitter`
-and `#browser-splitter`, so a gap can stay clear: `#detail-splitter { background-color:
+`height` on `#panel-detail` or `#panel-mixer`) has no splitter; one whose size it leaves alone keeps its splitter, in
+the gap its margin leaves beside the view (4 points beside the browser, 6 over the detail area and the mixer),
+and dragging it sets the saved size. The splitters are elements of their own, `#detail-splitter`,
+`#mixer-panel-splitter` and `#browser-splitter`, so a gap can stay clear: `#detail-splitter { background-color:
 transparent; }`. A panel the grid places in the same cells as `#panel-main` is drawn over the
 view and takes the pointer there, for example a browser floating over the left of the view:
 
@@ -712,7 +718,7 @@ Elements, by name:
 | Element | What it is |
 |---|---|
 | `window`, `menu-bar`, `application-bar`, `project-tabs`, `toolbar`, `status-bar` | the window and its bars |
-| `workspace-panel` | the window's panels (`#panel-browser`, `#panel-main`, `#panel-detail`) |
+| `workspace-panel` | the window's panels (`#panel-browser`, `#panel-main`, `#panel-mixer`, `#panel-detail`) |
 | `notice-bar` | the strip over the views that asks about an opened project or names missing files |
 | `toolbar-module` | one area of the toolbar, by its id (below) |
 | `browser`, `session`, `arrangement`, `mixer`, `detail`, `clip-editor`, `piano-roll`, `sample-map` | the views and panels |
@@ -777,16 +783,16 @@ Ids:
 | `#arrangement-volume`, `#arrangement-pan` | a track header's volume and pan fields |
 | `#main-volume` | the volume field in Main's row of the Arrangement view |
 | `#mixer-volume`, `#mixer-pan` | a mixer strip's fader and pan |
-| `#panel-browser`, `#panel-main`, `#panel-detail` | the window's panels |
+| `#panel-browser`, `#panel-main`, `#panel-mixer`, `#panel-detail` | the window's panels |
 | `#views-top`, `#views-bottom` | the lines over and under the views (`separator`) |
 | `#mixer-send-1`, `#mixer-send-2`, … | a mixer strip's sends, from the left |
 | `#control-add-midi-track`, `#control-add-audio-track`, `#control-add-return-track` | the three add-track buttons |
 | `#mixer-divider` | a strip's divider |
 | `#mixer-splitter` | the Launcher mixer's top line, which a drag resizes |
 | `#control-main-metronome`, `#control-mixer-monitor-in`, `#control-mixer-monitor-auto`, `#control-mixer-monitor-off` | the metronome in Main's strip and a strip's monitor buttons; while on, they take a color only from a rule for `[checked]`, so a rule for every `button` does not hide which one is on |
-| `#control-back-to-arrangement`, `#control-returns-toggle`, `#control-take-delete`, `#control-take-solo`, `#control-take-promote`, `#control-clip-envelope-edit`, `#control-clip-envelope-free` | the Arrangement's buttons: back to arrangement, show or hide returns, a take lane's buttons, a clip's gain envelope buttons |
+| `#control-back-to-arrangement`, `#control-returns-toggle`, `#control-buses-toggle`, `#control-take-delete`, `#control-take-solo`, `#control-take-promote`, `#control-clip-envelope-edit`, `#control-clip-envelope-free` | the Arrangement's buttons: back to arrangement, show or hide returns or buses, a take lane's buttons, a clip's gain envelope buttons |
 | `#waveform-zoom` | the Arrangement's waveform zoom (`slider`) |
-| `#detail-splitter`, `#browser-splitter` | the splitters beside the detail area and the browser: `background-color` for the strip, `color` for the detail splitter's grip, with `:hover` and `:active` |
+| `#detail-splitter`, `#mixer-panel-splitter`, `#browser-splitter` | the splitters beside the detail area, over the Arrangement's mixer and beside the browser: `background-color` for the strip, `color` for the grip of the first two, with `:hover` and `:active` |
 | `#piano-select`, `#piano-draw`, `#piano-paint`, `#piano-erase`, `#piano-slice`, `#piano-mute`, `#piano-cut`, `#piano-copy`, `#piano-paste`, `#piano-duplicate`, `#piano-quantise`, `#piano-midi-tools`, `#piano-audition`, `#piano-hide` | the piano roll's tool buttons |
 | `#tab-clip`, `#tab-devices` | the clip editor's two tabs |
 | `#device-sampler`, `#device-fm-synth`, `#device-utility`, `#device-auto-pan`, `#device-dj-eq`, `#device-vinyl-distortion`, `#device-overdrive`, `#device-compressor`, `#device-limiter`, `#device-nam-amp-modeler`, `#device-nam-cab-loader`, `#device-delay`, `#device-reverb`, `#device-pitch` | one built-in device's panel; `#device-plugin` a plug-in's, `#device-sd` a device file's |

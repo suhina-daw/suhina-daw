@@ -2861,6 +2861,8 @@ fn sidechain_to_searches_the_keyed_devices() {
                 color: suhina_engine::model::Rgb(200, 100, 50),
                 is_group: false,
                 is_return: false,
+                is_bus: false,
+                folder: false,
                 selection: &[],
                 into: &[],
                 out: None,

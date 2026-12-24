@@ -96,7 +96,8 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   switch: its track's devices already
   show beside its properties, and the key leaves it as it is, unless its track has a plug-in that
   edits clips (below). The window publishes the area's state as the reading `view.state`
-  (`detail_open`, `detail_devices`), so a controller's Detail View and Clip/Device View LEDs follow
+  (`detail_open`, `detail_devices`; and `mixer`, `mixer_drawn` for the Arrangement's
+  [mixer](arrangement-mixer.md)), so a controller's Detail View and Clip/Device View LEDs follow
   it, including changes made by the keyboard or the View menu.
 - **Built ([#594](https://github.com/suhina-daw/suhina-daw/issues/594)):** an **audio clip on a
   track whose plug-in edits clips** (ARA, such as a pitch editor; [ADR

@@ -219,6 +219,7 @@ fn input_track() -> Project {
             folder: false,
             crossfade_assign: Default::default(),
             frozen: false,
+            bus: false,
             id: TrackId(1),
             name: "Mic".into(),
             color: None,

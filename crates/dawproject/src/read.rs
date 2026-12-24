@@ -67,9 +67,23 @@ pub fn read_file(path: &Path) -> Result<Import, DawProjectError> {
     }
     warnings.append(&mut container.warnings);
     let media = std::mem::take(&mut container.extracted_files);
+    mark_buses(&mut project);
     project.assign_ids().map_err(|_| DawProjectError::TooLarge)?;
     project.validate().map_err(DawProjectError::Invalid)?;
     Ok(Import { project, warnings, media })
+}
+
+/// Makes every top-level track on a submix channel that holds no tracks and no clips a bus
+/// (`docs/spec/buses.md` › In the project file); one that holds tracks is a group.
+fn mark_buses(project: &mut Project) {
+    let buses: Vec<TrackId> = project.tracks.iter().filter(|t| project.fits_a_bus(t)).map(|t| t.id).collect();
+    for track in project.tracks.iter_mut().filter(|t| buses.contains(&t.id)) {
+        track.bus = true;
+        track.content = ContentKinds::default();
+    }
+    // A bus has no clip slots.
+    project.launcher.columns.retain(|c| !buses.contains(&c.track));
+    project.order_buses();
 }
 
 /// A unit a real parameter is written in.
@@ -436,6 +450,7 @@ impl<'c> Reader<'c> {
             crossfade_assign: Default::default(),
             // DAWproject has no frozen-track state; an imported track runs its devices.
             frozen: false,
+            bus: false,
             extensions: Extensions::default(),
         });
         for child in children {
@@ -466,6 +481,7 @@ impl<'c> Reader<'c> {
             folder: false,
             crossfade_assign: Default::default(),
             frozen: false,
+            bus: false,
             extensions: Extensions::default(),
         });
     }

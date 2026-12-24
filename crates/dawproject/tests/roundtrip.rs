@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use suhina_dawproject::{DawProjectError, read_file, write_file};
 use suhina_model::{
-    AudioRegion, AutomationPoint, ChannelId, ChannelRole, Clip, ClipContent, ContentId, ContentKinds, ContentLane,
-    Device, DeviceKind, DeviceParam, Extensions, LaneData, LaneId, LoopRange, Note, Project, Scene, SceneId, Slot,
-    TempoPoint, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
+    AudioRegion, AutomationPoint, Channel, ChannelId, ChannelRole, Clip, ClipContent, ContentId, ContentKinds,
+    ContentLane, Device, DeviceKind, DeviceParam, Extensions, LaneData, LaneId, LoopRange, Note, Project, Scene,
+    SceneId, Slot, TempoPoint, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation,
 };
 
 fn folder(name: &str) -> PathBuf {
@@ -370,6 +370,7 @@ fn sample_project(audio: &Path) -> Project {
         folder: false,
         crossfade_assign: Default::default(),
         frozen: false,
+        bus: false,
         extensions: Extensions::default(),
     });
     let mut audio_track = Track::new(TrackId(2), "Drums");
@@ -1168,4 +1169,42 @@ fn a_staging_file_left_by_another_save_is_untouched() {
     assert_eq!(std::fs::read(&stale).unwrap(), b"another save's file");
     assert!(file.is_file());
     let _clean = std::fs::remove_dir_all(&dir);
+}
+
+/// A bus is written as a submix channel on a track with no tracks inside, and read back as one; a
+/// group, which holds tracks, stays a group.
+#[test]
+fn a_bus_round_trips_and_a_group_stays_a_group() {
+    let dir = folder("bus");
+    let channel = |id: u32, role: ChannelRole, output: Option<u32>| Channel {
+        role,
+        output: output.map(ChannelId),
+        ..Channel::new(ChannelId(id), format!("C{id}"))
+    };
+    let track = |id: u32, name: &str| Track { channel: Some(ChannelId(id + 1)), ..Track::new(TrackId(id), name) };
+    let mut project = Project {
+        tracks: vec![
+            track(1, "Drums"),
+            Track { parent: Some(TrackId(1)), ..track(2, "Kick") },
+            Track { bus: true, ..track(3, "Bus") },
+            track(4, "Return"),
+        ],
+        channels: vec![
+            channel(1, ChannelRole::Master, None),
+            channel(2, ChannelRole::Submix, Some(1)),
+            channel(3, ChannelRole::Regular, Some(4)),
+            channel(4, ChannelRole::Submix, Some(1)),
+            channel(5, ChannelRole::Effect, Some(1)),
+        ],
+        ..Project::default()
+    };
+    project.assign_ids().unwrap();
+    let path = dir.join("bus.dawproject");
+    write_file(&path, &project, None).unwrap();
+    let read = read_file(&path).unwrap().project;
+    let kinds: Vec<(&str, bool)> = read.tracks.iter().map(|t| (t.name.as_str(), t.bus)).collect();
+    assert_eq!(kinds, [("Drums", false), ("Kick", false), ("Bus", true), ("Return", false)]);
+    let kick = read.channel_of_track(read.tracks[1].id).unwrap();
+    assert_eq!(kick.output, read.tracks[2].channel, "Kick still plays into the bus");
+    assert!(read.launcher.columns.iter().all(|c| c.track != read.tracks[2].id), "a bus has no clip slots");
 }

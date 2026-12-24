@@ -217,8 +217,10 @@ pub type StackRows = std::collections::HashMap<(TrackId, (u32, u64, u32)), (usiz
 pub struct Timeline {
     /// Current recording spans supplied by the session, not committed editable clips.
     pub recording_spans: Vec<(TrackId, f64, f64)>,
-    /// Tracks in project order, then return tracks.
+    /// Tracks in project order, the buses last among them, then return tracks.
     pub lanes: Vec<Lane>,
+    /// The groups and buses an output can name, for every output list.
+    pub output_targets: Vec<crate::interaction::outputs::OutputTarget>,
     /// The sub-row each stacked clip was put in, by track and [`ClipBox::stack_key`]: the next
     /// build keeps them there, so deleting one clip of a stack leaves the others where they are.
     pub stack_rows: StackRows,
@@ -345,6 +347,7 @@ impl Lane {
             depth: self.depth,
             position: self.position,
             group: self.kind == ColumnKind::Group,
+            bus: self.kind == ColumnKind::Bus,
         }
     }
 }
@@ -417,31 +420,15 @@ impl Timeline {
         let marks = ruler_marks(project, &meter);
         let mut lanes = Vec::new();
         let mut returns = Vec::new();
-        let return_tracks: Vec<&suhina_engine::model::Track> = project
-            .tracks
-            .iter()
-            .filter(|t| {
-                let channel = t.channel.and_then(|id| project.channel(id));
-                channel.is_some_and(|c| {
-                    c.role == ChannelRole::Effect
-                        || (c.role == ChannelRole::Submix
-                            && project
-                                .channels
-                                .iter()
-                                .any(|source| source.sends.iter().any(|send| send.target == c.id)))
-                })
-            })
-            .collect();
+        let destinations = crate::interaction::outputs::send_destinations(project);
         let mut number = 0;
         for (position, track) in project.tracks.iter().enumerate() {
             let channel = track.channel.and_then(|id| project.channel(id));
-            let kind = match channel.map(|c| c.role) {
-                Some(ChannelRole::Master) => continue,
-                Some(ChannelRole::Effect) => ColumnKind::Return,
-                Some(ChannelRole::Submix) => ColumnKind::Group,
-                None if track.is_folder() => ColumnKind::Group,
-                _ => ColumnKind::Track,
-            };
+            let role = channel.map(|c| c.role);
+            if role == Some(ChannelRole::Master) {
+                continue;
+            }
+            let kind = ColumnKind::of(track, role);
             if kind != ColumnKind::Return {
                 number += 1;
             }
@@ -506,18 +493,7 @@ impl Timeline {
                 pan: channel.map_or(0.0, |c| c.pan),
                 sends: match (kind, channel) {
                     (ColumnKind::Return, _) | (_, None) => Vec::new(),
-                    (_, Some(channel)) => return_tracks
-                        .iter()
-                        .map(|r| {
-                            let send = channel.sends.iter().find(|s| Some(s.target) == r.channel);
-                            crate::interaction::grid::SendKnob {
-                                target: r.id,
-                                name: r.name.clone(),
-                                level_db: send.map_or(f64::NEG_INFINITY, |s| gain_to_db(s.level)),
-                                pre_fader: send.is_some_and(|s| s.pre_fader),
-                            }
-                        })
-                        .collect(),
+                    (_, Some(channel)) => crate::interaction::outputs::send_knobs(&destinations, track, channel),
                 },
                 output: channel
                     .and_then(|c| c.output)
@@ -579,6 +555,7 @@ impl Timeline {
             midi_output_ports: Vec::new(),
             key_readers: crate::interaction::menus::key_readers(project),
             input_channels: 0,
+            output_targets: crate::interaction::outputs::output_targets(project),
             lanes,
             main_volume_db,
             swing: project.transport.swing,

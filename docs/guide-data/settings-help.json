@@ -1193,6 +1193,28 @@
       "docs/spec/arrangement-editing.md"
     ]
   },
+  "Arrangement/Tracks/arrangement_buses": {
+    "sourceFingerprint": "6e340b6061dd45bb2e88b5b1c20e4db7322f8111beb8f66f7b18b1c140b87c9d",
+    "summary": "Show or hide the Arrangement rows for bus tracks.",
+    "description": "A bus is a track without clips that sums the tracks played or sent into it, so one set of effects and one volume treats them together. This preference hides or shows the bus rows, the last rows of the track list in the Arrangement. Hiding is visual: a hidden bus plays as before and keeps its strip in the Launcher view's mixer. The Hide buses / Show buses button near the ruler changes the same preference; it shows only while the project has a bus.",
+    "options": [
+      {
+        "name": "Shown",
+        "description": "Include bus rows after the other tracks. This is the default."
+      },
+      {
+        "name": "Hidden",
+        "description": "Leave bus rows out of the Arrangement display."
+      }
+    ],
+    "whenToChange": "Hide buses to make more room for the tracks you are arranging when you are not editing a bus's automation.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings/view_settings.rs",
+      "crates/ui/src/arrangement/arrangement_view.rs",
+      "docs/spec/buses.md"
+    ]
+  },
   "Arrangement/Tracks/new_project_returns": {
     "sourceFingerprint": "7914528ff4c1b1a88ad36b8e8bc402fb7e087c4dfb3005225ed0b9e80115144c",
     "summary": "Choose whether a new blank project starts with return tracks.",

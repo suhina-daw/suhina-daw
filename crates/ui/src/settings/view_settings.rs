@@ -254,6 +254,12 @@ pub struct ViewSettings {
     /// The mixer's height from before the I/O button grew it, to go back to when the I/O
     /// sections are hidden again; 0 is none (the button did not change the height).
     pub mixer_io_restore: u32,
+    /// The Arrangement view shows its mixer, the strips under the timeline (View › Show mixer).
+    pub arrangement_mixer: bool,
+    /// The height of that mixer's strips, in points, their headers apart.
+    pub arrangement_mixer_height: u32,
+    /// [`Self::mixer_io_restore`] for that mixer.
+    pub arrangement_mixer_io_restore: u32,
     pub detail_layout: DetailLayout,
     /// A double-click on an empty slot or an empty spot of a lane makes an empty clip of the track's kind.
     pub double_click_clip: bool,
@@ -347,6 +353,8 @@ pub struct ViewSettings {
     pub recent_chips: bool,
     /// The Arrangement view leaves out the return tracks' rows (its "Hide returns" button).
     pub returns_hidden: bool,
+    /// The Arrangement view leaves out the bus tracks' rows (its "Hide buses" button).
+    pub buses_hidden: bool,
     /// A new blank project gets the A and B return tracks (on by default); off, it starts with
     /// none, so no sends show until a return is inserted (#898).
     pub new_returns: bool,
@@ -404,6 +412,9 @@ impl Default for ViewSettings {
             strip_fader: 0,
             mixer_io: false,
             mixer_io_restore: 0,
+            arrangement_mixer: false,
+            arrangement_mixer_height: MIXER_HEIGHTS.1,
+            arrangement_mixer_io_restore: 0,
             detail_layout: DetailLayout::Beside,
             double_click_clip: true,
             automation_click_anywhere: false,
@@ -441,6 +452,7 @@ impl Default for ViewSettings {
             new_clip_track_color: true,
             recent_chips: false,
             returns_hidden: false,
+            buses_hidden: false,
             new_returns: true,
             copy_wrapped: true,
             alt_wheel_one: false,
@@ -467,12 +479,15 @@ impl ViewSettings {
     /// The lines this module adds to the settings file.
     pub fn to_text(&self) -> String {
         format!(
-            "device_list_scroll = {}\nsession_mixer_height = {}\nsession_strip_fader = {}\nsession_mixer_io = {}\nsession_mixer_io_restore = {}\ndetail_layout = {}\ndouble_click_clip = {}\nmenu_name_field = {}\nnotes_replace = {}\ncovered_notes = {}\ntime_select = {}\nstretch_alt_drag = {}\nrename_selected_clips = {}\nplay_from_selected_clip = {}\nnew_track_color = {}\nnew_clip_color = {}\nbrowser_recent = {}\narrangement_returns = {}\nnew_project_returns = {}\ncopy_names = {}\nalt_wheel = {}\nbrowser_folder_drop = {}\narrangement_toolbar = {}\nclip_drag = {}\nclip_grid = {}\nwaveform_zoom = {}\nautomation_click = {}\nautomation_group = {}\nautomation_top_lane = {}\n",
+            "device_list_scroll = {}\nsession_mixer_height = {}\nsession_strip_fader = {}\nsession_mixer_io = {}\nsession_mixer_io_restore = {}\narrangement_mixer = {}\narrangement_mixer_height = {}\narrangement_mixer_io_restore = {}\ndetail_layout = {}\ndouble_click_clip = {}\nmenu_name_field = {}\nnotes_replace = {}\ncovered_notes = {}\ntime_select = {}\nstretch_alt_drag = {}\nrename_selected_clips = {}\nplay_from_selected_clip = {}\nnew_track_color = {}\nnew_clip_color = {}\nbrowser_recent = {}\narrangement_returns = {}\narrangement_buses = {}\nnew_project_returns = {}\ncopy_names = {}\nalt_wheel = {}\nbrowser_folder_drop = {}\narrangement_toolbar = {}\nclip_drag = {}\nclip_grid = {}\nwaveform_zoom = {}\nautomation_click = {}\nautomation_group = {}\nautomation_top_lane = {}\n",
             if self.device_list_vertical { "vertical" } else { "horizontal" },
             self.mixer_height,
             self.strip_fader,
             if self.mixer_io { "on" } else { "off" },
             self.mixer_io_restore,
+            if self.arrangement_mixer { "shown" } else { "hidden" },
+            self.arrangement_mixer_height,
+            self.arrangement_mixer_io_restore,
             self.detail_layout.param(),
             if self.double_click_clip { "on" } else { "off" },
             if self.menu_name_field { "on" } else { "off" },
@@ -486,6 +501,7 @@ impl ViewSettings {
             if self.new_clip_track_color { "track" } else { "theme" },
             if self.recent_chips { "chips" } else { "indented" },
             if self.returns_hidden { "hidden" } else { "shown" },
+            if self.buses_hidden { "hidden" } else { "shown" },
             if self.new_returns { "two" } else { "none" },
             self.copy_suffix(),
             if self.alt_wheel_one { "pointer" } else { "all" },
@@ -666,6 +682,18 @@ selection_custom_color = {}
                 Ok(height) => self.mixer_io_restore = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
                 Err(_) => return false,
             },
+            ("arrangement_mixer", "shown" | "hidden") => self.arrangement_mixer = value == "shown",
+            ("arrangement_mixer_height", height) => match height.parse::<u32>() {
+                Ok(height) => self.arrangement_mixer_height = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
+                Err(_) => return false,
+            },
+            ("arrangement_mixer_io_restore", height) => match height.parse::<u32>() {
+                Ok(0) => self.arrangement_mixer_io_restore = 0,
+                Ok(height) => {
+                    self.arrangement_mixer_io_restore = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2);
+                }
+                Err(_) => return false,
+            },
             ("detail_layout", "beside") => self.detail_layout = DetailLayout::Beside,
             ("detail_layout", "full_width") => self.detail_layout = DetailLayout::FullWidth,
             ("double_click_clip", "on" | "off") => self.double_click_clip = value == "on",
@@ -703,6 +731,7 @@ selection_custom_color = {}
             ("new_clip_color", "track" | "theme") => self.new_clip_track_color = value == "track",
             ("browser_recent", "chips" | "indented") => self.recent_chips = value == "chips",
             ("arrangement_returns", "hidden" | "shown") => self.returns_hidden = value == "hidden",
+            ("arrangement_buses", "hidden" | "shown") => self.buses_hidden = value == "hidden",
             ("new_project_returns", "two" | "none") => self.new_returns = value == "two",
             ("copy_names", "wrapped" | "hash") => self.copy_wrapped = value == "wrapped",
             ("empty_group_processing", "ask" | "remove") => self.remove_group_processing = value == "remove",

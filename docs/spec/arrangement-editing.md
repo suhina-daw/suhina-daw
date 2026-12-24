@@ -299,7 +299,9 @@ beside the zoom.
 
 The **Hide returns** button in the header column's top corner, by the ruler, takes the return
 tracks' rows out of the view and **Show returns** brings them back; it is kept as a setting
-(Settings › Arrangement › Return tracks, `arrangement_returns`). Main's row stays. Whether a new
+(Settings › Arrangement › Return tracks, `arrangement_returns`). Main's row stays. While the project has a bus,
+**Hide buses** and **Show buses** beside it do the same for the buses' rows, the last of the track
+list (Settings › Arrangement › Bus tracks, `arrangement_buses`). Whether a new
 blank project has returns at all is Settings › Arrangement › Returns in new projects (#898,
 [ADR 0010](../decisions/0010-project-files.md) › 8); with none, no header or strip shows sends.
 Return tracks, along the bottom, have a track's header: volume and pan, the on switch and solo,
@@ -1059,6 +1061,9 @@ relative project order, their nested contents and the order of unselected tracks
 drop is offered on a moving track or anywhere inside its subtree. After a folded group is
 after everything inside it. Save/reload retains the resulting hierarchy and order; undo and
 redo apply to the whole selection together.
+
+Tracks that sum others without holding them in the list, and stay when nothing plays into them, are
+[buses](buses.md).
 
 When a move (`track.moveTo` or `track.setGroup`) takes the last direct member out of a
 presentation folder, that folder disappears. The same applies to source folders emptied by

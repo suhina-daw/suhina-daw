@@ -1,0 +1,314 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Arrangement view's mixer (`docs/spec/arrangement-mixer.md`): showing and sizing it, how it
+//! shares the window with the detail area, its selection and its sideways scroll.
+
+use super::*;
+use suhina_ui::settings::view_settings::MIXER_HEIGHTS;
+
+/// The Arrangement view with its mixer on.
+fn mixer(app: App) -> Harness<'static, App> {
+    mixer_with_step(app, 0.25)
+}
+
+/// Like [`mixer`], with `step` seconds a frame: a double-click needs frames closer together.
+fn mixer_with_step(mut app: App, step: f32) -> Harness<'static, App> {
+    let mut settings = app.settings().clone();
+    settings.view.arrangement_mixer = true;
+    app.set_settings(&egui::Context::default(), settings);
+    let mut harness = window_with_step(app, step);
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    harness
+}
+
+/// Whether the mixer is on, and whether it is drawn, as `view.state` says.
+fn state(harness: &Harness<'static, App>) -> (bool, bool) {
+    harness.state().session().map(|s| s.view_state()).map_or((false, false), |state| (state.mixer, state.mixer_drawn))
+}
+
+fn strip(harness: &Harness<'static, App>, track: &str) -> Option<egui::Rect> {
+    harness.query_by_label(&format!("{track} channel strip")).map(|node| node.rect())
+}
+
+/// Clicks the background of `track`'s strip, beside its controls.
+fn click_strip(harness: &mut Harness<'static, App>, track: &str, modifiers: Modifiers) {
+    let rect = harness.get_by_label(&format!("{track} channel strip")).rect();
+    click_at(harness, egui::pos2(rect.right() - 2.0, rect.center().y), modifiers);
+}
+
+fn click_at(harness: &mut Harness<'static, App>, at: egui::Pos2, modifiers: Modifiers) {
+    harness.hover_at(at);
+    harness.run();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.step();
+    for pressed in [true, false] {
+        harness.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+        harness.step();
+    }
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+}
+
+fn selected(harness: &Harness<'static, App>) -> Vec<String> {
+    let project = harness.state().session().map(Session::project);
+    let name = |id| project?.tracks.iter().find(|t| t.id == id).map(|t| t.name.clone());
+    harness.state().selected_tracks().iter().filter_map(|id| name(*id)).collect()
+}
+
+/// Scrolls the strips sideways by `points`, the pointer over them.
+fn scroll(harness: &mut Harness<'static, App>, points: f32) {
+    let main = harness.get_by_label_contains("the mixer's I/O").rect();
+    harness.hover_at(egui::pos2(main.left() - 200.0, main.center().y));
+    harness.run();
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(points, 0.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run();
+}
+
+/// The demo with `more` MIDI tracks after its own, and the last one's name.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn many_tracks(more: usize) -> (App, String) {
+    let mut session = Session::new(demo_project());
+    for index in 0..more {
+        let params = json!({ "kind": "midi", "name": format!("Extra {index}") });
+        session.execute("track.add", &params).unwrap();
+    }
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    (app, format!("Extra {}", more.saturating_sub(1)))
+}
+
+#[test]
+fn shift_m_shows_and_hides_it_and_the_setting_keeps_it() {
+    let mut harness = arrangement_app();
+    assert_eq!(state(&harness), (false, false), "hidden until it is first shown");
+    assert!(strip(&harness, "Bass").is_none());
+
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::M);
+    harness.run();
+    assert_eq!(state(&harness), (true, true));
+    for track in ["Drums", "Bass", "Keys", "A Reverb"] {
+        assert!(strip(&harness, track).is_some(), "{track} has a strip");
+    }
+    assert!(harness.state().settings().view.arrangement_mixer);
+
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::M);
+    harness.run();
+    assert_eq!(state(&harness), (false, false));
+    assert!(strip(&harness, "Bass").is_none());
+}
+
+/// The Launcher view has its own mixer: the key does nothing there, while the command, which says
+/// what it wants, sets what the Arrangement view shows.
+#[test]
+fn in_the_launcher_view_only_the_command_changes_it() {
+    let mut harness = window(demo_app());
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::M);
+    harness.run();
+    assert_eq!(state(&harness), (false, false));
+    assert!(harness.state_mut().projects_mut().execute("view.mixer", &json!({ "show": true })).is_ok());
+    harness.run();
+    assert_eq!(state(&harness), (true, false), "on, and not drawn in this view");
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    assert_eq!(state(&harness), (true, true));
+}
+
+#[test]
+fn a_strip_selects_its_track_in_the_timeline_and_gives_it_the_keys() {
+    let mut harness = mixer(demo_app());
+    click_strip(&mut harness, "Bass", Modifiers::NONE);
+    assert_eq!(selected(&harness), ["Bass"]);
+    click_strip(&mut harness, "Drums", Modifiers::COMMAND);
+    let mut both = selected(&harness);
+    both.sort();
+    assert_eq!(both, ["Bass", "Drums"], "Ctrl adds");
+    click_strip(&mut harness, "Drums", Modifiers::COMMAND);
+    assert_eq!(selected(&harness), ["Bass"], "and takes out");
+    // As after a click on the header: Delete takes the track.
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert!(!names(&harness).contains(&"Bass".to_string()), "{:?}", names(&harness));
+    assert!(strip(&harness, "Bass").is_none());
+}
+
+/// A strip's button runs what it runs in the Launcher view, one undo step a click.
+#[test]
+fn a_strips_controls_edit_the_project() {
+    let mut harness = mixer(demo_app());
+    let volume = |h: &Harness<'static, App>| h.state().session().map(|s| s.project().channels[1].volume);
+    let before = volume(&harness);
+    let strip = strip(&harness, "Bass").unwrap();
+    // The track's header has a volume field of the same name.
+    let in_strip = |rect: &egui::Rect| strip.contains(rect.center());
+    let fader = harness.query_all_by_label("Bass volume").map(|node| node.rect()).find(in_strip).unwrap();
+    harness.drag_at(fader.center());
+    harness.run_steps(1);
+    harness.hover_at(fader.center() + egui::vec2(0.0, 12.0));
+    harness.run_steps(1);
+    harness.drop_at(fader.center() + egui::vec2(0.0, 12.0));
+    harness.run();
+    assert!(volume(&harness) < before, "{:?} from {before:?}", volume(&harness));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(volume(&harness), before);
+}
+
+#[test]
+fn rows_hidden_in_the_timeline_keep_their_strips() {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.returns_hidden = true;
+    app.set_settings(&egui::Context::default(), settings);
+    let harness = mixer(app);
+    assert!(strip(&harness, "A Reverb").is_some());
+}
+
+/// Main keeps its place at the right edge however far the others are scrolled, and only the strips
+/// in view are laid out.
+#[test]
+fn the_strips_scroll_sideways_beside_main() {
+    let (app, last) = many_tracks(200);
+    let mut harness = mixer(app);
+    let strips = |h: &Harness<'static, App>| h.query_all_by_label_contains(" channel strip").count();
+    let main = |h: &Harness<'static, App>| h.get_by_label("Hide the mixer's I/O").rect();
+    harness.get_by_label("Show the mixer's I/O").click();
+    harness.run();
+    let at = main(&harness);
+    assert!(strips(&harness) <= 14, "{} strips laid out of over 200", strips(&harness));
+    assert!(strip(&harness, "Drums").is_some() && strip(&harness, &last).is_none());
+    scroll(&mut harness, -1000.0);
+    assert!(strip(&harness, "Drums").is_none());
+    assert!(strips(&harness) <= 14);
+    assert_eq!(main(&harness), at);
+}
+
+/// Selecting a track whose strip, or whose row, is out of sight brings it into view on the other
+/// side.
+#[test]
+fn a_selection_comes_into_view_on_the_other_side() {
+    let (app, last) = many_tracks(20);
+    let mut harness = mixer(app);
+    let row = |h: &Harness<'static, App>, track: &str, strips: f32| {
+        h.query_all_by_label(&format!("Track {track}")).any(|node| node.rect().bottom() < strips)
+    };
+    let top = strip(&harness, "Drums").unwrap().top() - 30.0;
+    assert!(row(&harness, "Drums", top) && !row(&harness, &last, top));
+    for _ in 0..8 {
+        scroll(&mut harness, -1000.0);
+    }
+    click_strip(&mut harness, "Extra 19", Modifiers::NONE);
+    assert_eq!(selected(&harness), [last.clone()]);
+    assert!(row(&harness, &last, top), "the timeline scrolled to the strip's track");
+
+    // The other way: the first track visible in the timeline whose strip is scrolled away.
+    for _ in 0..8 {
+        scroll(&mut harness, 1000.0);
+    }
+    assert!(strip(&harness, &last).is_none(), "the strips stay where they are scrolled to");
+    click_strip(&mut harness, "Drums", Modifiers::NONE);
+    assert!(row(&harness, "Drums", top), "and the timeline is back at the first track");
+    for _ in 0..8 {
+        scroll(&mut harness, -1000.0);
+    }
+    assert!(strip(&harness, "Bass").is_none());
+    // Drums is selected already, so its neighbor.
+    let bass = harness.query_all_by_label("Track Bass").map(|n| n.rect()).find(|rect| rect.bottom() < top).unwrap();
+    click_at(&mut harness, bass.center(), Modifiers::NONE);
+    assert_eq!(selected(&harness), ["Bass"]);
+    assert!(strip(&harness, "Bass").is_some(), "its strip came into view");
+}
+
+/// In a window that gets lower the detail area keeps its height, the mixer gives way and then
+/// goes, saying so, and comes back at the user's height; no setting changes.
+#[test]
+fn a_low_window_takes_the_mixer_away_and_gives_it_back() {
+    let mut harness = mixer(demo_app());
+    let height = |h: &Harness<'static, App>| strip(h, "Bass").map(|rect| rect.height());
+    let wanted = height(&harness).unwrap();
+    assert!((wanted - MIXER_HEIGHTS.1 as f32).abs() < 1.0, "{wanted}");
+    let (mut lower, mut gone) = (false, false);
+    let mut last = wanted;
+    for window in (300..=900).rev().step_by(25) {
+        harness.set_size(egui::vec2(SIZE.0, window as f32));
+        harness.run();
+        match height(&harness) {
+            Some(now) => {
+                assert!(!gone, "gone, it does not come back in a lower window");
+                assert!(now <= last + 0.5 && now >= MIXER_HEIGHTS.0 as f32 - 0.5, "{now} at {window}");
+                lower |= now < wanted - 1.0;
+                last = now;
+            }
+            None => {
+                if !gone {
+                    assert!(
+                        matches!(harness.state().status(), Status::Hint(text) if text.contains("too low")),
+                        "{:?}",
+                        harness.state().status()
+                    );
+                }
+                gone = true;
+                assert_eq!(state(&harness), (true, false));
+            }
+        }
+    }
+    assert!(lower && gone, "lower first: {lower}, then gone: {gone}");
+    harness.set_size(egui::vec2(SIZE.0, SIZE.1));
+    harness.run();
+    assert_eq!(height(&harness), Some(wanted));
+    assert_eq!(harness.state().settings().view.arrangement_mixer_height, MIXER_HEIGHTS.1);
+}
+
+/// Its top edge sizes it, apart from the Launcher's mixer, and a double-click gives the default
+/// height back.
+#[test]
+fn its_top_edge_sizes_it_alone() {
+    let mut harness = mixer_with_step(demo_app(), 1.0 / 60.0);
+    let kept = |h: &Harness<'static, App>| {
+        let view = &h.state().settings().view;
+        (view.arrangement_mixer_height, view.mixer_height)
+    };
+    let edge = harness.get_by_label("Mixer height").rect().center();
+    harness.drag_at(edge);
+    harness.run_steps(1);
+    for step in 1..=8 {
+        harness.hover_at(edge - egui::vec2(0.0, step as f32 * 10.0));
+        harness.run_steps(1);
+    }
+    harness.drop_at(edge - egui::vec2(0.0, 80.0));
+    harness.run();
+    assert_eq!(kept(&harness), (MIXER_HEIGHTS.1 + 80, MIXER_HEIGHTS.1));
+    let edge = harness.get_by_label("Mixer height").rect().center();
+    double_click_at(&mut harness, edge);
+    harness.run();
+    assert_eq!(kept(&harness), (MIXER_HEIGHTS.1, MIXER_HEIGHTS.1));
+}
+
+/// The I/O button shows the sections in both views and grows only the mixer it is in.
+#[test]
+fn the_io_button_grows_only_this_mixer_and_hiding_gives_the_height_back() {
+    let mut harness = mixer(demo_app());
+    let kept = |h: &Harness<'static, App>| {
+        let view = &h.state().settings().view;
+        (view.mixer_io, view.arrangement_mixer_height, view.mixer_height)
+    };
+    harness.get_by_label("Show the mixer's I/O").click();
+    harness.run();
+    assert_eq!(kept(&harness), (true, 320, MIXER_HEIGHTS.1));
+    harness.get_by_label("Hide the mixer's I/O").click();
+    harness.run();
+    assert_eq!(kept(&harness), (false, MIXER_HEIGHTS.1, MIXER_HEIGHTS.1));
+}

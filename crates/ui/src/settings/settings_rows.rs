@@ -600,6 +600,14 @@ pub(crate) static ROWS: &[Entry] = &[
     row(
         Page::Arrangement,
         "Tracks",
+        "Bus tracks",
+        "The bus tracks' rows show under the other tracks in the Arrangement view",
+        &["arrangement_buses"],
+        |cx, r| cx.choose(r, &[("Shown", false), ("Hidden", true)], |s| &mut s.view.buses_hidden),
+    ),
+    row(
+        Page::Arrangement,
+        "Tracks",
         "Returns in new projects",
         "Whether a new blank project starts with the A and B return tracks or with none",
         &["new_project_returns"],

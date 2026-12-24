@@ -230,6 +230,10 @@ pub struct Track {
     /// Frozen: its chain before the fader plays from a render kept outside the project instead of
     /// running its devices (`docs/spec/track-freeze.md`). The project records only this flag.
     pub frozen: bool,
+    /// A bus (`docs/spec/buses.md`): a track that plays the sum of what other tracks send and
+    /// play into it, on a [`ChannelRole::Submix`] channel as a group's. No track is inside it, it
+    /// is inside none, and it holds no clips; unlike a group it stays when nothing feeds it.
+    pub bus: bool,
     pub extensions: Extensions,
 }
 
@@ -1840,6 +1844,9 @@ pub struct Extension {
 pub enum ValidationError {
     /// A presentation folder that names a channel (#1416).
     FolderWithChannel(TrackId),
+    /// A bus without a summing channel, inside a group or folder, with a track inside it, or
+    /// with clips (`docs/spec/buses.md`).
+    BadBus(TrackId),
     DuplicateTrack(TrackId),
     DuplicateChannel(ChannelId),
     DuplicateContent(ContentId),
@@ -1976,6 +1983,11 @@ impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::FolderWithChannel(id) => write!(f, "track {} is a folder and cannot have a mixer channel", id.0),
+            Self::BadBus(id) => write!(
+                f,
+                "track {} is a bus: it needs a summing mixer channel, and holds no tracks or clips and is in no group",
+                id.0
+            ),
             Self::DuplicateTrack(id) => write!(f, "track id {} is used twice", id.0),
             Self::DuplicateChannel(id) => write!(f, "channel id {} is used twice", id.0),
             Self::DuplicateContent(id) => write!(f, "clip content id {} is used twice", id.0),
@@ -2230,6 +2242,9 @@ impl Project {
             if track.folder && track.channel.is_some() {
                 errors.push(ValidationError::FolderWithChannel(track.id));
             }
+            if track.bus && !self.fits_a_bus(track) {
+                errors.push(ValidationError::BadBus(track.id));
+            }
             if let Some(parent) = track.parent {
                 track_ref(parent, &mut errors);
                 match self.group_depth(track.id) {
@@ -2380,6 +2395,43 @@ impl Project {
             };
         }
         true
+    }
+
+    /// Whether `bus` is as a bus has to be: on a summing channel, in no group or folder, holding
+    /// no track and no clip.
+    pub fn fits_a_bus(&self, bus: &Track) -> bool {
+        let sums = bus.channel.and_then(|id| self.channel(id)).is_some_and(|c| c.role == ChannelRole::Submix);
+        let clips = self.arrangement.lanes.iter().any(|l| l.track == Some(bus.id) && !l.clips.is_empty())
+            || self.arrangement.takes.iter().any(|t| t.track == bus.id)
+            || self.launcher.columns.iter().any(|c| c.track == bus.id && c.slots.iter().any(|s| s.clip.is_some()));
+        sums && !bus.folder && bus.parent.is_none() && !clips && !self.tracks.iter().any(|t| t.parent == Some(bus.id))
+    }
+
+    /// Puts the tracks in the order a project with buses keeps: tracks with their groups and
+    /// folders, then buses, then returns, then Main, each in the order they were in. A project
+    /// without a bus is left as it is.
+    pub fn order_buses(&mut self) {
+        if !self.tracks.iter().any(|t| t.bus) {
+            return;
+        }
+        // A return in a folder stands where its folder does.
+        let place = |t: &Track| {
+            let top = self.ancestors(t.id).last().copied().unwrap_or(t.id);
+            let Some(top) = self.track(top) else { return 0 };
+            match top.channel.and_then(|id| self.channel(id)).map(|c| c.role) {
+                _ if top.bus => 1,
+                Some(ChannelRole::Effect) => 2,
+                Some(ChannelRole::Master) => 3,
+                _ => 0,
+            }
+        };
+        let places: std::collections::HashMap<TrackId, u8> = self.tracks.iter().map(|t| (t.id, place(t))).collect();
+        self.tracks.sort_by_key(|t| places.get(&t.id).copied().unwrap_or(0));
+    }
+
+    /// Whether the track `track` is a bus (`docs/spec/buses.md`).
+    pub fn is_bus(&self, track: TrackId) -> bool {
+        self.track(track).is_some_and(|t| t.bus)
     }
 
     /// How many groups `track` is inside (0 at the top level); `None` when its parents lead

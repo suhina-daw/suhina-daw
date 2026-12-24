@@ -23,6 +23,7 @@ fn track(id: u32, name: &str, audio_input: InputChannels) -> Track {
         folder: false,
         crossfade_assign: Default::default(),
         frozen: false,
+        bus: false,
         id: TrackId(id),
         name: name.into(),
         color: None,

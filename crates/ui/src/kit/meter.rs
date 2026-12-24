@@ -130,20 +130,21 @@ fn describe(name: &str, level: &Level) -> String {
 
 /// Draws a meter of `level` in `rect`: standing up (bars bottom to top, the clip light on top)
 /// when `rect` is taller than wide, lying down (left to right, the light on the right)
-/// otherwise. A click on it turns the clip light off.
+/// otherwise. A click on it turns the clip light off. `source` names whose level it is and the view
+/// that draws it, as the Arrangement view shows a track's meter in its header and in its mixer.
 pub fn show(
     ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
     name: &str,
-    source: Source,
+    (source, view): (Source, &str),
     level: &Level,
     actions: &mut Vec<Action>,
 ) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 || !rect.intersects(painter.clip_rect()) {
         return;
     }
-    let id = Id::unique(("meter", source));
+    let id = Id::unique(("meter", source, view));
     let response = ui.interact(rect.intersect(painter.clip_rect()), id, Sense::click());
     let el = super::element::METER.response(&response).enter();
     // A surrounding CSS gradient has a transparent background-color. The empty

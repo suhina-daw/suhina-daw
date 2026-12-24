@@ -136,6 +136,9 @@ impl App {
                 self.detail_open = !self.detail_open;
                 self.editor_closed = false;
             }
+            // The Launcher view's mixer is part of it and always there.
+            "view.mixer" if self.shown == View::Arrangement => self.show_mixer(None),
+            "view.mixer" => {}
             "view.editor" if self.shown_clip().is_some() => self.toggle_editor(),
             "view.editor" => {}
             "view.devices" => self.toggle_devices(),

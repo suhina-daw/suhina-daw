@@ -48,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 29;
+pub const VERSION: u64 = 30;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -120,12 +120,13 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
     if version == 0 || version > VERSION {
         return Err(format!("the project is version {version}; this Suhina reads up to version {VERSION}").into());
     }
-    let project = read_project(root.get("project").ok_or("the project is missing")?, version)?;
+    let mut project = read_project(root.get("project").ok_or("the project is missing")?, version)?;
     check_project_returns(&project)?;
     project.validate().map_err(|errors| {
         let list: Vec<String> = errors.iter().take(5).map(ToString::to_string).collect();
         format!("the project does not hold together: {}", list.join("; "))
     })?;
+    project.order_buses();
     Ok(project)
 }
 
@@ -457,6 +458,10 @@ fn track_value(t: &Track) -> Value {
         // Version 20: only a frozen track says so (`docs/spec/track-freeze.md`).
         if t.frozen {
             map.insert("frozen".into(), json!(true));
+        }
+        // Version 30: only a bus says so (`docs/spec/buses.md`).
+        if t.bus {
+            map.insert("bus".into(), json!(true));
         }
         // Left out while it is the default: every port, every channel.
         if t.midi_input != MidiInput::default() {
@@ -1998,6 +2003,7 @@ fn read_track(value: &Value, at: &str) -> Result<Track, ProjectFileError> {
             Some(_) => return Err(format!("{at}.crossfade_assign: expected \"a\", \"b\" or \"off\"").into()),
         },
         frozen: flag(t, "frozen", false, at)?,
+        bus: flag(t, "bus", false, at)?,
         extensions,
     })
 }

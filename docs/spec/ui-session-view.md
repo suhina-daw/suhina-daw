@@ -378,9 +378,9 @@ when controllers are built; keys keep working as below.
     ([MIDI output](midi-output.md)), one undo step each. Another track as a MIDI source is not
     in the model yet.
   - Audio tracks: **Audio From** (the same source list as the block above), under it *Mono* or
-    *Stereo*, read-only (part of the source's choice); **Monitor**; **Audio To** (*Main* or a
-    group, `track.setOutput`), the field under it empty.
-  - Group and return tracks: **Audio To** only.
+    *Stereo*, read-only (part of the source's choice); **Monitor**; **Audio To** (*Main*, a
+    group or a [bus](buses.md), `track.setOutput`), the field under it empty.
+  - Group, bus and return tracks: **Audio To** only.
   - Main: **Out**, the audio device it plays out of, read-only (Settings › Audio chooses it).
 - MIDI tracks without the I/O section: their MIDI From and MIDI To are in the track's menu and
   the Arrangement header's I/O row.
@@ -410,6 +410,8 @@ Pan spans the strip width. Launcher columns retain their original widths; their 
 single horizontal row below the toggle buttons, with two fields visible and independent horizontal scrolling to further destinations. Sends show their return letter and dB value. Pan and sends share their drawing with Arrangement.
 The handle has a solid theme-tinted face, upper and lower bevels, a small shadow and a recessed centre marker. Its centre indicates the gain; the rail stays dark and unfilled.
 The same fader and meter layout is used on tracks, returns and Main.
+
+Not yet: the same strips under the timeline ([the Arrangement view's mixer](arrangement-mixer.md)).
 
 Per track, top to bottom: pan, volume with numeric field and meter ([level
 meters](level-meters.md)), track on/off (shows the

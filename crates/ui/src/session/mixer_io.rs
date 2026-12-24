@@ -14,6 +14,7 @@ use suhina_engine::model::{InputChannels, MidiPort, MidiTarget, Monitor, TrackId
 
 use crate::interaction::grid::Column;
 use crate::interaction::menus;
+use crate::interaction::outputs::{OutputTarget, output_list};
 use crate::kit::element::Checked;
 use crate::kit::menu;
 use crate::kit::theme;
@@ -99,8 +100,10 @@ pub struct Ports<'a> {
     pub midi_in: &'a [String],
     pub midi_out: &'a [String],
     pub input_channels: u16,
-    /// The group tracks an audio output can name.
-    pub groups: &'a [(TrackId, String)],
+    /// The groups and buses an audio output can name.
+    pub targets: &'a [OutputTarget],
+    /// The selected tracks, all of which a pick of an output routes.
+    pub selection: &'a [TrackId],
 }
 
 /// A track's section in `rect`.
@@ -291,27 +294,9 @@ fn audio(
     }
     caption(painter, rows.to_caption, "Audio To");
     let current = column.output_name.as_deref().unwrap_or("Main");
-    let mut picked = None;
     field(ui, painter, rows.to, id.with("io-audio-to"), &column.name, "audio to", current, |ui| {
-        if menu::item(ui, "Main", column.output_name.is_none()).clicked() {
-            if column.output_name.is_some() {
-                picked = Some(serde_json::Value::from("main"));
-            }
-            ui.close();
-        }
-        for (group, name) in ports.groups.iter().filter(|(g, _)| *g != column.track) {
-            let on = column.output == Some(*group);
-            if menu::item(ui, name, on).clicked() {
-                if !on {
-                    picked = Some(serde_json::Value::from(group.0));
-                }
-                ui.close();
-            }
-        }
+        output_list(ui, &column.output_of(ports.selection), ports.targets, actions);
     });
-    if let Some(to) = picked {
-        actions.push(Action::new("track.setOutput", json!({ "track": track.0, "to": to })));
-    }
     read_only(painter, rows.to_channel, "\u{2014}");
 }
 

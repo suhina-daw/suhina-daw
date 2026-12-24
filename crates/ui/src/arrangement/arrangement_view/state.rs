@@ -168,6 +168,8 @@ pub struct ArrangementViewState {
     pub headers_left: bool,
     /// The return tracks' rows are left out (the "Hide returns" button by the ruler).
     pub returns_hidden: bool,
+    /// The bus tracks' rows are left out (the "Hide buses" button beside it).
+    pub buses_hidden: bool,
     /// Whole tracks have been copied, so a header's menu can paste them (#919); the window says
     /// so each frame.
     pub tracks_copied: bool,
@@ -391,6 +393,7 @@ impl Default for ArrangementViewState {
             grid: PianoGrid::from_value("1 bar"),
             headers_left: false,
             returns_hidden: false,
+            buses_hidden: false,
             tracks_copied: false,
             takes_hidden: HashSet::new(),
             take_piece: None,
@@ -719,6 +722,44 @@ impl ArrangementViewState {
         self.track_anchor = Some(track);
     }
 
+    /// Takes the selection a click in the mixer under the timeline made: `tracks`, with `shown`
+    /// the one the detail area shows, as a click on their headers would with the `(shift, command)`
+    /// keys held. `strip` says a strip or its header was clicked, which gives the tracks the edit
+    /// keys; a device picked in a strip only selects its track.
+    pub fn take_strip_selection(
+        &mut self,
+        tracks: &[TrackId],
+        shown: Option<TrackId>,
+        (shift, command): (bool, bool),
+        strip: bool,
+    ) {
+        let added = tracks.iter().find(|track| !self.selected_tracks.contains(track)).copied();
+        self.selected_tracks = tracks.to_vec();
+        // A clip selected on another track would keep the detail area on that track (#1339).
+        if !shift && !command && self.selected_clip().is_some_and(|(track, _)| Some(track) != shown) {
+            self.clear_selected_clip();
+        }
+        let main = shown == Some(TrackId::MAIN);
+        if !main {
+            if let Some(selection) = self.time_selection.as_mut().filter(|_| !tracks.is_empty()) {
+                selection.tracks = tracks.to_vec();
+                selection.row = None;
+            }
+            self.targeted = shown.or(self.targeted);
+            if !shift {
+                self.track_anchor = shown;
+            }
+        }
+        if strip {
+            self.track_focus = !main && !tracks.is_empty();
+            self.automation.let_go();
+        }
+        // The row comes into view as the strip was clicked; a run with Shift leaves the view.
+        if !shift {
+            self.reveal = if command { added } else { shown };
+        }
+    }
+
     /// Picks the track `track` the way a click on its header does: Shift takes the run of tracks
     /// between the last one picked and this one, Ctrl (Cmd) adds it or takes it away. A time
     /// selection goes over to the tracks picked, keeping its span: the stretch picked (the loop's,
@@ -858,7 +899,10 @@ impl ArrangementViewState {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let lanes: Vec<&Lane> = lanes.iter().filter(|l| l.kind != ColumnKind::Return).collect();
+        let lanes: Vec<&Lane> = lanes
+            .iter()
+            .filter(|l| l.kind != ColumnKind::Return && !(self.buses_hidden && l.kind == ColumnKind::Bus))
+            .collect();
         // Every lane already at the limit it is zoomed towards: nothing moves.
         let stuck = lanes.iter().all(|l| {
             let h = self.height(l);

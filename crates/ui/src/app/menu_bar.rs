@@ -90,6 +90,10 @@ impl App {
             item("view.detail", if self.detail_open { "Hide detail area" } else { "Show detail area" })
                 .enabled(has_project)
                 .into(),
+            // The Arrangement view's mixer; the Launcher view's is always there.
+            item("view.mixer", if self.settings.view.arrangement_mixer { "Hide mixer" } else { "Show mixer" })
+                .enabled(has_project && self.shown == View::Arrangement)
+                .into(),
             // The selected clip's editor (› Least height and closing in ui-clip-editor.md).
             item("view.editor", if self.detail_open { "Hide editor" } else { "Show editor" })
                 .enabled(has_project && self.shown_clip().is_some())
@@ -176,6 +180,7 @@ impl App {
                 self.detail_open = !self.detail_open;
                 self.editor_closed = false;
             }
+            "view.mixer" if has_project && self.shown == View::Arrangement => self.show_mixer(None),
             "view.editor" => self.toggle_editor(),
             "view.devices" => self.toggle_devices(),
             "view.zoomIn" => self.step_zoom(1),

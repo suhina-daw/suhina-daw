@@ -346,6 +346,20 @@ a lane between 20 and 26 px shows the first row clipped.
 | ≥ 90 px | On a track that plays audio, 4 px under routing: "Audio" (28 px, 10 px `text.hint`) and the audio input dropdown ("No input", or "In 3" or "In 1/2" and " · Auto", " · Monitor in" or " · Monitor off"; `track.setAudioInput`); its menu, also under "Audio input: …" in the track's menu in both views, offers No input, each channel of the input device and each neighbouring pair (the first eight while no input device is open, saying so), then Monitor auto, in or off. On a track that plays notes, 4 px under routing: "MIDI" (28 px, 10 px `text.hint`) and the MIDI input dropdown, the rest of the row ("All ports", a port, or "No input", then " · Ch N" for one channel; `track.setMidiInput`). The track's menu, in both views, has the same choices under "MIDI input: …": every port, each port there is (one chosen but not connected says so), none; every channel, or Ch 1 to 16 in a grid of four |
 | ≥ 114 px | (planned) Send fields, one per return, labelled "Send A", "Send B", once the engine plays sends; routing then moves below them |
 
+### Mixer panel
+
+The strips of [Mixer strip](#mixer-strip-session) in a panel between the timeline and the detail area
+([spec](../spec/arrangement-mixer.md)).
+
+| Part | Spec |
+|---|---|
+| Panel | Headers of the Launcher's columns, then the strips: 166 px by default, from 46 px up to all but 160 px of the view, with the strip's height steps; `#panel-mixer` |
+| Splitter | 6 px above the panel, as the detail area's; a double-click gives 166 px |
+| Strips | Tracks, groups and buses 116 px, returns 84 px, as the Launcher's columns; a bus has a group's parts without the fold arrow |
+| Main | At the right edge, fixed while the others scroll, 1 px `border.strong` at its left |
+| Gaps | 8 px before the buses and before Main |
+| Too low a window | The panel is drawn lower, to 46 px, then not at all; the timeline keeps 160 px |
+
 ### Value field (slider)
 
 A number field that is its own slider: drag vertically to change (Shift for fine steps),

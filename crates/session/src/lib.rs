@@ -35,6 +35,7 @@ mod automation_fit;
 mod automation_range;
 pub mod backup;
 mod blank;
+mod buses;
 mod capture;
 mod clip_ara;
 pub use ara_render::{AraCache, AraCapture, AraRender, AraRenderJob};
@@ -157,6 +158,7 @@ pub use recording::{COUNT_IN_BARS, LiveTake, RECORDED_FOLDER};
 pub use relink::COLLECTED;
 pub use relink::{MAX_RELINK, search as find_candidates};
 pub use sample_audition::SampleReplacement;
+pub use sends::channels_fed_by;
 pub use soundmap::{scope_files, sound_map_commands};
 pub use suhina_plugins::Placement;
 pub use suhina_project_file::{EXTENSION as PROJECT_EXTENSION, is_project_file};
@@ -363,12 +365,15 @@ pub struct ControlSurfaceWindow {
 }
 
 /// The window's detail area, for a controller's Detail View and Clip/Device View LEDs: whether it
-/// is open and whether it shows the track's devices rather than the clip. Window state, not saved
-/// and not an undo step.
+/// is open and whether it shows the track's devices rather than the clip; and the Arrangement
+/// view's mixer: whether it is on, and whether it is drawn, which a low window or the Launcher view
+/// keeps it from. Window state, not saved and not an undo step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ViewState {
     pub detail_open: bool,
     pub detail_devices: bool,
+    pub mixer: bool,
+    pub mixer_drawn: bool,
 }
 
 /// An edit that is only a device parameter's new value, which a playing engine can take

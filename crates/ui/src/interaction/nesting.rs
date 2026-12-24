@@ -25,6 +25,8 @@ pub struct Place {
     /// Its place in the project's track order, as `track.move` counts it.
     pub position: usize,
     pub group: bool,
+    /// A bus: it stays among the buses, after every other track (`docs/spec/buses.md`).
+    pub bus: bool,
 }
 
 /// The tracks inside a folded group, at any depth. `places` are the tracks in track order.
@@ -105,12 +107,14 @@ impl Placement {
     }
 }
 
-/// One command for the whole selection. Moving subtrees cannot be their own targets.
+/// One command for the whole selection. Moving subtrees cannot be their own targets. Buses move
+/// among the buses, and other tracks no further than right before the first bus.
 pub fn drop_action(places: &[Place], dragged: &[TrackId], target: TrackId, placement: Placement) -> Option<Action> {
     let target_index = places.iter().position(|p| p.track == target)?;
     if dragged.is_empty()
         || dragged.iter().any(|&track| block(places, track).is_none_or(|range| range.contains(&target_index)))
         || (placement == Placement::Inside && !places.get(target_index)?.group)
+        || !keeps_buses_last(places, dragged, target_index, placement)
     {
         return None;
     }
@@ -122,6 +126,18 @@ pub fn drop_action(places: &[Place], dragged: &[TrackId], target: TrackId, place
             "placement": placement.name(),
         }),
     ))
+}
+
+/// Whether putting `dragged` at `target` leaves the buses together after every other track.
+fn keeps_buses_last(places: &[Place], dragged: &[TrackId], target: usize, placement: Placement) -> bool {
+    let is_bus = |index: usize| places.get(index).is_some_and(|p| p.bus);
+    let buses = places.iter().filter(|p| p.bus && dragged.contains(&p.track)).count();
+    if is_bus(target) {
+        let first = placement == Placement::Before && !target.checked_sub(1).is_some_and(is_bus);
+        buses == dragged.len() || (buses == 0 && first)
+    } else {
+        buses == 0
+    }
 }
 
 /// The groups `track` can move into from its menu: every group but the one it is in, itself
@@ -220,6 +236,7 @@ mod tests {
             depth,
             position,
             group,
+            bus: false,
         };
         vec![
             place(1, None, 0, 0, true),     // Band
@@ -272,6 +289,27 @@ mod tests {
         assert_eq!(drop_action(&places, &[TrackId(4)], TrackId(4), Placement::After), None);
         assert_eq!(drop_action(&places, &[TrackId(9)], TrackId(1), Placement::Inside), None);
         assert_eq!(drop_action(&places, &[TrackId(4)], TrackId(5), Placement::Inside), None);
+    }
+
+    #[test]
+    fn a_bus_moves_among_the_buses_and_a_track_no_further_than_before_them() {
+        let mut places = places();
+        for (track, position) in [(6, 5), (7, 6)] {
+            places.push(Place { track: TrackId(track), parent: None, depth: 0, position, group: false, bus: true });
+        }
+        let allowed = |dragged: &[u32], target: u32, placement: Placement| {
+            let dragged: Vec<TrackId> = dragged.iter().map(|&t| TrackId(t)).collect();
+            drop_action(&places, &dragged, TrackId(target), placement).is_some()
+        };
+        assert!(allowed(&[7], 6, Placement::Before));
+        assert!(allowed(&[6], 7, Placement::After));
+        assert!(!allowed(&[6], 5, Placement::After));
+        assert!(!allowed(&[6], 1, Placement::Inside));
+        assert!(allowed(&[3], 6, Placement::Before));
+        assert!(!allowed(&[3], 6, Placement::After));
+        assert!(!allowed(&[3], 7, Placement::Before));
+        assert!(!allowed(&[3, 6], 7, Placement::After));
+        assert_eq!(Placement::at(0.5, false), Placement::After, "nothing is dropped into a bus");
     }
 
     #[test]

@@ -42,6 +42,7 @@ fn track(i: u32) -> Track {
         midi_output: Default::default(),
         audio_input: Default::default(),
         frozen: false,
+        bus: false,
         extensions: Extensions::default(),
     }
 }

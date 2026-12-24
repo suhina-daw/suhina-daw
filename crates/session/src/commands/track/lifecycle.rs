@@ -35,7 +35,8 @@ impl Removal {
     }
 
     pub(super) fn check(&mut self, project: &Project, group: TrackId) {
-        self.require(group, has_processing(project, group));
+        // A bus was named itself, and leaves nothing silent (`docs/spec/buses.md`).
+        self.require(group, !project.is_bus(group) && has_processing(project, group));
     }
 
     /// A cut preserves the group's own state, but not references in channels left behind.
@@ -43,7 +44,7 @@ impl Removal {
         let cut_channels: std::collections::BTreeSet<ChannelId> =
             project.tracks.iter().filter(|t| removed.contains(&t.id)).filter_map(|t| t.channel).collect();
         let surviving: Vec<_> = project.channels.iter().filter(|c| !cut_channels.contains(&c.id)).collect();
-        for &group in removed {
+        for &group in removed.iter().filter(|&&t| !project.is_bus(t)) {
             let channel = project.track(group).and_then(|t| t.channel).and_then(|id| project.channel(id));
             if let Some(channel) = channel.filter(|c| c.role == ChannelRole::Submix) {
                 let referenced = surviving.iter().any(|c| references(c, channel.id));

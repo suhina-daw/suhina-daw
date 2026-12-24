@@ -580,7 +580,13 @@ fn show_lanes(
     // The lanes the view draws: a folded group stands in for one of its tracks and hides the
     // rest; with the piano roll pulled to the top, the focused track alone.
     let drawn: Vec<DrawnLane> = match focus {
-        None => drawn_lanes(&timeline.lanes, &state.folds),
+        None => {
+            let mut drawn = drawn_lanes(&timeline.lanes, &state.folds);
+            if state.buses_hidden {
+                drawn.retain(|d| timeline.lanes.get(d.lane).is_none_or(|l| l.kind != ColumnKind::Bus));
+            }
+            drawn
+        }
         Some(f) => timeline
             .lanes
             .iter()
@@ -1274,27 +1280,39 @@ fn show_lanes(
             widgets::text_in(&painter, value, Align2::RIGHT_CENTER, &format!("{percent} %"), mono, ink);
         }
     }
-    // The return tracks' rows along the bottom go and come back with a button here.
-    if has_returns && focus.is_none() {
-        let label = if state.returns_hidden { "Show returns" } else { "Hide returns" };
+    // The return tracks' rows along the bottom and the buses' under the tracks go and come back
+    // with a button each here, side by side.
+    let headers_left = state.headers_left;
+    let mut button_x = if headers_left { corner.left() + 6.0 } else { corner.right() - 6.0 };
+    let has_buses = timeline.lanes.iter().any(|l| l.kind == ColumnKind::Bus);
+    let button_width = |ui: &Ui, label: &str| widgets::text_width(ui, label, theme::ui_font(theme::TEXT_SMALL)) + 12.0;
+    // Beside the track sizes on the corner's top line where both fit, else on the line under it.
+    let both = if has_returns && has_buses { button_width(ui, "Show buses") + 4.0 } else { 0.0 };
+    let button_y = corner.top() + if corner.width() < 210.0 + both { 24.0 } else { 4.0 };
+    let mut corner_button = |ui: &mut Ui, name: &str, kind: &str, label: &str| {
         let font = theme::ui_font(theme::TEXT_SMALL);
-        let width = widgets::text_width(ui, label, font.clone()) + 12.0;
-        // On the corner's top line, the zoom under it.
-        let x = if state.headers_left { corner.left() + 6.0 } else { corner.right() - 6.0 - width };
-        let button = Rect::from_min_size(
-            Pos2::new(x, corner.top() + if corner.width() < 210.0 { 24.0 } else { 4.0 }),
-            Vec2::new(width, 18.0),
-        )
-        .intersect(corner);
-        let response = widgets::button_area(ui, button, Id::unique("arrangement-returns-toggle"), label);
+        let width = button_width(ui, label);
+        let x = if headers_left { button_x } else { button_x - width };
+        button_x = if headers_left { x + width + 4.0 } else { x - 4.0 };
+        let button = Rect::from_min_size(Pos2::new(x, button_y), Vec2::new(width, 18.0)).intersect(corner);
+        let response = widgets::button_area(ui, button, Id::unique(("arrangement-corner", name)), label);
         let hover = widgets::hover(ui, &response);
-        let el =
-            crate::kit::element::BUTTON.id("returns-toggle").attribute("kind", "returns").response(&response).enter();
+        let el = crate::kit::element::BUTTON.id(name).attribute("kind", kind).response(&response).enter();
         let fill = el.hover_fade(hover, crate::kit::element::Look::background);
         widgets::button_surface(&painter, button, &el, &response, false, fill, 2.0);
         widgets::text_in(&painter, button, Align2::CENTER_CENTER, label, font, el.color());
-        if response.clicked() {
+        response.clicked()
+    };
+    if has_returns && focus.is_none() {
+        let label = if state.returns_hidden { "Show returns" } else { "Hide returns" };
+        if corner_button(ui, "returns-toggle", "returns", label) {
             state.returns_hidden = !state.returns_hidden;
+        }
+    }
+    if has_buses && focus.is_none() {
+        let label = if state.buses_hidden { "Show buses" } else { "Hide buses" };
+        if corner_button(ui, "buses-toggle", "buses", label) {
+            state.buses_hidden = !state.buses_hidden;
         }
     }
     let edge_x = if state.headers_left { headers.max + 0.5 } else { headers.min - 0.5 };
@@ -2069,7 +2087,7 @@ fn show_lanes(
         drop(volume_style);
         let at = lying_meter(field.left() - PAD, inner.center().y);
         let level = state.meters.main;
-        meter::show(ui, &fixed_painter, at, "Main", meter::Source::Main, &level, actions);
+        meter::show(ui, &fixed_painter, at, "Main", (meter::Source::Main, "arrangement"), &level, actions);
         // Its automation: the envelope button after the name, and the lanes under the row.
         let button = Rect::from_min_size(
             Pos2::new(at.left() - PAD - ROW + 4.0, inner.top()),

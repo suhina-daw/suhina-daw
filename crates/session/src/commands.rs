@@ -21,6 +21,7 @@ use crate::{
 mod args;
 mod automation;
 mod branch;
+mod bus;
 mod clip;
 mod device;
 mod effect_returns;
@@ -46,7 +47,7 @@ mod tempo;
 mod time_signature;
 mod track;
 mod view;
-pub(crate) use track::parse_input_channels;
+pub(crate) use track::{channel_ids, parse_input_channels};
 mod transport;
 
 pub(crate) use args::Args;
@@ -740,6 +741,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     pad::COMMANDS,
     automation::COMMANDS,
     returns::COMMANDS,
+    bus::COMMANDS,
     effect_returns::COMMANDS,
     sample_replace::COMMANDS,
     note::COMMANDS,
@@ -822,6 +824,7 @@ fn tracks(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
                         ChannelRole::Regular => "regular",
                         ChannelRole::Master => "master",
                         ChannelRole::Effect => "return",
+                        ChannelRole::Submix if t.bus => "bus",
                         ChannelRole::Submix => "group",
                     }),
                     "volume_db": channel.map(|c| to_db(c.volume)),
@@ -1018,6 +1021,7 @@ pub(crate) fn group_tracks(session: &mut Session, params: &Value) -> Result<Valu
         folder: false,
         crossfade_assign: Default::default(),
         frozen: false,
+        bus: false,
         id,
         name,
         color: None,

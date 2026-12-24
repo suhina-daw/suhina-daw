@@ -160,8 +160,8 @@ list-row[selected] { color: var(--text-primary); }
    the button's. */
 button[kind="record"] { color: var(--text-primary); }
 button[kind="record"][checked] { background-color: var(--recording-background); color: var(--recording); }
-/* The Arrangement's button that shows or hides the return tracks: caption words. */
-button[kind="returns"] { color: var(--text-secondary); }
+/* The Arrangement's buttons that show or hide the return tracks and the buses: caption words. */
+button[kind="returns"], button[kind="buses"] { color: var(--text-secondary); }
 /* The record button's dot, in the recording color at rest too. */
 button[kind="record"] icon[kind="record"] { color: var(--recording); }
 button[kind="metronome"] { color: var(--text-primary); }
@@ -528,7 +528,7 @@ toolbar-module[kind="signature"] { color: var(--text-secondary); }
 toolbar-module[kind="grid"] { color: var(--text-value); }
 meter[kind="cpu"] { background-color: var(--control-background); }
 notice-bar { accent-color: var(--accent); }
-divider[kind="detail-splitter"] { background-color: var(--control-background); color: var(--text-hint); }
+divider[kind="detail-splitter"], divider[kind="mixer-panel-splitter"] { background-color: var(--control-background); color: var(--text-hint); }
 
 /* The toolbar's switches: the key mapping's Map (dim, the accent while on, bright under the
    pointer), a connected agent's name, Play while the transport runs and the browser's switch. */

@@ -163,6 +163,9 @@ pub struct Shared {
     pub fader: f32,
     /// The I/O button over Main's strip shows the strips' I/O sections ([`crate::session::mixer_io`]).
     pub io: bool,
+    /// A header over the strip names it (the Arrangement view's mixer): the strip has no name row,
+    /// and its other parts have that room.
+    pub named_above: bool,
 }
 
 /// What a strip is laid out under: on its own (under `html` and `body`, as in tests), as the
@@ -270,7 +273,7 @@ pub fn layout_in(
         - theme::TOGGLE
         - ABOVE_TOGGLES
         - if input { AUDIO_MONITOR + UNDER_AUDIO + AUDIO_LIST + UNDER_AUDIO + AUDIO_CAPTION } else { 0.0 };
-    let name = !compact && height >= NAME_AT;
+    let name = !compact && !shared.named_above && height >= NAME_AT;
     let output = !compact && height >= OUTPUT_AT;
     let pan = !compact && height >= PAN_AT;
     // The name is a bar along the strip's top, in the body's padding (the user-agent sheet's
@@ -542,7 +545,7 @@ pub fn show(
         }
     }
     // The track's color down the left edge, at every height; a click opens the palette.
-    let shared = Shared { reserve_input: state.reserve_input, fader: state.strip_fader_shown(), io: state.show_io };
+    let shared = state.strips_shared();
     let kind = Strip::Track { armable: column.armable };
     let parts = layout_in(Host::Strip(&style_class), whole, !column.sends.is_empty(), column.plays_audio, shared, kind);
     if let Some(band) = parts.band {
@@ -557,7 +560,7 @@ pub fn show(
         name_row(ui, painter, name, column, id, state.selected == Some(column.track));
     }
     if let Some(row) = parts.output {
-        output_row(ui, painter, row, column, ports.groups, id, actions);
+        output_row(ui, painter, row, column, ports, id, actions);
     }
     if let Some(section) = parts.io {
         io_scroll_area(&mut state.scroll_areas, section);
@@ -593,7 +596,7 @@ pub fn show(
     }
     if let Some(at) = parts.meter {
         let level = state.meters.track(column.track);
-        meter::show(ui, painter, at, &column.name, meter::Source::Track(column.track), &level, actions);
+        meter::show(ui, painter, at, &column.name, (meter::Source::Track(column.track), "mixer"), &level, actions);
     }
     toggles(ui, painter, &parts, column, track_number, id, actions);
     strip
@@ -675,14 +678,14 @@ fn name_row(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, id: I
     );
 }
 
-/// Where the track's audio goes: "→" and a dropdown of "Main" and the group tracks; picking one
-/// runs `track.setOutput`. A track cannot play into itself, so a group is not offered its own name.
+/// Where the track's audio goes: "→" and a dropdown of Main, the groups and the buses; picking one
+/// runs `track.setOutput`.
 fn output_row(
     ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
     column: &Column,
-    groups: &[(TrackId, String)],
+    ports: &crate::session::mixer_io::Ports<'_>,
     id: Id,
     actions: &mut Vec<Action>,
 ) {
@@ -698,22 +701,9 @@ fn output_row(
         format!("{} strip output: {current}", column.name),
     );
     widgets::dropdown(ui, painter, field, &response, current);
-    let mut picked = None;
     egui::Popup::menu(&response).show(|ui| {
-        if crate::kit::menu::item(ui, "Main", column.output_name.is_none()).clicked() && column.output_name.is_some() {
-            picked = Some(serde_json::Value::from("main"));
-        }
-        for (group, name) in groups.iter().filter(|(g, _)| *g != column.track) {
-            if crate::kit::menu::item(ui, name, column.output == Some(*group)).clicked()
-                && column.output != Some(*group)
-            {
-                picked = Some(serde_json::Value::from(group.0));
-            }
-        }
+        crate::interaction::outputs::output_list(ui, &column.output_of(ports.selection), ports.targets, actions);
     });
-    if let Some(to) = picked {
-        actions.push(Action::new("track.setOutput", json!({ "track": column.track.0, "to": to })));
-    }
 }
 
 /// The main channel's devices in its strip, at the same height as every track's list, and with

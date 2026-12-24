@@ -132,6 +132,11 @@ impl Computed {
         self.resolved.declared(property)
     }
 
+    /// Whether the element has a box at all: `display` is not `none`.
+    pub(in crate::kit) fn displayed(&self) -> bool {
+        self.resolved.get(Property::Display) != Value::Keyword("none")
+    }
+
     /// The computed value of `property`, written or not (a host default, an initial value).
     pub fn value(&self, property: Property) -> Value {
         self.resolved.get(property)
@@ -439,10 +444,10 @@ struct Engine {
     /// lately, so a frame that lays out many strips never lays them out again the next one.
     row_frame: u64,
     window: Option<(String, Window)>,
-    /// Whether the browser and the detail area follow their splitters, by the window's size and
+    /// Whether the browser, the detail area and the mixer follow their splitters, by the window's size and
     /// which regions are there: a splitter drag changes only the content sizes, which lays the
     /// window out again without probing the flags anew.
-    window_follows: Option<(String, (bool, bool))>,
+    window_follows: Option<(String, (bool, bool, bool))>,
     collecting: bool,
     nodes: Vec<StyleNode>,
     parents: Vec<usize>,

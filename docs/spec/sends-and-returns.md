@@ -51,7 +51,8 @@ that closes a loop, in channel order.
 A shared group may also receive sends, through the same channel and device chain as its primary
 inputs. Solo follows both primary routes and positive sends to and from that group. The send
 commands accept a group target; return removal and renaming still require a return. Groups
-with incoming sends appear among send destinations without becoming duplicate return tracks.
+with incoming sends appear among send destinations without becoming duplicate return tracks. A
+[bus](buses.md) is one from the start, after the returns, with nothing sent into it yet.
 
 ## Latency
 
@@ -71,8 +72,8 @@ track delays what it sends, once.
 | `return.remove` | `return` | Removes the return and every send to it |
 | `return.rename` | `return`, `name` | Renames it |
 
-Each is one undo step. `return` names a return track (id or name), or a group for the send
-commands. Other kinds of track are an error, as is a level above 0 dB. A project saved with a louder send keeps it until the send is moved. `project.tracks` lists every track's sends (return, level in
+Each is one undo step. `return` names a return track (id or name), or a group or a bus for the
+send commands. Other kinds of track are an error, as is a level above 0 dB. A project saved with a louder send keeps it until the send is moved. `project.tracks` lists every track's sends (return, level in
 dB, mode).
 
 ## In the window

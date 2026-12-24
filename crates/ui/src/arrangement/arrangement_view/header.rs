@@ -5,13 +5,15 @@
 
 use super::*;
 
-/// The output dropdown: "→ Main" or a group; picking one runs `track.setOutput`.
+/// The output dropdown: "→ Main", a group or a bus; picking one runs `track.setOutput`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn routing(
     ui: &mut Ui,
     painter: &egui::Painter,
     rect: Rect,
     lane: &Lane,
-    groups: &[(TrackId, String)],
+    targets: &[crate::interaction::outputs::OutputTarget],
+    selection: &[TrackId],
     background: Color32,
     actions: &mut Vec<Action>,
 ) {
@@ -26,7 +28,6 @@ pub(super) fn routing(
         theme::text_on(background),
     );
     let field = Rect::from_min_max(Pos2::new(label.right(), rect.top()), rect.max);
-    let mut picked = None;
     let response = widgets::button_area(
         ui,
         field,
@@ -35,18 +36,15 @@ pub(super) fn routing(
     );
     widgets::subtle_dropdown(ui, painter, field, &response, current, background);
     egui::Popup::menu(&response).show(|ui| {
-        if crate::kit::menu::item(ui, "Main", lane.output_name.is_none()).clicked() && lane.output_name.is_some() {
-            picked = Some(serde_json::Value::from("main"));
-        }
-        for (group, name) in groups.iter().filter(|(g, _)| *g != lane.track) {
-            if crate::kit::menu::item(ui, name, lane.output == Some(*group)).clicked() && lane.output != Some(*group) {
-                picked = Some(serde_json::Value::from(group.0));
-            }
-        }
+        let of = crate::interaction::outputs::OutputOf {
+            track: lane.track,
+            name: &lane.name,
+            output: lane.output,
+            main: lane.output_name.is_none(),
+            selection,
+        };
+        crate::interaction::outputs::output_list(ui, &of, targets, actions);
     });
-    if let Some(to) = picked {
-        actions.push(Action::new("track.setOutput", json!({ "track": lane.track.0, "to": to })));
-    }
 }
 
 /// The MIDI input dropdown (ADR 0017): "MIDI" and what the track hears while armed; its menu
@@ -315,6 +313,8 @@ pub(super) fn track_header(
             color: lane.color,
             is_group: lane.kind == ColumnKind::Group,
             is_return: lane.kind == ColumnKind::Return,
+            is_bus: lane.kind == ColumnKind::Bus,
+            folder: lane.folder,
             selection: &selection,
             into: &into,
             out: nesting::out_of_group(nest.places, lane.track),
@@ -430,7 +430,7 @@ pub(super) fn track_header(
             &painter.with_clip_rect(painter.clip_rect().intersect(clip)),
             at,
             &lane.name,
-            meter::Source::Track(lane.track),
+            (meter::Source::Track(lane.track), "arrangement"),
             &level,
             actions,
         );
@@ -767,13 +767,7 @@ pub(super) fn track_header(
     // Taller still: where the track's audio goes, and under it, on a track that plays notes,
     // which controllers it hears when armed. A presentation folder is no place to send audio.
     if let Some(line) = parts.output.filter(|line| line.intersects(clip)) {
-        let outputs: Vec<_> = nest
-            .groups
-            .iter()
-            .filter(|(id, _)| timeline.lanes.iter().any(|l| l.track == *id && !l.folder))
-            .cloned()
-            .collect();
-        routing(ui, painter, line, lane, &outputs, header_fill, actions);
+        routing(ui, painter, line, lane, &timeline.output_targets, &selection, header_fill, actions);
     }
     if let Some(input) = parts.input.filter(|input| input.intersects(clip)) {
         if lane.plays_notes {

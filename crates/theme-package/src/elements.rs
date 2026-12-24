@@ -173,6 +173,7 @@ const CONTROL_IDS: &[&str] = &[
     "mixer-monitor-off",
     "back-to-arrangement",
     "returns-toggle",
+    "buses-toggle",
     "take-delete",
     "take-solo",
     "take-promote",
@@ -282,8 +283,8 @@ pub const ELEMENTS: &[Element] = &[
         .attributes(&["kind", "checked"]),
     element("status-bar", Region, "The bar at the bottom of the window.").parts(&["bar-item"]),
     element("notice-bar", Region, "The strip over the views that asks about an opened project or names missing files."),
-    element("workspace-panel", Region, "A panel of the window: the browser, the main view, the detail area.")
-        .ids(Ids::Listed { prefix: "", names: &["panel-browser", "panel-main", "panel-detail"] })
+    element("workspace-panel", Region, "A panel of the window: the browser, the main view, the Arrangement view's mixer, the detail area.")
+        .ids(Ids::Listed { prefix: "", names: &["panel-browser", "panel-main", "panel-mixer", "panel-detail"] })
         .attributes(&["kind", "closed"]),
     element("divider", Control, "A strip's divider and the workspace's splitters; each is `[kind]` its id too; `#detail-splitter` (`divider[kind=\"detail-splitter\"]`, its strip's `background-color` and its grip's `color`) is `[closed]` while the detail area is closed.")
         .ids(Ids::Listed {
@@ -293,6 +294,7 @@ pub const ELEMENTS: &[Element] = &[
                 "mixer-splitter",
                 "detail-splitter",
                 "browser-splitter",
+                "mixer-panel-splitter",
                 "arrangement-header-splitter",
             ],
         })
@@ -319,7 +321,8 @@ pub const ELEMENTS: &[Element] = &[
     element("browser-preview-wave", Drawn, "The waveform of the sound being previewed."),
     element("browser-fill", Drawn, "The fill the browser paints for itself where the region behind it gives none: its `background-color`, `browser-fill[kind=\"panel\"]` under the list, the sample map's cards and its similar strip, `browser-fill[kind=\"window\"]` behind the search field, the preview strip and a cluster's name on the sample map; the browser's splitter takes it too (`browser-fill[kind=\"splitter\"]`, stronger under the pointer) where `#browser-splitter` has none.")
         .attributes(&["kind"]),
-    element("session", Region, "The Launcher view: tracks as columns of clip slots.")
+    element("session", Region, "The Launcher view: tracks as columns of clip slots. The Arrangement view's mixer, which has the Launcher's headers and strips, is `session[kind=\"mixer\"]`.")
+        .attributes(&["kind"])
         .parts(&["track-column", "scene-column"])
         .settings(&["track-width", "return-width", "scene-width", "slot-height", "header-height"]),
     element("track-column", Container, "A track's column in the Launcher view; its background is drawn under its slots. While `[selected]`, what that state changes in its background is drawn over the whole column, header, slots and mixer strip, so give `track-column[selected]` a translucent one.")
