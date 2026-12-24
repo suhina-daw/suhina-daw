@@ -895,7 +895,10 @@ fn move_to(session: &mut Session, params: &Value) -> Result<Value, CommandError>
     }
     // The one place both share is the border: a track right before the first bus.
     let before_buses = placement == "before" && first_bus == Some(target);
-    if roots.iter().any(|&t| p.is_bus(t) != onto_bus && (p.is_bus(t) || !before_buses)) {
+    // Tracks and buses named together have no one place to go.
+    let buses = roots.iter().filter(|&&t| p.is_bus(t)).count();
+    let own_kind = if onto_bus { buses == roots.len() || (buses == 0 && before_buses) } else { buses == 0 };
+    if !own_kind {
         return Err("buses stand after the tracks and before the returns, and move only among themselves".into());
     }
     let parent = if placement == "inside" { Some(target) } else { destination.parent };

@@ -1878,6 +1878,16 @@ fn every_feature() -> Project {
     project
 }
 
+/// `project`, an [`every_feature`], as a file before version 30 holds it: buses came with that
+/// version (docs/spec/buses.md), and with them the order of the tracks, which older files hold as
+/// they were made.
+fn without_buses(project: &mut Project) {
+    let bus = project.tracks.iter().find(|t| t.bus).and_then(|t| t.channel);
+    project.channels.retain(|c| Some(c.id) != bus);
+    project.tracks.retain(|t| !t.bus);
+    project.tracks.sort_by_key(|t| t.id.0);
+}
+
 /// A bus is refused when it is not one: without a channel or on another kind, inside a group,
 /// with a track inside it, or with a clip (docs/spec/buses.md › In the project file).
 #[test]
@@ -2085,12 +2095,7 @@ fn a_file_of_every_version_reads() {
             }
         }
         if version < 30 {
-            // Buses came with version 30 (docs/spec/buses.md), and with them the order of the
-            // tracks: these files hold theirs as they were made.
-            let bus = expected.tracks.iter().find(|t| t.bus).and_then(|t| t.channel);
-            expected.channels.retain(|c| Some(c.id) != bus);
-            expected.tracks.retain(|t| !t.bus);
-            expected.tracks.sort_by_key(|t| t.id.0);
+            without_buses(&mut expected);
         }
         // Devices get their ids in document order when a file before version 6 is read.
         assert_eq!(from_json(&text).map(renumbered), Ok(renumbered(expected)), "version {version}");
@@ -2653,6 +2658,7 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
+    without_buses(&mut project);
     // A drum kit needs version 27; version 24 could not hold one.
     for channel in &mut project.channels {
         channel.devices.retain(|d| d.name != "Kit");

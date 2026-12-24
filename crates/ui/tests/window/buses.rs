@@ -24,7 +24,17 @@ fn plays_into(harness: &Harness<'static, App>, name: &str) -> String {
 #[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
 fn run(harness: &mut Harness<'static, App>, id: &str, params: serde_json::Value) {
     harness.state_mut().projects_mut().execute(id, &params).unwrap();
+    harness.state_mut().note_outside_change();
     harness.run();
+}
+
+/// The Launcher view with strips tall enough to show their output lists.
+fn launcher_with_outputs() -> Harness<'static, App> {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.mixer_height = 320;
+    app.set_settings(&egui::Context::default(), settings);
+    window(app)
 }
 
 #[test]
@@ -74,7 +84,7 @@ fn a_bus_menu_has_no_groups_and_a_group_has_a_route_to_a_new_bus() {
 
 #[test]
 fn an_output_that_would_loop_is_grayed_in_the_list() {
-    let mut harness = window(demo_app());
+    let mut harness = launcher_with_outputs();
     run(&mut harness, "bus.add", json!({ "name": "One" }));
     run(&mut harness, "bus.add", json!({ "name": "Two", "tracks": ["One"] }));
     harness.get_by_label_contains("Two strip output: Main").click();
@@ -91,7 +101,7 @@ fn an_output_that_would_loop_is_grayed_in_the_list() {
 
 #[test]
 fn a_pick_in_the_output_list_routes_the_selected_tracks() {
-    let mut harness = window(demo_app());
+    let mut harness = launcher_with_outputs();
     run(&mut harness, "bus.add", json!({ "name": "Shared" }));
     harness.get_by_label("Track Drums").click();
     harness.run();
