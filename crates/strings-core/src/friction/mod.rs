@@ -5,8 +5,8 @@
 //!
 //! The solver reads precomputed rosin lookup tables (friction curve, slope and curvature,
 //! temperature yield, cooling) built off the audio thread from the active `RosinSpec`, so no
-//! per-sample `powf`/`exp`/`sqrt`/division sits in its inner loop. The implicit slip root is
-//! warm-started from the previous branch and capped.
+//! per-sample `powf`/`exp`/`sqrt` sits in its inner loop. The implicit slip root is warm-started
+//! from the previous branch and capped.
 
 use crate::profile::RosinSpec;
 
@@ -29,6 +29,13 @@ const MAX_BRACKET_STEPS: usize = 8;
 /// Maximum Newton iterations for the slip branch turning point.
 const MAX_TURN_ITERATIONS: usize = 5;
 
+/// Upper temperature bound, replacing an invalid profile value with a safe default so public
+/// table/contact helpers never pass inverted bounds to `f64::clamp`.
+#[inline]
+fn max_temperature(rosin: &RosinSpec) -> f64 {
+    if rosin.temperature_max_k.is_finite() && rosin.temperature_max_k > 0.0 { rosin.temperature_max_k } else { 300.0 }
+}
+
 /// The smooth velocity factor of the sliding friction coefficient, at speed `speed` (m/s).
 #[inline]
 pub fn jump_mu(speed: f64, rosin: &RosinSpec) -> f64 {
@@ -46,7 +53,8 @@ fn jump_dmu_exact(speed: f64, rosin: &RosinSpec) -> f64 {
 /// The temperature yield factor, normalized so `Y(0) = ~1.44` and `Y(26.2) ~ 1.0`.
 #[inline]
 pub fn yield_factor(temperature: f64, rosin: &RosinSpec) -> f64 {
-    let temperature = if temperature.is_finite() { temperature.clamp(0.0, rosin.temperature_max_k) } else { 0.0 };
+    let max_temperature = max_temperature(rosin);
+    let temperature = if temperature.is_finite() { temperature.clamp(0.0, max_temperature) } else { 0.0 };
     let x = (temperature - rosin.yield_transition_k) / rosin.yield_width_k;
     let logistic = if x >= 40.0 {
         0.0
@@ -100,6 +108,7 @@ pub struct RosinTables {
     curvature: [f32; CURVE_LUT],
     yield_curve: [f32; YIELD_LUT],
     inv_cool_sqrt: [f32; CURVE_LUT],
+    cooling_sqrt: [f32; CURVE_LUT],
     curve_scale: f64,
     yield_scale: f64,
     h0: f64,
@@ -110,7 +119,8 @@ impl RosinTables {
     /// Builds all lookup tables from `rosin` for `sample_rate`.
     pub fn new(rosin: RosinSpec, sample_rate: f64) -> Self {
         let curve_scale = (CURVE_LUT - 1) as f64 / CURVE_MAX_SPEED;
-        let yield_scale = (YIELD_LUT - 1) as f64 / rosin.temperature_max_k.max(1e-9);
+        let max_temperature = max_temperature(&rosin);
+        let yield_scale = (YIELD_LUT - 1) as f64 / max_temperature.max(1e-9);
         let h0 = jump_mu(0.0, &rosin);
         let mut tables = Self {
             rosin,
@@ -119,6 +129,7 @@ impl RosinTables {
             curvature: [0.0; CURVE_LUT],
             yield_curve: [0.0; YIELD_LUT],
             inv_cool_sqrt: [0.0; CURVE_LUT],
+            cooling_sqrt: [0.0; CURVE_LUT],
             curve_scale,
             yield_scale,
             h0,
@@ -140,12 +151,16 @@ impl RosinTables {
             *value = curvature as f32;
         }
         for (index, value) in tables.yield_curve.iter_mut().enumerate() {
-            let t = index as f64 / (YIELD_LUT - 1) as f64 * rosin.temperature_max_k;
+            let t = index as f64 / (YIELD_LUT - 1) as f64 * max_temperature;
             *value = yield_factor(t, &rosin) as f32;
         }
         for (index, value) in tables.inv_cool_sqrt.iter_mut().enumerate() {
             let speed = index as f64 * curve_step;
             *value = (1.0 / (speed + rosin.cool_speed).sqrt()) as f32;
+        }
+        for (index, value) in tables.cooling_sqrt.iter_mut().enumerate() {
+            let speed = index as f64 * curve_step;
+            *value = (speed + rosin.cool_speed).sqrt() as f32;
         }
         tables.set_rate(sample_rate);
         tables
@@ -212,6 +227,15 @@ impl RosinTables {
             1.0 / (speed.abs() + self.rosin.cool_speed).sqrt()
         }
     }
+
+    #[inline]
+    fn cooling_sqrt(&self, speed: f64) -> f64 {
+        if Self::in_curve_range(speed) {
+            lerp_scaled(&self.cooling_sqrt, speed * self.curve_scale)
+        } else {
+            (speed.abs() + self.rosin.cool_speed).sqrt()
+        }
+    }
 }
 
 /// The friction contact of one bowing string.
@@ -274,8 +298,9 @@ impl FrictionContact {
 
     /// Cools a contact that is not being bowed this sample.
     pub fn idle(&mut self, _dt: f64, tables: &RosinTables) {
+        let max_temperature = max_temperature(&tables.rosin);
         self.temperature *= tables.stick_decay;
-        self.temperature = self.temperature.clamp(0.0, tables.rosin.temperature_max_k);
+        self.temperature = self.temperature.clamp(0.0, max_temperature);
         if self.temperature.abs() < 1e-24 {
             self.temperature = 0.0;
         }
@@ -290,7 +315,8 @@ impl FrictionContact {
     /// its speed, `normal_force` the bow's normal force, `rosin_gain` the scaling of the friction
     /// coefficient, `noise` the 0..1 amount of bow-hair unevenness, `admittance` is `1/(2 Z_eff)`
     /// relating contact force to string velocity, `inv_admittance` its reciprocal, and `dt` is
-    /// the sample period.
+    /// the sample period (matching the rate used to build `tables`, whose sticking decay is
+    /// precomputed for that rate).
     #[allow(clippy::too_many_arguments)]
     pub fn solve(
         &mut self,
@@ -324,7 +350,8 @@ impl FrictionContact {
         let inv_admittance = inv_admittance.clamp(0.0, 1e6);
         let rosin_gain = rosin_gain.clamp(0.05, 8.0);
         let noise = if noise.is_finite() { (noise * rosin.noise_scale).clamp(0.0, 1.0) } else { 0.0 };
-        let temperature = self.temperature.clamp(0.0, rosin.temperature_max_k);
+        let max_temperature = max_temperature(rosin);
+        let temperature = self.temperature.clamp(0.0, max_temperature);
         let yield_now = tables.yield_at(temperature);
         let max_static = normal_force * tables.h0 * yield_now * rosin_gain;
 
@@ -375,7 +402,7 @@ impl FrictionContact {
             let speed = slip.abs();
             let rough_mu = if normal_force > 0.0 { (force.abs() / normal_force).min(100.0) } else { 0.0 };
             let inv_cool_sqrt = tables.inv_cool_sqrt(speed);
-            let cool_speed = (speed + rosin.cool_speed).sqrt();
+            let cool_speed = tables.cooling_sqrt(speed);
             let cool = rosin.cool_rate * cool_speed;
             let equilibrium = rosin.heat_gain * rough_mu * speed * inv_cool_sqrt;
             let step = cool * dt;
@@ -386,14 +413,14 @@ impl FrictionContact {
                 self.temperature = equilibrium;
             }
             self.temperature =
-                if self.temperature.is_finite() { self.temperature.clamp(0.0, rosin.temperature_max_k) } else { 0.0 };
+                if self.temperature.is_finite() { self.temperature.clamp(0.0, max_temperature) } else { 0.0 };
             self.sliding = true;
             self.slip_sign = slip_sign;
             self.slip_speed = slip_speed;
             self.warm_speed = if slip_speed.is_finite() { slip_speed.clamp(0.0, CURVE_MAX_SPEED) } else { 0.3 };
         } else {
             self.temperature *= tables.stick_decay;
-            self.temperature = self.temperature.clamp(0.0, rosin.temperature_max_k);
+            self.temperature = self.temperature.clamp(0.0, max_temperature);
             self.sliding = false;
             self.slip_sign = 0.0;
             self.slip_speed = 0.0;
@@ -572,7 +599,7 @@ mod tests {
     fn a_slipping_contact_heats_and_friction_falls() {
         let t = tables();
         let mut c = FrictionContact::new(3);
-        let dt = 1.0 / 48_000.0;
+        let dt = 1.0 / 192_000.0;
         let admittance = 3.0;
         let mut first = 0.0;
         let mut last = 0.0;
@@ -588,16 +615,46 @@ mod tests {
     }
 
     #[test]
+    fn invalid_temperature_bounds_stay_bounded() {
+        let base = violin_profile().rosin;
+        for temperature_max_k in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+            let rosin = RosinSpec { temperature_max_k, ..base };
+            assert!(yield_factor(10.0, &rosin).is_finite());
+            let tables = RosinTables::new(rosin, 48_000.0);
+            let mut contact = FrictionContact::new(5);
+            let step = contact.solve(0.0, 0.5, 0.75, 1.0, 0.0, 3.0, 1.0 / 3.0, &tables, 1.0 / 48_000.0);
+            assert!(step.force.is_finite() && contact.temperature.is_finite());
+            contact.idle(1.0 / 48_000.0, &tables);
+        }
+        // Mutating the public field after construction must also stay panic-free.
+        let mut tables = tables();
+        tables.rosin.temperature_max_k = -1.0;
+        let mut contact = FrictionContact::new(6);
+        let _ = contact.solve(0.0, 0.5, 0.75, 1.0, 0.0, 3.0, 1.0 / 3.0, &tables, 1.0 / 192_000.0);
+        contact.idle(1.0 / 192_000.0, &tables);
+    }
+
+    #[test]
     fn hostile_inputs_stay_finite_and_bounded() {
         let t = tables();
-        let dt = 1.0 / 48_000.0;
-        for bad in [f64::NAN, f64::INFINITY, -1e30, 1e30, 0.0, -1.0] {
+        let dt = 1.0 / 192_000.0;
+        let bad = [f64::NAN, f64::INFINITY, -1e30, 1e30, 0.0, -1.0];
+        for index in 0..bad.len() {
             let mut c = FrictionContact::new(11);
+            let mut args = [0.0, 1.2, 0.75, 1.0, 0.2, 3.0, 1.0 / 3.0];
+            args[index] = bad[index];
             for _ in 0..16 {
-                let step = c.solve(bad, bad, bad, bad, bad, bad, bad, &t, dt);
-                assert!(step.force.is_finite() && step.slip.is_finite());
-                assert!(step.force.abs() <= 1e4);
+                let slip = c.solve(args[0], args[1], args[2], args[3], args[4], args[5], args[6], &t, dt);
+                assert!(slip.force.is_finite() && slip.slip.is_finite());
+                assert!(slip.force.abs() <= 1e4);
                 assert!(c.temperature.is_finite() && (0.0..=t.rosin.temperature_max_k).contains(&c.temperature));
+            }
+            for value in [f64::NAN, f64::INFINITY, -1e30, 1e30] {
+                let mut c = FrictionContact::new(11);
+                for _ in 0..8 {
+                    let step = c.solve(value, value, value, value, value, value, value, &t, dt);
+                    assert!(step.force.is_finite() && step.slip.is_finite());
+                }
             }
         }
     }

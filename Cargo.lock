@@ -6585,8 +6585,6 @@ dependencies = [
 name = "suhina-device-violin"
 version = "0.0.1"
 dependencies = [
- "serde",
- "serde_json",
  "suhina-device-api",
  "suhina-device-sdk",
  "suhina-dsp",

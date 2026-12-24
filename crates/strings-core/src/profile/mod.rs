@@ -217,7 +217,8 @@ impl Default for CharacterProfile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BowSpec {
-    /// Default bridge distance, metres.
+    /// Default Sounding Point, metres (used by a device created from this profile; the solver
+    /// itself follows the host's `Controls::bridge_distance_m`).
     pub bridge_distance_m: f64,
     /// Normal-force contact ramp time constant, seconds.
     pub contact_tau_s: f64,
@@ -231,16 +232,17 @@ pub struct BowSpec {
     pub pluck_seconds: f64,
     /// Pluck force scale (peak force on a 0.2 N·s/m string at velocity 1).
     pub pluck_force_scale: f64,
-    /// Optional bow-hair spring mass, kg (0 = legacy massless contact).
+    /// Reserved for a future bow-hair contact model; must be zero while the solver runs the
+    /// massless point contact.
     #[serde(default)]
     pub hair_mass_kg: f64,
-    /// Optional bow-hair contact stiffness, N/m.
+    /// Reserved for a future bow-hair contact model; must be zero.
     #[serde(default)]
     pub hair_stiffness: f64,
-    /// Optional bow-hair contact damping, N/(m/s).
+    /// Reserved for a future bow-hair contact model; must be zero.
     #[serde(default)]
     pub hair_damping: f64,
-    /// Optional bow ribbon width, metres (0 = legacy point contact).
+    /// Reserved for a future finite-width bow contact; must be zero.
     #[serde(default)]
     pub ribbon_width_m: f64,
 }
@@ -251,7 +253,8 @@ pub struct BowSpec {
 pub struct FingerboardSpec {
     /// Distance between the two contacts, metres.
     pub pad_width_m: f64,
-    /// Lateral string spacing at the bridge, metres.
+    /// Lateral string spacing, metres (geometry metadata for future lateral-pad modelling; the
+    /// current acoustic solver models each string's pads with `pad_width_m`).
     #[serde(default = "default_string_spacing_m")]
     pub string_spacing_m: f64,
     /// Dimensionless shunt impedance `R/Z` at full finger pressure.
@@ -411,9 +414,7 @@ pub struct StrokeProfile {
     pub detache_force_scale: f64,
     pub martele_force_scale: f64,
     pub spiccato_force_scale: f64,
-    pub spiccato_seconds: f64,
     pub tremolo_force_scale: f64,
-    pub tremolo_hz: f64,
     pub retake_lift_seconds: f64,
 }
 
@@ -424,9 +425,7 @@ impl Default for StrokeProfile {
             detache_force_scale: 1.0,
             martele_force_scale: 1.0,
             spiccato_force_scale: 1.0,
-            spiccato_seconds: 0.110,
             tremolo_force_scale: 1.0,
-            tremolo_hz: 9.5,
             retake_lift_seconds: 0.040,
         }
     }
@@ -518,6 +517,9 @@ impl InstrumentProfile {
         if self.tuning.a4_hz <= 0.0 || !self.tuning.a4_hz.is_finite() {
             return fail("tuning.a4_hz must be positive and finite".into());
         }
+        if self.tuning.max_key > 127 {
+            return fail("tuning.max_key must be a MIDI key in 0..=127".into());
+        }
         if self.tuning.min_key > self.tuning.max_key {
             return fail("tuning.min_key is above max_key".into());
         }
@@ -564,7 +566,6 @@ impl InstrumentProfile {
                 ("base_t60_s", string.base_t60_s),
                 ("torsion_frequency_ratio", string.torsion_frequency_ratio),
                 ("torsion_impedance_ratio", string.torsion_impedance_ratio),
-                ("sympathetic_coupling", string.sympathetic_coupling),
             ] {
                 if !value.is_finite() || value <= 0.0 {
                     return fail(format!("string {index} {label} must be positive and finite"));
@@ -577,6 +578,12 @@ impl InstrumentProfile {
             }
             if string.torsion_frequency_ratio < 1.0 || string.torsion_impedance_ratio < 1.0 {
                 return fail(format!("string {index} torsion ratios must be at least 1"));
+            }
+            if !string.sympathetic_coupling.is_finite()
+                || string.sympathetic_coupling <= 0.0
+                || string.sympathetic_coupling > 1.0
+            {
+                return fail(format!("string {index} sympathetic_coupling must be in 0.0..=1.0"));
             }
             let derived = (string.linear_mass_density_kg_per_m * string.tension_n).sqrt();
             if (derived - string.impedance_ns_per_m).abs() > string.impedance_ns_per_m.max(1.0) * 1e-3 {
@@ -632,10 +639,10 @@ impl InstrumentProfile {
             ("pluck_force_scale", self.bow.pluck_force_scale, 0.01, 100.0),
             ("pad_width_m", self.fingerboard.pad_width_m, 0.001, 0.05),
             ("string_spacing_m", self.fingerboard.string_spacing_m, 0.001, 0.1),
-            ("bow.hair_mass_kg", self.bow.hair_mass_kg, 0.0, 1.0),
-            ("bow.hair_stiffness", self.bow.hair_stiffness, 0.0, 100_000.0),
-            ("bow.hair_damping", self.bow.hair_damping, 0.0, 1000.0),
-            ("bow.ribbon_width_m", self.bow.ribbon_width_m, 0.0, 0.05),
+            ("bow.hair_mass_kg", self.bow.hair_mass_kg, 0.0, 0.0),
+            ("bow.hair_stiffness", self.bow.hair_stiffness, 0.0, 0.0),
+            ("bow.hair_damping", self.bow.hair_damping, 0.0, 0.0),
+            ("bow.ribbon_width_m", self.bow.ribbon_width_m, 0.0, 0.0),
             ("pad_impedance_max", self.fingerboard.pad_impedance_max, 1.0, 100_000.0),
             ("pressure_exponent", self.fingerboard.pressure_exponent, 0.5, 12.0),
             ("pad_smooth_tau_s", self.fingerboard.pad_smooth_tau_s, 0.0001, 0.1),
@@ -730,9 +737,7 @@ impl InstrumentProfile {
             ("performance.strokes.detache_force_scale", perf.strokes.detache_force_scale, 0.1, 4.0),
             ("performance.strokes.martele_force_scale", perf.strokes.martele_force_scale, 0.1, 4.0),
             ("performance.strokes.spiccato_force_scale", perf.strokes.spiccato_force_scale, 0.1, 4.0),
-            ("performance.strokes.spiccato_seconds", perf.strokes.spiccato_seconds, 0.01, 1.0),
             ("performance.strokes.tremolo_force_scale", perf.strokes.tremolo_force_scale, 0.1, 4.0),
-            ("performance.strokes.tremolo_hz", perf.strokes.tremolo_hz, 1.0, 30.0),
             ("performance.strokes.retake_lift_seconds", perf.strokes.retake_lift_seconds, 0.005, 1.0),
         ] {
             if !value.is_finite() || value < low || value > high {
@@ -742,7 +747,7 @@ impl InstrumentProfile {
         if let Some(wolf) = perf.wolf {
             for (label, value, low, high) in [
                 ("performance.wolf.frequency_hz", wolf.frequency_hz, 20.0, 1_200.0),
-                ("performance.wolf.q", wolf.q, 0.5, 200.0),
+                ("performance.wolf.q", wolf.q, 1.0, 200.0),
                 ("performance.wolf.output_gain", wolf.output_gain, 0.0, 4.0),
                 ("performance.wolf.max_feedback", wolf.max_feedback, 0.0, 0.9),
             ] {
@@ -781,6 +786,18 @@ impl InstrumentProfile {
             }
             previous_modes = mode.modes;
             previous_rate = mode.solver_rate_hz;
+        }
+        let lowest_rate = self.quality.low.solver_rate_hz;
+        if let Some(mode) = self.body.modes.iter().find(|mode| mode.frequency_hz >= 0.45 * lowest_rate) {
+            return fail(format!(
+                "body mode {:.1} Hz must stay below the lowest quality solver Nyquist {:.1} Hz",
+                mode.frequency_hz,
+                0.45 * lowest_rate
+            ));
+        }
+        let highest_frequency = frequency_for_key(self.tuning.a4_hz, f64::from(self.tuning.max_key));
+        if !highest_frequency.is_finite() || highest_frequency <= 0.0 || highest_frequency >= 0.45 * lowest_rate {
+            return fail("tuning.max_key at tuning.a4_hz must stay below the lowest solver Nyquist".into());
         }
         let storage_rate = self.quality.max_solver_rate_hz().max(MAX_HOST_SAMPLE_RATE_HZ);
         for (index, string) in self.strings.iter().enumerate() {
@@ -825,131 +842,5 @@ pub fn bowed_pitch_sharp_cents(profile: &InstrumentProfile, frequency: f64) -> f
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_default_profile_validates_and_round_trips_through_json() {
-        let profile = crate::profile::presets::violin();
-        profile.validate().expect("default profile");
-        let json = profile.to_json().expect("serialize");
-        let parsed = InstrumentProfile::from_json(&json).expect("parse");
-        assert_eq!(parsed.id, profile.id);
-        assert_eq!(parsed.strings.len(), profile.strings.len());
-        assert_eq!(parsed.body.modes.len(), profile.body.modes.len());
-        for (a, b) in parsed.body.modes.iter().zip(&profile.body.modes) {
-            assert!((a.frequency_hz - b.frequency_hz).abs() < 1e-9);
-            assert!((a.q - b.q).abs() < 1e-9);
-            assert!((a.mobility_residue - b.mobility_residue).abs() < 1e-9);
-        }
-        assert_eq!(parsed.pitch_compensation, profile.pitch_compensation);
-        assert_eq!(parsed.strings.len(), 4);
-        assert_eq!(parsed.body.modes.len(), 26);
-        let shipped = InstrumentProfile::from_json(include_str!("../../profiles/violin.json")).expect("shipped JSON");
-        assert_eq!(shipped.id, parsed.id);
-        assert_eq!(shipped.strings, parsed.strings);
-        assert_eq!(shipped.character, parsed.character);
-    }
-
-    #[test]
-    fn validation_bounds_derived_open_string_delay_storage() {
-        let mut tiny_a4 = crate::profile::presets::violin();
-        tiny_a4.tuning.a4_hz = 1.0e-5;
-        assert!(tiny_a4.validate().is_err(), "tiny A4 must be refused before allocating delay buffers");
-
-        // The existing presets, including the five-string bass, stay inside the storage budget.
-        for profile in crate::profile::presets::all() {
-            profile.validate().unwrap_or_else(|error| panic!("{}: {error}", profile.id));
-        }
-    }
-
-    #[test]
-    fn validation_rejects_broken_profiles() {
-        let mut low_tension = crate::profile::presets::violin();
-        low_tension.strings[0].tension_n = 1.0;
-        assert!(low_tension.validate().is_err());
-
-        let mut unordered = crate::profile::presets::violin();
-        unordered.strings.swap(0, 1);
-        assert!(unordered.validate().is_err());
-
-        let mut bad_modes = crate::profile::presets::violin();
-        bad_modes.body.modes[0].frequency_hz = f64::NAN;
-        assert!(bad_modes.validate().is_err());
-
-        let mut bad_quality = crate::profile::presets::violin();
-        bad_quality.quality.low.modes = 30;
-        assert!(bad_quality.validate().is_err());
-        let mut bad_rate = crate::profile::presets::violin();
-        bad_rate.quality.low.solver_rate_hz = 1.0;
-        assert!(bad_rate.validate().is_err());
-        let mut bad_character = crate::profile::presets::violin();
-        bad_character.character.air_gain = 2.0;
-        assert!(bad_character.validate().is_err());
-        let mut bad_taps = crate::profile::presets::violin();
-        bad_taps.character.finish_late_l_s = 0.5;
-        assert!(bad_taps.validate().is_err());
-    }
-
-    #[test]
-    fn pitch_compensation_interpolates_and_clamps() {
-        let profile = crate::profile::presets::violin();
-        assert!((bowed_pitch_sharp_cents(&profile, frequency_for_key(440.0, 55.0)) - (-2.16)).abs() < 1e-9);
-        assert!((bowed_pitch_sharp_cents(&profile, frequency_for_key(440.0, 100.0)) - (-28.64)).abs() < 1e-9);
-        let midpoint = bowed_pitch_sharp_cents(&profile, frequency_for_key(440.0, 55.5));
-        assert!(midpoint > -2.16 && midpoint < -1.89);
-        assert_eq!(bowed_pitch_sharp_cents(&profile, 1.0), -2.16);
-    }
-
-    #[test]
-    fn all_presets_validate_and_round_trip_through_json() {
-        for profile in [
-            crate::profile::presets::violin(),
-            crate::profile::presets::viola(),
-            crate::profile::presets::cello(),
-            crate::profile::presets::double_bass(),
-            crate::profile::presets::double_bass_five_string(),
-        ] {
-            profile.validate().unwrap_or_else(|error| panic!("{}: {}", profile.id, error));
-            let json = profile.to_json().expect("serialize");
-            let parsed = InstrumentProfile::from_json(&json).expect("parse");
-            assert_eq!(parsed.id, profile.id);
-            assert_eq!(parsed.strings.len(), profile.strings.len());
-            assert_eq!(parsed.tuning, profile.tuning);
-            assert_eq!(parsed.performance, profile.performance);
-            let json_again = parsed.to_json().expect("serialize again");
-            let parsed_again = InstrumentProfile::from_json(&json_again).expect("parse again");
-            assert_eq!(parsed_again.id, parsed.id);
-            assert_eq!(parsed_again.strings.len(), parsed.strings.len());
-            assert_eq!(parsed_again.tuning, parsed.tuning);
-            assert_eq!(parsed_again.performance, parsed.performance);
-        }
-    }
-
-    #[test]
-    fn tuning_intervals_and_performance_fields_are_validated() {
-        let mut profile = crate::profile::presets::double_bass();
-        assert_eq!(profile.tuning.intervals_semitones, vec![5.0, 5.0, 5.0]);
-        profile.tuning.intervals_semitones = vec![7.0, 7.0, 7.0];
-        assert!(profile.validate().is_err());
-
-        let mut profile = crate::profile::presets::cello();
-        profile.quality.low.solver_rate_hz = 48_000.0;
-        profile.quality.balanced.solver_rate_hz = 192_000.0;
-        profile.performance.wolf = Some(WolfNoteSpec {
-            frequency_hz: 1_500.0,
-            q: 10.0,
-            output_gain: 0.1,
-            max_feedback: 0.2,
-            clamp_to_body_mode: true,
-        });
-        assert!(profile.validate().is_err());
-
-        let mut profile = crate::profile::presets::viola();
-        profile.performance.register.low_gain = f64::NAN;
-        assert!(profile.validate().is_err());
-        let mut profile = crate::profile::presets::violin();
-        profile.fingerboard.string_spacing_m = 0.0;
-        assert!(profile.validate().is_err());
-    }
-}
+#[path = "mod_tests.rs"]
+mod tests;

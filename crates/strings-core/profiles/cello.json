@@ -383,9 +383,7 @@
       "detache_force_scale": 1.0,
       "martele_force_scale": 1.0,
       "spiccato_force_scale": 1.0,
-      "spiccato_seconds": 0.11,
       "tremolo_force_scale": 1.0,
-      "tremolo_hz": 9.5,
       "retake_lift_seconds": 0.04
     }
   },

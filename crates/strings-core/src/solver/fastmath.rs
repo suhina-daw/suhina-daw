@@ -78,6 +78,9 @@ mod tests {
         assert_eq!(exp2(f64::NEG_INFINITY), 0.0);
         assert!(exp2(f64::INFINITY).is_infinite());
         assert!(exp2(f64::NAN) == 1.0);
+        assert_eq!(exp2(-1022.0).to_bits(), 2f64.powi(-1022).to_bits());
+        assert_eq!(exp2(1023.0).to_bits(), 2f64.powi(1023).to_bits());
+        assert_eq!(exp2(1024.0).to_bits(), 2f64.powi(1023).to_bits());
     }
 
     #[test]

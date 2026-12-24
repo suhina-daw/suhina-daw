@@ -196,4 +196,27 @@ mod tests {
             assert_eq!(a.next(|| x), b.next(|| x));
         }
     }
+    #[test]
+    fn the_antialias_filter_attenuates_above_the_host_band() {
+        let mut resampler = FixedRateResampler::default();
+        let host = 48_000.0;
+        let internal = 192_000.0;
+        resampler.prepare(host, internal);
+        let mut n = 0usize;
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for _ in 0..4_000 {
+            let value = resampler.next(|| {
+                let phase = std::f64::consts::TAU * 30_000.0 * n as f64 / internal;
+                n += 1;
+                phase.sin()
+            });
+            if n > 100 {
+                sum += value * value;
+                count += 1;
+            }
+        }
+        let rms = (sum / count as f64).sqrt();
+        assert!(rms < 0.1, "high-frequency alias leaked through the filter: {rms}");
+    }
 }

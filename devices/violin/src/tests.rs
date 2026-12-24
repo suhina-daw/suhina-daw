@@ -1218,3 +1218,25 @@ fn sustained_slur_and_detached_renders_are_distinct() {
     let second_early = rms(&second[600..2_400]);
     assert!(second_early > gap_min * 3.0, "second detached stroke did not re-attack");
 }
+
+#[test]
+fn repeating_a_body_knock_value_does_not_retrigger_the_body() {
+    let mut violin = Violin::new();
+    set(&mut violin, "body_knock", 0.6);
+    Device::reset(&mut violin);
+    assert!(violin.engine.is_idle());
+    let index = INFO.param_index("body_knock").expect("body_knock");
+    Device::set_param(&mut violin, index, 0.6);
+    assert!(violin.engine.is_idle(), "setting the same body_knock value retriggered the knock");
+    Device::set_param(&mut violin, index, 0.7);
+    assert!(!violin.engine.is_idle(), "moving body_knock did not trigger a knock");
+}
+
+#[test]
+fn custom_profile_sounding_point_seeds_the_device_parameter() {
+    let mut profile = violin_profile();
+    profile.bow.bridge_distance_m = 0.040;
+    let violin = Violin::with_profile(48_000.0, profile).expect("valid profile");
+    let index = INFO.param_index("bridge_distance").expect("bridge_distance");
+    assert!((violin.param(index) - 40.0).abs() < 1e-9);
+}

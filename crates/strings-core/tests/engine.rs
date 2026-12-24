@@ -5,7 +5,9 @@
 
 use strings_core::profile::hooks::{InstrumentHooks, PrepState};
 use strings_core::profile::presets;
-use strings_core::{Controls, EngineError, InstrumentProfile, StringsEngine};
+use strings_core::{
+    Controls, EngineError, InstrumentProfile, NoteExpressionState, NoteId, PerformanceStyle, StringsEngine,
+};
 
 fn rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
@@ -142,5 +144,72 @@ fn engine_render_is_deterministic_after_reset() -> Result<(), EngineError> {
     assert_eq!(first.len(), second.len());
     assert!(first.iter().zip(second.iter()).all(|(a, b)| a.to_bits() == b.to_bits()));
     assert!(rms(&first) > 1.0e-4);
+    Ok(())
+}
+
+#[test]
+fn reset_paths_retire_active_identified_notes() -> Result<(), EngineError> {
+    let id = NoteId::from_parts(7, 1).expect("note id");
+    let mut engine = StringsEngine::new(presets::violin(), 48_000.0)?;
+    engine.note_on_instance(id, 69, 0.8, NoteExpressionState::NEUTRAL).expect("note on");
+    engine.reset();
+    let mut drained = [None; 4];
+    assert_eq!(engine.drain_finished(&mut drained), 1);
+    assert_eq!(drained[0], Some(id));
+
+    for path in ["panic", "prepare", "reprofile"] {
+        let id = NoteId::from_parts(8, 1).expect("note id");
+        let mut engine = StringsEngine::new(presets::violin(), 48_000.0)?;
+        engine.note_on_instance(id, 69, 0.8, NoteExpressionState::NEUTRAL).expect("note on");
+        if path == "panic" {
+            engine.panic();
+        } else if path == "prepare" {
+            engine.prepare(48_000.0)?;
+        } else {
+            engine.reprofile(&presets::viola())?;
+        }
+        assert_eq!(engine.drain_finished(&mut drained), 1, "{path} did not retire the note");
+        assert_eq!(drained[0], Some(id), "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn choking_the_last_note_returns_the_engine_to_idle() -> Result<(), EngineError> {
+    let mut engine = StringsEngine::new(presets::violin(), 48_000.0)?;
+    let id = NoteId::from_parts(9, 1).expect("note id");
+    engine.note_on_instance(id, 69, 0.8, NoteExpressionState::NEUTRAL).expect("note on");
+    let controls = Controls::DEFAULT;
+    let mut out = vec![0.0f32; 1_000];
+    engine.process_block(&mut out, &controls);
+    assert!(engine.choke_instance(id).expect("choke"));
+    assert!(engine.is_idle());
+    let mut drained = [None; 4];
+    assert_eq!(engine.drain_finished(&mut drained), 1);
+    assert_eq!(drained[0], Some(id));
+    engine.set_performance_params(0.08, 0.2, 0.55, 0.0);
+    engine.note_on(69, 0.8);
+    engine.process_block(&mut out, &controls);
+    assert!(out.iter().all(|sample| sample.is_finite()));
+    assert!(out.iter().any(|sample| sample.abs() > 1e-4), "choked engine stayed silent");
+    Ok(())
+}
+
+#[test]
+fn set_performance_profile_updates_the_control_smoothing_scale() -> Result<(), EngineError> {
+    let mut profile = StringsEngine::new(presets::violin(), 48_000.0)?;
+    profile.set_performance_profile(PerformanceStyle::DryIntimate);
+    let mut manual = StringsEngine::new(presets::violin(), 48_000.0)?;
+    manual.set_smoothing_scale(PerformanceStyle::DryIntimate.tuning().smoothing_scale);
+    let mut target = Controls::DEFAULT;
+    target.bow_force = 1.5;
+    profile.begin_block();
+    manual.begin_block();
+    let _ = profile.next_host_sample(&target);
+    let _ = manual.next_host_sample(&target);
+    assert!(
+        (profile.controls_ref().bow_force - manual.controls_ref().bow_force).abs() < 1e-12,
+        "profile smoothing did not reach ControlState"
+    );
     Ok(())
 }

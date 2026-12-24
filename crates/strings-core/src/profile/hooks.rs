@@ -1,7 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Instrument extension hooks for behaviour that is not practical to serialize.
+//! Instrument extension hooks for behavior that is not practical to serialize.
 //!
 //! Ordinary viola/cello/bass differences live in [`crate::profile::PerformanceProfile`] and the
 //! rest of [`crate::profile::InstrumentProfile`]. [`InstrumentHooks`] is available for hosts or
@@ -22,16 +22,20 @@ impl PrepState {
     pub const ZERO: Self = Self { damping: 0.0, noise: 0.0, buzz: 0.0 };
 }
 
-/// Optional deterministic contact fault injected by a host or test harness.
+/// Optional deterministic contact perturbation requested by a host or test harness.
+///
+/// The solver polls [`InstrumentHooks::contact_fault`] while refreshing its control-rate
+/// coefficients (3 kHz, or earlier after a note/expression invalidation), not once per audio
+/// sample. The returned fault shapes the cached bow contact for that interval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContactFault {
-    /// Force a slip transient on this sample.
+    /// Halve the cached bow normal force for the next control interval.
     Slip,
-    /// Force a stick transient on this sample.
+    /// Raise the cached bow normal force by 25% for the next control interval.
     Stick,
-    /// Drop the bow normal force to zero on this sample.
+    /// Drop the cached bow normal force to zero for the next control interval.
     DropBow,
-    /// Add a brief fingerboard buzz on this sample.
+    /// Drive the cached bow/fingerboard noise contribution to full for the next interval.
     Buzz,
 }
 
@@ -66,6 +70,7 @@ pub trait InstrumentHooks: Send {
         PrepState::ZERO
     }
 
+    /// Optional control-rate contact perturbation; see [`ContactFault`] for the polling contract.
     fn contact_fault(&self, _profile: &InstrumentProfile, _string: usize) -> Option<ContactFault> {
         None
     }

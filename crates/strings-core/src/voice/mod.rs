@@ -188,6 +188,7 @@ pub(crate) struct NoteState {
     pub(crate) gliding: bool,
     pub(crate) legato: bool,
     pub(crate) crossing: bool,
+    pub(crate) slurred: bool,
     pub(crate) attack_velocity: f64,
     pub(crate) intonation_cents: f64,
     pub(crate) force_scale: f64,
@@ -223,6 +224,7 @@ impl NoteState {
         gliding: false,
         legato: false,
         crossing: false,
+        slurred: false,
         attack_velocity: 0.0,
         intonation_cents: 0.0,
         force_scale: 1.0,
@@ -277,6 +279,13 @@ use crate::solver::{
     StringState, clear_string,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RollOutcome {
+    Start,
+    Queued,
+    Dropped,
+}
+
 impl Solver {
     fn finish_instance(&mut self, id: Option<NoteId>) {
         if let Some(id) = id {
@@ -329,10 +338,13 @@ impl Solver {
             self.lifetimes.finish(id);
             return Ok(());
         }
-        if self.queue_rolled_note(key, velocity.clamp(0.0, 1.0), Some((id, expression))) {
-            return Ok(());
+        match self.queue_rolled_note(key, velocity.clamp(0.0, 1.0), Some((id, expression))) {
+            RollOutcome::Start => {
+                self.start_note(key, velocity.clamp(0.0, 1.0), Some((id, expression)));
+            }
+            RollOutcome::Queued => {}
+            RollOutcome::Dropped => self.lifetimes.finish(id),
         }
-        self.start_note(key, velocity.clamp(0.0, 1.0), Some((id, expression)));
         Ok(())
     }
 
@@ -345,10 +357,10 @@ impl Solver {
             return;
         }
         let velocity = velocity.clamp(0.0, 1.0);
-        if self.queue_rolled_note(key, velocity, None) {
-            return;
+        match self.queue_rolled_note(key, velocity, None) {
+            RollOutcome::Start => self.start_note(key, velocity, None),
+            RollOutcome::Queued | RollOutcome::Dropped => {}
         }
-        self.start_note(key, velocity, None);
     }
 
     /// Delay for a new note in the current rolled-chord group, or zero to start immediately.
@@ -369,17 +381,23 @@ impl Solver {
         }
     }
 
-    /// Queues a note if it belongs to a delayed rolled-chord attack; returns whether queued.
-    fn queue_rolled_note(&mut self, key: u8, velocity: f32, instance: Option<(NoteId, NoteExpressionState)>) -> bool {
+    /// Queues a note if it belongs to a delayed rolled-chord attack. A rolled note rejected by
+    /// the bounded pending storage is dropped instead of starting ahead of the earlier notes.
+    fn queue_rolled_note(
+        &mut self,
+        key: u8,
+        velocity: f32,
+        instance: Option<(NoteId, NoteExpressionState)>,
+    ) -> RollOutcome {
         let delay = self.next_roll_delay();
         if delay <= 1e-6 {
-            return false;
+            return RollOutcome::Start;
         }
         let Some(slot) = self.pending.iter_mut().find(|pending| !pending.active) else {
-            return false;
+            return RollOutcome::Dropped;
         };
         *slot = PendingNote { active: true, key, velocity, instance, delay_left: delay };
-        true
+        RollOutcome::Queued
     }
 
     fn cancel_pending_instance(&mut self, id: NoteId) -> bool {
@@ -680,8 +698,7 @@ impl Solver {
             attack_time_scale = (attack_time_scale * art_attack).clamp(0.25, 2.0);
         }
 
-        let prior_on_string = !raw && !explicit_articulation && !crossing && old.active && old.key != key;
-        let glide_allowed = legato_same || prior_on_string;
+        let glide_allowed = legato_same;
         let (glide_key, glide_from, glide_target, glide_elapsed, glide_time, gliding, age) = if glide_allowed {
             let target = f64::from(key);
             let start = if old.active { old.glide_key } else { f64::from(self.last_key) };
@@ -727,6 +744,7 @@ impl Solver {
             gliding,
             legato: legato_same,
             crossing,
+            slurred: legato_same || crossing || (overlap && !raw),
             attack_velocity: if crossing { f64::from(velocity) * 0.55 } else { f64::from(velocity) },
             intonation_cents,
             force_scale,
@@ -739,7 +757,7 @@ impl Solver {
             attack_delay,
             articulation,
             spiccato_left: if articulation == Articulation::Spiccato {
-                self.profile.performance.strokes.spiccato_seconds
+                self.profile.character.spiccato_seconds
             } else {
                 0.0
             },
@@ -767,14 +785,14 @@ impl Solver {
         if key > 127 {
             return;
         }
-        let pending = self.cancel_pending_legacy(key);
+        let _ = self.cancel_pending_legacy(key);
         let release = self.last_release;
         if let Some(index) = self.strings.iter().position(|string| {
             string.note.active && string.note.down && string.note.key == key && string.note.instance.is_none()
         }) {
             self.release_string(index, release);
-            self.last_note_off_time = self.time;
-        } else if pending {
+            self.last_string = Some(index);
+            self.last_key = key;
             self.last_note_off_time = self.time;
         }
     }
@@ -782,13 +800,15 @@ impl Solver {
     /// Releases an identified note occurrence.
     pub fn note_off_instance(&mut self, id: NoteId) -> Result<(), NoteEventError> {
         if self.cancel_pending_instance(id) {
-            self.last_note_off_time = self.time;
             return Ok(());
         }
         let release = self.last_release;
         match self.strings.iter().position(|string| string.note.active && string.note.instance == Some(id)) {
             Some(index) => {
+                let key = self.strings[index].note.key;
                 self.release_string(index, release);
+                self.last_string = Some(index);
+                self.last_key = key;
                 self.last_note_off_time = self.time;
                 Ok(())
             }
@@ -870,6 +890,10 @@ impl Solver {
             }
         }
         for index in 0..self.string_count {
+            if self.strings[index].note.active && self.strings[index].note.down {
+                self.last_string = Some(index);
+                self.last_key = self.strings[index].note.key;
+            }
             self.release_string(index, release);
         }
         self.last_note_off_time = self.time;

@@ -456,7 +456,7 @@ fn add_controls(ui: &mut DeviceUi, y: f32, dial_height: f32) {
     toggle(
         ui,
         "post_on",
-        "Finish",
+        "Room / Finish",
         [736.0, controls_y, 124.0, 20.0],
         "Enable the optional post-body room, near/far mic blend and finish tone stage",
     );
@@ -669,7 +669,7 @@ fn compact() -> DeviceUi {
     toggle(
         &mut ui,
         "post_on",
-        "Finish",
+        "Room / Finish",
         [752.0, controls_y, 88.0, 20.0],
         "Enable the optional post-body room, near/far mic blend and finish tone stage",
     );
@@ -684,11 +684,11 @@ fn expanded() -> DeviceUi {
         accent_on: true,
         ..DeviceUi::default()
     };
-    section_lines(&mut ui, EXPANDED_WIDTH, 300.0, &[326.0, 532.0, 818.0, 406.0]);
+    section_lines(&mut ui, EXPANDED_WIDTH, 300.0, &[326.0, 532.0, 818.0]);
     add_controls(&mut ui, 2.0, 118.0);
     label(
         &mut ui,
-        "Four strings · thermal bow friction · stroke/harmonic states · shared resonance · finish",
+        "Profile-driven bowed strings · thermal bow friction · stroke/harmonic states · shared resonance · finish",
         [4.0, 310.0, 620.0, 14.0],
     );
     ui

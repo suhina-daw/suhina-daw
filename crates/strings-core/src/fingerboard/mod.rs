@@ -15,6 +15,7 @@ use crate::profile::{FingerboardSpec, InstrumentProfile, MAX_STRINGS};
 pub struct FingerContactState {
     pub pressure: f64,
     pub pad_impedance: f64,
+    /// Target stopped-contact mix: 1 while stopped, 0 while open/harmonic flag off.
     pub pad_contact: f64,
     pub stopped: bool,
     pub harmonic: bool,
@@ -26,7 +27,6 @@ pub struct FingerContactState {
 /// Inputs for one string's contact state for the next control tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FingerTarget {
-    pub pressure: f64,
     pub stopped: bool,
     /// Whether the note is sounding at a harmonic node.
     pub harmonic: bool,
@@ -122,6 +122,7 @@ impl FingerboardModel {
         contact.pressure = pressure;
         contact.pad_impedance = pad_impedance;
         contact.stopped = target.stopped;
+        contact.pad_contact = if target.stopped { 1.0 } else { 0.0 };
         contact.harmonic = target.harmonic;
         contact.buzz = if target.buzz.is_finite() { target.buzz.clamp(0.0, 1.0) } else { 0.0 };
         contact.glide = if target.glide.is_finite() { target.glide.clamp(0.0, 1.0) } else { 0.0 };
@@ -151,8 +152,11 @@ mod tests {
     fn harmonic_scale_is_separate_from_the_harmonic_flag() {
         let profile = presets::violin();
         let mut model = FingerboardModel::new(&profile);
-        let target = FingerTarget { pressure: 0.8, stopped: true, ..FingerTarget::default() };
+        let target = FingerTarget { stopped: true, ..FingerTarget::default() };
         let neutral = model.update_control(0, &target, 0.8);
+        assert_eq!(neutral.pad_contact, 1.0);
+        let open = model.update_control(1, &FingerTarget::default(), 0.8);
+        assert_eq!(open.pad_contact, 0.0);
         assert!(!neutral.harmonic);
         assert!((neutral.pad_impedance - profile.fingerboard.pad_impedance_max * 0.8f64.powf(4.0)).abs() < 1e-6);
 

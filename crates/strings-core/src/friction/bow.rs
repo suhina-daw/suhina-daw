@@ -31,12 +31,11 @@ pub fn contact_frame(
     let prep = controls.string_prep.clamp(0.0, 1.0);
     let hook_prep = hooks.map_or(PrepState::ZERO, |h| h.string_prep(profile, string));
     let prep_total = (prep + hook_prep.damping).clamp(0.0, 4.0);
-    let noise = character.hair_tilt_noise * hair_tilt.abs()
-        + character.engagement_noise * (-engagement).max(0.0)
-        + hook_prep.noise;
+    let noise = character.hair_tilt_noise * hair_tilt.abs() + character.engagement_noise * (-engagement).max(0.0);
     let force_scale = (1.0 + character.hair_tilt_force_gain * hair_tilt)
         * (1.0 + character.engagement_force_gain * engagement)
-        * performance_force_scale(profile, hooks);
+        * performance_force_scale(profile, hooks)
+        * hooks.map_or(1.0, |h| h.bow_hair_scale(profile));
     let rosin_scale =
         (1.0 + character.hair_tilt_rosin_gain * hair_tilt) * (1.0 + character.engagement_rosin_gain * engagement);
     BowContactFrame {

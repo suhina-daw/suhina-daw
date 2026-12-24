@@ -311,6 +311,7 @@ impl StringsEngine {
 
     pub fn set_performance_profile(&mut self, profile: PerformanceStyle) {
         self.solver.set_performance_profile(profile);
+        self.control.set_smoothing_scale(profile.tuning().smoothing_scale);
     }
 
     pub fn set_performance_params(
@@ -421,9 +422,11 @@ impl StringsEngine {
     pub fn choke_instance(&mut self, id: NoteId) -> Result<bool, NoteEventError> {
         let sounded = self.solver.choke_instance(id)?;
         if sounded && self.solver.is_idle() {
+            self.solver.clear_idle();
             self.resampler.reset();
             self.dc.reset();
             self.mute_lp = 0.0;
+            self.idle = true;
         }
         Ok(sounded)
     }

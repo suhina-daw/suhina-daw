@@ -41,8 +41,9 @@ ranges and all other ranges before anything is prepared.
 `strings_core::solver::Solver::with_profile` and `Violin::with_profile` swap a validated profile
 without changing the DSP solver; the viola, cello and double-bass profiles are existing built-in
 presets.
-The default Violin profile is built in Rust, shipped as `devices/violin/profiles/violin.json`
-and round-trips through JSON; no dataset or audio is embedded.
+The default Violin profile is built in Rust, with the shipped JSON at
+`crates/strings-core/profiles/violin.json`; it round-trips through JSON and no dataset or audio is
+embedded.
 
 ## Model
 
@@ -88,8 +89,9 @@ a digital waveguide:
   slope and curvature, the yield factor and the sliding cooling term are prebuilt lookup tables
   at the active solver rate; the friction inner loop uses them and a small polynomial hyperbolic
   step, with exact transcendentals only on hostile out-of-range fallbacks. The contact heat state follows
-  `dT/dt = 299.5 * |mu| * |v_rel| - 1800 * T * sqrt(|v_rel| + 0.011)` per second, integrated
-  exactly over each sample. At each sample the sticking force and the slipping branch are solved
+  `T_eq = 299.5 * |mu| * |v_rel| / sqrt(|v_rel| + 0.011)` with
+  `dT/dt = 1800 * sqrt(|v_rel| + 0.011) * (T_eq - T)` per second, integrated exactly over each
+  sample (the profile stores `heat_gain = 299.5`, `cool_rate = 1800`, `cool_speed = 0.011`). At each sample the sticking force and the slipping branch are solved
   implicitly through the string's contact admittance (`v_rel = v* + F / (2 Z_eff)`), warm-started
   from the previous branch with capped Newton/bisection iterations (at most 8 bracket, 5 turning
   point and 8 root steps); this gives Helmholtz motion, stick-slip hysteresis, double slipping
@@ -110,7 +112,7 @@ a digital waveguide:
   matches among idle open strings, at most two), and each quality level scales that idle
   coupling. A string whose envelope falls below the audibility floor sleeps and clears its
   delay lines, waking again on a note or significant bridge drive.
-- **Performance layer (SWAM-inspired):** **Play Mode** selects `Expression` (default),
+- **Performance layer:** **Play Mode** selects `Expression` (default),
   `LegatoMono` or `RawPhysics`. Note-on and legato transitions never zero the waveguide modal
   states or re-initialize the bow friction/thermal solver; string waves, loss states and friction
   continue across the transition. Expression keeps polyphonic double stops and treats overlapping
@@ -245,10 +247,10 @@ a digital waveguide:
   additionally skipped during active processing. Delay-line taps share one Hermite weight
   computation across channels/sides with the same delay.
 - **Panic/reset:** `Device::reset`, CC 120 All Sound Off, a transport `playing: true -> false`
-  transition and profile/device reset clear all strings, body, friction/thermal state and note
-  lifetimes immediately instead of waiting for release envelopes. Ordinary note-off still keeps
-  the Release envelope. CC 123 and `AllNotesOff` release held notes; identified note choke
-  silences its string and body layers.
+  transition and profile/device reset clear all strings, body and friction/thermal state
+  immediately instead of waiting for release envelopes, and retire every active identified note
+  so `drain_finished` reports it. Ordinary note-off still keeps the Release envelope. CC 123 and
+  `AllNotesOff` release held notes; identified note choke silences its string and body layers.
 
 ## Playback and controls
 

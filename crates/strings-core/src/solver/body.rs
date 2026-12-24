@@ -107,7 +107,12 @@ impl Body {
 
     /// Selects how many leading modes run (at least one, at most the prepared count).
     pub fn set_active_modes(&mut self, count: usize) {
-        let count = count.clamp(1, self.mode_count.max(1));
+        if self.mode_count == 0 {
+            self.active_modes = 0;
+            self.bridge_h = 0.0;
+            return;
+        }
+        let count = count.clamp(1, self.mode_count);
         if count == self.active_modes {
             return;
         }
@@ -329,5 +334,22 @@ mod tests {
         body.knock(0.5);
         assert!(body.awake_modes() > 0);
         assert!(body.bridge_velocity(1.0).0.abs() > 0.0);
+    }
+    #[test]
+    fn an_empty_body_model_stays_empty() {
+        let spec = crate::profile::BodyModelSpec {
+            modes: Vec::new(),
+            vertical_coupling: 0.0,
+            direct_bridge_mix: 0.0,
+            output_trim: 1.0,
+            knock_gain: 0.0,
+            admittance: Vec::new(),
+        };
+        let mut body = Body::new(&spec, 48_000.0);
+        body.set_active_modes(4);
+        assert_eq!(body.active_modes(), 0);
+        assert_eq!(body.awake_modes(), 0);
+        body.update(1.0, 0.0, 1.0);
+        assert_eq!(body.bridge_velocity(1.0), (0.0, 0.0));
     }
 }

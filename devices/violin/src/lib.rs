@@ -58,6 +58,7 @@ pub struct Violin {
 impl Violin {
     fn from_engine(sample_rate: f64, engine: StringsEngine) -> Self {
         let character = engine.profile().character;
+        let bridge_mm = engine.profile().bow.bridge_distance_m * 1000.0;
         let mut violin = Self {
             params: ParamBank::new(&PARAMS),
             engine,
@@ -72,6 +73,7 @@ impl Violin {
             pitch_bend_target: 0.0,
             expression_source: ExpressionSource::Cc11,
         };
+        violin.params.set(p::BRIDGE_DISTANCE, bridge_mm);
         violin.reset_device();
         violin
     }
@@ -213,7 +215,6 @@ impl Violin {
                 let level = QualityLevel::from_param(stored);
                 let _ = self.engine.set_quality(level);
             }
-            p::BODY_KNOCK if stored > 0.0 => self.engine.trigger_body_knock(stored),
             _ => {}
         }
     }
@@ -306,8 +307,15 @@ impl Device for Violin {
     }
 
     fn set_param(&mut self, index: usize, value: f64) {
+        let previous = self.param(index);
         if let Some(stored) = self.params.set(index, value) {
-            self.apply_param_side_effects(index, stored);
+            if index == p::BODY_KNOCK {
+                if stored > 0.0 && stored != previous {
+                    self.engine.trigger_body_knock(stored);
+                }
+            } else {
+                self.apply_param_side_effects(index, stored);
+            }
         }
     }
 
@@ -453,8 +461,9 @@ impl NoteInstanceDevice for Violin {
                 let result = self.engine.choke_instance(core_id);
                 match result {
                     Ok(sounded) => {
-                        if sounded {
+                        if sounded && self.engine.is_idle() {
                             self.finish.reset();
+                            self.finish_active = self.output_control.post_mix > 0.0;
                         }
                         Ok(())
                     }

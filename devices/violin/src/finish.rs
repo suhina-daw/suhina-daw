@@ -21,7 +21,6 @@ const ROOM_DAMP_HZ: f64 = 2_800.0;
 
 /// Stereo post-body finish state for one device at the host sample rate.
 pub struct FinishStage {
-    sample_rate: f64,
     character: CharacterProfile,
     line_l: DelayLine,
     line_r: DelayLine,
@@ -45,7 +44,6 @@ impl FinishStage {
     pub fn new(sample_rate: f64, character: CharacterProfile) -> Self {
         let sr = if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 48_000.0 };
         let mut stage = Self {
-            sample_rate: sr,
             character,
             line_l: DelayLine::new(64),
             line_r: DelayLine::new(64),
@@ -70,7 +68,6 @@ impl FinishStage {
     /// Rebuilds rate-dependent delay lengths and coefficients, clearing the tail.
     pub fn prepare(&mut self, sample_rate: f64, character: CharacterProfile) {
         let sr = if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 48_000.0 };
-        self.sample_rate = sr;
         self.character = character;
         let max_frames = ((character.finish_max_room_s * sr).ceil() as usize).max(64);
         self.line_l = DelayLine::new(max_frames);

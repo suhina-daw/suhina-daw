@@ -1,7 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The SWAM-inspired performance layer state types and deterministic humanization RNG.
+//! The expressive performance layer state types and deterministic humanization RNG.
 //!
 //! Everything here is plain `Copy` state with no allocation: the model advances bow direction,
 //! legato/portamento, attack/lift envelopes and seeded stroke variation from these values.
