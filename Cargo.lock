@@ -6864,6 +6864,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "suhina-strings-core"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "suhina-style"
 version = "0.0.1"
 dependencies = [
