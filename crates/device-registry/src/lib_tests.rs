@@ -932,3 +932,29 @@ fn the_fm_synths_random_amount_is_a_dial_once() {
     assert_eq!(&page[..2], ["random.amount", "random.seed"], "{page:?}");
     assert_eq!(page.iter().filter(|id| *id == "random.amount").count(), 1, "{page:?}");
 }
+
+#[test]
+fn a_new_violin_starts_with_smart_performance_defaults() {
+    let values = new_device_params("violin");
+    assert!(!values.is_empty(), "the Violin has new-device defaults");
+    let info = info("violin").unwrap();
+    for (id, value) in values {
+        let parameter =
+            info.params.iter().find(|p| p.id == *id).unwrap_or_else(|| panic!("unknown Violin parameter {id}"));
+        assert!(
+            value.is_finite() && *value >= parameter.min && *value <= parameter.max,
+            "{id}: {value} outside {}..{}",
+            parameter.min,
+            parameter.max
+        );
+    }
+    let value = |id: &str| values.iter().find(|(name, _)| *name == id).map(|(_, v)| *v);
+    assert!(value("vibrato_depth").is_some_and(|v| v > 0.0));
+    assert!(value("release").is_some_and(|v| v >= 0.15));
+    assert!(value("expression_min").is_some_and(|v| v >= 0.40));
+    assert!(value("pressure_vibrato").is_some_and(|v| v > 0.0));
+    assert!(value("stroke_variation").is_some_and(|v| v > 0.0));
+    assert!(value("chord_roll").is_some_and(|v| v > 0.0));
+    assert_eq!(value("post_on"), Some(1.0));
+    assert_eq!(value("performance_profile"), Some(1.0));
+}

@@ -57,6 +57,7 @@ suhina-device-pitch = { path = "devices/pitch" }
 suhina-device-sampler = { path = "devices/sampler" }
 suhina-device-instrument = { path = "devices/instrument" }
 suhina-device-subtractive = { path = "devices/subtractive" }
+suhina-device-violin = { path = "devices/violin" }
 suhina-device-registry = { path = "crates/device-registry" }
 suhina-stretch = { path = "crates/stretch" }
 suhina-output = { path = "crates/output" }
@@ -109,6 +110,9 @@ unreachable = "deny"
 [profile.dev.package."*"]
 opt-level = 2
 
+[profile.dev.package.suhina-device-violin]
+opt-level = 3
+
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
@@ -118,6 +122,9 @@ debug = "line-tables-only"
 # run with CARGO_PROFILE_TEST_DEBUG=line-tables-only.
 [profile.test]
 debug = false
+
+[profile.test.package.suhina-device-violin]
+opt-level = 3
 
 # The crates that process no sound are not optimised in test builds: compiling the tests is almost
 # all LLVM at opt-level 1, and these crates are most of it (docs/releasing.md › What the tests

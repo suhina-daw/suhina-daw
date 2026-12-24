@@ -6511,6 +6511,7 @@ dependencies = [
  "suhina-device-subtractive",
  "suhina-device-utility",
  "suhina-device-vinyl-distortion",
+ "suhina-device-violin",
  "suhina-dsp",
  "suhina-model",
 ]
@@ -6578,6 +6579,18 @@ version = "0.0.1"
 dependencies = [
  "suhina-device-api",
  "suhina-dsp",
+]
+
+[[package]]
+name = "suhina-device-violin"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+ "suhina-ipc",
 ]
 
 [[package]]

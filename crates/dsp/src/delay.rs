@@ -55,6 +55,7 @@ impl DelayLine {
 
     /// Longest delay [`read_linear`](Self::read_linear) and [`read_hermite`](Self::read_hermite)
     /// reach, in frames.
+    #[inline]
     pub fn capacity(&self) -> f64 {
         self.buffer.len().saturating_sub(3) as f64
     }
@@ -100,6 +101,36 @@ impl DelayLine {
             _ => [self.at(whole + 1), self.at(whole)],
         };
         a + (b - a) * t
+    }
+
+    /// Reads four taps `whole + 2, whole + 1, whole, whole - 1` (oldest first) with shared
+    /// interpolation weights `[w_oldest2, w_oldest1, w_newest0, w_future]`, as returned by a
+    /// caller that computes one Hermite tap for several delay lines with the same delay.
+    #[inline]
+    pub fn read_hermite_weights(&self, whole: usize, weights: [f32; 4]) -> f32 {
+        let oldest = self.write.wrapping_sub(whole.wrapping_add(2)) & self.mask;
+        let [y2, y1, y0, before] = match self.buffer.get(oldest..oldest + 4) {
+            Some(&[y2, y1, y0, before]) => [y2, y1, y0, before],
+            _ => [
+                self.at(whole.wrapping_add(2)),
+                self.at(whole.wrapping_add(1)),
+                self.at(whole),
+                self.at(whole.wrapping_sub(1)),
+            ],
+        };
+        y0 * weights[0] + y1 * weights[1] + y2 * weights[2] + before * weights[3]
+    }
+
+    /// Reads two linear-interpolation taps `whole, whole + 1` with weights
+    /// `[1 - t, t]` computed once for several lines that share the same delay.
+    #[inline]
+    pub fn read_linear_weights(&self, whole: usize, weights: [f32; 2]) -> f32 {
+        let older = self.write.wrapping_sub(whole.wrapping_add(1)) & self.mask;
+        let [b, a] = match self.buffer.get(older..older + 2) {
+            Some(&[b, a]) => [b, a],
+            _ => [self.at(whole.wrapping_add(1)), self.at(whole)],
+        };
+        a * weights[0] + b * weights[1]
     }
 
     /// The input `delay` frames before the next push, between samples by cubic (Catmull-Rom
@@ -217,6 +248,39 @@ mod tests {
                 let expected = ((c3 * t + c2) * t + c1) * t + y0;
                 assert!((line.read_hermite(delay) - expected).abs() < 1e-5, "{n} {delay}");
                 assert!((line.read_linear(delay) - (y0 + (y1 - y0) * t)).abs() < 1e-5, "{n} {delay}");
+            }
+        }
+    }
+
+    #[test]
+    fn weighted_reads_match_the_plain_delay_reads() {
+        let mut line = DelayLine::new(24);
+        for n in 0..80 {
+            line.push(((n * 5) % 17) as f32 / 8.0 - 1.0);
+        }
+        let capacity = line.capacity();
+        for delay in [1.2f64, 1.9, 2.0, 2.6, 5.25, 11.75, 21.4] {
+            let delay = delay.min(capacity);
+            let linear = delay < 2.0;
+            let delay = if linear { delay.clamp(1.0, capacity) } else { delay.clamp(2.0, capacity) };
+            let whole = delay as usize;
+            let t = (delay - whole as f64) as f32;
+            if linear {
+                let got = line.read_linear_weights(whole, [1.0 - t, t]);
+                let want = line.read_linear(delay);
+                assert!((got - want).abs() < 1e-5, "{delay}: {got} vs {want}");
+            } else {
+                let t2 = t * t;
+                let t3 = t2 * t;
+                let weights = [
+                    1.0 - 2.5 * t2 + 1.5 * t3,
+                    0.5 * t + 2.0 * t2 - 1.5 * t3,
+                    -0.5 * t2 + 0.5 * t3,
+                    -0.5 * t + t2 - 0.5 * t3,
+                ];
+                let got = line.read_hermite_weights(whole, weights);
+                let want = line.read_hermite(delay);
+                assert!((got - want).abs() < 1e-5, "{delay}: {got} vs {want}");
             }
         }
     }
