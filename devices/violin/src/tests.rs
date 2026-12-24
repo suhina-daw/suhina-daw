@@ -499,9 +499,9 @@ fn high_notes_stay_in_tune_at_other_host_rates() {
 
 #[test]
 fn hostile_model_controls_stay_bounded() {
-    let mut model = crate::model::ViolinModel::new(192_000.0);
+    let mut model = strings_core::solver::Solver::new(192_000.0);
     model.note_on(69, 0.8);
-    let mut controls = crate::control::Controls::DEFAULT;
+    let mut controls = strings_core::Controls::DEFAULT;
     let defaults = controls;
     controls.bow_force = f64::NAN;
     controls.bow_speed = 1e300;

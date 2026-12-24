@@ -11,8 +11,8 @@ use std::f64::consts::TAU;
 
 use suhina_dsp::DelayLine;
 
-use crate::fastmath;
-use crate::profile::CharacterProfile;
+use strings_core::profile::CharacterProfile;
+use strings_core::solver::fastmath;
 
 /// Far-mic attenuation relative to the near signal.
 const FAR_GAIN: f64 = 0.72;

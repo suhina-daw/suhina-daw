@@ -3,22 +3,12 @@
 
 //! Violin: a native physical-model bowed-string instrument (`docs/spec/violin.md`).
 //!
-//! Strings, bow friction, finger pads and the body run at a quality-selected fixed solver rate
-//! (Balanced = 192 kHz by default); player and contact controls are smoothed at 3 kHz and
-//! resampled to the host rate without allocation. Profiles are serializable data, the audio
-//! thread flushes subnormals (FTZ/DAZ), and panics/reset clear runaway stick-slip.
+//! The shared physical engine lives in `strings_core`; this crate supplies the Violin profile,
+//! parameter mapping, instrument-specific finish stage and host bindings.
 
-mod body;
-mod control;
-mod fastmath;
 mod finish;
-mod friction;
-mod model;
 mod panel;
 pub mod params;
-mod performance;
-pub mod profile;
-mod resample;
 
 #[cfg(test)]
 mod golden_tests;
@@ -27,45 +17,35 @@ mod panel_tests;
 #[cfg(test)]
 mod tests;
 
+use strings_core::articulation::control::{Controls, OutputControl};
+use strings_core::articulation::performance::{ExpressionSource, PerformanceStyle as PerformanceProfile};
+use strings_core::engine::{EngineError, StringsEngine};
+use strings_core::profile::{InstrumentProfile, ProfileError, QualityLevel};
+use strings_core::voice::{NoteEventError, NoteExpressionKind, NoteExpressionState, NoteId};
 use suhina_device_api::{
     DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, MAX_READOUTS, NoteEvent, NoteInstanceDevice,
     NoteInstanceDispatchError, NoteInstanceEvent, NoteInstanceId, ParamBank, ProcessContext, Role, check_sample_rate,
     controller,
 };
-use suhina_dsp::DcBlocker;
-use suhina_ipc::denormals::Flush;
 
-use crate::control::{CONTROL_RATE_HZ, ControlState, Controls, OutputControl};
 use crate::finish::FinishStage;
-use crate::model::ViolinModel;
 use crate::params::{COUNT, PARAMS, p};
-use crate::performance::{Articulation, ExpressionSource, HarmonicMode, PerformanceProfile, PlayMode};
-use crate::profile::{InstrumentProfile, ProfileError, QualityLevel};
-use crate::resample::{FixedRateResampler, INTERNAL_RATE_HZ};
+use strings_core::articulation::performance::{Articulation, HarmonicMode, PlayMode};
 
 pub use crate::panel::layout;
-pub use crate::profile::violin_profile;
+pub use strings_core::profile::presets::violin_profile;
 
 /// The instrument's static description.
 pub static INFO: DeviceInfo = DeviceInfo::new("violin", "Violin", Role::Instrument, &PARAMS);
 
-/// The device wrapper: parameters, control-rate smoothing, fixed-rate physics and output.
+/// The device wrapper: parameters, host bindings, finish stage and output controls.
 pub struct Violin {
     params: ParamBank<COUNT>,
-    model: ViolinModel,
-    sample_rate: f64,
-    resampler: FixedRateResampler,
-    control: ControlState,
+    engine: StringsEngine,
     output_control: OutputControl,
     finish: FinishStage,
     finish_active: bool,
-    control_phase: f64,
-    idle: bool,
     was_playing: bool,
-    dc: DcBlocker,
-    mute_lp: f64,
-    mute_lp_alpha: f64,
-    denormals: Flush,
     // Raw controller targets (updated by MIDI events, read at control ticks).
     mod_wheel_target: f64,
     pressure_target: f64,
@@ -76,24 +56,15 @@ pub struct Violin {
 }
 
 impl Violin {
-    fn from_model(sample_rate: f64, model: ViolinModel) -> Self {
-        let character = model.profile().character;
+    fn from_engine(sample_rate: f64, engine: StringsEngine) -> Self {
+        let character = engine.profile().character;
         let mut violin = Self {
             params: ParamBank::new(&PARAMS),
-            model,
-            sample_rate,
-            resampler: FixedRateResampler::default(),
-            control: ControlState::new(),
+            engine,
             output_control: OutputControl::new(),
             finish: FinishStage::new(sample_rate, character),
             finish_active: false,
-            control_phase: 1.0,
-            idle: true,
             was_playing: false,
-            dc: DcBlocker::new(sample_rate),
-            mute_lp: 0.0,
-            mute_lp_alpha: 0.0,
-            denormals: Flush::detect(),
             mod_wheel_target: 0.0,
             pressure_target: 0.0,
             expression_target: 1.0,
@@ -101,19 +72,12 @@ impl Violin {
             pitch_bend_target: 0.0,
             expression_source: ExpressionSource::Cc11,
         };
-        violin.set_rates();
-        violin.reset();
+        violin.reset_device();
         violin
     }
 
     fn build(sample_rate: f64) -> Self {
-        Self::from_model(sample_rate, ViolinModel::new(INTERNAL_RATE_HZ))
-    }
-
-    fn set_rates(&mut self) {
-        let sr = self.sample_rate.max(1.0);
-        self.mute_lp_alpha = 1.0 - (-std::f64::consts::TAU * 2500.0 / sr).exp();
-        self.resampler.prepare(sr, self.model.solver_rate());
+        Self::from_engine(sample_rate, StringsEngine::new_default(sample_rate))
     }
 
     fn param(&self, index: usize) -> f64 {
@@ -130,7 +94,7 @@ impl Violin {
 
     /// Raw target controls from the current parameter bank and controller values.
     fn target_controls(&self) -> Controls {
-        let energy = if self.model.is_raw_physics() {
+        let energy = if self.engine.is_raw_physics() {
             self.expression_target
         } else {
             match self.expression_source {
@@ -169,48 +133,64 @@ impl Violin {
     fn sync_performance_params(&mut self) {
         let profile = PerformanceProfile::from_param(self.param(p::PERFORMANCE_PROFILE));
         let tuning = profile.tuning();
-        self.model.set_performance_profile(profile);
-        self.model.set_play_mode(PlayMode::from_param(self.param(p::PLAY_MODE)));
-        self.model.set_auto_bow(self.params.on(p::AUTO_BOW));
-        self.model.set_articulation(Articulation::from_param(self.param(p::ARTICULATION)));
-        self.model.set_harmonic_mode(HarmonicMode::from_param(self.param(p::HARMONIC)));
-        self.model.set_stroke_variation(self.param(p::STROKE_VARIATION));
-        self.model.set_chord_roll_ms(self.param(p::CHORD_ROLL) * 1000.0);
-        self.model.set_performance_params(
+        self.engine.set_performance_profile(profile);
+        self.engine.set_play_mode(PlayMode::from_param(self.param(p::PLAY_MODE)));
+        self.engine.set_auto_bow(self.params.on(p::AUTO_BOW));
+        self.engine.set_articulation(Articulation::from_param(self.param(p::ARTICULATION)));
+        self.engine.set_harmonic_mode(HarmonicMode::from_param(self.param(p::HARMONIC)));
+        self.engine.set_stroke_variation(self.param(p::STROKE_VARIATION));
+        self.engine.set_chord_roll_ms(self.param(p::CHORD_ROLL) * 1000.0);
+        self.engine.set_performance_params(
             self.param(p::LEGATO_TIME),
             self.param(p::VIBRATO_DELAY),
             self.param(p::ATTACK_SHARPNESS),
             self.param(p::HUMANIZE),
         );
-        self.model.set_expression_range(self.param(p::EXPRESSION_MIN), self.param(p::EXPRESSION_MAX));
-        self.model.set_transition_params(
+        self.engine.set_expression_range(self.param(p::EXPRESSION_MIN), self.param(p::EXPRESSION_MAX));
+        self.engine.set_transition_params(
             self.param(p::BOW_REVERSAL),
             self.param(p::SHIFT_FEATHERING),
             self.param(p::STRING_CROSSING_DIP),
             self.param(p::LEGATO_THRESHOLD),
         );
         self.expression_source = ExpressionSource::from_param(self.param(p::EXPRESSION_CC));
-        self.control.set_smoothing_scale(tuning.smoothing_scale);
+        self.engine.set_smoothing_scale(tuning.smoothing_scale);
+    }
+
+    fn reset_device(&mut self) {
+        self.controller_targets();
+        let target = self.target_controls();
+        self.engine.reset_with_controls(&target);
+        let level = QualityLevel::from_param(self.param(p::QUALITY));
+        let _ = self.engine.set_quality(level);
+        self.finish.reset();
+        self.output_control.snap(
+            self.param(p::PAN),
+            self.param(p::VOLUME),
+            self.param(p::MIC_BLEND),
+            self.param(p::ROOM),
+            self.param(p::FINISH),
+            self.params.on(p::POST_ON),
+        );
+        self.finish_active = self.output_control.post_mix > 0.0;
+        self.was_playing = false;
+        self.engine.set_release(self.param(p::RELEASE));
+        self.engine.set_pizzicato(self.params.on(p::PIZZICATO));
+        self.sync_performance_params();
     }
 
     /// Immediately clears all sounding strings, body and stick-slip state.
     pub fn panic(&mut self) {
-        self.model.panic();
-        self.resampler.reset();
-        self.dc.reset();
+        let target = self.target_controls();
+        self.engine.panic_with_controls(&target);
         self.finish.reset();
         self.finish_active = self.output_control.post_mix > 0.0;
-        self.mute_lp = 0.0;
-        let target = self.target_controls();
-        self.control.snap(target);
-        self.control_phase = 1.0;
-        self.idle = true;
     }
 
     fn apply_param_side_effects(&mut self, index: usize, stored: f64) {
         match index {
-            p::PIZZICATO => self.model.set_pizzicato(stored >= 0.5),
-            p::RELEASE => self.model.set_release(stored),
+            p::PIZZICATO => self.engine.set_pizzicato(stored >= 0.5),
+            p::RELEASE => self.engine.set_release(stored),
             p::PLAY_MODE
             | p::EXPRESSION_CC
             | p::LEGATO_TIME
@@ -231,14 +211,9 @@ impl Violin {
             | p::PERFORMANCE_PROFILE => self.sync_performance_params(),
             p::QUALITY => {
                 let level = QualityLevel::from_param(stored);
-                if self.model.set_quality(level) {
-                    self.set_rates();
-                    self.resampler.reset();
-                    self.dc.reset();
-                    self.mute_lp = 0.0;
-                }
+                let _ = self.engine.set_quality(level);
             }
-            p::BODY_KNOCK if stored > 0.0 => self.model.trigger_body_knock(stored),
+            p::BODY_KNOCK if stored > 0.0 => self.engine.trigger_body_knock(stored),
             _ => {}
         }
     }
@@ -265,30 +240,33 @@ impl Violin {
     /// Builds a Violin with a supplied serializable instrument profile.
     pub fn with_profile(sample_rate: f64, profile: InstrumentProfile) -> Result<Self, ProfileError> {
         let sample_rate = check_sample_rate(sample_rate).map_err(|error| ProfileError(error.to_string()))?;
-        let rate = profile.quality.level(QualityLevel::Balanced).solver_rate_hz;
-        let model = ViolinModel::with_profile(rate, profile)?;
-        Ok(Self::from_model(sample_rate, model))
+        let engine = StringsEngine::new(profile, sample_rate).map_err(|error| match error {
+            EngineError::Profile(error) => error,
+            EngineError::UnsupportedSampleRate => ProfileError("unsupported sample rate".into()),
+        })?;
+        Ok(Self::from_engine(sample_rate, engine))
     }
 
     /// `(key, held)` of each string for crate tests.
     #[cfg(test)]
     pub(crate) fn bowed_strings_for_test(&self) -> [(u8, bool); 4] {
-        self.model.bowed_strings_for_test()
+        let held = self.engine.bowed_strings();
+        std::array::from_fn(|index| held[index])
     }
 
     /// Number of body modes allowed by the active quality level.
     pub fn active_modal_count(&self) -> usize {
-        self.model.active_modal_count()
+        self.engine.active_modal_count()
     }
 
     /// Number of body modes awake after the most recent processed sample (tests).
     pub fn awake_modal_count(&self) -> usize {
-        self.model.awake_modal_count()
+        self.engine.awake_modal_count()
     }
 
     /// Internal solver rate selected by the active quality level, Hz.
     pub fn solver_rate_hz(&self) -> f64 {
-        self.model.solver_rate()
+        self.engine.solver_rate_hz()
     }
 }
 
@@ -299,50 +277,21 @@ impl Device for Violin {
 
     fn readouts(&self) -> Option<[f32; MAX_READOUTS]> {
         let mut out = [0.0f32; MAX_READOUTS];
-        out[0] = self.control.controls_ref().expression.clamp(0.0, 2.0) as f32;
+        out[0] = self.engine.controls_ref().expression.clamp(0.0, 2.0) as f32;
         Some(out)
     }
 
     fn prepare(&mut self, sample_rate: f64) -> Result<(), DeviceError> {
         let sample_rate = check_sample_rate(sample_rate)?;
-        self.sample_rate = sample_rate;
-        self.model.prepare(self.model.solver_rate());
-        self.dc = DcBlocker::new(sample_rate);
-        let character = self.model.profile().character;
+        self.engine.prepare(sample_rate).map_err(|_| DeviceError::InvalidSampleRate(sample_rate))?;
+        let character = self.engine.profile().character;
         self.finish.prepare(sample_rate, character);
-        self.set_rates();
         self.reset();
         Ok(())
     }
 
     fn reset(&mut self) {
-        self.model.reset();
-        let level = QualityLevel::from_param(self.param(p::QUALITY));
-        if self.model.set_quality(level) {
-            self.set_rates();
-        }
-        self.resampler.reset();
-        self.dc.reset();
-        self.finish.reset();
-        self.controller_targets();
-        let target = self.target_controls();
-        self.control.snap(target);
-        self.output_control.snap(
-            self.param(p::PAN),
-            self.param(p::VOLUME),
-            self.param(p::MIC_BLEND),
-            self.param(p::ROOM),
-            self.param(p::FINISH),
-            self.params.on(p::POST_ON),
-        );
-        self.finish_active = self.output_control.post_mix > 0.0;
-        self.control_phase = 1.0;
-        self.mute_lp = 0.0;
-        self.idle = true;
-        self.was_playing = false;
-        self.model.set_release(self.param(p::RELEASE));
-        self.model.set_pizzicato(self.params.on(p::PIZZICATO));
-        self.sync_performance_params();
+        self.reset_device();
     }
 
     fn set_param(&mut self, index: usize, value: f64) {
@@ -356,9 +305,6 @@ impl Device for Violin {
     }
 
     fn process(&mut self, context: &ProcessContext, buffer: &mut [f32]) {
-        // FTZ/DAZ on whichever audio thread runs this block; the register write happens only
-        // when the thread is not already flushing subnormals.
-        self.denormals.apply();
         // A transport stop is a panic boundary: clear sounding strings and stick-slip state
         // immediately rather than leaving a runaway voice ringing into the next transport run.
         if self.was_playing && !context.playing {
@@ -366,16 +312,8 @@ impl Device for Violin {
         }
         self.was_playing = context.playing;
 
-        let model_idle = self.model.is_idle();
-        if model_idle && !self.idle {
-            self.model.clear_idle();
-            self.resampler.reset();
-            self.dc.reset();
-            self.mute_lp = 0.0;
-            self.idle = true;
-        } else if !model_idle {
-            self.idle = false;
-        }
+        // FTZ/DAZ guard, idle transition and fixed-rate solver resampling all live in the core.
+        self.engine.begin_block();
 
         let target = self.target_controls();
         let pan_target = self.param(p::PAN);
@@ -384,28 +322,14 @@ impl Device for Violin {
         let room_target = self.param(p::ROOM);
         let finish_target = self.param(p::FINISH);
         let post_on = self.params.on(p::POST_ON);
-        let trim = self.model.profile().body.output_trim;
-        let control_step = CONTROL_RATE_HZ / self.sample_rate.max(1.0);
+        let trim = self.engine.profile().body.output_trim;
         let frames = buffer.len() / 2;
         for frame in 0..frames {
-            self.control_phase += control_step;
-            while self.control_phase >= 1.0 {
-                self.control_phase -= 1.0;
-                self.control.tick(&target);
+            let host = self.engine.next_host_sample(&target);
+            for _ in 0..host.control_ticks {
                 self.output_control.tick(pan_target, volume_target, mic_target, room_target, finish_target, post_on);
             }
-            let controls = self.control.controls_ref();
-            let raw = if self.idle {
-                0.0
-            } else {
-                let model = &mut self.model;
-                let resampler = &mut self.resampler;
-                resampler.next(|| model.process_sample(controls))
-            };
-            let filtered = self.dc.process(raw);
-            self.mute_lp += self.mute_lp_alpha * (filtered - self.mute_lp);
-            let mute = controls.mute.clamp(0.0, 1.0);
-            let voiced = filtered + mute * (self.mute_lp - filtered);
+            let voiced = host.sample;
             let (voiced_l, voiced_r) = if self.output_control.post_mix > 0.0 {
                 if !self.finish_active {
                     self.finish.reset();
@@ -438,12 +362,12 @@ impl Device for Violin {
             }
             NoteEvent::On { key, velocity } if key <= 127 && velocity.is_finite() => {
                 if velocity <= 0.0 {
-                    self.model.note_off(key);
+                    self.engine.note_off(key);
                 } else {
-                    self.model.note_on(key, velocity);
+                    self.engine.note_on(key, velocity);
                 }
             }
-            NoteEvent::Off { key, .. } if key <= 127 => self.model.note_off(key),
+            NoteEvent::Off { key, .. } if key <= 127 => self.engine.note_off(key),
             NoteEvent::Controller { number, value } if value.is_finite() => {
                 let value = f64::from(value.clamp(0.0, 1.0));
                 match number {
@@ -452,7 +376,7 @@ impl Device for Violin {
                     64 => {}
                     74 => self.cc74_target = value,
                     120 => self.panic(),
-                    123 => self.model.all_notes_off(),
+                    123 => self.engine.all_notes_off(),
                     _ => {}
                 }
             }
@@ -462,7 +386,7 @@ impl Device for Violin {
             NoteEvent::Pressure(value) if value.is_finite() => {
                 self.pressure_target = f64::from(value.clamp(0.0, 1.0));
             }
-            NoteEvent::AllNotesOff => self.model.all_notes_off(),
+            NoteEvent::AllNotesOff => self.engine.all_notes_off(),
             _ => {}
         }
     }
@@ -472,36 +396,72 @@ impl Device for Violin {
     }
 }
 
+fn core_note_id(id: NoteInstanceId) -> Result<NoteId, NoteInstanceDispatchError> {
+    NoteId::from_parts(id.origin(), id.serial()).ok_or(NoteInstanceDispatchError::InvalidEvent)
+}
+
+fn core_expression(expression: suhina_device_api::NoteExpressionState) -> NoteExpressionState {
+    let mut out = NoteExpressionState::NEUTRAL;
+    let _ = out.set(NoteExpressionKind::Pitch, expression.value(suhina_device_api::NoteExpressionKind::Pitch));
+    let _ = out.set(NoteExpressionKind::Pressure, expression.value(suhina_device_api::NoteExpressionKind::Pressure));
+    let _ = out.set(NoteExpressionKind::Timbre, expression.value(suhina_device_api::NoteExpressionKind::Timbre));
+    out
+}
+
+fn core_expression_kind(kind: suhina_device_api::NoteExpressionKind) -> NoteExpressionKind {
+    match kind {
+        suhina_device_api::NoteExpressionKind::Pitch => NoteExpressionKind::Pitch,
+        suhina_device_api::NoteExpressionKind::Pressure => NoteExpressionKind::Pressure,
+        suhina_device_api::NoteExpressionKind::Timbre => NoteExpressionKind::Timbre,
+    }
+}
+
+fn device_error(error: NoteEventError) -> NoteInstanceDispatchError {
+    match error {
+        NoteEventError::InvalidEvent => NoteInstanceDispatchError::InvalidEvent,
+        NoteEventError::AlreadyActive => NoteInstanceDispatchError::AlreadyActive,
+        NoteEventError::UnknownInstance => NoteInstanceDispatchError::UnknownInstance,
+        NoteEventError::Capacity => NoteInstanceDispatchError::Capacity,
+    }
+}
+
 impl NoteInstanceDevice for Violin {
     fn event(&mut self, id: NoteInstanceId, event: NoteInstanceEvent) -> Result<(), NoteInstanceDispatchError> {
         let event = event.validated().ok_or(NoteInstanceDispatchError::InvalidEvent)?;
+        let core_id = core_note_id(id)?;
         match event {
             NoteInstanceEvent::On { key, velocity, expression } => {
-                self.model.note_on_instance(id, key, velocity, expression)
+                self.engine.note_on_instance(core_id, key, velocity, core_expression(expression)).map_err(device_error)
             }
-            NoteInstanceEvent::Off { .. } => self.model.note_off_instance(id),
-            NoteInstanceEvent::Expression { kind, value } => self.model.expression_instance(id, kind, value),
+            NoteInstanceEvent::Off { .. } => self.engine.note_off_instance(core_id).map_err(device_error),
+            NoteInstanceEvent::Expression { kind, value } => {
+                self.engine.expression_instance(core_id, core_expression_kind(kind), value).map_err(device_error)
+            }
             NoteInstanceEvent::Choke { .. } => {
-                let result = self.model.choke_instance(id);
+                let result = self.engine.choke_instance(core_id);
                 match result {
                     Ok(sounded) => {
                         if sounded {
-                            if self.model.is_idle() {
-                                self.resampler.reset();
-                                self.dc.reset();
-                                self.mute_lp = 0.0;
-                            }
                             self.finish.reset();
                         }
                         Ok(())
                     }
-                    Err(error) => Err(error),
+                    Err(error) => Err(device_error(error)),
                 }
             }
         }
     }
 
     fn drain_finished(&mut self, output: &mut [Option<NoteInstanceId>]) -> usize {
-        self.model.drain_finished(output)
+        let mut temp = [None; 16];
+        let capacity = output.len().min(temp.len());
+        if capacity == 0 {
+            return 0;
+        }
+        let count = self.engine.drain_finished(&mut temp[..capacity]);
+        for (slot, id) in output.iter_mut().take(count).zip(temp.iter().take(count)) {
+            *slot = id.and_then(|id| NoteInstanceId::from_parts(id.origin(), id.serial()));
+        }
+        count
     }
 }
