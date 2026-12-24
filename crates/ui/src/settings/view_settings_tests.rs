@@ -29,6 +29,7 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         },
         audio_color_strength: 64,
         header_color_strength: 75,
+        send_panel: false,
         mixer_height: 300,
         strip_fader: 90,
         mixer_io: true,
@@ -177,7 +178,7 @@ fn color_strengths_are_bounded_and_invalid_input_does_not_change_defaults() {
     let (read, warnings) = Settings::from_text("audio_clip_color_strength = 9999\ntrack_header_color_strength = -1\n");
     assert_eq!(warnings.len(), 1);
     assert_eq!(read.view.audio_color_strength, 100);
-    assert_eq!(read.view.header_color_strength, 82);
+    assert_eq!(read.view.header_color_strength, 10);
 }
 
 #[test]
@@ -226,4 +227,15 @@ track_header_arm = off
     );
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(read.view.track_buttons, TrackButtons::default());
+}
+
+#[test]
+fn send_display_defaults_to_a_panel_and_rejects_unknown_modes() {
+    let (read, warnings) = Settings::from_text("arrangement_sends = unknown\n");
+    assert!(read.view.send_panel);
+    assert_eq!(warnings.len(), 1);
+    let (read, warnings) = Settings::from_text("arrangement_sends = inline\ntrack_header_color_strength = 100\n");
+    assert!(warnings.is_empty());
+    assert!(!read.view.send_panel);
+    assert_eq!(read.view.header_color_strength, 100);
 }

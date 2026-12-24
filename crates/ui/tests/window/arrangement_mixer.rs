@@ -357,3 +357,26 @@ fn the_io_button_grows_only_this_mixer_and_hiding_gives_the_height_back() {
     harness.run();
     assert_eq!(kept(&harness), (false, MIXER_HEIGHTS.1, MIXER_HEIGHTS.1));
 }
+
+#[test]
+fn send_panel_shares_the_send_with_the_return_and_inline_mode() {
+    let mut harness = arrangement_app();
+    let send = "Drums send to A Reverb";
+    assert!(harness.query_by_label(send).is_none());
+    harness.get_by_label("Sends on Drums").click();
+    harness.run();
+    let first = harness.get_by_label(send).rect();
+    assert!(first.top() >= harness.get_by_label("Track Drums").rect().bottom());
+    harness.get_by_label("From on A Reverb").click();
+    harness.run();
+    assert!(harness.get_by_label(send).rect().top() > first.top());
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.send_panel = false;
+    app.set_settings(&egui::Context::default(), settings);
+    let mut inline = window(app);
+    inline.get_by_label("Arrangement view").click();
+    inline.run();
+    assert!(inline.query_by_label("Sends on Drums").is_none());
+    assert!(inline.get_by_label("Track Drums").rect().contains(inline.get_by_label(send).rect().center()));
+}

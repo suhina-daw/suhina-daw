@@ -28,7 +28,7 @@ and for Main, so a project is mixed while it is arranged.
   as in the Launcher view.
 - Whether it shows and its height are settings (`arrangement_mixer`, `arrangement_mixer_height`), the
   same for every project. The height is that of the strips: 166 px by default, from 46 px, with a
-  header of the Launcher's columns over them. It is its own,
+  colored name bar below each strip. It is its own,
   apart from the Launcher mixer's: there the mixer competes with clip slots, here with the timeline.
 - The strips show more the taller the panel is, by the same height steps as in the Launcher view
   ([components](../design/components.md) › Mixer strip).

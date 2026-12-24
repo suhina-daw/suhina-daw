@@ -626,6 +626,14 @@ pub(crate) static ROWS: &[Entry] = &[
     row(
         Page::Arrangement,
         "Track header buttons",
+        "Show sends",
+        "Open sends below the track or adjust them directly in its header",
+        &["arrangement_sends"],
+        |cx, r| cx.choose(r, &[("Panel", true), ("Inline", false)], |s| &mut s.view.send_panel),
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
         "Show Solo button",
         "Track headers in the Arrangement view have the S button that solos the track",
         &["track_header_solo"],

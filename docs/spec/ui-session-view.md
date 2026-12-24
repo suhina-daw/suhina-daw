@@ -404,14 +404,14 @@ Behaviour and commands: [sends and returns](sends-and-returns.md).
 
 Launcher strips and their name surfaces use the theme’s Track liquid coating, including returns;
 Main uses the same coating over its neutral surface. Vertical faders have a dark unfilled rail,
-a quiet numbered dB scale (0, −6, −12, −24 and −∞) and a 20 × 26 px shaped handle, alongside wider stereo meters (14 px).
-The fader stays on the left on ordinary tracks; returns and Main centre the fader, with its meter to the right.
+a numbered dB scale from −∞ to +6 dB and a 20 × 26 px shaped handle, alongside wider stereo meters (14 px).
+From left to right, the meter, scale and fader form one centered group.
 Pan spans the strip width. Launcher columns retain their original widths; their sends form a
 single horizontal row below the toggle buttons, with two fields visible and independent horizontal scrolling to further destinations. Sends show their return letter and dB value. Pan and sends share their drawing with Arrangement.
-The handle has a solid theme-tinted face, upper and lower bevels, a small shadow and a recessed centre marker. Its centre indicates the gain; the rail stays dark and unfilled.
+A dark index across the light handle marks the gain. The rail stays dark and unfilled.
 The same fader and meter layout is used on tracks, returns and Main.
 
-Not yet: the same strips under the timeline ([the Arrangement view's mixer](arrangement-mixer.md)).
+The same strips also appear under the timeline ([the Arrangement view's mixer](arrangement-mixer.md)).
 
 Per track, top to bottom: pan, volume with numeric field and meter ([level
 meters](level-meters.md)), track on/off (shows the
@@ -443,7 +443,7 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   the least height the volume is a compact value across the strip, dragged up or down.
 - **As it grows**, it adds in this order: a vertical **volume fader** with the track's level meter
   beside it and its dB value over it (the fader replaces the compact value); the full-width **pan** field
-  with its value; the **send** fields; the track's **name** at the top; under it the track's
+  with its value; the **send** fields; the track's **name** at the bottom; at the top the track's
   **output**; at the tallest heights a scrollable list of the track's **devices and
   plug-ins**; and on a track that plays audio the **input's block** above the on/solo/cue/arm
   row (Audio From and the monitor's In / Auto / Off buttons, [I/O](#io-section-below-the-grid-per-track-toggleable)).

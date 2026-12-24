@@ -1,13 +1,13 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Arrangement view's mixer: a panel of the Launcher's channel strips, a header over each, for
+//! The Arrangement view's mixer: a panel of the Launcher's channel strips, a name below each, for
 //! every track, group, bus and return, with Main fixed at the right edge
 //! (`docs/spec/arrangement-mixer.md`). The strips, the headers and what a click on either does are
 //! the Launcher view's own ([`crate::session::session_view`], [`crate::session::mixer_strip`]);
 //! this places them, scrolls them sideways and draws those in view.
 
-use egui::{Id, Pos2, Rect, Sense, StrokeKind, Ui, Vec2};
+use egui::{Id, Pos2, Rect, Sense, StrokeKind, Ui};
 use suhina_engine::model::TrackId;
 
 use crate::interaction::drop::DropTarget;
@@ -49,7 +49,7 @@ impl PanelState {
     }
 }
 
-/// The height of the headers over the strips, the line under them included.
+/// The height of the headers below the strips, the line above them included.
 pub(crate) fn header_room() -> f32 {
     session_view::header_height() + 1.0
 }
@@ -120,8 +120,8 @@ pub fn show(ui: &mut Ui, grid: &TrackGrid, state: &mut SessionViewState, actions
     state.named_above = true;
     state.reserve_input = grid.columns.iter().any(|c| c.plays_audio);
 
-    let header = Rect::from_min_size(area.min, Vec2::new(area.width(), session_view::header_height()));
-    let strips = Rect::from_min_max(Pos2::new(area.left(), header.bottom() + 1.0), area.max);
+    let header = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - session_view::header_height()), area.max);
+    let strips = Rect::from_min_max(area.min, Pos2::new(area.right(), header.top() - 1.0));
     if strips.height() <= 0.0 {
         return;
     }
@@ -133,7 +133,7 @@ pub fn show(ui: &mut Ui, grid: &TrackGrid, state: &mut SessionViewState, actions
     let hidden = nesting::hidden(&tracks.places, &state.folded);
     let (places, width) = places(grid, &hidden);
     scroll(ui, row, (&places, width), grid, state);
-    painter.hline(area.x_range(), header.bottom() + 0.5, theme::hairline(band_line));
+    painter.hline(area.x_range(), header.top() - 0.5, theme::hairline(band_line));
 
     let mut spans: Vec<(&Column, egui::Rangef)> = Vec::new();
     let clipped = painter.with_clip_rect(row);

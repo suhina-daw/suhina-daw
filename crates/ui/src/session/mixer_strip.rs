@@ -86,7 +86,7 @@ fn rail_width_of(el: &crate::kit::element::Entered) -> f32 {
     el.style().and_then(|c| c.width).filter(|w| *w >= 1.0).unwrap_or(5.0).min(32.0)
 }
 const LEAST_FADER: f32 = 48.0;
-const TALLEST_FADER_WITH_DEVICES: f32 = 140.0;
+const TALLEST_FADER_WITH_DEVICES: f32 = 280.0;
 
 /// The mixer heights at which each part appears (`docs/design/components.md` › Height steps).
 pub const FADER_AT: f32 = 96.0;
@@ -276,8 +276,7 @@ pub fn layout_in(
     let name = !compact && !shared.named_above && height >= NAME_AT;
     let output = !compact && height >= OUTPUT_AT;
     let pan = !compact && height >= PAN_AT;
-    // The name is a bar along the strip's top, in the body's padding (the user-agent sheet's
-    // `margin: -6px -6px 2px`), so the parts under it have that much more room.
+    // The name uses the bottom padding, reserving NAME + UNDER_NAME - PAD points.
     let top = inner.top()
         + if name { NAME + UNDER_NAME - PAD } else { 0.0 }
         + if output { OUTPUT + UNDER_OUTPUT } else { 0.0 }
@@ -506,12 +505,8 @@ pub fn show(
         .attr(Selected, state.selected == Some(column.track))
         .attr(Muted, column.mute)
         .enter();
-    // The strip in a shade of its track's color, as the column above it.
-    let tint = style_class.background_or(motion::mix(
-        crate::kit::style_class::surface_or(style_class.background()),
-        egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2),
-        0.16,
-    ));
+    // Keep the strip neutral so its name and edge carry the track color.
+    let tint = style_class.background_or(crate::kit::style_class::surface_or(style_class.background()));
     let strip = ui.interact(rect.intersect(painter.clip_rect()), id.with("strip"), Sense::click());
     if !crate::kit::skin::paint_in_view(
         painter,
@@ -1233,13 +1228,21 @@ fn paint_fader(
         egui::vec2(SCALE_WIDTH, fader.height()),
     );
     let mut last_label_y = f32::NEG_INFINITY;
-    for db in [0.0, -6.0, -12.0, -24.0, -70.0].into_iter().filter(|_| scale.is_positive()) {
+    for db in
+        [6.0, 0.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0, -60.0, -70.0].into_iter().filter(|_| scale.is_positive())
+    {
         let y = (scale.top()
             + (at(widgets::volume_position(db)) - native_scale.top()) * scale.height() / native_scale.height())
         .round()
             + 0.5;
         if y - last_label_y >= 10.0 {
-            let label = if db == -70.0 { "−∞".to_owned() } else { format!("{db:.0}") };
+            let label = if db == 6.0 {
+                "+6".to_owned()
+            } else if db == -70.0 {
+                "−∞".to_owned()
+            } else {
+                format!("{db:.0}")
+            };
             painter.text(
                 Pos2::new(scale.right() - if centered { 0.0 } else { 1.0 }, y),
                 Align2::RIGHT_CENTER,

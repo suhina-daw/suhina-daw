@@ -1983,6 +1983,7 @@ impl App {
         self.arrangement.audio_color_strength = settings.view.audio_color_strength;
         self.arrangement.header_color_strength = settings.view.header_color_strength;
         self.arrangement.header_buttons = settings.view.track_buttons;
+        self.arrangement.send_panel = settings.view.send_panel;
         if settings.map_window {
             self.sample_map.set_window(true, &mut self.browser);
         }
@@ -4130,6 +4131,7 @@ impl App {
         self.arrangement.name_bar_moves = !self.settings.view.clip_halves;
         self.arrangement.grid_in_clips = self.settings.view.grid_in_clips;
         self.arrangement.header_buttons = self.settings.view.track_buttons;
+        self.arrangement.send_panel = self.settings.view.send_panel;
         let take_crossfade = f64::from(self.settings.view.take_crossfade_ms());
         if let Ok(session) = self.projects.session_mut(None) {
             session.set_take_crossfade_ms(take_crossfade);

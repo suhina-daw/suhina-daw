@@ -249,8 +249,8 @@ takes the pointer 3 px either side (a vertical resize cursor, labelled "Mixer he
 moves it, a double-click gives 166 px back.
 
 **Height steps.** Each part appears once the mixer is at least as tall as its step, and goes
-again below it. Top to bottom, the strip at its tallest: name, device list, pan row,
-volume readout, fader with the meter, toggles, sends row. Between the name and the device list: the output.
+again below it. Top to bottom, the strip at its tallest: output, device list, pan row,
+volume readout, meter with the scale and fader, toggles, sends row and colored name bar.
 On an audio track, the input's block (Audio From and the monitor's In / Auto / Off) sits above
 the toggles from 236 px ([spec](../spec/ui-session-view.md) › I/O section). While any strip shows
 that block, every strip keeps its room (empty where a track has no input), so the sends, pan,
@@ -262,17 +262,17 @@ fader and toggles stay in line across the mixer.
 | 96 px | The fader, the meter beside it and the dB readout over it, in place of the compact volume | readout 12 px, 2 px gap, fader at least 48 px, 4 px above the toggles |
 | 122 px | Pan row | 22 px and 4 px under it |
 | 148 px | Sends row | 22 px below the toggles with a 4 px gap; reserved on every strip to keep controls aligned |
-| 166 px (default) | Name row, at the top | 16 px and 2 px under it |
-| 192 px | Output row, under the name | 16 px and 4 px under it |
+| 166 px (default) | Name row, at the bottom | 16 px and 2 px above it |
+| 192 px | Output row, at the top | 16 px and 4 px under it |
 | 236 px | On an audio track, the input's block above the toggles: the "Audio From" caption and the source's dropdown, then the monitor's In / Auto / Off buttons | caption 12 px, dropdown 16 px, buttons 18 px, 3 px between the parts; the fader loses their height first |
-| 260 px | Device list, under the output | at least four 16 px rows and 4 px under it; the fader takes the height up to 140 px, the list the rest. The list is as tall on every strip, the returns and Main included: every strip reserves the same 26 px send footer below its toggles. Main lists the main channel's devices and takes the same wheel, clicks and drags (#683). A divider under the lists (6 px hit area, a 2 px `accent` line hovered or dragged) sets the fader's height for every strip at once: dragged down, the lists grow and the controls get lower, down to a 48 px fader; up, until one device row is left. A double-click makes the split automatic again. Settings keeps it (`session_strip_fader`, 0 is automatic) |
+| 260 px | Device list, under the output | at least four 16 px rows and 4 px under it; the fader takes the height up to 280 px, the list the rest. The list is as tall on every strip, the returns and Main included: every strip reserves the same 26 px send footer below its toggles. Main lists the main channel's devices and takes the same wheel, clicks and drags (#683). A divider under the lists (6 px hit area, a 2 px `accent` line hovered or dragged) sets the fader's height for every strip at once: dragged down, the lists grow and the controls get lower, down to a 48 px fader; up, until one device row is left. A double-click makes the split automatic again. Settings keeps it (`session_strip_fader`, 0 is automatic) |
 
 | Part | Spec |
 |---|---|
 | Compact volume | 12 px across the strip, as the Arrangement's volume field: `control.background` (`control.hoverBackground` hovered), filled up to the level in `control.playingBackground` on the volume fader's law (0 dB at 85 %), the value right in 10 px mono `text.primary`. With Mixer controls on Knob, a 12 px knob at the left and the value right of it. Dragged up or down, the wheel, double-click for 0 dB |
-| Fader | Centred in the strip on every track, return and Main, with the scale left and the meter right. A 20 px column with a recessed dark 5 px rail, no level fill, quiet ticks at −∞, −24, −12, −6 and 0 dB with 8 px numeric labels to the right (labels that would collide at short heights are omitted) and a 20 × 26 px theme-tinted cap. A shadow, upper and lower bevels and a recessed 5 px centre grip distinguish the cap from the rail; hover uses `control.hoverBackground`. The column including its readout retains drag, wheel and double-click handling. |
-| Readout | Over the fader, 12 px across the strip: the volume in 10 px mono `text.value` (`text.primary` hovered), "-inf" below −70 dB, centred over the fader. A number typed into the fader or the readout shows here, in the typed number's box, so the fader stays in sight |
-| Meter | Two 6 px bars with a 2 px gap, standing beside the scale, 4 px right of the fader column, from the top of the fader to its bottom; at the least height, where there is no fader, it is not drawn |
+| Fader | The meter, scale and fader form a centered group, from left to right. The 20 px fader column has a recessed rail, a light cap with a dark index and a scale up to +6 dB. Labels that would collide are omitted. The column including its readout retains drag, wheel and double-click handling. |
+| Readout | Over the fader, 12 px across the strip: the volume in 10 px mono `text.value` (`text.primary` hovered), "-inf" below −70 dB, centered over the level group. A number typed into the fader or the readout shows here, in the typed number's box, so the fader stays in sight |
+| Meter | Two 6 px bars with a 2 px gap, standing to the left of the scale, from the top of the fader to its bottom; at the least height, where there is no fader, it is not drawn |
 | Pan row | A full-width 22 px pan field using the same drawing as Arrangement: centre marks, a directional rail and a centred value ("C", "15L") |
 | Sends row | Labelled send fields using the same drawing as Arrangement, 4 px apart in a single row below the toggle buttons: two fields fit side by side, with further destinations continuing to the right. The area scrolls horizontally independently of the Launcher grid (horizontal wheel, Shift+wheel or ordinary wheel over the row). Column widths stay unchanged (tracks 116 px, returns 84 px). Compact sends put the letter above the numeric value |
 | Color band | 5 px down the left edge, in the strip's padding, the strip's full height, the track color (dimmed as the header while the track is off); a click opens the palette (Color palette) |
@@ -322,6 +322,8 @@ track along the bottom edge.
 
 ### Track header levels
 
+Settings › Arrangement › Track header buttons › Show sends defaults to Panel. Sends opens the destinations below a track, and From opens the sources below a return. Both edit the same send. One list opens at a time, with up to three rows per page. Inline keeps the send fields in the track header and leaves From available on returns. A compact return shows pan next to volume when both fit.
+
 Narrow Arrangement headers with two rows keep the name and automation button on the first row.
 The second uses 24 px track-on and 18 px solo/cue/arm buttons, followed by a draggable volume
 field; pan and sends wait until the column is wider. Group bands compress to reserve at least
@@ -344,7 +346,7 @@ a lane between 20 and 26 px shows the first row clipped.
 | ≥ 48 px | Row 2, 6 px under row 1: the volume field (the rest of the row) and the pan field (40 px), 4 px apart |
 | ≥ 70 px | Routing, 4 px under row 2: "→" and the output dropdown ("Main" or a group track, `track.setOutput`); audio input and monitor In / Auto / Off (planned, with recording) |
 | ≥ 90 px | On a track that plays audio, 4 px under routing: "Audio" (28 px, 10 px `text.hint`) and the audio input dropdown ("No input", or "In 3" or "In 1/2" and " · Auto", " · Monitor in" or " · Monitor off"; `track.setAudioInput`); its menu, also under "Audio input: …" in the track's menu in both views, offers No input, each channel of the input device and each neighbouring pair (the first eight while no input device is open, saying so), then Monitor auto, in or off. On a track that plays notes, 4 px under routing: "MIDI" (28 px, 10 px `text.hint`) and the MIDI input dropdown, the rest of the row ("All ports", a port, or "No input", then " · Ch N" for one channel; `track.setMidiInput`). The track's menu, in both views, has the same choices under "MIDI input: …": every port, each port there is (one chosen but not connected says so), none; every channel, or Ch 1 to 16 in a grid of four |
-| ≥ 114 px | (planned) Send fields, one per return, labelled "Send A", "Send B", once the engine plays sends; routing then moves below them |
+| Sends | Panel uses the name row for a disclosure button where space permits. Inline shows as many send fields as fit next to the name or volume, with navigation for additional destinations. |
 
 ### Mixer panel
 

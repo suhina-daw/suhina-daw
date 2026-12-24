@@ -280,7 +280,7 @@ pub(super) fn track_header(
             armable: lane.armable,
             notes: lane.plays_notes,
             takes: has_takes,
-            sends: lane.sends.len(),
+            sends: if state.send_panel { 0 } else { lane.sends.len() },
             hidden: state.header_buttons.into(),
         },
     );
@@ -543,6 +543,29 @@ pub(super) fn track_header(
     }
     let name_visible = parts.name.is_some();
     let mut name = parts.name.unwrap_or(Rect::NOTHING);
+    // A compact return still has a pan field when its volume can spare the width.
+    if lane.kind == ColumnKind::Return
+        && parts.pan.is_none()
+        && let Some(volume) = &mut parts.volume
+        && volume.width() >= 74.0
+    {
+        let mut pan = *volume;
+        pan.min.x = pan.right() - 28.0;
+        volume.max.x = pan.left() - 3.0;
+        parts.pan = Some(pan);
+    }
+    super::send_drawer::show(
+        ui,
+        painter,
+        lane_rect,
+        lanes_area,
+        &mut name,
+        lane,
+        timeline,
+        state,
+        header_fill,
+        actions,
+    );
     let name_style = crate::kit::element::TRACK_NAME.id(&format!("track-{}", lane.track.0)).enter();
     if name_visible {
         crate::kit::skin::paint_in_view(
@@ -582,6 +605,12 @@ pub(super) fn track_header(
     let name_size = parts.name_size;
     let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(lane.track.0)));
     if name_visible && !crate::app::renaming(ui.ctx(), name_key) {
+        if name.intersects(clip)
+            && widgets::pointer_over(ui, name.intersect(clip)).is_some()
+            && widgets::fitted(painter, &lane.name, theme::ui_font(name_size), name_color, name.width()).elided
+        {
+            ui.interact(name.intersect(clip), id.with("name-tip"), Sense::hover()).on_hover_text(&lane.name);
+        }
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &lane.name, theme::ui_font(name_size), name_color);
     }
     work_trace.mark("layout and name");

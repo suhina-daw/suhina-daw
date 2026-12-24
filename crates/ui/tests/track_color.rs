@@ -71,7 +71,7 @@ fn default_header_is_40_px_and_keeps_controls_and_sends_inside() {
     let volume = harness.get_by_label("Drums volume").rect();
     assert!(automation.left() < volume.left(), "automation stays at the left");
     assert!(header.contains_rect(automation), "automation is visible at the default height");
-    for label in ["Turn Drums off", "Solo Drums", "Drums volume", "Drums send to A Reverb"] {
+    for label in ["Turn Drums off", "Solo Drums", "Drums volume", "Sends on Drums"] {
         let control = harness.get_by_label(label).rect();
         assert!(control.height() >= 16.0, "{label}: {control:?}");
         assert!(header.contains_rect(control), "{label} must fit inside its header");
@@ -91,12 +91,12 @@ fn arrangement_header_surfaces_follow_custom_theme_tokens() {
     harness.run();
     let header = harness.get_by_label("Track Drums").rect();
     let color = default_drums();
-    let has_surface = filled_with(&harness, header, suhina_ui::kit::motion::mix(header_background, color, 0.82))
+    let has_surface = filled_with(&harness, header, suhina_ui::kit::motion::mix(header_background, color, 0.10))
         || filled_with(
             &harness,
             header,
             suhina_ui::kit::motion::mix(
-                suhina_ui::kit::motion::mix(header_selected, color, 0.82),
+                suhina_ui::kit::motion::mix(header_selected, color, 0.10),
                 live("text-primary"),
                 0.07,
             ),
@@ -123,7 +123,7 @@ fn with_clips_own_color_a_selected_header_keeps_its_theme_surface_and_track_colo
     harness.run();
     let header = harness.get_by_label("Track Drums").rect();
     let expected = suhina_ui::kit::motion::mix(
-        suhina_ui::kit::motion::mix(header_selected, default_drums(), 0.82),
+        suhina_ui::kit::motion::mix(header_selected, default_drums(), 0.10),
         live("text-primary"),
         0.07,
     );

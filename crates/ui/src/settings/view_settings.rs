@@ -244,6 +244,8 @@ pub struct ViewSettings {
     pub audio_color_strength: u8,
     /// Track header color strength, as a percentage of its source RGB color.
     pub header_color_strength: u8,
+    /// Show sends in a disclosure panel rather than in the name row.
+    pub send_panel: bool,
     /// The Launcher mixer's height, in points.
     pub mixer_height: u32,
     /// The strips' fader height the divider under their device lists sets, in points; 0 is
@@ -407,7 +409,8 @@ impl Default for ViewSettings {
             automation: AutomationAppearance::default(),
             selection: crate::kit::selection::SelectionLook::default(),
             audio_color_strength: 82,
-            header_color_strength: 82,
+            header_color_strength: 10,
+            send_panel: true,
             mixer_height: MIXER_HEIGHTS.1,
             strip_fader: 0,
             mixer_io: false,
@@ -525,6 +528,7 @@ audio_editor_marker_line_drag = {}
 waveform_custom_color = {}
 audio_clip_color_strength = {}
 track_header_color_strength = {}
+arrangement_sends = {}
 ",
                 self.waveform.mode.name(),
                 if self.audio_editor_theme_waveform { "theme" } else { "track" },
@@ -532,6 +536,7 @@ track_header_color_strength = {}
                 crate::kit::theme::hex(self.waveform.custom),
                 self.audio_color_strength,
                 self.header_color_strength,
+                if self.send_panel { "panel" } else { "inline" },
             )
             + &format!(
                 "automation_color = {}
@@ -732,6 +737,7 @@ selection_custom_color = {}
             ("browser_recent", "chips" | "indented") => self.recent_chips = value == "chips",
             ("arrangement_returns", "hidden" | "shown") => self.returns_hidden = value == "hidden",
             ("arrangement_buses", "hidden" | "shown") => self.buses_hidden = value == "hidden",
+            ("arrangement_sends", "panel" | "inline") => self.send_panel = value == "panel",
             ("new_project_returns", "two" | "none") => self.new_returns = value == "two",
             ("copy_names", "wrapped" | "hash") => self.copy_wrapped = value == "wrapped",
             ("empty_group_processing", "ask" | "remove") => self.remove_group_processing = value == "remove",

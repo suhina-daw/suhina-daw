@@ -33,7 +33,7 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
     let inner = rect.shrink(PAD);
     let height = rect.height();
     let footer = if height >= SENDS_AT { SEND_HEIGHT + SEND_GAP } else { 0.0 };
-    let toggle_bottom = inner.bottom() - footer;
+    let toggle_bottom = inner.bottom() - footer - if height >= NAME_AT { NAME + UNDER_NAME - PAD } else { 0.0 };
     let toggles = Rect::from_min_max(
         Pos2::new(inner.left(), (toggle_bottom - theme::TOGGLE).max(inner.top())),
         Pos2::new(inner.right(), toggle_bottom),
@@ -86,12 +86,8 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
         return parts;
     }
     let mut top = inner.top();
-    // Since #1487 L12 the name is a bar along the strip's top, out to its edges.
     if height >= NAME_AT {
-        let strip_top = top - PAD;
-        parts.name =
-            Some(Rect::from_min_max(Pos2::new(rect.left(), strip_top), Pos2::new(rect.right(), strip_top + NAME)));
-        top = strip_top + NAME + UNDER_NAME;
+        parts.name = Some(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - NAME), rect.max));
     }
     if height >= OUTPUT_AT {
         parts.output = Some(row(top, OUTPUT));
@@ -125,20 +121,20 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
         parts.pan = Some(row(top, theme::KNOB));
         top += KNOB_ROW;
     }
-    // Since #1487 B19 every strip centers its fader, as a narrow one did.
-    let centered = true;
-    let group_left = if centered { inner.center().x - FADER_COLUMN / 2.0 } else { inner.left() };
+    // Center the whole meter, scale and fader group.
+    let group_left = inner.center().x - FADER_COLUMN / 2.0;
     let column =
         |top: f32, height: f32| Rect::from_min_size(Pos2::new(group_left, top), Vec2::new(FADER_COLUMN, height));
     parts.readout = Some(column(top, READOUT));
     top += READOUT + UNDER_READOUT;
-    let fader = column(top, fader.min(bottom - top).max(0.0));
+    let fader = column(top, fader.min(bottom - top).max(0.0))
+        .translate(Vec2::new((METER_WIDTH + SCALE_WIDTH + 8.0) / 2.0, 0.0));
     parts.meter = Some(Rect::from_min_size(
-        Pos2::new(fader.right() + if centered { 0.0 } else { SCALE_WIDTH } + 4.0, fader.top()),
+        Pos2::new(fader.left() - SCALE_WIDTH - METER_WIDTH - 8.0, fader.top()),
         Vec2::new(METER_WIDTH, fader.height()),
     ));
     parts.scale = Some(Rect::from_min_size(
-        Pos2::new(if centered { fader.left() - SCALE_WIDTH - 2.0 } else { fader.right() }, fader.top()),
+        Pos2::new(fader.left() - SCALE_WIDTH - 2.0, fader.top()),
         Vec2::new(SCALE_WIDTH, fader.height()),
     ));
     parts.fader = Some(fader);

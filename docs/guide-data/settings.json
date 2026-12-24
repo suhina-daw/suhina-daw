@@ -1377,7 +1377,7 @@
       ],
       "sourceFingerprint": "9561acc94e6f606206441aecb1648553fd71f28a136a7adc17c6945da7bee620",
       "helpStatus": "reviewed",
-      "description": "A 0–100% slider mixes the theme surface with each track header color. At 0% the surface dominates; at 100% the full assigned color is used. The default is 82%. Changes apply immediately without recoloring stored tracks or changing clip strength.",
+      "description": "A 0–100% slider mixes the theme surface with each track header color. At 0% the surface dominates; at 100% the full assigned color is used. The default is 10%. Changes apply immediately without recoloring stored tracks or changing clip strength.",
       "options": [],
       "whenToChange": "Lower this to soften headers, or raise it to make tracks easier to distinguish.",
       "workInProgress": false
@@ -1509,6 +1509,31 @@
         }
       ],
       "whenToChange": "Choose None if you never use return tracks and want new projects without them and without send controls; keep A and B if you often send several tracks to shared effects.",
+      "workInProgress": false
+    },
+    {
+      "id": "Arrangement/Track header buttons/arrangement_sends",
+      "page": "Arrangement",
+      "section": "Track header buttons",
+      "name": "Show sends",
+      "note": "Choose where to adjust send levels in the Arrangement.",
+      "keys": [
+        "arrangement_sends"
+      ],
+      "sourceFingerprint": "b1875db0b21a9263885d8435eaf8942154fa48297362876fa873f24ce8d18fb1",
+      "helpStatus": "reviewed",
+      "description": "Open Sends under a track to see the destinations and adjust their levels. On a return, From lists the source tracks in either mode. A number on the button counts active sends. Both views adjust the same levels.",
+      "options": [
+        {
+          "name": "Panel",
+          "description": "Open one list at a time below the track. This is the default."
+        },
+        {
+          "name": "Inline",
+          "description": "Keep the send fields beside the other track controls."
+        }
+      ],
+      "whenToChange": "Choose Inline for direct access or Panel for more space for track names.",
       "workInProgress": false
     },
     {

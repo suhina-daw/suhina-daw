@@ -360,6 +360,9 @@ pub struct ArrangementViewState {
     /// This frame's grid lines, as clips draw them through their bodies: (x, is a bar line).
     pub(crate) clip_grid: std::sync::Arc<Vec<(f32, bool)>>,
     pub header_color_strength: u8,
+    /// Show sends in a disclosure panel rather than in the name row.
+    pub send_panel: bool,
+    pub(super) send_drawer: super::send_drawer::Drawer,
     /// Which buttons the track headers show (Settings › Arrangement › Track header buttons).
     pub header_buttons: crate::settings::view_settings::TrackButtons,
     /// Where the last click in a lane or a clip's body put the play start, on which track: a
@@ -466,7 +469,9 @@ impl Default for ArrangementViewState {
             waveform_appearance: crate::settings::view_settings::WaveformAppearance::default(),
             audio_color_strength: 82,
             clip_grid: std::sync::Arc::default(),
-            header_color_strength: 82,
+            header_color_strength: 10,
+            send_panel: true,
+            send_drawer: Default::default(),
             header_buttons: crate::settings::view_settings::TrackButtons::default(),
             insert: None,
             open_devices: None,
@@ -1141,7 +1146,9 @@ impl ArrangementViewState {
 
     /// What is drawn under `track`'s own row: its take lanes, then its automation lanes.
     pub(super) fn below(&self, track: TrackId, timeline: &Timeline) -> f32 {
-        self.takes_height(track, timeline) + self.automation.height(track, &timeline.automation)
+        self.takes_height(track, timeline)
+            + self.automation.height(track, &timeline.automation)
+            + self.send_drawer.height(track)
     }
 
     pub(super) fn height(&self, lane: &Lane) -> f32 {

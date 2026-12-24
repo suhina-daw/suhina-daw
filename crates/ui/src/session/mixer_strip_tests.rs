@@ -159,15 +159,14 @@ fn mixer_toggles_standing_up_stack_solo_cue_and_arm() {
 fn a_theme_lays_the_parts_out_and_hides_them() {
     let original = styled("", theme::TRACK_COLUMN, 340.0);
     let moved = styled(
-        "mixer meter { order: -1; margin: 0 4px 0 0; } mixer track-color { display: none; } \
+        "mixer meter { order: 2; margin: 0 0 0 4px; } mixer track-color { display: none; } \
          #mixer-pan { margin-left: 5px; width: 40px; }",
         theme::TRACK_COLUMN,
         340.0,
     );
     let (fader, meter) = (moved.fader.unwrap(), moved.meter.unwrap());
-    // The meter goes first in the centered row, before the scale and the fader.
-    assert!(meter.left() < original.scale.unwrap().left(), "the meter before the fader");
-    assert!(fader.left() >= meter.right() + 4.0);
+    assert!(original.meter.unwrap().right() < original.scale.unwrap().left());
+    assert!(meter.left() >= fader.right() + 4.0, "a theme can move the meter to the right");
     assert!(moved.band.is_none());
     let pan = moved.pan.unwrap();
     assert_eq!((pan.left(), pan.width()), (original.pan.unwrap().left() + 5.0, 40.0));
@@ -270,16 +269,15 @@ fn each_height_step_adds_its_part_and_shrinking_drops_it_again() {
 fn parts_never_overlap_and_the_fader_is_never_shorter_than_its_least() {
     for height in (46..600).map(|h| h as f32) {
         let parts = strip(height);
-        let mut rows: Vec<Rect> = [parts.name, parts.output, parts.devices, parts.pan, parts.readout, parts.fader]
-            .into_iter()
-            .flatten()
-            .collect();
+        let mut rows: Vec<Rect> =
+            [parts.output, parts.devices, parts.pan, parts.readout, parts.fader].into_iter().flatten().collect();
         rows.push(parts.toggles);
         if let Some(sends) = parts.sends {
             rows.push(sends);
             assert_eq!(sends.x_range(), parts.toggles.x_range());
             assert!(sends.bottom() <= height - PAD + 0.01);
         }
+        rows.extend(parts.name);
         for pair in rows.windows(2) {
             assert!(pair[0].bottom() <= pair[1].top(), "{height}: {pair:?}");
         }
@@ -287,7 +285,7 @@ fn parts_never_overlap_and_the_fader_is_never_shorter_than_its_least() {
             assert!(fader.height() >= LEAST_FADER, "{height}: {fader:?}");
             let meter = parts.meter.unwrap_or(Rect::NOTHING);
             assert_eq!(meter.y_range(), fader.y_range());
-            assert!(meter.left() >= fader.right() + 4.0);
+            assert!(meter.right() + 4.0 <= fader.left());
             assert_eq!(meter.width(), METER_WIDTH);
         }
         if let Some(list) = parts.devices {
@@ -307,11 +305,11 @@ fn wide_meters_fit_track_return_and_main_strips() {
                 let fader = parts.fader.unwrap_or(Rect::NOTHING);
                 let meter = parts.meter.unwrap_or(Rect::NOTHING);
                 assert!(fader.width() >= CAP.x);
-                assert!(meter.left() >= fader.right() + 4.0);
-                assert!(meter.right() <= rect.right() - PAD);
+                assert!(meter.right() + 4.0 <= fader.left());
+                assert!(meter.left() >= rect.left() + PAD && fader.right() <= rect.right() - PAD);
                 assert_eq!(meter.width(), METER_WIDTH);
-                // Every strip centers its fader, a track's as Main's (#1487 B19).
-                assert!((fader.center().x - rect.center().x).abs() < 0.01, "{width}: {fader:?}");
+                // Center the entire level group.
+                assert!(((meter.left() + fader.right()) / 2.0 - rect.center().x).abs() < 0.01, "{width}: {fader:?}");
             }
         }
     }

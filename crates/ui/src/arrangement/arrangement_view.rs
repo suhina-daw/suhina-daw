@@ -35,6 +35,7 @@ mod header;
 mod header_layout;
 mod lane_menu;
 mod markers_loop;
+mod send_drawer;
 mod state;
 mod tools;
 mod value_controls;
@@ -595,6 +596,7 @@ fn show_lanes(
             .into_iter()
             .collect(),
     };
+    state.send_drawer.prepare(timeline, state.send_panel);
     // Each return its own height (a row by default, its bottom edge dragged to change it), the
     // main track a row.
     let fixed_height =
@@ -1758,7 +1760,7 @@ fn show_lanes(
             // Plainly over the clips too: the accent, and a line at each edge; in one row of a
             // stack, over that row. The track's take and automation lanes under it are lit too:
             // their automation goes with the clips (#916).
-            let under = state.takes_height(*track, timeline) + state.automation.height(*track, &timeline.automation);
+            let under = state.below(*track, timeline);
             // Over the line to the next track when that one is selected too: one area, no gaps.
             let joined = rows_seen.get(at + 1).is_some_and(|(next, _)| selection.tracks.contains(next));
             let band = match selection.row {
