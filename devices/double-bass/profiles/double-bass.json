@@ -1,0 +1,523 @@
+{
+  "format_version": 1,
+  "id": "double-bass",
+  "name": "Double Bass",
+  "tuning": {
+    "a4_hz": 440.0,
+    "min_key": 28,
+    "max_key": 55,
+    "intervals_semitones": [
+      5.0,
+      5.0,
+      5.0
+    ]
+  },
+  "scale_length_m": 1.06,
+  "strings": [
+    {
+      "name": "E1",
+      "open_note": 28,
+      "linear_mass_density_kg_per_m": 0.005160714285714285,
+      "tension_n": 140.0,
+      "impedance_ns_per_m": 0.85,
+      "base_t60_s": 5.5,
+      "loss_pole_ref": 0.05,
+      "torsion_frequency_ratio": 4.8,
+      "torsion_impedance_ratio": 4.5,
+      "torsion_loss_pole_ref": 0.15,
+      "sympathetic_coupling": 1.0
+    },
+    {
+      "name": "A1",
+      "open_note": 33,
+      "linear_mass_density_kg_per_m": 0.0032500000000000003,
+      "tension_n": 130.0,
+      "impedance_ns_per_m": 0.65,
+      "base_t60_s": 5.0,
+      "loss_pole_ref": 0.05,
+      "torsion_frequency_ratio": 5.0,
+      "torsion_impedance_ratio": 4.5,
+      "torsion_loss_pole_ref": 0.15,
+      "sympathetic_coupling": 1.0
+    },
+    {
+      "name": "D2",
+      "open_note": 38,
+      "linear_mass_density_kg_per_m": 0.0020833333333333333,
+      "tension_n": 120.0,
+      "impedance_ns_per_m": 0.5,
+      "base_t60_s": 4.4,
+      "loss_pole_ref": 0.05,
+      "torsion_frequency_ratio": 5.2,
+      "torsion_impedance_ratio": 4.5,
+      "torsion_loss_pole_ref": 0.15,
+      "sympathetic_coupling": 1.0
+    },
+    {
+      "name": "G2",
+      "open_note": 43,
+      "linear_mass_density_kg_per_m": 0.0016000000000000003,
+      "tension_n": 100.0,
+      "impedance_ns_per_m": 0.4,
+      "base_t60_s": 3.8,
+      "loss_pole_ref": 0.05,
+      "torsion_frequency_ratio": 5.3,
+      "torsion_impedance_ratio": 4.5,
+      "torsion_loss_pole_ref": 0.15,
+      "sympathetic_coupling": 1.0
+    }
+  ],
+  "body": {
+    "modes": [
+      {
+        "frequency_hz": 97.128,
+        "q": 12.4,
+        "mobility_residue": 0.56115081
+      },
+      {
+        "frequency_hz": 152.46,
+        "q": 12.2,
+        "mobility_residue": 16.232841
+      },
+      {
+        "frequency_hz": 189.72,
+        "q": 14.7,
+        "mobility_residue": 29.964676
+      },
+      {
+        "frequency_hz": 281.952,
+        "q": 10.5,
+        "mobility_residue": 8.151025
+      },
+      {
+        "frequency_hz": 327.70799999999997,
+        "q": 18.3,
+        "mobility_residue": 12.278016
+      },
+      {
+        "frequency_hz": 365.544,
+        "q": 18.3,
+        "mobility_residue": 10.647169
+      },
+      {
+        "frequency_hz": 402.264,
+        "q": 14.7,
+        "mobility_residue": 30.008483999999996
+      },
+      {
+        "frequency_hz": 436.60799999999995,
+        "q": 24.2,
+        "mobility_residue": 4.2394810000000005
+      },
+      {
+        "frequency_hz": 543.312,
+        "q": 9.4,
+        "mobility_residue": 52.475536
+      },
+      {
+        "frequency_hz": 614.448,
+        "q": 5.0,
+        "mobility_residue": 15.437040999999999
+      },
+      {
+        "frequency_hz": 640.152,
+        "q": 5.0,
+        "mobility_residue": 30.206016000000005
+      },
+      {
+        "frequency_hz": 676.116,
+        "q": 18.3,
+        "mobility_residue": 15.984004000000002
+      },
+      {
+        "frequency_hz": 764.604,
+        "q": 10.7,
+        "mobility_residue": 89.529444
+      },
+      {
+        "frequency_hz": 852.9119999999999,
+        "q": 18.3,
+        "mobility_residue": 68.98963599999999
+      },
+      {
+        "frequency_hz": 925.8119999999999,
+        "q": 5.0,
+        "mobility_residue": 30.481441
+      },
+      {
+        "frequency_hz": 964.548,
+        "q": 18.3,
+        "mobility_residue": 29.931841000000002
+      },
+      {
+        "frequency_hz": 1018.7280000000001,
+        "q": 14.5,
+        "mobility_residue": 80.64040000000001
+      },
+      {
+        "frequency_hz": 1152.072,
+        "q": 7.9,
+        "mobility_residue": 108.99359999999999
+      },
+      {
+        "frequency_hz": 1233.54,
+        "q": 5.0,
+        "mobility_residue": 8.590761
+      },
+      {
+        "frequency_hz": 1320.768,
+        "q": 18.3,
+        "mobility_residue": 27.604515999999997
+      },
+      {
+        "frequency_hz": 1394.964,
+        "q": 5.6,
+        "mobility_residue": 132.4801
+      },
+      {
+        "frequency_hz": 1643.5439999999999,
+        "q": 5.0,
+        "mobility_residue": 68.425984
+      },
+      {
+        "frequency_hz": 1884.2039999999997,
+        "q": 5.0,
+        "mobility_residue": 71.84257600000001
+      },
+      {
+        "frequency_hz": 2281.464,
+        "q": 5.0,
+        "mobility_residue": 21.967969000000004
+      },
+      {
+        "frequency_hz": 2409.624,
+        "q": 5.0,
+        "mobility_residue": 28.987456000000005
+      },
+      {
+        "frequency_hz": 2878.0919999999996,
+        "q": 5.0,
+        "mobility_residue": 93.18040900000001
+      }
+    ],
+    "vertical_coupling": 0.7,
+    "direct_bridge_mix": 0.035,
+    "output_trim": 3.8,
+    "knock_gain": 0.8,
+    "admittance": [
+      {
+        "frequency_hz": 60.0,
+        "real_mobility": 7.272134749837734e-10,
+        "imag_mobility": 3.179269383587416e-8
+      },
+      {
+        "frequency_hz": 95.0935915476668,
+        "real_mobility": 1.1518827978092692e-8,
+        "imag_mobility": 6.165111775894582e-8
+      },
+      {
+        "frequency_hz": 150.7131858905748,
+        "real_mobility": 2.0057665274648518e-7,
+        "imag_mobility": 1.4474817060951845e-7
+      },
+      {
+        "frequency_hz": 238.86430233209836,
+        "real_mobility": 1.6483313970393575e-8,
+        "imag_mobility": 8.24200776255348e-9
+      },
+      {
+        "frequency_hz": 378.57440668811597,
+        "real_mobility": 8.77254967192868e-8,
+        "imag_mobility": 6.493712960471992e-8
+      },
+      {
+        "frequency_hz": 599.9999999999999,
+        "real_mobility": 9.611943401266383e-8,
+        "imag_mobility": 3.8857662708597106e-8
+      },
+      {
+        "frequency_hz": 950.9359154766682,
+        "real_mobility": 1.7850167830351916e-7,
+        "imag_mobility": 2.863742498231584e-8
+      },
+      {
+        "frequency_hz": 1507.1318589057482,
+        "real_mobility": 8.825763368158662e-8,
+        "imag_mobility": -1.2338946345585718e-7
+      },
+      {
+        "frequency_hz": 2388.643023320983,
+        "real_mobility": 3.2412799285290404e-8,
+        "imag_mobility": -7.506400478497596e-8
+      },
+      {
+        "frequency_hz": 3785.7440668811587,
+        "real_mobility": 5.715650162863622e-9,
+        "imag_mobility": -5.519191905065426e-8
+      },
+      {
+        "frequency_hz": 5999.999999999998,
+        "real_mobility": 1.2177623748554106e-9,
+        "imag_mobility": -3.068289034907026e-8
+      },
+      {
+        "frequency_hz": 9509.359154766677,
+        "real_mobility": 4.129304489704753e-10,
+        "imag_mobility": -1.8629478488066222e-8
+      },
+      {
+        "frequency_hz": 15071.318589057486,
+        "real_mobility": 1.554490492127206e-10,
+        "imag_mobility": -1.1590716701169258e-8
+      },
+      {
+        "frequency_hz": 23886.430233209838,
+        "real_mobility": 6.058582853985158e-11,
+        "imag_mobility": -7.2738044410761175e-9
+      },
+      {
+        "frequency_hz": 37857.4406688116,
+        "real_mobility": 2.3920404047898172e-11,
+        "imag_mobility": -4.5797100233573145e-9
+      },
+      {
+        "frequency_hz": 60000.0,
+        "real_mobility": 9.491713427691254e-12,
+        "imag_mobility": -2.8871678794681226e-9
+      }
+    ]
+  },
+  "bow": {
+    "bridge_distance_m": 0.055,
+    "contact_tau_s": 0.0055,
+    "speed_attack_tau_s": 0.02,
+    "speed_release_tau_s": 0.03,
+    "position_tau_s": 0.0018,
+    "pluck_seconds": 0.006,
+    "pluck_force_scale": 5.0,
+    "hair_mass_kg": 0.0,
+    "hair_stiffness": 0.0,
+    "hair_damping": 0.0,
+    "ribbon_width_m": 0.0
+  },
+  "fingerboard": {
+    "pad_width_m": 0.012,
+    "string_spacing_m": 0.018,
+    "pad_impedance_max": 1500.0,
+    "pressure_exponent": 4.0,
+    "pad_smooth_tau_s": 0.0055
+  },
+  "rosin": {
+    "jump_gain": 0.5,
+    "v_offset": 0.27,
+    "power": -0.4,
+    "yield_low_t": 0.344,
+    "yield_span": 1.217,
+    "yield_transition_k": 28.34,
+    "yield_width_k": 12.96,
+    "heat_gain": 299.5,
+    "cool_rate": 1800.0,
+    "cool_speed": 0.011,
+    "temperature_max_k": 300.0,
+    "noise_scale": 1.0
+  },
+  "character": {
+    "hair_tilt_force_gain": 0.18,
+    "hair_tilt_rosin_gain": 0.16,
+    "hair_tilt_noise": 0.055,
+    "engagement_force_gain": 0.3,
+    "engagement_rosin_gain": 0.12,
+    "engagement_noise": 0.09,
+    "pressure_vibrato_depth_gain": 0.45,
+    "pressure_vibrato_rate_gain": 0.12,
+    "pressure_vibrato_depth_attack_s": 0.045,
+    "pressure_vibrato_depth_release_s": 0.12,
+    "pressure_vibrato_rate_attack_s": 0.16,
+    "pressure_vibrato_rate_release_s": 0.26,
+    "harmonic_node_pressure_scale": 0.6,
+    "harmonic_force_scale": 0.55,
+    "air_corner_hz": 1200.0,
+    "air_gain": 0.085,
+    "air_modal_cut": 0.22,
+    "spiccato_seconds": 0.15,
+    "spiccato_release_s": 0.075,
+    "spiccato_lift_s": 0.06,
+    "tremolo_hz": 8.0,
+    "tremolo_smooth_s": 0.0055,
+    "finish_mic_far_corner_hz": 2200.0,
+    "finish_tone_corner_hz": 1100.0,
+    "finish_tilt_octaves": 0.35,
+    "finish_room_feedback": 0.42,
+    "finish_early_l_s": 0.0113,
+    "finish_early_r_s": 0.0127,
+    "finish_late_l_s": 0.0217,
+    "finish_late_r_s": 0.0241,
+    "finish_max_room_s": 0.09
+  },
+  "performance": {
+    "bow_force_scale": 1.2,
+    "bow_speed_scale": 1.1,
+    "stroke_force_scale": 1.2,
+    "stroke_noise_scale": 1.0,
+    "vibrato_depth_scale": 0.95,
+    "vibrato_rate_scale": 0.85,
+    "legato_time_scale": 1.15,
+    "sympathetic_scale": 0.9,
+    "register": {
+      "low_hz": 70.0,
+      "high_hz": 300.0,
+      "low_gain": 1.15,
+      "high_gain": 0.9,
+      "low_damping_scale": 0.8,
+      "high_damping_scale": 1.0
+    },
+    "wolf": {
+      "frequency_hz": 62.0,
+      "q": 9.0,
+      "output_gain": 0.1,
+      "max_feedback": 0.2,
+      "clamp_to_body_mode": true
+    },
+    "strokes": {
+      "slur_force_scale": 1.0,
+      "detache_force_scale": 1.0,
+      "martele_force_scale": 1.0,
+      "spiccato_force_scale": 1.0,
+      "spiccato_seconds": 0.11,
+      "tremolo_force_scale": 1.0,
+      "tremolo_hz": 9.5,
+      "retake_lift_seconds": 0.04
+    }
+  },
+  "pitch_compensation": [
+    {
+      "note": 28.0,
+      "sharp_cents": -11.9
+    },
+    {
+      "note": 29.0,
+      "sharp_cents": -6.0
+    },
+    {
+      "note": 30.0,
+      "sharp_cents": -9.3
+    },
+    {
+      "note": 31.0,
+      "sharp_cents": -11.4
+    },
+    {
+      "note": 32.0,
+      "sharp_cents": -6.9
+    },
+    {
+      "note": 33.0,
+      "sharp_cents": -8.3
+    },
+    {
+      "note": 34.0,
+      "sharp_cents": -12.1
+    },
+    {
+      "note": 35.0,
+      "sharp_cents": -5.9
+    },
+    {
+      "note": 36.0,
+      "sharp_cents": -14.7
+    },
+    {
+      "note": 37.0,
+      "sharp_cents": -16.7
+    },
+    {
+      "note": 38.0,
+      "sharp_cents": -8.8
+    },
+    {
+      "note": 39.0,
+      "sharp_cents": -4.3
+    },
+    {
+      "note": 40.0,
+      "sharp_cents": -0.8
+    },
+    {
+      "note": 41.0,
+      "sharp_cents": -11.0
+    },
+    {
+      "note": 42.0,
+      "sharp_cents": -15.7
+    },
+    {
+      "note": 43.0,
+      "sharp_cents": -10.0
+    },
+    {
+      "note": 44.0,
+      "sharp_cents": -10.1
+    },
+    {
+      "note": 45.0,
+      "sharp_cents": -5.3
+    },
+    {
+      "note": 46.0,
+      "sharp_cents": -9.5
+    },
+    {
+      "note": 47.0,
+      "sharp_cents": -2.2
+    },
+    {
+      "note": 48.0,
+      "sharp_cents": -14.2
+    },
+    {
+      "note": 49.0,
+      "sharp_cents": -6.0
+    },
+    {
+      "note": 50.0,
+      "sharp_cents": -3.3
+    },
+    {
+      "note": 51.0,
+      "sharp_cents": -3.4
+    },
+    {
+      "note": 52.0,
+      "sharp_cents": -9.8
+    },
+    {
+      "note": 53.0,
+      "sharp_cents": -3.3
+    },
+    {
+      "note": 54.0,
+      "sharp_cents": -3.6
+    },
+    {
+      "note": 55.0,
+      "sharp_cents": -4.1
+    }
+  ],
+  "quality": {
+    "low": {
+      "modes": 10,
+      "solver_rate_hz": 96000.0,
+      "sympathetic_scale": 0.25
+    },
+    "balanced": {
+      "modes": 26,
+      "solver_rate_hz": 192000.0,
+      "sympathetic_scale": 1.0
+    },
+    "high": {
+      "modes": 26,
+      "solver_rate_hz": 384000.0,
+      "sympathetic_scale": 1.0
+    }
+  }
+}

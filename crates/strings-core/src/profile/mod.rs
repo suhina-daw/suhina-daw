@@ -834,6 +834,19 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_string_profiles_match_the_presets() {
+        for (text, built) in [
+            (include_str!("../../profiles/viola.json"), crate::profile::presets::viola()),
+            (include_str!("../../profiles/cello.json"), crate::profile::presets::cello()),
+            (include_str!("../../profiles/double-bass.json"), crate::profile::presets::double_bass()),
+        ] {
+            let shipped = InstrumentProfile::from_json(text).expect("shipped profile JSON");
+            let round_tripped = InstrumentProfile::from_json(&built.to_json().expect("serialize")).expect("parse");
+            assert_eq!(shipped, round_tripped);
+        }
+    }
+
+    #[test]
     fn validation_rejects_broken_profiles() {
         let mut low_tension = crate::profile::presets::violin();
         low_tension.strings[0].tension_n = 1.0;

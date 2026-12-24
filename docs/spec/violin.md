@@ -38,8 +38,9 @@ air blend corner/gain/modal cut, spiccato/tremolo timing and finish room/tilt co
 compensation and three quality levels (each with modal count, solver rate and sympathetic-coupling
 scale). `validate()` checks finite values, counts, ordering, impedance consistency, character
 ranges and all other ranges before anything is prepared.
-`ViolinModel::with_profile` and `Violin::with_profile` swap a validated profile without changing
-the DSP solver, so viola, cello and bass profiles can be added later.
+`StringsEngine::new` and `Violin::with_profile` swap a validated profile without changing
+the DSP solver; the built-in Viola, Cello and Double Bass use the same engine with their own
+profiles ([Viola](viola.md), [Cello](cello.md), [Double Bass](double-bass.md)).
 The default Violin profile is built in Rust, shipped as `devices/violin/profiles/violin.json`
 and round-trips through JSON; no dataset or audio is embedded.
 

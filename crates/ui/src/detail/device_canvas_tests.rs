@@ -3732,7 +3732,26 @@ fn envelope_edits_and_resets_keep_the_selected_nested_device_path() {
 /// its own font size, so the host never has to shrink or clip a caption.
 #[test]
 fn the_violins_dial_captions_fit_without_shrinking() {
-    let panel = suhina_device_registry::panel("violin").unwrap();
+    dial_captions_fit("violin");
+}
+
+#[test]
+fn the_cellos_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("cello");
+}
+
+#[test]
+fn the_violas_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("viola");
+}
+
+#[test]
+fn the_double_basses_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("double-bass");
+}
+
+fn dial_captions_fit(id: &str) {
+    let panel = suhina_device_registry::panel(id).unwrap();
     let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
     for (canvas_name, canvas) in [("compact", panel.ui.clone().unwrap()), ("expanded", panel.expanded.clone().unwrap())]
     {

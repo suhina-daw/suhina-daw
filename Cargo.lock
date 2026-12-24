@@ -6379,6 +6379,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "suhina-device-cello"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+ "suhina-ipc",
+ "suhina-strings-core",
+]
+
+[[package]]
 name = "suhina-device-compressor"
 version = "0.0.1"
 dependencies = [
@@ -6402,6 +6415,19 @@ version = "0.0.1"
 dependencies = [
  "suhina-device-api",
  "suhina-dsp",
+]
+
+[[package]]
+name = "suhina-device-double-bass"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+ "suhina-ipc",
+ "suhina-strings-core",
 ]
 
 [[package]]
@@ -6492,9 +6518,11 @@ dependencies = [
  "serde_json",
  "suhina-device-api",
  "suhina-device-auto-pan",
+ "suhina-device-cello",
  "suhina-device-compressor",
  "suhina-device-delay",
  "suhina-device-dj-eq",
+ "suhina-device-double-bass",
  "suhina-device-eq",
  "suhina-device-fm-synth",
  "suhina-device-instrument",
@@ -6511,6 +6539,7 @@ dependencies = [
  "suhina-device-subtractive",
  "suhina-device-utility",
  "suhina-device-vinyl-distortion",
+ "suhina-device-viola",
  "suhina-device-violin",
  "suhina-dsp",
  "suhina-model",
@@ -6579,6 +6608,19 @@ version = "0.0.1"
 dependencies = [
  "suhina-device-api",
  "suhina-dsp",
+]
+
+[[package]]
+name = "suhina-device-viola"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+ "suhina-ipc",
+ "suhina-strings-core",
 ]
 
 [[package]]

@@ -958,3 +958,55 @@ fn a_new_violin_starts_with_smart_performance_defaults() {
     assert_eq!(value("post_on"), Some(1.0));
     assert_eq!(value("performance_profile"), Some(1.0));
 }
+
+#[test]
+fn a_new_cello_starts_with_smart_performance_defaults() {
+    let values = new_device_params("cello");
+    assert!(!values.is_empty(), "the Cello has new-device defaults");
+    let info = info("cello").unwrap();
+    for (id, value) in values {
+        let parameter =
+            info.params.iter().find(|p| p.id == *id).unwrap_or_else(|| panic!("unknown Cello parameter {id}"));
+        assert!(
+            value.is_finite() && *value >= parameter.min && *value <= parameter.max,
+            "{id}: {value} outside {}..{}",
+            parameter.min,
+            parameter.max
+        );
+    }
+    let value = |id: &str| values.iter().find(|(name, _)| *name == id).map(|(_, v)| *v);
+    assert!(value("vibrato_depth").is_some_and(|v| v > 0.0));
+    assert!(value("release").is_some_and(|v| v >= 0.2));
+    assert!(value("expression_min").is_some_and(|v| v >= 0.4));
+    assert!(value("pressure_vibrato").is_some_and(|v| v > 0.0));
+    assert!(value("stroke_variation").is_some_and(|v| v > 0.0));
+    assert!(value("chord_roll").is_some_and(|v| v > 0.0));
+    assert_eq!(value("post_on"), Some(1.0));
+    assert_eq!(value("performance_profile"), Some(1.0));
+}
+
+#[test]
+fn new_viola_and_double_bass_start_with_smart_performance_defaults() {
+    for (id, release_floor) in [("viola", 0.18), ("double-bass", 0.30)] {
+        let values = new_device_params(id);
+        assert!(!values.is_empty(), "{id} has new-device defaults");
+        let info = info(id).unwrap();
+        for (param, value) in values {
+            let parameter =
+                info.params.iter().find(|p| p.id == *param).unwrap_or_else(|| panic!("unknown {id} parameter {param}"));
+            assert!(
+                value.is_finite() && *value >= parameter.min && *value <= parameter.max,
+                "{id} {param}: {value} outside {}..{}",
+                parameter.min,
+                parameter.max
+            );
+        }
+        let value = |param: &str| values.iter().find(|(name, _)| *name == param).map(|(_, v)| *v);
+        assert!(value("vibrato_depth").is_some_and(|v| v > 0.0));
+        assert!(value("release").is_some_and(|v| v >= release_floor));
+        assert!(value("pressure_vibrato").is_some_and(|v| v > 0.0));
+        assert!(value("stroke_variation").is_some_and(|v| v > 0.0));
+        assert_eq!(value("post_on"), Some(1.0));
+        assert_eq!(value("performance_profile"), Some(1.0));
+    }
+}
