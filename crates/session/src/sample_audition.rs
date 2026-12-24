@@ -173,6 +173,13 @@ pub(crate) fn preview(session: &mut Session, params: &Value) -> Result<Value, Co
         }
         (a.token, a.track, a.kit, a.pad)
     };
+    {
+        let channel = session.project.channel_of_track(target.0).ok_or("the track has no mixer channel")?;
+        let branch =
+            target_branch(&session.project, session.sample_audition.as_ref().ok_or("no sample replacement is active")?)
+                .ok_or("the pad is missing")?;
+        crate::device_groups::refuse_mapped_pad_sample(&channel.devices, &target.2, target.3, branch)?;
+    }
     let audio = crate::devices::decoded_sample(session, &path)?;
     let fallback = session.player().map_or(session.project().transport.tempo_bpm, |p| p.monitor().tempo_bpm());
     let Some(mut audition) = session.sample_audition.clone() else {
@@ -253,6 +260,11 @@ pub(crate) fn accept(session: &mut Session, params: &Value) -> Result<Value, Com
     let Some(path) = audition.path.clone() else {
         return Err("no sample has been previewed yet".into());
     };
+    {
+        let channel = session.project.channel_of_track(target.0).ok_or("the track has no mixer channel")?;
+        let branch = target_branch(&session.project, &audition).ok_or("the pad is missing")?;
+        crate::device_groups::refuse_mapped_pad_sample(&channel.devices, &target.2, target.3, branch)?;
+    }
     // The project never held the preview; accepting puts the candidate branch in as one undo
     // step from the original project.
     let before = session.project.clone();

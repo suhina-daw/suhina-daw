@@ -66,6 +66,7 @@ mod lane_layout;
 mod launch;
 mod library;
 mod live_input;
+mod macros;
 mod mapping;
 mod meters;
 mod metronome_sounds;
@@ -381,6 +382,9 @@ pub struct ParamEdit {
     /// The parameter's index in the device's info.
     pub param: usize,
     pub value: f64,
+    /// The plug-in device's key for a message to [`suhina_engine::MIXER_PLUGIN`], whose `param`
+    /// is the plug-in's own parameter id; 0 for any other.
+    pub key: u64,
 }
 
 /// A DAWproject copy prepared on the session's thread, ready to be packaged on a worker
@@ -439,6 +443,9 @@ pub struct Session {
     /// Plug-in parameters the user moved in a plug-in's own editor since the window last asked
     /// (track, device on the track's chain, parameter id), for its lanes to show them (#1205).
     pub(crate) touched: Vec<(suhina_model::TrackId, usize, u32)>,
+    /// The plug-in parameters a macro maps whose editor moves were sent back, while the plug-in
+    /// keeps reporting them: the value each reported and the macro's (`devices::macro_restores`).
+    pub(crate) macro_restored: Vec<(u64, u32, f64, f64)>,
     /// When the project was last backed up and where (`backup.rs`).
     pub(crate) backup: backup::SessionBackups,
     pub(crate) live: live_input::LiveInput,
@@ -539,6 +546,7 @@ impl Session {
             freezes: freeze::Freezes::default(),
             sync: player_sync::PlayerSync::default(),
             touched: Vec::new(),
+            macro_restored: Vec::new(),
             backup: backup::SessionBackups::default(),
             live: live_input::LiveInput::default(),
             sample_audition: None,
@@ -1720,7 +1728,7 @@ impl Session {
             && value.is_finite()
             && let Some(player) = self.sync.player.as_mut()
         {
-            return player.set_device_param(ParamEdit { track, device, param, value }).is_ok();
+            return player.set_device_param(ParamEdit { track, device, param, value, key: 0 }).is_ok();
         }
         false
     }
@@ -2623,6 +2631,8 @@ impl Session {
         self.keep_counter(&undone);
         self.history.redo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
+        // The step may map or unmap parameters: the moves sent back under the old mappings end.
+        self.macro_restored.clear();
         Ok(true)
     }
 
@@ -2637,6 +2647,7 @@ impl Session {
         self.keep_counter(&undone);
         self.history.undo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
+        self.macro_restored.clear();
         Ok(true)
     }
 

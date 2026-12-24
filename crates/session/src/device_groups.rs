@@ -103,7 +103,7 @@ pub(crate) fn position_path(
 }
 
 /// The group at the path `params.device` names.
-fn group_path(devices: &[Device], params: &Value) -> Result<Vec<usize>, CommandError> {
+pub(crate) fn group_path(devices: &[Device], params: &Value) -> Result<Vec<usize>, CommandError> {
     let path = device_path(devices, params, "device")?;
     if device_at(devices, &path).and_then(Device::as_group).is_none() {
         return Err("the device is not a device group".into());
@@ -637,7 +637,7 @@ pub(crate) fn duplicate(session: &mut Session, params: &Value) -> Result<Value, 
 }
 
 /// Runs `edit` on the group `params.device` names and its branch list.
-fn edit_group<T>(
+pub(crate) fn edit_group<T>(
     session: &mut Session,
     params: &Value,
     edit: impl FnOnce(&mut DeviceGroup) -> Result<T, CommandError>,
@@ -764,6 +764,70 @@ fn follow_pad_note(pad: &mut Branch, old: u8, new: u8) {
     follow_note_devices(&mut pad.devices, old, new);
 }
 
+/// Refuses a pad note change that would rewrite the `root` of a Sampler on `branch` while a
+/// macro maps it. `path` is the group's path on the track.
+fn refuse_mapped_pad_note(
+    devices: &[Device],
+    group_path: &[usize],
+    pad: usize,
+    branch: &Branch,
+    old: u8,
+    new: u8,
+) -> Result<(), CommandError> {
+    if old == new {
+        return Ok(());
+    }
+    fn check(channel_devices: &[Device], path: &[usize], devices: &[Device], old: u8) -> Result<(), CommandError> {
+        for (index, device) in devices.iter().enumerate() {
+            let mut at = path.to_vec();
+            at.push(index);
+            match &device.kind {
+                DeviceKind::Builtin(id) if id == "sampler" => {
+                    let changes = match device.params.iter().find(|p| p.id == "root") {
+                        Some(root) => root.value == f64::from(old),
+                        None => old == 60,
+                    };
+                    if changes {
+                        crate::macros::refuse_direct_write(channel_devices, &at, &["root"], "changing a pad's note")?;
+                    }
+                }
+                DeviceKind::Group(group) if !group.drum_kit => {
+                    for (b, branch) in group.branches.iter().enumerate() {
+                        let mut branch_path = at.clone();
+                        branch_path.push(b);
+                        check(channel_devices, &branch_path, &branch.devices, old)?;
+                    }
+                    for (r, ret) in group.returns.iter().enumerate() {
+                        let mut return_path = at.clone();
+                        return_path.push(MAX_DRUM_PADS + r);
+                        check(channel_devices, &return_path, &ret.devices, old)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    let mut prefix = group_path.to_vec();
+    prefix.push(pad);
+    check(devices, &prefix, &branch.devices, old)
+}
+
+/// Refuses loading a sample into the pad's Sampler while a macro maps one of the parameters the
+/// load rewrites.
+pub(crate) fn refuse_mapped_pad_sample(
+    devices: &[Device],
+    group_path: &[usize],
+    pad: usize,
+    branch: &Branch,
+) -> Result<(), CommandError> {
+    let slot = pad_instrument_index(branch);
+    let Some(device) = branch.devices.get(slot) else { return Ok(()) };
+    let mut path = group_path.to_vec();
+    path.extend([pad, slot]);
+    crate::devices::refuse_mapped_sample_load(devices, &path, device)
+}
+
 /// `pad.setNote {track, device, pad, key}`: the one note the pad plays. A Sampler on the pad
 /// follows the note when its root was the old one, so its sample keeps its pitch.
 pub(crate) fn pad_set_note(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -772,6 +836,15 @@ pub(crate) fn pad_set_note(session: &mut Session, params: &Value) -> Result<Valu
         return Err("key must be from 0 to 127".into());
     }
     let key = key as u8;
+    {
+        let channel = device_channel_read(session, params)?;
+        let path = group_path(&channel.devices, params)?;
+        let group =
+            device_at(&channel.devices, &path).and_then(Device::as_group).ok_or("the device is not a device group")?;
+        let index = pad_index(group, params)?;
+        let pad = group.branches.get(index).ok_or("the pad is missing")?;
+        refuse_mapped_pad_note(&channel.devices, &path, index, pad, pad.key_low, key)?;
+    }
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let pad = group.branches.get_mut(index).ok_or("the pad is missing")?;
@@ -847,8 +920,16 @@ pub(crate) fn pad_load_sample(session: &mut Session, params: &Value) -> Result<V
     let audio = crate::devices::decoded_sample(session, &path)?;
     let fallback = session.player().map_or(session.project().transport.tempo_bpm, |p| p.monitor().tempo_bpm());
     let track = track_or_main_id(&session.project, params)?;
-    let channel = device_channel_read(session, params)?;
-    let group_path = group_path(&channel.devices, params)?;
+    let group_path = {
+        let channel = device_channel_read(session, params)?;
+        let path = group_path(&channel.devices, params)?;
+        let group =
+            device_at(&channel.devices, &path).and_then(Device::as_group).ok_or("the device is not a device group")?;
+        let index = pad_index(group, params)?;
+        let pad = group.branches.get(index).ok_or("the pad is missing")?;
+        refuse_mapped_pad_sample(&channel.devices, &path, index, pad)?;
+        path
+    };
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let pad = group.branches.get_mut(index).ok_or("the pad is missing")?;
@@ -940,6 +1021,26 @@ fn retune_pad(pad: &mut Branch, old_key: u8, new_key: u8) {
 /// default note.
 pub(crate) fn pad_move(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let destination_key = Args::new(params).opt_bool("destinationKey")?.unwrap_or(false);
+    {
+        let channel = device_channel_read(session, params)?;
+        let path = group_path(&channel.devices, params)?;
+        let group =
+            device_at(&channel.devices, &path).and_then(Device::as_group).ok_or("the device is not a device group")?;
+        let index = pad_index(group, params)?;
+        let to = pad_destination(group, params)?;
+        if to != index {
+            let source = pad_source(group, index)?;
+            let destination = group.branches.get(to).ok_or("the pad is missing")?;
+            let retunes = match pad_place(destination, to) {
+                PadPlace::EmptyUntouched => destination_key,
+                PadPlace::Unused => true,
+                PadPlace::Configured => false,
+            };
+            if retunes {
+                refuse_mapped_pad_note(&channel.devices, &path, index, source, source.key_low, destination.key_low)?;
+            }
+        }
+    }
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let to = pad_destination(group, params)?;
@@ -973,6 +1074,26 @@ pub(crate) fn pad_move(session: &mut Session, params: &Value) -> Result<Value, C
 /// never overwritten.
 pub(crate) fn pad_copy(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let destination_key = Args::new(params).opt_bool("destinationKey")?.unwrap_or(false);
+    {
+        let channel = device_channel_read(session, params)?;
+        let path = group_path(&channel.devices, params)?;
+        let group =
+            device_at(&channel.devices, &path).and_then(Device::as_group).ok_or("the device is not a device group")?;
+        let index = pad_index(group, params)?;
+        let to = pad_destination(group, params)?;
+        if to != index {
+            let source = pad_source(group, index)?;
+            let destination = group.branches.get(to).ok_or("the pad is missing")?;
+            let retunes = match pad_place(destination, to) {
+                PadPlace::EmptyUntouched => destination_key,
+                PadPlace::Unused => true,
+                PadPlace::Configured => false,
+            };
+            if retunes {
+                refuse_mapped_pad_note(&channel.devices, &path, index, source, source.key_low, destination.key_low)?;
+            }
+        }
+    }
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let to = pad_destination(group, params)?;
@@ -1006,6 +1127,21 @@ pub(crate) fn pad_copy(session: &mut Session, params: &Value) -> Result<Value, C
 /// and sends, which apply to every layer; the source becomes an empty pad at its own index and
 /// default note.
 pub(crate) fn pad_layer(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    {
+        let channel = device_channel_read(session, params)?;
+        let path = group_path(&channel.devices, params)?;
+        let group =
+            device_at(&channel.devices, &path).and_then(Device::as_group).ok_or("the device is not a device group")?;
+        let index = pad_index(group, params)?;
+        let to = pad_destination(group, params)?;
+        if to != index {
+            let source = group.branches.get(index).ok_or("the pad is missing")?;
+            let destination = group.branches.get(to).ok_or("the pad is missing")?;
+            if !source.devices.is_empty() && !destination.devices.is_empty() {
+                refuse_mapped_pad_note(&channel.devices, &path, index, source, source.key_low, destination.key_low)?;
+            }
+        }
+    }
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let to = pad_destination(group, params)?;
@@ -1052,6 +1188,20 @@ pub(crate) fn pad_layer(session: &mut Session, params: &Value) -> Result<Value, 
 /// mute and solo, velocity ranges and choke groups in one undo step. Each pad keeps its slot's
 /// key range, and a Sampler root that followed its old note follows the destination's key.
 pub(crate) fn pad_swap(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    {
+        let channel = device_channel_read(session, params)?;
+        let path = group_path(&channel.devices, params)?;
+        let group =
+            device_at(&channel.devices, &path).and_then(Device::as_group).ok_or("the device is not a device group")?;
+        let index = pad_index(group, params)?;
+        let to = pad_destination(group, params)?;
+        if to != index {
+            let from = group.branches.get(index).ok_or("the pad is missing")?;
+            let into = group.branches.get(to).ok_or("the pad is missing")?;
+            refuse_mapped_pad_note(&channel.devices, &path, index, from, from.key_low, into.key_low)?;
+            refuse_mapped_pad_note(&channel.devices, &path, to, into, into.key_low, from.key_low)?;
+        }
+    }
     edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let to = pad_destination(group, params)?;
@@ -1267,6 +1417,7 @@ fn live_branch(
             device: suhina_engine::MIXER_BRANCH,
             param: suhina_engine::branch_param(group, branch, what),
             value: level,
+            key: 0,
         }];
     }
     value
@@ -1292,6 +1443,7 @@ fn live_pad_send(
             device: suhina_engine::MIXER_PAD_SEND,
             param: suhina_engine::pad_send_param(group, pad, return_index),
             value: amount,
+            key: 0,
         }];
     }
     value

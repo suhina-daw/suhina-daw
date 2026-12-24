@@ -933,7 +933,15 @@ impl GroupSlot {
                     plugin.params.set(id, value);
                 }
             }
-            Some(DeviceSlot::Group(_)) | None => {}
+            Some(DeviceSlot::Group(group)) => {
+                group.set_param(param, value);
+                if let (Some(slot), Some(&set)) =
+                    (run.values.get_mut(index).and_then(|values| values.get_mut(param)), group.values().get(param))
+                {
+                    *slot = set;
+                }
+            }
+            None => {}
         }
     }
 
