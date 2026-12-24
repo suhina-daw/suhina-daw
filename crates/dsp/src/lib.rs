@@ -20,8 +20,8 @@
 //! low-latency one (IIR half-band), first-order filters and shelves, a state-variable filter with
 //! every second-order response, delay lines with linear and cubic interpolation and a Schroeder
 //! allpass, a trim delay that moves smoothly while running, a windowed-sinc polyphase resampler and
-//! IR convolution (uniform-partitioned, `fft-convolver`) with its `Ir`, and a real-time
-//! physical-modeling bowed-violin engine (`violin`). Real-time safe, panic-free on any input.
+//! IR convolution (uniform-partitioned, `fft-convolver`) with its `Ir`. Real-time safe, panic-free
+//! on any input.
 
 pub mod analyser;
 pub mod band_dynamics;
@@ -51,7 +51,6 @@ pub mod svf;
 pub mod sync;
 pub mod synth_filter;
 pub mod trim_delay;
-pub mod violin;
 
 pub use analyser::Analyser;
 pub use band_dynamics::BandDynamics;

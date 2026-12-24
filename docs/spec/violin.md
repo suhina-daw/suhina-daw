@@ -6,6 +6,7 @@ status: current
 last_verified: 2026-12-23
 covers:
   - devices/violin/**
+  - crates/strings-core/**
 ---
 
 # Violin
@@ -17,13 +18,16 @@ torsion, a thermal stick-slip friction law for the bow, two-point finger pads fo
 string, and a body modal bank fitted to measured bridge mobility. The model produces the sound
 itself; it plays no samples and applies no audio effects. The post "A Playable Violin
 Simulation" (virtu.is, December 2026) and the papers it cites set the scope; the equations and
-parameters here are Suhina's own implementation from the public literature. It does not model
-hands, arms, collision or fingering kinematics.
+parameters here are Suhina's own implementation from the public literature. The shared physical
+engine lives in `crates/strings-core` (`profile`, `solver`, `friction`, `fingerboard`,
+`articulation`, `voice` and `engine`); `devices/violin` is the thin Violin wrapper supplying its
+profile, parameter mappings, panel and finish stage. The engine does not model hands, arms,
+collision or fingering kinematics.
 
 ## Instrument profiles
 
 All physical constants live in a serializable `InstrumentProfile`
-(`devices/violin/src/profile.rs`, `serde` JSON preset): equal-tempered tuning and key range,
+(`crates/strings-core/src/profile/mod.rs`, `serde` JSON preset; built-in presets in `profile/presets.rs`): equal-tempered tuning and key range,
 scale length, per-string open note, linear mass density, tension, derived characteristic
 impedance (`sqrt(mu * T)`), base T60, loss-pole reference, torsion ratios/decrease and
 sympathetic coupling, body modes (frequency, Q/damping, modal mobility residue), bridge
