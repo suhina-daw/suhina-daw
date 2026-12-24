@@ -712,6 +712,9 @@ fn a_selections_track_on_and_solo_buttons_take_the_whole_selection() {
 #[test]
 fn a_return_in_the_arrangement_has_a_tracks_controls_and_main_a_volume_bar_and_they_grow_upward() {
     let mut harness = arrangement_app();
+    let volume = harness.get_by_label("A Reverb volume").rect();
+    let pan = harness.get_by_label("A Reverb pan").rect();
+    assert!(volume.right() < pan.left() && volume.width() >= 40.0);
     harness.get_by_label("Expand A Reverb").click();
     harness.run();
     // A return's header is a track's: volume and pan, its on switch, its automation lanes.

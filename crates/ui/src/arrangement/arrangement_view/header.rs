@@ -547,10 +547,13 @@ pub(super) fn track_header(
     if lane.kind == ColumnKind::Return
         && parts.pan.is_none()
         && let Some(volume) = &mut parts.volume
-        && volume.width() >= 74.0
+        && volume.width() >= 60.0
     {
         let mut pan = *volume;
         pan.min.x = pan.right() - 28.0;
+        let extra = (74.0 - volume.width()).max(0.0).min((name.width() - 72.0).max(0.0));
+        name.max.x -= extra;
+        volume.min.x -= extra;
         volume.max.x = pan.left() - 3.0;
         parts.pan = Some(pan);
     }
