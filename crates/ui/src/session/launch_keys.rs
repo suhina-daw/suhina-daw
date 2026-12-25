@@ -7,10 +7,19 @@
 //! release, and both run the command the mouse would ([`suhina_session::mapped_command`]). A
 //! mapped key wins over a shortcut while the Launcher view is shown and no text field has the
 //! keyboard; the window decides that and calls [`LaunchKeys::handle`] only then.
+//!
+//! MIDI notes launch the same way (`docs/spec/clip-launching.md` › Launching from keys and
+//! notes): the live input takes the notes the project maps ([`mapped_notes`]) before they play,
+//! and [`LaunchKeys::handle_notes`] runs their presses and releases, in any view and whether or
+//! not the window has the keyboard. In the mapping mode it takes every note and maps the next
+//! one to the picked control.
 
 use egui::{Align2, Event, Key, Painter, Rect, StrokeKind};
 use serde_json::json;
+use std::collections::BTreeSet;
+
 use suhina_engine::model::{MappingSource, MappingTarget, Project};
+use suhina_session::MappedNote;
 
 use crate::kit::theme::{self, PAD};
 use crate::kit::widgets::{self, Action};
@@ -28,6 +37,21 @@ pub struct MapMode {
 pub struct LaunchKeys {
     pub mode: MapMode,
     held: Vec<MappingSource>,
+    /// The MIDI notes whose press ran a command, so only those run a release.
+    held_notes: Vec<MappingSource>,
+}
+
+/// The MIDI notes `project` maps, as (channel 1 to 16, note): what the live input takes
+/// instead of playing ([`suhina_session::LiveInput::set_mapped_notes`]).
+pub fn mapped_notes(project: &Project) -> BTreeSet<(u8, u8)> {
+    project
+        .controller_mappings
+        .iter()
+        .filter_map(|mapping| match mapping.source {
+            MappingSource::Note { channel, note } => Some((channel, note)),
+            MappingSource::Key(_) => None,
+        })
+        .collect()
 }
 
 /// One key event, as [`LaunchKeys::handle`] needs it.
@@ -106,6 +130,40 @@ impl LaunchKeys {
         }
     }
 
+    /// Handles the presses and releases of the MIDI notes the live input took, oldest first.
+    /// In the mapping mode a press maps the note to the picked control and launches nothing;
+    /// otherwise a press runs the mapped command and its release the release. A release runs
+    /// only for a note whose press ran here, so the note that was just learned, or one that
+    /// went down before its mapping existed, releases nothing.
+    pub fn handle_notes(&mut self, project: &Project, notes: &[MappedNote], actions: &mut Vec<Action>) {
+        for note in notes {
+            let Some(source) = MappingSource::note(note.channel, note.note) else { continue };
+            if !note.pressed {
+                let Some(at) = self.held_notes.iter().position(|s| *s == source) else { continue };
+                self.held_notes.remove(at);
+                if let Some((id, params)) = suhina_session::mapped_command(project, &source, false) {
+                    actions.push(Action::new(id, params));
+                }
+            } else if self.mode.on {
+                if let Some(target) = self.mode.selected {
+                    let params = json!({ "target": target_params(target), "source": source.name() });
+                    actions.push(Action::new("mapping.add", params));
+                }
+            } else if let Some((id, params)) = suhina_session::mapped_command(project, &source, true) {
+                actions.push(Action::new(id, params));
+                if !self.held_notes.contains(&source) {
+                    self.held_notes.push(source);
+                }
+            }
+        }
+    }
+
+    /// Forgets the notes held: the project they were pressed in is no longer the active one,
+    /// and it released them itself as it left.
+    pub fn forget_notes(&mut self) {
+        self.held_notes.clear();
+    }
+
     fn learn(&mut self, event: &KeyEvent, source: Option<MappingSource>, actions: &mut Vec<Action>) -> Outcome {
         if event.key == Key::Escape {
             self.toggle_mode();
@@ -175,109 +233,5 @@ pub fn overlay(painter: &Painter, rect: Rect, label: Option<&str>, picked: bool,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use suhina_engine::model::{
-        Clip, ContentId, ControllerMapping, LaunchMode, LaunchSettings, LauncherColumn, Scene, Slot, TrackId,
-    };
-
-    /// One column of one slot, its clip in `mode`, and Q mapped to it.
-    fn project(mode: LaunchMode) -> Project {
-        let mut project = Project::default();
-        let clip =
-            Clip { launch: LaunchSettings { mode, ..LaunchSettings::default() }, ..Clip::new(ContentId(1), 0.0, 1.0) };
-        project.launcher.scenes.push(Scene::default());
-        project
-            .launcher
-            .columns
-            .push(LauncherColumn { track: TrackId(1), slots: vec![Slot { clip: Some(clip), has_stop: true }] });
-        project.controller_mappings.push(ControllerMapping {
-            source: MappingSource::key("Q").unwrap(),
-            target: MappingTarget::Slot { track: TrackId(1), scene: 0 },
-        });
-        project
-    }
-
-    fn key(key: Key, pressed: bool) -> KeyEvent {
-        KeyEvent { key, pressed, repeat: false, modifiers: false }
-    }
-
-    fn ids(actions: &[Action]) -> Vec<&str> {
-        actions.iter().map(|a| a.id).collect()
-    }
-
-    #[test]
-    fn a_mapped_key_presses_and_releases_and_ignores_repeats() {
-        let project = project(LaunchMode::Gate);
-        let mut keys = LaunchKeys::default();
-        let mut actions = Vec::new();
-        assert_eq!(keys.handle(&project, &key(Key::Q, true), &mut actions), Outcome::Taken);
-        let repeat = KeyEvent { repeat: true, ..key(Key::Q, true) };
-        assert_eq!(keys.handle(&project, &repeat, &mut actions), Outcome::Taken);
-        assert_eq!(keys.handle(&project, &key(Key::Q, false), &mut actions), Outcome::Taken);
-        assert_eq!(ids(&actions), ["clip.launch", "clip.release"]);
-        assert_eq!(actions[0].params, json!({ "track": 1, "scene": 0 }));
-        // Unmapped keys and keys with a modifier are the shortcuts'.
-        assert_eq!(keys.handle(&project, &key(Key::W, true), &mut actions), Outcome::Pass);
-        let ctrl = KeyEvent { modifiers: true, ..key(Key::Q, true) };
-        assert_eq!(keys.handle(&project, &ctrl, &mut actions), Outcome::Pass);
-        assert_eq!(keys.handle(&project, &key(Key::W, false), &mut actions), Outcome::Pass);
-        assert_eq!(actions.len(), 2);
-    }
-
-    #[test]
-    fn a_held_key_is_released_when_the_window_loses_the_keyboard() {
-        let project = project(LaunchMode::Gate);
-        let mut keys = LaunchKeys::default();
-        let mut actions = Vec::new();
-        keys.handle(&project, &key(Key::Q, true), &mut actions);
-        keys.release_all(&project, &mut actions);
-        assert_eq!(ids(&actions), ["clip.launch", "clip.release"]);
-        // The key up that comes later finds nothing held.
-        assert_eq!(keys.handle(&project, &key(Key::Q, false), &mut actions), Outcome::Pass);
-        assert_eq!(actions.len(), 2);
-        // A trigger clip has no release to send.
-        let project = super::tests::project(LaunchMode::Trigger);
-        keys.handle(&project, &key(Key::Q, true), &mut actions);
-        keys.release_all(&project, &mut actions);
-        assert_eq!(ids(&actions), ["clip.launch", "clip.release", "clip.launch"]);
-    }
-
-    #[test]
-    fn the_mapping_mode_maps_the_next_key_to_the_picked_control() {
-        let project = project(LaunchMode::Trigger);
-        let mut keys = LaunchKeys::default();
-        let mut actions = Vec::new();
-        keys.toggle_mode();
-        // Nothing picked: keys go on to the shortcuts, and a mapped key does not launch.
-        assert_eq!(keys.handle(&project, &key(Key::W, true), &mut actions), Outcome::Pass);
-        assert_eq!(keys.handle(&project, &key(Key::Q, true), &mut actions), Outcome::Pass);
-        assert!(actions.is_empty());
-        keys.pick(MappingTarget::Scene { scene: 0 });
-        assert_eq!(keys.handle(&project, &key(Key::W, true), &mut actions), Outcome::Taken);
-        assert_eq!(keys.handle(&project, &key(Key::Delete, true), &mut actions), Outcome::Taken);
-        assert_eq!(ids(&actions), ["mapping.add", "mapping.remove"]);
-        let target = json!({ "command": "scene.launch", "scene": 0 });
-        assert_eq!(actions[0].params, json!({ "target": target, "source": "key:W" }));
-        assert_eq!(actions[1].params, json!({ "target": target }));
-        // Picking it again drops it; Escape leaves the mode.
-        keys.pick(MappingTarget::Scene { scene: 0 });
-        assert_eq!(keys.mode.selected, None);
-        keys.pick(MappingTarget::Stop { track: TrackId(1) });
-        assert_eq!(keys.handle(&project, &key(Key::Escape, true), &mut actions), Outcome::Taken);
-        assert_eq!(keys.mode, MapMode::default());
-    }
-
-    #[test]
-    fn targets_give_the_commands_their_parameters() {
-        assert_eq!(
-            target_params(MappingTarget::Slot { track: TrackId(3), scene: 1 }),
-            json!({ "command": "clip.launch", "track": 3, "scene": 1 })
-        );
-        assert_eq!(target_params(MappingTarget::Scene { scene: 2 }), json!({ "command": "scene.launch", "scene": 2 }));
-        assert_eq!(
-            target_params(MappingTarget::Stop { track: TrackId(3) }),
-            json!({ "command": "track.stop", "track": 3 })
-        );
-    }
-}
+#[path = "launch_keys_tests.rs"]
+mod tests;

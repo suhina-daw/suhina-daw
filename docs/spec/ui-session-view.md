@@ -320,7 +320,7 @@ time; a further action is refused rather than silently lost.
 
 ### Launch keys
 
-**Suhina:** a computer key can launch a slot, a scene or a track's stop button
+**Suhina:** a computer key or a MIDI note can launch a slot, a scene or a track's stop button
 ([clip launching](clip-launching.md#launching-from-keys-and-notes)), kept as one of the
 project's controller mappings. This mode is the controller mappings' mapping mode
 ([MIDI mapping › Mapping mode](midi-mapping.md#mapping-mode)), which grows to knobs and faders
@@ -337,6 +337,14 @@ when controllers are built; keys keep working as below.
   Delete or Backspace removes the picked control's keys (`mapping.remove`). Escape, Ctrl+M
   or **Map** again leaves the mode; so does showing the Arrangement view. With nothing picked,
   keys do what they always do.
+- **Mapping a MIDI note.** With a control picked, the next note on from any MIDI input port is
+  mapped to it the same way, and shows as `Note 36`, or `Ch 10 Note 36` off channel 1. While
+  the mode is on, notes from the input ports map or do nothing: they do not play the armed
+  tracks and a mapped pad does not launch.
+- **Playing from pads.** Outside the mapping mode a mapped note on is the press and its note
+  off the release, in either view and whether or not the window has the keyboard; the note
+  does not play the armed tracks
+  ([clip launching](clip-launching.md#launching-from-keys-and-notes) point 5).
 - **Playing.** Outside the mapping mode a mapped key going down is the press (`clip.launch`,
   `scene.launch`, `track.stop`) and going up the release (`clip.release`, for a clip in gate or
   repeat mode). Holding a key down does not press it again.

@@ -1795,6 +1795,13 @@ fn shown_scene(scene: &serde_json::Value) -> String {
     scene.as_u64().map_or_else(|| scene.to_string(), |n| n.saturating_add(1).to_string())
 }
 
+/// A mapping command's source as the window shows it on a mapped control: "Q", "Note 36",
+/// "Ch 10 Note 36"; a source that does not parse is shown as it was given.
+fn mapping_source(source: &str) -> String {
+    suhina_engine::model::MappingSource::from_name(source)
+        .map_or_else(|| source.trim_start_matches("key:").to_string(), |s| s.label())
+}
+
 /// A mapping command's target in words: "track 2 scene 1", "scene 3", "the stop button of track 2".
 pub(super) fn mapping_target(p: &serde_json::Value) -> String {
     let t = &p["target"];
@@ -1823,14 +1830,12 @@ pub(super) fn describe(action: &Action, track_name: &dyn Fn(&serde_json::Value) 
         }
         "track.stop" => format!("Stopping track {}", p["track"]),
         "launcher.stopAll" => "Stopping all clips".into(),
-        "mapping.add" => format!(
-            "Mapped {} to {}",
-            p["source"].as_str().unwrap_or_default().trim_start_matches("key:"),
-            mapping_target(p)
-        ),
+        "mapping.add" => {
+            format!("Mapped {} to {}", mapping_source(p["source"].as_str().unwrap_or_default()), mapping_target(p))
+        }
         "mapping.remove" => match (p.get("target"), p["source"].as_str(), p["index"].as_u64()) {
             (Some(_), ..) => format!("Removed the keys of {}", mapping_target(p)),
-            (None, Some(source), _) => format!("Removed the mapping of {}", source.trim_start_matches("key:")),
+            (None, Some(source), _) => format!("Removed the mapping of {}", mapping_source(source)),
             (None, None, Some(index)) => format!("Removed mapping {index}"),
             _ => "Removed a mapping".into(),
         },

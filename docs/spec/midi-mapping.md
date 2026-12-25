@@ -14,6 +14,8 @@ last_verified: 2026-12-16
 - **Status:** planned. Built so far: the project's `controller_mappings` with launch keys as
   its first targets, `mapping.add`, `mapping.remove` and `mapping.list` for them, and the
   **Map** button ([#1162](https://github.com/suhina-daw/suhina-daw/issues/1162), *Launch keys*);
+  MIDI notes as sources of those targets, taken from the live input and learned in the mapping
+  mode ([#1946](https://github.com/suhina-daw/suhina-daw/issues/1946));
   and the surface-program router of [Surface programs](#surface-programs-later) — a running
   program's claimed ports open raw for it, its send-backs are written out, and its commands,
   reads and subscriptions are serviced
@@ -262,13 +264,16 @@ this list, the first built
   targets below the new row down one, `scene.delete` moves those below it up one and removes the
   mappings on the deleted scene (undo brings them back). A project keeps at most 1024 mappings,
   and a file with more is refused.
-- A source names neither a `port` nor a `profile` yet: those come with controllers.
+- A source names neither a `port` nor a `profile` yet: those come with controllers. A `note`
+  source is heard from every input port, and what *Conflicts* says of a claimed control holds
+  for it: the note launches and does not play
+  ([clip launching](clip-launching.md#launching-from-keys-and-notes) point 5).
 
 ## Mapping mode
 
 - **Turning it on**: the **Map** button at the right of the title bar, or Ctrl+M
   (`view.mappingMode`). It is the launch keys' mode, grown to every mappable control; today it
-  marks slots, scenes and stop buttons and learns keys
+  marks slots, scenes and stop buttons and learns keys and MIDI notes
   ([Launcher view › Launch keys](ui-session-view.md#launch-keys)). The button stays lit while the mode is on; Escape or Ctrl+M again leaves.
 - **What it shows**: every control in the window that has a mappable target (a fader, pan knob,
   mute, solo and arm button, a device's knobs, a clip slot, a scene's launch button, the play and

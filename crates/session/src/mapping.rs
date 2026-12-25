@@ -11,7 +11,7 @@ use suhina_model::{ControllerMapping, MappingSource, MappingTarget, Project};
 
 use crate::commands::Args;
 use crate::commands::{column_index, scene_id, scene_index, track_id};
-use crate::{CommandError, Session};
+use crate::{CommandError, MappedNote, Session};
 
 pub use suhina_model::MAX_MAPPINGS;
 
@@ -49,6 +49,32 @@ fn target(p: &Project, params: &Value) -> Result<MappingTarget, CommandError> {
     let track = if takes.contains(&"track") { Some(track(t)?) } else { None };
     let scene = if takes.contains(&"scene") { Some(scene_index(p, t)?) } else { None };
     MappingTarget::from_command(command, track, scene).ok_or_else(|| format!("target: {command} is incomplete").into())
+}
+
+/// The commands the presses and releases of taken MIDI notes run in `project`, in order: each
+/// note's [`mapped_command`]. A note that is not mapped, or whose target is gone, runs nothing.
+pub fn mapped_note_commands(project: &Project, notes: &[MappedNote]) -> Vec<(&'static str, Value)> {
+    notes
+        .iter()
+        .filter_map(|note| {
+            let source = MappingSource::note(note.channel, note.note)?;
+            mapped_command(project, &source, note.pressed)
+        })
+        .collect()
+}
+
+impl Session {
+    /// Runs what the presses and releases of taken MIDI notes stand for in this project. A
+    /// command that fails (its slot was emptied meanwhile) is passed over, like a click there.
+    pub(crate) fn run_mapped_notes(&mut self, notes: &[MappedNote]) {
+        for note in notes {
+            let command = MappingSource::note(note.channel, note.note)
+                .and_then(|source| mapped_command(self.project(), &source, note.pressed));
+            if let Some((id, params)) = command {
+                let _ = self.execute(id, &params);
+            }
+        }
+    }
 }
 
 /// Whether `target` still points at something in `p`: its track has slots, its scene exists.

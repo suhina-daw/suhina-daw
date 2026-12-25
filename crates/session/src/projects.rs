@@ -1609,8 +1609,12 @@ impl Projects {
     }
 
     fn suspend_active(&mut self) -> Result<(), CommandError> {
+        // The pads held on mapped notes are let go in the project they were pressed in, so a
+        // gate clip does not play on behind another tab.
+        let mapped = self.devices.midi.input.hand_off_mapped();
         let sender = self.devices.midi.input.disconnect();
         if let Some(previous) = self.tabs.active.and_then(|a| self.get_mut(a)) {
+            previous.run_mapped_notes(&mapped);
             if let Some(player) = previous.sync.player.as_mut()
                 && let Some(sender) = sender
             {

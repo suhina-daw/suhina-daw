@@ -110,7 +110,7 @@ fn the_mapping_mode_maps_a_key_that_then_launches_the_slot() {
     let (mut harness, _renderer) = window();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
     harness.run();
-    assert!(status(&harness).contains("Mapping keys"), "{}", status(&harness));
+    assert!(status(&harness).contains("Mapping:"), "{}", status(&harness));
 
     // In the mapping mode a click picks the slot and launches nothing.
     harness.get_by_label("Map a key to Drums scene 1").click();
@@ -130,6 +130,45 @@ fn the_mapping_mode_maps_a_key_that_then_launches_the_slot() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();
     assert!(mappings(&harness).is_empty());
+}
+
+/// Plays `key` on channel 10 of a pad controller's input port, down or up, and draws a frame.
+fn pad(harness: &mut Harness<'static, App>, key: u8, down: bool) {
+    let source = suhina_engine::LiveSource { port: suhina_engine::port_id("Pads"), channel: 9 };
+    let event = if down {
+        suhina_engine::LiveEvent::NoteOn { key, velocity: 0.8 }
+    } else {
+        suhina_engine::LiveEvent::NoteOff { key }
+    };
+    harness.state().projects().live_input().send_from(source, event);
+    harness.run();
+}
+
+#[test]
+fn the_mapping_mode_maps_a_pad_that_then_launches_the_slot() {
+    let (mut harness, _renderer) = window();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    harness.run();
+    harness.get_by_label("Map a key to Drums scene 1").click();
+    harness.run();
+    pad(&mut harness, 36, true);
+    pad(&mut harness, 36, false);
+    let slot = MappingTarget::Slot { track: TrackId(1), scene: 0 };
+    assert_eq!(mappings(&harness), [(MappingSource::note(10, 36).unwrap(), slot)]);
+    assert_eq!(status(&harness), "Mapped Ch 10 Note 36 to track 1 scene 1");
+    assert_eq!(harness.state().projects().live_input().held_mapped_notes(), 0);
+
+    // Out of the mode the pad launches the slot, in the Arrangement view too.
+    press(&mut harness, Key::Escape);
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    pad(&mut harness, 36, true);
+    assert_eq!(status(&harness), "Launched scene 1 on Drums");
+    assert_eq!(harness.state().projects().live_input().held_mapped_notes(), 1, "the pad is the mapping's");
+    pad(&mut harness, 36, false);
+    // A pad nothing maps is not taken: it plays the armed tracks as before.
+    pad(&mut harness, 37, true);
+    assert_eq!(harness.state().projects().live_input().held_mapped_notes(), 0);
 }
 
 #[test]

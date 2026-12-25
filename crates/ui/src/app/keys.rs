@@ -61,6 +61,37 @@ impl App {
         }
     }
 
+    /// MIDI notes mapped to slots, scenes and stop buttons (`docs/spec/clip-launching.md` ›
+    /// Launching from keys and notes): tells the live input which notes the active project maps,
+    /// every note while the mapping mode is on, and runs the presses and releases it took since
+    /// the last frame. Unlike mapped keys, pads launch in any view and without the keyboard.
+    pub(super) fn launch_notes(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let live = self.projects.live_input();
+        let keys = &mut self.view.launch_keys;
+        if !self.launch_notes_wake {
+            // A note arrives on the MIDI driver's thread without an egui event: it asks for
+            // the frame that runs it, so a launch does not wait for an idle window to repaint.
+            let ctx = ctx.clone();
+            live.set_mapped_waker(Some(std::sync::Arc::new(move || ctx.request_repaint())));
+            self.launch_notes_wake = true;
+        }
+        let active = self.projects.active();
+        if self.launch_notes_project != active {
+            // The project that left released its held pads itself (`Projects` hands them off).
+            self.launch_notes_project = active;
+            keys.forget_notes();
+        }
+        let Some(project) = active.and_then(|id| self.projects.get(id)).map(Session::project) else {
+            live.set_mapped_notes(Default::default(), false);
+            return;
+        };
+        live.set_mapped_notes(crate::session::launch_keys::mapped_notes(project), keys.mode.on);
+        let notes = live.drain_mapped();
+        if !notes.is_empty() {
+            keys.handle_notes(project, &notes, actions);
+        }
+    }
+
     /// Turns the mapping mode on (showing the Launcher view) or off.
     pub(super) fn toggle_mapping_mode(&mut self) {
         let keys = &mut self.view.launch_keys;
@@ -69,11 +100,11 @@ impl App {
             self.shown = View::Session;
             self.close_large_map();
             self.status = Status::Hint(
-                "Mapping keys: click a slot, a scene or a stop button, then press a key. Delete removes, Escape leaves"
+                "Mapping: click a slot, a scene or a stop button, then press a key or a pad. Delete removes, Escape leaves"
                     .into(),
             );
         } else {
-            self.status = Status::Hint("Mapping keys off".into());
+            self.status = Status::Hint("Mapping off".into());
         }
     }
 
