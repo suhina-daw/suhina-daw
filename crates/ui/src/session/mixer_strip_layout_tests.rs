@@ -34,7 +34,7 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
     let height = rect.height();
     let rack = height >= RACK_AT;
     let (name_height, output_height) = if rack { (TALL_NAME, TALL_OUTPUT) } else { (NAME, OUTPUT) };
-    let device_row = if rack { TALL_DEVICE_ROW } else { DEVICE_ROW };
+    let least_list = if rack { 40.0 } else { DEVICE_ROW };
     let footer = if !rack && height >= SENDS_AT { SEND_HEIGHT + SEND_GAP } else { 0.0 };
     let toggle_bottom = inner.bottom() - footer - if height >= NAME_AT { name_height + UNDER_NAME - PAD } else { 0.0 };
     let toggles = Rect::from_min_max(
@@ -109,7 +109,7 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
     let fader = if height >= DEVICES_AT {
         let room = rest;
         let fader = if shared.fader > 0.0 {
-            shared.fader.clamp(LEAST_FADER, (room - device_row - UNDER_DEVICES).max(LEAST_FADER))
+            shared.fader.clamp(LEAST_FADER, (room - least_list - UNDER_DEVICES).max(LEAST_FADER))
         } else {
             let least = if rack {
                 // A heading and three rows, growing to four over a fader of 180 to 200 points.
@@ -120,7 +120,7 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
             (room - least - UNDER_DEVICES).clamp(LEAST_FADER, TALLEST_FADER_WITH_DEVICES)
         };
         let list = room - fader - UNDER_DEVICES;
-        if list >= device_row {
+        if list >= least_list {
             parts.devices = Some(row(top, list));
             top += list;
             if rack {

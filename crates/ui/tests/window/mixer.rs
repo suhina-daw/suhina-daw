@@ -1093,3 +1093,88 @@ fn the_crossfader_s_button_shows_only_a_side_or_under_the_pointer() {
     harness.run_steps(8);
     assert_eq!(words(&harness, "Drums crossfade: A"), ["A"]);
 }
+
+/// Drags the volume `label` by `points` up in steps of one, with `modifiers`, and lets go; what it
+/// was at after each step, and at the end.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn drag_volume_up(harness: &mut Harness<'static, App>, label: &str, points: i32, modifiers: Modifiers) -> Vec<f64> {
+    let db = |harness: &Harness<'static, App>| {
+        20.0 * harness.state().session().unwrap().project().channels[0].volume.log10()
+    };
+    let at = harness.get_by_label(label).rect().center();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.drag_at(at);
+    harness.run_steps(2);
+    let mut seen = Vec::new();
+    for step in 1..=points.abs() {
+        harness.hover_at(at - egui::vec2(0.0, (step * points.signum()) as f32));
+        harness.run_steps(2);
+        seen.push(db(harness));
+    }
+    harness.drop_at(at - egui::vec2(0.0, points as f32));
+    harness.run_steps(4);
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    seen.push(db(harness));
+    seen
+}
+
+/// The window in the Launcher or the Arrangement view, Drums at `db` and the default volume `default`.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn at_volume(arrangement: bool, db: f64, default: i16) -> Harness<'static, App> {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.volume_default = default;
+    app.set_settings(&egui::Context::default(), settings.clone());
+    let mut harness = window_with_step(app, 1.0 / 60.0);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().set_settings(&ctx, settings);
+    if arrangement {
+        harness.get_by_label("Arrangement view").click();
+        harness.run();
+    }
+    let params = serde_json::json!({ "tracks": ["Drums"], "db": db });
+    harness.state_mut().projects_mut().execute("track.setVolume", &params).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run_steps(30);
+    harness
+}
+
+/// A dragged volume stops at the default level on its way and comes loose as the drag goes on, on
+/// a strip's fader and on a header's bar; with Shift it does not stop.
+#[test]
+fn a_dragged_volume_stops_at_the_default_level_and_comes_loose() {
+    for (arrangement, default) in [(false, 0), (true, 0), (false, -60), (true, -60)] {
+        let stop = f64::from(default) / 10.0;
+        let mut harness = at_volume(arrangement, stop - 3.0, default);
+        let seen = drag_volume_up(&mut harness, "Drums volume", 30, Modifiers::NONE);
+        // A point is a quarter of a dB on a bar, and more than one on so short a fader.
+        let stopped = seen.iter().filter(|db| (**db - stop).abs() < 1e-9).count();
+        assert!(stopped >= if arrangement { 6 } else { 1 }, "{arrangement} {stop}: {seen:?}");
+        assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]), "never back: {seen:?}");
+        assert!(*seen.last().unwrap() > stop + 1.0, "it comes loose: {seen:?}");
+    }
+    let mut harness = at_volume(true, -0.5, 0);
+    let seen = drag_volume_up(&mut harness, "Drums volume", 30, Modifiers::SHIFT);
+    assert!(seen.iter().any(|db| db.abs() > 1e-6 && db.abs() < 0.45), "Shift passes it by: {seen:?}");
+}
+
+/// Let go at the stop, the volume is the default level to the last digit; a double-click puts it
+/// there from anywhere.
+#[test]
+fn a_volume_let_go_at_the_stop_or_double_clicked_is_the_default_level() {
+    for (arrangement, default) in [(false, 0), (true, 0), (true, -60)] {
+        let stop = f64::from(default) / 10.0;
+        let mut harness = at_volume(arrangement, stop - 3.0, default);
+        let seen = drag_volume_up(&mut harness, "Drums volume", 30, Modifiers::NONE);
+        let steps = seen.iter().position(|db| (*db - stop).abs() < 1e-9).expect("a stop") as i32 + 1;
+        let mut harness = at_volume(arrangement, stop - 3.0, default);
+        let seen = drag_volume_up(&mut harness, "Drums volume", steps, Modifiers::NONE);
+        assert!((seen.last().unwrap() - stop).abs() < 1e-9, "{seen:?}");
+        let mut harness = at_volume(arrangement, -20.0, default);
+        let at = harness.get_by_label("Drums volume").rect().center();
+        double_click_at(&mut harness, at);
+        harness.run_steps(8);
+        let db = 20.0 * harness.state().session().unwrap().project().channels[0].volume.log10();
+        assert!((db - stop).abs() < 1e-9, "a double-click: {db}");
+    }
+}

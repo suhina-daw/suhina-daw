@@ -649,18 +649,19 @@ fn every_pack_file_is_named_for_its_device_and_reads() {
 #[test]
 fn the_amp_modelers_artwork_is_embedded_from_its_files() {
     // The panel's images ride beside its panel.json as files and land in its compact canvas's
-    // assets as the layout loads, a dark and a light head and one knob face for both; its knobs
-    // name that image as their face.
+    // assets as the layout loads, a dark and a light head.
     let panel = panel("nam-amp-modeler").unwrap();
     let canvas = panel.ui.as_ref().expect("the amp has a canvas");
     let ids: Vec<&str> = canvas.assets.iter().map(|asset| asset.id.as_str()).collect();
-    assert_eq!(ids, ["background-dark", "background-light", "knob"]);
-    for artwork in &canvas.assets[..2] {
+    assert_eq!(ids, ["background-dark", "background-light"]);
+    for artwork in &canvas.assets {
         assert_eq!(artwork.dimensions().unwrap(), [1284, 504], "three times the canvas");
     }
-    let face = |c: &&suhina_device_sdk::ui::CustomControl| matches!(&c.widget, Some(suhina_device_sdk::ui::Widget::Dial { image: Some(id), .. }) if id == "knob");
-    // Each knob once, the same face on either head.
-    assert_eq!(canvas.controls.iter().filter(face).count(), 6, "every knob draws the device's face");
+    // The knobs are the ones every device has, so a theme's knob artwork reaches them.
+    let knob = |c: &&suhina_device_sdk::ui::CustomControl| {
+        matches!(&c.widget, Some(suhina_device_sdk::ui::Widget::Dial { image: None, .. }))
+    };
+    assert_eq!(canvas.controls.iter().filter(knob).count(), 6);
     // Its toggles are the canvas's buttons, so a theme's button artwork and rules reach them
     // (#1500): drawn in their own colors they took none of it.
     for (id, label) in [("eq", "EQ"), ("hq", "HQ"), ("mono", "Mono")] {
@@ -679,18 +680,21 @@ fn the_amp_modelers_artwork_is_embedded_from_its_files() {
 }
 
 /// The Cab Loader's panel carries the cabinet in the Amp Modeler's look: its images ride beside
-/// its panel.json and land in the compact canvas, and its knobs name the shared knob face.
+/// its panel.json and land in the compact canvas.
 #[test]
 fn the_cab_loaders_artwork_is_embedded_from_its_files() {
     let panel = panel("nam-cab-loader").unwrap();
     let canvas = panel.ui.as_ref().expect("the cab loader has a canvas");
     let ids: Vec<&str> = canvas.assets.iter().map(|asset| asset.id.as_str()).collect();
-    assert_eq!(ids, ["background-dark", "background-light", "knob"]);
-    for artwork in &canvas.assets[..2] {
+    assert_eq!(ids, ["background-dark", "background-light"]);
+    for artwork in &canvas.assets {
         assert_eq!(artwork.dimensions().unwrap(), [1284, 504], "three times the canvas");
     }
-    let face = |c: &&suhina_device_sdk::ui::CustomControl| matches!(&c.widget, Some(suhina_device_sdk::ui::Widget::Dial { image: Some(id), .. }) if id == "knob");
-    assert_eq!(canvas.controls.iter().filter(face).count(), 5, "every knob draws the device's face");
+    // The knobs are the ones every device has, so a theme's knob artwork reaches them.
+    let knob = |c: &&suhina_device_sdk::ui::CustomControl| {
+        matches!(&c.widget, Some(suhina_device_sdk::ui::Widget::Dial { image: None, .. }))
+    };
+    assert_eq!(canvas.controls.iter().filter(knob).count(), 5);
     for (id, label) in [("phase", "Phase"), ("hp", "HP")] {
         let toggle = canvas.controls.iter().find(|c| c.id == id).expect("the toggle");
         assert!(

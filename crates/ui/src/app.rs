@@ -1975,6 +1975,7 @@ impl App {
         self.projects.set_implicit_tones(settings.implicit_tones);
         motion::set_enabled(ctx, settings.animations);
         crate::kit::widgets::set_drag_hides_pointer(ctx, settings.drag_hides_pointer);
+        crate::kit::widgets::set_volume_default(ctx, f64::from(settings.view.volume_default) / 10.0);
         self.arrangement.headers_left = headers_left(settings.track_headers);
         self.arrangement.returns_hidden = settings.view.returns_hidden;
         self.arrangement.buses_hidden = settings.view.buses_hidden;

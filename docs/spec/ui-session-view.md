@@ -453,7 +453,9 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   list shows, to the list after the fader is tall enough. Every strip reserves the same 26 px footer below the toggles when sends are shown, keeping faders and toggles aligned across tracks, returns and Main.
 - **The fader** is dragged up or down (Shift for finer), and the wheel over it moves it a dB at
   a time; every frame of a drag is heard, and the drag is one undo step (`track.setVolume` with
-  `tracks` and a `gesture`). A double-click sets it back to 0 dB, as the Arrangement headers do.
+  `tracks` and a `gesture`). It stops at the default
+  volume on its way, and a double-click sets it there, as on the Arrangement headers
+  ([default volume](arrangement-editing.md)).
 - **The crossfader** sits in Main's toggle row beside the metronome: a horizontal A–B bar,
   dragged, wheeled or double-clicked back to center (`mixer.setCrossfader`, one gesture). Each
   track, group and return strip has an **A/B/off** button at the right of its pan row, shown while

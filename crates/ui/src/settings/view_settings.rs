@@ -9,6 +9,9 @@
 /// (the view clamps it further to the space it has).
 pub const MIXER_HEIGHTS: (u32, u32, u32) = (46, 166, 2000);
 
+/// The least and the most the default volume may be, in dB.
+pub const VOLUME_DEFAULT_RANGE: (f64, f64) = (-24.0, 6.0);
+
 /// How Arrangement waveforms and note previews choose their ink, independently of clip names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WaveformColor {
@@ -251,6 +254,8 @@ pub struct ViewSettings {
     /// The strips' fader height the divider under their device lists sets, in points; 0 is
     /// automatic.
     pub strip_fader: u32,
+    /// The level a dragged volume stops at and a double-click puts it to, in tenths of a dB.
+    pub volume_default: i16,
     /// The mixer strips show their I/O sections (the I/O button over Main's strip).
     pub mixer_io: bool,
     /// The mixer's height from before the I/O button grew it, to go back to when the I/O
@@ -413,6 +418,7 @@ impl Default for ViewSettings {
             send_panel: true,
             mixer_height: MIXER_HEIGHTS.1,
             strip_fader: 0,
+            volume_default: 0,
             mixer_io: false,
             mixer_io_restore: 0,
             arrangement_mixer: false,
@@ -529,6 +535,7 @@ waveform_custom_color = {}
 audio_clip_color_strength = {}
 track_header_color_strength = {}
 arrangement_sends = {}
+default_volume = {:.1}
 ",
                 self.waveform.mode.name(),
                 if self.audio_editor_theme_waveform { "theme" } else { "track" },
@@ -537,6 +544,7 @@ arrangement_sends = {}
                 self.audio_color_strength,
                 self.header_color_strength,
                 if self.send_panel { "panel" } else { "inline" },
+                f64::from(self.volume_default) / 10.0,
             )
             + &format!(
                 "automation_color = {}
@@ -676,6 +684,13 @@ selection_custom_color = {}
             ("session_mixer_height", height) => match height.parse::<u32>() {
                 Ok(height) => self.mixer_height = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
                 Err(_) => return false,
+            },
+            ("default_volume", db) => match db.parse::<f64>() {
+                Ok(db) if db.is_finite() => {
+                    let (low, high) = VOLUME_DEFAULT_RANGE;
+                    self.volume_default = (db.clamp(low, high) * 10.0).round() as i16;
+                }
+                _ => return false,
             },
             ("session_strip_fader", fader) => match fader.parse::<u32>() {
                 Ok(fader) => self.strip_fader = fader.min(MIXER_HEIGHTS.2),

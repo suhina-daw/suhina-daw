@@ -946,6 +946,14 @@ pub(crate) static ROWS: &[Entry] = &[
         },
     ),
     row(
+        Page::Session,
+        "Mixer",
+        "Default volume",
+        "The level a fader stops at when you drag it near, and a double-click puts it to",
+        &["default_volume"],
+        |cx, r| cx.volume_default(r),
+    ),
+    row(
         Page::ClipEditor,
         "Audio editor",
         "Audio editor waveform color",

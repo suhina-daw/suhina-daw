@@ -2322,11 +2322,11 @@
       ],
       "sourceFingerprint": "bae7be713b7770ef9aeed6aa33d2a2dc755fe5303769e4b54d9aff5c98ef1a61",
       "helpStatus": "reviewed",
-      "description": "Volume sets a track’s level and pan sets its left/right balance. This changes how their controls are drawn, including the Arrangement track headers, without changing the values or sound. Both styles support dragging.\n\nUse Ctrl plus the mouse wheel over a value to adjust it instead of scrolling; Ctrl is Cmd on macOS and adding Shift makes the adjustment finer. In the Launcher, Knob changes pan and compact-volume controls; the tall channel fader remains a fader. A narrow themed pan control shows the dial alone, while a wider control retains the value beside it.\n\nA theme can override pan presentation through pan { appearance: knob; } or field. Native or no override preserves this preference.",
+      "description": "Volume sets a track’s level and pan sets its left/right balance. This changes how their controls are drawn, including the Arrangement track headers, without changing the values or sound. Both styles support dragging.\n\nUse Ctrl plus the mouse wheel over a value to adjust it instead of scrolling; Ctrl is Cmd on macOS and adding Shift makes the adjustment finer. In the mixer, Knob changes pan and compact-volume controls; the tall channel fader remains a fader, and a tall strip shows its pan as a knob with either style. A narrow themed pan control shows the dial alone, while a wider control retains the value beside it.\n\nA theme can override pan presentation through pan { appearance: knob; } or field. Native or no override preserves this preference.",
       "options": [
         {
           "name": "Field",
-          "description": "Show volume as a bar field and pan as a centered field. This is the default."
+          "description": "Show volume as a bar field and pan as a field filled from its middle. This is the default."
         },
         {
           "name": "Knob",
@@ -2334,6 +2334,22 @@
         }
       ],
       "whenToChange": "Choose Knob if a rotary indicator is easier for you to read, or Field for compact level and balance bars.",
+      "workInProgress": false
+    },
+    {
+      "id": "Session/Mixer/default_volume",
+      "page": "Session",
+      "section": "Mixer",
+      "name": "Default volume",
+      "note": "Set the level faders stop at and return to.",
+      "keys": [
+        "default_volume"
+      ],
+      "sourceFingerprint": "e5073624d238c133d4f5a2e8098f67c25d2c83b856de741addad0ad23e18cbbc",
+      "helpStatus": "reviewed",
+      "description": "A slider from -24.0 to +6.0 dB in steps of 0.5; the default is 0.0 dB. A track's or Main's volume stops at this level when you drag it near, in the mixer and in the Arrangement headers, and comes loose as you go on dragging. Hold Shift while dragging to adjust finely without the stop. A double-click on a volume sets it to this level.\n\nChanging the setting moves no fader, and new tracks still start at 0 dB.",
+      "options": [],
+      "whenToChange": "Set it to the level you mix from, such as -6 dB, if you keep your tracks below 0 dB.",
       "workInProgress": false
     },
     {

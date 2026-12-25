@@ -1186,7 +1186,15 @@ volume and the Launcher mixer's values; a strip's device list scrolls with the w
 drawn: **Field** (default), the bar and the centre bar this view has always had, or **Knob**, a
 small knob with its value beside it, as the Launcher mixer's pan knob. Either way the control is
 dragged and rolled over the same. A pan's bar is filled from its middle to the side it is turned to,
-in the track's color, with a line where it ends. A tall mixer strip draws its pan as a knob in both.
+in the track's color, with a line where it ends.
+
+**Default volume** (Settings › Launcher and mixer, `default_volume`, 0 dB until changed, −24 to +6)
+is where a double-click puts a track's or Main's volume, and where a dragged one stops: within 1 dB
+of it, and on a fader within 4 points too, it holds the level to the last digit and comes loose as the
+drag goes on. Shift, ten times finer, passes it by, for a level right beside it. New tracks still
+start at 0 dB.
+
+A tall mixer strip draws its pan as a knob whichever Mixer controls is on.
 
 ## Over other clips
 

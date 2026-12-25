@@ -1748,6 +1748,79 @@ pub fn drag_value_without_keys(
     drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, None, None)
 }
 
+/// How far from the default level a dragged volume stops at it: in points along a fader, and in dB
+/// on a fader and on a field.
+pub const VOLUME_SNAP: (f32, f64) = (4.0, 1.0);
+
+fn volume_default_id() -> Id {
+    Id::unique("volume-default")
+}
+
+/// Sets the level a volume stops at when it is dragged past it and a double-click puts it to
+/// (Settings › Launcher and mixer › Default volume), in dB.
+pub fn set_volume_default(ctx: &egui::Context, db: f64) {
+    ctx.data_mut(|d| d.insert_temp(volume_default_id(), db));
+}
+
+/// The level [`set_volume_default`] gave; 0 dB until then.
+pub fn volume_default(ctx: &egui::Context) -> f64 {
+    ctx.data(|d| d.get_temp(volume_default_id())).unwrap_or(0.0)
+}
+
+/// Where a volume's drag is without its stop at the default level, kept from frame to frame so the
+/// drag comes loose from the stop again; `None` ends it.
+pub fn volume_drag_loose(ctx: &egui::Context, response: &Response) -> Option<f64> {
+    ctx.data(|d| d.get_temp(response.id.with("volume-loose")))
+}
+
+/// Keeps [`volume_drag_loose`].
+pub fn keep_volume_drag(ctx: &egui::Context, response: &Response, db: Option<f64>) {
+    let id = response.id.with("volume-loose");
+    ctx.data_mut(|d| match db {
+        Some(db) => {
+            d.insert_temp(id, db);
+        }
+        None => d.remove::<f64>(id),
+    });
+}
+
+/// [`drag_value_axis_at`] for a volume: dragged, it stops at the default level when it comes near
+/// it and comes loose as the drag goes on; with Shift, for a level right beside it, it does not
+/// stop. A double-click puts it to the default level.
+pub fn drag_volume(
+    ui: &Ui,
+    response: &Response,
+    preview: &mut Option<f64>,
+    value: f64,
+    axis: DragAxis,
+    typed_at: Rect,
+) -> Drag {
+    let ctx = ui.ctx();
+    let default = volume_default(ctx);
+    let fine = ui.input(|i| i.modifiers.shift);
+    let snap = |db: f64| if !fine && (db - default).abs() <= VOLUME_SNAP.1 { default } else { db };
+    let shown = *preview;
+    if let Some(loose) = volume_drag_loose(ctx, response).filter(|_| shown.is_some()) {
+        *preview = Some(loose);
+    }
+    match drag_value_axis_at(ui, response, preview, value, 0.25, 1.0, VOLUME_RANGE, default, axis, typed_at) {
+        Drag::Moving(db) => {
+            keep_volume_drag(ctx, response, Some(db));
+            *preview = Some(snap(db));
+            Drag::Moving(snap(db))
+        }
+        // What was shown last is what stays.
+        Drag::Done(db) if shown.is_some() && response.drag_stopped() => {
+            keep_volume_drag(ctx, response, None);
+            Drag::Done(shown.unwrap_or(db))
+        }
+        drag => {
+            keep_volume_drag(ctx, response, None);
+            drag
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn drag_value_inner(
     ui: &Ui,

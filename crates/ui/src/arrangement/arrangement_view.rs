@@ -26,7 +26,7 @@ use crate::kit::meter::{self, Meters};
 use crate::kit::theme::{self, PAD, ROW};
 use crate::kit::time_axis::{ARRANGEMENT_BEAT_WIDTHS, clamp_beat_width};
 use crate::kit::waveform;
-use crate::kit::widgets::{self, Action, Drag, VOLUME_RANGE, volume_position};
+use crate::kit::widgets::{self, Action, Drag, volume_position};
 use crate::kit::{menu, motion};
 
 mod clip;
@@ -2050,17 +2050,7 @@ fn show_lanes(
         state.value_areas.push(field.intersect(fixed));
         let mut preview = state.gesture.main().copied();
         // Dragged up or across: up or right raises it, whichever the drag moves along first.
-        let drag = widgets::drag_value_axis(
-            ui,
-            &response,
-            &mut preview,
-            db,
-            0.25,
-            1.0,
-            VOLUME_RANGE,
-            0.0,
-            widgets::DragAxis::Both,
-        );
+        let drag = widgets::drag_volume(ui, &response, &mut preview, db, widgets::DragAxis::Both, response.rect);
         let mine = |g: &Gesture| matches!(g, Gesture::Main(_));
         match state.gesture.value_frame(&response, drag, || Gesture::Main(db), mine) {
             Drag::Moving(v) => {

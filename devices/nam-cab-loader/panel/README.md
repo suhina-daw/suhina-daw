@@ -8,12 +8,12 @@ registry embeds them into the panel's canvas as image assets when it loads the l
 |---|---|---|---|
 | `background-dark.jpg` | `background-dark` | The speaker cabinet face: black tolex, a dark woven grille and a brushed dark plate, with Suhina's wordmark over the grille's right end. Shown with a dark theme | 1284 × 504, three times the 428 × 168 canvas |
 | `background-light.jpg` | `background-light` | The same cabinet in cream tolex with a light grille and a silver plate, its cream wordmark over the grille's right end. Shown when the theme variant in use declares a light color scheme (the panel sheet's `@media (prefers-color-scheme: light)`) | 1284 × 504 |
-| `knob.png` | `knob` | A knob's face, the same one the Amp Modeler uses: a flat dark body with a gray rim, transparent around it | 128 × 128 |
+| `knob.png` | none | The knob face the panel drew until its knobs became every device's; kept with the artwork, not embedded | 128 × 128 |
 
 The panel draws the pack and file boxes, the **Phase** and **HP** buttons and the knobs over it.
 The boxes are the device's own dark or light drawings; the buttons and knobs follow the Amp
 Modeler's sheet rules, a dark bezel with cream labels in a dark theme, light metal with dark labels
-in a light one, and the theme's accent on a lit button and on the knobs' value arcs. The **Volume**
+in a light one, and the theme's accent on a lit button and on the knobs' pointers. The **Volume**
 lane is a dark groove with the accent on its handle. The cabinet's own black and cream are the
 device's, as the amp head's are. A panel's sheet is scoped to its device, so this one repeats the
 Amp Modeler's shared rules; the two are kept in step.

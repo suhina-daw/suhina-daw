@@ -32,6 +32,7 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         send_panel: false,
         mixer_height: 300,
         strip_fader: 90,
+        volume_default: -65,
         mixer_io: true,
         mixer_io_restore: 166,
         arrangement_mixer: true,
@@ -238,4 +239,15 @@ fn send_display_defaults_to_a_panel_and_rejects_unknown_modes() {
     assert!(warnings.is_empty());
     assert!(!read.view.send_panel);
     assert_eq!(read.view.header_color_strength, 100);
+}
+
+#[test]
+fn the_default_volume_is_0_db_and_stays_within_its_range() {
+    assert_eq!(Settings::from_text("").0.view.volume_default, 0);
+    for (text, tenths, warns) in
+        [("-6.5", -65, 0), ("-90", -240, 0), ("12", 60, 0), ("loud", 0, 1), ("nan", 0, 1), ("-inf", 0, 1)]
+    {
+        let (read, warnings) = Settings::from_text(&format!("default_volume = {text}\n"));
+        assert_eq!((read.view.volume_default, warnings.len()), (tenths, warns), "{text}");
+    }
 }

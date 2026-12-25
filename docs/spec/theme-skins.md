@@ -1751,8 +1751,7 @@ of bars, and a slider id per parameter.
   the pointer in a slot; the clip fades toward it and back as the pointer comes and goes.
 - **Knob artwork per part:** `pan.knob.body|pointer` and `send.knob.body|pointer` for a pan's and
   a send's knob, in the Launcher and the Arrangement; without them they use `knob.*`.
-  A device panel's knobs that draw the device's own artwork (the Amp Modeler's knobs,
-  `Dial { image }`) keep it in every theme: no theme artwork (`knob.*`, and no `device.knob.*`
+  A device panel's knobs that draw the device's own artwork (`Dial { image }`) keep it in every theme: no theme artwork (`knob.*`, and no `device.knob.*`
   role, which is not read) replaces it, since the device is styled and the theme styles only what
   the device leaves unstyled. An
   Arrangement send is a knob with `send { appearance: knob }`, as in the mixer.

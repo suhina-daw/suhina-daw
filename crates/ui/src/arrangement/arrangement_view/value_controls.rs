@@ -154,9 +154,9 @@ pub(super) fn value_control(
     // The innermost of the two, which the field or knob is drawn as.
     let el = pan_style.as_ref().unwrap_or(&value_style);
     let track = lane.track;
-    let (value, per_point, per_tick, range, default) = match control {
-        Control::Volume => (lane.volume_db, 0.25, 1.0, VOLUME_RANGE, 0.0),
-        Control::Pan => (lane.pan, 0.01, 0.02, (-1.0, 1.0), 0.0),
+    let value = match control {
+        Control::Volume => lane.volume_db,
+        Control::Pan => lane.pan,
     };
     // The tracks this drag moves: one track, or the whole selection it is part of.
     let tracks = state.controlled_tracks(track);
@@ -196,8 +196,12 @@ pub(super) fn value_control(
             Control::Pan => commands::ChannelControl::Pan,
         };
         let set = |v: f64| commands::ChannelControlDrag { track, control: channel }.action(v, true);
-        let drag =
-            widgets::drag_value_axis(ui, &response, &mut preview, value, per_point, per_tick, range, default, axis);
+        let drag = match control {
+            Control::Volume => widgets::drag_volume(ui, &response, &mut preview, value, axis, response.rect),
+            Control::Pan => {
+                widgets::drag_value_axis(ui, &response, &mut preview, value, 0.01, 0.02, (-1.0, 1.0), 0.0, axis)
+            }
+        };
         let mine = |g: &Gesture| matches!(g, Gesture::Value(d) if d.track == track && d.control == control);
         let start = || Gesture::Value(ValueDrag { track, control, now: value, tracks: tracks.clone() });
         match state.gesture.value_frame(&response, drag, start, mine) {

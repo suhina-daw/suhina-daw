@@ -1084,3 +1084,38 @@ fn a_tall_strips_sections_have_menus_and_add_a_return() {
     harness.run();
     assert_eq!(devices(&harness), had - 1);
 }
+
+/// A strip whose list has room for one device keeps its Inserts heading, which says how many more
+/// there are and lists every one: each with its switch, and its name, which picks it.
+#[test]
+fn a_short_insert_list_says_how_many_more_devices_there_are_and_lists_them() {
+    let mut settings = Settings::default();
+    settings.view.mixer_height = 440;
+    settings.view.strip_fader = 400;
+    let mut harness = window_with(settings, false);
+    for id in ["eq", "limiter", "delay"] {
+        let add = serde_json::json!({ "track": "Drums", "id": id });
+        harness.state_mut().projects_mut().execute("device.add", &add).unwrap();
+    }
+    harness.state_mut().note_outside_change();
+    harness.run();
+    let devices = |harness: &Harness<'static, App>| -> Vec<(String, bool)> {
+        let project = harness.state().session().unwrap().project();
+        project.channels[0].devices.iter().map(|d| (d.name.clone(), d.enabled)).collect()
+    };
+    let all = devices(&harness);
+    let label = format!("Inserts menu of Drums, {} more than fit", all.len() - 1);
+    harness.get_by_label(&label).click();
+    harness.run();
+    for (name, _) in &all {
+        assert!(harness.query_all_by_label(&format!("Show {name} from the menu")).next().is_some(), "{name} is listed");
+    }
+    harness.get_by_label("Turn Delay off in the menu").click();
+    harness.run();
+    assert!(devices(&harness).iter().any(|(name, on)| name == "Delay" && !on));
+    assert!(harness.query_by_label("Turn Delay on in the menu").is_some(), "the menu stays open");
+    harness.get_by_label("Show Delay from the menu").click();
+    harness.run();
+    assert!(harness.query_by_label("Show Delay from the menu").is_none(), "picking one closes it");
+    assert!(harness.query_by_label("Device Delay").is_some(), "its panel shows");
+}
