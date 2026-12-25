@@ -1044,3 +1044,52 @@ fn the_fader_scale_labels_0_db_at_every_height() {
         assert!(labels.iter().any(|label| label == "0"), "{height}: {labels:?}");
     }
 }
+
+/// A pan drawn as a field is filled from its middle to the side it is turned to, in the track's
+/// color, over its whole height.
+#[test]
+fn a_pan_field_is_filled_toward_the_side_it_is_turned_to() {
+    let mut harness = arrangement_app();
+    let fills = |harness: &Harness<'static, App>| -> Vec<egui::Rect> {
+        let pan = harness.get_by_label("Drums pan").rect();
+        let shapes = harness.output().shapes.iter();
+        let inside = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(fill) if fill.fill.a() > 0 && pan.expand(0.5).contains_rect(fill.rect) => Some(fill.rect),
+            _ => None,
+        });
+        inside.filter(|rect| rect.width() < pan.width() - 1.0 && rect.height() > pan.height() - 1.0).collect()
+    };
+    assert!(fills(&harness).is_empty(), "in the middle there is no fill");
+    for (pan, left) in [(-0.6, true), (0.6, false)] {
+        let params = serde_json::json!({ "tracks": ["Drums"], "pan": pan });
+        harness.state_mut().projects_mut().execute("track.setPan", &params).unwrap();
+        harness.state_mut().note_outside_change();
+        harness.run_steps(30);
+        let middle = harness.get_by_label("Drums pan").rect().center().x;
+        let fill = *fills(&harness).first().expect("a fill");
+        assert!(fill.width() > 5.0, "{pan}: {fill:?}");
+        let (near, far) = if left { (fill.right(), fill.left()) } else { (fill.left(), fill.right()) };
+        assert!((near - middle).abs() <= 1.0 && (far < middle) == left, "{pan}: {fill:?} around {middle}");
+    }
+}
+
+/// The crossfader's button shows nothing on a track that is on neither side until the pointer is on
+/// its pan, so no "Off" stands beside a pan; a track with a side always shows it.
+#[test]
+fn the_crossfader_s_button_shows_only_a_side_or_under_the_pointer() {
+    let mut harness = window(demo_app());
+    let words = |harness: &Harness<'static, App>, label: &str| {
+        let rect = harness.get_by_label(label).rect();
+        words_in(harness, rect.expand(1.0))
+    };
+    assert!(words(&harness, "Drums crossfade: Off").is_empty());
+    let at = harness.get_by_label("Drums pan").rect().center();
+    harness.hover_at(at);
+    harness.run_steps(4);
+    assert_eq!(words(&harness, "Drums crossfade: Off"), ["A/B"]);
+    harness.get_by_label("Drums crossfade: Off").click();
+    harness.run_steps(8);
+    harness.event(egui::Event::PointerGone);
+    harness.run_steps(8);
+    assert_eq!(words(&harness, "Drums crossfade: A"), ["A"]);
+}

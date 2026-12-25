@@ -773,7 +773,8 @@ lit part; `height` sets the thickness of either. `#arrangement-volume`,
 `#arrangement-pan`, `#main-volume` (Main's row in the Arrangement view), `#mixer-volume` and
 `#mixer-pan` select them, and `volume.track`,
 `volume.fill`, `pan.track` and `pan.fill` are artwork roles. Without any of these the
-volume field is the native capsule and the pan field the native flat field.
+volume field is the native capsule and the pan field the native flat field, filled from its middle
+in the track's color (a theme's `pan value-fill` color replaces it).
 
 **Theme-given presentation.** `arrangement { track-headers: left | right; }` is
 the side of the Arrangement view's track headers while the user's Track headers setting

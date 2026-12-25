@@ -241,7 +241,7 @@ pub(super) fn value_control(
         Control::Pan if crate::kit::style_class::knob_preference(el, state.knobs) => {
             pan_knob(painter, rect, el, shown, control_response.as_ref())
         }
-        Control::Pan => crate::kit::mixer_controls::pan_field(painter, rect, el, shown, hover),
+        Control::Pan => crate::kit::mixer_controls::pan_field(painter, rect, el, shown, hover, rgb(lane.color)),
     }
 }
 

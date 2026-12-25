@@ -27,27 +27,34 @@ pub fn crossfader_field(painter: &egui::Painter, rect: Rect, el: &Entered, value
 }
 
 /// A pan as a field in `rect`, drawn as `el`, the pan control its caller entered (`pan`,
-/// `#mixer-pan`).
-pub fn pan_field(painter: &egui::Painter, rect: Rect, el: &Entered, pan: f64, hover: f32) {
+/// `#mixer-pan`): filled from its middle to where it is turned, in the color `track` of its track
+/// unless the theme colors the pan's `value-fill`.
+pub fn pan_field(painter: &egui::Painter, rect: Rect, el: &Entered, pan: f64, hover: f32, track: Color32) {
     let to = (0.5 + 0.5 * pan.clamp(-1.0, 1.0)) as f32;
     let span = (0.5f32.min(to), 0.5f32.max(to));
     if crate::kit::skin::has_own("pan.track") || authored_shape(el) {
         level_bar(painter, rect, el, "pan", span, hover, &widgets::format_pan(pan), Align2::CENTER_CENTER);
         return;
     }
-    // The native look: a flat field with center ticks and a thin bar along its bottom.
+    // The native look: a flat field with center ticks, filled from them to the value.
     // `pan` and `#mixer-pan` color it as well: the theme's background, border and text.
     let fill = el.hover_fade(hover, Look::background);
     el.paint_with(painter, rect, Native { radius: 0.0, fill });
     let center = rect.center().x.round() - 0.5;
-    // The center's ticks are `pan-center`, the bar from the center the pan's `value-fill`.
+    let to = rect.center().x + rect.width() / 2.0 * pan.clamp(-1.0, 1.0) as f32;
+    if (to - rect.center().x).abs() >= 0.5 {
+        // Soft enough for the value to read on it, with a line in the full color where it ends.
+        let own = super::element::VALUE_FILL.look().themed(super::element::Paint::Background);
+        let (body, end) = own.map_or((motion::mix(fill, track, 0.45), track), |own| (own, own));
+        let span = egui::Rangef::new(center.min(to), center.max(to));
+        painter.rect_filled(Rect::from_x_y_ranges(span, rect.y_range()), 0.0, body);
+        let end_at = to.clamp(rect.left() + 1.0, rect.right() - 1.0);
+        painter.vline(end_at, rect.y_range(), egui::Stroke::new(2.0, end));
+    }
+    // The center's ticks are `pan-center`, the fill the pan's `value-fill`.
     let tick = theme::hairline(super::element::PAN_CENTER.look().color());
     painter.vline(center, egui::Rangef::new(rect.top(), rect.top() + 2.0), tick);
     painter.vline(center, egui::Rangef::new(rect.bottom() - 2.0, rect.bottom()), tick);
-    let to = rect.center().x + rect.width() / 2.0 * pan.clamp(-1.0, 1.0) as f32;
-    let bar =
-        Rect::from_min_max(Pos2::new(center.min(to), rect.bottom() - 2.0), Pos2::new(center.max(to), rect.bottom()));
-    painter.rect_filled(bar, 0.0, super::element::VALUE_FILL.look().background());
     widgets::text_in(
         painter,
         rect,

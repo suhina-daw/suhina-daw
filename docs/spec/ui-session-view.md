@@ -456,7 +456,8 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   `tracks` and a `gesture`). A double-click sets it back to 0 dB, as the Arrangement headers do.
 - **The crossfader** sits in Main's toggle row beside the metronome: a horizontal A–B bar,
   dragged, wheeled or double-clicked back to center (`mixer.setCrossfader`, one gesture). Each
-  track, group and return strip has an **A/B/off** button at the right of its pan row; a click
+  track, group and return strip has an **A/B/off** button at the right of its pan row, shown while
+  the track has a side or the pointer is on the pan; a click
   cycles the side (`track.setCrossfadeAssign`, one undo step). The blend and the group rule are
   in [the crossfader](crossfader.md).
 - **The output** reads "→ Main" only for the main output; otherwise it names the actual

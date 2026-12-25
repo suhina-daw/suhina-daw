@@ -668,8 +668,8 @@ pub fn show(
     if let Some(row) = parts.pan {
         pan_row(ui, painter, row, column, sending, state, id, actions);
     }
-    if let Some(rect) = parts.assign {
-        assign_button(ui, painter, rect, column, id, actions);
+    if let (Some(rect), Some(row)) = (parts.assign, parts.pan) {
+        assign_button(ui, painter, (rect, row), column, id, actions);
     }
     if let Some(fader) = parts.fader {
         let readout = parts.readout.unwrap_or(Rect::NOTHING);
@@ -1762,9 +1762,18 @@ fn compact_volume(
     widgets::text_in(painter, text, Align2::RIGHT_CENTER, &widgets::format_db(db), font, ink);
 }
 
-/// A track's A/B/off assign under its pan: a click cycles A, B, off through
-/// `track.setCrossfadeAssign`; the face reads the side and is lit while assigned.
-fn assign_button(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, id: Id, actions: &mut Vec<Action>) {
+/// A track's A/B/off assign at its pan: a click cycles A, B, off through
+/// `track.setCrossfadeAssign`; the face reads the side and is lit while assigned. Off, which most
+/// tracks always are, it shows only while the pointer is on the pan's `row`: "Off" beside a pan
+/// reads as the pan's being off.
+fn assign_button(
+    ui: &Ui,
+    painter: &egui::Painter,
+    (rect, row): (Rect, Rect),
+    column: &Column,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
     use suhina_engine::model::CrossfadeAssign;
     let assign = column.crossfade_assign;
     let label = match assign {
@@ -1772,12 +1781,18 @@ fn assign_button(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, 
         CrossfadeAssign::B => "B",
         CrossfadeAssign::Off => "Off",
     };
+    let hint = match assign {
+        CrossfadeAssign::Off => "Crossfader: plays on both sides. Click for side A",
+        CrossfadeAssign::A => "Crossfader: side A. Click for side B",
+        CrossfadeAssign::B => "Crossfader: side B. Click for both",
+    };
     let response = widgets::button_area(
         ui,
         rect.intersect(painter.clip_rect()),
         id.with("crossfade"),
         format!("{} crossfade: {label}", column.name),
-    );
+    )
+    .on_hover_text(hint);
     if response.clicked() {
         let next = match assign.next() {
             CrossfadeAssign::A => "a",
@@ -1786,6 +1801,11 @@ fn assign_button(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, 
         };
         actions.push(Action::new("track.setCrossfadeAssign", json!({ "tracks": [column.track.0], "assign": next })));
     }
+    let off = assign == CrossfadeAssign::Off;
+    if off && !response.has_focus() && !ui.rect_contains_pointer(row.intersect(painter.clip_rect())) {
+        return;
+    }
+    let label = if off { "A/B" } else { label };
     let lit = widgets::lit_toggle(
         ui,
         &response,
@@ -1914,7 +1934,9 @@ fn pan_row(
         Some((t, Control::Pan, v)) if t == track => v,
         _ => committed.unwrap_or(column.pan),
     };
-    if crate::kit::style_class::knob_preference(&style, state.knobs) {
+    // A tall strip has the room for a knob: it is one there unless the theme says `field`.
+    let color = egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2);
+    if crate::kit::style_class::knob_preference(&style, state.knobs || row.height() >= TALL_PAN) {
         let size = row.height().min(row.width());
         let center = row.center();
         widgets::knob(
@@ -1929,7 +1951,6 @@ fn pan_row(
         let mut beside = Rect::from_min_max(row.min, Pos2::new(center.x - size / 2.0, row.bottom()));
         if row.height() >= TALL_PAN {
             // Around the knob, how far it is turned from the middle, in the track's color.
-            let color = egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2);
             let ring = |from: f64, to: f64, ink| {
                 let point = |step: i32| {
                     let angle = (135.0 * (from + (to - from) * f64::from(step) / 24.0)).to_radians() as f32;
@@ -1972,7 +1993,12 @@ fn pan_row(
         let at = fits.then(|| beside.intersect(painter.clip_rect()));
         widgets::typed_shows_at(ui.ctx(), pan_response.id, at);
     } else {
-        crate::kit::mixer_controls::pan_field(painter, row, &style, pan, widgets::hover(ui, &pan_response));
+        // Clear of the crossfader's side, which stands at the row's end while the track has one.
+        let mut field = row;
+        if column.crossfade_assign != suhina_engine::model::CrossfadeAssign::Off {
+            field.max.x = (field.max.x - ASSIGN_WIDTH - 2.0).max(field.min.x + 8.0);
+        }
+        crate::kit::mixer_controls::pan_field(painter, field, &style, pan, widgets::hover(ui, &pan_response), color);
         widgets::typed_shows_at(ui.ctx(), pan_response.id, None);
     }
 }

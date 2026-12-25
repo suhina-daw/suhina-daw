@@ -1185,7 +1185,8 @@ volume and the Launcher mixer's values; a strip's device list scrolls with the w
 **Mixer controls** (Settings › Launcher and mixer) chooses how a track's volume and pan are
 drawn: **Field** (default), the bar and the centre bar this view has always had, or **Knob**, a
 small knob with its value beside it, as the Launcher mixer's pan knob. Either way the control is
-dragged and rolled over the same.
+dragged and rolled over the same. A pan's bar is filled from its middle to the side it is turned to,
+in the track's color, with a line where it ends. A tall mixer strip draws its pan as a knob in both.
 
 ## Over other clips
 
