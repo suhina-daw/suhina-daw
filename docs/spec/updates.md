@@ -60,6 +60,12 @@ Versions are the ones of [releasing.md › Versions](../releasing.md#versions):
 A local build (`cargo run`) is never told it is behind: it has no channel, and replacing a
 `target/` folder with a nightly helps nobody.
 
+A nightly can come out without macOS, and get it later or not at all
+([releasing.md › A nightly without macOS](../releasing.md#a-nightly-without-macos)). When the
+channel's newest nightly has no file for the running Suhina, nothing is offered: the start panel
+and the bar show nothing, and Help › *Check for updates…* says *Nightly … has no build for this
+system yet*. That is not a failed check.
+
 ## The start panel
 
 While a newer build is available, a line between the actions and the list says *New nightly

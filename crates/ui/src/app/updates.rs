@@ -264,6 +264,7 @@ impl Updates {
             Phase::Idle => ("Not checked yet".into(), None),
             Phase::Checking => ("Checking…".into(), None),
             Phase::CheckFailed(reason) => (format!("The check failed: {reason}"), None),
+            Phase::NoPackage { version } => (format!("Nightly {version} has no build for this system yet"), None),
             Phase::Checked { newer: Some(build), .. } => (
                 format!("{}: {}", available(build), build.version),
                 Some(("Download update now", Choice::Install(build.clone()))),
