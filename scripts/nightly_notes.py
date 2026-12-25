@@ -198,8 +198,13 @@ def publish(tag: str, notes: str, repo: str, webhook: str, gh: Gh = run_gh, send
             "color": EMBED_COLOR,
         }
         send("POST", webhook, "the releases webhook", {"embeds": [embed], "allowed_mentions": {"parse": []}})
-        # Read again: the macOS build may have been added to the release meanwhile.
-        set_body(gh, repo, dated["id"], mark_posted(release(gh, repo, tag).get("body") or body))
+        # Read again: the macOS build may have been added to the release meanwhile. The post is out,
+        # so a read GitHub did not answer still gets the marker, on the body as it was.
+        try:
+            body = release(gh, repo, tag).get("body") or body
+        except RuntimeError as error:
+            done.append(f"::warning::{tag} not read again before marking it posted: {error}")
+        set_body(gh, repo, dated["id"], mark_posted(body))
         done.append("posted to Discord")
     return done
 

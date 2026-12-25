@@ -169,7 +169,8 @@ it, and the nightly job finds the nightly it already published without macOS: it
 and the disk image to the dated release, and to `nightly` while that is the same build, and takes
 the paragraph out. The other packages, the notes and the Discord marker stay, so nothing is posted
 twice. A maintainer can do the same by hand for 7 days, while the packages are kept: open the
-Release run and re-run its job *build (macos-universal)*, not all jobs. A tagged release's macOS
+Release run and re-run its job *build (macos-universal)*, not all jobs; `main`, which has moved
+on by then, stays where it is. A tagged release's macOS
 job is started again the same way, but its draft is made only with all three.
 
 The run itself stays red in Actions while macOS is missing. The link to the latest macOS package,

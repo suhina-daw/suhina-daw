@@ -749,6 +749,14 @@ jobs:
             echo "main is already at ${GITHUB_SHA::7}."
             exit 0
           fi
+          # A macOS build started again days later finds main past its commit (docs/releasing.md ›
+          # A nightly without macOS): there is nothing to move. An unanswered question leaves the
+          # move below to GitHub, which refuses anything but a fast-forward.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$before" --jq .status || true)
+          if [ "$status" = ahead ]; then
+            echo "main is already past ${GITHUB_SHA::7}."
+            exit 0
+          fi
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" \
             -f sha="$GITHUB_SHA" -F force=false --jq .object.sha >/dev/null
           echo "main moved from ${before::7} to ${GITHUB_SHA::7} ($GITHUB_REF_NAME's nightly)." >> "$GITHUB_STEP_SUMMARY"

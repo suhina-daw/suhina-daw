@@ -117,6 +117,8 @@ class FakeGitHub:
         self.failures = 0
         # The PATCH requests, by release id, that GitHub refuses.
         self.refused = set()
+        # The tags of the releases GitHub does not let be read.
+        self.unread = set()
         # Called at each upload, for what others do meanwhile.
         self.meanwhile = lambda: None
 
@@ -142,6 +144,8 @@ class FakeGitHub:
             return "{}"
         if "/releases/tags/" in path:
             tag = path.rsplit("/", 1)[1]
+            if tag in self.unread:
+                raise RuntimeError("gh api repos: HTTP 502")
             if tag not in self.releases:
                 raise RuntimeError("gh api repos: gh: Not Found (HTTP 404)")
             return json.dumps(self.releases[tag])
@@ -327,6 +331,19 @@ class Discord(unittest.TestCase):
 
         nn.publish("nightly-20261225", NOTES, REPO, "https://discord.test/hook", gh, send)
         self.assertEqual(dated["body"], nn.mark_posted(nn.compose(body(nm.BUILT), NOTES)))
+
+    def test_a_release_not_read_after_the_post_is_still_marked_posted(self):
+        gh = FakeGitHub([release("nightly-20261225", 2, body=body(nm.NO_MACHINE)), release("nightly", 1)])
+
+        def send(*_):
+            gh.unread.add("nightly-20261225")
+            return {}
+
+        done = nn.publish("nightly-20261225", NOTES, REPO, "https://discord.test/hook", gh, send)
+        self.assertEqual(
+            gh.releases["nightly-20261225"]["body"], nn.mark_posted(nn.compose(body(nm.NO_MACHINE), NOTES))
+        )
+        self.assertEqual(done[-1], "posted to Discord")
 
     def test_long_notes_make_room_for_it(self):
         first = nn.macos_note(body(nm.NO_MACHINE))
