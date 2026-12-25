@@ -12,7 +12,7 @@ use suhina_engine::model::{InputChannels, Monitor, TrackId};
 
 use crate::interaction::color_picker;
 use crate::interaction::commands;
-use crate::interaction::grid::Column;
+use crate::interaction::grid::{Column, ColumnKind};
 use crate::interaction::menus;
 use crate::kit::element::{Checked, Muted, Selected};
 use crate::kit::meter;
@@ -60,6 +60,8 @@ const UNDER_DEVICES: f32 = 4.0;
 const FADER_COLUMN: f32 = 20.0;
 const SCALE_WIDTH: f32 = 14.0;
 const SEND_HEIGHT: f32 = 22.0;
+/// The fader scale's marks, the ones a short fader keeps its labels for first: 0 dB above all.
+const SCALE_DB: [f64; 10] = [0.0, -70.0, -12.0, -24.0, 6.0, -6.0, -36.0, -18.0, -48.0, -60.0];
 const RACK_AT: f32 = 384.0;
 const SECTION: f32 = 18.0;
 const SEND_ROW: f32 = 27.0;
@@ -309,13 +311,7 @@ pub fn layout_in(
         (None, rest)
     };
     let full = inner.width();
-    let small = if rack {
-        if matches!(strip, Strip::Track { armable: true }) { (full - 6.0) / 4.0 } else { (full - 4.0) / 3.0 }
-    } else if matches!(strip, Strip::Track { armable: true }) {
-        (full - 6.0) / 5.0
-    } else {
-        (full - 4.0) / 4.0
-    };
+    let small = if matches!(strip, Strip::Track { armable: true }) { (full - 6.0) / 5.0 } else { (full - 4.0) / 4.0 };
     let part = Item::part;
     let mut tree = row::Tree::default();
     let mut add = |item: Item, slot: Slot| tree.add(item, slot);
@@ -517,7 +513,7 @@ pub fn show(
     rect: Rect,
     column: &Column,
     ports: &crate::session::mixer_io::Ports<'_>,
-    _track_number: usize,
+    track_number: usize,
     state: &mut SessionViewState,
     id: Id,
     actions: &mut Vec<Action>,
@@ -632,7 +628,7 @@ pub fn show(
         let level = state.meters.track(column.track);
         meter::show(ui, painter, at, &column.name, (meter::Source::Track(column.track), "mixer"), &level, actions);
     }
-    toggles(ui, painter, &parts, column, id, actions);
+    toggles(ui, painter, &parts, column, track_number, id, actions);
     strip
 }
 
@@ -680,14 +676,9 @@ fn section_title(painter: &egui::Painter, rect: Rect, title: &str) {
     let ink = crate::kit::element::value_ink();
     painter.rect_filled(rect, 0.0, list.background());
     painter.hline(rect.x_range(), rect.bottom() - 0.5, theme::hairline(motion::mix(list.background(), ink, 0.18)));
-    crate::detail::detail_view::paint_power(
-        painter,
-        Rect::from_min_size(rect.min + Vec2::new(3.0, 3.0), Vec2::splat(11.0)),
-        list.accent(),
-    );
     widgets::text_in(
         painter,
-        Rect::from_min_max(rect.min + Vec2::new(17.0, 0.0), rect.max),
+        Rect::from_min_max(rect.min + Vec2::new(4.0, 0.0), rect.max),
         Align2::LEFT_CENTER,
         title,
         theme::ui_font(11.0),
@@ -1329,15 +1320,13 @@ fn paint_fader(
         egui::pos2(if centered { fader.left() - SCALE_WIDTH - 2.0 } else { fader.right() }, fader.top()),
         egui::vec2(SCALE_WIDTH, fader.height()),
     );
-    let mut last_label_y = f32::NEG_INFINITY;
-    for db in
-        [6.0, 0.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0, -60.0, -70.0].into_iter().filter(|_| scale.is_positive())
-    {
+    let mut labels: Vec<f32> = Vec::new();
+    for db in SCALE_DB.into_iter().filter(|_| scale.is_positive()) {
         let y = (scale.top()
             + (at(widgets::volume_position(db)) - native_scale.top()) * scale.height() / native_scale.height())
         .round()
             + 0.5;
-        if y - last_label_y >= 10.0 {
+        if labels.iter().all(|other| (y - other).abs() >= 10.0) {
             let label = if db == 6.0 {
                 "+6".to_owned()
             } else if db == -70.0 {
@@ -1352,7 +1341,7 @@ fn paint_fader(
                 theme::mono_font(if fader.height() >= 120.0 { 9.0 } else { 8.0 }),
                 ink,
             );
-            last_label_y = y;
+            labels.push(y);
         }
         let length = if db == 0.0 { 5.0 } else { 3.0 };
         let shift = scale.left() - native_scale.left();
@@ -1875,9 +1864,17 @@ fn send_knobs(
     sending
 }
 
-/// The toggle row: mute, solo, cue, and
+/// The toggle row: track on (showing the track number, or a return's letter), solo, cue, and
 /// arm on a track that plays notes or audio.
-fn toggles(ui: &Ui, painter: &egui::Painter, parts: &Layout, column: &Column, id: Id, actions: &mut Vec<Action>) {
+fn toggles(
+    ui: &Ui,
+    painter: &egui::Painter,
+    parts: &Layout,
+    column: &Column,
+    track_number: usize,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
     let track = column.track;
     let label = if column.mute { format!("Turn {} on", column.name) } else { format!("Turn {} off", column.name) };
     // Each where the strip's tree lays it out (`mixer-toggles` and the track-on switch beside it);
@@ -1909,15 +1906,22 @@ fn toggles(ui: &Ui, painter: &egui::Painter, parts: &Layout, column: &Column, id
         &response,
         crate::kit::element::BUTTON.id("track-on").attr(Muted, column.mute),
         &[Checked],
-        column.mute,
+        !column.mute,
     );
     let (fill, text) = lit.colors();
     let style = lit.el;
     widgets::toggle_surface(painter, toggle, &style, &response, fill, lit.toggle.image(lit.lit), 0.0);
-    let caption = "M";
-    let state = crate::kit::skin::State::response(&response, column.mute);
+    let number = if column.kind == ColumnKind::Return {
+        column.name.chars().next().map(String::from).unwrap_or_default()
+    } else {
+        track_number.to_string()
+    };
+    let state = crate::kit::skin::State::response(&response, !column.mute);
     if !crate::kit::skin::paint(painter, toggle, "track-on", state, text, 0.0) {
-        widgets::text_in(painter, toggle, Align2::CENTER_CENTER, caption, theme::ui_font(theme::TEXT), text);
+        // A solo outranks the track's own mute: it is heard, so nothing says it is silent.
+        let silent = column.mute && !column.solo;
+        let room = if silent { widgets::mute_mark(painter, toggle) } else { toggle };
+        widgets::track_number_text(painter, room, &number, text, column.mute);
     }
 }
 

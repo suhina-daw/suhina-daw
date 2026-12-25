@@ -1447,7 +1447,7 @@ tokens.
 | `selection.background` | `#DBDAFF` | Selected track headers, clips and, faintly, their lanes and columns |
 | `recording` | `#E5484D` | Recording and errors |
 | `recording.background` | `#4D2F2B` | Behind an armed track's arm button and a recording clip |
-| `meter.normal` | `#8BC48A` | A level meter below the top |
+| `meter.normal` | `#4AE977` | A level meter below the top |
 | `meter.hot` | `#E3C86A` | A level meter near the top |
 | `slot.empty` | `#484642` | The mark in an empty clip slot |
 | `track.mutedBackground` | `#21201D` | The fills of a muted track |

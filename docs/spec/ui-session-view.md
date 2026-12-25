@@ -439,7 +439,8 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   with many scenes still gets the whole strip while its slots scroll. The height is kept in
   Settings (`session_mixer_height`) and is the same for every project.
 - **Always shown**, at every height: the track on button (showing the track number, or the
-  return's letter), solo, cue, arm (on tracks that play notes or audio), and a volume control. At
+  return's letter, lit while the track is on; a muted track's has a red edge and a crossed-out
+  speaker, unless a solo makes the track heard), solo, cue, arm (on tracks that play notes or audio), and a volume control. At
   the least height the volume is a compact value across the strip, dragged up or down.
 - **As it grows**, it adds in this order: a vertical **volume fader** with the track's level meter
   beside it and its dB value over it (the fader replaces the compact value); the full-width **pan** field

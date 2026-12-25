@@ -725,8 +725,8 @@ fn a_rule_s_background_image_does_not_cover_a_lit_track_button() {
         ("Stop cueing Drums", "Cue Keys on the headphones"),
         ("Disarm Drums", "Arm Keys for recording"),
     ];
-    // Without a rule: the buttons' artwork alone.
-    show(&mut h, "");
+    // The buttons' artwork alone: Suhina Studio gives the mixer's buttons a gradient of its own.
+    show(&mut h, "button { background-image: none; }");
     let artwork: Vec<_> = pairs.iter().map(|(lit, unlit)| (meshes_at(&h, lit), meshes_at(&h, unlit))).collect();
     let general = "button { background-image: linear-gradient(#202020, #404040); }";
     show(&mut h, general);
@@ -1555,7 +1555,6 @@ fn a_theme_rule_beats_the_base_sheet_s_rules_for_the_shared_controls() {
                 ("label", "color"),
                 ("button", "color"),
                 ("value", "color"),
-                ("value-fill", "background-color"),
                 ("pan", "background-color"),
                 ("send", "background-color"),
                 ("dropdown", "color"),
@@ -1567,6 +1566,7 @@ fn a_theme_rule_beats_the_base_sheet_s_rules_for_the_shared_controls() {
             arrangement_app(),
             vec![
                 ("value[kind=\"bar\"]", "background-color"),
+                ("value-fill", "background-color"),
                 ("slider-rail", "background-color"),
                 ("slider-fill", "background-color"),
                 ("slider-handle", "background-color"),
@@ -1630,6 +1630,7 @@ fn a_built_in_theme_with_a_rule_for_every_button_still_shows_its_lit_buttons() {
         ("suhina-blocks", None, Some(rgb(0xee, 0xe1, 0xc0))),
         ("suhina-sheet", None, Some(rgb(0x28, 0x5c, 0x3d))),
         ("suhina-studio", Some(include_str!("../fixtures/dark-gloss.css")), None),
+        ("suhina-studio", None, None),
     ] {
         let mut h = lit_drums();
         let ctx = h.ctx.clone();

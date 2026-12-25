@@ -520,6 +520,28 @@ pub fn track_number_text(painter: &Painter, rect: Rect, number: &str, ink: Color
     text_in(painter, rect, Align2::CENTER_CENTER, number, theme::mono_font(size), ink);
 }
 
+/// The mark on a track's on switch in `rect` while its mute silences the track: a red edge, and a
+/// crossed-out speaker before the number where both fit. An armed track's button is red too, so
+/// the edge is never the only sign. Returns the room left for the number.
+pub fn mute_mark(painter: &Painter, rect: Rect) -> Rect {
+    const ICON: Vec2 = Vec2::new(9.0, 8.0);
+    let red = super::element::METER_CLIP.look().background();
+    painter.rect_stroke(rect, 3.0, Stroke::new(1.5, red), egui::StrokeKind::Inside);
+    if rect.width() < 24.0 || rect.height() < ICON.y {
+        return rect;
+    }
+    let at = Pos2::new(rect.left() + 3.0, rect.center().y - ICON.y / 2.0);
+    let point = |x: f32, y: f32| at + Vec2::new(x, y);
+    // The speaker's box, then its cone.
+    painter.rect_filled(Rect::from_min_max(point(0.0, 2.5), point(2.0, 5.5)), 0.0, red);
+    let cone = vec![point(1.5, 2.5), point(4.5, 0.0), point(4.5, 8.0), point(1.5, 5.5)];
+    painter.add(egui::Shape::convex_polygon(cone, red, Stroke::NONE));
+    let cross = Stroke::new(1.2, red);
+    painter.line_segment([point(6.0, 2.5), point(9.0, 5.5)], cross);
+    painter.line_segment([point(6.0, 5.5), point(9.0, 2.5)], cross);
+    Rect::from_min_max(Pos2::new(at.x + ICON.x, rect.top()), rect.max)
+}
+
 /// Where a knob's value goes, from `value-position` on the control or an element it is in:
 /// `right` (beside it, the default), `left`, `top`, `bottom`, `inside` (over its middle) or `none`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

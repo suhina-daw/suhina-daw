@@ -53,7 +53,7 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
             .push(Rect::from_min_size(toggles.min, Vec2::new(28.0_f32.min(toggles.width()), toggles.height())));
     } else {
         let count = if armable { 3.0 } else { 2.0 };
-        let small = (toggles.width() - count * 2.0) / (count + if rack { 1.0 } else { 2.0 });
+        let small = (toggles.width() - count * 2.0) / (count + 2.0);
         let mut right = toggles.right();
         let mut buttons = Vec::new();
         for _ in 0..if armable { 3 } else { 2 } {

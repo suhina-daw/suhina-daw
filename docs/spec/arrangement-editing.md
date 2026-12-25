@@ -1129,8 +1129,8 @@ elsewhere), with no return tracks and no main track, and is not scrolled; its sc
 ## Volume, pan, mute and solo
 
 **A solo outranks the track's own mute.** A muted track that is soloed is heard while it is
-soloed: its mute stays set (its track-on toggle still shows it off) and takes over again when the
-solo ends. Its mute automation is set aside the same way. Clips turned off stay silent, and a track
+soloed: its mute stays set (its track-on toggle still shows it off, without the red edge and the
+crossed-out speaker of a silent track) and takes over again when the solo ends. Its mute automation is set aside the same way. Clips turned off stay silent, and a track
 muted while only the group it plays into is soloed stays silent: the solo outranks a track's own
 mute, not another channel's.
 
@@ -1348,8 +1348,8 @@ automatic contrast. Waveforms under ARA note overlays are
 dimmed from the chosen waveform color as before. No audio or project data changes.
 
 Audio clip color strength and Track header color strength are independent 0–100 percent
-sliders in Arrangement settings. Both start at 82 percent, matching the existing MIDI clip
-strength. Their fills mix their theme surface with the original clip or track RGB color;
+sliders in Arrangement settings. Clips start at 82 percent, matching the existing MIDI clip
+strength, and headers at 10 percent. Their fills mix their theme surface with the original clip or track RGB color;
 muting reduces that strength to 55 percent of its chosen value, preserving hue rather than
 mixing grey into the source color. Disabled clips dim the same way. With Selection color › Clip's own color, selected clips lift
 their strength by 12 percentage points (capped at 100) and selected headers retain a subtle

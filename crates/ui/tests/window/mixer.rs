@@ -976,3 +976,71 @@ fn a_tracks_crossfade_button_cycles_a_b_off() {
     harness.run();
     assert_eq!(assign(&harness), Some(CrossfadeAssign::B), "one click, one step");
 }
+
+/// The colors of the edges drawn exactly around `rect`.
+fn edges_at(harness: &Harness<'static, App>, rect: egui::Rect) -> Vec<egui::Color32> {
+    let around = |shape: &egui::epaint::RectShape| {
+        shape.stroke.width > 1.0
+            && (shape.rect.min - rect.min).length() < 0.5
+            && (shape.rect.max - rect.max).length() < 0.5
+    };
+    let shapes = &harness.output().shapes;
+    shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(shape) if around(shape) => Some(shape.stroke.color),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The words drawn inside `rect`.
+fn words_in(harness: &Harness<'static, App>, rect: egui::Rect) -> Vec<String> {
+    let shapes = &harness.output().shapes;
+    shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if rect.contains(text.visual_bounding_rect().center()) => {
+                Some(text.galley.text().to_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A track's on switch shows its number on and off, and marks a track its mute silences with a red
+/// edge, in both views; soloed, the track is heard, so the mark goes.
+#[test]
+fn a_muted_track_keeps_its_number_and_is_marked_silent_in_both_views() {
+    let red = suhina_ui::kit::theme::default_color("recording").unwrap();
+    for mut harness in [window(demo_app()), arrangement_app()] {
+        let on = harness.get_by_label("Turn Keys off").rect();
+        assert_eq!(words_in(&harness, on), ["3"]);
+        assert!(!edges_at(&harness, on).contains(&red), "a track that is on has no mark");
+        harness.get_by_label("Turn Keys off").click();
+        harness.run();
+        let off = harness.get_by_label("Turn Keys on").rect();
+        assert_eq!(words_in(&harness, off), ["3"], "its number stays");
+        assert!(edges_at(&harness, off).contains(&red), "a muted track is marked");
+        harness.get_by_label("Solo Keys").click();
+        harness.run();
+        let soloed = harness.get_by_label("Turn Keys on").rect();
+        assert!(!edges_at(&harness, soloed).contains(&red), "a solo makes it heard");
+    }
+}
+
+/// However short the fader, its scale keeps the label of 0 dB.
+#[test]
+fn the_fader_scale_labels_0_db_at_every_height() {
+    for height in [100, 166, 260, 470] {
+        let mut app = demo_app();
+        let mut settings = app.settings().clone();
+        settings.view.mixer_height = height;
+        app.set_settings(&egui::Context::default(), settings);
+        let harness = window(app);
+        let fader = harness.get_by_label("Drums volume").rect();
+        let scale = egui::Rect::from_min_max(egui::pos2(fader.left() - 20.0, fader.top()), fader.left_bottom());
+        let labels = words_in(&harness, scale);
+        assert!(labels.iter().any(|label| label == "0"), "{height}: {labels:?}");
+    }
+}

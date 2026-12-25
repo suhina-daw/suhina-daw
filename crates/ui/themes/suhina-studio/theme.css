@@ -73,7 +73,6 @@ mixer button, arrangement track-header button {
   background-image: linear-gradient(to bottom, color-mix(in oklab, transparent, var(--ink) 12%), transparent);
 }
 #arrangement-volume { border-radius: 3px; background-color: var(--ground); }
-mixer button { color: var(--ink); }
-mixer #track-on[checked] { background-color: var(--recording); color: var(--ink); }
-mixer #track-on { color: var(--ink); }
+/* A lit button keeps the base sheet's ink: the arm's red dot, the dark number of a track that is on. */
+mixer button:not([checked]) { color: var(--text-primary); }
 mixer fader-rail { background-color: var(--ground); }
