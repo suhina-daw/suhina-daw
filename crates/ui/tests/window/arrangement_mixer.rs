@@ -481,6 +481,11 @@ fn a_click_beside_the_pans_knob_selects_the_track() {
     settings.view.arrangement_mixer_height = 440;
     app.set_settings(&egui::Context::default(), settings);
     let mut harness = mixer(app);
+    // Without the detail area the strips are tall wherever the window draws its own title bar.
+    harness.get_by_label("View").click();
+    harness.run();
+    harness.get_by_label("Hide detail area").click();
+    harness.run();
     click_strip(&mut harness, "Drums", Modifiers::NONE);
     let pan = harness.query_all_by_label("Bass pan").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
     let pan = pan.unwrap().rect();
