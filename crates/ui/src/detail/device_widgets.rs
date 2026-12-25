@@ -174,7 +174,7 @@ fn listed_of_disk_row(listed: String, in_pack: Option<&Set>) -> String {
     pack.files
         .iter()
         .find(|(path, _)| Path::new(path).file_name().is_some_and(|n| n.to_string_lossy() == file_name))
-        .map_or_else(|| listed, |(path, _)| path.clone())
+        .map_or(listed, |(path, _)| path.clone())
 }
 
 /// Where `current` sits in `files`. The rows carry the canonical form already

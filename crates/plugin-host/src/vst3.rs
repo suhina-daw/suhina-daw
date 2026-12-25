@@ -280,11 +280,11 @@ impl ModuleFile {
         })
     }
 
-    fn test(mix: bool, gate: bool) -> Self {
+    fn test(spec: &str) -> Self {
         Self {
             #[cfg(target_os = "macos")]
             _bundle: None,
-            factory: crate::test_vst3::factory(mix, gate),
+            factory: crate::test_vst3::factory(spec),
             library: None,
         }
     }
@@ -467,11 +467,15 @@ fn shared_module(key: PathBuf, open: impl FnOnce() -> Result<ModuleFile, String>
     Ok(module)
 }
 
+/// Whether `spec` names a VST3 plug-in built into the host for tests.
+pub(crate) fn is_test(spec: &str) -> bool {
+    matches!(spec, "test:vst3" | "test:vst3-mix" | "test:vst3-gate" | "test:vst3-late")
+}
+
 /// The module and class a plug-in name points at.
 fn open(spec: &str) -> Result<(Module, Option<TUID>), String> {
-    if spec == "test:vst3" || spec == "test:vst3-mix" || spec == "test:vst3-gate" {
-        let (mix, gate) = (spec == "test:vst3-mix", spec == "test:vst3-gate");
-        return Ok((shared_module(PathBuf::from(spec), || Ok(ModuleFile::test(mix, gate)))?, None));
+    if is_test(spec) {
+        return Ok((shared_module(PathBuf::from(spec), || Ok(ModuleFile::test(spec)))?, None));
     }
     let file = spec.strip_prefix("vst3:").ok_or_else(|| format!("not a VST3 plug-in: {spec:?}"))?;
     let (path, cid) = match file.rsplit_once('#') {

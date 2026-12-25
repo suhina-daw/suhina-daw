@@ -3,7 +3,7 @@ description: How versions are numbered, how release builds, the nightly and test
 read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
 type: howto
 status: current
-last_verified: 2026-12-12
+last_verified: 2026-12-24
 covers:
   - .github/workflows/ci.yml
   - .config/nextest.toml
@@ -282,9 +282,9 @@ not built and, without the label, says that `/test-build` builds them. `/test-bu
 Windows-only build for one of every system (`scripts/build_reuse.py`), so it starts a new build.
 
 Only a pull request that changes what goes into the binaries is built: `apps/`, `crates/`,
-`devices/`, `presets/`, `third_party/`, `Cargo.toml`, `Cargo.lock`, `.cargo/` or `test-build.yml`
-itself. One that changes only documentation, scripts, other workflows or agent files has no new
-binary to try.
+`devices/`, `presets/`, `third_party/`, `Cargo.toml`, `Cargo.lock`, `.cargo/`, the pinned Rust
+version (`rust-toolchain.toml`, `.github/actions/rust/`) or `test-build.yml` itself. One that
+changes only documentation, scripts, other workflows or agent files has no new binary to try.
 
 The build is of the pull request's head merged with `main`, as the event saw it, so a push after
 the label is not what gets built. A push by anyone but a maintainer takes the label off, and the
@@ -376,7 +376,8 @@ merges only, and Settings › General allows no merge commits; the queue merged 
 **Which changes build Rust.** In a pull request and on the default branch, `ci.yml`'s
 `changes` job skips fmt, clippy and the tests when every changed file is documentation (`docs/`,
 any `.md`, `LICENSE`, `NOTICE`), a script under `scripts/` or a file under `.github/`: no Rust
-build or test reads them. A change to `ci.yml` itself still runs every job. The `docs` job runs on
+build or test reads them. A change to `ci.yml` itself or to the action that installs Rust
+(`.github/actions/rust/action.yml`) still runs every job. The `docs` job runs on
 every change, so the script tests and the tests of the claim bot and the Depends on check still run,
 and so do the Depends on check itself and the settings guide export; `cargo deny` skips with the
 build jobs, since only a Rust change can change a dependency. In the Actions tab the skipped jobs
@@ -497,7 +498,8 @@ over the first 20 s of their phrases, every amp model over two 1 s passages; the
 give the measurements. Two of them audit the pack's data, every amp model and every stock preset
 that names a file: a pull request that changes none of what they read (`ci.yml`'s `changes` job
 lists it: the pack, the presets, the NAM devices and the crates they are built from, the vendored
-`nam-rs`, the workspace manifest and lock file) leaves them out through nextest's `ci-pr` profile,
+`nam-rs`, the workspace manifest and lock file, the pinned Rust version) leaves them out through
+nextest's `ci-pr` profile,
 and the default branch always runs them. In the 300 merges to `main` before 2026-11-18, 61
 changed what they read.
 

@@ -2755,6 +2755,36 @@ fn a_frozen_that_is_not_a_bool_is_refused() {
     assert!(error.contains("project.tracks[0].frozen"), "{error}");
 }
 
+/// A device lane's mark ([`AutomationLane::fingerprint`]), which an importer keeps to know the
+/// lane it made, is the same after a save and a load, with values that print long (#1810).
+#[test]
+fn a_device_lanes_fingerprint_survives_a_round_trip() {
+    let mut lane = suhina_model::AutomationLane::new("0");
+    lane.insert(suhina_model::AutomationPoint::new(0.1, 0.7071067691));
+    lane.insert(suhina_model::AutomationPoint {
+        beat: 8.0 / 3.0,
+        value: 0.1000000015,
+        curve: suhina_model::automation::Curve { x1: 0.1015625, y1: 0.6953125, x2: 0.3046875, y2: 0.8984375 },
+    });
+    // A straight segment whose control points sit on the diagonal but are not the ones
+    // `Curve::STRAIGHT` holds: the file leaves the curve out and a load puts `Curve::STRAIGHT`
+    // back, so the mark must not move (#1810).
+    lane.insert(suhina_model::AutomationPoint {
+        beat: 16.0,
+        value: 0.25,
+        curve: suhina_model::automation::Curve { x1: 0.125, y1: 0.125, x2: 0.875, y2: 0.875 },
+    });
+    let mut device = suhina_model::Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 });
+    device.automation.push(lane.clone());
+    let mut project = suhina_model::Project::default();
+    project.channels.push(suhina_model::Channel {
+        devices: vec![device],
+        ..suhina_model::Channel::new(suhina_model::ChannelId(1), "C")
+    });
+    let back = from_json(&to_json(&project)).unwrap();
+    assert_eq!(back.channels[0].devices[0].automation[0].fingerprint(), lane.fingerprint());
+}
+
 #[test]
 fn faust_source_paths_are_relative_inside_the_project_folder() {
     let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-path", std::process::id()));

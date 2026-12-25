@@ -61,6 +61,8 @@ pub(crate) struct ParamChange {
     device: usize,
     param: usize,
     value: f64,
+    /// The plug-in device's key, for a [`crate::MIXER_PLUGIN`] message; 0 for any other.
+    key: u64,
 }
 
 /// A clip's new gain envelope, sent as a message (`Controller::set_clip_envelope`): the clip by
@@ -137,6 +139,7 @@ pub(crate) struct Updater {
     /// What is known about the project's plug-in devices; every graph is built with it.
     plugin_info: HashMap<u64, PluginSlotInfo>,
     plugin_steps: crate::PluginSteps,
+    plugin_held: crate::PluginHeld,
     plugins: Producer<(u64, Processor)>,
     retired_plugins: Consumer<Processor>,
     /// The tempo map of the last graph sent, which plays once the swaps before it are done.
@@ -225,6 +228,7 @@ impl Renderer {
             param_seq: 0,
             plugin_info: self.plugin_info.clone(),
             plugin_steps: self.plugin_steps.clone(),
+            plugin_held: self.plugin_held.clone(),
             plugins,
             retired_plugins,
             tempo: Arc::clone(&self.graph.tempo),
@@ -315,16 +319,22 @@ impl Renderer {
         }
     }
 
-    /// Takes the plug-in processors that have arrived: each goes into its slot in the playing
-    /// graph (the one it replaces goes back), or waits for a graph that has its slot. Never
-    /// allocates: the waiting list was allocated with its full capacity, and a processor is
-    /// taken only when there is room for whatever it displaces.
+    /// Takes the plug-in processors that have arrived: each goes into its slot in the graph
+    /// waiting to take over when one waits (so a restarted plug-in does not run in the old graph
+    /// before a held-lane change it came with is in force), or else in the playing graph (the one
+    /// it replaces goes back), or waits for a graph that has its slot. Never allocates: the
+    /// waiting list was allocated with its full capacity, and a processor is taken only when
+    /// there is room for whatever it displaces.
     pub(crate) fn receive_plugins(&mut self) {
         let swap = &mut self.swap;
         let (Some(incoming), Some(retired)) = (swap.plugins.as_mut(), swap.retired_plugins.as_mut()) else { return };
         while retired.slots() > 0 && swap.parked.len() < swap.parked.capacity() {
             let Ok((key, processor)) = incoming.pop() else { break };
-            match place(&mut self.graph.chains, key, processor) {
+            let chains = match swap.pending.as_mut() {
+                Some(pending) => &mut pending.graph.chains,
+                None => &mut self.graph.chains,
+            };
+            match place(chains, key, processor) {
                 Placed::Replaced(Some(old)) => {
                     let _full = retired.push(old);
                 }
@@ -475,6 +485,15 @@ impl Renderer {
                     // its own window meanwhile (#916).
                     std::mem::swap(&mut slot.params, &mut running.params);
                     slot.params.adopt(&mut running.params);
+                    // Off there (switched off, or kept in a switched-off group) and on here, it
+                    // missed the note offs meanwhile.
+                    let off = !running.enabled;
+                    slot.release = running.release || off;
+                    std::mem::swap(&mut slot.sounding, &mut running.sounding);
+                    std::mem::swap(&mut slot.pending_release, &mut running.pending_release);
+                    if off {
+                        slot.begin_release();
+                    }
                 }
                 if slot.processor.is_none()
                     && let Some(index) = self.swap.parked.iter().position(|(key, _)| *key == slot.key)
@@ -832,6 +851,12 @@ fn apply_param(graph: &mut Graph, change: ParamChange) {
             }
         } else if change.device == crate::MIXER_SEND {
             chain.set_live_send(TrackId(u32::try_from(change.param).unwrap_or(u32::MAX)), change.value);
+        } else if change.device == crate::MIXER_PLUGIN {
+            if let (Ok(id), Some(slot)) =
+                (u32::try_from(change.param), chain.plugin_slots().find(|slot| slot.key == change.key))
+            {
+                slot.params.set(id, change.value);
+            }
         } else if change.device == crate::MIXER_NESTED {
             let (group, branch, device, param) = crate::nested_of_param(change.param);
             chain.set_nested_param(group, branch, device, param, change.value);
@@ -868,6 +893,7 @@ impl Controller {
         let mut plugins = Plugins {
             info: updater.plugin_info.clone(),
             steps: updater.plugin_steps.clone(),
+            held: updater.plugin_held.clone(),
             processors: HashMap::new(),
             carried: false,
         };
@@ -971,7 +997,30 @@ impl Controller {
         let seq = updater.param_seq + 1;
         updater
             .params
-            .push(ParamChange { seq, track, device, param, value })
+            .push(ParamChange { seq, track, device, param, value, key: 0 })
+            .map_err(|_| crate::ControlError::Full("parameter changes"))?;
+        updater.param_seq = seq;
+        Ok(())
+    }
+
+    /// Sets parameter `id` of the plug-in device `key` on `track`'s chain (at its top or inside
+    /// a device group) to `value`, in the plug-in's own range, from the start of the next audio
+    /// block, without building a new graph; the slot keeps it for a restart. Unlike
+    /// [`Controller::set_device_param`] inside a group, it holds any parameter id. The project
+    /// should hold the value already. Fails if the message queue is full.
+    pub fn set_plugin_param(
+        &mut self,
+        track: TrackId,
+        key: u64,
+        id: u32,
+        value: f64,
+    ) -> Result<(), crate::ControlError> {
+        let updater = &mut self.updater;
+        let seq = updater.param_seq + 1;
+        let param = usize::try_from(id).map_err(|_| crate::ControlError::NeedsGraph("the plug-in parameter"))?;
+        updater
+            .params
+            .push(ParamChange { seq, track, device: crate::MIXER_PLUGIN, param, value, key })
             .map_err(|_| crate::ControlError::Full("parameter changes"))?;
         updater.param_seq = seq;
         Ok(())
@@ -1014,9 +1063,35 @@ impl Controller {
         self.updater.plugin_steps = steps;
     }
 
+    /// Tells the graphs built from now on which imported lanes of each plug-in device wait for
+    /// their plug-in ([`crate::PluginHeld`]). Takes effect with the next [`Controller::update`].
+    pub fn set_plugin_held(&mut self, held: crate::PluginHeld) {
+        self.updater.plugin_held = held;
+    }
+
     /// What the graphs are built with about plug-in devices.
     pub fn plugin_info(&self) -> &HashMap<u64, PluginSlotInfo> {
         &self.updater.plugin_info
+    }
+
+    /// Which parameters of each plug-in device the graphs are built to hold the values of.
+    pub fn plugin_steps(&self) -> &crate::PluginSteps {
+        &self.updater.plugin_steps
+    }
+
+    /// Which imported lanes of each plug-in device the graphs are built without.
+    pub fn plugin_held(&self) -> &crate::PluginHeld {
+        &self.updater.plugin_held
+    }
+
+    /// Puts into `plugins` the lists and held-back lanes the controller has handed the engine
+    /// since the renderer they come from was built ([`Renderer::into_plugins`] carries only what
+    /// that renderer was built with). Without it a renderer built from them, for a new audio
+    /// output or another sample rate, would play an imported lane held back in the meantime
+    /// (#1810). Off the audio thread.
+    pub fn carry_over(&self, plugins: &mut Plugins) {
+        plugins.steps.clone_from(&self.updater.plugin_steps);
+        plugins.held.clone_from(&self.updater.plugin_held);
     }
 
     /// Sends the running plug-in `processor` for the plug-in device `key` to the audio thread:
@@ -1216,5 +1291,61 @@ mod after_loop_tests {
         assert_eq!(after_loop(4_800, 500, None), 5_300);
         // A playhead past the loop end plays on without wrapping.
         assert_eq!(after_loop(6_000, 500, looping), 6_500);
+    }
+}
+
+#[cfg(test)]
+mod receive_plugins_tests {
+    use super::*;
+    use crate::{AudioPool, RenderInputs, RenderOptions, chain_tests, plugin_devices};
+    use std::time::Duration;
+    use suhina_model::DeviceKind;
+
+    struct Marker;
+
+    impl PluginProcessor for Marker {
+        fn process(
+            &mut self,
+            _buffer: &mut [f32],
+            _events: &[(usize, suhina_device_api::NoteEvent)],
+            _timeout: Duration,
+        ) -> bool {
+            true
+        }
+    }
+
+    /// A processor arriving while a graph waits to take over goes into that graph, not into the
+    /// one it replaces: a restarted plug-in must not run there before the held-lane change it
+    /// came with is in force (#1810).
+    #[test]
+    fn a_processor_arriving_with_a_pending_graph_goes_into_that_graph() {
+        let mut plug = chain_tests::device("plug-in", &[]);
+        plug.kind = DeviceKind::Vst3 { id: "565354416263646566".into() };
+        let p = chain_tests::project(vec![chain_tests::note(0.0, 8.0, 69)], 8.0, vec![plug]);
+        let key = plugin_devices(&p)[0].key;
+        let mut plugins = Plugins::new();
+        plugins.set_info(key, PluginSlotInfo::default());
+        let mut renderer = Renderer::build(
+            &p,
+            RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins),
+            chain_tests::SR,
+            RenderOptions::STOPPED,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        controller.update(&p).unwrap();
+        controller.send_plugin(key, Box::new(Marker)).unwrap();
+        renderer.receive_swap();
+        assert!(renderer.swap.pending.is_some());
+        renderer.receive_plugins();
+        let has_processor = |chains: &mut Vec<crate::chain::Chain>| {
+            chains
+                .iter_mut()
+                .flat_map(|chain| chain.plugin_slots())
+                .any(|slot| slot.key == key && slot.processor.is_some())
+        };
+        assert!(!has_processor(&mut renderer.graph.chains), "the old graph must not get the new processor");
+        let pending = renderer.swap.pending.as_mut().unwrap();
+        assert!(has_processor(&mut pending.graph.chains), "the graph waiting to take over gets it");
     }
 }

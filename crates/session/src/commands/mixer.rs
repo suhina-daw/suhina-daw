@@ -59,6 +59,7 @@ fn set_crossfader(session: &mut Session, params: &Value) -> Result<Value, Comman
         device: suhina_engine::MIXER_CROSSFADE,
         param: 0,
         value,
+        key: 0,
     }];
     Ok(json!({ "value": value }))
 }
@@ -79,6 +80,7 @@ fn set_main_volume(session: &mut Session, params: &Value) -> Result<Value, Comma
         device: suhina_engine::MIXER_VOLUME,
         param: 0,
         value: volume,
+        key: 0,
     }];
     Ok(json!({ "volume_db": to_db(volume) }))
 }

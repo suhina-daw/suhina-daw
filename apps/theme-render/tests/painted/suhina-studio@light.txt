@@ -50,7 +50,7 @@ sample-map suhina-studio@light 9968c5975fb704a7
 save-dialog suhina-studio@light 739427687c3983df
 settings suhina-studio@light 228c7b75bad40266
 settings-agents suhina-studio@light c88c9333913aa0e5
-settings-appearance suhina-studio@light 6557bbb7ba638f5c
+settings-appearance suhina-studio@light 5f4f2c43b4fd78a5
 settings-audio suhina-studio@light 9a737c7963f82e7d
 settings-browser suhina-studio@light d1f4f0a1387335e7
 settings-devices suhina-studio@light c85ad104a8a94d30

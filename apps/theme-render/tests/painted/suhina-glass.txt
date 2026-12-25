@@ -50,7 +50,7 @@ sample-map suhina-glass 82d28a04ba4c66ee
 save-dialog suhina-glass c4ae7aadf5c75e8a
 settings suhina-glass 5afa9344b7bd566f
 settings-agents suhina-glass e73c34257a4bd049
-settings-appearance suhina-glass ba0b3d90714cc37d
+settings-appearance suhina-glass 0d850a3865fc2806
 settings-audio suhina-glass e237ce1f4a205448
 settings-browser suhina-glass dd3db2d1726a03b6
 settings-devices suhina-glass 2e1fa4190e777611

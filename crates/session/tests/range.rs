@@ -199,6 +199,36 @@ fn adding_a_section_inserts_empty_time_and_moves_everything_after_it() {
 }
 
 #[test]
+fn inserting_time_renews_imported_lane_marks_and_undo_restores_them() {
+    let lane = AutomationLane {
+        param: "0".into(),
+        points: vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(4.0, 0.5)].into(),
+        enabled: true,
+    };
+    let mark = lane.fingerprint();
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1 });
+    device.automation.push(lane);
+    device.extensions.0.push(Extension {
+        format: "als".into(),
+        key: "ParameterIds".into(),
+        data: format!("0\tGain\t{mark:016x}\n").into_bytes(),
+    });
+    let mut p = project();
+    p.channels[0].devices.push(device);
+    let mut session = Session::new(p);
+    let before = session.project().clone();
+    run(&mut session, "range.insertTime", json!({ "start": 2.0, "end": 6.0 })).unwrap();
+    let device = &session.project().channels[0].devices[0];
+    assert_eq!(device.automation[0].points[1].beat, 8.0);
+    let moved = device.automation[0].fingerprint();
+    assert_ne!(moved, mark);
+    let kept = device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds").unwrap();
+    assert_eq!(kept.data, format!("0\tGain\t{moved:016x}\n").into_bytes());
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(session.project(), &Project { next_id: session.project().next_id, ..before });
+}
+
+#[test]
 fn adding_a_section_refuses_to_push_any_beat_past_the_end_of_the_song() {
     let last = suhina_engine::MAX_START_BEAT;
     let main = |p: &Project| p.channels.iter().position(|c| c.role == ChannelRole::Master).unwrap();
