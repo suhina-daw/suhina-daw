@@ -38,9 +38,11 @@ impl Resampler {
         self.next_output_time <= self.x2
     }
 
-    /// Get the next output sample.  This will panic if no output is ready.
+    /// Get the next output sample.  Returns 0.0 if no output is ready.
     pub fn get_output(&mut self) -> f32 {
-        assert!(self.has_output(), "No output ready");
+        if !self.has_output() {
+            return 0.0;
+        }
         let f = self.x2 - self.next_output_time;
         let result = f * self.y1 + (1.0 - f) * self.y2;
         self.next_output_time += self.output_interval;
@@ -51,9 +53,11 @@ impl Resampler {
         result
     }
 
-    /// Add an input value.  This will panic if there is output waiting to be retreived.
+    /// Add an input value.  Does nothing if output is still waiting to be retrieved.
     pub fn add_input(&mut self, y: f32) {
-        assert!(!self.has_output(), "Cannot add input when output is ready");
+        if self.has_output() {
+            return;
+        }
         self.y1 = self.y2;
         self.y2 = y;
         self.x2 += 1.0;

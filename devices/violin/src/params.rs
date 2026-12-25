@@ -30,10 +30,10 @@ pub const COUNT: usize = 15;
 const SPECS: [ParamSpec; COUNT] = [
     ParamSpec::continuous("bridge_distance", "Sounding Point", (8.0, 70.0), 27.0, Unit::None, Scale::Linear)
         .in_group("Bow"),
-    ParamSpec::continuous("bow_noise", "Bow Noise", (0.0, 1.0), 0.12, Unit::Percent, Scale::Linear).in_group("Bow"),
-    ParamSpec::continuous("vibrato_depth", "Vibrato Depth", (0.0, 80.0), 0.0, Unit::None, Scale::Linear)
+    ParamSpec::continuous("bow_noise", "Bow Noise", (0.0, 1.0), 0.10, Unit::Percent, Scale::Linear).in_group("Bow"),
+    ParamSpec::continuous("vibrato_depth", "Vibrato Depth", (0.0, 80.0), 10.0, Unit::None, Scale::Linear)
         .in_group("Fingers"),
-    ParamSpec::continuous("release", "Bow Lift / Decay", (0.02, 1.5), 0.12, Unit::Seconds, Scale::Linear)
+    ParamSpec::continuous("release", "Bow Lift / Decay", (0.02, 0.23), 0.20, Unit::Seconds, Scale::Linear)
         .in_group("Strings"),
     ParamSpec::toggle("mute", "Mute", false).in_group("Performance"),
     ParamSpec::toggle("pizzicato", "Pizzicato", false).in_group("Performance"),
@@ -64,8 +64,8 @@ const SPECS: [ParamSpec; COUNT] = [
     ParamSpec::continuous("volume", "Volume", (-36.0, 12.0), 0.0, Unit::Decibels, Scale::Linear).in_group("Output"),
     ParamSpec::continuous("mic_blend", "Mic Blend", (0.0, 1.0), 0.35, Unit::Percent, Scale::Linear).in_group("Output"),
     ParamSpec::continuous("room", "Room", (0.0, 1.0), 0.25, Unit::Percent, Scale::Linear).in_group("Output"),
-    ParamSpec::continuous("finish", "Finish", (0.0, 1.0), 0.5, Unit::Percent, Scale::Linear).in_group("Output"),
-    ParamSpec::toggle("post_on", "Room / Finish", false).in_group("Output"),
+    ParamSpec::continuous("finish", "Finish", (0.0, 1.0), 0.55, Unit::Percent, Scale::Linear).in_group("Output"),
+    ParamSpec::toggle("post_on", "Room / Finish", true).in_group("Output"),
 ];
 
 /// The instrument's parameters, in [`p`] order.

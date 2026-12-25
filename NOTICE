@@ -31,10 +31,11 @@ Third-party material
   original notice and says what was changed.
 - third_party/viola-ex-machina-synth is the `synth` library of Viola Ex Machina
   (https://github.com/peastman/ViolaExMachina at commit
-  5ddfdaae519b062b5be6d9be662f16e388961e30), Copyright 2026 by Peter Eastman, used under the GNU
-  Lesser General Public License version 2.1 or any later version (LICENSE, VENDORED.md). Its
-  Rust sources and embedded FLAC data keep their upstream notices; only Cargo.toml metadata adds
-  the license field.
+  5ddfdaae519b062b5be6d9be662f16e388961e30), Copyright 2025-2026 by Peter Eastman, used under
+  the GNU Lesser General Public License version 2.1 or any later version (LICENSE, VENDORED.md).
+  Its Rust sources retain their upstream headers and include Suhina's local real-time and
+  determinism changes recorded in VENDORED.md; its embedded FLAC data is under the same license
+  and is recorded in VENDORED.md and ATTRIBUTION.md.
 - third_party/asiosdk holds the host part of the Steinberg ASIO SDK 2.3.4, Copyright (c) 2025
   Steinberg Media Technologies GmbH, used under the GNU General Public License version 3
   (third_party/asiosdk/LICENSE.txt, VENDORED.md). It is built only with the `asio` feature; such

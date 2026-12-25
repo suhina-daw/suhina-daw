@@ -34,7 +34,7 @@ pub static INFO: DeviceInfo = DeviceInfo::new("cello", "Cello", Role::Instrument
 struct SpectralControls {
     articulation: FftArticulation,
     dynamics: f32,
-    vibrato: f32,
+    vibrato_cents: f32,
     bow_position: f32,
     bow_noise: f32,
     release_rate: f32,
@@ -52,6 +52,7 @@ pub struct Cello {
     spectral_control_phase: f64,
     output_control: OutputControl,
     finish: FinishStage,
+    denormals: suhina_ipc::denormals::Flush,
     finish_active: bool,
     was_playing: bool,
     // Raw controller targets (updated by MIDI events, read at control ticks).
@@ -71,6 +72,7 @@ impl Cello {
             spectral_control_phase: 1.0,
             output_control: OutputControl::new(),
             finish: FinishStage::new(sample_rate, CharacterProfile::default()),
+            denormals: suhina_ipc::denormals::Flush::detect(),
             finish_active: false,
             was_playing: false,
             mod_wheel_target: 0.0,
@@ -114,10 +116,10 @@ impl Cello {
         SpectralControls {
             articulation,
             dynamics: self.expression().clamp(0.0, 1.0) as f32,
-            vibrato: ((self.param(p::VIBRATO_DEPTH) + self.mod_wheel_target * 50.0) / 80.0).clamp(0.0, 1.0) as f32,
+            vibrato_cents: (self.param(p::VIBRATO_DEPTH) + self.mod_wheel_target * 50.0).clamp(0.0, 130.0) as f32,
             bow_position: ((self.param(p::BRIDGE_DISTANCE) - 8.0) / 62.0).clamp(0.0, 1.0) as f32,
             bow_noise: self.param(p::BOW_NOISE).clamp(0.0, 1.0) as f32,
-            release_rate: (self.param(p::RELEASE) / 0.25).clamp(0.0, 1.0) as f32,
+            release_rate: (1.0 - ((self.param(p::RELEASE) - 0.02) / 0.21).clamp(0.0, 1.0)) as f32,
             harmonics: HarmonicMode::from_param(self.param(p::HARMONIC)) != HarmonicMode::Off,
             mute: self.params.on(p::MUTE),
             pitch_bend: (self.pitch_bend_target * 2.0) as f32,
@@ -131,7 +133,7 @@ impl Cello {
         }
         self.spectral.set_articulation(snapshot.articulation);
         self.spectral.set_dynamics(snapshot.dynamics);
-        self.spectral.set_vibrato(snapshot.vibrato);
+        self.spectral.set_vibrato_cents(snapshot.vibrato_cents);
         self.spectral.set_bow_position(snapshot.bow_position);
         self.spectral.set_bow_noise(snapshot.bow_noise);
         self.spectral.set_release_rate(snapshot.release_rate);
@@ -271,7 +273,7 @@ impl Device for Cello {
 
     fn process(&mut self, context: &ProcessContext, buffer: &mut [f32]) {
         self.sync_transport(context);
-        suhina_ipc::denormals::clear();
+        self.denormals.apply();
         self.sync_spectral_controls();
         let pan_target = self.param(p::PAN);
         let volume_target = self.param(p::VOLUME);

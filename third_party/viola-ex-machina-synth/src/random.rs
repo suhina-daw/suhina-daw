@@ -27,6 +27,8 @@ pub struct Random {
 }
 
 impl Random {
+    /// Creates a generator with a fresh OS seed. Suhina's runtime uses [`Random::seeded`] so
+    /// two devices render identically and reset reproduce the same stream.
     pub fn new() -> Self {
         // Select a seed.
 
@@ -40,7 +42,17 @@ impl Random {
             // This should only happen in strange situations when something went wrong
             // at the OS level.  Just use 0.
         }
+        Self::seeded(seed)
+    }
+
+    /// Creates a generator with an explicit deterministic seed.
+    pub fn seeded(seed: u32) -> Self {
         Self { i: seed, next_normal: 0.0, next_normal_valid: false }
+    }
+
+    /// Restarts this generator at an explicit seed.
+    pub fn reset(&mut self, seed: u32) {
+        *self = Self::seeded(seed);
     }
 
     /// Get a random integer.
@@ -75,6 +87,10 @@ impl Random {
 
     /// Get count indices randomly selected from 0..range.
     pub fn get_indices(&mut self, count: usize, range: usize) -> Vec<usize> {
+        if range == 0 || count == 0 {
+            return Vec::new();
+        }
+        let count = count.min(range);
         let mut samples: Vec<usize> = (0..range).collect();
         for i in 0..count {
             let j = self.get_int() >> 16;

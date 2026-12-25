@@ -14,34 +14,30 @@
 // If not, see <https://www.gnu.org/licenses/>.
 
 use crate::filter::{Filter, LowpassFilter, ResonantFilter};
-use crate::instrument::Instrument;
+use crate::instrument::{max_output_size, Instrument};
 use crate::random::Random;
 use crate::reverb::Reverb;
 use crate::{Articulation, InstrumentType, SAMPLE_RATE};
 use realfft::RealFftPlanner;
 use std::cell::RefCell;
 use std::f32::consts::PI;
-use std::sync::mpsc;
 
-/// A message that can be sent to a Director.  Messages roughly correspond to MIDI events:
-/// note on, note off, and various control channels.
-pub enum Message {
-    Reinitialize { instrument_type: InstrumentType, instrument_count: usize },
-    NoteOn { note_index: i32, velocity: f32 },
-    NoteOff { note_index: i32 },
-    AllNotesOff,
-    SetArticulation { articulation: Articulation },
-    SetVolume { volume: f32 },
-    SetPitchBend { semitones: f32 },
-    SetVibrato { vibrato: f32 },
-    SetBowPosition { bow_position: f32 },
-    SetBowNoise { bow_noise: f32 },
-    SetReleaseRate { release: f32 },
-    SetHarmonics { harmonics: bool },
-    SetMute { mute: bool },
-    SetPolyphonic { polyphonic: bool },
-    SetStereoWidth { width: f32 },
-    SetMaxInstrumentDelay { max_delay: i64 },
+/// Number of polyphonic divisions in a director.
+const DIVISION_COUNT: usize = 4;
+/// Base seed for all deterministic runtime streams.
+const DIRECTOR_SEED: u32 = 0x5355_4849;
+/// A director's slots can queue at most a few transitions per note; reserve this once so
+/// `note_on` and `note_off` never allocate on the audio path.
+const MAX_TRANSITIONS: usize = 8;
+
+/// Deterministic seed for one polyphonic division's noise and articulation state.
+fn division_seed(index: usize) -> u32 {
+    DIRECTOR_SEED ^ (index as u32 + 1).wrapping_mul(0x9e37_79b9)
+}
+
+/// Deterministic seed for one instrument inside a division.
+fn instrument_seed(division: usize, index: usize) -> u32 {
+    division_seed(division) ^ (index as u32 + 1).wrapping_mul(0x85eb_ca6b)
 }
 
 /// A Transition describes some type of continuous change to the instruments.  It specifies the time
@@ -62,12 +58,10 @@ enum TransitionData {
 }
 
 /// This is the main class you interact with when synthesizing audio.  A Director controls a set
-/// of Instruments, all of the same type, that play in unison.
+/// of instruments, all of the same type, that play together.
 ///
-/// When creating a Director with new(), you provide a Receiver<Message> that has been created
-/// with mpsc::channel().  You control it by sending messages from the corresponding Sender.
-/// The only method you call directly on it is generate(), which is used to generate samples.
-/// This design allows control and generation to happen on different threads.
+/// All state is allocated and all FFT plans are prepared in `new`; control calls and `generate`
+/// use bounded preallocated storage and never allocate, lock, log or perform I/O.
 pub struct Director {
     divisions: RefCell<Vec<Division>>,
     pub instrument_type: InstrumentType,
@@ -94,13 +88,13 @@ pub struct Director {
     pub harmonics: bool,
     pub mute: bool,
     polyphonic: bool,
-    message_receiver: mpsc::Receiver<Message>,
     pub stereo_width: f32,
     reverb: Vec<Reverb>,
     pub noise_buffer: Vec<f32>,
 }
 
 pub struct Division {
+    index: usize,
     instruments: Vec<Instrument>,
     random: Random,
     steps_until_off: i32,
@@ -123,18 +117,43 @@ pub struct Division {
 }
 
 impl Director {
-    pub fn new(
-        instrument_type: InstrumentType,
-        instrument_count: usize,
-        message_receiver: mpsc::Receiver<Message>,
-    ) -> Self {
+    pub fn new(instrument_type: InstrumentType, instrument_count: usize) -> Self {
+        let instrument_count = instrument_count.clamp(1, 8);
+        let max_output_size = max_output_size(instrument_type);
+        let mut planner = RealFftPlanner::<f32>::new();
+        let mut max_scratch_len = 0usize;
+        for size in 2..=max_output_size {
+            let fft = planner.plan_fft_inverse(size);
+            max_scratch_len = max_scratch_len.max(fft.get_scratch_len());
+        }
+        let max_scratch_len = max_scratch_len.max(1);
+
+        let ir = match instrument_type {
+            InstrumentType::Violin => parse_flac(include_bytes!("data/violin.flac")),
+            InstrumentType::Viola => parse_flac(include_bytes!("data/viola.flac")),
+            InstrumentType::Cello => parse_flac(include_bytes!("data/cello.flac")),
+            InstrumentType::Bass => parse_flac(include_bytes!("data/bass.flac")),
+        };
+        let mut reverb = Vec::with_capacity(if instrument_count > 1 { 2 } else { 1 });
+        reverb.push(Reverb::new(&ir, &mut planner));
+        if instrument_count > 1 {
+            reverb.push(Reverb::new(&ir, &mut planner));
+        }
+
+        let mut divisions = Vec::with_capacity(DIVISION_COUNT);
+        for index in 0..DIVISION_COUNT {
+            let mut division = Division::new(index);
+            division.allocate(instrument_type, instrument_count, max_output_size, max_scratch_len);
+            divisions.push(division);
+        }
+
         let mut result = Self {
-            divisions: RefCell::new(vec![]),
-            instrument_type: instrument_type.clone(),
-            instrument_count: 0,
+            divisions: RefCell::new(divisions),
+            instrument_type: instrument_type,
+            instrument_count: instrument_count,
             articulation: Articulation::Arco,
-            random: Random::new(),
-            fft_planner: RefCell::new(RealFftPlanner::<f32>::new()),
+            random: Random::seeded(DIRECTOR_SEED),
+            fft_planner: RefCell::new(planner),
             left_mute_filter: LowpassFilter::new(1200.0),
             right_mute_filter: LowpassFilter::new(1200.0),
             apply_filter: true,
@@ -154,25 +173,19 @@ impl Director {
             harmonics: false,
             mute: false,
             polyphonic: false,
-            message_receiver: message_receiver,
             stereo_width: 0.3,
-            reverb: vec![],
+            reverb: reverb,
             noise_buffer: parse_flac(include_bytes!("data/bow_noise.flac")),
         };
-        for _ in 0..4 {
-            result.divisions.borrow_mut().push(Division::new())
-        }
-        result.initialize_instruments(instrument_type, instrument_count);
+        result.configure_profile();
+        result.reset();
         result
     }
 
-    /// Initialize the set of instruments controlled by this Director.  This is called when it is first
-    /// created, and again whenever a Reinitialize message is received.
-    fn initialize_instruments(&mut self, instrument_type: InstrumentType, instrument_count: usize) {
-        self.instrument_type = instrument_type.clone();
-        self.instrument_count = instrument_count;
+    /// Applies the instrument-type constants without allocating.
+    fn configure_profile(&mut self) {
         self.bend = 1.0;
-        match instrument_type {
+        match self.instrument_type {
             InstrumentType::Violin => {
                 self.bow_noise_scale = 1.0;
                 self.body_resonance = 0.18;
@@ -206,28 +219,31 @@ impl Director {
                 self.right_mute_filter = LowpassFilter::new(200.0);
             }
         }
-        let ir = match instrument_type {
-            InstrumentType::Violin => parse_flac(include_bytes!("data/violin.flac")),
-            InstrumentType::Viola => parse_flac(include_bytes!("data/viola.flac")),
-            InstrumentType::Cello => parse_flac(include_bytes!("data/cello.flac")),
-            InstrumentType::Bass => parse_flac(include_bytes!("data/bass.flac")),
-        };
-        self.reverb.clear();
-        self.reverb.push(Reverb::new(&ir, &mut self.fft_planner.borrow_mut()));
-        if instrument_count > 1 {
-            self.reverb.push(Reverb::new(&ir, &mut self.fft_planner.borrow_mut()));
-        }
-        for division in self.divisions.borrow_mut().iter_mut() {
-            division.initialize_instruments(self);
-        }
+        self.apply_filter = !matches!(self.articulation, Articulation::Pizzicato);
     }
 
-    /// Start playing a new note.
-    fn note_on(&mut self, note_index: i32, velocity: f32) -> Result<(), String> {
+    /// Immediately clears every sounding string, tail and polyphonic division without allocating.
+    /// Global controls other than pitch bend are left for the caller to reapply if needed.
+    pub fn reset(&mut self) {
+        self.configure_profile();
+        self.left_mute_filter.reset();
+        self.right_mute_filter.reset();
+        for reverb in &mut self.reverb {
+            reverb.reset();
+        }
+        for division in self.divisions.borrow_mut().iter_mut() {
+            division.reset(self);
+        }
+        self.random.reset(DIRECTOR_SEED);
+        self.step = 0;
+        self.steps_until_off = 0;
+    }
+
+    /// Starts a note on an idle or releasing polyphonic division.
+    pub fn note_on(&mut self, note_index: i32, velocity: f32) {
         if note_index < self.instrument_type.lowest_note() || note_index > self.instrument_type.highest_note() {
             // The note index is outside the range of this instrument.  Ignore it.
-
-            return Ok(());
+            return;
         }
         let mut division_index = usize::MAX;
         if self.polyphonic {
@@ -254,29 +270,106 @@ impl Director {
         }
         if division_index != usize::MAX {
             self.steps_until_off = 10000;
-            self.divisions.borrow_mut()[division_index].note_on(note_index, velocity, self)
-        } else {
-            // No division is available.  Skip the note.
-
-            Ok(())
+            let _ = self.divisions.borrow_mut()[division_index].note_on(note_index, velocity, self);
         }
     }
 
-    /// End a current note.
-    fn note_off(&mut self, note_index: i32) {
+    /// Ends a current note.
+    pub fn note_off(&mut self, note_index: i32) {
         for division in self.divisions.borrow_mut().iter_mut() {
             division.note_off(note_index, self)
         }
     }
 
-    /// This is called repeated to generate audio data.  Each generates the two channels
+    /// Releases every sounding note with its normal release envelope.
+    pub fn all_notes_off(&mut self) {
+        for division in self.divisions.borrow_mut().iter_mut() {
+            if division.current_note >= 0 {
+                division.note_off(division.current_note, self);
+            }
+        }
+    }
+
+    /// Immediately silences every note and tail (a choke, not a release).
+    pub fn choke(&mut self) {
+        self.reset();
+    }
+
+    pub fn set_articulation(&mut self, articulation: Articulation) {
+        self.articulation = articulation;
+        self.apply_filter = !matches!(articulation, Articulation::Pizzicato);
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume;
+        for division in self.divisions.borrow_mut().iter_mut() {
+            division.update_volume(self);
+        }
+    }
+
+    pub fn set_pitch_bend(&mut self, semitones: f32) {
+        self.bend = f32::powf(2.0, semitones as f32 / 12.0);
+        for division in self.divisions.borrow_mut().iter_mut() {
+            division.update_frequency(self);
+        }
+    }
+
+    pub fn set_vibrato(&mut self, vibrato: f32) {
+        self.vibrato = vibrato;
+        for division in self.divisions.borrow_mut().iter_mut() {
+            division.update_vibrato(self);
+        }
+    }
+
+    pub fn set_bow_position(&mut self, bow_position: f32) {
+        self.bow_position = bow_position;
+        for division in self.divisions.borrow_mut().iter_mut() {
+            division.update_bow_position(self);
+        }
+    }
+
+    pub fn set_bow_noise(&mut self, bow_noise: f32) {
+        self.bow_noise = bow_noise;
+    }
+
+    pub fn set_release_rate(&mut self, release: f32) {
+        self.release_rate = release;
+    }
+
+    pub fn set_harmonics(&mut self, harmonics: bool) {
+        self.harmonics = harmonics;
+        for division in self.divisions.borrow_mut().iter_mut() {
+            division.update_harmonics(self);
+        }
+    }
+
+    pub fn set_mute(&mut self, mute: bool) {
+        self.mute = mute;
+        self.left_mute_filter.reset();
+        self.right_mute_filter.reset();
+    }
+
+    pub fn set_polyphonic(&mut self, polyphonic: bool) {
+        self.polyphonic = polyphonic;
+    }
+
+    pub fn set_stereo_width(&mut self, width: f32) {
+        self.stereo_width = width;
+        for division in self.divisions.borrow_mut().iter_mut() {
+            division.update_pan_positions(self);
+        }
+    }
+
+    pub fn set_max_instrument_delay(&mut self, max_delay: i64) {
+        self.max_instrument_delay = max_delay;
+        for division in self.divisions.borrow_mut().iter_mut() {
+            division.update_instrument_delays(self);
+        }
+    }
+
+    /// This is called repeatedly to generate audio data. Each call generates the two channels
     /// (left, right) for the next sample.
     pub fn generate(&mut self) -> (f32, f32) {
-        // Deal with the queues of Messages and Transitions.  This only needs to be done occassionally.
-
-        if self.step % 100 == 0 {
-            self.process_messages();
-        }
         self.step += 1;
 
         // If nothing has been played for a while, we can return without doing anything.
@@ -315,113 +408,18 @@ impl Director {
         let scale = 0.01 / (self.instrument_count as f32).sqrt();
         (scale * left, scale * right)
     }
-
-    /// This is called occasionally by generate().  It processes any Messages that have been
-    /// received since the last call.
-    fn process_messages(&mut self) {
-        loop {
-            match self.message_receiver.try_recv() {
-                Ok(message) => match message {
-                    Message::Reinitialize { instrument_type, instrument_count } => {
-                        self.initialize_instruments(instrument_type, instrument_count);
-                    }
-                    Message::NoteOn { note_index, velocity } => {
-                        let _ = self.note_on(note_index, velocity);
-                    }
-                    Message::NoteOff { note_index } => {
-                        self.note_off(note_index);
-                    }
-                    Message::AllNotesOff => {
-                        for division in self.divisions.borrow_mut().iter_mut() {
-                            division.note_off(division.current_note, self)
-                        }
-                    }
-                    Message::SetVolume { volume } => {
-                        self.volume = volume;
-                        for division in self.divisions.borrow_mut().iter_mut() {
-                            division.update_volume(self);
-                        }
-                    }
-                    Message::SetArticulation { articulation } => {
-                        self.articulation = articulation;
-                        self.apply_filter = match articulation {
-                            Articulation::Arco => true,
-                            Articulation::Marcato => true,
-                            Articulation::Glissando => true,
-                            Articulation::Spiccato => true,
-                            Articulation::Pizzicato => false,
-                            Articulation::ColLegno => true,
-                            Articulation::Tremolo => true,
-                        };
-                    }
-                    Message::SetPitchBend { semitones } => {
-                        self.bend = f32::powf(2.0, semitones as f32 / 12.0);
-                        for division in self.divisions.borrow_mut().iter_mut() {
-                            division.update_frequency(self);
-                        }
-                    }
-                    Message::SetVibrato { vibrato } => {
-                        self.vibrato = vibrato;
-                        for division in self.divisions.borrow_mut().iter_mut() {
-                            division.update_vibrato(self);
-                        }
-                    }
-                    Message::SetBowPosition { bow_position } => {
-                        self.bow_position = bow_position;
-                        for division in self.divisions.borrow_mut().iter_mut() {
-                            division.update_bow_position(self);
-                        }
-                    }
-                    Message::SetBowNoise { bow_noise } => {
-                        self.bow_noise = bow_noise;
-                    }
-                    Message::SetReleaseRate { release } => {
-                        self.release_rate = release;
-                    }
-                    Message::SetHarmonics { harmonics } => {
-                        self.harmonics = harmonics;
-                        for division in self.divisions.borrow_mut().iter_mut() {
-                            division.update_harmonics(self);
-                        }
-                    }
-                    Message::SetMute { mute } => {
-                        self.mute = mute;
-                        self.left_mute_filter.reset();
-                        self.right_mute_filter.reset();
-                    }
-                    Message::SetPolyphonic { polyphonic } => {
-                        self.polyphonic = polyphonic;
-                    }
-                    Message::SetStereoWidth { width } => {
-                        self.stereo_width = width;
-                        for division in self.divisions.borrow_mut().iter_mut() {
-                            division.update_pan_positions(self);
-                        }
-                    }
-                    Message::SetMaxInstrumentDelay { max_delay } => {
-                        self.max_instrument_delay = max_delay;
-                        for division in self.divisions.borrow_mut().iter_mut() {
-                            division.update_instrument_delays(self);
-                        }
-                    }
-                },
-                Err(_) => {
-                    break;
-                }
-            }
-        }
-    }
 }
 
 impl Division {
-    pub fn new() -> Self {
+    pub fn new(index: usize) -> Self {
         Self {
+            index: index,
             instruments: vec![],
-            random: Random::new(),
+            random: Random::seeded(division_seed(index)),
             steps_until_off: 0,
             current_note: -1,
             current_note_articulation: Articulation::Arco,
-            transitions: vec![],
+            transitions: Vec::with_capacity(MAX_TRANSITIONS),
             instrument_delays: vec![],
             envelope: vec![],
             frequency: vec![],
@@ -438,15 +436,19 @@ impl Division {
         }
     }
 
-    /// Initialize the set of instruments controlled by this Director.  This is called when it is first
-    /// created, and again whenever a Reinitialize message is received.
-    fn initialize_instruments(&mut self, director: &Director) {
-        self.instruments.clear();
-        let instrument_count = director.instrument_count;
-        for i in 0..instrument_count {
-            self.instruments.push(Instrument::new(director.instrument_type, i));
-        }
-        self.transitions.clear();
+    /// Allocates the fixed per-division storage once during construction.
+    fn allocate(
+        &mut self,
+        instrument_type: InstrumentType,
+        instrument_count: usize,
+        max_output_size: usize,
+        max_scratch_len: usize,
+    ) {
+        self.instruments = (0..instrument_count)
+            .map(|i| {
+                Instrument::new(instrument_type, i, instrument_seed(self.index, i), max_output_size, max_scratch_len)
+            })
+            .collect();
         self.instrument_delays = vec![0; instrument_count];
         self.instrument_pan = vec![0.0; instrument_count];
         self.bow_position_shift = vec![0.0; instrument_count];
@@ -456,14 +458,44 @@ impl Division {
         self.tremolo_end = vec![0; instrument_count];
         self.tremolo_volume = vec![1.0; instrument_count];
         self.tremolo_down_bow = vec![true; instrument_count];
+        self.noise_position = vec![0; instrument_count];
+        self.noise_filter = vec![ResonantFilter::new(100.0, 100.0); instrument_count];
+        self.transitions.clear();
+        if self.transitions.capacity() < MAX_TRANSITIONS {
+            self.transitions.reserve(MAX_TRANSITIONS - self.transitions.capacity());
+        }
+    }
+
+    /// Returns this division to the exact state it had after construction, without allocating.
+    fn reset(&mut self, director: &Director) {
+        self.random.reset(division_seed(self.index));
+        for instrument in &mut self.instruments {
+            instrument.reset();
+        }
+        self.transitions.clear();
+        if self.current_note != -1 {
+            self.current_note = -1;
+        }
+        self.current_note_articulation = Articulation::Arco;
+        self.steps_until_off = 0;
+        self.instrument_delays.fill(0);
+        self.instrument_pan.fill(0.0);
+        self.bow_position_shift.fill(0.0);
+        self.envelope.fill(0.0);
+        self.frequency.fill(440.0);
+        self.tremolo_start.fill(0);
+        self.tremolo_end.fill(0);
+        self.tremolo_volume.fill(1.0);
+        self.tremolo_down_bow.fill(true);
         self.envelope_after_transitions = 0.0;
         self.frequency_after_transitions = 0.0;
-        self.noise_position = vec![0; instrument_count];
-        for i in 0..instrument_count {
+        self.noise_position.fill(0);
+        self.noise_filter.fill(ResonantFilter::new(100.0, 100.0));
+        let instrument_count = self.instruments.len().max(1);
+        for i in 0..self.noise_position.len() {
             self.noise_position[i] = (director.noise_buffer.len() as f32 * (i as f32 + 0.5 * self.random.get_uniform())
                 / instrument_count as f32) as usize;
         }
-        self.noise_filter = vec![ResonantFilter::new(100.0, 100.0); instrument_count];
         self.update_pan_positions(director);
         self.update_vibrato(director);
         self.update_harmonics(director);
@@ -616,7 +648,7 @@ impl Division {
 
     /// End the current note.
     fn note_off(&mut self, note_index: i32, director: &Director) {
-        if note_index != self.current_note {
+        if note_index < 0 || note_index != self.current_note {
             return;
         }
         match &self.current_note_articulation {
@@ -629,7 +661,7 @@ impl Division {
         self.current_note = -1;
     }
 
-    /// Add a Transition to the queue.
+    /// Add a Transition to the queue, keeping it in the preallocated capacity.
     fn add_transition(&mut self, delay: i64, duration: i64, director: &Director, data: TransitionData) {
         let transition = Transition { start: director.step + delay, end: director.step + delay + duration, data: data };
         match &transition.data {
@@ -641,7 +673,9 @@ impl Division {
             }
             TransitionData::BowPositionChange { start_shift: _, end_shift: _ } => {}
         }
-        self.transitions.push(transition);
+        if self.transitions.len() < self.transitions.capacity() {
+            self.transitions.push(transition);
+        }
     }
 
     fn add_envelope_transition(&mut self, time: i64, end_envelope: f32, director: &Director) {
@@ -656,10 +690,10 @@ impl Division {
         );
     }
 
-    /// This is called repeated to generate audio data.  Each generates the two channels
+    /// This is called repeatedly to generate audio data. Each call generates the two channels
     /// (left, right) for the next sample.
     pub fn generate(&mut self, director: &Director) -> (f32, f32) {
-        // Deal with the queues of Messages and Transitions.  This only needs to be done occassionally.
+        // Deal with the queues of Transitions. This only needs to be done occasionally.
 
         if director.step % 100 == 0 {
             self.update_transitions(director);
@@ -863,15 +897,26 @@ impl Division {
     }
 }
 
-/// Convert a FLAC encoded sample to raw audio data.
+/// Convert a FLAC encoded sample to raw audio data. Malformed or unexpected embedded data yields a
+/// silent one-sample buffer instead of panicking on the audio path.
 fn parse_flac(file: &[u8]) -> Vec<f32> {
-    let mut reader = claxon::FlacReader::new(file).unwrap();
-    assert_eq!(48000, reader.streaminfo().sample_rate);
-    assert_eq!(1, reader.streaminfo().channels);
-    assert_eq!(16, reader.streaminfo().bits_per_sample);
+    let Ok(mut reader) = claxon::FlacReader::new(file) else {
+        return vec![0.0];
+    };
+    let info = reader.streaminfo();
+    if info.sample_rate as i32 != SAMPLE_RATE || info.channels != 1 || info.bits_per_sample != 16 {
+        return vec![0.0];
+    }
     let mut samples = Vec::new();
     for sample in reader.samples() {
-        samples.push((sample.unwrap() as f32) / 32768.0);
+        match sample {
+            Ok(value) => samples.push((value as f32) / 32768.0),
+            Err(_) => break,
+        }
     }
-    samples
+    if samples.is_empty() {
+        vec![0.0]
+    } else {
+        samples
+    }
 }

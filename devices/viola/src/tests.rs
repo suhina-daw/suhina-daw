@@ -158,12 +158,12 @@ fn reset_and_panic_keep_the_output_finite() {
     let _ = render(&mut device, 1_024);
     Device::reset(&mut device);
     let reset_output = render(&mut device, 2_048);
-    assert!(reset_output.iter().all(|sample| sample.is_finite()));
+    assert!(reset_output.iter().all(|sample| *sample == 0.0), "reset was not immediately silent: {reset_output:?}");
     Device::event(&mut device, NoteEvent::On { key: 60, velocity: 0.8 });
     let _ = render(&mut device, 1_024);
     Device::event(&mut device, NoteEvent::Controller { number: 120, value: 1.0 });
     let panic_output = render(&mut device, 2_048);
-    assert!(panic_output.iter().all(|sample| sample.is_finite()));
+    assert!(panic_output.iter().all(|sample| *sample == 0.0), "panic was not immediately silent: {panic_output:?}");
     Device::event(&mut device, NoteEvent::AllNotesOff);
     let all_off = render(&mut device, 1_024);
     assert!(all_off.iter().all(|sample| sample.is_finite()));
@@ -210,4 +210,57 @@ fn expression_readout_tracks_the_selected_controller() {
     set(&mut device, "expression_cc", 2.0);
     Device::event(&mut device, NoteEvent::Pressure(0.25));
     assert!((device.readouts().expect("readout")[0] - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn release_and_vibrato_mappings_follow_documented_units() {
+    let mut device = Viola::new();
+    set(&mut device, "release", 0.02);
+    let fast = device.spectral_controls_now().release_rate;
+    set(&mut device, "release", 0.12);
+    let middle = device.spectral_controls_now().release_rate;
+    set(&mut device, "release", 0.23);
+    let slow = device.spectral_controls_now().release_rate;
+    assert!(fast > middle && middle > slow, "release mapping must lengthen monotonically: {fast}, {middle}, {slow}");
+    assert!((fast - 1.0).abs() < 1e-6 && slow.abs() < 1e-6);
+
+    set(&mut device, "vibrato_depth", 80.0);
+    assert!((device.spectral_controls_now().vibrato_cents - 80.0).abs() < 1e-6);
+    Device::event(&mut device, NoteEvent::Controller { number: controller::MODULATION, value: 1.0 });
+    assert!((device.spectral_controls_now().vibrato_cents - 130.0).abs() < 1e-6);
+    set(&mut device, "vibrato_depth", 60.0);
+    assert!((device.spectral_controls_now().vibrato_cents - 110.0).abs() < 1e-6);
+}
+
+#[test]
+fn polyphony_is_always_on() {
+    let render = |keys: &[u8]| {
+        let mut device = Viola::new();
+        for &key in keys {
+            Device::event(&mut device, NoteEvent::On { key, velocity: 0.8 });
+        }
+        render(&mut device, 2_048)
+    };
+    let four = render(&[48, 55, 62, 69]);
+    assert!(four.iter().any(|sample| sample.abs() > 1e-5), "four-note chord was silent");
+    assert_eq!(four, render(&[48, 55, 62, 69, 76]), "a fifth held note must not change four sounding voices");
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn process_enables_denormal_flushing() {
+    #[inline(never)]
+    fn halved_smallest() -> f32 {
+        let value = std::hint::black_box(f32::MIN_POSITIVE) * std::hint::black_box(0.5);
+        std::hint::black_box(value)
+    }
+    let bits = std::thread::spawn(|| {
+        suhina_ipc::denormals::clear();
+        let mut device = Viola::new();
+        device.process(&ProcessContext::default(), &mut [0.0f32; 64]);
+        halved_smallest().to_bits()
+    })
+    .join()
+    .expect("thread");
+    assert_eq!(bits, 0, "device process did not enable flush-to-zero");
 }

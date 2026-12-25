@@ -22,6 +22,23 @@ use rustfft::num_complex::Complex;
 use std::f32::consts::PI;
 use std::sync::Arc;
 
+/// Bounded number of decaying note tails kept per instrument. Older tails are dropped when a
+/// fast sequence of retriggers fills the pool, keeping all storage preallocated on the audio
+/// path.
+const MAX_DECAYING_NOTES: usize = 8;
+
+/// Preallocated FFT/output capacity for one instrument. The range covers every playable note,
+/// the supported +/-2-semitone pitch bend, and the device's maximum 130 cents vibrato plus
+/// frequency-drift margin. `Instrument::generate_internal` clamps to this capacity.
+pub(crate) fn max_output_size(instrument_type: InstrumentType) -> usize {
+    match instrument_type {
+        InstrumentType::Violin => 640,
+        InstrumentType::Viola => 480,
+        InstrumentType::Cello => 960,
+        InstrumentType::Bass => 1536,
+    }
+}
+
 /// This struct combines a glottal source and two waveguides to form the complete synthesis model.
 /// In addition, consonants can be synthesized by injecting extra noise at an arbitrary point in
 /// the vocal tract.
@@ -56,13 +73,23 @@ pub struct Instrument {
     random: Random,
     lowpass: LowpassFilter,
     decaying_notes: Vec<DecayingNote>,
+    next_decay_slot: usize,
     start_new_note: bool,
     last_note: i32,
     last_articulation: Articulation,
+    index: usize,
+    seed: u32,
+    max_output_size: usize,
 }
 
 impl Instrument {
-    pub fn new(instrument_type: InstrumentType, index: usize) -> Self {
+    pub fn new(
+        instrument_type: InstrumentType,
+        index: usize,
+        seed: u32,
+        max_output_size: usize,
+        max_scratch_len: usize,
+    ) -> Self {
         let vibrato_low_frequency;
         let vibrato_high_frequency;
         let spectrum_coeff;
@@ -103,7 +130,13 @@ impl Instrument {
                 phase_shift = 0.0;
             }
         }
-        let mut random = Random::new();
+        let max_spectrum_size = max_output_size / 2 + 1;
+        let max_scratch_len = max_scratch_len.max(1);
+        let mut random = Random::seeded(seed);
+        let mut decaying_notes = Vec::with_capacity(MAX_DECAYING_NOTES);
+        for _ in 0..MAX_DECAYING_NOTES {
+            decaying_notes.push(DecayingNote::new_capacity(max_output_size, max_spectrum_size, max_scratch_len));
+        }
         Self {
             instrument_type: instrument_type,
             spectrum_coeff: spectrum_coeff,
@@ -123,10 +156,10 @@ impl Instrument {
             frequency_drift: random.get_normal(),
             pizzicato_exponent: pizzicato_exponent,
             sample_rate: sample_rate,
-            spectrum_buffer: vec![],
-            spectrum_temp: vec![],
-            scratch: vec![],
-            output_buffer: vec![],
+            spectrum_buffer: vec![Complex::<f32>::new(0.0, 0.0); max_spectrum_size],
+            spectrum_temp: vec![Complex::<f32>::new(0.0, 0.0); max_spectrum_size],
+            scratch: vec![Complex::<f32>::new(0.0, 0.0); max_scratch_len],
+            output_buffer: vec![0.0; max_output_size],
             spectrum_size: 0,
             output_size: 0,
             output_position: 0,
@@ -134,11 +167,44 @@ impl Instrument {
             period_offset: 0.0,
             random: random,
             lowpass: LowpassFilter::new(5000.0),
-            decaying_notes: vec![],
+            decaying_notes: decaying_notes,
+            next_decay_slot: 0,
             start_new_note: false,
             last_note: 0,
             last_articulation: Articulation::Arco,
+            index: index,
+            seed: seed,
+            max_output_size: max_output_size,
         }
+    }
+
+    /// Clears all signal and random state without allocating, matching a newly built instrument.
+    pub fn reset(&mut self) {
+        self.volume = 1.0;
+        self.frequency = 440.0;
+        self.bow_position = 0.5;
+        self.harmonics = false;
+        self.vibrato_amplitude = 0.0;
+        self.random.reset(self.seed);
+        self.vibrato_amplitude_drift = self.random.get_normal();
+        self.frequency_drift = self.random.get_normal();
+        self.vibrato_phase = 0.3 * self.index as f32;
+        self.spectrum_buffer.fill(Complex::<f32>::new(0.0, 0.0));
+        self.spectrum_temp.fill(Complex::<f32>::new(0.0, 0.0));
+        self.output_buffer.fill(0.0);
+        self.spectrum_size = 0;
+        self.output_size = 0;
+        self.output_position = 0;
+        self.period = 0.0;
+        self.period_offset = 0.0;
+        self.lowpass = LowpassFilter::new(5000.0);
+        for note in &mut self.decaying_notes {
+            note.clear();
+        }
+        self.next_decay_slot = 0;
+        self.start_new_note = false;
+        self.last_note = 0;
+        self.last_articulation = Articulation::Arco;
     }
 
     /// Signal the start of a new note.
@@ -317,8 +383,9 @@ impl Instrument {
                 // a separate object where it will be unaffected by further changes.
 
                 if self.spectrum_size > 0 {
-                    self.decaying_notes
-                        .push(DecayingNote::new(&self.spectrum_buffer[..self.spectrum_size], self.output_size));
+                    let slot = self.next_decay_slot % MAX_DECAYING_NOTES;
+                    self.next_decay_slot = (slot + 1) % MAX_DECAYING_NOTES;
+                    self.decaying_notes[slot].start(&self.spectrum_buffer[..self.spectrum_size], self.output_size);
                 }
                 for i in 1..self.spectrum_size {
                     self.spectrum_buffer[i] = Complex::<f32>::new(0.0, 0.0);
@@ -329,9 +396,10 @@ impl Instrument {
             // Add the sound from the tails of previous notes.
 
             for note in &mut self.decaying_notes {
-                result += note.generate(fft_planner);
+                if note.active {
+                    result += note.generate(fft_planner);
+                }
             }
-            self.decaying_notes.retain(|n| !n.finished);
 
             // Vary the vibrato frequency and amplitude to give a more natural sound.
 
@@ -366,19 +434,19 @@ impl Instrument {
             let current_frequency = self.frequency
                 * (1.0 + self.frequency_drift_amplitude * self.frequency_drift)
                 * (1.0 + vibrato_amplitude * vibrato);
+            let minimum_frequency = self.sample_rate / (self.max_output_size.saturating_sub(2) as f32).max(1.0);
+            let current_frequency = if current_frequency.is_finite() && current_frequency > minimum_frequency {
+                current_frequency
+            } else {
+                minimum_frequency
+            };
 
-            // Update the buffer sizes.
+            // Update the active buffer sizes.
 
             let new_period = self.sample_rate / current_frequency;
-            let new_output_size = (new_period + self.period_offset).floor() as usize;
+            let new_output_size = ((new_period + self.period_offset).floor() as usize).clamp(2, self.max_output_size);
             let new_spectrum_size = (new_output_size as f32 / 2.0 + 1.0).floor() as usize;
-            if new_output_size > self.output_buffer.len() {
-                self.output_buffer.resize(new_output_size, 0.0);
-            }
-            if new_spectrum_size > self.spectrum_buffer.len() {
-                self.spectrum_buffer.resize(new_spectrum_size, Complex::<f32>::new(0.0, 0.0));
-                self.spectrum_temp.resize(new_spectrum_size, Complex::<f32>::new(0.0, 0.0));
-            }
+            let new_spectrum_size = new_spectrum_size.min(self.spectrum_buffer.len());
             for i in self.spectrum_size..new_spectrum_size {
                 self.spectrum_buffer[i] = Complex::<f32>::new(0.0, 0.0);
             }
@@ -397,9 +465,6 @@ impl Instrument {
             // Generate a new batch of output.
 
             let fft = fft_planner.plan_fft_inverse(self.output_size);
-            if self.scratch.len() < fft.get_scratch_len() {
-                self.scratch.resize(fft.get_scratch_len(), Complex::<f32>::new(0.0, 0.0));
-            }
             transform_spectrum(
                 &fft,
                 &self.spectrum_buffer[..self.spectrum_size],
@@ -412,13 +477,16 @@ impl Instrument {
             // Add the sound from the tails of previous notes.
 
             for note in &mut self.decaying_notes {
-                result += note.generate(fft_planner);
+                if note.active {
+                    result += note.generate(fft_planner);
+                }
             }
         }
 
         // Return output from the buffer.
 
-        result += self.output_buffer[self.output_position];
+        let position = self.output_position.min(self.output_size.saturating_sub(1));
+        result += self.output_buffer[position];
         result = self.lowpass.process(result);
         self.output_position += 1;
         return result;
@@ -430,26 +498,44 @@ struct DecayingNote {
     spectrum_temp: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
     output_buffer: Vec<f32>,
+    spectrum_size: usize,
+    output_size: usize,
     output_position: usize,
-    finished: bool,
+    active: bool,
 }
 
 impl DecayingNote {
-    fn new(initial_spectrum: &[Complex<f32>], output_size: usize) -> Self {
-        let mut result = Self {
-            spectrum_buffer: vec![],
-            spectrum_temp: vec![Complex::<f32>::new(0.0, 0.0); initial_spectrum.len()],
-            scratch: vec![],
-            output_buffer: vec![0.0; output_size],
-            output_position: output_size,
-            finished: false,
-        };
-        result.spectrum_buffer.extend_from_slice(initial_spectrum);
-        result
+    fn new_capacity(max_output_size: usize, max_spectrum_size: usize, max_scratch_len: usize) -> Self {
+        Self {
+            spectrum_buffer: vec![Complex::<f32>::new(0.0, 0.0); max_spectrum_size],
+            spectrum_temp: vec![Complex::<f32>::new(0.0, 0.0); max_spectrum_size],
+            scratch: vec![Complex::<f32>::new(0.0, 0.0); max_scratch_len],
+            output_buffer: vec![0.0; max_output_size],
+            spectrum_size: 0,
+            output_size: 0,
+            output_position: 0,
+            active: false,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.active = false;
+        self.spectrum_size = 0;
+        self.output_size = 0;
+        self.output_position = 0;
+    }
+
+    fn start(&mut self, initial_spectrum: &[Complex<f32>], output_size: usize) {
+        let spectrum_size = initial_spectrum.len().min(self.spectrum_buffer.len());
+        self.spectrum_buffer[..spectrum_size].copy_from_slice(&initial_spectrum[..spectrum_size]);
+        self.spectrum_size = spectrum_size;
+        self.output_size = output_size.min(self.output_buffer.len()).max(1);
+        self.output_position = self.output_size;
+        self.active = true;
     }
 
     fn apply_filter(&mut self) {
-        let spectrum_size = self.spectrum_buffer.len();
+        let spectrum_size = self.spectrum_size;
         for i in 1..spectrum_size {
             let f = i as f32 / spectrum_size as f32;
             let scale = 1.0 - (0.07 - 0.06 * (-8.0 * f).exp()) * (spectrum_size as f32).sqrt() * 0.15;
@@ -458,36 +544,30 @@ impl DecayingNote {
     }
 
     fn generate(&mut self, fft_planner: &mut RealFftPlanner<f32>) -> f32 {
-        if self.finished {
+        if !self.active {
             return 0.0;
         }
-        let output_size = self.output_buffer.len();
+        let output_size = self.output_size;
         if self.output_position >= output_size {
             self.apply_filter();
             let fft = fft_planner.plan_fft_inverse(output_size);
-            if self.scratch.len() < fft.get_scratch_len() {
-                self.scratch.resize(fft.get_scratch_len(), Complex::<f32>::new(0.0, 0.0));
-            }
             transform_spectrum(
                 &fft,
-                &self.spectrum_buffer[..],
-                &mut self.spectrum_temp[..],
-                &mut self.output_buffer[..],
+                &self.spectrum_buffer[..self.spectrum_size],
+                &mut self.spectrum_temp[..self.spectrum_size],
+                &mut self.output_buffer[..output_size],
                 &mut self.scratch[..],
             );
             self.output_position = 0;
-            self.finished = true;
-            let mut max = 0.0;
-            for i in 0..self.output_buffer.len() {
-                if self.output_buffer[i].abs() > max {
-                    max = self.output_buffer[i].abs();
-                }
+            self.active = false;
+            for i in 0..output_size {
                 if self.output_buffer[i].abs() > 0.001 {
-                    self.finished = false;
+                    self.active = true;
+                    break;
                 }
             }
         }
-        let result = self.output_buffer[self.output_position];
+        let result = self.output_buffer[self.output_position.min(output_size.saturating_sub(1))];
         self.output_position += 1;
         return result;
     }
@@ -500,14 +580,13 @@ fn transform_spectrum(
     output_buffer: &mut [f32],
     scratch: &mut [Complex<f32>],
 ) {
-    spectrum_temp.copy_from_slice(&spectrum_buffer);
+    spectrum_temp.copy_from_slice(spectrum_buffer);
     if output_buffer.len() % 2 == 0 {
-        spectrum_temp[spectrum_temp.len() - 1].im = 0.0;
-    }
-    match fft.process_with_scratch(spectrum_temp, output_buffer, scratch) {
-        Ok(_) => {}
-        Err(message) => {
-            println!["{}", message]
+        if let Some(last) = spectrum_temp.last_mut() {
+            last.im = 0.0;
         }
+    }
+    if fft.process_with_scratch(spectrum_temp, output_buffer, scratch).is_err() {
+        output_buffer.fill(0.0);
     }
 }

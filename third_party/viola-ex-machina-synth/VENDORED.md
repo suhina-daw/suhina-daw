@@ -10,22 +10,46 @@ Suhina's GPL-3.0-or-later under LGPL-2.1 § 3 and AGENTS.md rule 10.
 ## What is kept
 
 - `synth/`: `Cargo.toml`, `README.md`, `src/**` (including the FLAC data files), and `tests/**`.
-- The plugin wrapper, AU wrapper, build tooling and submodule are not copied; Suhina's
-  `suhina-strings-fft` crate wraps the synthesis library directly for offline A/B evaluation.
+- The plugin wrapper, AU wrapper, build tooling and submodule are not copied. Suhina's
+  `suhina-strings-fft` crate wraps the synthesis library for the Violin, Viola, Cello and Double
+  Bass devices and the offline comparison example.
 
 ## Local changes
 
-- `Cargo.toml`: added `license = "LGPL-2.1-or-later"` for Cargo's metadata and `cargo-deny`; the
-  upstream manifest has no `license` field. No Rust source or data file is changed.
+Upstream formatting was normalized to rustfmt, and the following behavioral changes were made
+for Suhina's real-time device path (all in `src/`):
 
-## Intended use and known gaps
+- `random.rs`: added `Random::seeded(u32)` and `Random::reset(u32)`; the runtime constructs
+  every director, division and instrument with deterministic seeds instead of OS entropy.
+  `Random::new()` keeps its upstream fresh-OS-seed behavior for the vendored tests.
+- `director.rs`: removed the `mpsc` message queue and `Message` type; control methods are direct
+  calls. `Director::new(instrument_type, instrument_count)` preplans every inverse FFT size the
+  instrument can reach, parses the embedded FLAC once, and preallocates all division storage.
+  Added allocation-free synchronous `Director::reset()`, immediate `choke()`, and direct control
+  setters. Division transitions are bounded by a preallocated capacity, divisions reset from
+  deterministic seeds, and `parse_flac` returns silence instead of panicking on malformed data.
+- `instrument.rs`: preallocated output, spectrum, scratch and decaying-note storage for every
+  possible note period; limited decaying tails to a fixed pool of eight per instrument; clamped
+  frequency and period to the preallocated capacity; added allocation-free `Instrument::reset()`.
+- `reverb.rs`: added allocation-free `Reverb::reset()` and replaced `println!` error paths with
+  silent safe fallback.
+- `filter.rs` / `resampler.rs`: replaced assertion panics in runtime conversions with safe
+  fallbacks; no logging remains in the runtime path.
+- `Cargo.toml`: added `license = "LGPL-2.1-or-later"` for Cargo's metadata and `cargo-deny`; the
+  upstream manifest has no `license` field.
+
+`Random::new()` still uses `getrandom` for the upstream tests; no runtime path calls it.
+
+## Intended use and bounds
 
 `suhina-strings-fft` is used by the Suhina Violin, Viola, Cello and Double Bass devices. The
-upstream engine is not yet suitable for Suhina's audio callback: `Director` polls an `mpsc`
-channel and allocates/resizes buffers inside `generate`, and its `Random::new` seeds from the
-OS, so renders are not deterministic. These are known limitations of this vendored copy.
+engine always enables the upstream four-division polyphony (simple four-voice polyphony), seeds
+its runtime streams deterministically, resets synchronously, and performs no allocation, locking,
+logging or I/O while processing or handling events. Event handling and `generate` use the
+preallocated state built by `Director::new`.
 
 ## Updating
 
 Copy the same paths from a newer upstream commit, keep the licence headers and text, update the
-commit and date above, and re-run the `suhina-strings-fft` tests and comparison example.
+commit and date above, reapply the Suhina changes listed above, and re-run the `suhina-strings-fft`
+tests and comparison example.

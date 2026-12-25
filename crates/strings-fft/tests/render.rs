@@ -47,7 +47,7 @@ fn controls_and_reset_keep_the_output_finite() {
         FftStringsEngine::new_with_instruments(FftInstrument::Viola, 2, 48_000.0).expect("two instruments at 48 kHz");
     engine.set_articulation(FftArticulation::Spiccato);
     engine.set_dynamics(0.8);
-    engine.set_vibrato(0.5);
+    engine.set_vibrato_cents(50.0);
     engine.set_bow_position(0.4);
     engine.set_bow_noise(0.3);
     engine.set_release_rate(0.4);
@@ -82,4 +82,73 @@ fn invalid_configuration_is_rejected() {
         FftStringsEngine::new_with_instruments(FftInstrument::Violin, 9, 48_000.0).err(),
         Some(FftEngineError::InvalidInstrumentCount(9))
     );
+}
+
+#[test]
+fn fresh_engines_render_identically() {
+    for instrument in [FftInstrument::Violin, FftInstrument::Viola, FftInstrument::Cello, FftInstrument::Bass] {
+        let render = || {
+            let mut engine = FftStringsEngine::new(instrument, 48_000.0).expect("supported rate");
+            engine.note_on(62, 0.8);
+            let mut output = vec![0.0f32; 2_048];
+            engine.process_block(&mut output);
+            output
+        };
+        assert_eq!(render(), render(), "{instrument:?} rendered differently on two fresh engines");
+    }
+}
+
+#[test]
+fn reset_silences_immediately_and_matches_a_fresh_engine() {
+    let mut silence_probe = FftStringsEngine::new(FftInstrument::Violin, 48_000.0).expect("supported rate");
+    silence_probe.note_on(69, 0.8);
+    let mut sounding = vec![0.0f32; 1_024];
+    silence_probe.process_block(&mut sounding);
+    silence_probe.reset();
+    let mut silent = vec![1.0f32; 1_024];
+    silence_probe.process_block(&mut silent);
+    assert!(silent.iter().all(|sample| *sample == 0.0), "reset left audio after a sounding block");
+
+    let mut after_reset = FftStringsEngine::new(FftInstrument::Violin, 48_000.0).expect("supported rate");
+    let mut fresh = FftStringsEngine::new(FftInstrument::Violin, 48_000.0).expect("supported rate");
+    after_reset.note_on(69, 0.8);
+    let mut warm = vec![0.0f32; 1_024];
+    after_reset.process_block(&mut warm);
+    after_reset.reset();
+    after_reset.note_on(62, 0.7);
+    fresh.note_on(62, 0.7);
+    let mut rendered = vec![0.0f32; 2_048];
+    let mut expected = vec![0.0f32; 2_048];
+    after_reset.process_block(&mut rendered);
+    fresh.process_block(&mut expected);
+    assert_eq!(rendered, expected, "reset engine differs from a fresh engine");
+}
+
+#[test]
+fn always_on_polyphony_holds_four_notes_and_ignores_a_fifth() {
+    let render = |keys: &[u8]| {
+        let mut engine = FftStringsEngine::new(FftInstrument::Violin, 48_000.0).expect("supported rate");
+        for &key in keys {
+            engine.note_on(key, 0.8);
+        }
+        let mut output = vec![0.0f32; 2_048];
+        engine.process_block(&mut output);
+        output
+    };
+    let four = render(&[55, 62, 69, 76]);
+    assert!(four.iter().any(|sample| sample.abs() > 1e-5), "four-note chord was silent");
+    let five = render(&[55, 62, 69, 76, 84]);
+    assert_eq!(four, five, "a fifth held note must not replace or change the four sounding voices");
+
+    let mut engine = FftStringsEngine::new(FftInstrument::Violin, 48_000.0).expect("supported rate");
+    for key in [55, 62, 69, 76] {
+        engine.note_on(key, 0.8);
+    }
+    let mut before = vec![0.0f32; 512];
+    engine.process_block(&mut before);
+    engine.note_off(55);
+    engine.note_on(84, 0.8);
+    let mut after = vec![0.0f32; 512];
+    engine.process_block(&mut after);
+    assert_ne!(before, after, "a released voice must be reusable for the next note");
 }

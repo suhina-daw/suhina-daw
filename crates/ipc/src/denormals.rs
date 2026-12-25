@@ -10,8 +10,8 @@
 //! as zero).
 //!
 //! The mode belongs to a thread, so it is set where audio blocks run: plugin hosts set it on
-//! each audio thread and again before each instance's part of a block, and devices such as the
-//! Violin apply it lazily before their processing starts. Calling [`Flush::apply`] on the audio
+//! each audio thread and again before each instance's part of a block, and the bowed-string
+//! devices apply it before their processing starts. Calling [`Flush::apply`] on the audio
 //! thread is real-time safe: it reads a register and writes it only when the mode is not set.
 //! Leaving it set outside an asm block departs from Rust's rule for these bits; `x86::write`
 //! says why that is accepted. Threads that only handle control data keep the default mode.

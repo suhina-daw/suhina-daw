@@ -228,17 +228,20 @@ pub(crate) struct StringState {
 /// Delay-line capacity for one open string, bounded before the allocation cap so hostile
 /// storage rates or frequencies can never overflow the capacity padding.
 fn string_delay_capacity_frames(storage_rate: f64, open_freq: f64) -> usize {
-    const MAX_CAPACITY: usize = MAX_OPEN_STRING_DELAY_FRAMES + 16;
+    // One octave of downward pitch motion (twelve semitones) below the open string. A stopped
+    // note with a negative pitch offset can lengthen its speaking length up to this bound, so
+    // each line keeps twice the open-string delay plus the normal padding.
+    const MAX_CAPACITY: usize = MAX_OPEN_STRING_DELAY_FRAMES * 2 + 16;
     let open_freq = if open_freq.is_finite() && open_freq > 0.0 { open_freq } else { 440.0 };
     let requested = if storage_rate.is_finite() && storage_rate > 0.0 {
         let frames = storage_rate / (2.0 * open_freq);
         if frames.is_finite() && frames > 0.0 {
-            frames.ceil().min(MAX_OPEN_STRING_DELAY_FRAMES as f64) as usize
+            (frames * 2.0).ceil().min((MAX_OPEN_STRING_DELAY_FRAMES * 2) as f64) as usize
         } else {
-            64
+            128
         }
     } else {
-        64
+        128
     };
     requested.max(64).checked_add(16).unwrap_or(MAX_CAPACITY).min(MAX_CAPACITY)
 }
@@ -1316,6 +1319,11 @@ impl Solver {
                 tuned_freq
             } else if active_note && !sounding_stopped {
                 open_tuned_freq
+            } else if active_note && tuned_freq < open_tuned_freq {
+                // A stopped note bent below its open string needs a speaking length longer than
+                // the open string's. Extend the virtual full length to the requested target so
+                // the later `sound_len <= full_len` clamp does not cancel the downward bend.
+                tuned_freq
             } else {
                 string.open_freq
             };
@@ -1323,8 +1331,8 @@ impl Solver {
             let full_target = full_target.max(4.0 * MIN_DELAY);
             let sound_target =
                 if active_note { 0.5 * (sr / tuned_freq - cache.phase_hv).max(2.0 * MIN_DELAY) } else { full_target };
-            cache.full_target = full_target;
             cache.sound_target = sound_target.max(2.0 * MIN_DELAY);
+            cache.full_target = full_target.max(cache.sound_target);
 
             let note_timbre = note.expression.value(NoteExpressionKind::Timbre);
             let dip_nudge = 1.0 + 0.18 * crossing_dip;

@@ -26,6 +26,10 @@ pub const MAX_OPEN_STRING_DELAY_FRAMES: usize = 16_384;
 const MAX_HOST_SAMPLE_RATE_HZ: f64 = 384_000.0;
 /// Highest string frequency the solver accepts, as a fraction of its sample rate.
 pub(crate) const MAX_STRING_FREQUENCY_RATE: f64 = 0.23;
+/// Lowest frequency the solver accepts (Hz).
+pub(crate) const MIN_STRING_FREQUENCY_HZ: f64 = 20.0;
+/// Highest open-string frequency the waveguide minimum delay supports (fraction of solver rate).
+pub(crate) const MAX_OPEN_STRING_FREQUENCY_RATE: f64 = 0.125;
 
 /// A validation error for an [`InstrumentProfile`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,7 +223,7 @@ impl Default for CharacterProfile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BowSpec {
-    /// Default Sounding Point, metres (used by a device created from this profile; the solver
+    /// Default Sounding Point, meters (used by a device created from this profile; the solver
     /// itself follows the host's `Controls::bridge_distance_m`).
     pub bridge_distance_m: f64,
     /// Normal-force contact ramp time constant, seconds.
@@ -253,9 +257,9 @@ pub struct BowSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FingerboardSpec {
-    /// Distance between the two contacts, metres.
+    /// Distance between the two contacts, meters.
     pub pad_width_m: f64,
-    /// Lateral string spacing, metres (geometry metadata for future lateral-pad modelling; the
+    /// Lateral string spacing, meters (geometry metadata for future lateral-pad modeling; the
     /// current acoustic solver models each string's pads with `pad_width_m`).
     #[serde(default = "default_string_spacing_m")]
     pub string_spacing_m: f64,
@@ -806,11 +810,27 @@ impl InstrumentProfile {
                 "tuning.max_key at tuning.a4_hz must stay below the lowest solver string frequency limit".into(),
             );
         }
+        let lowest_key_frequency = frequency_for_key(self.tuning.a4_hz, f64::from(self.tuning.min_key));
+        if !lowest_key_frequency.is_finite() || lowest_key_frequency < MIN_STRING_FREQUENCY_HZ {
+            return fail(format!(
+                "tuning.min_key at tuning.a4_hz must be at least the solver's {MIN_STRING_FREQUENCY_HZ} Hz floor"
+            ));
+        }
         let storage_rate = self.quality.max_solver_rate_hz().max(MAX_HOST_SAMPLE_RATE_HZ);
         for (index, string) in self.strings.iter().enumerate() {
             let open_frequency = frequency_for_key(self.tuning.a4_hz, f64::from(string.open_note));
             if !open_frequency.is_finite() || open_frequency <= 0.0 {
                 return fail(format!("string {index} open frequency must be positive and finite"));
+            }
+            if open_frequency < MIN_STRING_FREQUENCY_HZ {
+                return fail(format!(
+                    "string {index} open frequency {open_frequency:.2} Hz is below the solver's {MIN_STRING_FREQUENCY_HZ} Hz floor"
+                ));
+            }
+            if open_frequency >= MAX_OPEN_STRING_FREQUENCY_RATE * lowest_rate {
+                return fail(format!(
+                    "string {index} open frequency {open_frequency:.2} Hz exceeds the lowest solver rate's minimum waveguide delay"
+                ));
             }
             let delay_frames = storage_rate / (2.0 * open_frequency);
             if !delay_frames.is_finite() || delay_frames > MAX_OPEN_STRING_DELAY_FRAMES as f64 {

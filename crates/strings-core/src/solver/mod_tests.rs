@@ -170,6 +170,25 @@ fn legato_mono_reuses_the_same_string_and_portamentos() {
 }
 
 #[test]
+fn legato_mono_explicit_articulation_releases_other_strings() {
+    let mut model = Solver::new(192_000.0);
+    model.set_play_mode(PlayMode::LegatoMono);
+    model.set_articulation(Articulation::Detache);
+    let controls = default_controls();
+    model.note_on(55, 0.8);
+    for _ in 0..960 {
+        let _ = model.process_sample(&controls);
+    }
+    model.note_on(62, 0.8);
+    assert!(model.strings[1].note.active && model.strings[1].note.down);
+    assert_eq!(model.strings[1].note.key, 62);
+    assert!(
+        !model.strings[0].note.down,
+        "LegatoMono must release the previous string even for an explicit articulation"
+    );
+}
+
+#[test]
 fn legato_mono_crossing_strings_uses_a_bow_crossing_transition() {
     let mut model = Solver::new(192_000.0);
     model.set_play_mode(PlayMode::LegatoMono);
@@ -659,11 +678,11 @@ fn body_air_blend_stays_finite_and_brightens() {
 
 #[test]
 fn delay_capacity_is_bounded_before_allocation() {
-    let budget = MAX_OPEN_STRING_DELAY_FRAMES + 16;
-    assert_eq!(string_delay_capacity_frames(f64::INFINITY, 0.0), 80);
+    let budget = MAX_OPEN_STRING_DELAY_FRAMES * 2 + 16;
+    assert_eq!(string_delay_capacity_frames(f64::INFINITY, 0.0), 144);
     assert_eq!(string_delay_capacity_frames(1e300, 1.0), budget);
     let bass = string_delay_capacity_frames(384_000.0, 41.2);
-    assert!(bass > 4_600 && bass <= budget, "bass capacity {bass}");
+    assert!(bass > 9_300 && bass <= budget, "bass capacity {bass}");
     assert!(string_delay_capacity_frames(384_000.0, f64::NAN) <= budget);
 }
 
@@ -1136,6 +1155,40 @@ fn extreme_downward_pitch_is_clamped_to_delay_line_capacity() {
         "target {} exceeds capacity limit {max_full}",
         string.cache.full_target
     );
+}
+
+#[test]
+fn stopped_notes_can_bend_below_their_open_string() {
+    let mut model = Solver::with_profile(192_000.0, crate::profile::presets::violin()).expect("profile");
+    let id = NoteId::from_parts(5, 1).expect("note id");
+    let expression = NoteExpressionState::new(-12.0, 0.0, 0.5).expect("expression");
+    model.note_on_instance(id, 77, 0.8, expression).expect("note on");
+    let controls = default_controls();
+    for _ in 0..2_400 {
+        let _ = model.process_sample(&controls);
+    }
+    let string = &model.strings[3];
+    assert_eq!(string.note.key, 77);
+    assert!(string.note.active);
+    let open_len = 192_000.0 / (2.0 * string.open_freq);
+    assert!(
+        string.sound_len_now > open_len * 1.5 && string.full_len_now > open_len * 1.5,
+        "downward bend stayed clamped to open length: sound {} full {} open {open_len}",
+        string.sound_len_now,
+        string.full_len_now
+    );
+}
+
+#[test]
+fn idle_state_waits_for_ringing_strings_and_body_modes() {
+    let mut model = Solver::new(192_000.0);
+    assert!(model.is_idle());
+    model.strings[0].awake = true;
+    assert!(!model.is_idle(), "ringing string tail must keep the engine awake");
+    model.strings[0].awake = false;
+    assert!(model.is_idle());
+    model.body.wake();
+    assert!(!model.is_idle(), "awake body modes must keep the engine awake");
 }
 
 #[test]

@@ -1,1 +1,1 @@
-- **Double Bass:** a bowed double bass powered by the vendored Spectral FFT engine: E1/A1/D2/G2 strings, the shared 15 Spectral parameters, compact and expanded panels ([spec](docs/spec/double-bass.md)).
+- **Double Bass:** a bowed double bass powered by the vendored Spectral FFT engine: E1/A1/D2/G2 strings, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](docs/spec/double-bass.md)).

@@ -1,1 +1,1 @@
-- **Cello:** a bowed cello powered by the vendored Spectral FFT engine: C2/G2/D3/A3 strings, the shared 15 Spectral parameters, compact and expanded panels ([spec](docs/spec/cello.md)).
+- **Cello:** a bowed cello powered by the vendored Spectral FFT engine: C2/G2/D3/A3 strings, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](docs/spec/cello.md)).

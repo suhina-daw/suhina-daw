@@ -581,6 +581,17 @@ impl Solver {
             }
         }
 
+        // LegatoMono is monophonic even for explicit articulations: release every other held
+        // string before starting the fresh articulation attack, rather than letting a free
+        // string leave the previous note sounding.
+        if legato_mode && !raw && separate {
+            for index in 0..self.string_count {
+                if index != chosen && busy(&self.strings[index]) {
+                    let release = self.last_release;
+                    self.release_string(index, release);
+                }
+            }
+        }
         // If this would start a third bowed string, release the oldest busy one.
         let busy_count = (0..self.string_count).filter(|&i| busy(&self.strings[i])).count();
         if !busy(&self.strings[chosen])
@@ -907,11 +918,13 @@ impl Solver {
         self.lifetimes.drain(output)
     }
 
-    /// Whether no string has an active note or release timer, no rolled note waits, and no knock rings.
+    /// Whether no string has an active note or release timer, no rolled note waits, no string
+    /// tail is still awake, and no body mode or knock rings.
     pub fn is_idle(&self) -> bool {
         self.knock_tail <= 0.0
+            && self.body.awake_modes() == 0
             && self.pending.iter().all(|pending| !pending.active)
-            && self.strings.iter().take(self.string_count).all(|string| !string.note.active)
+            && self.strings.iter().take(self.string_count).all(|string| !string.note.active && !string.awake)
     }
 
     /// Clears the sounding wave state once all notes have finished their release, keeping

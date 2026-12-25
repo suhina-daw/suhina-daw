@@ -42,10 +42,6 @@ fn every_listed_device_passes_the_conformance_checks() {
     let failures: Vec<(&str, Vec<String>)> = std::thread::scope(|scope| {
         let runs: Vec<_> = DEVICES
             .iter()
-            // The bowed-string devices run the vendored Spectral FFT engine, whose upstream
-            // director is not deterministic or block-size independent yet; each device crate
-            // covers its finite, range and parameter contract in its own tests.
-            .filter(|info| !matches!(&*info.id, "violin" | "viola" | "cello" | "double-bass"))
             .map(|info| scope.spawn(move || (&*info.id, conformance::check(&|rate| made(&info.id, rate)))))
             .collect();
         runs.into_iter().map(|run| run.join().unwrap()).filter(|(_, failures)| !failures.is_empty()).collect()

@@ -238,7 +238,7 @@ ask the same system, play on silently. `SUHINA_NO_REALTIME=1` turns it off, to c
 
 The hosts' audio threads run every plug-in block with subnormal numbers flushed to zero (#1258,
 `crates/ipc/src/denormals.rs`, re-exported by `crates/plugin-host/src/denormals.rs`; the same
-safe helper is used by native devices such as the Violin). On x86_64 that is MXCSR's flush-to-zero bit, and its
+safe helper is used by native devices such as the Violin, Viola, Cello and Double Bass). On x86_64 that is MXCSR's flush-to-zero bit, and its
 denormals-are-zero bit where the processor has one: the `MXCSR_MASK` that `fxsave` stores says
 so, since `ldmxcsr` faults on a bit the processor lacks. On aarch64 it is FPCR's FZ bit, and
 elsewhere nothing changes. Without it, a plug-in whose filters, delays or reverb tails decay
@@ -247,9 +247,9 @@ can hold it there while its input is silent: its host process keeps a core busy 
 come back late. Each audio thread sets the mode when it starts and again before each instance's
 part of a block, because a plug-in may change it while it runs. These threads run nothing else,
 so the mode is never put back. The host's main thread keeps the default mode, and so do the
-threads plug-ins start from it. The Violin applies the same helper on its audio thread before
-processing; other Suhina devices rely on `crates/dsp` flooring filter state at `DENORMAL_FLOOR`
-and software state floors.
+threads plug-ins start from it. The four bowed-string devices apply the same helper on their
+audio thread before processing; other Suhina devices rely on `crates/dsp` flooring filter state
+at `DENORMAL_FLOOR` and software state floors.
 
 A late reply resets the hang counter when the next request is accepted: missing
 an audio deadline does not mean the host stopped answering. Superseded starts

@@ -144,6 +144,23 @@ How 8 to 14 behave in detail (orders, room for events, latency, what a swap keep
   boundary, which keeps its output independent of the host's block sizes at the cost of up to one
   internal block of timing.
 
+## Amendment: bowed-string engine crates (2026-12-25)
+
+Decision 1 limited device crates to `dsp`, `device-api` and `device-sdk`. The Violin, Viola,
+Cello and Double Bass instruments are built on shared real-time-safe helpers in `strings-core`,
+the `strings-fft` adapter around the vendored LGPL-2.1-or-later Spectral engine, and the shared
+`ipc` denormal helper, so:
+
+- Those four device crates may depend on `strings-core`, `strings-fft` and `ipc` as well.
+- `strings-fft` owns the vendored `third_party/viola-ex-machina-synth` dependency; devices do
+  not depend on the vendored crate directly.
+- The devices keep the real-time rules and contract tests of decisions 4 and 6: construction and
+  `prepare` allocate, while `reset`, parameter changes, events and `process` do not allocate,
+  lock, log or do I/O, and every built-in device still runs `conformance::check`.
+
+The alternative, duplicating the finish/output helpers and engine adapter in each device crate,
+was not taken: it would make four copies of the same DSP and make fixes drift apart.
+
 ## Amendment: a device is made at its rate (2026-11-14)
 
 Decision 4 made every device prepared for `DEFAULT_SAMPLE_RATE` (48 kHz) when it was made, and

@@ -65,12 +65,7 @@ impl Reverb {
                 input[i] = 0.0;
             }
             let mut output = fft.make_output_vec();
-            match fft.process_with_scratch(&mut input[..block_width], &mut output, &mut scratch) {
-                Ok(_) => {}
-                Err(message) => {
-                    println!["{}", message]
-                }
-            }
+            let _ = fft.process_with_scratch(&mut input[..block_width], &mut output, &mut scratch);
             blocks.push(Block::new(output, block_width, fft_planner));
             block_width *= 2;
         }
@@ -86,6 +81,13 @@ impl Reverb {
             scratch: scratch,
             blocks: blocks,
         }
+    }
+
+    /// Clears the convolution state without reallocating or re-planning.
+    pub fn reset(&mut self) {
+        self.input_ring.fill(0.0);
+        self.output_ring.fill(0.0);
+        self.position = 0;
     }
 
     /// Compute the convolution.  This function takes the next input samples and returns
@@ -113,15 +115,16 @@ impl Reverb {
                     self.real_temp[i] = 0.0;
                 }
                 let spectrum_width = half_width + 1;
-                match block.fft_forward.process_with_scratch(
-                    &mut self.real_temp[..block.width],
-                    &mut self.complex_temp[..spectrum_width],
-                    &mut self.scratch,
-                ) {
-                    Ok(_) => {}
-                    Err(message) => {
-                        println!["{}", message]
-                    }
+                if block
+                    .fft_forward
+                    .process_with_scratch(
+                        &mut self.real_temp[..block.width],
+                        &mut self.complex_temp[..spectrum_width],
+                        &mut self.scratch,
+                    )
+                    .is_err()
+                {
+                    self.real_temp[..block.width].fill(0.0);
                 }
 
                 // Perform the convolution in frequency space by multiplying the transformed input and IR.
@@ -132,15 +135,16 @@ impl Reverb {
 
                 // Transform back and add it to the output buffer.
 
-                match block.fft_inverse.process_with_scratch(
-                    &mut self.complex_temp[..spectrum_width],
-                    &mut self.real_temp[..block.width],
-                    &mut self.scratch,
-                ) {
-                    Ok(_) => {}
-                    Err(message) => {
-                        println!["{}", message]
-                    }
+                if block
+                    .fft_inverse
+                    .process_with_scratch(
+                        &mut self.complex_temp[..spectrum_width],
+                        &mut self.real_temp[..block.width],
+                        &mut self.scratch,
+                    )
+                    .is_err()
+                {
+                    self.real_temp[..block.width].fill(0.0);
                 }
                 let scale = 1.0 / block.width as f32;
                 for i in 0..block.width {

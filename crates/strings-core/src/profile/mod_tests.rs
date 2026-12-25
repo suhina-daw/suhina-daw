@@ -99,6 +99,21 @@ fn the_shipped_string_profiles_match_the_presets() {
 }
 
 #[test]
+fn shipped_presets_have_bounded_pitch_compensation() {
+    for profile in crate::profile::presets::all() {
+        for point in &profile.pitch_compensation {
+            assert!(
+                point.sharp_cents.is_finite() && point.sharp_cents.abs() <= 50.0,
+                "{} at note {} has outlier pitch compensation {} cents",
+                profile.id,
+                point.note,
+                point.sharp_cents
+            );
+        }
+    }
+}
+
+#[test]
 fn validation_bounds_derived_open_string_delay_storage() {
     let mut tiny_a4 = crate::profile::presets::violin();
     tiny_a4.tuning.a4_hz = 1.0e-5;
@@ -198,6 +213,26 @@ fn tuning_intervals_and_performance_fields_are_validated() {
     let mut profile = crate::profile::presets::violin();
     profile.fingerboard.string_spacing_m = 0.0;
     assert!(profile.validate().is_err());
+
+    let mut profile = crate::profile::presets::violin();
+    profile.tuning.a4_hz = 30.0;
+    assert!(profile.validate().is_err(), "open strings below the solver's 20 Hz frequency floor must be rejected");
+
+    let mut profile = crate::profile::presets::violin();
+    profile.body.modes.truncate(1);
+    profile.quality.low.solver_rate_hz = 48_000.0;
+    profile.quality.balanced.solver_rate_hz = 48_000.0;
+    profile.quality.high.solver_rate_hz = 48_000.0;
+    profile.tuning.a4_hz = 20_000.0;
+    profile.tuning.min_key = 55;
+    profile.tuning.max_key = 55;
+    profile.strings.truncate(1);
+    profile.strings[0].open_note = 55;
+    profile.tuning.intervals_semitones.clear();
+    assert!(
+        profile.validate().is_err(),
+        "open strings above the waveguide's minimum-delay frequency limit must be rejected"
+    );
 }
 #[test]
 fn validation_rejects_unplayable_ranges_modes_and_reserved_contacts() {
@@ -230,7 +265,7 @@ fn validation_rejects_unplayable_ranges_modes_and_reserved_contacts() {
 
     let mut profile = crate::profile::presets::violin();
     profile.bow.hair_mass_kg = 0.1;
-    assert!(profile.validate().is_err(), "unmodelled bow hair mass must fail");
+    assert!(profile.validate().is_err(), "unmodeled bow hair mass must fail");
 
     let mut profile = crate::profile::presets::violin();
     profile.performance.wolf = Some(WolfNoteSpec {

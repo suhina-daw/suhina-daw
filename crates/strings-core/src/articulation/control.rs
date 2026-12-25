@@ -122,10 +122,11 @@ fn alpha(tau_s: f64) -> f64 {
 }
 
 #[inline]
-fn follow(value: &mut f64, target: f64, alpha: f64) {
+fn follow(value: &mut f64, target: f64, min: f64, max: f64, alpha: f64) {
     if !target.is_finite() {
         return;
     }
+    let target = target.clamp(min, max);
     let next = target + (*value - target) * alpha;
     *value = if (next - target).abs() < 1e-10 { target } else { next };
 }
@@ -153,34 +154,34 @@ impl ControlState {
         self.current = target.sanitized();
     }
 
-    /// Advances one control tick towards `target`.
+    /// Advances one control tick toward `target`.
     pub fn tick(&mut self, target: &Controls) {
         let c = &mut self.current;
         let p = self.alpha_param;
-        follow(&mut c.bow_force, target.bow_force, p);
-        follow(&mut c.bow_speed, target.bow_speed, p);
-        follow(&mut c.bridge_distance_m, target.bridge_distance_m, p);
-        follow(&mut c.rosin, target.rosin, p);
-        follow(&mut c.bow_noise, target.bow_noise, p);
-        follow(&mut c.finger_pressure, target.finger_pressure, p);
-        follow(&mut c.vibrato_depth_cents, target.vibrato_depth_cents, p);
-        follow(&mut c.vibrato_rate, target.vibrato_rate, p);
-        follow(&mut c.damping, target.damping, p);
-        follow(&mut c.release_seconds, target.release_seconds, p);
-        follow(&mut c.body, target.body, p);
-        follow(&mut c.mute, target.mute, p);
-        follow(&mut c.body_knock, target.body_knock, p);
-        follow(&mut c.string_prep, target.string_prep, p);
-        follow(&mut c.hair_tilt, target.hair_tilt, p);
-        follow(&mut c.bow_engagement, target.bow_engagement, p);
-        follow(&mut c.pressure_vibrato, target.pressure_vibrato, p);
-        follow(&mut c.string_resonance, target.string_resonance, p);
-        follow(&mut c.body_air, target.body_air, p);
+        follow(&mut c.bow_force, target.bow_force, 0.05, 4.0, p);
+        follow(&mut c.bow_speed, target.bow_speed, 0.02, 1.2, p);
+        follow(&mut c.bridge_distance_m, target.bridge_distance_m, 0.008, 0.07, p);
+        follow(&mut c.rosin, target.rosin, 0.0, 1.0, p);
+        follow(&mut c.bow_noise, target.bow_noise, 0.0, 1.0, p);
+        follow(&mut c.finger_pressure, target.finger_pressure, 0.0, 1.0, p);
+        follow(&mut c.vibrato_depth_cents, target.vibrato_depth_cents, 0.0, 130.0, p);
+        follow(&mut c.vibrato_rate, target.vibrato_rate, 3.0, 9.2, p);
+        follow(&mut c.damping, target.damping, 0.0, 1.0, p);
+        follow(&mut c.release_seconds, target.release_seconds, 0.02, 1.5, p);
+        follow(&mut c.body, target.body, 0.0, 1.0, p);
+        follow(&mut c.mute, target.mute, 0.0, 1.0, p);
+        follow(&mut c.body_knock, target.body_knock, 0.0, 1.0, p);
+        follow(&mut c.string_prep, target.string_prep, 0.0, 1.0, p);
+        follow(&mut c.hair_tilt, target.hair_tilt, 0.0, 1.0, p);
+        follow(&mut c.bow_engagement, target.bow_engagement, 0.0, 1.0, p);
+        follow(&mut c.pressure_vibrato, target.pressure_vibrato, 0.0, 1.0, p);
+        follow(&mut c.string_resonance, target.string_resonance, 0.0, 1.0, p);
+        follow(&mut c.body_air, target.body_air, 0.0, 1.0, p);
         let ac = self.alpha_controller;
-        follow(&mut c.pressure, target.pressure, ac);
-        follow(&mut c.expression, target.expression, ac);
-        follow(&mut c.cc74, target.cc74, ac);
-        follow(&mut c.pitch_bend, target.pitch_bend, self.alpha_bend);
+        follow(&mut c.pressure, target.pressure, 0.0, 1.0, ac);
+        follow(&mut c.expression, target.expression, 0.0, 2.0, ac);
+        follow(&mut c.cc74, target.cc74, 0.0, 1.0, ac);
+        follow(&mut c.pitch_bend, target.pitch_bend, -1.0, 1.0, self.alpha_bend);
     }
 
     /// Borrowed view of the held snapshot for the inner audio loop.
@@ -273,13 +274,13 @@ impl OutputControl {
     }
 
     pub fn tick(&mut self, pan: f64, volume_db: f64, mic_blend: f64, room: f64, finish: f64, post_on: bool) {
-        follow(&mut self.pan, pan, self.alpha);
-        follow(&mut self.volume_db, volume_db, self.alpha);
-        follow(&mut self.mic_blend, mic_blend.clamp(0.0, 1.0), self.alpha);
-        follow(&mut self.room, room.clamp(0.0, 1.0), self.alpha);
-        follow(&mut self.finish, finish.clamp(0.0, 1.0), self.alpha);
+        follow(&mut self.pan, pan, -1.0, 1.0, self.alpha);
+        follow(&mut self.volume_db, volume_db, -36.0, 12.0, self.alpha);
+        follow(&mut self.mic_blend, mic_blend, 0.0, 1.0, self.alpha);
+        follow(&mut self.room, room, 0.0, 1.0, self.alpha);
+        follow(&mut self.finish, finish, 0.0, 1.0, self.alpha);
         let post_target = if post_on { 1.0 } else { 0.0 };
-        follow(&mut self.post_mix, post_target, self.post_alpha);
+        follow(&mut self.post_mix, post_target, 0.0, 1.0, self.post_alpha);
         if !post_on && self.post_mix < 1e-4 {
             self.post_mix = 0.0;
         }
@@ -370,6 +371,33 @@ mod tests {
         assert!(output.pan.is_finite() && output.volume_db.is_finite());
         assert!(output.gain.is_finite() && output.left_gain.is_finite() && output.right_gain.is_finite());
         for _ in 0..3000 {
+            output.tick(0.5, 6.0, 0.35, 0.25, 0.5, false);
+        }
+        assert!((output.pan - 0.5).abs() < 1e-6);
+        assert!((output.volume_db - 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hostile_finite_targets_are_bounded_before_smoothing() {
+        let mut state = ControlState::new();
+        let mut target = Controls::DEFAULT;
+        target.bow_force = f64::MAX;
+        state.tick(&target);
+        target.bow_force = -f64::MAX;
+        state.tick(&target);
+        assert!(state.controls_ref().bow_force.is_finite());
+        target.bow_force = 1.5;
+        for _ in 0..3_000 {
+            state.tick(&target);
+        }
+        assert!((state.controls_ref().bow_force - 1.5).abs() < 1e-6);
+
+        let mut output = OutputControl::new();
+        output.snap(0.0, 0.0, 0.35, 0.25, 0.5, false);
+        output.tick(f64::MAX, f64::MAX, f64::MAX, f64::MAX, f64::MAX, false);
+        output.tick(-f64::MAX, -f64::MAX, -f64::MAX, -f64::MAX, -f64::MAX, false);
+        assert!(output.pan.is_finite() && output.volume_db.is_finite());
+        for _ in 0..3_000 {
             output.tick(0.5, 6.0, 0.35, 0.25, 0.5, false);
         }
         assert!((output.pan - 0.5).abs() < 1e-6);
