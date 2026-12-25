@@ -181,7 +181,7 @@ pub struct Lane {
     pub midi_targets: Vec<(suhina_engine::model::TrackId, String, bool)>,
     pub volume_db: f64,
     pub pan: f64,
-    /// The track's sends, one per return track in track order (none on a return), as the
+    /// The sends the track was given, in the order of the tracks they go to (none on a return), as the
     /// Launcher view's strip has them.
     pub sends: Vec<crate::interaction::grid::SendKnob>,
     /// The group track this track plays into; `None` is the main output.

@@ -21,7 +21,7 @@ pub fn blank_project() -> Project {
 /// The most FX tracks a new blank project starts with.
 pub const MAX_BLANK_FX: usize = 6;
 
-/// A blank project with `fx` FX tracks, A, B and so on (#898), at most [`MAX_BLANK_FX`].
+/// A blank project with `fx` FX tracks, A, B and so on (#898), at most `MAX_BLANK_FX`.
 pub fn blank_project_with(fx: usize) -> Project {
     let main = ChannelId(100);
     let returns: Vec<(ChannelId, String)> = (90..)

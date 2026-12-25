@@ -137,7 +137,7 @@ pub struct Column {
     pub output_name: Option<String>,
     /// -1 is full left, 1 full right.
     pub pan: f64,
-    /// One per track it can send to ([`send_destinations`]), for every column but a return's.
+    /// The sends its track was given, in the order of the tracks they go to; none on an FX track.
     pub sends: Vec<SendKnob>,
     /// The track's devices and plug-ins in chain order, for the channel strip's list.
     pub devices: Vec<StripDevice>,
