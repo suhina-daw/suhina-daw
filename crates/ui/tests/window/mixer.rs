@@ -1178,3 +1178,39 @@ fn a_volume_let_go_at_the_stop_or_double_clicked_is_the_default_level() {
         assert!((db - stop).abs() < 1e-9, "a double-click: {db}");
     }
 }
+
+/// A dragged pan stops in the middle on its way across and comes loose as the drag goes on, on a
+/// strip and on a header; let go there it is the middle to the last digit. Shift passes it by.
+#[test]
+fn a_dragged_pan_stops_in_the_middle_and_comes_loose() {
+    fn drag(arrangement: bool, from: f64, points: i32, modifiers: Modifiers) -> Vec<f64> {
+        let mut harness = at_volume(arrangement, 0.0, 0);
+        let params = serde_json::json!({ "tracks": ["Drums"], "pan": from });
+        harness.state_mut().projects_mut().execute("track.setPan", &params).unwrap();
+        harness.state_mut().note_outside_change();
+        harness.run_steps(30);
+        let at = harness.get_by_label("Drums pan").rect().center();
+        harness.event(egui::Event::ModifiersChanged(modifiers));
+        harness.drag_at(at);
+        harness.run_steps(2);
+        let mut seen = Vec::new();
+        for step in 1..=points {
+            harness.hover_at(at - egui::vec2(0.0, step as f32));
+            harness.run_steps(2);
+            seen.push(harness.state().session().unwrap().project().channels[0].pan);
+        }
+        harness.drop_at(at - egui::vec2(0.0, points as f32));
+        harness.run_steps(4);
+        seen.push(harness.state().session().unwrap().project().channels[0].pan);
+        seen
+    }
+    for arrangement in [false, true] {
+        let seen = drag(arrangement, -0.2, 45, Modifiers::NONE);
+        assert!(seen.iter().filter(|pan| **pan == 0.0).count() >= 6, "{arrangement}: {seen:?}");
+        assert!(*seen.last().unwrap() > 0.1, "it comes loose: {seen:?}");
+        let steps = seen.iter().position(|pan| *pan == 0.0).expect("a stop") as i32 + 2;
+        assert_eq!(*drag(arrangement, -0.2, steps, Modifiers::NONE).last().unwrap(), 0.0, "let go at the stop");
+        let fine = drag(arrangement, -0.05, 45, Modifiers::SHIFT);
+        assert!(fine.iter().any(|pan| *pan != 0.0 && pan.abs() < 0.035), "Shift passes it by: {fine:?}");
+    }
+}

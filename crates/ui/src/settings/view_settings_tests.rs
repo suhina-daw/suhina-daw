@@ -33,6 +33,7 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         mixer_height: 300,
         strip_fader: 90,
         volume_default: -65,
+        metronome_level: -125,
         mixer_io: true,
         mixer_io_restore: 166,
         arrangement_mixer: true,

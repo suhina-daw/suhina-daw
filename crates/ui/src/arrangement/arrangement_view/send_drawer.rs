@@ -221,7 +221,6 @@ pub(super) fn show(
     let painter = &painter.with_clip_rect(clip);
     // A shade darker than the header it belongs to, with the track's color down its edge.
     let fill = motion::mix(fill, Color32::BLACK, 0.18);
-    let ink = theme::text_on(fill);
     painter.rect_filled(panel, 0.0, fill);
     painter.rect_filled(panel.with_max_x(panel.left() + COLOR_BAND), 0.0, rgb(lane.color));
     let offset = state.send_drawer.offset;
@@ -229,8 +228,8 @@ pub(super) fn show(
     let paged = len > PAGE;
     let row = |i: usize| {
         Rect::from_min_size(
-            Pos2::new(panel.left() + 5.0, top + STEP * i as f32 + 2.0),
-            Vec2::new(panel.width() - 10.0, STEP - 4.0),
+            Pos2::new(panel.left() + INDENT, top + STEP * i as f32 + 2.0),
+            Vec2::new(panel.width() - INDENT - 6.0, STEP - 3.0),
         )
     };
     if paged {
@@ -271,18 +270,10 @@ pub(super) fn show(
         if !at.intersects(clip) {
             continue;
         }
-        // The other end's letter in its own color and its name, then the level.
-        let other = if from { source.track } else { send.target };
-        let color = timeline.lanes.iter().find(|l| l.track == other).map_or(ink, |l| rgb(l.color));
-        let text = if from { &source.name } else { &send.name };
-        let mut field = at;
-        field.min.x = at.left() + at.width() * 0.42;
-        let dot = Pos2::new(at.left() + INDENT, at.center().y);
-        painter.circle_filled(dot, 3.0, color);
-        let label = Rect::from_min_max(Pos2::new(dot.x + 8.0, at.top()), Pos2::new(field.left() - 6.0, at.bottom()));
-        widgets::text_in(painter, label, Align2::LEFT_CENTER, text, theme::ui_font(11.0), ink);
-        ui.interact(label.intersect(clip), id.with(("label", i)), Sense::hover()).on_hover_text(text);
-        send_knob(ui, painter, field, clip, source, send, Some(ink), id.with(source.track.0), state, fill, actions);
+        // The other end's name and color, and the level.
+        let (text, color) = if from { (&source.name, source.color) } else { (&send.name, send.color) };
+        let row = Some((text.as_str(), rgb(color)));
+        send_knob(ui, painter, at, clip, source, send, row, id.with(source.track.0), state, fill, actions);
     }
 }
 

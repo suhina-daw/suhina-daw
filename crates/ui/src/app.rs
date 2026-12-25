@@ -1973,6 +1973,7 @@ impl App {
         self.projects.set_backup_settings(settings.backup, settings.backup_clean_up);
         self.projects.set_freeze_limit(settings.freeze_limit());
         self.projects.set_implicit_tones(settings.implicit_tones);
+        self.projects.set_metronome_level(f64::from(settings.view.metronome_level) / 10.0);
         motion::set_enabled(ctx, settings.animations);
         crate::kit::widgets::set_drag_hides_pointer(ctx, settings.drag_hides_pointer);
         crate::kit::widgets::set_volume_default(ctx, f64::from(settings.view.volume_default) / 10.0);
@@ -4245,6 +4246,7 @@ impl App {
         crate::arrangement::envelope::set_settings(ui.ctx(), self.settings.view.envelope());
         self.frame_trace.mark("input");
 
+        self.keep_metronome_level(ui.ctx());
         let grid = self.session().map(|s| {
             let mut grid = TrackGrid::build(s.project(), s.player().map(|p| p.monitor()));
             grid.midi_ports = self.projects.midi_ports().to_vec();
@@ -5297,6 +5299,20 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// Keeps the metronome's level in the settings once it has been set, by its button or a command,
+    /// so it is the same in every project and the next time Suhina starts. Not while a button is
+    /// held: a drag sets it every frame.
+    fn keep_metronome_level(&mut self, ctx: &egui::Context) {
+        let Some(db) = self.session().map(|s| s.metronome().db) else { return };
+        let level = crate::settings::view_settings::tenths(db);
+        if level == self.settings.view.metronome_level || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        self.settings.view.metronome_level = level;
+        self.settings_changed = true;
+        self.projects.set_metronome_level(f64::from(level) / 10.0);
     }
 
     /// Keeps in the settings what the mixers' strips, the Launcher's or the Arrangement's, were

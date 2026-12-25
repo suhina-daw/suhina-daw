@@ -163,6 +163,8 @@ pub struct SendKnob {
     /// The return track.
     pub target: TrackId,
     pub name: String,
+    /// The color of the track it goes to.
+    pub color: Rgb,
     /// Minus infinity without a send.
     pub level_db: f64,
     pub pre_fader: bool,
@@ -411,7 +413,7 @@ impl TrackGrid {
                 pan: channel.map_or(0.0, |c| c.pan),
                 sends: match (kind, channel) {
                     (ColumnKind::Return, _) | (_, None) => Vec::new(),
-                    (_, Some(channel)) => send_knobs(&destinations, track, channel),
+                    (_, Some(channel)) => send_knobs(project, &destinations, track, channel),
                 },
                 devices: channel.map_or_else(Vec::new, |c| strip_devices(&c.devices)),
                 crossfade_assign: track.crossfade_assign,

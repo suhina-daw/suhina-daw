@@ -52,8 +52,9 @@ From top to bottom:
    - external sync and tempo: sync toggle, tap tempo, tempo field, nudge, time signature
    - groove amount, metronome, global launch quantisation (the Arrangement view's grid is apart from it: [arrangement editing](arrangement-editing.md) › The grid). **Suhina:** the
      metronome's button, here and in the main strip, is held and dragged for its level: a
-     slider opens above it, or below where there is no room above, and the pointer's height on
-     it is the level (−60 to +6 dB), so the whole range is one drag; its right-click menu, in both
+     slider opens above it, or below where there is no room above, and shows the level (−60 to
+     +6 dB), which the drag moves from what it is, as far as the pointer goes on the slider
+     (Shift: ten times finer); its right-click menu, in both
      places, picks the click's sound under **Sound** and a bar's first beat's under **Bar sound**,
      each in a submenu per family (the library's own folders among them), and where it plays
      under **Plays** ([metronome](metronome.md))

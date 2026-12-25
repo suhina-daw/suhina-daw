@@ -1438,9 +1438,9 @@ fn volume_gesture(
         // The cap stops at the default level as it comes near, and comes loose as the drag goes on;
         // Shift passes it by, for a level right beside it.
         let default = widgets::volume_default(ui.ctx());
-        let from = widgets::volume_drag_loose(ui.ctx(), response).or(*preview).unwrap_or(value);
+        let from = widgets::loose_drag(ui.ctx(), response).or(*preview).unwrap_or(value);
         let loose = fader_db_at(cap_y(from) + moved, fader);
-        widgets::keep_volume_drag(ui.ctx(), response, Some(loose));
+        widgets::keep_loose_drag(ui.ctx(), response, Some(loose));
         // Near in points and in dB: a point of a short fader is more than a dB, and its stop must not
         // reach the top.
         let (points, decibels) = widgets::VOLUME_SNAP;
@@ -1454,7 +1454,7 @@ fn volume_gesture(
     // A drag cut off by losing focus ends here, so the next one is its own undo step.
     if !response.dragged() && !response.drag_stopped() {
         *preview = None;
-        widgets::keep_volume_drag(ui.ctx(), response, None);
+        widgets::keep_loose_drag(ui.ctx(), response, None);
     }
     // A fader drags along its long side: across, one laid out wider than tall.
     let axis = if lies(fader) { widgets::DragAxis::Horizontal } else { widgets::DragAxis::Vertical };
@@ -1997,7 +1997,7 @@ fn pan_row(
     // Every frame of a drag sets the value, so it is heard while dragging, all in one gesture,
     // so the drag is one step (`ChannelControlDrag`, as the Arrangement's headers do).
     let mut committed = None;
-    let drag = widgets::drag_value(ui, &pan_response, &mut preview, column.pan, 0.01, 0.02, (-1.0, 1.0), 0.0);
+    let drag = widgets::drag_pan(ui, &pan_response, &mut preview, column.pan, widgets::DragAxis::Vertical);
     if !matches!(drag, Drag::None) {
         let frame = commands::ChannelControlDrag { track, control: commands::ChannelControl::Pan }.frame(drag);
         state.drag = frame.moving.map(|v| (track, Control::Pan, v));
@@ -2225,6 +2225,17 @@ fn send_knobs(
                 7.0,
             );
         } else {
+            if stacked {
+                let row = crate::kit::mixer_controls::SendRow {
+                    name: &send.name,
+                    db: shown,
+                    position,
+                    pre_fader: send.pre_fader,
+                    color: egui::Color32::from_rgb(send.color.0, send.color.1, send.color.2),
+                };
+                crate::kit::mixer_controls::send_row(&painter, rect, &row, widgets::hover(ui, &response));
+                continue;
+            }
             let state = crate::kit::skin::State::response(&response, false);
             el.paint_with(
                 &painter,
@@ -2232,42 +2243,16 @@ fn send_knobs(
                 crate::kit::element::Native { radius: 2.0, fill: egui::Color32::TRANSPARENT },
             );
             crate::kit::skin::paint_as(&el, &painter, rect, "send", state, pointer);
-            if stacked {
-                let area = rect.shrink2(Vec2::new(4.0, 0.0));
-                let rail =
-                    Rect::from_min_size(Pos2::new(area.left(), area.bottom() - 6.0), Vec2::new(area.width(), 4.0));
-                painter.rect_filled(rail, 1.0, crate::kit::element::DEVICE_LIST.look().background());
-                painter.rect_filled(
-                    Rect::from_min_size(rail.min, Vec2::new(rail.width() * position.clamp(0.0, 1.0), 4.0)),
-                    1.0,
-                    el.accent(),
-                );
-                let label = Rect::from_min_max(area.min, Pos2::new(area.right() - 35.0, rail.top()));
-                let value = Rect::from_min_max(Pos2::new(label.right(), area.top()), rail.right_top());
-                widgets::text_in(&painter, label, Align2::LEFT_CENTER, &send.name, theme::ui_font(10.0), pointer);
-                widgets::text_in(
-                    &painter,
-                    value,
-                    Align2::RIGHT_CENTER,
-                    &widgets::format_db(shown),
-                    theme::mono_font(10.0),
-                    pointer,
-                );
-                if send.pre_fader {
-                    painter.circle_filled(rail.left_center(), 2.0, pointer);
-                }
-            } else {
-                crate::kit::mixer_controls::send_field(
-                    &painter,
-                    rect,
-                    &el,
-                    &letter,
-                    shown,
-                    send.pre_fader,
-                    pointer,
-                    position,
-                );
-            }
+            crate::kit::mixer_controls::send_field(
+                &painter,
+                rect,
+                &el,
+                &letter,
+                shown,
+                send.pre_fader,
+                pointer,
+                position,
+            );
         }
     }
     sending

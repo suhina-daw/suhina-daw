@@ -1767,26 +1767,25 @@ pub fn volume_default(ctx: &egui::Context) -> f64 {
     ctx.data(|d| d.get_temp(volume_default_id())).unwrap_or(0.0)
 }
 
-/// Where a volume's drag is without its stop at the default level, kept from frame to frame so the
-/// drag comes loose from the stop again; `None` ends it.
-pub fn volume_drag_loose(ctx: &egui::Context, response: &Response) -> Option<f64> {
-    ctx.data(|d| d.get_temp(response.id.with("volume-loose")))
+/// Where a drag is without its stop ([`drag_stopping_at`]), kept from frame to frame so the drag
+/// comes loose from the stop again.
+pub fn loose_drag(ctx: &egui::Context, response: &Response) -> Option<f64> {
+    ctx.data(|d| d.get_temp(response.id.with("loose-drag")))
 }
 
-/// Keeps [`volume_drag_loose`].
-pub fn keep_volume_drag(ctx: &egui::Context, response: &Response, db: Option<f64>) {
-    let id = response.id.with("volume-loose");
-    ctx.data_mut(|d| match db {
-        Some(db) => {
-            d.insert_temp(id, db);
+/// Keeps [`loose_drag`]; `None` ends it.
+pub fn keep_loose_drag(ctx: &egui::Context, response: &Response, value: Option<f64>) {
+    let id = response.id.with("loose-drag");
+    ctx.data_mut(|d| match value {
+        Some(value) => {
+            d.insert_temp(id, value);
         }
         None => d.remove::<f64>(id),
     });
 }
 
-/// [`drag_value_axis_at`] for a volume: dragged, it stops at the default level when it comes near
-/// it and comes loose as the drag goes on; with Shift, for a level right beside it, it does not
-/// stop. A double-click puts it to the default level.
+/// [`drag_value_axis_at`] for a volume: dragged, it stops at the default level
+/// ([`drag_stopping_at`]). A double-click puts it to the default level.
 pub fn drag_volume(
     ui: &Ui,
     response: &Response,
@@ -1795,27 +1794,63 @@ pub fn drag_volume(
     axis: DragAxis,
     typed_at: Rect,
 ) -> Drag {
+    let default = volume_default(ui.ctx());
+    drag_stopping_at(
+        ui,
+        response,
+        preview,
+        VOLUME_SNAP.1,
+        |preview| drag_value_axis_at(ui, response, preview, value, 0.25, 1.0, VOLUME_RANGE, default, axis, typed_at),
+        default,
+    )
+}
+
+/// How far from the middle a dragged pan stops at it: two of the fifty steps to a side.
+const PAN_SNAP: f64 = 0.04;
+
+/// [`drag_value_axis`] for a pan, -1 to 1: dragged, it stops in the middle ([`drag_stopping_at`]),
+/// where a double-click puts it.
+pub fn drag_pan(ui: &Ui, response: &Response, preview: &mut Option<f64>, value: f64, axis: DragAxis) -> Drag {
+    drag_stopping_at(
+        ui,
+        response,
+        preview,
+        PAN_SNAP,
+        |preview| drag_value_axis(ui, response, preview, value, 0.01, 0.02, (-1.0, 1.0), 0.0, axis),
+        0.0,
+    )
+}
+
+/// `drag`, a value's, stopping at `stop` when it comes within `near` of it and coming loose as the
+/// drag goes on; with Shift, for a value right beside it, it does not stop.
+fn drag_stopping_at(
+    ui: &Ui,
+    response: &Response,
+    preview: &mut Option<f64>,
+    near: f64,
+    drag: impl FnOnce(&mut Option<f64>) -> Drag,
+    stop: f64,
+) -> Drag {
     let ctx = ui.ctx();
-    let default = volume_default(ctx);
     let fine = ui.input(|i| i.modifiers.shift);
-    let snap = |db: f64| if !fine && (db - default).abs() <= VOLUME_SNAP.1 { default } else { db };
+    let snap = |value: f64| if !fine && (value - stop).abs() <= near { stop } else { value };
     let shown = *preview;
-    if let Some(loose) = volume_drag_loose(ctx, response).filter(|_| shown.is_some()) {
+    if let Some(loose) = loose_drag(ctx, response).filter(|_| shown.is_some()) {
         *preview = Some(loose);
     }
-    match drag_value_axis_at(ui, response, preview, value, 0.25, 1.0, VOLUME_RANGE, default, axis, typed_at) {
-        Drag::Moving(db) => {
-            keep_volume_drag(ctx, response, Some(db));
-            *preview = Some(snap(db));
-            Drag::Moving(snap(db))
+    match drag(preview) {
+        Drag::Moving(value) => {
+            keep_loose_drag(ctx, response, Some(value));
+            *preview = Some(snap(value));
+            Drag::Moving(snap(value))
         }
         // What was shown last is what stays.
-        Drag::Done(db) if shown.is_some() && response.drag_stopped() => {
-            keep_volume_drag(ctx, response, None);
-            Drag::Done(shown.unwrap_or(db))
+        Drag::Done(value) if shown.is_some() && response.drag_stopped() => {
+            keep_loose_drag(ctx, response, None);
+            Drag::Done(shown.unwrap_or(value))
         }
         drag => {
-            keep_volume_drag(ctx, response, None);
+            keep_loose_drag(ctx, response, None);
             drag
         }
     }

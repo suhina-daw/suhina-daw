@@ -158,6 +158,8 @@ pub struct Projects {
     /// A track with no instrument plays its notes as sine tones (#1384): the user's setting, off
     /// by default; every project opened gets it.
     implicit_tones: bool,
+    /// The metronome's level a project opens with, where the window kept one.
+    metronome_level: Option<f64>,
     freeze_cleanup: FreezeCleanup,
 }
 
@@ -804,6 +806,9 @@ impl Projects {
         let mut session = session;
         // Every project plays as the user set it (#1384).
         session.set_implicit_tones(self.implicit_tones);
+        if let Some(db) = self.metronome_level {
+            session.set_metronome_level(db);
+        }
         if session.trusted() == &suhina_media::Trusted::default() {
             let source = session.source().map(Path::to_path_buf);
             session.set_trusted(self.trusted_audio_for(source.as_deref()));
@@ -1050,6 +1055,18 @@ impl Projects {
         self.implicit_tones = on;
         for open in &mut self.tabs.open {
             open.session.set_implicit_tones(on);
+        }
+    }
+
+    /// Sets the metronome's level in dB in every open project and those opened later: it is the
+    /// person's, not a project's.
+    pub fn set_metronome_level(&mut self, db: f64) {
+        if self.metronome_level == Some(db) {
+            return;
+        }
+        self.metronome_level = Some(db);
+        for open in &mut self.tabs.open {
+            open.session.set_metronome_level(db);
         }
     }
 

@@ -1192,7 +1192,7 @@ in the track's color, with a line where it ends.
 is where a double-click puts a track's or Main's volume, and where a dragged one stops: within 1 dB
 of it, and on a fader within 4 points too, it holds the level to the last digit and comes loose as the
 drag goes on. Shift, ten times finer, passes it by, for a level right beside it. New tracks still
-start at 0 dB.
+start at 0 dB. A dragged pan stops in the middle the same way, within two steps of fifty.
 
 A tall mixer strip draws its pan as a knob whichever Mixer controls is on.
 

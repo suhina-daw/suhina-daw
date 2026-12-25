@@ -83,10 +83,10 @@ fn sends_go_to_the_returns_then_the_buses_and_to_groups_already_sent_to() {
     assert_eq!(names(&project), ["Drums", "A Return", "One", "Two"]);
 
     let destinations = send_destinations(&project);
-    let bass = send_knobs(&destinations, &project.tracks[1], &project.channels[2]);
+    let bass = send_knobs(&project, &destinations, &project.tracks[1], &project.channels[2]);
     let levels: Vec<_> = bass.iter().map(|knob| (knob.target.0, knob.level_db, knob.pre_fader)).collect();
     let silent = f64::NEG_INFINITY;
     assert_eq!(levels, [(1, 0.0, true), (5, silent, false), (3, silent, false), (4, silent, false)]);
-    let one = send_knobs(&destinations, &project.tracks[2], &project.channels[3]);
+    let one = send_knobs(&project, &destinations, &project.tracks[2], &project.channels[3]);
     assert!(one.iter().all(|knob| knob.target != TrackId(3)), "none to itself");
 }

@@ -1077,6 +1077,18 @@ impl Session {
         }
     }
 
+    /// Sets the metronome's level in dB, as `transport.setMetronome {db}` does: the level the window
+    /// kept from last time. Silent below -150 dB.
+    pub fn set_metronome_level(&mut self, db: f64) {
+        let db = if db < -150.0 || db.is_nan() { f64::NEG_INFINITY } else { db.min(6.0) };
+        self.live.metronome.1 = db;
+        let on = self.live.metronome.0;
+        let gain = if db.is_finite() { 10f64.powf(db / 20.0) as f32 } else { 0.0 };
+        if let Some(player) = self.sync.player.as_mut() {
+            let _ = player.send(suhina_engine::LaunchCommand::SetMetronome { on, gain: Some(gain) });
+        }
+    }
+
     /// Whether a track with no instrument plays its notes as sine tones ([`Session::set_implicit_tones`]).
     pub fn implicit_tones(&self) -> bool {
         self.live.implicit_tones

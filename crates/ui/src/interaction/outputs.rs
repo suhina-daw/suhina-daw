@@ -133,15 +133,22 @@ pub(crate) fn send_destinations(project: &Project) -> Vec<&Track> {
 }
 
 /// `track`'s send to each of `destinations` but itself.
-pub(crate) fn send_knobs(destinations: &[&Track], track: &Track, channel: &Channel) -> Vec<SendKnob> {
+pub(crate) fn send_knobs(
+    project: &Project,
+    destinations: &[&Track],
+    track: &Track,
+    channel: &Channel,
+) -> Vec<SendKnob> {
     destinations
         .iter()
         .filter(|to| to.id != track.id)
         .map(|to| {
             let send = channel.sends.iter().find(|s| Some(s.target) == to.channel);
+            let index = project.tracks.iter().position(|t| t.id == to.id).unwrap_or(0);
             SendKnob {
                 target: to.id,
                 name: to.name.clone(),
+                color: super::grid::track_color(to, index),
                 level_db: send.map_or(f64::NEG_INFINITY, |s| gain_to_db(s.level)),
                 pre_fader: send.is_some_and(|s| s.pre_fader),
             }

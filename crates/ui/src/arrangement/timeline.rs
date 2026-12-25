@@ -493,7 +493,9 @@ impl Timeline {
                 pan: channel.map_or(0.0, |c| c.pan),
                 sends: match (kind, channel) {
                     (ColumnKind::Return, _) | (_, None) => Vec::new(),
-                    (_, Some(channel)) => crate::interaction::outputs::send_knobs(&destinations, track, channel),
+                    (_, Some(channel)) => {
+                        crate::interaction::outputs::send_knobs(project, &destinations, track, channel)
+                    }
                 },
                 output: channel
                     .and_then(|c| c.output)

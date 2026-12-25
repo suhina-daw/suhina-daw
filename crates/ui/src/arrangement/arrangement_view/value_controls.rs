@@ -7,8 +7,8 @@ use super::*;
 
 /// A header's send knob to one return: dragged up or down for the level (`track.setSend`, sent
 /// when let go), double-click for none, right-click for before or after the fader
-/// (`track.setSendMode`), as the Launcher view's strip's. `row`, the ink of a line of the open send
-/// list, draws it as a thin slider with its value after it.
+/// (`track.setSendMode`), as the Launcher view's strip's. `row`, the name and
+/// the color of the track at the other end, draws it as a line of the open send list.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn send_knob(
     ui: &Ui,
@@ -17,7 +17,7 @@ pub(super) fn send_knob(
     clip: Rect,
     lane: &Lane,
     send: &crate::interaction::grid::SendKnob,
-    row: Option<Color32>,
+    row: Option<(&str, Color32)>,
     id: Id,
     state: &mut ArrangementViewState,
     background: Color32,
@@ -80,24 +80,13 @@ pub(super) fn send_knob(
     let amount = widgets::hover(ui, &response);
     let hot = el.look_hovered(true).background();
     let surface = motion::mix(background, hot, amount);
-    el.paint(painter, rect);
+    if row.is_none() {
+        el.paint(painter, rect);
+    }
     let pointer = el.color_or(theme::text_on(surface));
-    if let Some(ink) = row {
-        let value = Rect::from_min_max(Pos2::new(rect.right() - 38.0, rect.top()), rect.max);
-        let rail = Rect::from_min_max(
-            Pos2::new(rect.left() + 2.0, rect.center().y - 1.5),
-            Pos2::new((value.left() - 6.0).max(rect.left() + 2.0), rect.center().y + 1.5),
-        );
-        let at = rail.left() + rail.width() * position.clamp(0.0, 1.0);
-        painter.rect_filled(rail, 1.5, motion::mix(background, ink, 0.18));
-        painter.rect_filled(rail.with_max_x(at), 1.5, motion::mix(background, ink, 0.45 + 0.2 * amount));
-        let handle = Rect::from_center_size(Pos2::new(at, rail.center().y), Vec2::new(2.0, 10.0));
-        painter.rect_filled(handle, 1.0, ink);
-        if send.pre_fader {
-            painter.circle_filled(Pos2::new(value.left(), rail.center().y), 1.5, ink);
-        }
-        let font = theme::mono_font(theme::TEXT_SMALL);
-        widgets::text_in(painter, value, Align2::RIGHT_CENTER, &widgets::format_db(shown), font, ink);
+    if let Some((name, color)) = row {
+        let shown = crate::kit::mixer_controls::SendRow { name, db: shown, position, pre_fader: send.pre_fader, color };
+        crate::kit::mixer_controls::send_row(painter, rect, &shown, amount);
         return;
     }
     if amount > 0.0 || response.has_focus() {
@@ -198,9 +187,7 @@ pub(super) fn value_control(
         let set = |v: f64| commands::ChannelControlDrag { track, control: channel }.action(v, true);
         let drag = match control {
             Control::Volume => widgets::drag_volume(ui, &response, &mut preview, value, axis, response.rect),
-            Control::Pan => {
-                widgets::drag_value_axis(ui, &response, &mut preview, value, 0.01, 0.02, (-1.0, 1.0), 0.0, axis)
-            }
+            Control::Pan => widgets::drag_pan(ui, &response, &mut preview, value, axis),
         };
         let mine = |g: &Gesture| matches!(g, Gesture::Value(d) if d.track == track && d.control == control);
         let start = || Gesture::Value(ValueDrag { track, control, now: value, tracks: tracks.clone() });

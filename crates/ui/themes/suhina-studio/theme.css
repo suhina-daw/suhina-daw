@@ -61,7 +61,6 @@ mixer knob-pointer { color: var(--ink); }
 mixer send {
   background-color: color-mix(in oklab, var(--ground), #626674 24%);
   color: var(--ink);
-  accent-color: #33d2f3;
 }
 #mixer-volume-readout {
   background-color: color-mix(in oklab, var(--ground), #626674 12%);

@@ -9,6 +9,11 @@
 /// (the view clamps it further to the space it has).
 pub const MIXER_HEIGHTS: (u32, u32, u32) = (46, 166, 2000);
 
+/// `db` as the settings keep a level, in tenths of a dB; silence as -160 dB.
+pub fn tenths(db: f64) -> i16 {
+    if db.is_finite() { (db.clamp(-160.0, 100.0) * 10.0).round() as i16 } else { -1600 }
+}
+
 /// The least and the most the default volume may be, in dB.
 pub const VOLUME_DEFAULT_RANGE: (f64, f64) = (-24.0, 6.0);
 
@@ -256,6 +261,8 @@ pub struct ViewSettings {
     pub strip_fader: u32,
     /// The level a dragged volume stops at and a double-click puts it to, in tenths of a dB.
     pub volume_default: i16,
+    /// The metronome's level, as it was left, in tenths of a dB.
+    pub metronome_level: i16,
     /// The mixer strips show their I/O sections (the I/O button over Main's strip).
     pub mixer_io: bool,
     /// The mixer's height from before the I/O button grew it, to go back to when the I/O
@@ -419,6 +426,7 @@ impl Default for ViewSettings {
             mixer_height: MIXER_HEIGHTS.1,
             strip_fader: 0,
             volume_default: 0,
+            metronome_level: -60,
             mixer_io: false,
             mixer_io_restore: 0,
             arrangement_mixer: false,
@@ -536,6 +544,7 @@ audio_clip_color_strength = {}
 track_header_color_strength = {}
 arrangement_sends = {}
 default_volume = {:.1}
+metronome_level = {:.1}
 ",
                 self.waveform.mode.name(),
                 if self.audio_editor_theme_waveform { "theme" } else { "track" },
@@ -545,6 +554,7 @@ default_volume = {:.1}
                 self.header_color_strength,
                 if self.send_panel { "panel" } else { "inline" },
                 f64::from(self.volume_default) / 10.0,
+                f64::from(self.metronome_level) / 10.0,
             )
             + &format!(
                 "automation_color = {}
@@ -684,6 +694,10 @@ selection_custom_color = {}
             ("session_mixer_height", height) => match height.parse::<u32>() {
                 Ok(height) => self.mixer_height = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
                 Err(_) => return false,
+            },
+            ("metronome_level", db) => match db.parse::<f64>() {
+                Ok(db) if db.is_finite() => self.metronome_level = tenths(db.clamp(-160.0, 6.0)),
+                _ => return false,
             },
             ("default_volume", db) => match db.parse::<f64>() {
                 Ok(db) if db.is_finite() => {

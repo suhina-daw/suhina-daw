@@ -180,9 +180,10 @@ fn sound_choices(ui: &mut Ui, metronome: &suhina_session::MetronomeState, curren
 }
 
 /// While the metronome's button (`response`, in `button`) is held: its level's slider beside it,
-/// above, or below where there is no room above (#684). Dragged, the pointer's height on the
-/// slider is the level, so the whole range is in reach in one drag; a press that does not move
-/// changes nothing, so a click still only turns it on or off.
+/// above, or below where there is no room above (#684). A drag moves the level from what it is, as
+/// far as the pointer moves on the slider (Shift: ten times finer), whichever side the slider is on;
+/// the pointer is held, as on every value, so the whole range is in reach in one drag. A press that
+/// does not move changes nothing, so a click still only turns it on or off.
 pub fn metronome_level(
     ui: &Ui,
     response: &egui::Response,
@@ -212,11 +213,15 @@ pub fn metronome_level(
         Pos2::new(slider.center().x + 2.0, slider.bottom() - 6.0),
     );
     let mut level = if db.is_finite() { db.clamp(low, high) } else { low };
-    if response.dragged()
-        && let Some(pointer) = response.interact_pointer_pos()
-    {
-        let at = f64::from(((track.bottom() - pointer.y) / track.height()).clamp(0.0, 1.0));
-        let next = ((low + at * (high - low)) * 2.0).round() / 2.0;
+    if response.drag_started() {
+        widgets::keep_loose_drag(ui.ctx(), response, None);
+    }
+    if response.dragged() {
+        let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
+        let moved = f64::from(-widgets::value_drag_delta(ui, response).y / track.height()) * (high - low) * fine;
+        let loose = (widgets::loose_drag(ui.ctx(), response).unwrap_or(level) + moved).clamp(low, high);
+        widgets::keep_loose_drag(ui.ctx(), response, Some(loose));
+        let next = (loose * 2.0).round() / 2.0;
         if (next - level).abs() > 1e-9 {
             level = next;
             actions.push(Action::new("transport.setMetronome", json!({ "on": on, "db": next })));
