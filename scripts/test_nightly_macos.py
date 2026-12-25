@@ -364,6 +364,17 @@ class Workflow(unittest.TestCase):
         block = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  \S|\Z)", self.source).group(1)
         return re.search(r"(?m)^    if: (.*)$", block).group(1)
 
+    def test_the_jobs_that_write_a_nightlys_notes_wait_for_each_other(self):
+        notes = (ROOT / ".github/workflows/nightly-notes.yml").read_text(encoding="utf-8")
+        for name, source, job in (("release.yml", self.source, "nightly"), ("nightly-notes.yml", notes, "publish")):
+            with self.subTest(name):
+                block = re.search(rf"(?ms)^  {job}:\n(.*?)(?=^  \S|\Z)", source).group(1)
+                found = re.search(r"(?m)^    concurrency:\n((?:      .*\n)+)", block).group(1)
+                self.assertEqual(
+                    [line.strip() for line in found.splitlines()],
+                    ["group: nightly", "cancel-in-progress: false", "queue: max"],
+                )
+
     def test_a_release_still_needs_every_system(self):
         self.assertEqual(self.condition("release"), "github.ref_type == 'tag'")
 
