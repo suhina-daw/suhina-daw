@@ -197,3 +197,17 @@ fn spectral_controls_do_not_break_audio() {
         Device::event(&mut device, NoteEvent::Off { key: 50, velocity: 0.4 });
     }
 }
+
+#[test]
+fn expression_readout_tracks_the_selected_controller() {
+    let mut device = Cello::new();
+    assert!((device.readouts().expect("readout")[0] - 1.0).abs() < 1e-6);
+    Device::event(&mut device, NoteEvent::Controller { number: 11, value: 0.35 });
+    assert!((device.readouts().expect("readout")[0] - 0.35).abs() < 1e-6);
+    set(&mut device, "expression_cc", 1.0);
+    Device::event(&mut device, NoteEvent::Controller { number: controller::MODULATION, value: 0.6 });
+    assert!((device.readouts().expect("readout")[0] - 0.6).abs() < 1e-6);
+    set(&mut device, "expression_cc", 2.0);
+    Device::event(&mut device, NoteEvent::Pressure(0.25));
+    assert!((device.readouts().expect("readout")[0] - 0.25).abs() < 1e-6);
+}

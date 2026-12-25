@@ -38,11 +38,12 @@ The device exposes only the parameters the Spectral engine can use:
 | Finish | 0 to 100% | 50% | dark-to-bright tone tilt |
 | Room / Finish | toggle | off | enables the optional finish stage |
 
-New devices added to a project receive the `NEW_DEVICE` values in
-`devices/violin/src/params.rs`: Expression CC11, bow noise 10%, vibrato
-depth 10 cents, bow lift 0.20 s, mic blend 35%, room 25%,
-finish 55% and Room / Finish on. Existing projects keep the values
-stored with their device.
+New devices added to a project receive the smart `NEW_DEVICE` Spectral defaults in
+`devices/violin/src/params.rs` for every parameter: Sounding Point 27 mm, Bow Noise
+10%, Vibrato Depth 10 cents, Bow Lift 0.20 s, Mute/Pizzicato
+off, Articulation Auto, Harmonic Off, Expression CC11, Pan 0, Volume 0 dB, Mic Blend 35%, Room
+25%, Finish 55% and Room / Finish on. Existing projects keep
+the values stored with their device.
 
 ## Behavior
 
@@ -63,10 +64,11 @@ stored with their device.
 
 ## Panel
 
-The compact panel is a 640 × 112 performance page: Bow dials (Point, Noise, Bow Lift), a Vibrato
-Depth dial, Output dials (Pan, Volume, Mic, Room, Finish), and a row of Mute, Pizzicato,
-Articulation, Harmonic, Expression CC and Room / Finish controls. The expanded 720 × 196 editor
-lays out the same controls with larger dials. All 15 parameters are bound in both canvases and
+The compact panel is a 408 × 140 performance page: Bow dials (Point, Noise, Bow Lift), a Vibrato
+Depth dial, Output dials (Pan, Volume, Mic, Room, Finish), two compact control rows (Mute,
+Pizzicato, Articulation, Harmonic; Expression CC and Room / Finish), and a green Expression value
+graph showing 0 to 100% with a live bar. The expanded 428 × 204 editor lays out the same
+controls with larger dials, an Expression value graph in the control row, and roomier controls. All 15 parameters are bound in both canvases and
 listed in `hidden_parameters`; the panel is built in Rust by `devices/violin/src/panel.rs`
 (`suhina_device_violin::layout`).
 

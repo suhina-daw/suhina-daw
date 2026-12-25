@@ -17,8 +17,8 @@ use strings_core::articulation::performance::{Articulation, ExpressionSource, Ha
 use strings_core::profile::CharacterProfile;
 use strings_fft::{FftArticulation, FftInstrument, FftStringsEngine};
 use suhina_device_api::{
-    DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, NoteEvent, NoteInstanceEvent, ParamBank, ProcessContext,
-    Role, check_sample_rate, controller,
+    DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, MAX_READOUTS, NoteEvent, NoteInstanceEvent, ParamBank,
+    ProcessContext, Role, check_sample_rate, controller,
 };
 
 use crate::finish::FinishStage;
@@ -234,6 +234,12 @@ impl Violin {
 impl Device for Violin {
     fn info(&self) -> &DeviceInfo {
         &INFO
+    }
+
+    fn readouts(&self) -> Option<[f32; MAX_READOUTS]> {
+        let mut out = [0.0f32; MAX_READOUTS];
+        out[0] = self.expression().clamp(0.0, 1.0) as f32;
+        Some(out)
     }
 
     fn prepare(&mut self, sample_rate: f64) -> Result<(), DeviceError> {

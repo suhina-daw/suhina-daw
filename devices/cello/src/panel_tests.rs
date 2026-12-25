@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use suhina_device_sdk::ui::{UiGesture, Widget};
+use suhina_device_sdk::ui::{Draw, UiGesture, Widget};
 
 #[test]
 fn both_canvases_expose_every_parameter_without_laying_out_unused_controls() {
     let loaded = layout().panel(&INFO).expect("layout loads");
     let compact = loaded.ui.as_ref().expect("compact canvas");
     let expanded = loaded.expanded.as_ref().expect("expanded canvas");
-    assert_eq!(compact.size, [640.0, 112.0]);
-    assert_eq!(expanded.size, [720.0, 196.0]);
+    assert_eq!(compact.size, [408.0, 140.0]);
+    assert_eq!(expanded.size, [428.0, 204.0]);
     assert_eq!(compact.hidden_parameters.len(), INFO.params.len());
     assert_eq!(expanded.hidden_parameters.len(), INFO.params.len());
     assert!(compact.accent_on && expanded.accent_on);
@@ -42,6 +42,11 @@ fn both_canvases_expose_every_parameter_without_laying_out_unused_controls() {
             );
         }
         assert!(canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::Dial { .. }))));
+        let expression = canvas.controls.iter().any(|control| {
+            control.name == "Expression value"
+                && control.drawings().iter().any(|drawing| matches!(drawing, Draw::Value { .. }))
+        });
+        assert!(expression, "Expression value graph missing");
         for toggle in canvas.controls.iter().filter(|c| c.gesture == UiGesture::Toggle) {
             assert!(matches!(&toggle.widget, Some(Widget::Button { off_label: Some(off), .. }) if off == "Off"));
         }

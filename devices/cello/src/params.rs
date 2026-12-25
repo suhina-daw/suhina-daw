@@ -71,13 +71,20 @@ const SPECS: [ParamSpec; COUNT] = [
 /// The instrument's parameters, in [`p`] order.
 pub static PARAMS: [ParamInfo; COUNT] = params(&SPECS);
 
-/// What a newly added Cello starts with for the controls that tune the spectral instrument's
-/// musical setup. Existing projects keep the values stored with their device.
-pub const NEW_DEVICE: [(&str, f64); 8] = [
-    ("expression_cc", 0.0),
+/// What a newly added Cello starts with: a complete set of smart Spectral defaults for
+/// every parameter. Existing projects keep the values stored with their device.
+pub const NEW_DEVICE: [(&str, f64); COUNT] = [
+    ("bridge_distance", 45.0),
     ("bow_noise", 0.1),
     ("vibrato_depth", 10.0),
     ("release", 0.24),
+    ("mute", 0.0),
+    ("pizzicato", 0.0),
+    ("articulation", 0.0),
+    ("harmonic", 0.0),
+    ("expression_cc", 0.0),
+    ("pan", 0.0),
+    ("volume", 0.0),
     ("mic_blend", 0.35),
     ("room", 0.27),
     ("finish", 0.52),

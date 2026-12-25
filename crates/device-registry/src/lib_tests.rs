@@ -934,57 +934,17 @@ fn the_fm_synths_random_amount_is_a_dial_once() {
 }
 
 #[test]
-fn a_new_violin_starts_with_smart_performance_defaults() {
-    let values = new_device_params("violin");
-    assert!(!values.is_empty(), "the Violin has new-device defaults");
-    let info = info("violin").unwrap();
-    for (id, value) in values {
-        let parameter =
-            info.params.iter().find(|p| p.id == *id).unwrap_or_else(|| panic!("unknown Violin parameter {id}"));
-        assert!(
-            value.is_finite() && *value >= parameter.min && *value <= parameter.max,
-            "{id}: {value} outside {}..{}",
-            parameter.min,
-            parameter.max
-        );
-    }
-    let value = |id: &str| values.iter().find(|(name, _)| *name == id).map(|(_, v)| *v);
-    assert!(value("vibrato_depth").is_some_and(|v| v > 0.0));
-    assert!(value("release").is_some_and(|v| v >= 0.15));
-    assert!(value("bow_noise").is_some_and(|v| v > 0.0));
-    assert_eq!(value("post_on"), Some(1.0));
-    assert!(value("engine").is_none(), "the spectral engine is not a selectable parameter");
-}
-
-#[test]
-fn a_new_cello_starts_with_smart_performance_defaults() {
-    let values = new_device_params("cello");
-    assert!(!values.is_empty(), "the Cello has new-device defaults");
-    let info = info("cello").unwrap();
-    for (id, value) in values {
-        let parameter =
-            info.params.iter().find(|p| p.id == *id).unwrap_or_else(|| panic!("unknown Cello parameter {id}"));
-        assert!(
-            value.is_finite() && *value >= parameter.min && *value <= parameter.max,
-            "{id}: {value} outside {}..{}",
-            parameter.min,
-            parameter.max
-        );
-    }
-    let value = |id: &str| values.iter().find(|(name, _)| *name == id).map(|(_, v)| *v);
-    assert!(value("vibrato_depth").is_some_and(|v| v > 0.0));
-    assert!(value("release").is_some_and(|v| v >= 0.2));
-    assert!(value("bow_noise").is_some_and(|v| v > 0.0));
-    assert_eq!(value("post_on"), Some(1.0));
-    assert!(value("engine").is_none(), "the spectral engine is not a selectable parameter");
-}
-
-#[test]
-fn new_viola_and_double_bass_start_with_smart_performance_defaults() {
-    for (id, release_floor) in [("viola", 0.18), ("double-bass", 0.30)] {
+fn the_bowed_string_devices_start_with_smart_spectral_defaults() {
+    let expected: [(&str, [f64; 15]); 4] = [
+        ("violin", [27.0, 0.10, 10.0, 0.20, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.25, 0.55, 1.0]),
+        ("viola", [34.0, 0.11, 10.0, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.26, 0.54, 1.0]),
+        ("cello", [45.0, 0.10, 10.0, 0.24, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.27, 0.52, 1.0]),
+        ("double-bass", [55.0, 0.09, 10.0, 0.30, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.28, 0.51, 1.0]),
+    ];
+    for (id, expected_values) in expected {
         let values = new_device_params(id);
-        assert!(!values.is_empty(), "{id} has new-device defaults");
         let info = info(id).unwrap();
+        assert_eq!(values.len(), info.params.len(), "{id} must seed every parameter");
         for (param, value) in values {
             let parameter =
                 info.params.iter().find(|p| p.id == *param).unwrap_or_else(|| panic!("unknown {id} parameter {param}"));
@@ -995,11 +955,15 @@ fn new_viola_and_double_bass_start_with_smart_performance_defaults() {
                 parameter.max
             );
         }
-        let value = |param: &str| values.iter().find(|(name, _)| *name == param).map(|(_, v)| *v);
-        assert!(value("vibrato_depth").is_some_and(|v| v > 0.0));
-        assert!(value("release").is_some_and(|v| v >= release_floor));
-        assert!(value("bow_noise").is_some_and(|v| v > 0.0));
-        assert_eq!(value("post_on"), Some(1.0));
-        assert!(value("engine").is_none(), "the spectral engine is not a selectable parameter");
+        let mut ids: Vec<&str> = values.iter().map(|(param, _)| *param).collect();
+        ids.sort_unstable();
+        let mut expected_ids: Vec<&str> = info.params.iter().map(|p| p.id.as_ref()).collect();
+        expected_ids.sort_unstable();
+        assert_eq!(ids, expected_ids, "{id} must seed every parameter once");
+        for (index, (param, value)) in values.iter().enumerate() {
+            assert_eq!(param, &info.params[index].id, "{id} parameter order");
+            assert!((*value - expected_values[index]).abs() < 1e-12, "{id} {param}: {value}");
+        }
+        assert!(values.iter().find(|(param, _)| *param == "engine").is_none());
     }
 }
