@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The window actions a command may ask for: the detail area's show/hide, its Clip / Devices
-//! switch, a selected clip's editor, and the Arrangement's zoom. A surface program's buttons
+//! switch, a selected clip's editor, the Arrangement's mixer and its zoom. A surface program's buttons
 //! reach the window through these; the window runs the action at its next frame.
 
 use super::*;
@@ -25,8 +25,16 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "view.mixer",
+        label: "Show or hide the Arrangement view's mixer, the strips under its timeline",
+        params: &[optional("show", ParamType::Bool, "true shows it, false hides it; left out, it changes over")],
+        kind: CommandKind::on(Target::Project, Effect::Change),
+        run: show_mixer,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "view.state",
-        label: "Read the window's detail area: whether it is open and whether it shows the track's devices, for a controller's Detail View and Clip/Device View LEDs",
+        label: "Read the window's detail area: whether it is open and whether it shows the track's devices, for a controller's Detail View and Clip/Device View LEDs; and the Arrangement view's mixer: whether it is on and whether it is drawn",
         params: &[],
         kind: CommandKind::READ,
         run: view_state,
@@ -98,7 +106,17 @@ fn toggle_devices(session: &mut Session, _: &Value) -> Result<Value, CommandErro
 
 fn view_state(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let state = session.view_state();
-    Ok(json!({ "detail_open": state.detail_open, "detail_devices": state.detail_devices }))
+    Ok(json!({
+        "detail_open": state.detail_open,
+        "detail_devices": state.detail_devices,
+        "mixer": state.mixer,
+        "mixer_drawn": state.mixer_drawn,
+    }))
+}
+
+fn show_mixer(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let show = Args::new(params).opt_bool("show")?;
+    queue(session, "view.mixer", show.map_or_else(|| json!({}), |show| json!({ "show": show })))
 }
 
 fn show_clip(session: &mut Session, _: &Value) -> Result<Value, CommandError> {

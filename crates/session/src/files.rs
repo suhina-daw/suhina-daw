@@ -68,11 +68,16 @@ impl TrackKind {
     }
 }
 
-/// Where new tracks go when no track is named: after the last track that is neither a return
-/// nor in a group (before the returns).
-fn end_of_regular_tracks(p: &Project) -> usize {
-    let is_return = |t: &Track| t.channel.and_then(|c| p.channel(c)).is_some_and(|c| c.role == ChannelRole::Effect);
-    p.tracks.iter().rposition(|t| !is_return(t)).map_or(0, |i| i + 1)
+/// Where new tracks go when no track is named: before the FX tracks and buses the list ends with.
+pub(crate) fn end_of_regular_tracks(p: &Project) -> usize {
+    p.regular_tracks_end()
+}
+
+/// Where a new bus goes: after the last bus of those the list ends with, or else before the FX
+/// tracks there.
+pub(crate) fn end_of_buses(p: &Project) -> usize {
+    let start = p.regular_tracks_end();
+    p.tracks.iter().skip(start).rposition(|t| t.bus).map_or(start, |i| start + i + 1)
 }
 
 /// Adds a track of `kind` named `name` with its channel, clip slots for every scene and an
@@ -117,6 +122,7 @@ pub(crate) fn insert_track(
         folder: false,
         crossfade_assign: Default::default(),
         frozen: false,
+        bus: false,
         id,
         name: name.to_string(),
         color: None,
@@ -147,10 +153,15 @@ pub(crate) fn insert_track(
 
 /// Where a track added after `after` goes in `p.tracks`, and the group it goes into: right after
 /// `after` and anything in it (a group's tracks), in `after`'s group; or, with no track named, at
-/// the end of the regular tracks, in no group.
+/// the end of the regular tracks, in no group. One added after an FX track or a bus the list ends
+/// with goes there too, so those stay last.
 pub(crate) fn insert_position(p: &Project, after: Option<TrackId>) -> Result<(usize, Option<TrackId>), CommandError> {
-    let Some(after) = after else { return Ok((end_of_regular_tracks(p), None)) };
+    let end = end_of_regular_tracks(p);
+    let Some(after) = after else { return Ok((end, None)) };
     let index = p.tracks.iter().position(|t| t.id == after).ok_or("the track to add after is missing")?;
+    if index >= end {
+        return Ok((end, None));
+    }
     let parent = p.tracks.get(index).and_then(|t| t.parent);
     let mut end = index + 1;
     while let Some(next) = p.tracks.get(end) {
@@ -482,7 +493,7 @@ pub(crate) fn add_files(session: &mut Session, params: &Value) -> Result<Value, 
             match TrackKind::of(track) {
                 Some(kind) => (Some(t), Some(kind)),
                 None if is_group(&session.project, t) => (None, None),
-                None => return Err(format!("track {:?} holds no clips (a return)", track.name).into()),
+                None => return Err(format!("track {:?} holds no clips (an FX track)", track.name).into()),
             }
         }
         None => (None, None),
@@ -648,7 +659,7 @@ pub(crate) fn create_clip(session: &mut Session, params: &Value) -> Result<Value
     } else if target.content.audio {
         TrackKind::Audio
     } else {
-        return Err(format!("track {:?} holds no clips (a group or a return)", target.name).into());
+        return Err(format!("track {:?} holds no clips (a group or an FX track)", target.name).into());
     };
     let start = match Args::new(params).value("start") {
         None => None,
@@ -996,11 +1007,11 @@ pub fn stage_and_rename(staging: &Path, target: &Path, bytes: &[u8]) -> Result<(
     }
 }
 
-/// Whether `track` is a group track.
+/// Whether `track` is a group track, which a bus is not.
 fn is_group(p: &Project, track: TrackId) -> bool {
     p.tracks
         .iter()
-        .find(|t| t.id == track)
+        .find(|t| t.id == track && !t.bus)
         .and_then(|t| t.channel)
         .and_then(|c| p.channel(c))
         .is_some_and(|c| c.role == ChannelRole::Submix)

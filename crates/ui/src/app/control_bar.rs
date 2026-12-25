@@ -793,8 +793,14 @@ impl App {
     }
 
     /// The status bar's items in `ui`'s rect, its whole box: `style_class` is the bar's element,
-    /// which the window entered and painted. The message and the counts are laid out in a row.
-    pub(super) fn status_bar(&self, ui: &mut Ui, style_class: &crate::kit::element::Entered, grid: Option<&TrackGrid>) {
+    /// which the window entered and painted. The message, the counts, the pictures of the clip and
+    /// of the devices and the mixer's button are laid out in a row.
+    pub(super) fn status_bar(
+        &mut self,
+        ui: &mut Ui,
+        style_class: &crate::kit::element::Entered,
+        grid: Option<&TrackGrid>,
+    ) {
         use crate::kit::native_css::row::{self, Bar, Item};
         let mut styled_ui = style_class.ui(ui);
         let ui = &mut *styled_ui;
@@ -823,6 +829,11 @@ impl App {
         if let Some(counts) = &counts {
             items.push(Item::named("bar-item", "status-counts").width(widgets::text_width(ui, counts, font.clone())));
         }
+        // The clip's and the devices' pictures and the mixer's button, in the window's corner.
+        let first = items.len();
+        let overviews = if grid.is_some() { self.overview_items(ui, bar.width()) } else { Vec::new() };
+        let (parts, places): (Vec<_>, Vec<_>) = overviews.into_iter().unzip();
+        items.extend(places);
         let Some(laid) = row::row(&Bar::of(style_class, bar.size()), &items) else { return };
         // The message's color says what it is (an error is red) unless a rule colors the item
         // itself; the bar's own `color` does not.
@@ -837,6 +848,11 @@ impl App {
             let content = item.paint(&painter, rect).content;
             let ink = item.color();
             widgets::text_in(&painter, content, Align2::RIGHT_CENTER, &counts, font, ink);
+        }
+        for (index, part) in parts.into_iter().enumerate() {
+            if let Some(rect) = laid.at(first + index, bar.min) {
+                self.overview(ui, &painter, part, rect);
+            }
         }
     }
 }

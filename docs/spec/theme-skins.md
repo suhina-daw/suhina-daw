@@ -240,7 +240,7 @@ The app says which parts a strip has room for and how big each is (its content b
 height steps (`docs/design/components.md` › Height steps), a header's lines by its width and
 height, a fader's length, a meter's width, a toggle's width from the strip's width. An `auto` size
 is that size plus the part's padding and border; a `width` or `height` the sheet gives wins. What
-the app knows is an attribute on the strip: `mixer[narrow]` at 96 points or less, Main's
+the app knows is an attribute on the strip: `mixer[narrow]` at 96 points or less, `mixer[tall]` once it has its Inserts and Sends sections, Main's
 `mixer[kind="main"]`; `track-header[layout]` (`short`: one line; `narrow`: the name, then the
 buttons and the volume; `side`: the buttons with the volume and pan beside them, then the name and
 the sends; `stacked`: the buttons and the name, then the volume, the sends and the pan),
@@ -523,7 +523,7 @@ page's (ADR 0031, amendment of 2026-11-15).
   and the metronome's level popup (`popup[kind="level"]`, its slider's parts); and in the Arrangement `arrangement`
   and `arrangement[kind="panel"]` (the colors under the grid and under the panels), `ruler`, the
   grid lines, `tempo-mark`, `start-marker`, `playhead`, `loop-line`, `loop-region`, `marker`,
-  `arrangement-tool`, the returns button (`button[kind="returns"]`), `time-selection` by kind (`ruler`, `draw`, `take`, `automation`, `editor`),
+  `arrangement-tool`, the returns and buses buttons (`button[kind="returns"]`, `button[kind="buses"]`), `time-selection` by kind (`ruler`, `draw`, `take`, `automation`, `editor`),
   `marquee`, `clip[recording]`, `track-lane[checked]`, the track headers (`[selected]`; Main's),
   `clip-gain`, `clip-fade-handle`, and the automation lanes' parts; the detail panels' and the browser's section (#1451): the browser's own
   text and its words in it (`browser label[kind]`, from the `--browser-text-*` variables), its rows
@@ -773,7 +773,8 @@ lit part; `height` sets the thickness of either. `#arrangement-volume`,
 `#arrangement-pan`, `#main-volume` (Main's row in the Arrangement view), `#mixer-volume` and
 `#mixer-pan` select them, and `volume.track`,
 `volume.fill`, `pan.track` and `pan.fill` are artwork roles. Without any of these the
-volume field is the native capsule and the pan field the native flat field.
+volume field is the native capsule and the pan field the native flat field, filled from its middle
+in the track's color (a theme's `pan value-fill` color replaces it).
 
 **Theme-given presentation.** `arrangement { track-headers: left | right; }` is
 the side of the Arrangement view's track headers while the user's Track headers setting
@@ -1088,22 +1089,23 @@ Its children, by element, id and `kind`:
 | `notice-bar` | — | `notice` | the strip asking about an opened project or naming missing files |
 | `workspace-panel[kind="browser"]` | `#panel-browser` | `left` (`right` with the browser on the right) | the browser |
 | `workspace-panel[kind="main"]` | `#panel-main` | `main` | the Launcher or the Arrangement |
+| `workspace-panel[kind="mixer"]` | `#panel-mixer` | `mixer` | the Arrangement view's [mixer](arrangement-mixer.md), while it is on and has room |
 | `workspace-panel[kind="detail"]` | `#panel-detail` | `detail` | the detail area |
 | `separator[kind="views-bottom"]` | `#views-bottom` | `bottom` | the 1 px line under the views |
 | `status-bar` | — | `status` | the status bar |
 
 The default grid has four columns (the browser on the left, the views, the detail area stacked
-beside them, the browser on the right) and nine rows, one per area:
+beside them, the browser on the right) and ten rows, one per area:
 
 ```css
 window {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
-  grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto auto auto;
+  grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto auto auto auto;
   grid-template-areas:
     "menu menu menu menu" "tabs tabs tabs tabs" "toolbar toolbar toolbar toolbar"
     "top top top top" "notice notice notice notice"
-    "left main side right" "left detail detail right"
+    "left main side right" "left mixer side right" "left detail detail right"
     "bottom bottom bottom bottom" "status status status status";
 }
 ```
@@ -1129,14 +1131,20 @@ track is empty. A theme hides one with `display: none`, or with a template that 
 an element whose `grid-area` names an area its parent's template does not is left out of the
 layout, with no implicit track.
 
-**Sizes.** A bar's height, a line's 1 px, the browser's saved width and the detail area's size
-are content sizes the app gives the elements: an `auto` size is the content size plus the
+**The mixer is the exception to that last rule**, since a template from before it does not name its
+area: it then lies along the bottom of `main`, 6 points under what is left of the view. Only
+`display: none` hides it. Wherever it lies it gives way first: with less than 160 points left for
+the view it is laid out again at the height that leaves them, down to its least height, and under
+that it is left out (`native_css::window`).
+
+**Sizes.** A bar's height, a line's 1 px, the browser's saved width, the mixer's and the detail
+area's size are content sizes the app gives the elements: an `auto` size is the content size plus the
 element's padding and border, and a `width` or `height` in the sheet replaces it. The detail
 area's content size is the one its own rules give it: the height the user dragged, a track's
 devices at one height, the piano roll pulled to the top under the Arrangement view.
 
 **Splitters.** The panels' margins leave the gaps the splitters lie in (4 points beside the
-browser, 6 over the detail area or beside it). A panel whose size the sheet sets has no
+browser, 6 over the mixer and over the detail area or beside it). A panel whose size the sheet sets has no
 splitter; one the grid leaves to its content size keeps a `divider` in the gap beside it, and its
 drag sets the saved size. Which panels follow is found by laying the grid out again, one panel at
 a time, with no content size and with the window's whole room as its content size, not by a list
@@ -1145,10 +1153,11 @@ of properties (#1240): a panel that grows between the two follows, so one the sh
 not. The answer depends on which regions are there and the window's size, not on the sizes of
 the frame. The closed
 detail area keeps its place with no size, so its splitter stays in the gap, to drag it open. The
-splitters are `divider` elements, `#browser-splitter` and `#detail-splitter`, with `:hover` and
+splitters are `divider` elements, `#browser-splitter`, `#mixer-panel-splitter` and
+`#detail-splitter`, with `:hover` and
 `:active`; every divider (a mixer strip's `#mixer-divider` too) drags and paints through one
-helper (`kit::divider`). The strip takes `background-color` and the detail splitter's grip
-`color`; without them the detail splitter keeps the control background and a hint-colored grip,
+helper (`kit::divider`). The strip takes `background-color` and the detail and mixer splitters' grip
+`color`; without them those two keep the control background and a hint-colored grip,
 and the browser's the border color, stronger under the pointer.
 
 **One set of rectangles.** Drawing, input clipping and drop targets use the rectangles the grid
@@ -1163,10 +1172,11 @@ Example: the status bar at the top, the toolbar under the views, no tabs:
 
 ```css
 window {
-  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto auto auto;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto auto auto auto;
   grid-template-areas:
     "status status status status" "menu menu menu menu" "top top top top"
-    "notice notice notice notice" "left main side right" "left detail detail right"
+    "notice notice notice notice" "left main side right" "left mixer side right"
+    "left detail detail right"
     "bottom bottom bottom bottom" "toolbar toolbar toolbar toolbar" "tabs tabs tabs tabs";
 }
 project-tabs { display: none; }
@@ -1191,7 +1201,7 @@ grid's tracks).
 | Bar | Its element | Its items |
 |---|---|---|
 | Toolbar | `toolbar` | `group#toolbar-start` and `group#toolbar-end` around `toolbar-module#transport` and `#position`; the modules by id (`#browser`, `#tempo`, `#signature`, `#scale`, `#keys`, `#grid`, `#count-in`, `#metronome`, `#mapping`, `#performance`, `#views`, `#agents`) |
-| Status bar | `status-bar` | `bar-item#status-message`, `bar-item#status-counts` |
+| Status bar | `status-bar` | `bar-item#status-message`, `bar-item#status-counts`, `bar-item#status-clip` around `button#control-clip-view-toggle`, `bar-item#status-devices` around `button#control-device-view-toggle`, `bar-item#status-mixer` around `button#control-mixer-toggle` and `button#control-mixer-options` |
 | Project tabs | `project-tabs` | a `project-tab` per open project, `[selected]` on the one shown; its close button is inside it |
 | Application bar | `application-bar` | `group#app-bar-start`, `#app-bar-center`, `#app-bar-end`; `bar-item#app-name`, `#project-name`, `#project-timing` |
 | Piano roll's toolbar | `piano-roll-toolbar[size]` | `piano-tool` buttons by id (`#piano-select` … `#piano-hide`, `#piano-edit` for the folded clipboard), `separator[kind="bar"]`, `#piano-fold`, `#piano-scale` and `#piano-highlight`, a `flexible-space`, `bar-item#piano-roll-workflow`, `#piano-roll-ghosts`, `#piano-roll-grid` |
@@ -1741,8 +1751,7 @@ of bars, and a slider id per parameter.
   the pointer in a slot; the clip fades toward it and back as the pointer comes and goes.
 - **Knob artwork per part:** `pan.knob.body|pointer` and `send.knob.body|pointer` for a pan's and
   a send's knob, in the Launcher and the Arrangement; without them they use `knob.*`.
-  A device panel's knobs that draw the device's own artwork (the Amp Modeler's knobs,
-  `Dial { image }`) keep it in every theme: no theme artwork (`knob.*`, and no `device.knob.*`
+  A device panel's knobs that draw the device's own artwork (`Dial { image }`) keep it in every theme: no theme artwork (`knob.*`, and no `device.knob.*`
   role, which is not read) replaces it, since the device is styled and the theme styles only what
   the device leaves unstyled. An
   Arrangement send is a knob with `send { appearance: knob }`, as in the mixer.

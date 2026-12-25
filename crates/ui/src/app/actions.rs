@@ -136,6 +136,8 @@ impl App {
                 self.detail_open = !self.detail_open;
                 self.editor_closed = false;
             }
+            // The Launcher view's mixer is part of it and always there.
+            "view.mixer" => self.toggle_mixer(),
             "view.editor" if self.shown_clip().is_some() => self.toggle_editor(),
             "view.editor" => {}
             "view.devices" => self.toggle_devices(),
@@ -1784,7 +1786,8 @@ fn mixer_value(
         ("pan", _) => Some(channel.pan),
         (_, Some(target)) => {
             let target = project.channel_of_track(target)?.id;
-            Some(channel.sends.iter().find(|s| s.target == target).map_or(floor, |s| db(s.level)))
+            // A track without the send is not given one by a drag of another's.
+            channel.sends.iter().find(|s| s.target == target).map(|s| db(s.level))
         }
         _ => None,
     }

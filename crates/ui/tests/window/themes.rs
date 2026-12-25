@@ -625,7 +625,8 @@ fn audio_and_header_color_strengths_apply_live_and_match_at_equal_strength() {
     }
     let clip = "Clip Loop on Loop at bar 1";
     let original = surface(&h, clip);
-    assert_eq!(surface(&h, "Track Loop"), original, "the same source color uses the same default strength");
+    let original_header = surface(&h, "Track Loop");
+    assert_ne!(original_header, original, "headers start more subdued than audio clips");
     let mut settings = h.state().settings().clone();
     settings.view.audio_color_strength = 25;
     let ctx = h.ctx.clone();
@@ -633,7 +634,7 @@ fn audio_and_header_color_strengths_apply_live_and_match_at_equal_strength() {
     h.run();
     let softer = surface(&h, clip);
     assert_ne!(softer, original);
-    assert_eq!(surface(&h, "Track Loop"), original, "audio tuning leaves the header's chosen strength alone");
+    assert_eq!(surface(&h, "Track Loop"), original_header, "audio tuning leaves the header's chosen strength alone");
     settings.view.header_color_strength = 25;
     h.state_mut().set_settings(&ctx, settings);
     h.run();

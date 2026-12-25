@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the Launcher view shows, derived from the project and the engine's monitor: columns
-//! (tracks, then return tracks), scenes and the state of every slot. Pure data, so the view and
+//! (tracks, then buses, then return tracks), scenes and the state of every slot. Pure data, so the view and
 //! its tests share one source of truth.
 
 use suhina_engine::model::{
     ChannelRole, LaunchSettings, MappingTarget, Meter, Project, Rgb, TimeSignature, Track, TrackId,
 };
 use suhina_engine::{LauncherMonitor, PlayingMeter, Queued};
+
+use crate::interaction::outputs::{OutputTarget, SendTarget, output_targets, send_knobs, send_targets};
 
 /// The color a track at `index` among the tracks shows: its own, or for a track saved without
 /// one, Suhina's fixed color for its place.
@@ -28,8 +30,28 @@ pub enum ColumnKind {
     Track,
     /// A group track; its slots launch the tracks inside it.
     Group,
+    /// A bus, fed by other tracks' outputs and sends; it has no clip slots.
+    Bus,
     /// A return track, fed by sends; it has no clip slots.
     Return,
+}
+
+impl ColumnKind {
+    /// `track`'s kind, its channel having `role` (`None` without one).
+    pub fn of(track: &Track, role: Option<ChannelRole>) -> Self {
+        match role {
+            Some(ChannelRole::Effect) => Self::Return,
+            Some(ChannelRole::Submix) if track.bus => Self::Bus,
+            Some(ChannelRole::Submix) => Self::Group,
+            _ if track.is_folder() => Self::Group,
+            _ => Self::Track,
+        }
+    }
+
+    /// Whether tracks of the kind have clip slots: a group's launch the tracks inside it.
+    pub fn has_slots(self) -> bool {
+        matches!(self, Self::Track | Self::Group)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +85,8 @@ pub struct Slot {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
+    /// An FX track at the end of the list, which stays at the view's edge ([`TrackGrid::dock`]).
+    pub docked: bool,
     /// Presentation-only parent, without an audio mixer strip.
     pub folder: bool,
     pub track: TrackId,
@@ -73,7 +97,7 @@ pub struct Column {
     pub notes: bool,
     /// Index into the launcher's columns and the monitor's, if the track has slots.
     pub launcher: Option<usize>,
-    /// One per scene; empty for a return track.
+    /// One per scene; empty for a bus and a return track.
     pub slots: Vec<Slot>,
     /// The track's stop is queued for the next quantisation point.
     pub stop_queued: bool,
@@ -107,13 +131,13 @@ pub struct Column {
     pub depth: usize,
     /// The group the track is directly in.
     pub parent: Option<TrackId>,
-    /// The group track this track plays into; `None` is the main output (`track.setOutput`).
+    /// The group track or bus this track plays into; `None` is the main output (`track.setOutput`).
     pub output: Option<TrackId>,
     /// The actual non-main output, even when it has no group track in the routing menu.
     pub output_name: Option<String>,
     /// -1 is full left, 1 full right.
     pub pan: f64,
-    /// One per return track, in their order, for a track or group column; empty for a return.
+    /// The sends its track was given, in the order of the tracks they go to; none on an FX track.
     pub sends: Vec<SendKnob>,
     /// The track's devices and plug-ins in chain order, for the channel strip's list.
     pub devices: Vec<StripDevice>,
@@ -141,6 +165,8 @@ pub struct SendKnob {
     /// The return track.
     pub target: TrackId,
     pub name: String,
+    /// The color of the track it goes to.
+    pub color: Rgb,
     /// Minus infinity without a send.
     pub level_db: f64,
     pub pre_fader: bool,
@@ -185,6 +211,17 @@ fn strip_devices(devices: &[suhina_engine::model::Device]) -> Vec<StripDevice> {
 }
 
 impl Column {
+    /// The column as its output list is opened for it, with the view's selected tracks.
+    pub fn output_of<'a>(&'a self, selection: &'a [TrackId]) -> crate::interaction::outputs::OutputOf<'a> {
+        crate::interaction::outputs::OutputOf {
+            track: self.track,
+            name: &self.name,
+            output: self.output,
+            main: self.output_name.is_none(),
+            selection,
+        }
+    }
+
     /// Where the track sits in the track list.
     pub fn place(&self) -> crate::interaction::nesting::Place {
         crate::interaction::nesting::Place {
@@ -193,6 +230,9 @@ impl Column {
             depth: self.depth,
             position: self.position,
             group: self.kind == ColumnKind::Group,
+            bus: self.kind == ColumnKind::Bus,
+            fx: self.kind == ColumnKind::Return,
+            docked: self.docked,
         }
     }
 }
@@ -224,6 +264,10 @@ impl Scene {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrackGrid {
     pub columns: Vec<Column>,
+    /// The groups and buses an output can name, for every output list.
+    pub output_targets: Vec<OutputTarget>,
+    /// The FX tracks, groups and buses a track can be given a send to.
+    pub send_targets: Vec<SendTarget>,
     /// The MIDI input ports there are, for the tracks' MIDI input menus; set by the app.
     pub midi_ports: Vec<String>,
     /// The MIDI output ports there are, for MIDI To.
@@ -263,41 +307,38 @@ pub struct TrackGrid {
 }
 
 impl TrackGrid {
+    /// Whether the FX tracks at the end, in no folder or group, stay at the view's edge, in sight
+    /// (Settings › Arrangement › FX tracks at end), or scroll with the others.
+    pub fn dock(&mut self, dock: bool) {
+        let ends = self.columns.iter().rposition(|c| c.kind != ColumnKind::Return || c.parent.is_some());
+        for (index, column) in self.columns.iter_mut().enumerate() {
+            column.docked = dock && ends.is_none_or(|last| index > last);
+        }
+    }
+
+    /// The first of the buses and FX tracks the scrolling columns end with, before which a gap is
+    /// left; `None` with no other track before them.
+    pub fn tail(&self) -> Option<TrackId> {
+        let ends =
+            |c: &&Column| !(c.docked || c.parent.is_none() && matches!(c.kind, ColumnKind::Bus | ColumnKind::Return));
+        let last = self.columns.iter().rposition(|c| ends(&c))?;
+        self.columns.get(last + 1).filter(|c| !c.docked).map(|c| c.track)
+    }
+
     /// The grid for `project`; with a monitor, slots show what the engine plays and has queued.
     pub fn build(project: &Project, monitor: Option<&LauncherMonitor>) -> Self {
         let scene_count = project.launcher.scenes.len();
         let statuses = monitor.and_then(LauncherMonitor::snapshot);
 
         let mut columns = Vec::new();
-        let mut returns = Vec::new();
-        let return_tracks: Vec<&Track> = project
-            .tracks
-            .iter()
-            .filter(|t| {
-                let channel = t.channel.and_then(|id| project.channel(id));
-                channel.is_some_and(|c| {
-                    c.role == ChannelRole::Effect
-                        || (c.role == ChannelRole::Submix
-                            && project
-                                .channels
-                                .iter()
-                                .any(|source| source.sends.iter().any(|send| send.target == c.id)))
-                })
-            })
-            .collect();
         let mut number = 0;
         for (index, track) in project.tracks.iter().enumerate() {
             let channel = track.channel.and_then(|id| project.channel(id));
-            let role = channel.map_or(ChannelRole::Regular, |c| c.role);
-            let kind = match role {
-                ChannelRole::Effect => ColumnKind::Return,
-                ChannelRole::Submix => ColumnKind::Group,
-                _ if track.is_folder() => ColumnKind::Group,
-                ChannelRole::Regular | ChannelRole::Master => ColumnKind::Track,
-            };
-            if role == ChannelRole::Master {
+            let role = channel.map(|c| c.role);
+            if role == Some(ChannelRole::Master) {
                 continue;
             }
+            let kind = ColumnKind::of(track, role);
             if kind != ColumnKind::Return {
                 number += 1;
             }
@@ -309,7 +350,7 @@ impl TrackGrid {
             let playing = status.and_then(|s| s.playing);
             let queued = status.and_then(|s| s.queued);
             let slots = match (kind, launcher.and_then(|i| project.launcher.columns.get(i))) {
-                (ColumnKind::Return, _) => Vec::new(),
+                (ColumnKind::Bus | ColumnKind::Return, _) => Vec::new(),
                 (_, None) => {
                     vec![
                         Slot {
@@ -350,7 +391,8 @@ impl TrackGrid {
                     })
                     .collect(),
             };
-            let column = Column {
+            columns.push(Column {
+                docked: false,
                 folder: track.is_folder(),
                 track: track.id,
                 // Its `#` read as its number (#946).
@@ -394,25 +436,12 @@ impl TrackGrid {
                 pan: channel.map_or(0.0, |c| c.pan),
                 sends: match (kind, channel) {
                     (ColumnKind::Return, _) | (_, None) => Vec::new(),
-                    (_, Some(channel)) => return_tracks
-                        .iter()
-                        .map(|r| {
-                            let send = channel.sends.iter().find(|s| Some(s.target) == r.channel);
-                            SendKnob {
-                                target: r.id,
-                                name: r.name.clone(),
-                                level_db: send.map_or(f64::NEG_INFINITY, |s| gain_to_db(s.level)),
-                                pre_fader: send.is_some_and(|s| s.pre_fader),
-                            }
-                        })
-                        .collect(),
+                    (_, Some(channel)) => send_knobs(project, channel),
                 },
                 devices: channel.map_or_else(Vec::new, |c| strip_devices(&c.devices)),
                 crossfade_assign: track.crossfade_assign,
-            };
-            if kind == ColumnKind::Return { returns.push(column) } else { columns.push(column) }
+            });
         }
-        columns.extend(returns);
 
         let scenes = project
             .launcher
@@ -455,6 +484,8 @@ impl TrackGrid {
             }
         }
         let mut grid = Self {
+            output_targets: output_targets(project),
+            send_targets: send_targets(project),
             columns,
             midi_ports: Vec::new(),
             midi_output_ports: Vec::new(),
@@ -484,6 +515,7 @@ impl TrackGrid {
             click_route: suhina_engine::ClickRoute::PreFader,
         };
         grid.follow_automation(project);
+        grid.dock(true);
         grid
     }
 

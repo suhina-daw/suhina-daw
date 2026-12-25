@@ -20,7 +20,8 @@ fn every_row_of_a_track_menu_reaches_its_edge() {
                 name: "Keys",
                 color: Rgb(200, 100, 50),
                 is_group: false,
-                is_return: false,
+                folder: false,
+                sends: None,
                 selection: &[],
                 into: &[],
                 out: None,
@@ -60,7 +61,8 @@ fn a_track_menu_adds_a_faust_device_to_its_track() {
                 name: "Bells",
                 color: Rgb(200, 100, 50),
                 is_group: false,
-                is_return: false,
+                folder: false,
+                sends: None,
                 selection: &[],
                 into: &[],
                 out: None,
@@ -287,6 +289,7 @@ fn midi_destinations_are_named_as_their_headers_show_them() {
         midi_output: Default::default(),
         audio_input: Default::default(),
         frozen: false,
+        bus: false,
         extensions: Default::default(),
     };
     project.tracks = vec![track(1, "Lead"), track(2, "# MIDI")];

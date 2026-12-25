@@ -166,8 +166,10 @@ pub struct ArrangementViewState {
     pub grid: PianoGrid,
     /// Track headers on the left of the timeline instead of the right.
     pub headers_left: bool,
-    /// The return tracks' rows are left out (the "Hide returns" button by the ruler).
+    /// The return tracks' rows are left out (the "Hide FX tracks" button by the ruler).
     pub returns_hidden: bool,
+    /// The bus tracks' rows are left out (the "Hide buses" button beside it).
+    pub buses_hidden: bool,
     /// Whole tracks have been copied, so a header's menu can paste them (#919); the window says
     /// so each frame.
     pub tracks_copied: bool,
@@ -358,6 +360,9 @@ pub struct ArrangementViewState {
     /// This frame's grid lines, as clips draw them through their bodies: (x, is a bar line).
     pub(crate) clip_grid: std::sync::Arc<Vec<(f32, bool)>>,
     pub header_color_strength: u8,
+    /// Show sends in a disclosure panel rather than in the name row.
+    pub send_panel: bool,
+    pub(super) send_drawer: super::send_drawer::Drawer,
     /// Which buttons the track headers show (Settings › Arrangement › Track header buttons).
     pub header_buttons: crate::settings::view_settings::TrackButtons,
     /// Where the last click in a lane or a clip's body put the play start, on which track: a
@@ -391,6 +396,7 @@ impl Default for ArrangementViewState {
             grid: PianoGrid::from_value("1 bar"),
             headers_left: false,
             returns_hidden: false,
+            buses_hidden: false,
             tracks_copied: false,
             takes_hidden: HashSet::new(),
             take_piece: None,
@@ -463,7 +469,9 @@ impl Default for ArrangementViewState {
             waveform_appearance: crate::settings::view_settings::WaveformAppearance::default(),
             audio_color_strength: 82,
             clip_grid: std::sync::Arc::default(),
-            header_color_strength: 82,
+            header_color_strength: 10,
+            send_panel: true,
+            send_drawer: Default::default(),
             header_buttons: crate::settings::view_settings::TrackButtons::default(),
             insert: None,
             open_devices: None,
@@ -719,6 +727,44 @@ impl ArrangementViewState {
         self.track_anchor = Some(track);
     }
 
+    /// Takes the selection a click in the mixer under the timeline made: `tracks`, with `shown`
+    /// the one the detail area shows, as a click on their headers would with the `(shift, command)`
+    /// keys held. `strip` says a strip or its header was clicked, which gives the tracks the edit
+    /// keys; a device picked in a strip only selects its track.
+    pub fn take_strip_selection(
+        &mut self,
+        tracks: &[TrackId],
+        shown: Option<TrackId>,
+        (shift, command): (bool, bool),
+        strip: bool,
+    ) {
+        let added = tracks.iter().find(|track| !self.selected_tracks.contains(track)).copied();
+        self.selected_tracks = tracks.to_vec();
+        // A clip selected on another track would keep the detail area on that track (#1339).
+        if !shift && !command && self.selected_clip().is_some_and(|(track, _)| Some(track) != shown) {
+            self.clear_selected_clip();
+        }
+        let main = shown == Some(TrackId::MAIN);
+        if !main {
+            if let Some(selection) = self.time_selection.as_mut().filter(|_| !tracks.is_empty()) {
+                selection.tracks = tracks.to_vec();
+                selection.row = None;
+            }
+            self.targeted = shown.or(self.targeted);
+            if !shift {
+                self.track_anchor = shown;
+            }
+        }
+        if strip {
+            self.track_focus = !main && !tracks.is_empty();
+            self.automation.let_go();
+        }
+        // The row comes into view as the strip was clicked; a run with Shift leaves the view.
+        if !shift {
+            self.reveal = if command { added } else { shown };
+        }
+    }
+
     /// Picks the track `track` the way a click on its header does: Shift takes the run of tracks
     /// between the last one picked and this one, Ctrl (Cmd) adds it or takes it away. A time
     /// selection goes over to the tracks picked, keeping its span: the stretch picked (the loop's,
@@ -858,7 +904,7 @@ impl ArrangementViewState {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let lanes: Vec<&Lane> = lanes.iter().filter(|l| l.kind != ColumnKind::Return).collect();
+        let lanes: Vec<&Lane> = lanes.iter().filter(|l| !l.docked && !self.hides(l)).collect();
         // Every lane already at the limit it is zoomed towards: nothing moves.
         let stuck = lanes.iter().all(|l| {
             let h = self.height(l);
@@ -981,7 +1027,7 @@ impl ArrangementViewState {
         for lane in drawn {
             let height = self.height(lane);
             if y < top + height {
-                let kept = if lane.kind == ColumnKind::Return { height } else { self.kept_height(lane.track) };
+                let kept = if lane.docked { height } else { self.kept_height(lane.track) };
                 self.heights.insert(lane.track, (kept * factor).clamp(MIN_LANE, MAX_LANE));
                 return Some((top, self.height(lane)));
             }
@@ -1097,11 +1143,18 @@ impl ArrangementViewState {
 
     /// What is drawn under `track`'s own row: its take lanes, then its automation lanes.
     pub(super) fn below(&self, track: TrackId, timeline: &Timeline) -> f32 {
-        self.takes_height(track, timeline) + self.automation.height(track, &timeline.automation)
+        self.takes_height(track, timeline)
+            + self.automation.height(track, &timeline.automation)
+            + self.send_drawer.height(track)
+    }
+
+    /// Whether `lane`'s row is hidden with the FX tracks' or the buses' (the corner's buttons).
+    pub(super) fn hides(&self, lane: &Lane) -> bool {
+        (self.returns_hidden && lane.kind == ColumnKind::Return) || (self.buses_hidden && lane.kind == ColumnKind::Bus)
     }
 
     pub(super) fn height(&self, lane: &Lane) -> f32 {
-        if lane.kind == ColumnKind::Return { self.return_height(lane.track) } else { self.lane_height(lane.track) }
+        if lane.docked { self.return_height(lane.track) } else { self.lane_height(lane.track) }
     }
 
     /// How tall a return track's row is: a row's height until its edge is dragged.

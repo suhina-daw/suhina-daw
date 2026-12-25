@@ -30,7 +30,7 @@ fn slot_height() -> f32 {
 fn slot_pitch() -> f32 {
     slot_height() + 1.0
 }
-fn header_height() -> f32 {
+pub(super) fn header_height() -> f32 {
     crate::kit::skin::current().session.header_height.map_or(ROW, f32::from)
 }
 /// Width of a group header's fold arrow.
@@ -115,14 +115,21 @@ pub struct SessionViewState {
     pub reveal: Option<TrackId>,
     /// The mixer strips show their I/O sections (the I/O button over Main's strip).
     pub show_io: bool,
+    /// The strips leave out their Inserts, their Sends (the mixer's menu in the status bar).
+    pub hide_inserts: bool,
+    pub hide_sends: bool,
+    /// How wide the returns' columns and strips are, in points ([`column_width`]).
+    pub return_width: f32,
+    /// The Launcher view shows no mixer: its slots have the room.
+    pub mixer_hidden: bool,
     /// The mixer's height from before the I/O button grew it ([`toggle_io`]), to go back to when
     /// the I/O sections are hidden again; `None` while the button has not changed it.
     pub io_restore: Option<f32>,
     /// How far the I/O sections are scrolled up, while the mixer is too low to show them whole.
     pub io_scroll: f32,
     /// A column header being dragged to move its track, and where it was let go.
-    track_drag: Option<nesting::TrackDrag>,
-    track_drop: Option<(nesting::TrackDrag, f32)>,
+    pub(super) track_drag: Option<nesting::TrackDrag>,
+    pub(super) track_drop: Option<(nesting::TrackDrag, f32)>,
     pub(crate) drag: Option<(TrackId, Control, f64)>,
     /// Group tracks folded shut: their tracks' columns are hidden. The arrangement view's,
     /// copied in while this view shows.
@@ -147,6 +154,11 @@ pub struct SessionViewState {
     /// top edge sets it when it ends; [`SessionViewState::mixer_dragged`] is the height meanwhile.
     pub mixer_height: f32,
     mixer_dragged: Option<f32>,
+    /// The Arrangement view's mixer: its own height and how far it is scrolled.
+    pub panel: crate::session::mixer_panel::PanelState,
+    /// The strips' names stand in headers over them, as in the Arrangement view's mixer, so the
+    /// strips leave out the names they show when tall. The view drawn sets it.
+    pub(crate) named_above: bool,
     /// The fader's height the divider under the strips' device lists sets (Settings keeps it; 0
     /// is automatic), and the height while it is dragged.
     pub strip_fader: f32,
@@ -155,6 +167,8 @@ pub struct SessionViewState {
     pub(crate) reserve_input: bool,
     /// How far each strip's device list is scrolled.
     pub(crate) device_scroll: std::collections::BTreeMap<TrackId, f32>,
+    /// The devices each strip's Inserts switch turned off, which it turns back on.
+    pub(crate) inserts_off: std::collections::BTreeMap<TrackId, Vec<usize>>,
     /// Independent horizontal scroll for each strip’s send row.
     pub(crate) send_scroll: std::collections::BTreeMap<TrackId, f32>,
     /// The device row clicked last in a strip (track, device index): it stays lit.
@@ -180,6 +194,18 @@ pub struct SessionViewState {
 }
 
 impl SessionViewState {
+    /// What every strip lays itself out by, besides its own track.
+    pub(crate) fn strips_shared(&self) -> crate::session::mixer_strip::Shared {
+        crate::session::mixer_strip::Shared {
+            reserve_input: self.reserve_input,
+            fader: self.strip_fader_shown(),
+            io: self.show_io,
+            no_inserts: self.hide_inserts,
+            no_sends: self.hide_sends,
+            named_above: self.named_above,
+        }
+    }
+
     /// The fader's height the strips use: the divider's while it is dragged, else the saved one.
     pub(crate) fn strip_fader_shown(&self) -> f32 {
         self.strip_fader_dragged.unwrap_or(self.strip_fader)
@@ -340,16 +366,25 @@ pub(crate) enum Control {
     Send(TrackId),
 }
 
-fn column_width(column: &Column) -> f32 {
+/// The gap between the last track and the first bus.
+pub(super) const BUS_GAP: f32 = 8.0;
+
+/// How wide `column` is: a track's as the theme has it, and a return's as a track's, unless the
+/// theme gives returns a width of their own or the settings a narrower one (`returns`, in points;
+/// [`theme::TRACK_COLUMN`] and up is as the tracks).
+pub(super) fn column_width(column: &Column, returns: f32) -> f32 {
     let geometry = crate::kit::skin::current().session;
-    if column.kind == ColumnKind::Return {
-        geometry.return_width.map_or(theme::RETURN_COLUMN, f32::from)
+    let track = geometry.track_width.map_or(theme::TRACK_COLUMN, f32::from);
+    if column.kind != ColumnKind::Return {
+        track
+    } else if returns < theme::TRACK_COLUMN {
+        returns.clamp(theme::RETURN_COLUMN, theme::TRACK_COLUMN).min(track)
     } else {
-        geometry.track_width.map_or(theme::TRACK_COLUMN, f32::from)
+        geometry.return_width.map_or(track, f32::from)
     }
 }
 
-fn rgb(color: suhina_engine::model::Rgb) -> Color32 {
+pub(super) fn rgb(color: suhina_engine::model::Rgb) -> Color32 {
     Color32::from_rgb(color.0, color.1, color.2)
 }
 
@@ -422,7 +457,11 @@ pub fn show(
         let [border_top, _, border_bottom, _] = plain.style().map_or([0.0; 4], |style| style.border_sides);
         (top, bottom, (border_top, border_bottom))
     };
-    let mixer_height = mixer_height(state, area.height(), grid.scenes.len(), rows_top + rows_bottom);
+    let mixer_height = if state.mixer_hidden {
+        0.0
+    } else {
+        mixer_height(state, area.height(), grid.scenes.len(), rows_top + rows_bottom)
+    };
     let mixer =
         Rect::from_min_max(Pos2::new(area.left(), (area.bottom() - mixer_height).max(header.bottom())), area.max);
     let body =
@@ -430,9 +469,13 @@ pub fn show(
     let scenes_x = (area.right()
         - crate::kit::skin::current().session.scene_width.map_or(theme::SCENE_COLUMN, f32::from))
     .max(area.left());
-    // Return tracks sit against the scene column; regular tracks fill the space left of them.
+    // The FX tracks at the end sit against the scene column; the others fill the space left of them.
+    // Many are narrower than set, down to the narrowest, so they leave the tracks half the view.
+    let returns = grid.columns.iter().filter(|c| c.docked).count().max(1) as f32;
+    let share = ((scenes_x - area.left()) / 2.0 / returns - 1.0).floor();
+    state.return_width = state.return_width.min(share.max(theme::RETURN_COLUMN));
     let returns_width: f32 =
-        grid.columns.iter().filter(|c| c.kind == ColumnKind::Return).map(|c| column_width(c) + 1.0).sum();
+        grid.columns.iter().filter(|c| c.docked).map(|c| column_width(c, state.return_width) + 1.0).sum();
     let returns_x = (scenes_x - returns_width).max(area.left());
     let tracks_clip = Rect::from_min_max(area.min, Pos2::new(returns_x - 1.0, area.bottom()));
     let returns_clip = Rect::from_min_max(Pos2::new(returns_x, area.top()), Pos2::new(scenes_x - 1.0, area.bottom()));
@@ -440,13 +483,16 @@ pub fn show(
     // Scrolling: the body scrolls both ways; header and mixer follow the tracks sideways. The
     // wheel over a mixer value is that value's, so the view leaves it alone.
     // The tracks in their groups, and those a folded group hides.
-    let places: Vec<Place> = grid.columns.iter().filter(|c| c.kind != ColumnKind::Return).map(Column::place).collect();
+    let places = track_places(grid);
     let hidden = nesting::hidden(&places, &state.folded);
+    // The buses and FX tracks at the end stand after the tracks, a gap between them.
+    let tail = grid.tail();
+    let gap_before = |column: &Column| if tail == Some(column.track) { BUS_GAP } else { 0.0 };
     let content_width: f32 = grid
         .columns
         .iter()
-        .filter(|c| c.kind != ColumnKind::Return && !hidden.contains(&c.track))
-        .map(|c| column_width(c) + 1.0)
+        .filter(|c| !c.docked && !hidden.contains(&c.track))
+        .map(|c| gap_before(c) + column_width(c, state.return_width) + 1.0)
         .sum();
     let content_height = (grid.scenes.len() as f32 + 1.0) * slot_pitch() + rows_top + rows_bottom;
     let fields = std::mem::take(&mut state.value_areas);
@@ -484,8 +530,9 @@ pub fn show(
     // A track asked to be shown comes into view, its whole column when it fits (#918).
     if let Some(track) = state.reveal.take() {
         let mut left = 0.0;
-        for column in grid.columns.iter().filter(|c| c.kind != ColumnKind::Return && !hidden.contains(&c.track)) {
-            let width = column_width(column) + 1.0;
+        for column in grid.columns.iter().filter(|c| !c.docked && !hidden.contains(&c.track)) {
+            let width = column_width(column, state.return_width) + 1.0;
+            left += gap_before(column);
             if column.track == track {
                 if left < state.scroll.x {
                     state.scroll.x = left;
@@ -509,29 +556,14 @@ pub fn show(
     painter.hline(area.x_range(), header.bottom(), theme::hairline(lines.band));
     painter.hline(area.x_range(), mixer.top() - 1.0, theme::hairline(lines.band));
 
-    let groups =
-        grid.columns.iter().filter(|c| c.kind == ColumnKind::Group).map(|c| (c.track, c.name.clone())).collect();
     let bands = Bands {
-        outputs: grid
-            .columns
-            .iter()
-            .filter(|c| c.kind == ColumnKind::Group && !c.folder)
-            .map(|c| (c.track, c.name.clone()))
-            .collect(),
-        midi_ports: &grid.midi_ports,
-        midi_output_ports: &grid.midi_output_ports,
-        key_readers: &grid.key_readers,
-        input_channels: grid.input_channels,
-        tracks_copied: state.tracks_copied,
-        order: grid.columns.iter().map(|c| c.track).collect(),
+        tracks: TrackContext::new(grid, places, state.tracks_copied),
         header,
         body,
         mixer,
         top: body.top() - state.scroll.y + rows_top,
         rows: egui::Rangef::new(body.top() + rows_border.0, body.bottom() - rows_border.1),
         scenes: grid.scenes.len(),
-        places,
-        groups,
         mapped: &grid.mapped,
         lines,
     };
@@ -543,6 +575,7 @@ pub fn show(
     let mut return_x = returns_x;
     let mut track_number = 0;
     state.reserve_input = grid.columns.iter().any(|c| c.plays_audio);
+    state.named_above = false;
     // The slots' columns left to right, for a rectangle of slots; a rectangle ends with its press,
     // and Escape lets go of several slots (#1317).
     state.slot_order = grid
@@ -558,19 +591,31 @@ pub fn show(
         state.clear_slots();
     }
     for (index, column) in grid.columns.iter().enumerate() {
-        let width = column_width(column);
-        let (x, clip) = if column.kind == ColumnKind::Return {
+        let width = column_width(column, state.return_width);
+        if column.kind != ColumnKind::Return {
+            track_number += 1;
+        }
+        let (x, clip) = if column.docked {
             (&mut return_x, returns_clip)
         } else {
-            track_number += 1;
             if hidden.contains(&column.track) {
                 continue;
             }
+            let gap = gap_before(column);
+            if gap > 0.0 {
+                // The first bus's left edge, as every column's right edge has its line.
+                painter.with_clip_rect(tracks_clip).vline(
+                    track_x + gap - 0.5,
+                    area.y_range(),
+                    theme::hairline(bands.lines.column),
+                );
+            }
+            track_x += gap;
             (&mut track_x, tracks_clip)
         };
         let span = egui::Rangef::new(*x, *x + width);
         *x += width + 1.0;
-        if column.kind == ColumnKind::Return {
+        if column.docked {
             return_spans.push((column, span));
         } else {
             spans.push((column, span));
@@ -724,7 +769,8 @@ pub fn show(
     }
     // Container centers mean inside; edges mean before/after, even when folded.
     let target_of = |x: f32| {
-        spans.iter().find(|(_, span)| span.contains(x)).map(|(c, span)| {
+        // The fixed columns first: the others scroll under them.
+        return_spans.iter().chain(&spans).find(|(_, span)| span.contains(x)).map(|(c, span)| {
             let fraction = (x - span.min) / span.span().max(1.0);
             (*c, nesting::Placement::at(fraction, c.kind == ColumnKind::Group))
         })
@@ -732,10 +778,10 @@ pub fn show(
     if let Some(dragged) = &state.track_drag
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
         && let Some((column, placement)) = target_of(pointer.x)
-        && nesting::drop_action(&bands.places, &dragged.tracks, column.track, placement).is_some()
-        && let Some((_, span)) = spans.iter().find(|(c, _)| c.track == column.track)
+        && nesting::drop_action(&bands.tracks.places, &dragged.tracks, column.track, placement).is_some()
+        && let Some((_, span)) = return_spans.iter().chain(&spans).find(|(c, _)| c.track == column.track)
     {
-        let painter = painter.with_clip_rect(tracks_clip);
+        let painter = painter.with_clip_rect(if column.docked { returns_clip.expand(1.0) } else { tracks_clip });
         if placement == nesting::Placement::Inside {
             let color = DROP_TARGET.attribute("kind", "area").look().color();
             let target = Rect::from_x_y_ranges(*span, area.y_range());
@@ -748,7 +794,7 @@ pub fn show(
     }
     if let Some((dragged, x)) = state.track_drop.take()
         && let Some((target, placement)) = target_of(x)
-        && let Some(action) = nesting::drop_action(&bands.places, &dragged.tracks, target.track, placement)
+        && let Some(action) = nesting::drop_action(&bands.tracks.places, &dragged.tracks, target.track, placement)
     {
         actions.push(action);
     }
@@ -761,26 +807,7 @@ pub fn show(
     painter.vline(scenes_x - 0.5, area.y_range(), theme::hairline(bands.lines.column));
     let scene_span = egui::Rangef::new(scenes_x, area.right());
     let header_rect = Rect::from_x_y_ranges(scene_span, header.y_range());
-    let main_selected = state.selected == Some(TrackId::MAIN);
-    {
-        // Main's header over the scene column: `track-header[kind="main"]`.
-        let main_header =
-            crate::kit::element::TRACK_HEADER.attribute("kind", "main").attr(Selected, main_selected).enter();
-        let native = crate::kit::element::Native { radius: 0.0, fill: main_header.background() };
-        let content = main_header.paint_with(&painter, header_rect, native).content;
-        widgets::text_in(
-            &painter,
-            content.shrink2(Vec2::new(PAD, 0.0)),
-            Align2::LEFT_CENTER,
-            "Main",
-            theme::ui_font(theme::TEXT),
-            main_header.color(),
-        );
-        if main_selected {
-            let outline = main_header.border();
-            painter.rect_stroke(header_rect.shrink(0.5), 0.0, egui::Stroke::new(1.0, outline), StrokeKind::Inside);
-        }
-    }
+    main_header(&painter, header_rect, state.selected == Some(TrackId::MAIN));
     scene_column(
         ui,
         &painter.with_clip_rect(Rect::from_x_y_ranges(scene_span, body.y_range())),
@@ -792,17 +819,56 @@ pub fn show(
         actions,
     );
     let main_mixer = Rect::from_x_y_ranges(scene_span, mixer.y_range());
-    // Main: a click on its header or its strip selects it, so the detail area shows its devices,
-    // and devices dropped there go onto it (#687); a double-click also opens a hidden detail area
-    // on them, as a column's does (#1800). Under the strip's own controls, which keep their clicks.
-    for (rect, id) in [(header_rect, "session-main-header"), (main_mixer, "session-main-strip")] {
-        let response = ui.interact(rect, Id::unique(id), Sense::click());
+    if state.mixer_hidden {
+        main_areas(ui, header_rect, header_rect, "session-main", state);
+        return;
+    }
+    main_areas(ui, header_rect, main_mixer, "session-main", state);
+    let row = main_strip(ui, &painter.with_clip_rect(main_mixer), main_mixer, grid, &style_class, state, actions);
+    // The I/O button where Main's name would be: it shows or hides every strip's I/O section.
+    if let Some(row) = row
+        && io_button(ui, &painter.with_clip_rect(main_mixer), row, state.show_io)
+    {
+        toggle_io(state, mixer_height);
+    }
+    let bounds = mixer_bounds(area.height(), grid.scenes.len(), rows_top + rows_bottom, state.show_io);
+    mixer_edge(ui, &painter, (area, mixer), mixer_height, bounds, state);
+}
+
+/// Main's header, `track-header[kind="main"]`, outlined while Main is selected. Returns its
+/// content box, inside its border and padding.
+pub(super) fn main_header(painter: &egui::Painter, rect: Rect, selected: bool) -> Rect {
+    let header = crate::kit::element::TRACK_HEADER.attribute("kind", "main").attr(Selected, selected).enter();
+    let native = crate::kit::element::Native { radius: 0.0, fill: header.background() };
+    let content = header.paint_with(painter, rect, native).content;
+    widgets::text_in(
+        painter,
+        content.shrink2(Vec2::new(PAD, 0.0)),
+        Align2::LEFT_CENTER,
+        "Main",
+        theme::ui_font(theme::TEXT),
+        header.color(),
+    );
+    if selected {
+        painter.rect_stroke(rect.shrink(0.5), 0.0, egui::Stroke::new(1.0, header.border()), StrokeKind::Inside);
+    }
+    content
+}
+
+/// What Main's `header` and `strip` take from the pointer: a click selects Main, so the detail
+/// area shows its devices, and devices dropped there go onto it (#687); a double-click also opens
+/// a hidden detail area on them, as a column's does (#1800). Drawn before the strip's own
+/// controls, which keep their clicks. `name` starts the two areas' ids, each view's own.
+pub(super) fn main_areas(ui: &Ui, header: Rect, strip: Rect, name: &str, state: &mut SessionViewState) {
+    for (rect, part) in [(header, "header"), (strip, "strip")] {
+        let response = ui.interact(rect, Id::unique(format!("{name}-{part}")), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Select Main"));
         if response.clicked() {
             state.selected = Some(TrackId::MAIN);
             state.selected_tracks = vec![TrackId::MAIN];
             state.selected_slot = None;
             state.track_focus = false;
+            state.devices_clicked = true;
         }
         if response.double_clicked() {
             state.open_devices = Some(TrackId::MAIN);
@@ -813,51 +879,44 @@ pub fn show(
         && !probe.files
         && !probe.clip
     {
-        probe.offer(header_rect.union(main_mixer), DropTarget::Track(TrackId::MAIN));
+        probe.offer(header.union(strip), DropTarget::Track(TrackId::MAIN));
     }
-    let main_fill = crate::kit::style_class::surface_or(crate::kit::element::MIXER.look().background());
-    painter.rect_filled(main_mixer, 0.0, main_fill);
-    crate::kit::liquid::paint(&painter, main_mixer, &style_class, main_fill, crate::kit::liquid::Surface::Track);
-    let level = state.meters.main;
-    // The main meter stands where a track's does: beside the fader, or at the top of the strip
-    // while the mixer is too low for a fader.
-    let shared = crate::session::mixer_strip::Shared {
-        reserve_input: state.reserve_input,
-        fader: state.strip_fader_shown(),
-        io: state.show_io,
-    };
-    let parts = crate::session::mixer_strip::layout_in(
-        crate::session::mixer_strip::Host::In(&style_class),
-        main_mixer,
-        false,
-        false,
-        shared,
-        crate::session::mixer_strip::Strip::Main,
-    );
-    // The I/O button where Main's name would be: it shows or hides every strip's I/O section.
-    if let Some(row) = parts.name {
-        io_button(ui, &painter.with_clip_rect(main_mixer), row, state, mixer_height);
-    }
+}
+
+/// Main's strip in `rect`, drawn with `painter` (clipped to it) under `host`, the view it is in:
+/// the I/O section, the devices, the fader, the crossfader, the meter and the metronome. Returns
+/// the row where a track's strip has its name, for the view's I/O button; none while the names
+/// stand over the strips ([`SessionViewState::named_above`]) or the strip is too low for it.
+pub(super) fn main_strip(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    grid: &TrackGrid,
+    host: &crate::kit::element::Entered,
+    state: &mut SessionViewState,
+    actions: &mut Vec<Action>,
+) -> Option<Rect> {
+    use crate::session::mixer_strip;
+    let fill = crate::kit::style_class::surface_or(crate::kit::element::MIXER.look().background());
+    painter.rect_filled(rect, 0.0, fill);
+    crate::kit::liquid::paint(painter, rect, host, fill, crate::kit::liquid::Surface::Track);
+    let shared = state.strips_shared();
+    let parts =
+        mixer_strip::layout_in(mixer_strip::Host::In(host), rect, false, false, shared, mixer_strip::Strip::Main);
+    mixer_strip::section_lines(painter, rect, &parts);
     if let Some(section) = parts.io {
-        crate::session::mixer_strip::io_scroll_area(&mut state.scroll_areas, section);
-        let whole = crate::session::mixer_strip::io_scroll(ui, section, Id::unique("main-io"), &mut state.io_scroll);
-        let clip = section.intersect(main_mixer);
+        mixer_strip::io_scroll_area(&mut state.scroll_areas, section);
+        let whole = mixer_strip::io_scroll(ui, section, Id::unique("main-io"), &mut state.io_scroll);
+        let clip = section.intersect(painter.clip_rect());
         crate::session::mixer_io::show_main(&painter.with_clip_rect(clip), whole, &grid.output_device);
     }
     if let Some(list) = parts.devices {
-        crate::session::mixer_strip::main_devices(
-            ui,
-            &painter.with_clip_rect(main_mixer),
-            list,
-            &grid.main_devices,
-            state,
-        );
+        mixer_strip::main_devices(ui, painter, list, parts.tall, &grid.main_devices, state, actions);
     }
     if let Some(fader) = parts.fader {
-        let main_painter = painter.with_clip_rect(main_mixer);
-        crate::session::mixer_strip::main_fader(
+        mixer_strip::main_fader(
             ui,
-            &main_painter,
+            painter,
             (parts.readout.unwrap_or(Rect::NOTHING), fader, parts.scale),
             grid.main_volume_db,
             state,
@@ -865,54 +924,47 @@ pub fn show(
         );
     }
     if let Some(rect) = parts.crossfader {
-        crate::session::mixer_strip::main_crossfader(
-            ui,
-            &painter.with_clip_rect(main_mixer),
-            rect,
-            grid.main_crossfader,
-            state,
-            actions,
-        );
+        mixer_strip::main_crossfader(ui, painter, rect, grid.main_crossfader, state, actions);
     }
     // The main meter stands where a track's does: beside the fader, or at the top of the strip
     // while the mixer is too low for a fader.
     if let Some(at) = parts.meter {
-        meter::show(ui, &painter.with_clip_rect(main_mixer), at, "Main", meter::Source::Main, &level, actions);
+        let level = state.meters.main;
+        if let Some(inks) = meter::show(ui, painter, at, "Main", (meter::Source::Main, "mixer"), &level, actions) {
+            mixer_strip::peak_value(painter, parts.readout, level.peak, inks);
+        }
     }
     // The metronome in the main strip's toggle row, as the main channel's click control.
     if let Some(click) = parts.metronome {
-        main_metronome(ui, &painter.with_clip_rect(main_mixer), click, (&grid.metronome, grid.click_route), actions);
+        main_metronome(ui, painter, click, (&grid.metronome, grid.click_route), actions);
     }
-    let bounds = mixer_bounds(area.height(), grid.scenes.len(), rows_top + rows_bottom, state.show_io);
-    mixer_edge(ui, &painter, (area, mixer), mixer_height, bounds, state);
+    parts.name
 }
 
-/// The I/O button over Main's strip, at its right end: lit while the strips show their I/O
-/// sections; a click or a tap shows or hides them.
-fn io_button(ui: &Ui, painter: &egui::Painter, row: Rect, state: &mut SessionViewState, mixer_height: f32) {
+/// The I/O button over Main's strip, at the right end of `row`: lit while the strips show their
+/// I/O sections. Returns whether it was clicked, which shows or hides them.
+pub(super) fn io_button(ui: &Ui, painter: &egui::Painter, row: Rect, shown: bool) -> bool {
     let width = 30.0_f32.min(row.width());
     let rect = Rect::from_min_max(Pos2::new(row.right() - width, row.top()), row.max);
     let response = widgets::button_area(
         ui,
         rect.intersect(painter.clip_rect()),
         Id::unique("mixer-io-toggle"),
-        if state.show_io { "Hide the mixer's I/O" } else { "Show the mixer's I/O" },
+        if shown { "Hide the mixer's I/O" } else { "Show the mixer's I/O" },
     );
     let widgets::Lit { el, toggle, lit } = widgets::lit_toggle_words(
         ui,
         &response,
         crate::kit::element::BUTTON.id("mixer-io"),
         &[crate::kit::element::Checked],
-        state.show_io,
+        shown,
         "toggle",
     );
     let (fill, ink) = toggle.at(lit);
     widgets::toggle_surface(painter, rect, &el, &response, fill, toggle.image(lit), 2.0);
     drop(el);
     widgets::text_in(painter, rect, Align2::CENTER_CENTER, "I/O", theme::ui_font(theme::TEXT_SMALL), ink);
-    if response.clicked() {
-        toggle_io(state, mixer_height);
-    }
+    response.clicked()
 }
 
 /// The mixer's height the I/O button grows it to: the I/O section whole, and a fader as long as
@@ -923,18 +975,42 @@ pub const IO_MIXER_HEIGHT: f32 = 320.0;
 /// is lower (`shown` is its height this frame) and the height it had is kept; hidden, the mixer
 /// goes back to that height. The view keeps the mixer under its header either way.
 pub fn toggle_io(state: &mut SessionViewState, shown: f32) {
+    if switch_io(state) {
+        grow_for_io(&mut state.mixer_height, &mut state.io_restore, shown);
+    }
+}
+
+/// [`toggle_io`] from the Arrangement view's mixer: its panel grows, not the Launcher's mixer.
+pub(crate) fn toggle_panel_io(state: &mut SessionViewState, shown: f32) {
+    if switch_io(state) {
+        grow_for_io(&mut state.panel.height, &mut state.panel.io_restore, shown);
+    }
+}
+
+/// Turns the I/O sections on or off in both views' strips and returns whether they show now.
+/// Hidden, each view's mixer goes back to the height the button grew it from.
+fn switch_io(state: &mut SessionViewState) -> bool {
     state.show_io = !state.show_io;
     state.io_scroll = 0.0;
-    if state.show_io {
-        if shown < IO_MIXER_HEIGHT {
-            let default = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
-            state.io_restore = Some(if state.mixer_height > 0.0 { state.mixer_height } else { default });
-            state.mixer_height = IO_MIXER_HEIGHT;
-        } else {
-            state.io_restore = None;
+    if !state.show_io {
+        if let Some(height) = state.io_restore.take() {
+            state.mixer_height = height;
         }
-    } else if let Some(height) = state.io_restore.take() {
-        state.mixer_height = height;
+        if let Some(height) = state.panel.io_restore.take() {
+            state.panel.height = height;
+        }
+    }
+    state.show_io
+}
+
+/// Grows a mixer `shown` points tall to [`IO_MIXER_HEIGHT`] when it is lower, and keeps the
+/// `height` it had in `restore`.
+fn grow_for_io(height: &mut f32, restore: &mut Option<f32>, shown: f32) {
+    *restore = None;
+    if shown < IO_MIXER_HEIGHT {
+        let default = crate::settings::view_settings::MIXER_HEIGHTS.1 as f32;
+        *restore = Some(if *height > 0.0 { *height } else { default });
+        *height = IO_MIXER_HEIGHT;
     }
 }
 
@@ -1059,11 +1135,15 @@ impl Lines {
     }
 }
 
-/// The view's horizontal bands, where the first scene row is after scrolling, and the keys
-/// mapped to slots and stop buttons.
-struct Bands<'a> {
-    /// The MIDI input ports there are, and the audio input device's channels, for the tracks'
-    /// menus.
+/// The project's tracks, in track order, as their nesting goes.
+pub(super) fn track_places(grid: &TrackGrid) -> Vec<Place> {
+    grid.columns.iter().map(Column::place).collect()
+}
+
+/// What a track's header, menu and strip need of the project besides the track's own column: one
+/// for a frame, the same in the Launcher view and in the Arrangement view's mixer.
+pub(super) struct TrackContext<'a> {
+    /// The MIDI ports there are, and the audio input device's channels, for the tracks' menus.
     midi_ports: &'a [String],
     midi_output_ports: &'a [String],
     /// The devices that read a key (sidechain), for the tracks' Sidechain to menus.
@@ -1073,6 +1153,42 @@ struct Bands<'a> {
     tracks_copied: bool,
     /// The columns' tracks left to right, for a Shift-click's run of headers.
     order: Vec<TrackId>,
+    /// Every track but the returns, in track order, and the group tracks with their names.
+    pub(super) places: Vec<Place>,
+    groups: Vec<(TrackId, String)>,
+    /// The groups and buses an output can name.
+    targets: &'a [crate::interaction::outputs::OutputTarget],
+    /// What a track can be given a send to.
+    send_targets: &'a [crate::interaction::outputs::SendTarget],
+}
+
+impl<'a> TrackContext<'a> {
+    pub(super) fn new(grid: &'a TrackGrid, places: Vec<Place>, tracks_copied: bool) -> Self {
+        Self {
+            midi_ports: &grid.midi_ports,
+            midi_output_ports: &grid.midi_output_ports,
+            key_readers: &grid.key_readers,
+            input_channels: grid.input_channels,
+            tracks_copied,
+            order: grid.columns.iter().map(|c| c.track).collect(),
+            places,
+            groups: grid
+                .columns
+                .iter()
+                .filter(|c| c.kind == ColumnKind::Group)
+                .map(|c| (c.track, c.name.clone()))
+                .collect(),
+            targets: &grid.output_targets,
+            send_targets: &grid.send_targets,
+        }
+    }
+}
+
+/// The view's horizontal bands, where the first scene row is after scrolling, and the keys
+/// mapped to slots and stop buttons.
+struct Bands<'a> {
+    /// What the tracks' headers, menus and strips need of the project.
+    tracks: TrackContext<'a>,
     header: Rect,
     body: Rect,
     mixer: Rect,
@@ -1083,10 +1199,6 @@ struct Bands<'a> {
     /// border, the box every column's rows are laid out for.
     rows: egui::Rangef,
     scenes: usize,
-    /// Every track but the returns, in track order, and the group tracks with their names.
-    places: Vec<Place>,
-    groups: Vec<(TrackId, String)>,
-    outputs: Vec<(TrackId, String)>,
     mapped: &'a [(MappingTarget, String)],
     lines: Lines,
 }
@@ -1108,13 +1220,13 @@ fn draw_column(
     let _work_trace = crate::kit::frame_trace::WorkSpan::new("session column");
     let id = Id::unique(("session-column", column.track.0));
     let header = Rect::from_x_y_ranges(span, bands.header.y_range()).intersect(clip);
-    column_header(ui, painter, header, column, bands, state, actions);
+    column_header(ui, painter, header, column, &bands.tracks, state, actions);
     let body_clip = bands.body.intersect(clip);
     column_body(ui, &painter.with_clip_rect(body_clip), body_clip, span, bands, column, progress, id, state, actions);
     let mixer_rect = Rect::from_x_y_ranges(span, bands.mixer.y_range());
     let mixer_painter = painter.with_clip_rect(bands.mixer.intersect(clip));
-    // A return column has no slots: its body selects it and has its menu, as its header does.
-    if column.kind == ColumnKind::Return {
+    // A bus or return column has no slots: its body selects it and has its menu, as its header does.
+    if !column.kind.has_slots() {
         let body = Rect::from_x_y_ranges(span, bands.body.y_range()).intersect(body_clip);
         if body.width() > 0.0 && body.height() > 0.0 {
             let response = ui.interact(body, id.with("return-body"), Sense::click());
@@ -1123,36 +1235,14 @@ fn draw_column(
             });
             if response.clicked() {
                 let (command, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-                select_header(state, &bands.order, column.track, command, shift);
+                select_header(state, &bands.tracks.order, column.track, command, shift);
             }
-            track_menu_on(&response, column, bands, actions);
+            track_menu_on(&response, column, &bands.tracks, actions);
         }
     }
-    let strip = crate::session::mixer_strip::show(
-        ui,
-        &mixer_painter,
-        mixer_rect,
-        column,
-        &crate::session::mixer_io::Ports {
-            midi_in: bands.midi_ports,
-            midi_out: bands.midi_output_ports,
-            input_channels: bands.input_channels,
-            groups: &bands.outputs,
-        },
-        track_number,
-        state,
-        id,
-        actions,
-    );
-    // Ctrl and Shift on the strip's background add to the selection, as on the header.
-    if strip.clicked() {
-        let (command, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-        if command || shift {
-            select_header(state, &bands.order, column.track, command, shift);
-        }
+    if !state.mixer_hidden {
+        track_strip(ui, &mixer_painter, mixer_rect, column, &bands.tracks, track_number, state, id, actions);
     }
-    // The strip's background has the track's menu, as its header does.
-    track_menu_on(&strip, column, bands, actions);
     // Column separator through header, grid and mixer.
     let full = egui::Rangef::new(bands.header.top(), bands.mixer.bottom());
     painter.with_clip_rect(clip).vline(span.max + 0.5, full, theme::hairline(bands.lines.column));
@@ -1160,14 +1250,55 @@ fn draw_column(
     // `track-column[selected]` changes in its background (a light tint of the selection color by
     // default) and outlined (#916). A background a theme gives every column stays under the slots
     // ([`selected_column_tint`]).
-    if column_selected(state, column.track) {
-        let outline = Rect::from_x_y_ranges(span, full);
-        if let Some(tint) = selected_column_tint(column) {
-            painter.with_clip_rect(clip).rect_filled(outline, 0.0, tint);
-        }
-        let color = color_picker::fill(column.color, false);
-        painter.with_clip_rect(clip).rect_stroke(outline, 0.0, egui::Stroke::new(1.5, color), StrokeKind::Inside);
+    selected_outline(&painter.with_clip_rect(clip), Rect::from_x_y_ranges(span, full), column, state);
+}
+
+/// Tints and outlines `rect`, a track's column or its header and strip, while the track is
+/// selected.
+pub(super) fn selected_outline(painter: &egui::Painter, rect: Rect, column: &Column, state: &SessionViewState) {
+    if !column_selected(state, column.track) {
+        return;
     }
+    if let Some(tint) = selected_column_tint(column) {
+        painter.rect_filled(rect, 0.0, tint);
+    }
+    let color = color_picker::fill(column.color, false);
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, color), StrokeKind::Inside);
+}
+
+/// A track's strip in `rect`, with what a click with Ctrl or Shift and a right-click on its
+/// background do: the same in both views.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn track_strip(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    column: &Column,
+    tracks: &TrackContext<'_>,
+    track_number: usize,
+    state: &mut SessionViewState,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
+    let selection = state.header_tracks();
+    let ports = crate::session::mixer_io::Ports {
+        midi_in: tracks.midi_ports,
+        midi_out: tracks.midi_output_ports,
+        input_channels: tracks.input_channels,
+        targets: tracks.targets,
+        send_targets: tracks.send_targets,
+        selection: &selection,
+    };
+    let strip = crate::session::mixer_strip::show(ui, painter, rect, column, &ports, track_number, state, id, actions);
+    // Ctrl and Shift on the strip's background add to the selection, as on the header.
+    if strip.clicked() {
+        let (command, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+        if command || shift {
+            select_header(state, &tracks.order, column.track, command, shift);
+        }
+    }
+    // The strip's background has the track's menu, as its header does.
+    track_menu_on(&strip, column, tracks, actions);
 }
 
 /// How wide a selected header's band and a selected clip's edge in their own color are, in
@@ -1197,7 +1328,13 @@ fn column_selected(state: &SessionViewState, track: TrackId) -> bool {
 /// track to the selection or takes it out; with Shift it selects the run of columns (in
 /// `order`) from the track selected last to this one. The detail area shows the one clicked, or
 /// the first left.
-fn select_header(state: &mut SessionViewState, order: &[TrackId], track: TrackId, command: bool, shift: bool) {
+pub(super) fn select_header(
+    state: &mut SessionViewState,
+    order: &[TrackId],
+    track: TrackId,
+    command: bool,
+    shift: bool,
+) {
     state.selected_slot = None;
     state.track_focus = true;
     state.devices_clicked = true;
@@ -1224,32 +1361,34 @@ fn select_header(state: &mut SessionViewState, order: &[TrackId], track: TrackId
 }
 
 /// The track's right-click menu on `response`: its header, its strip, a return's column.
-fn track_menu_on(response: &Response, column: &Column, bands: &Bands, actions: &mut Vec<Action>) {
+fn track_menu_on(response: &Response, column: &Column, tracks: &TrackContext<'_>, actions: &mut Vec<Action>) {
     // Open until a click outside: its items close it themselves, and a color dragged in its
     // picker does not (#712).
     egui::Popup::context_menu(response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let into: Vec<(TrackId, String)> = nesting::move_targets(&bands.places, column.track)
+        let into: Vec<(TrackId, String)> = nesting::move_targets(&tracks.places, column.track)
             .into_iter()
-            .filter_map(|g| bands.groups.iter().find(|(t, _)| *t == g).cloned())
+            .filter_map(|g| tracks.groups.iter().find(|(t, _)| *t == g).cloned())
             .collect();
         let menu = TrackMenu {
             track: column.track,
             name: &column.name,
             color: column.color,
             is_group: column.kind == ColumnKind::Group,
-            is_return: column.kind == ColumnKind::Return,
+            folder: column.folder,
+            sends: (column.kind != ColumnKind::Return && !column.folder)
+                .then_some((column.sends.as_slice(), tracks.send_targets)),
             selection: &[],
             into: &into,
-            out: nesting::out_of_group(&bands.places, column.track),
-            midi: column.plays_notes.then_some((&column.midi_input, bands.midi_ports)),
+            out: nesting::out_of_group(&tracks.places, column.track),
+            midi: column.plays_notes.then_some((&column.midi_input, tracks.midi_ports)),
             midi_out: column.plays_notes.then_some(menus::MidiTo {
                 output: &column.midi_output,
-                ports: bands.midi_output_ports,
+                ports: tracks.midi_output_ports,
                 tracks: &column.midi_targets,
             }),
-            audio: column.plays_audio.then_some((&column.audio_input, bands.input_channels)),
-            tracks_copied: bands.tracks_copied,
-            key_readers: bands.key_readers,
+            audio: column.plays_audio.then_some((&column.audio_input, tracks.input_channels)),
+            tracks_copied: tracks.tracks_copied,
+            key_readers: tracks.key_readers,
             frozen: (column.kind == ColumnKind::Track).then_some(column.frozen.is_some()),
             freeze_with: &[],
         };
@@ -1257,12 +1396,14 @@ fn track_menu_on(response: &Response, column: &Column, bands: &Bands, actions: &
     });
 }
 
-fn column_header(
+/// A track's header in `rect`: its name on its color, its fold arrow, its kind; a click selects the
+/// track, a drag moves it, a right-click opens its menu.
+pub(super) fn column_header(
     ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
     column: &Column,
-    bands: &Bands,
+    tracks: &TrackContext<'_>,
     state: &mut SessionViewState,
     actions: &mut Vec<Action>,
 ) {
@@ -1284,7 +1425,7 @@ fn column_header(
     // A click selects the track, a drag moves it, a right-click opens its menu.
     let response = ui.interact(rect, Id::unique(("session-header", column.track.0)), Sense::click_and_drag());
     if response.drag_started_by(egui::PointerButton::Primary) {
-        state.track_drag = Some(nesting::TrackDrag::new(&bands.places, column.track, &state.header_tracks()));
+        state.track_drag = Some(nesting::TrackDrag::new(&tracks.places, column.track, &state.header_tracks()));
     }
     if response.drag_stopped_by(egui::PointerButton::Primary)
         && let Some(dragged) = state.track_drag.take()
@@ -1293,10 +1434,10 @@ fn column_header(
         state.track_drop = Some((dragged, pointer.x));
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Track {}", column.name)));
-    track_menu_on(&response, column, bands, actions);
+    track_menu_on(&response, column, tracks, actions);
     if response.clicked() {
         let (command, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-        select_header(state, &bands.order, column.track, command, shift);
+        select_header(state, &tracks.order, column.track, command, shift);
     }
     if response.double_clicked() {
         if column.kind == ColumnKind::Group {
@@ -1363,7 +1504,7 @@ fn column_header(
         }
         text.min.x = (text.min.x + FOLD_ARROW).min(text.max.x);
     }
-    if column.kind == ColumnKind::Track && (column.plays_notes || column.plays_audio) {
+    if !state.named_above && column.kind == ColumnKind::Track && (column.plays_notes || column.plays_audio) {
         let type_rect = Rect::from_min_size(text.min, Vec2::new(16.0, text.height()));
         crate::kit::mixer_controls::track_type(
             ui,
@@ -1384,7 +1525,10 @@ fn column_header(
     }
     let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0)));
     if !crate::app::renaming(ui.ctx(), name_key) {
-        widgets::text_in(painter, text, Align2::LEFT_CENTER, &column.name, theme::ui_font(theme::TEXT), color);
+        // Under a strip the name stands in the middle, where nothing is before it.
+        let centered = state.named_above && column.kind != ColumnKind::Group && column.frozen.is_none();
+        let align = if centered { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };
+        widgets::text_in(painter, text, align, &column.name, theme::ui_font(theme::TEXT), color);
     }
     // The name's place, for a rename in place (Ctrl+R, #696).
     let pass = ui.ctx().cumulative_pass_nr();
@@ -1457,7 +1601,7 @@ fn column_body(
     let clip = clip.intersect(padding_box);
     let painter = &painter.with_clip_rect(painter.clip_rect().intersect(padding_box));
     let scenes = bands.scenes;
-    let mapping = state.launch_keys.mode.on && column.kind != ColumnKind::Return;
+    let mapping = state.launch_keys.mode.on && column.kind.has_slots();
     let label = |target: MappingTarget| bands.mapped.iter().find(|(t, _)| *t == target).map(|(_, l)| l.as_str());
     // The clip's colors for the states a rule for every clip hides, read before the slots and
     // their clips are entered.
@@ -1745,8 +1889,8 @@ fn column_body(
         painter.hline(span, rect.bottom() + 0.5, theme::hairline(bands.lines.slot));
     }
 
-    if column.kind == ColumnKind::Return {
-        // Returns have no slots, but the scene lines run through them.
+    if !column.kind.has_slots() {
+        // Buses and returns have no slots, but the scene lines run through them.
         for scene in 0..scenes {
             painter.hline(
                 span,

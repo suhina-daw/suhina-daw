@@ -32,10 +32,13 @@ struct Native {
 fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, armable: bool) -> Native {
     let inner = rect.shrink(PAD);
     let height = rect.height();
-    let footer = if height >= SENDS_AT { SEND_HEIGHT + SEND_GAP } else { 0.0 };
-    let toggle_bottom = inner.bottom() - footer;
+    let rack = height >= RACK_AT;
+    let (name_height, output_height) = if rack { (TALL_NAME, TALL_OUTPUT) } else { (NAME, OUTPUT) };
+    let least_list = if rack { 40.0 } else { DEVICE_ROW };
+    let footer = if !rack && height >= SENDS_AT { SEND_HEIGHT + SEND_GAP } else { 0.0 };
+    let toggle_bottom = inner.bottom() - footer - if height >= NAME_AT { name_height + UNDER_NAME - PAD } else { 0.0 };
     let toggles = Rect::from_min_max(
-        Pos2::new(inner.left(), (toggle_bottom - theme::TOGGLE).max(inner.top())),
+        Pos2::new(inner.left(), (toggle_bottom - if rack { TALL_BUTTONS } else { theme::TOGGLE }).max(inner.top())),
         Pos2::new(inner.right(), toggle_bottom),
     );
     let mut parts = Native {
@@ -51,7 +54,8 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
             .buttons
             .push(Rect::from_min_size(toggles.min, Vec2::new(28.0_f32.min(toggles.width()), toggles.height())));
     } else {
-        let small = if armable { (toggles.width() - 6.0) / 5.0 } else { (toggles.width() - 4.0) / 4.0 };
+        let count = if armable { 3.0 } else { 2.0 };
+        let small = (toggles.width() - count * 2.0) / (count + 2.0);
         let mut right = toggles.right();
         let mut buttons = Vec::new();
         for _ in 0..if armable { 3 } else { 2 } {
@@ -86,34 +90,45 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
         return parts;
     }
     let mut top = inner.top();
-    // Since #1487 L12 the name is a bar along the strip's top, out to its edges.
     if height >= NAME_AT {
-        let strip_top = top - PAD;
-        parts.name =
-            Some(Rect::from_min_max(Pos2::new(rect.left(), strip_top), Pos2::new(rect.right(), strip_top + NAME)));
-        top = strip_top + NAME + UNDER_NAME;
+        parts.name = Some(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - name_height), rect.max));
     }
-    if height >= OUTPUT_AT {
+    if height >= OUTPUT_AT && !rack {
         parts.output = Some(row(top, OUTPUT));
         top += OUTPUT + UNDER_OUTPUT;
     }
     let pan = height >= PAN_AT;
-    if height >= SENDS_AT && has_sends {
+    if !rack && height >= SENDS_AT && has_sends {
         parts.sends = Some(row(toggles.bottom() + SEND_GAP, SEND_HEIGHT));
     }
-    let fixed = READOUT + UNDER_READOUT + if pan { KNOB_ROW } else { 0.0 };
+    let fixed = if rack { SEND_RACK + SEND_GAP + TALL_PAN - theme::KNOB + output_height + UNDER_OUTPUT } else { 0.0 }
+        + if rack { TALL_READOUT } else { READOUT }
+        + UNDER_READOUT
+        + if pan { KNOB_ROW } else { 0.0 };
     let rest = (bottom - top - fixed).max(0.0);
     let fader = if height >= DEVICES_AT {
         let room = rest;
         let fader = if shared.fader > 0.0 {
-            shared.fader.clamp(LEAST_FADER, (room - DEVICE_ROW - UNDER_DEVICES).max(LEAST_FADER))
+            shared.fader.clamp(LEAST_FADER, (room - least_list - UNDER_DEVICES).max(LEAST_FADER))
         } else {
-            (room - LEAST_DEVICES * DEVICE_ROW - UNDER_DEVICES).clamp(LEAST_FADER, TALLEST_FADER_WITH_DEVICES)
+            let least = if rack {
+                // A heading and three rows, growing to four over a fader of 180 to 200 points.
+                80.0 + (room - 264.0).clamp(0.0, 20.0)
+            } else {
+                LEAST_DEVICES * DEVICE_ROW
+            };
+            (room - least - UNDER_DEVICES).clamp(LEAST_FADER, TALLEST_FADER_WITH_DEVICES)
         };
         let list = room - fader - UNDER_DEVICES;
-        if list >= DEVICE_ROW {
+        if list >= least_list {
             parts.devices = Some(row(top, list));
-            top += list + UNDER_DEVICES;
+            top += list;
+            if rack {
+                top += SEND_GAP;
+                parts.sends = has_sends.then(|| row(top, SEND_RACK));
+                top += SEND_RACK;
+            }
+            top += UNDER_DEVICES;
             fader
         } else {
             rest
@@ -121,29 +136,50 @@ fn native(rect: Rect, has_sends: bool, input: bool, shared: Shared, main: bool, 
     } else {
         rest
     };
-    if pan {
-        parts.pan = Some(row(top, theme::KNOB));
-        top += KNOB_ROW;
+    if rack {
+        parts.output = Some(row(top, output_height));
+        top += output_height + UNDER_OUTPUT;
     }
-    // Since #1487 B19 every strip centers its fader, as a narrow one did.
-    let centered = true;
-    let group_left = if centered { inner.center().x - FADER_COLUMN / 2.0 } else { inner.left() };
+    if pan {
+        let extra = if rack { TALL_PAN - theme::KNOB } else { 0.0 };
+        parts.pan = Some(row(top, theme::KNOB + extra));
+        top += KNOB_ROW + extra;
+    }
+    // Center the whole meter, scale and fader group.
+    let group_left = inner.center().x - FADER_COLUMN / 2.0;
     let column =
         |top: f32, height: f32| Rect::from_min_size(Pos2::new(group_left, top), Vec2::new(FADER_COLUMN, height));
-    parts.readout = Some(column(top, READOUT));
-    top += READOUT + UNDER_READOUT;
-    let fader = column(top, fader.min(bottom - top).max(0.0));
+    let width = ((inner.width() - 3.0) / 2.0).clamp(FADER_COLUMN, if rack { 80.0 } else { 50.0 });
+    parts.readout = Some(Rect::from_min_size(
+        Pos2::new(inner.right() - width, top),
+        Vec2::new(width, if rack { TALL_READOUT } else { READOUT }),
+    ));
+    top += if rack { TALL_READOUT } else { READOUT } + UNDER_READOUT;
+    let fader = column(top, fader.min(bottom - top).max(0.0))
+        .translate(Vec2::new((METER_WIDTH + SCALE_WIDTH + 8.0) / 2.0, 0.0));
     parts.meter = Some(Rect::from_min_size(
-        Pos2::new(fader.right() + if centered { 0.0 } else { SCALE_WIDTH } + 4.0, fader.top()),
+        Pos2::new(fader.left() - SCALE_WIDTH - METER_WIDTH - 8.0, fader.top()),
         Vec2::new(METER_WIDTH, fader.height()),
     ));
     parts.scale = Some(Rect::from_min_size(
-        Pos2::new(if centered { fader.left() - SCALE_WIDTH - 2.0 } else { fader.right() }, fader.top()),
+        Pos2::new(fader.left() - SCALE_WIDTH - 2.0, fader.top()),
         Vec2::new(SCALE_WIDTH, fader.height()),
     ));
     parts.fader = Some(fader);
+    if rack && inner.width() >= 70.0 {
+        // A tall strip spreads them: the meter at its left edge, the fader at its right, the scale
+        // between them with as much room on either side.
+        let [meter, scale, wide] = if inner.width() < 96.0 { [16.0, 16.0, 28.0] } else { [18.0, 18.0, 40.0] };
+        let room = (inner.width() - meter - scale - wide - 8.0) / 2.0;
+        let place = |left: f32, width: f32| {
+            Some(Rect::from_min_size(Pos2::new(left, fader.top()), Vec2::new(width, fader.height())))
+        };
+        parts.meter = place(inner.left(), meter);
+        parts.scale = place(inner.left() + meter + 4.0 + room + 2.0, scale);
+        parts.fader = place(inner.right() - wide, wide);
+    }
     parts.divider = parts.devices.map(|list| {
-        let line = list.bottom() + UNDER_DEVICES / 2.0;
+        let line = list.bottom() + UNDER_DEVICES / 2.0 + if rack { SEND_RACK + SEND_GAP } else { 0.0 };
         Rect::from_x_y_ranges(inner.x_range(), egui::Rangef::new(line - 3.0, line + 3.0))
     });
     parts
@@ -261,7 +297,7 @@ fn with_no_rule_the_strip_lays_out_as_suhina_s_own_layout_did() {
             (true, true, true, true),
         ] {
             for fader in [0.0, 90.0] {
-                let shared = Shared { reserve_input: reserve, fader, io: false };
+                let shared = Shared { reserve_input: reserve, fader, ..Shared::default() };
                 let kind = Strip::Track { armable };
                 for height in turning_heights(width, |rect| native(rect, sends, input, shared, false, armable)) {
                     let rect = Rect::from_min_size(Pos2::new(13.0, 7.0), Vec2::new(width, height));

@@ -70,6 +70,19 @@ fn window_at(height: f32) -> Harness<'static, App> {
     window_with(settings, false)
 }
 
+#[test]
+fn the_insert_switch_bypasses_the_device_without_opening_it() {
+    let mut harness = window_at(350.0);
+    let switch = harness.get_by_label("Bypass Utility on Drums");
+    assert!(switch.rect().right() <= harness.get_by_label("Show Utility on Drums").rect().left());
+    switch.click();
+    harness.run();
+    assert!(!harness.state().session().unwrap().project().channels[0].devices[0].enabled);
+    harness.get_by_label("Enable Utility on Drums").click();
+    harness.run();
+    assert!(harness.state().session().unwrap().project().channels[0].devices[0].enabled);
+}
+
 /// Which parts Drums' strip shows.
 fn parts(harness: &Harness<'static, App>) -> Vec<&'static str> {
     let mut shown = Vec::new();
@@ -130,7 +143,7 @@ fn the_default_height_shows_the_whole_strip_but_the_device_list() {
     // The fader and its meter stand side by side, the same height.
     let fader = harness.get_by_label("Drums volume").rect();
     let meter = harness.get_by_label_contains("Drums level:").rect();
-    assert!(meter.left() > fader.right() && (meter.bottom() - fader.bottom()).abs() < 1.0, "{fader:?} {meter:?}");
+    assert!(meter.right() < fader.left() && (meter.bottom() - fader.bottom()).abs() < 1.0, "{fader:?} {meter:?}");
 }
 
 #[test]
@@ -699,9 +712,19 @@ fn a_device_inside_a_group_is_picked_and_ctrl_a_picks_the_whole_chain() {
     assert_eq!(drums(&harness), grouped);
 }
 
+/// Gives Drums, which sends to A Reverb in the demo, a send to B Delay as well.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn drums_sends_to_b_delay(harness: &mut Harness<'static, App>) {
+    let send = serde_json::json!({ "track": "Drums", "return": "B Delay" });
+    harness.state_mut().projects_mut().execute("track.addSend", &send).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run();
+}
+
 #[test]
 fn session_pan_spans_the_strip_and_sends_have_room_for_values() {
-    let harness = window_at(320.0);
+    let mut harness = window_at(320.0);
+    drums_sends_to_b_delay(&mut harness);
     let pan = harness.get_by_label("Drums pan").rect();
     let name = harness.get_by_label("Drums strip").rect();
     // The name is a bar out to the strip's edges (#1487 L12), the pan inside its padding.
@@ -714,9 +737,9 @@ fn session_pan_spans_the_strip_and_sends_have_room_for_values() {
     assert!(b.right() <= pan.right());
     let volume = harness.get_by_label("Drums volume").rect();
     let meter = harness.get_by_label_contains("Drums level:").rect();
-    // The fader is centered in the strip, as Main's is (#1487 B19); sends occupy one horizontal row
-    // below the controls.
-    assert!((volume.center().x - pan.center().x).abs() <= 0.5, "{volume:?} {pan:?}");
+    // The level group is centered, with the name below the send controls.
+    assert!(((meter.left() + volume.right()) / 2.0 - pan.center().x).abs() <= 0.5, "{volume:?} {pan:?}");
+    assert!(name.top() >= a.bottom());
     assert_eq!(a.left(), pan.left());
     assert!(a.top() > meter.bottom());
 }
@@ -724,8 +747,13 @@ fn session_pan_spans_the_strip_and_sends_have_room_for_values() {
 #[test]
 fn scrolling_the_send_grid_reaches_later_returns_without_moving_the_fader() {
     let mut harness = window_at(SENDS_AT);
+    drums_sends_to_b_delay(&mut harness);
     for name in ["C Return", "D Return", "E Return", "F Return", "G Return", "H Return"] {
-        harness.state_mut().projects_mut().execute("return.add", &serde_json::json!({"name": name})).unwrap();
+        harness
+            .state_mut()
+            .projects_mut()
+            .execute("return.add", &serde_json::json!({"name": name, "tracks": ["Drums"]}))
+            .unwrap();
     }
     harness.run();
     let fader = harness.get_by_label("Drums volume").rect();
@@ -750,8 +778,13 @@ fn scrolling_the_send_grid_reaches_later_returns_without_moving_the_fader() {
 #[test]
 fn further_sends_continue_horizontally_and_shift_wheel_reaches_them() {
     let mut harness = window_at(320.0);
+    drums_sends_to_b_delay(&mut harness);
     for name in ["C Return", "D Return", "E Return"] {
-        harness.state_mut().projects_mut().execute("return.add", &serde_json::json!({"name": name})).unwrap();
+        harness
+            .state_mut()
+            .projects_mut()
+            .execute("return.add", &serde_json::json!({"name": name, "tracks": ["Drums"]}))
+            .unwrap();
     }
     harness.run();
     let a = harness.get_by_label("Drums send to A Reverb").rect();
@@ -1021,4 +1054,90 @@ fn the_io_section_routes_a_midi_track_to_another() {
     harness.get_by_label("Hide the mixer's I/O").click();
     harness.run();
     assert!(harness.query_by_label_contains("Drums MIDI to:").is_none());
+}
+
+/// The Inserts switch turns off the devices that are on, and back on only those; one left off by
+/// hand stays off. Each is one command, so one undo step.
+#[test]
+fn the_inserts_switch_brings_back_only_the_devices_it_turned_off() {
+    let mut harness = window_at(640.0);
+    let add = serde_json::json!({ "track": "Drums", "id": "eq" });
+    harness.state_mut().projects_mut().execute("device.add", &add).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run();
+    let on = |harness: &Harness<'static, App>| -> Vec<bool> {
+        harness.state().session().unwrap().project().channels[0].devices.iter().map(|d| d.enabled).collect()
+    };
+    let all = on(&harness).len();
+    harness.get_by_label("Bypass Utility on Drums").click();
+    harness.run();
+    let before = on(&harness);
+    assert!(before.contains(&true) && before.contains(&false), "{before:?}");
+    harness.get_by_label("Bypass every device on Drums").click();
+    harness.run();
+    assert_eq!(on(&harness), vec![false; all]);
+    harness.get_by_label("Turn the devices on Drums back on").click();
+    harness.run();
+    assert_eq!(on(&harness), before, "Utility was off already and stays off");
+}
+
+/// A tall strip's sections have controls that work: a device row's menu removes the device, the
+/// plus of Sends adds a return, and a return's Sends has no control, as it sends nowhere.
+#[test]
+fn a_tall_strips_sections_have_menus_and_add_a_return() {
+    let mut harness = window_at(640.0);
+    assert!(harness.query_by_label("Add a send to A Reverb").is_none());
+    let returns = |harness: &Harness<'static, App>| {
+        let project = harness.state().session().unwrap().project();
+        project.tracks.iter().filter(|t| t.name.ends_with("FX") || t.name.ends_with("Reverb")).count()
+    };
+    let had = returns(&harness);
+    harness.get_by_label("Add a send to Drums").click();
+    harness.run();
+    harness.get_by_label("New FX track").click();
+    harness.run();
+    assert_eq!(returns(&harness), had + 1);
+    let devices =
+        |harness: &Harness<'static, App>| harness.state().session().unwrap().project().channels[0].devices.len();
+    let had = devices(&harness);
+    harness.get_by_label("Menu of Utility on Drums").click();
+    harness.run();
+    harness.get_by_label("Remove device").click();
+    harness.run();
+    assert_eq!(devices(&harness), had - 1);
+}
+
+/// A strip whose list has room for one device keeps its Inserts heading, which says how many more
+/// there are and lists every one: each with its switch, and its name, which picks it.
+#[test]
+fn a_short_insert_list_says_how_many_more_devices_there_are_and_lists_them() {
+    let mut settings = Settings::default();
+    settings.view.mixer_height = 440;
+    settings.view.strip_fader = 400;
+    let mut harness = window_with(settings, false);
+    for id in ["eq", "limiter", "delay"] {
+        let add = serde_json::json!({ "track": "Drums", "id": id });
+        harness.state_mut().projects_mut().execute("device.add", &add).unwrap();
+    }
+    harness.state_mut().note_outside_change();
+    harness.run();
+    let devices = |harness: &Harness<'static, App>| -> Vec<(String, bool)> {
+        let project = harness.state().session().unwrap().project();
+        project.channels[0].devices.iter().map(|d| (d.name.clone(), d.enabled)).collect()
+    };
+    let all = devices(&harness);
+    let label = format!("Inserts menu of Drums, {} more than fit", all.len() - 1);
+    harness.get_by_label(&label).click();
+    harness.run();
+    for (name, _) in &all {
+        assert!(harness.query_all_by_label(&format!("Show {name} from the menu")).next().is_some(), "{name} is listed");
+    }
+    harness.get_by_label("Turn Delay off in the menu").click();
+    harness.run();
+    assert!(devices(&harness).iter().any(|(name, on)| name == "Delay" && !on));
+    assert!(harness.query_by_label("Turn Delay on in the menu").is_some(), "the menu stays open");
+    harness.get_by_label("Show Delay from the menu").click();
+    harness.run();
+    assert!(harness.query_by_label("Show Delay from the menu").is_none(), "picking one closes it");
+    assert!(harness.query_by_label("Device Delay").is_some(), "its panel shows");
 }

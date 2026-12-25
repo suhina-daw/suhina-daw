@@ -52,8 +52,9 @@ From top to bottom:
    - external sync and tempo: sync toggle, tap tempo, tempo field, nudge, time signature
    - groove amount, metronome, global launch quantisation (the Arrangement view's grid is apart from it: [arrangement editing](arrangement-editing.md) › The grid). **Suhina:** the
      metronome's button, here and in the main strip, is held and dragged for its level: a
-     slider opens above it, or below where there is no room above, and the pointer's height on
-     it is the level (−60 to +6 dB), so the whole range is one drag; its right-click menu, in both
+     slider opens above it, or below where there is no room above, and shows the level (−60 to
+     +6 dB), which the drag moves from what it is, as far as the pointer goes on the slider
+     (Shift: ten times finer); its right-click menu, in both
      places, picks the click's sound under **Sound** and a bar's first beat's under **Bar sound**,
      each in a submenu per family (the library's own folders among them), and where it plays
      under **Plays** ([metronome](metronome.md))
@@ -105,7 +106,7 @@ From top to bottom:
 5. **Info view** in the bottom left corner: help text for whatever is under the pointer.
 6. **Status bar:** messages, the selected track's name and a mini overview.
 
-Suhina keeps one 20 px status bar for messages and counts and has no separate info view; where
+Suhina keeps one 28 px [status bar](status-bar.md) and has no separate info view; where
 this list and `docs/design/components.md` differ, components.md describes Suhina.
 
 ## Launcher view
@@ -116,7 +117,7 @@ behind cells; empty slots retain the texture, with native stop marks and hover
 feedback. Launch, selection, mapping and drop geometry are unchanged. Omission or
 `off` retains native slot fills. See [theme skins](theme-skins.md).
 
-A grid. **Columns are tracks** in project order: regular tracks, then a gap, then return tracks,
+A grid. **Columns are tracks** in project order, the FX tracks at the end ([their place](fx-tracks.md)) after a gap,
 then the main track at the far right. **Rows are scenes.** The main track's column holds the scene
 launch buttons, numbered from 1; an extra empty area below the last scene accepts drops to
 create a new scene or track.
@@ -136,7 +137,7 @@ track; dragging a selected header moves the selected roots together in project o
 middle half of a group or folder header accepts them inside, whether open or folded, with an
 outline; its outer quarters mean before/after and show an insertion line. Ordinary headers
 use two halves ([arrangement editing](arrangement-editing.md) › Audio group nesting); right-clicking opens its menu (rename, color, group, ungroup, move into group, move out
-of group, **Insert audio track** and **Insert MIDI track** after it, **Insert return track**,
+of group, **Insert audio track** and **Insert MIDI track** after it, **Insert FX track**,
 delete). The track's channel strip and a return's column, which has no slots, open the same menu
 on a right-click and select the track on a click. A track inside groups has its name stepped in 4 px per level; a group's name
 follows a fold arrow, and a folded group hides the columns of the tracks inside it.
@@ -378,9 +379,9 @@ when controllers are built; keys keep working as below.
     ([MIDI output](midi-output.md)), one undo step each. Another track as a MIDI source is not
     in the model yet.
   - Audio tracks: **Audio From** (the same source list as the block above), under it *Mono* or
-    *Stereo*, read-only (part of the source's choice); **Monitor**; **Audio To** (*Main* or a
-    group, `track.setOutput`), the field under it empty.
-  - Group and return tracks: **Audio To** only.
+    *Stereo*, read-only (part of the source's choice); **Monitor**; **Audio To** (*Main*, a
+    group or a [bus](buses.md), `track.setOutput`), the field under it empty.
+  - Group, bus and return tracks: **Audio To** only.
   - Main: **Out**, the audio device it plays out of, read-only (Settings › Audio chooses it).
 - MIDI tracks without the I/O section: their MIDI From and MIDI To are in the track's menu and
   the Arrangement header's I/O row.
@@ -392,7 +393,7 @@ when controllers are built; keys keep working as below.
 
 ### Sends (toggleable)
 
-One knob per return track (A, B, …). Return tracks show pre/post toggles on the main column.
+One field for each send the track was given; none until one is added.
 
 **Built:** sends form a horizontal row below the track on/solo/cue/arm buttons. Two
 labelled fields fit side by side; further destinations continue to the right. Scrolling over
@@ -404,12 +405,14 @@ Behaviour and commands: [sends and returns](sends-and-returns.md).
 
 Launcher strips and their name surfaces use the theme’s Track liquid coating, including returns;
 Main uses the same coating over its neutral surface. Vertical faders have a dark unfilled rail,
-a quiet numbered dB scale (0, −6, −12, −24 and −∞) and a 20 × 26 px shaped handle, alongside wider stereo meters (14 px).
-The fader stays on the left on ordinary tracks; returns and Main centre the fader, with its meter to the right.
+a numbered dB scale from −∞ to +6 dB and a 20 × 26 px shaped handle, alongside wider stereo meters (14 px).
+From left to right, the meter, scale and fader form one centered group.
 Pan spans the strip width. Launcher columns retain their original widths; their sends form a
 single horizontal row below the toggle buttons, with two fields visible and independent horizontal scrolling to further destinations. Sends show their return letter and dB value. Pan and sends share their drawing with Arrangement.
-The handle has a solid theme-tinted face, upper and lower bevels, a small shadow and a recessed centre marker. Its centre indicates the gain; the rail stays dark and unfilled.
+A dark index across the light handle marks the gain. The rail stays dark and unfilled.
 The same fader and meter layout is used on tracks, returns and Main.
+
+The same strips also appear under the timeline ([the Arrangement view's mixer](arrangement-mixer.md)).
 
 Per track, top to bottom: pan, volume with numeric field and meter ([level
 meters](level-meters.md)), track on/off (shows the
@@ -436,12 +439,20 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   last scene (the slots stay in view), and always at least to its default height, so a project
   with many scenes still gets the whole strip while its slots scroll. The height is kept in
   Settings (`session_mixer_height`) and is the same for every project.
+- **Width.** Returns are as wide as the tracks. Settings › Launcher and mixer › **FX track
+  width** (`return_width`) makes them narrower, down to 84 points, in both views. In the Launcher,
+  where they stay in view at the right, many returns are narrower by themselves, down to 84 points,
+  so they take no more than half the view from the tracks.
+- **Selecting.** A click on a strip where it has no control selects its track. Beside the pan's
+  knob in a tall strip is such a place: the knob alone is the pan's, and turning it leaves the
+  selection as it is.
 - **Always shown**, at every height: the track on button (showing the track number, or the
-  return's letter), solo, cue, arm (on tracks that play notes or audio), and a volume control. At
+  return's letter, lit while the track is on; a muted track's has a red edge and a crossed-out
+  speaker, unless a solo makes the track heard), solo, cue, arm (on tracks that play notes or audio), and a volume control. At
   the least height the volume is a compact value across the strip, dragged up or down.
 - **As it grows**, it adds in this order: a vertical **volume fader** with the track's level meter
   beside it and its dB value over it (the fader replaces the compact value); the full-width **pan** field
-  with its value; the **send** fields; the track's **name** at the top; under it the track's
+  with its value; the **send** fields; the track's **name** at the bottom; at the top the track's
   **output**; at the tallest heights a scrollable list of the track's **devices and
   plug-ins**; and on a track that plays audio the **input's block** above the on/solo/cue/arm
   row (Audio From and the monitor's In / Auto / Off buttons, [I/O](#io-section-below-the-grid-per-track-toggleable)).
@@ -450,10 +461,13 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   list shows, to the list after the fader is tall enough. Every strip reserves the same 26 px footer below the toggles when sends are shown, keeping faders and toggles aligned across tracks, returns and Main.
 - **The fader** is dragged up or down (Shift for finer), and the wheel over it moves it a dB at
   a time; every frame of a drag is heard, and the drag is one undo step (`track.setVolume` with
-  `tracks` and a `gesture`). A double-click sets it back to 0 dB, as the Arrangement headers do.
+  `tracks` and a `gesture`). It stops at the default
+  volume on its way, and a double-click sets it there, as on the Arrangement headers
+  ([default volume](arrangement-editing.md)).
 - **The crossfader** sits in Main's toggle row beside the metronome: a horizontal A–B bar,
   dragged, wheeled or double-clicked back to center (`mixer.setCrossfader`, one gesture). Each
-  track, group and return strip has an **A/B/off** button at the right of its pan row; a click
+  track, group and return strip has an **A/B/off** button at the right of its pan row, shown while
+  the track has a side or the pointer is on the pan; a click
   cycles the side (`track.setCrossfadeAssign`, one undo step). The blend and the group rule are
   in [the crossfader](crossfader.md).
 - **The output** reads "→ Main" only for the main output; otherwise it names the actual
@@ -467,7 +481,8 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   wheel scrolls it when it holds more than fits. A click selects the track and shows its devices
   in the detail area, opening the detail area if it was hidden; the clicked row stays lit.
   A row dragged up or down its own list moves the device there (`device.move`), a line showing
-  where it goes; dragged onto another track it moves there, with Ctrl it is copied, and that track
+  where it goes; dragged onto another track it moves there, with Ctrl it is copied (one of several
+  picked takes them all along, in their order, `device.moveMany`), and that track
   is selected with its chain shown, so the editor opened next is the moved or copied device's.
   Main's list behaves the same: its wheel, clicks, double-clicks and drags act on the main
   channel's devices (`track: "main"`), and Delete removes the picked ones (#683, #690).

@@ -103,26 +103,26 @@ fn the_window_publishes_its_detail_state() {
     harness.run();
     assert_eq!(
         harness.state().session().unwrap().view_state(),
-        suhina_session::ViewState { detail_open: false, detail_devices: false }
+        suhina_session::ViewState { detail_open: false, detail_devices: false, ..Default::default() }
     );
     harness.state_mut().detail_open = true;
     harness.run();
     assert_eq!(
         harness.state().session().unwrap().view_state(),
-        suhina_session::ViewState { detail_open: true, detail_devices: true }
+        suhina_session::ViewState { detail_open: true, detail_devices: true, ..Default::default() }
     );
     harness.state_mut().detail_showing = detail_view::Showing::Clip;
     harness.run();
     assert_eq!(
         harness.state().session().unwrap().view_state(),
-        suhina_session::ViewState { detail_open: true, detail_devices: false }
+        suhina_session::ViewState { detail_open: true, detail_devices: false, ..Default::default() }
     );
     harness.state_mut().detail_open = false;
     harness.state_mut().detail_showing = detail_view::Showing::Devices;
     harness.run();
     assert_eq!(
         harness.state().session().unwrap().view_state(),
-        suhina_session::ViewState { detail_open: false, detail_devices: false }
+        suhina_session::ViewState { detail_open: false, detail_devices: false, ..Default::default() }
     );
 }
 
@@ -147,7 +147,7 @@ fn the_window_publishes_its_detail_state_while_the_large_sample_map_hides_the_vi
     assert!(harness.state().detail_open, "the queued window action opened the detail area");
     assert_eq!(
         harness.state().session().unwrap().view_state(),
-        suhina_session::ViewState { detail_open: true, detail_devices: true },
+        suhina_session::ViewState { detail_open: true, detail_devices: true, ..Default::default() },
         "the state reaches controllers without the main view rendering"
     );
     harness.state_mut().queue_action("view.detail");
@@ -155,7 +155,7 @@ fn the_window_publishes_its_detail_state_while_the_large_sample_map_hides_the_vi
     assert!(!harness.state().detail_open);
     assert_eq!(
         harness.state().session().unwrap().view_state(),
-        suhina_session::ViewState { detail_open: false, detail_devices: false }
+        suhina_session::ViewState { detail_open: false, detail_devices: false, ..Default::default() }
     );
 }
 

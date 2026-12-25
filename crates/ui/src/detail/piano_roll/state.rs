@@ -330,6 +330,8 @@ pub struct PianoRollState {
     pub(crate) ruler: RulerState,
     /// How wide the note grid was last drawn, for the zoom keys (Z, Shift+Z).
     pub(super) view_width: f32,
+    /// How long the clip was when it was last drawn, in beats.
+    pub(super) clip_length: f32,
     /// The velocity lane's height dragged by its top edge, kept until Suhina closes; `None`: the
     /// default height (› Layout).
     pub(super) lane_wanted: Option<f32>,
@@ -443,6 +445,7 @@ impl Default for PianoRollState {
             workflow_picked: None,
             ruler: RulerState::default(),
             view_width: 0.0,
+            clip_length: 0.0,
             lane_wanted: None,
             audition: false,
             audition_pending: Vec::new(),
@@ -961,6 +964,18 @@ impl PianoRollState {
         self.selected.clear();
         self.clear_span();
         Some(Action::new("clip.split", params))
+    }
+
+    /// The part of the clip's length in view, from and to, 0 to 1 (more past its end).
+    pub(crate) fn shown_part(&self) -> Option<(f32, f32)> {
+        let whole = self.clip_length * self.beat_width;
+        (whole > 0.0 && self.view_width > 0.0)
+            .then_some((self.scroll.x / whole, (self.scroll.x + self.view_width) / whole))
+    }
+
+    /// Scrolls the view so it starts at `part` (0 to 1) of the clip's length.
+    pub(crate) fn show_from(&mut self, part: f32) {
+        self.scroll.x = (part * self.clip_length * self.beat_width).max(0.0);
     }
 
     /// Zooms and scrolls time so beats `start` to `end` fill the note grid's width (as far as the

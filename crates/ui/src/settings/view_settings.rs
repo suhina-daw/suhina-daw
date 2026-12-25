@@ -9,6 +9,17 @@
 /// (the view clamps it further to the space it has).
 pub const MIXER_HEIGHTS: (u32, u32, u32) = (46, 166, 2000);
 
+/// `db` as the settings keep a level, in tenths of a dB; silence as -160 dB.
+pub fn tenths(db: f64) -> i16 {
+    if db.is_finite() { (db.clamp(-160.0, 100.0) * 10.0).round() as i16 } else { -1600 }
+}
+
+/// The narrowest and the widest a return may be set to, in points.
+pub const RETURN_WIDTHS: (u16, u16) = (crate::kit::theme::RETURN_COLUMN as u16, crate::kit::theme::TRACK_COLUMN as u16);
+
+/// The least and the most the default volume may be, in dB.
+pub const VOLUME_DEFAULT_RANGE: (f64, f64) = (-24.0, 6.0);
+
 /// How Arrangement waveforms and note previews choose their ink, independently of clip names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WaveformColor {
@@ -244,16 +255,39 @@ pub struct ViewSettings {
     pub audio_color_strength: u8,
     /// Track header color strength, as a percentage of its source RGB color.
     pub header_color_strength: u8,
+    /// Show sends in a disclosure panel rather than in the name row.
+    pub send_panel: bool,
     /// The Launcher mixer's height, in points.
     pub mixer_height: u32,
     /// The strips' fader height the divider under their device lists sets, in points; 0 is
     /// automatic.
     pub strip_fader: u32,
+    /// The level a dragged volume stops at and a double-click puts it to, in tenths of a dB.
+    pub volume_default: i16,
+    /// The metronome's level, as it was left, in tenths of a dB.
+    pub metronome_level: i16,
+    /// The FX tracks at the end of the list stay at the views' edge instead of scrolling with the
+    /// others.
+    pub fx_docked: bool,
+    /// How wide the returns are in the Launcher and the mixers, in points; the most is as wide as
+    /// the tracks.
+    pub return_width: u16,
+    /// The Launcher view shows its mixer under the slots.
+    pub launcher_mixer: bool,
+    /// Both views' strips show their Inserts and their Sends, where they are tall enough.
+    pub mixer_inserts: bool,
+    pub mixer_sends: bool,
     /// The mixer strips show their I/O sections (the I/O button over Main's strip).
     pub mixer_io: bool,
     /// The mixer's height from before the I/O button grew it, to go back to when the I/O
     /// sections are hidden again; 0 is none (the button did not change the height).
     pub mixer_io_restore: u32,
+    /// The Arrangement view shows its mixer, the strips under the timeline (View › Show mixer).
+    pub arrangement_mixer: bool,
+    /// The height of that mixer's strips, in points, their headers apart.
+    pub arrangement_mixer_height: u32,
+    /// [`Self::mixer_io_restore`] for that mixer.
+    pub arrangement_mixer_io_restore: u32,
     pub detail_layout: DetailLayout,
     /// A double-click on an empty slot or an empty spot of a lane makes an empty clip of the track's kind.
     pub double_click_clip: bool,
@@ -345,11 +379,13 @@ pub struct ViewSettings {
     /// The browser shows Recent's kinds as chips over its list rather than as items indented
     /// under it in the sidebar (#711).
     pub recent_chips: bool,
-    /// The Arrangement view leaves out the return tracks' rows (its "Hide returns" button).
+    /// The Arrangement view leaves out the return tracks' rows (its "Hide FX tracks" button).
     pub returns_hidden: bool,
+    /// The Arrangement view leaves out the bus tracks' rows (its "Hide buses" button).
+    pub buses_hidden: bool,
     /// A new blank project gets the A and B return tracks (on by default); off, it starts with
     /// none, so no sends show until a return is inserted (#898).
-    pub new_returns: bool,
+    pub new_returns: u8,
     /// A copy of a track whose name is taken reads "Bass (2)" (on by default) or, off, "Bass #2"
     /// (#946).
     pub copy_wrapped: bool,
@@ -399,11 +435,22 @@ impl Default for ViewSettings {
             automation: AutomationAppearance::default(),
             selection: crate::kit::selection::SelectionLook::default(),
             audio_color_strength: 82,
-            header_color_strength: 82,
+            header_color_strength: 10,
+            send_panel: true,
             mixer_height: MIXER_HEIGHTS.1,
             strip_fader: 0,
+            volume_default: 0,
+            metronome_level: -60,
+            fx_docked: true,
+            return_width: RETURN_WIDTHS.1,
+            launcher_mixer: true,
+            mixer_inserts: true,
+            mixer_sends: true,
             mixer_io: false,
             mixer_io_restore: 0,
+            arrangement_mixer: false,
+            arrangement_mixer_height: MIXER_HEIGHTS.1,
+            arrangement_mixer_io_restore: 0,
             detail_layout: DetailLayout::Beside,
             double_click_clip: true,
             automation_click_anywhere: false,
@@ -441,7 +488,8 @@ impl Default for ViewSettings {
             new_clip_track_color: true,
             recent_chips: false,
             returns_hidden: false,
-            new_returns: true,
+            buses_hidden: false,
+            new_returns: 2,
             copy_wrapped: true,
             alt_wheel_one: false,
             folder_drop: FolderDrop::Ask,
@@ -467,12 +515,15 @@ impl ViewSettings {
     /// The lines this module adds to the settings file.
     pub fn to_text(&self) -> String {
         format!(
-            "device_list_scroll = {}\nsession_mixer_height = {}\nsession_strip_fader = {}\nsession_mixer_io = {}\nsession_mixer_io_restore = {}\ndetail_layout = {}\ndouble_click_clip = {}\nmenu_name_field = {}\nnotes_replace = {}\ncovered_notes = {}\ntime_select = {}\nstretch_alt_drag = {}\nrename_selected_clips = {}\nplay_from_selected_clip = {}\nnew_track_color = {}\nnew_clip_color = {}\nbrowser_recent = {}\narrangement_returns = {}\nnew_project_returns = {}\ncopy_names = {}\nalt_wheel = {}\nbrowser_folder_drop = {}\narrangement_toolbar = {}\nclip_drag = {}\nclip_grid = {}\nwaveform_zoom = {}\nautomation_click = {}\nautomation_group = {}\nautomation_top_lane = {}\n",
+            "device_list_scroll = {}\nsession_mixer_height = {}\nsession_strip_fader = {}\nsession_mixer_io = {}\nsession_mixer_io_restore = {}\narrangement_mixer = {}\narrangement_mixer_height = {}\narrangement_mixer_io_restore = {}\ndetail_layout = {}\ndouble_click_clip = {}\nmenu_name_field = {}\nnotes_replace = {}\ncovered_notes = {}\ntime_select = {}\nstretch_alt_drag = {}\nrename_selected_clips = {}\nplay_from_selected_clip = {}\nnew_track_color = {}\nnew_clip_color = {}\nbrowser_recent = {}\narrangement_returns = {}\narrangement_buses = {}\nnew_project_returns = {}\ncopy_names = {}\nalt_wheel = {}\nbrowser_folder_drop = {}\narrangement_toolbar = {}\nclip_drag = {}\nclip_grid = {}\nwaveform_zoom = {}\nautomation_click = {}\nautomation_group = {}\nautomation_top_lane = {}\n",
             if self.device_list_vertical { "vertical" } else { "horizontal" },
             self.mixer_height,
             self.strip_fader,
             if self.mixer_io { "on" } else { "off" },
             self.mixer_io_restore,
+            if self.arrangement_mixer { "shown" } else { "hidden" },
+            self.arrangement_mixer_height,
+            self.arrangement_mixer_io_restore,
             self.detail_layout.param(),
             if self.double_click_clip { "on" } else { "off" },
             if self.menu_name_field { "on" } else { "off" },
@@ -486,7 +537,13 @@ impl ViewSettings {
             if self.new_clip_track_color { "track" } else { "theme" },
             if self.recent_chips { "chips" } else { "indented" },
             if self.returns_hidden { "hidden" } else { "shown" },
-            if self.new_returns { "two" } else { "none" },
+            if self.buses_hidden { "hidden" } else { "shown" },
+            match self.new_returns {
+                0 => "none",
+                2 => "two",
+                4 => "four",
+                _ => "six",
+            },
             self.copy_suffix(),
             if self.alt_wheel_one { "pointer" } else { "all" },
             self.folder_drop.param(),
@@ -509,6 +566,14 @@ audio_editor_marker_line_drag = {}
 waveform_custom_color = {}
 audio_clip_color_strength = {}
 track_header_color_strength = {}
+arrangement_sends = {}
+default_volume = {:.1}
+metronome_level = {:.1}
+fx_tracks_at_end = {}
+return_width = {}
+launcher_mixer = {}
+mixer_inserts = {}
+mixer_sends = {}
 ",
                 self.waveform.mode.name(),
                 if self.audio_editor_theme_waveform { "theme" } else { "track" },
@@ -516,6 +581,14 @@ track_header_color_strength = {}
                 crate::kit::theme::hex(self.waveform.custom),
                 self.audio_color_strength,
                 self.header_color_strength,
+                if self.send_panel { "panel" } else { "inline" },
+                f64::from(self.volume_default) / 10.0,
+                f64::from(self.metronome_level) / 10.0,
+                if self.fx_docked { "fixed" } else { "scroll" },
+                self.return_width,
+                if self.launcher_mixer { "shown" } else { "hidden" },
+                if self.mixer_inserts { "on" } else { "off" },
+                if self.mixer_sends { "on" } else { "off" },
             )
             + &format!(
                 "automation_color = {}
@@ -656,6 +729,25 @@ selection_custom_color = {}
                 Ok(height) => self.mixer_height = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
                 Err(_) => return false,
             },
+            ("fx_tracks_at_end", "fixed" | "scroll") => self.fx_docked = value == "fixed",
+            ("return_width", width) => match width.parse::<u16>() {
+                Ok(width) => self.return_width = width.clamp(RETURN_WIDTHS.0, RETURN_WIDTHS.1),
+                Err(_) => return false,
+            },
+            ("launcher_mixer", "shown" | "hidden") => self.launcher_mixer = value == "shown",
+            ("mixer_inserts", "on" | "off") => self.mixer_inserts = value == "on",
+            ("mixer_sends", "on" | "off") => self.mixer_sends = value == "on",
+            ("metronome_level", db) => match db.parse::<f64>() {
+                Ok(db) if db.is_finite() => self.metronome_level = tenths(db.clamp(-160.0, 6.0)),
+                _ => return false,
+            },
+            ("default_volume", db) => match db.parse::<f64>() {
+                Ok(db) if db.is_finite() => {
+                    let (low, high) = VOLUME_DEFAULT_RANGE;
+                    self.volume_default = (db.clamp(low, high) * 10.0).round() as i16;
+                }
+                _ => return false,
+            },
             ("session_strip_fader", fader) => match fader.parse::<u32>() {
                 Ok(fader) => self.strip_fader = fader.min(MIXER_HEIGHTS.2),
                 Err(_) => return false,
@@ -664,6 +756,18 @@ selection_custom_color = {}
             ("session_mixer_io_restore", height) => match height.parse::<u32>() {
                 Ok(0) => self.mixer_io_restore = 0,
                 Ok(height) => self.mixer_io_restore = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
+                Err(_) => return false,
+            },
+            ("arrangement_mixer", "shown" | "hidden") => self.arrangement_mixer = value == "shown",
+            ("arrangement_mixer_height", height) => match height.parse::<u32>() {
+                Ok(height) => self.arrangement_mixer_height = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
+                Err(_) => return false,
+            },
+            ("arrangement_mixer_io_restore", height) => match height.parse::<u32>() {
+                Ok(0) => self.arrangement_mixer_io_restore = 0,
+                Ok(height) => {
+                    self.arrangement_mixer_io_restore = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2);
+                }
                 Err(_) => return false,
             },
             ("detail_layout", "beside") => self.detail_layout = DetailLayout::Beside,
@@ -703,7 +807,12 @@ selection_custom_color = {}
             ("new_clip_color", "track" | "theme") => self.new_clip_track_color = value == "track",
             ("browser_recent", "chips" | "indented") => self.recent_chips = value == "chips",
             ("arrangement_returns", "hidden" | "shown") => self.returns_hidden = value == "hidden",
-            ("new_project_returns", "two" | "none") => self.new_returns = value == "two",
+            ("arrangement_buses", "hidden" | "shown") => self.buses_hidden = value == "hidden",
+            ("arrangement_sends", "panel" | "inline") => self.send_panel = value == "panel",
+            ("new_project_returns", "none") => self.new_returns = 0,
+            ("new_project_returns", "two") => self.new_returns = 2,
+            ("new_project_returns", "four") => self.new_returns = 4,
+            ("new_project_returns", "six") => self.new_returns = 6,
             ("copy_names", "wrapped" | "hash") => self.copy_wrapped = value == "wrapped",
             ("empty_group_processing", "ask" | "remove") => self.remove_group_processing = value == "remove",
             ("alt_wheel", "pointer" | "all") => self.alt_wheel_one = value == "pointer",

@@ -2172,13 +2172,16 @@ fn color(rgb: Rgb) -> Color32 {
     Color32::from_rgb(rgb.0, rgb.1, rgb.2)
 }
 
-/// The small envelope button in a track header that shows and hides its lanes.
+/// The small envelope button in a track header that shows and hides its lanes. `under` is the
+/// header's own fill, which the icon stands on where the button has none.
+#[allow(clippy::too_many_arguments)]
 pub fn header_button(
     ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
     track: TrackId,
     name: &str,
+    under: Color32,
     state: &mut LanesState,
     params: &Params,
 ) {
@@ -2199,6 +2202,13 @@ pub fn header_button(
     );
     let (fill, ink) = toggle.at(lit);
     widgets::toggle_face(painter, rect, &el, &response, fill, toggle.image(lit));
+    // A header may be of any color, so an icon with no box of its own takes its ink from it.
+    let ink = if fill.a() < 128 {
+        let hover = widgets::hover(ui, &response);
+        crate::kit::motion::mix(under, crate::kit::theme::text_on(under), 0.75 + 0.25 * hover)
+    } else {
+        ink
+    };
     if crate::kit::skin::paint_as(
         &el,
         painter,
@@ -2209,15 +2219,22 @@ pub fn header_button(
     ) {
         return;
     }
-    // A small envelope: up, along, down.
-    let glyph = rect.shrink2(Vec2::new(4.0, 4.0));
-    let line = vec![
-        glyph.left_bottom(),
-        Pos2::new(glyph.left() + glyph.width() * 0.35, glyph.top()),
-        Pos2::new(glyph.left() + glyph.width() * 0.65, glyph.top()),
-        glyph.right_bottom(),
-    ];
-    painter.add(Shape::line(line, Stroke::new(1.0, ink)));
+    // Two breakpoints and the curve between them, as the lanes draw them, in a box of 26 by 16.
+    let scale = (rect.width() / 26.0).min(rect.height() / 16.0);
+    let point = |x: f32, y: f32| rect.center() + Vec2::new(x - 13.0, y - 8.0) * scale;
+    // As points of their own: egui draws so small a circle or curve with few enough to show corners.
+    let curve = egui::epaint::CubicBezierShape::from_points_stroke(
+        [point(7.6, 11.6), point(11.4, 11.6), point(14.6, 4.4), point(18.4, 4.4)],
+        false,
+        Color32::TRANSPARENT,
+        Stroke::NONE,
+    );
+    let line = (0..=16).map(|step| curve.sample(step as f32 / 16.0)).collect();
+    painter.add(Shape::line(line, Stroke::new(1.5 * scale, ink)));
+    for node in [point(6.0, 11.6), point(20.0, 4.4)] {
+        let ring = (0..24).map(|step| node + Vec2::angled(std::f32::consts::TAU * step as f32 / 24.0) * 1.9 * scale);
+        painter.add(Shape::closed_line(ring.collect(), Stroke::new(1.3 * scale, ink)));
+    }
 }
 
 /// What one track's lanes need from the view.

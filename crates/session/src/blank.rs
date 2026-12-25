@@ -1,8 +1,8 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The project a new blank project starts as: two note tracks, two audio tracks, two returns (or
-//! none, Settings › Arrangement › Returns in new projects), the main channel and eight empty
+//! The project a new blank project starts as: two note tracks, two audio tracks, two FX tracks (or
+//! as many as Settings › Arrangement › FX in new projects says), the main channel and eight empty
 //! scenes, so there is somewhere to put clips and devices before tracks can be added.
 
 use suhina_model::{
@@ -13,16 +13,23 @@ use suhina_model::{
 /// Scenes a blank project has.
 const SCENES: usize = 8;
 
-/// A blank project with the A and B return tracks.
+/// A blank project with the FX tracks A and B.
 pub fn blank_project() -> Project {
-    blank_project_with(true)
+    blank_project_with(2)
 }
 
-/// A blank project, with the A and B return tracks when `returns`, or with none (#898).
-pub fn blank_project_with(returns: bool) -> Project {
+/// The most FX tracks a new blank project starts with.
+pub const MAX_BLANK_FX: usize = 6;
+
+/// A blank project with `fx` FX tracks, A, B and so on (#898), at most `MAX_BLANK_FX`.
+pub fn blank_project_with(fx: usize) -> Project {
     let main = ChannelId(100);
-    let all_returns = [(ChannelId(90), "A Return"), (ChannelId(91), "B Return")];
-    let returns = if returns { &all_returns[..] } else { &[] };
+    let returns: Vec<(ChannelId, String)> = (90..)
+        .map(ChannelId)
+        .zip('A'..)
+        .map(|(id, letter)| (id, format!("{letter} FX")))
+        .take(fx.min(MAX_BLANK_FX))
+        .collect();
     let tracks = [("# MIDI", true), ("# MIDI", true), ("# Audio", false), ("# Audio", false)];
     let channel = |id: ChannelId, name: &str, role: ChannelRole, output: Option<ChannelId>| Channel {
         id,
@@ -48,6 +55,7 @@ pub fn blank_project_with(returns: bool) -> Project {
             folder: false,
             crossfade_assign: Default::default(),
             frozen: false,
+            bus: false,
             id: TrackId(id),
             name: name.into(),
             color: None,
@@ -63,14 +71,15 @@ pub fn blank_project_with(returns: bool) -> Project {
         lanes.push(ArrangementLane { name: name.into(), track: Some(TrackId(id)), ..ArrangementLane::default() });
         columns.push(LauncherColumn { track: TrackId(id), slots: vec![Slot { clip: None, has_stop: true }; SCENES] });
     }
-    for (offset, &(id, name)) in returns.iter().enumerate() {
+    for (offset, (id, name)) in returns.into_iter().enumerate() {
         let track = TrackId(10 + offset as u32);
         project.tracks.push(Track {
             folder: false,
             crossfade_assign: Default::default(),
             frozen: false,
+            bus: false,
             id: track,
-            name: name.into(),
+            name: name.clone(),
             color: None,
             content: ContentKinds::default(),
             channel: Some(id),
@@ -80,7 +89,7 @@ pub fn blank_project_with(returns: bool) -> Project {
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });
-        project.channels.push(channel(id, name, ChannelRole::Effect, Some(main)));
+        project.channels.push(channel(id, &name, ChannelRole::Effect, Some(main)));
     }
     project.channels.push(channel(main, "Main", ChannelRole::Master, None));
     project.arrangement = Arrangement { lanes, markers: Default::default(), takes: Vec::new() };
@@ -171,8 +180,20 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_project_has_as_many_fx_tracks_as_asked() {
+        for (asked, last) in [(2, "B FX"), (4, "D FX"), (6, "F FX"), (99, "F FX")] {
+            let project = blank_project_with(asked);
+            let fx: Vec<&str> =
+                project.channels.iter().filter(|c| c.role == ChannelRole::Effect).map(|c| c.name.as_str()).collect();
+            assert_eq!((fx.len(), fx.first(), fx.last()), (asked.min(MAX_BLANK_FX), Some(&"A FX"), Some(&last)));
+            assert_eq!(project.validate(), Ok(()));
+            assert!(project.channels.iter().all(|c| c.sends.is_empty()), "no track sends to one yet");
+        }
+    }
+
+    #[test]
     fn a_blank_project_without_returns_has_none() {
-        let project = blank_project_with(false);
+        let project = blank_project_with(0);
         assert_eq!(project.validate(), Ok(()));
         assert_eq!(project.tracks.len(), 4);
         assert!(project.channels.iter().all(|c| c.role != ChannelRole::Effect));

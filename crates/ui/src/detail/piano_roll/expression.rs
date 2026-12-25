@@ -991,14 +991,17 @@ pub(super) fn band_width(layout: &Layout) -> f32 {
 }
 
 /// The middle line of `note`'s band while pitch bends are drawn as bent notes and its curve is
-/// `curve`; empty when they are not. A note without a pitch curve is a band too, straight along
-/// the middle of its row, so every note is drawn at one thickness while bends are drawn as bent
-/// notes, bent or not.
+/// `curve`; empty when they are not. With MPE on, a note without a pitch curve is a band too,
+/// straight along the middle of its row, so the notes being shaped are all of one thickness; with
+/// it off such a note fills its row, as notes do.
 pub(super) fn band_line(layout: &Layout, note: &Note, curve: &[ExpressionPoint]) -> Vec<Pos2> {
     if !layout.bent {
         return Vec::new();
     }
     if curve.is_empty() && !has_curve(note, ExpressionKind::Pitch) {
+        if !layout.straight_bands {
+            return Vec::new();
+        }
         let rect = layout.note_rect(note);
         return vec![rect.left_center(), rect.right_center()];
     }

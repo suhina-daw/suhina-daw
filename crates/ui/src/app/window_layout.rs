@@ -53,6 +53,11 @@ impl App {
             input.set(Region::Browser, [Some(self.browser_width_in(size.x) * self.browser_part.clamp(0.0, 1.0)), None]);
         }
         input.set(Region::Main, [None, None]);
+        if self.mixer_wanted(has_project) {
+            let (size, room) = self.mixer_size();
+            input.set(Region::Mixer, height(size));
+            input.mixer_room = Some(room);
+        }
         if has_project {
             // Closed, the detail area keeps its place with no size, for its splitter in the gap.
             let open = self.detail_open;

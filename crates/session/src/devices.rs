@@ -2041,6 +2041,73 @@ pub(crate) fn move_to_track(session: &mut Session, params: &Value) -> Result<Val
     Ok(json!({ "track": to.0, "device": position, "copied": copy, "replaced": replaced.map(|(_, name)| name) }))
 }
 
+/// `device.moveMany {track, devices, toTrack?, copy?, to?}`: several devices dragged together, in
+/// their order, as one undo step: to another track, each as `device.moveToTrack` takes it, or
+/// before the position `to` on their own.
+pub(crate) fn move_many(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let args = Args::new(params);
+    let mut paths = device_list(&device_channel_read(session, params)?.devices, params)?;
+    paths.reverse();
+    let to = args.value("to").filter(|v| !v.is_null());
+    let Some(to_track) = args.value("toTrack").filter(|v| !v.is_null()) else {
+        let to = to.and_then(Value::as_u64).ok_or("give toTrack, or to as a position on the track")? as usize;
+        let mut indexes = Vec::with_capacity(paths.len());
+        for path in &paths {
+            let [index] = path.as_slice() else {
+                return Err("only devices on the track itself move along its chain together".into());
+            };
+            indexes.push(*index);
+        }
+        return crate::device_groups::edit_chain(session, params, |devices| {
+            if to > devices.len() {
+                return Err("to is past the end of the track's chain".into());
+            }
+            let first = to - indexes.iter().filter(|index| **index < to).count();
+            let mut moved = Vec::with_capacity(indexes.len());
+            for index in indexes.iter().rev() {
+                moved.push(devices.remove(*index));
+            }
+            let count = moved.len();
+            devices.splice(first..first, moved.into_iter().rev());
+            Ok(json!({ "devices": (first..first + count).collect::<Vec<_>>() }))
+        });
+    };
+    if to.is_some() {
+        return Err("give toTrack or to, not both".into());
+    }
+    let copy = args.value("copy").cloned().unwrap_or(Value::Bool(false));
+    let copies = copy.as_bool().ok_or("copy must be true or false")?;
+    let track = args.value("track").cloned().unwrap_or_default();
+    let to = crate::commands::track_or_main_at(&session.project, params, "toTrack")?;
+    let there = session.project.channel_of_track(to).map_or(0, |c| c.devices.len());
+    let had_instrument = instrument_in(session, &json!({ "track": to_track }))?.is_some();
+    let mut replaced = Value::Null;
+    for (done, path) in paths.iter().enumerate() {
+        // What has left the lists before this one moved it up.
+        let mut now = path.clone();
+        for gone in paths.iter().take(if copies { 0 } else { done }) {
+            if let Some((index, parent)) = gone.split_last()
+                && path.starts_with(parent)
+                && path.get(parent.len()).is_some_and(|step| step > index)
+                && let Some(step) = now.get_mut(parent.len())
+            {
+                *step -= 1;
+            }
+        }
+        let one = json!({ "track": track, "device": path_value(&now), "toTrack": to_track, "copy": copies });
+        let out = move_to_track(session, &one)?;
+        if let Some(name) = out.get("replaced").filter(|name| !name.is_null()) {
+            replaced = name.clone();
+        }
+    }
+    // One instrument may take the place of the track's own; a second would throw away the first.
+    let left = there + paths.len() - usize::from(had_instrument && !replaced.is_null());
+    if session.project.channel_of_track(to).map_or(0, |c| c.devices.len()) != left {
+        return Err("a track holds one instrument; move them to tracks of their own".into());
+    }
+    Ok(json!({ "track": to.0, "count": paths.len(), "copied": copies, "replaced": replaced }))
+}
+
 /// `device.paste {track, position?}`: puts the copied devices into a track's chain at
 /// `position` (the end when left out), in the order they were copied, as one undo step.
 pub(crate) fn paste(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

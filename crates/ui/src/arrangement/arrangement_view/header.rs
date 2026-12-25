@@ -5,13 +5,15 @@
 
 use super::*;
 
-/// The output dropdown: "→ Main" or a group; picking one runs `track.setOutput`.
+/// The output dropdown: "→ Main", a group or a bus; picking one runs `track.setOutput`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn routing(
     ui: &mut Ui,
     painter: &egui::Painter,
     rect: Rect,
     lane: &Lane,
-    groups: &[(TrackId, String)],
+    targets: &[crate::interaction::outputs::OutputTarget],
+    selection: &[TrackId],
     background: Color32,
     actions: &mut Vec<Action>,
 ) {
@@ -26,7 +28,6 @@ pub(super) fn routing(
         theme::text_on(background),
     );
     let field = Rect::from_min_max(Pos2::new(label.right(), rect.top()), rect.max);
-    let mut picked = None;
     let response = widgets::button_area(
         ui,
         field,
@@ -35,18 +36,15 @@ pub(super) fn routing(
     );
     widgets::subtle_dropdown(ui, painter, field, &response, current, background);
     egui::Popup::menu(&response).show(|ui| {
-        if crate::kit::menu::item(ui, "Main", lane.output_name.is_none()).clicked() && lane.output_name.is_some() {
-            picked = Some(serde_json::Value::from("main"));
-        }
-        for (group, name) in groups.iter().filter(|(g, _)| *g != lane.track) {
-            if crate::kit::menu::item(ui, name, lane.output == Some(*group)).clicked() && lane.output != Some(*group) {
-                picked = Some(serde_json::Value::from(group.0));
-            }
-        }
+        let of = crate::interaction::outputs::OutputOf {
+            track: lane.track,
+            name: &lane.name,
+            output: lane.output,
+            main: lane.output_name.is_none(),
+            selection,
+        };
+        crate::interaction::outputs::output_list(ui, &of, targets, actions);
     });
-    if let Some(to) = picked {
-        actions.push(Action::new("track.setOutput", json!({ "track": lane.track.0, "to": to })));
-    }
 }
 
 /// The MIDI input dropdown (ADR 0017): "MIDI" and what the track hears while armed; its menu
@@ -282,8 +280,12 @@ pub(super) fn track_header(
             armable: lane.armable,
             notes: lane.plays_notes,
             takes: has_takes,
-            sends: lane.sends.len(),
-            hidden: state.header_buttons.into(),
+            sends: if state.send_panel { 0 } else { lane.sends.len() },
+            hidden: if lane.kind == ColumnKind::Return && rect.height() < 30.0 {
+                super::header_layout::Hidden { arm: true, monitor: true, ..state.header_buttons.into() }
+            } else {
+                state.header_buttons.into()
+            },
         },
     );
     // A presentation folder (an imported playlist group) has no mixer channel: no meter, track
@@ -314,7 +316,9 @@ pub(super) fn track_header(
             name: &lane.name,
             color: lane.color,
             is_group: lane.kind == ColumnKind::Group,
-            is_return: lane.kind == ColumnKind::Return,
+            folder: lane.folder,
+            sends: (lane.kind != ColumnKind::Return && !lane.folder)
+                .then_some((lane.sends.as_slice(), timeline.send_targets.as_slice())),
             selection: &selection,
             into: &into,
             out: nesting::out_of_group(nest.places, lane.track),
@@ -407,16 +411,14 @@ pub(super) fn track_header(
     work_trace.mark("background");
     // The groups' bands down the indent, at the scale the layout gave them.
     if let Some(indent) = parts.indent {
-        let mut edge = if state.headers_left { indent.right() } else { indent.left() };
+        let mut edge = indent.left();
         for (level, color) in ancestors.iter().rev().enumerate() {
             let width = super::header_layout::nesting_band_width(level) * parts.indent_scale;
-            let band_left = if state.headers_left { edge - width } else { edge };
-            let strip = Rect::from_min_size(Pos2::new(band_left, indent.top()), Vec2::new(width, indent.height()));
+            let strip = Rect::from_min_size(Pos2::new(edge, indent.top()), Vec2::new(width, indent.height()));
             if strip.intersects(clip) {
                 painter.rect_filled(strip.intersect(clip), 0.0, rgb(*color));
             }
-            let step = width + 2.0 * parts.indent_scale;
-            edge += if state.headers_left { -step } else { step };
+            edge += width + 2.0 * parts.indent_scale;
         }
     }
     // The track's own band follows its ancestors and opens its color palette.
@@ -430,7 +432,7 @@ pub(super) fn track_header(
             &painter.with_clip_rect(painter.clip_rect().intersect(clip)),
             at,
             &lane.name,
-            meter::Source::Track(lane.track),
+            (meter::Source::Track(lane.track), "arrangement"),
             &level,
             actions,
         );
@@ -508,6 +510,7 @@ pub(super) fn track_header(
             lanes_button,
             lane.track,
             &lane.name,
+            header_fill,
             &mut state.automation,
             &timeline.automation,
         );
@@ -543,6 +546,32 @@ pub(super) fn track_header(
     }
     let name_visible = parts.name.is_some();
     let mut name = parts.name.unwrap_or(Rect::NOTHING);
+    // A compact return still has a pan field when its volume can spare the width.
+    if lane.kind == ColumnKind::Return
+        && parts.pan.is_none()
+        && let Some(volume) = &mut parts.volume
+        && volume.width() >= 60.0
+    {
+        let mut pan = *volume;
+        pan.min.x = pan.right() - 28.0;
+        let extra = (74.0 - volume.width()).max(0.0).min((name.width() - 72.0).max(0.0));
+        name.max.x -= extra;
+        volume.min.x -= extra;
+        volume.max.x = pan.left() - 3.0;
+        parts.pan = Some(pan);
+    }
+    super::send_drawer::show(
+        ui,
+        painter,
+        lane_rect,
+        lanes_area,
+        &mut name,
+        lane,
+        timeline,
+        state,
+        header_fill,
+        actions,
+    );
     let name_style = crate::kit::element::TRACK_NAME.id(&format!("track-{}", lane.track.0)).enter();
     if name_visible {
         crate::kit::skin::paint_in_view(
@@ -582,6 +611,12 @@ pub(super) fn track_header(
     let name_size = parts.name_size;
     let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(lane.track.0)));
     if name_visible && !crate::app::renaming(ui.ctx(), name_key) {
+        if name.intersects(clip)
+            && widgets::pointer_over(ui, name.intersect(clip)).is_some()
+            && widgets::fitted(painter, &lane.name, theme::ui_font(name_size), name_color, name.width()).elided
+        {
+            ui.interact(name.intersect(clip), id.with("name-tip"), Sense::hover()).on_hover_text(&lane.name);
+        }
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &lane.name, theme::ui_font(name_size), name_color);
     }
     work_trace.mark("layout and name");
@@ -634,7 +669,10 @@ pub(super) fn track_header(
         widgets::toggle_surface(painter, toggle, &el, &response, fill, lit.toggle.image(lit.lit), 0.0);
         let state = crate::kit::skin::State::response(&response, !lane.mute);
         if !crate::kit::skin::paint_as(&el, painter, toggle, "track-on", state, text) {
-            widgets::track_number_text(painter, toggle, &number, text, lane.mute);
+            // As in the mixer: a soloed track is heard whatever its own mute.
+            let silent = lane.mute && !lane.solo;
+            let room = if silent { widgets::mute_mark(painter, toggle) } else { toggle };
+            widgets::track_number_text(painter, room, &number, (fill, text), rgb(lane.color), lane.mute);
         }
     }
 
@@ -759,7 +797,7 @@ pub(super) fn track_header(
         ui.ctx().data_mut(|d| d.insert_temp(offset_id, offset));
         for (index, send) in lane.sends.iter().skip(offset).take(shown_sends).enumerate() {
             if let Some(knob) = parts.sends.get(index).copied().flatten() {
-                send_knob(ui, painter, knob, clip, lane, send, id, state, header_fill, actions);
+                send_knob(ui, painter, knob, clip, lane, send, None, id, state, header_fill, actions);
             }
         }
     }
@@ -767,13 +805,7 @@ pub(super) fn track_header(
     // Taller still: where the track's audio goes, and under it, on a track that plays notes,
     // which controllers it hears when armed. A presentation folder is no place to send audio.
     if let Some(line) = parts.output.filter(|line| line.intersects(clip)) {
-        let outputs: Vec<_> = nest
-            .groups
-            .iter()
-            .filter(|(id, _)| timeline.lanes.iter().any(|l| l.track == *id && !l.folder))
-            .cloned()
-            .collect();
-        routing(ui, painter, line, lane, &outputs, header_fill, actions);
+        routing(ui, painter, line, lane, &timeline.output_targets, &selection, header_fill, actions);
     }
     if let Some(input) = parts.input.filter(|input| input.intersects(clip)) {
         if lane.plays_notes {
@@ -787,9 +819,9 @@ pub(super) fn track_header(
     }
 
     work_trace.mark("controls and routing");
-    // The bottom edge resizes the lane; a return's top edge, as the fixed rows sit along the
+    // The bottom edge resizes the lane; a fixed row's top edge, as those sit along the
     // bottom and grow upward.
-    let upward = lane.kind == ColumnKind::Return;
+    let upward = lane.docked;
     let rect = lane_rect;
     let edge = if upward {
         Rect::from_min_max(Pos2::new(rect.left(), rect.top() - 1.0), Pos2::new(rect.right(), rect.top() + 3.0))

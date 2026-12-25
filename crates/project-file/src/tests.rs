@@ -1869,7 +1869,55 @@ fn every_feature() -> Project {
     // The channel's second device is its VST3 "Verb", not the device group on channel 1.
     project.channels[1].devices[1].hidden_params = vec![2, 94];
     project.channels[1].devices[1].knob_params = vec![3];
+    // Version 30: a bus, and tracks in the order they are in.
+    let bus = TrackId(project.tracks.iter().map(|t| t.id.0).max().unwrap_or(0) + 1);
+    let channel = ChannelId(project.channels.iter().map(|c| c.id.0).max().unwrap_or(0) + 1);
+    project.channels.push(Channel { role: ChannelRole::Submix, ..Channel::new(channel, "Bus") });
+    project.tracks.push(Track { channel: Some(channel), bus: true, ..Track::new(bus, "Bus") });
+    project.returns_last();
     project
+}
+
+/// `project`, an [`every_feature`], as a file before version 30 holds it: buses came with that
+/// version (docs/spec/buses.md), and with them the order of the tracks, which older files hold as
+/// they were made.
+fn without_buses(project: &mut Project) {
+    let bus = project.tracks.iter().find(|t| t.bus).and_then(|t| t.channel);
+    project.channels.retain(|c| Some(c.id) != bus);
+    project.tracks.retain(|t| !t.bus);
+    project.tracks.sort_by_key(|t| t.id.0);
+}
+
+/// A bus is refused when it is not one: without a channel or on another kind, with a track
+/// inside it, or with a clip (docs/spec/buses.md › In the project file).
+#[test]
+fn a_damaged_bus_refuses_the_file() {
+    let read = |bus: &str, more_tracks: &str, more: &str| {
+        from_json(&format!(
+            r#"{{ "format": "suhina", "version": 30, "project": {{
+                "channels": [ {{ "id": 1, "role": "submix" }}, {{ "id": 2, "role": "regular" }}, {{ "id": 3, "role": "submix" }} ],
+                "tracks": [ {{ "id": 1, "name": "Bus", "bus": true{bus} }}, {{ "id": 3, "name": "Group", "channel": 3 }}{more_tracks} ]{more} }} }}"#
+        ))
+    };
+    assert!(read(r#", "channel": 1, "parent": 3"#, "", "").is_ok(), "in a group is fine");
+    let fine = read(r#", "channel": 1"#, "", "").expect("a bus on a submix channel");
+    // Where the file has it.
+    assert_eq!(fine.tracks.iter().map(|t| (t.id.0, t.bus)).collect::<Vec<_>>(), [(1, true), (3, false)]);
+    let clip = r#", "contents": [ { "id": 1, "length": 4 } ],
+        "arrangement": { "lanes": [ { "id": 1, "track": 1, "clips": [ { "id": 2, "content": 1, "start": 0, "length": 4 } ] } ] }"#;
+    for (why, file) in [
+        ("no channel", read("", "", "")),
+        ("a regular channel", read(r#", "channel": 2"#, "", "")),
+        (
+            "a track inside",
+            read(r#", "channel": 1"#, r#", { "id": 2, "name": "Bass", "channel": 2, "parent": 1 }"#, ""),
+        ),
+        ("a clip", read(r#", "channel": 1"#, "", clip)),
+    ] {
+        let error = file.expect_err(why).to_string();
+        assert!(error.contains("is a bus"), "{why}: {error}");
+    }
+    assert!(read(r#", "channel": 1, "bus": 1"#, "", "").is_err(), "bus is true or false");
 }
 
 /// All three curves, for a note one beat long.
@@ -2045,6 +2093,11 @@ fn a_file_of_every_version_reads() {
                 device.hidden_params.clear();
                 device.knob_params.clear();
             }
+        }
+        if version < 30 {
+            without_buses(&mut expected);
+            // Read with its FX tracks after every other track, where the views showed them.
+            expected.returns_last();
         }
         // Devices get their ids in document order when a file before version 6 is read.
         assert_eq!(from_json(&text).map(renumbered), Ok(renumbered(expected)), "version {version}");
@@ -2607,6 +2660,7 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
+    without_buses(&mut project);
     // A drum kit needs version 27; version 24 could not hold one.
     for channel in &mut project.channels {
         channel.devices.retain(|d| d.name != "Kit");

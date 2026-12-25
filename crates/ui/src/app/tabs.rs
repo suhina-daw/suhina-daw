@@ -37,6 +37,7 @@ impl App {
     pub(super) fn restore(&mut self, id: ProjectId, stash: Stash) {
         let (headers_left, header_width) = (self.arrangement.headers_left, self.arrangement.header_width);
         let returns_hidden = self.arrangement.returns_hidden;
+        let buses_hidden = self.arrangement.buses_hidden;
         let waveform_zoom = self.arrangement.waveform_zoom;
         self.view = stash.view;
         let first_shown = stash.arrangement.is_none();
@@ -49,6 +50,7 @@ impl App {
         }
         self.arrangement.headers_left = headers_left;
         self.arrangement.returns_hidden = returns_hidden;
+        self.arrangement.buses_hidden = buses_hidden;
         self.arrangement.waveform_zoom = waveform_zoom;
         self.arrangement.waveform_appearance = self.settings.view.waveform;
         self.arrangement.audio_color_strength = self.settings.view.audio_color_strength;

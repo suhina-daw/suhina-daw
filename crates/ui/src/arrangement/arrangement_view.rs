@@ -26,7 +26,7 @@ use crate::kit::meter::{self, Meters};
 use crate::kit::theme::{self, PAD, ROW};
 use crate::kit::time_axis::{ARRANGEMENT_BEAT_WIDTHS, clamp_beat_width};
 use crate::kit::waveform;
-use crate::kit::widgets::{self, Action, Drag, VOLUME_RANGE, volume_position};
+use crate::kit::widgets::{self, Action, Drag, volume_position};
 use crate::kit::{menu, motion};
 
 mod clip;
@@ -35,6 +35,7 @@ mod header;
 mod header_layout;
 mod lane_menu;
 mod markers_loop;
+mod send_drawer;
 mod state;
 mod tools;
 mod value_controls;
@@ -355,8 +356,8 @@ fn drawn_lanes(lanes: &[Lane], folds: &Folds) -> Vec<DrawnLane> {
     // The lanes the last one is inside, innermost last: their depth, and whether they are folded.
     let mut open: Vec<(usize, bool)> = Vec::new();
     for (index, lane) in lanes.iter().enumerate() {
-        // A return track is a fixed row along the bottom, not a lane in the list.
-        if lane.kind == ColumnKind::Return {
+        // An FX track at the end is a fixed row along the bottom, not a lane in the list.
+        if lane.docked {
             continue;
         }
         while open.last().is_some_and(|(depth, _)| lane.depth <= *depth) {
@@ -567,28 +568,30 @@ fn show_lanes(
         Rect::from_min_size(Pos2::new(time.left(), ruler.bottom() + 1.0), Vec2::new(time.width(), loop_row_height()));
     let marker_row =
         Rect::from_min_size(Pos2::new(time.left(), loop_row.bottom() + 1.0), Vec2::new(time.width(), MARKER_ROW));
-    // Return tracks and the main track are fixed rows along the bottom.
+    // The FX tracks at the end and the main track are fixed rows along the bottom.
     let has_returns = timeline.lanes.iter().any(|l| l.kind == ColumnKind::Return);
-    let returns: Vec<&Lane> = timeline
-        .lanes
-        .iter()
-        .filter(|l| l.kind == ColumnKind::Return && focus.is_none() && !state.returns_hidden)
-        .collect();
+    let returns: Vec<&Lane> =
+        timeline.lanes.iter().filter(|l| l.docked && focus.is_none() && !state.returns_hidden).collect();
     let main_volume_db = timeline.main_volume_db.filter(|_| focus.is_none());
     // The tracks in their groups, and those a folded group hides.
-    let places: Vec<Place> = timeline.lanes.iter().filter(|l| l.kind != ColumnKind::Return).map(Lane::place).collect();
+    let places: Vec<Place> = timeline.lanes.iter().map(Lane::place).collect();
     // The lanes the view draws: a folded group stands in for one of its tracks and hides the
     // rest; with the piano roll pulled to the top, the focused track alone.
     let drawn: Vec<DrawnLane> = match focus {
-        None => drawn_lanes(&timeline.lanes, &state.folds),
+        None => {
+            let mut drawn = drawn_lanes(&timeline.lanes, &state.folds);
+            drawn.retain(|d| timeline.lanes.get(d.lane).is_none_or(|l| !state.hides(l)));
+            drawn
+        }
         Some(f) => timeline
             .lanes
             .iter()
-            .position(|l| l.track == f && l.kind != ColumnKind::Return)
+            .position(|l| l.track == f && !l.docked)
             .map(|lane| DrawnLane { lane, clips: lane, children: inside_lanes(&timeline.lanes, lane), folded: false })
             .into_iter()
             .collect(),
     };
+    state.send_drawer.prepare(timeline, state.send_panel);
     // Each return its own height (a row by default, its bottom edge dragged to change it), the
     // main track a row.
     let fixed_height =
@@ -611,8 +614,7 @@ fn show_lanes(
     state.viewport_width = time.width();
     let whole = (timeline.end + TAIL_BARS * bar_beats).max(1.0);
     state.fit_beat_width = (time.width() / whole as f32).max(0.001);
-    state.return_tracks =
-        timeline.lanes.iter().filter(|lane| lane.kind == ColumnKind::Return).map(|lane| lane.track).collect();
+    state.return_tracks = timeline.lanes.iter().filter(|lane| lane.docked).map(|lane| lane.track).collect();
 
     let ruler_response = ui.interact(ruler, Id::unique("arrangement-ruler"), Sense::click_and_drag());
     // Lock the axis once, before laying out the grid and clips. A sideways drag keeps
@@ -1274,27 +1276,39 @@ fn show_lanes(
             widgets::text_in(&painter, value, Align2::RIGHT_CENTER, &format!("{percent} %"), mono, ink);
         }
     }
-    // The return tracks' rows along the bottom go and come back with a button here.
-    if has_returns && focus.is_none() {
-        let label = if state.returns_hidden { "Show returns" } else { "Hide returns" };
+    // The return tracks' rows along the bottom and the buses' under the tracks go and come back
+    // with a button each here, side by side.
+    let headers_left = state.headers_left;
+    let mut button_x = if headers_left { corner.left() + 6.0 } else { corner.right() - 6.0 };
+    let has_buses = timeline.lanes.iter().any(|l| l.kind == ColumnKind::Bus);
+    let button_width = |ui: &Ui, label: &str| widgets::text_width(ui, label, theme::ui_font(theme::TEXT_SMALL)) + 12.0;
+    // Beside the track sizes on the corner's top line where both fit, else on the line under it.
+    let both = if has_returns && has_buses { button_width(ui, "Show buses") + 4.0 } else { 0.0 };
+    let button_y = corner.top() + if corner.width() < 210.0 + both { 24.0 } else { 4.0 };
+    let mut corner_button = |ui: &mut Ui, name: &str, kind: &str, label: &str| {
         let font = theme::ui_font(theme::TEXT_SMALL);
-        let width = widgets::text_width(ui, label, font.clone()) + 12.0;
-        // On the corner's top line, the zoom under it.
-        let x = if state.headers_left { corner.left() + 6.0 } else { corner.right() - 6.0 - width };
-        let button = Rect::from_min_size(
-            Pos2::new(x, corner.top() + if corner.width() < 210.0 { 24.0 } else { 4.0 }),
-            Vec2::new(width, 18.0),
-        )
-        .intersect(corner);
-        let response = widgets::button_area(ui, button, Id::unique("arrangement-returns-toggle"), label);
+        let width = button_width(ui, label);
+        let x = if headers_left { button_x } else { button_x - width };
+        button_x = if headers_left { x + width + 4.0 } else { x - 4.0 };
+        let button = Rect::from_min_size(Pos2::new(x, button_y), Vec2::new(width, 18.0)).intersect(corner);
+        let response = widgets::button_area(ui, button, Id::unique(("arrangement-corner", name)), label);
         let hover = widgets::hover(ui, &response);
-        let el =
-            crate::kit::element::BUTTON.id("returns-toggle").attribute("kind", "returns").response(&response).enter();
+        let el = crate::kit::element::BUTTON.id(name).attribute("kind", kind).response(&response).enter();
         let fill = el.hover_fade(hover, crate::kit::element::Look::background);
         widgets::button_surface(&painter, button, &el, &response, false, fill, 2.0);
         widgets::text_in(&painter, button, Align2::CENTER_CENTER, label, font, el.color());
-        if response.clicked() {
+        response.clicked()
+    };
+    if has_returns && focus.is_none() {
+        let label = if state.returns_hidden { "Show FX tracks" } else { "Hide FX tracks" };
+        if corner_button(ui, "returns-toggle", "returns", label) {
             state.returns_hidden = !state.returns_hidden;
+        }
+    }
+    if has_buses && focus.is_none() {
+        let label = if state.buses_hidden { "Show buses" } else { "Hide buses" };
+        if corner_button(ui, "buses-toggle", "buses", label) {
+            state.buses_hidden = !state.buses_hidden;
         }
     }
     let edge_x = if state.headers_left { headers.max + 0.5 } else { headers.min - 0.5 };
@@ -1740,7 +1754,7 @@ fn show_lanes(
             // Plainly over the clips too: the accent, and a line at each edge; in one row of a
             // stack, over that row. The track's take and automation lanes under it are lit too:
             // their automation goes with the clips (#916).
-            let under = state.takes_height(*track, timeline) + state.automation.height(*track, &timeline.automation);
+            let under = state.below(*track, timeline);
             // Over the line to the next track when that one is selected too: one area, no gaps.
             let joined = rows_seen.get(at + 1).is_some_and(|(next, _)| selection.tracks.contains(next));
             let band = match selection.row {
@@ -1870,9 +1884,11 @@ fn show_lanes(
         }
     }
     // The same three drop zones work for open and folded containers.
-    let tracks: Vec<&Lane> = drawn.iter().filter_map(|d| timeline.lanes.get(d.lane)).collect();
+    let tracks: Vec<&Lane> =
+        drawn.iter().filter_map(|d| timeline.lanes.get(d.lane)).chain(returns.iter().copied()).collect();
     let target_of = |y: f32| {
-        let lane = tracks.iter().find(|l| row_of(l.track).is_some_and(|r| r.time.y_range().contains(y)))?;
+        // A row scrolled under the fixed ones is not where the pointer is.
+        let lane = tracks.iter().find(|l| row_of(l.track).is_some_and(|r| r.clip.y_range().contains(y)))?;
         let row = row_of(lane.track)?;
         let fraction = (y - row.time.top()) / row.time.height().max(1.0);
         Some((*lane, nesting::Placement::at(fraction, lane.kind == ColumnKind::Group)))
@@ -1883,7 +1899,7 @@ fn show_lanes(
         && nesting::drop_action(&places, &dragged.tracks, lane.track, placement).is_some()
         && let Some(row) = row_of(lane.track)
     {
-        let painter = painter.with_clip_rect(lanes_area);
+        let painter = painter.with_clip_rect(if lane.docked { fixed.expand(1.0) } else { lanes_area });
         if placement == nesting::Placement::Inside {
             let ink = crate::kit::element::DROP_TARGET.attribute("kind", "area").look().color();
             let target = Rect::from_x_y_ranges(area.x_range(), row.time.y_range());
@@ -2030,17 +2046,7 @@ fn show_lanes(
         state.value_areas.push(field.intersect(fixed));
         let mut preview = state.gesture.main().copied();
         // Dragged up or across: up or right raises it, whichever the drag moves along first.
-        let drag = widgets::drag_value_axis(
-            ui,
-            &response,
-            &mut preview,
-            db,
-            0.25,
-            1.0,
-            VOLUME_RANGE,
-            0.0,
-            widgets::DragAxis::Both,
-        );
+        let drag = widgets::drag_volume(ui, &response, &mut preview, db, widgets::DragAxis::Both, response.rect);
         let mine = |g: &Gesture| matches!(g, Gesture::Main(_));
         match state.gesture.value_frame(&response, drag, || Gesture::Main(db), mine) {
             Drag::Moving(v) => {
@@ -2069,7 +2075,7 @@ fn show_lanes(
         drop(volume_style);
         let at = lying_meter(field.left() - PAD, inner.center().y);
         let level = state.meters.main;
-        meter::show(ui, &fixed_painter, at, "Main", meter::Source::Main, &level, actions);
+        meter::show(ui, &fixed_painter, at, "Main", (meter::Source::Main, "arrangement"), &level, actions);
         // Its automation: the envelope button after the name, and the lanes under the row.
         let button = Rect::from_min_size(
             Pos2::new(at.left() - PAD - ROW + 4.0, inner.top()),
@@ -2081,6 +2087,7 @@ fn show_lanes(
             button.intersect(fixed),
             TrackId::MAIN,
             "Main",
+            fill,
             &mut state.automation,
             &timeline.automation,
         );

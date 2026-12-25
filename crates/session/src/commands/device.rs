@@ -249,6 +249,32 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "device.moveMany",
+        label: "Move several devices of a track (groups with everything in them), in their order, to another track, or copy them there, or before a position on their own track, as one undo step",
+        params: &[
+            DEVICE_TRACK,
+            DEVICES,
+            optional(
+                "toTrack",
+                ParamType::Track,
+                "the track to move or copy them to, by id or name, or \"main\" for the main channel; each goes where its kind goes there",
+            ),
+            optional(
+                "copy",
+                ParamType::Bool,
+                "with toTrack: true copies them and leaves them where they are (default false)",
+            ),
+            optional(
+                "to",
+                ParamType::Integer,
+                "instead of toTrack: the position on their own track to move them before; they must be on the track itself, not inside a group",
+            ),
+        ],
+        kind: CommandKind::EDIT,
+        run: devices::move_many,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "device.duplicateMany",
         label: "Copy several devices of a track (groups with everything in them), all from one chain or branch, right after the last of them, in their order, as one undo step; the device clipboard stays as it was",
         params: &[DEVICE_TRACK, DEVICES],

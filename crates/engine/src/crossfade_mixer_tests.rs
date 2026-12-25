@@ -151,6 +151,7 @@ fn a_presentation_folder_assign_has_no_effect() {
                     folder: true,
                     crossfade_assign: folder,
                     frozen: false,
+                    bus: false,
                     extensions: Extensions::default(),
                 },
                 None,

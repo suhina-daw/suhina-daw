@@ -45,18 +45,18 @@ pub struct Lists {
     pub saved: Vec<Option<std::time::SystemTime>>,
     pub templates: Vec<PathBuf>,
     pub templates_folder: String,
-    /// A new blank project gets the A and B returns (Settings › Arrangement › Returns in new
+    /// A new blank project gets the A and B returns (Settings › Arrangement › FX in new
     /// projects): the first New row follows it, the second offers the other (#898).
-    pub new_returns: bool,
+    pub new_returns: u8,
 }
 
 /// What the user chose in the project dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     Open(PathBuf),
-    /// A blank project, with the A and B returns when `returns`.
+    /// A blank project with `returns` FX tracks.
     NewBlank {
-        returns: bool,
+        returns: u8,
     },
     NewFromTemplate(PathBuf),
     /// Browse…: the system's dialog for a project to open.
@@ -99,21 +99,27 @@ fn draw(
     // New: blank, or from a template.
     heading(&painter, left, "New");
     let mut y = left.top() + LINE;
-    // The first row as Settings › Arrangement › Returns in new projects says, the second the other
+    // The first row as Settings › Arrangement › FX in new projects says, the second the other
     // way, for this project only (#898).
-    let detail =
-        |returns: bool| if returns { "4 tracks, 2 returns, 8 scenes" } else { "4 tracks, no returns, 8 scenes" };
+    let detail = |fx: u8| match fx {
+        0 => "4 tracks, no FX tracks, 8 scenes".to_owned(),
+        fx => format!("4 tracks, {fx} FX tracks, 8 scenes"),
+    };
     let blank = Rect::from_min_size(Pos2::new(left.left(), y), Vec2::new(half, LINE));
     let returns = lists.new_returns;
     let note_ink = hint_ink();
-    let blank_row = ("New blank project", detail(returns));
+    let shown = detail(returns);
+    let blank_row = ("New blank project", shown.as_str());
     if row(ui, &painter, blank, "blank", blank_row, ("New blank project", note_ink)).clicked() {
         choice = Some(Choice::NewBlank { returns });
     }
     let other = Rect::from_min_size(Pos2::new(left.left(), blank.bottom()), Vec2::new(half, LINE));
-    let other_name = if returns { "New blank project without returns" } else { "New blank project with returns" };
-    if row(ui, &painter, other, "other", (other_name, detail(!returns)), (other_name, note_ink)).clicked() {
-        choice = Some(Choice::NewBlank { returns: !returns });
+    let other_count = if returns > 0 { 0 } else { 2 };
+    let other_detail = detail(other_count);
+    let other_name =
+        if returns > 0 { "New blank project without FX tracks" } else { "New blank project with FX tracks" };
+    if row(ui, &painter, other, "other", (other_name, other_detail.as_str()), (other_name, note_ink)).clicked() {
+        choice = Some(Choice::NewBlank { returns: other_count });
     }
     y = other.bottom() + PAD;
     heading(&painter, Rect::from_min_size(Pos2::new(left.left(), y), Vec2::new(half, 0.0)), "From a template");

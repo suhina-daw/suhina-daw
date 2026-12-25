@@ -43,7 +43,7 @@ dialog[name="missing-files"] { padding: 0; }
 dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 
 /* The window is one grid of named areas (#1370): the bars, the lines over and under the views, the
-   notice strip and the three panels. A theme moves one by giving it another area, or hides it with
+   notice strip and the four panels. A theme moves one by giving it another area, or hides it with
    `display: none` or a template without its area. A region that is not there (the menu bar turned
    off, the tabs of one project, the hidden browser) has no element, so its `auto` track is empty.
    The bars' and the lines' heights, the browser's width and the detail area's size are content
@@ -54,7 +54,7 @@ window {
   height: 100%;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
-  grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto auto auto;
+  grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto auto auto auto;
   grid-template-areas:
     "menu menu menu menu"
     "tabs tabs tabs tabs"
@@ -62,6 +62,7 @@ window {
     "top top top top"
     "notice notice notice notice"
     "left main side right"
+    "left mixer side right"
     "left detail detail right"
     "bottom bottom bottom bottom"
     "status status status status";
@@ -74,6 +75,7 @@ window[detail="full-width"] {
     "top top top top"
     "notice notice notice notice"
     "left main side right"
+    "left mixer side right"
     "detail detail detail detail"
     "bottom bottom bottom bottom"
     "status status status status";
@@ -86,7 +88,8 @@ window[detail="beside"] {
     "top top top top"
     "notice notice notice notice"
     "left main detail right"
-    "left main detail right"
+    "left mixer detail right"
+    "left mixer detail right"
     "bottom bottom bottom bottom"
     "status status status status";
 }
@@ -99,6 +102,7 @@ workspace-panel[kind="browser"] { grid-area: left; margin-right: 4px; }
 window[browser="right"] workspace-panel[kind="browser"] { grid-area: right; margin: 0 0 0 4px; }
 workspace-panel[kind="main"] { grid-area: main; }
 /* The splitters lie in the gaps the panels' margins leave beside the views. */
+workspace-panel[kind="mixer"] { grid-area: mixer; margin-top: 6px; }
 workspace-panel[kind="detail"] { grid-area: detail; margin-top: 6px; }
 window[detail="beside"] workspace-panel[kind="detail"] { margin: 0 0 0 6px; }
 separator[kind="views-bottom"] { grid-area: bottom; }
@@ -194,10 +198,12 @@ piano-tool[kind="piano-hide"] { margin-left: 2px; }
 tab-row { gap: 2px; align-items: stretch; }
 /* The project tabs, each as wide as its name, a line between them. */
 project-tabs { gap: 1px; align-items: stretch; }
-/* The status bar: its message, which takes the room left and is cut short, and the counts. */
+/* The status bar: its message, which takes the room left and is cut short, the counts, and the
+   Arrangement view's mixer button in the corner. */
 status-bar { padding: 0 6px; gap: 6px; }
 bar-item[kind="status-message"] { flex: 1; min-width: 0; align-self: stretch; }
 bar-item[kind="status-counts"] { align-self: stretch; }
+bar-item[kind="status-clip"], bar-item[kind="status-devices"], bar-item[kind="status-mixer"] { align-self: stretch; }
 
 /* A mixer strip lays its parts out (#1453): the band of its track's color down its left edge, over
    its body, a column of the parts the strip's height has room for, from the bottom up. The app
@@ -226,13 +232,13 @@ group[kind="mixer-body"] > divider,
 group[kind="mixer-body"] > pan,
 group[kind="mixer-body"] > value,
 group[kind="mixer-body"] > meter { flex-shrink: 0; }
-/* The name is a bar along the strip's top, out to its edges past the body's padding (#1487 L12). */
-track-name[kind="mixer-name"] { margin: -6px -6px 2px; }
+/* Keep the track color and name at the base of each channel. */
+track-name[kind="mixer-name"] { order: 10; margin: 2px -6px -6px; }
 group[kind="mixer-output"] { margin-bottom: 4px; }
 /* The divider lies over the gap under the device list, a point into the list and the next part. */
 divider[kind="mixer-divider"] { margin: -1px 0; }
 pan[kind="mixer-pan"] { margin-bottom: 4px; }
-value[kind="mixer-volume-readout"] { margin-bottom: 2px; align-self: center; }
+value[kind="mixer-volume-readout"] { margin-bottom: 2px; align-self: flex-end; }
 /* The fader, its scale and the meter, centered in the strip with the scale before the fader, on
    every strip alike (#1487 B19: only a narrow strip, Main's, was centered). */
 /* It takes the room the other parts leave, or give up. */
@@ -240,8 +246,10 @@ group[kind="mixer-level"] { display: flex; flex: 1 1 auto; min-height: 0; }
 group[kind="mixer-level"] > fader,
 group[kind="mixer-level"] > fader-scale,
 group[kind="mixer-level"] > meter { flex-shrink: 0; }
-meter[kind="mixer-meter"] { order: 2; margin-left: 4px; }
+meter[kind="mixer-meter"] { order: -1; margin-right: 4px; }
 group[kind="mixer-level"] { justify-content: center; }
+/* A tall strip spreads them: the meter at its left edge, the fader at its right. */
+mixer[tall] group[kind="mixer-level"] { justify-content: space-between; }
 fader-scale[kind="mixer-volume-scale"] { order: 0; margin: 0 2px; }
 /* Main's meter at the top of a strip too low for its fader. */
 group[kind="mixer-body"] > meter[kind="mixer-meter"] { order: 0; margin: 0 0 auto; align-self: flex-start; }
@@ -344,7 +352,11 @@ track-header[disclosure] group[kind="header-body"] { margin-left: 2px; }
 track-header[disclosure][layout="stacked"] group[kind="header-second"],
 track-header[disclosure][layout="side"][name-first] group[kind="header-second"] { padding-left: 0; }
 track-header[disclosure][layout="side"] group[kind="header-second"] { padding-left: 32px; }
+/* On the left the header still starts with its colors: the groups' bands, its own, then its meter. */
 track-header[header-side="left"] { flex-direction: row-reverse; }
+track-header[header-side="left"] > meter { order: 1; }
+track-header[header-side="left"] > track-color { order: 2; }
+track-header[header-side="left"] > group[kind="header-indent"] { order: 3; }
 track-header[disclosure="right"] group[kind="header-disclosure"] { margin-left: 0; margin-right: 6px; }
 track-header[disclosure="right"] group[kind="header-body"] { margin-left: 6px; margin-right: 2px; }
 track-header[header-side="left"] > meter { margin-left: 6px; margin-right: 0; }

@@ -731,6 +731,38 @@ impl Cx<'_> {
         self.outcome.changed |= response.changed();
     }
 
+    /// The level a volume stops at and a double-click puts it to.
+    pub fn volume_default(&mut self, row: Rect) {
+        let (low, high) = crate::settings::view_settings::VOLUME_DEFAULT_RANGE;
+        let rect = Rect::from_min_size(Pos2::new(row.right() - 190.0, row.top()), Vec2::new(190.0, SEGMENT));
+        let mut db = f64::from(self.settings.view.volume_default) / 10.0;
+        let slider = egui::Slider::new(&mut db, low..=high).step_by(0.5).fixed_decimals(1).suffix(" dB");
+        let response = self.ui.put(rect, slider);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, self.name));
+        self.outcome.adjusting |= response.dragged() || response.is_pointer_button_down_on();
+        if response.changed() {
+            self.settings.view.volume_default = (db * 10.0).round() as i16;
+            self.outcome.changed = true;
+        }
+    }
+
+    /// How wide the returns are, up to the tracks' own width.
+    pub fn return_width(&mut self, row: Rect) {
+        let (low, high) = crate::settings::view_settings::RETURN_WIDTHS;
+        let rect = Rect::from_min_size(Pos2::new(row.right() - 190.0, row.top()), Vec2::new(190.0, SEGMENT));
+        let slider = egui::Slider::new(&mut self.settings.view.return_width, low..=high)
+            .custom_formatter(
+                move |width, _| {
+                    if width >= f64::from(high) { "As tracks".into() } else { format!("{width:.0} px") }
+                },
+            )
+            .custom_parser(|text| text.trim().trim_end_matches("px").trim().parse().ok());
+        let response = self.ui.put(rect, slider);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, self.name));
+        self.outcome.adjusting |= response.dragged() || response.is_pointer_button_down_on();
+        self.outcome.changed |= response.changed();
+    }
+
     pub fn background_blur(&mut self, row: Rect) {
         let rect = Rect::from_min_size(Pos2::new(row.right() - 190.0, row.top()), Vec2::new(190.0, SEGMENT));
         let response =

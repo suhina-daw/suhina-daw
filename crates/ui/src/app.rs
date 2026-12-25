@@ -29,7 +29,9 @@ mod memory_trace;
 mod menu_bar;
 pub mod menus;
 pub mod missing_files;
+mod mixer_area;
 pub mod name_clash_dialog;
+mod overviews;
 mod pad_controller;
 mod plugin_configure_dialog;
 mod plugin_host;
@@ -134,8 +136,8 @@ pub enum OpenAs {
 /// A new project the user asked for, for the app to make and open in a new tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewProject {
-    /// A blank project, with the A and B return tracks when `returns` (#898).
-    Blank { returns: bool },
+    /// A blank project with `returns` FX tracks (#898).
+    Blank { returns: u8 },
     /// An untitled project made from this template file.
     Template(PathBuf),
 }
@@ -682,6 +684,7 @@ pub struct App {
     detail_asked: f32,
     /// Where the window's grid put the status bar last, which Settings keeps clear of.
     status_bar_rect: Option<Rect>,
+    overviews: overviews::Overviews,
     /// Where each frame's time goes, written to the trace log when tracing is on.
     frame_trace: crate::kit::frame_trace::FrameTrace,
     /// What auto-arm (Settings › MIDI) last saw and armed.
@@ -718,6 +721,13 @@ pub struct App {
     pick_start: (Option<f64>, bool),
     /// The piano roll is pulled to the top (`docs/spec/ui-clip-editor.md` › Pulled to the top).
     detail_max: bool,
+    /// The detail area is pulled to the top this frame ([`Self::detail_max`], where what it shows
+    /// can be): the Arrangement view's mixer is away meanwhile.
+    detail_pulled: bool,
+    /// Where the Arrangement view's mixer is drawn this frame, and whether it is on without room
+    /// for it, which the status bar says once.
+    mixer_rect: Option<Rect>,
+    mixer_missing: bool,
     /// The width a drag of the stacked devices' column splitter has reached so far.
     side_drag: Option<f32>,
     /// What was copied or cut last: Ctrl+V pastes notes into the clip the piano roll shows and
@@ -1045,6 +1055,7 @@ impl App {
             detail_shown: Vec2::new(detail_view::STACK_WIDTH, DETAIL_HEIGHT),
             detail_asked: 0.0,
             status_bar_rect: None,
+            overviews: overviews::Overviews::default(),
             frame_trace: crate::kit::frame_trace::FrameTrace::default(),
             auto_arm: AutoArm::default(),
             fitted_editors: std::collections::HashSet::new(),
@@ -1059,6 +1070,9 @@ impl App {
             clips_before: Vec::new(),
             pick_start: (None, false),
             detail_max: false,
+            detail_pulled: false,
+            mixer_rect: None,
+            mixer_missing: false,
             last_escape: None,
             escape_twice: false,
             side_drag: None,
@@ -1962,15 +1976,19 @@ impl App {
         self.projects.set_backup_settings(settings.backup, settings.backup_clean_up);
         self.projects.set_freeze_limit(settings.freeze_limit());
         self.projects.set_implicit_tones(settings.implicit_tones);
+        self.projects.set_metronome_level(f64::from(settings.view.metronome_level) / 10.0);
         motion::set_enabled(ctx, settings.animations);
         crate::kit::widgets::set_drag_hides_pointer(ctx, settings.drag_hides_pointer);
+        crate::kit::widgets::set_volume_default(ctx, f64::from(settings.view.volume_default) / 10.0);
         self.arrangement.headers_left = headers_left(settings.track_headers);
         self.arrangement.returns_hidden = settings.view.returns_hidden;
+        self.arrangement.buses_hidden = settings.view.buses_hidden;
         self.arrangement.waveform_zoom = settings.view.waveform_zoom as f32 / 100.0;
         self.arrangement.waveform_appearance = settings.view.waveform;
         self.arrangement.audio_color_strength = settings.view.audio_color_strength;
         self.arrangement.header_color_strength = settings.view.header_color_strength;
         self.arrangement.header_buttons = settings.view.track_buttons;
+        self.arrangement.send_panel = settings.view.send_panel;
         if settings.map_window {
             self.sample_map.set_window(true, &mut self.browser);
         }
@@ -3764,8 +3782,8 @@ impl App {
                     let name = result["name"].as_str().unwrap_or_default();
                     self.status = Status::Hint(format!("Preset {name} saved into the library's Presets folder"));
                 }
-                // A new track is selected and scrolled into view (#918).
-                if action.id == "track.add" {
+                // A new track or bus is selected and scrolled into view (#918).
+                if matches!(action.id, "track.add" | "bus.add") {
                     let id = |t: &serde_json::Value| t.as_u64().and_then(|t| u32::try_from(t).ok()).map(TrackId);
                     let tracks: Vec<TrackId> = match result["tracks"].as_array() {
                         Some(added) => added.iter().filter_map(id).collect(),
@@ -4118,6 +4136,7 @@ impl App {
         self.arrangement.name_bar_moves = !self.settings.view.clip_halves;
         self.arrangement.grid_in_clips = self.settings.view.grid_in_clips;
         self.arrangement.header_buttons = self.settings.view.track_buttons;
+        self.arrangement.send_panel = self.settings.view.send_panel;
         let take_crossfade = f64::from(self.settings.view.take_crossfade_ms());
         if let Ok(session) = self.projects.session_mut(None) {
             session.set_take_crossfade_ms(take_crossfade);
@@ -4175,8 +4194,12 @@ impl App {
         if !self.dialog_holds_actions() && self.plugin_configure.is_none() {
             let view_actions = self.projects.take_view_actions();
             let mut actions = Vec::new();
-            for (id, _) in view_actions {
-                self.do_action(&id, &mut actions);
+            for (id, params) in view_actions {
+                match id.as_str() {
+                    // A command says whether to show it, and works from either view.
+                    "view.mixer" => self.show_arrangement_mixer(params["show"].as_bool()),
+                    _ => self.do_action(&id, &mut actions),
+                }
             }
             for action in actions {
                 self.run(&action);
@@ -4226,8 +4249,10 @@ impl App {
         crate::arrangement::envelope::set_settings(ui.ctx(), self.settings.view.envelope());
         self.frame_trace.mark("input");
 
+        self.keep_metronome_level(ui.ctx());
         let grid = self.session().map(|s| {
             let mut grid = TrackGrid::build(s.project(), s.player().map(|p| p.monitor()));
+            grid.dock(self.settings.view.fx_docked);
             grid.midi_ports = self.projects.midi_ports().to_vec();
             grid.midi_output_ports = self.projects.midi_output_ports().to_vec();
             grid.metronome = s.metronome();
@@ -4461,6 +4486,7 @@ impl App {
                 }
             }
             let main = layout.rect(Region::Main).unwrap_or(Rect::from_min_size(room.min, Vec2::ZERO));
+            self.note_mixer(region(Region::Mixer), layout.mixer_left_out);
             if let Some(panel) = region(Region::Browser) {
                 over_view(ui, "panel-browser", panel, main, |ui| {
                     self.browser_panel(ui, room, panel, main, layout.browser_follows);
@@ -4547,6 +4573,7 @@ impl App {
                     over_view(ui, "panel-detail", detail, main, |ui| self.detail_area(ui, &mut actions, geometry))
                 }
                 closed => {
+                    self.detail_pulled = false;
                     self.end_other_ara_preview(None);
                     self.place_editors(&[]);
                     // A hidden piano roll does not keep the keyboard, nor the view to one track, and
@@ -4563,18 +4590,16 @@ impl App {
                     main
                 }
             };
+            self.draw_chain_picture(ui);
             self.frame_trace.mark("detail");
             // What a drop over the views lands on: the view and the detail area under it.
             // The room beside the browser only, as a detail area across the full width also lies
             // under it.
             let view_area = detail_rect
                 .filter(|rect| self.detail_open && rect.is_positive())
-                .map_or(main, |d| Rect::from_x_y_ranges(main.x_range(), main.union(d).y_range()));
-            let main_style = crate::kit::element::WORKSPACE_PANEL.id("panel-main").attribute("kind", "main").enter();
-            // The panel's own box, as every element's: its background and border (none unless the
-            // sheet gives them), then it clips what the view paints (`overflow`); the view goes in
-            // its content box (#1336).
-            let inner = main_style.paint(ui.painter(), inner).content;
+                .into_iter()
+                .chain(self.mixer_rect)
+                .fold(main, |all, panel| Rect::from_x_y_ranges(main.x_range(), all.union(panel).y_range()));
             // A clip whose drag or held press the view switch carried becomes the carry first,
             // so the probe below reads it on the switch's first frame.
             self.begin_clip_carry(ui.ctx());
@@ -4642,6 +4667,21 @@ impl App {
             }
             self.view.meters = meters.clone();
             self.arrangement.meters = meters;
+            // The Arrangement view's mixer, before the view: what is clicked in it is the view's
+            // selection in this same frame.
+            if let Some(rect) = self.mixer_rect
+                && let Some(grid) = &grid
+            {
+                let geometry = (main, rect, layout.mixer_follows);
+                over_view(ui, "panel-mixer", rect, main, |ui| self.mixer_area(ui, geometry, grid, &mut actions));
+                self.frame_trace.mark("mixer panel");
+            }
+            let main_style = crate::kit::element::WORKSPACE_PANEL.id("panel-main").attribute("kind", "main").enter();
+            // The panel's own box, as every element's: its background and border (none unless the
+            // sheet gives them), then it clips what the view paints (`overflow`); the view goes in
+            // its content box (#1336). Opened after the mixer is drawn: the clip takes in all that is
+            // painted on the layer while the box is open, a panel beside the view too.
+            let inner = main_style.paint(ui.painter(), inner).content;
             // The large sample map takes the main area, except while something is dragged, so
             // the drop can land on a track.
             let styled_ui = main_style.ui(ui);
@@ -4678,17 +4718,8 @@ impl App {
                     _ if inner.height() < 1.0 => {}
                     (Some(grid), View::Session) => {
                         self.view.keep_selection_on_launch = !self.settings.select_on_launch;
-                        self.view.knobs = self.settings.mixer_controls == MixerControls::Knob;
-                        // Both views fold the same groups: the Arrangement view keeps them.
-                        self.view.folded = self.arrangement.folds.groups();
-                        self.view.mixer_height = self.settings.view.mixer_height as f32;
-                        self.view.strip_fader = self.settings.view.strip_fader as f32;
-                        self.view.show_io = self.settings.view.mixer_io;
-                        self.view.io_restore = Some(self.settings.view.mixer_io_restore as f32).filter(|h| *h > 0.0);
                         self.view.double_click_does_nothing = !self.settings.view.double_click_clip;
-                        self.view.device_picks = self.device_picks();
-                        // Both views select the same tracks (#208): the Arrangement view keeps them.
-                        self.view.selected_tracks.clone_from(&self.arrangement.selected_tracks);
+                        self.mixer_setup();
                         if let Some(&first) = self.view.selected_tracks.first()
                             && !self.view.selected.is_some_and(|t| self.view.selected_tracks.contains(&t))
                         {
@@ -4699,21 +4730,7 @@ impl App {
                         self.arrangement.selected_tracks.clone_from(&self.view.selected_tracks);
                         self.frame_trace.mark("launcher view");
                         self.frame_trace.note(|| format!("launcher view, {} tracks", grid.columns.len()));
-                        match self.view.device_event.take() {
-                            Some(session_view::DeviceEvent::Pick { track, index, add, run }) => {
-                                self.pick_device(track, detail_view::DeviceAt::at(index), add, run);
-                            }
-                            Some(session_view::DeviceEvent::Open { track, index, plugin }) => {
-                                self.pick_device(track, detail_view::DeviceAt::at(index), false, false);
-                                if plugin {
-                                    actions.push(Action::new(
-                                        "device.openEditor",
-                                        json!({ "track": track.0, "device": index }),
-                                    ));
-                                }
-                            }
-                            None => {}
-                        }
+                        self.strip_device_event(&mut actions);
                         self.arrangement.folds.set_groups(&self.view.folded);
                         self.session_view_done();
                     }
@@ -4804,6 +4821,7 @@ impl App {
                                 }
                             };
                             let mut timeline = timeline;
+                            timeline.dock(self.settings.view.fx_docked);
                             self.frame_trace.mark("timeline build");
                             timeline.automation.take_plugins(session.project(), plugin_lists);
                             self.frame_trace.mark("lane plug-ins");
@@ -4943,6 +4961,10 @@ impl App {
                             }
                             if self.arrangement.returns_hidden != self.settings.view.returns_hidden {
                                 self.settings.view.returns_hidden = self.arrangement.returns_hidden;
+                                self.settings_changed = true;
+                            }
+                            if self.arrangement.buses_hidden != self.settings.view.buses_hidden {
+                                self.settings.view.buses_hidden = self.arrangement.buses_hidden;
                                 self.settings_changed = true;
                             }
                             let zoom = (self.arrangement.waveform_zoom * 100.0).round() as u32;
@@ -5285,6 +5307,22 @@ impl App {
         true
     }
 
+    /// Keeps the metronome's level in the settings once it has been set, by its button or a command,
+    /// so it is the same in every project and the next time Suhina starts. Not while a button is
+    /// held: a drag sets it every frame.
+    fn keep_metronome_level(&mut self, ctx: &egui::Context) {
+        let Some(db) = self.session().map(|s| s.metronome().db) else { return };
+        let level = crate::settings::view_settings::tenths(db);
+        if level == self.settings.view.metronome_level || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        self.settings.view.metronome_level = level;
+        self.settings_changed = true;
+        self.projects.set_metronome_level(f64::from(level) / 10.0);
+    }
+
+    /// Keeps in the settings what the mixers' strips, the Launcher's or the Arrangement's, were
+    /// set to this frame, and does what they asked of the detail area.
     fn session_view_done(&mut self) {
         let height = self.view.mixer_height.round() as u32;
         if height != self.settings.view.mixer_height {
@@ -5300,6 +5338,13 @@ impl App {
         if self.view.show_io != self.settings.view.mixer_io || restore != self.settings.view.mixer_io_restore {
             self.settings.view.mixer_io = self.view.show_io;
             self.settings.view.mixer_io_restore = restore;
+            self.settings_changed = true;
+        }
+        let height = self.view.panel.height.round() as u32;
+        let restore = self.view.panel.io_restore.map_or(0, |height| height.round() as u32);
+        let kept = &mut self.settings.view;
+        if (height, restore) != (kept.arrangement_mixer_height, kept.arrangement_mixer_io_restore) {
+            (kept.arrangement_mixer_height, kept.arrangement_mixer_io_restore) = (height, restore);
             self.settings_changed = true;
         }
         if std::mem::take(&mut self.view.open_detail) {

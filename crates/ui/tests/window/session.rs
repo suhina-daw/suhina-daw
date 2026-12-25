@@ -29,7 +29,7 @@ fn the_add_track_buttons_keep_their_width_with_many_tracks() {
     harness.run();
     // As wide as with a few tracks.
     let few = view();
-    for label in ["+ MIDI track", "+ Audio track", "+ Return track"] {
+    for label in ["+ MIDI track", "+ Audio track", "+ FX track"] {
         let (width, wanted) = (harness.get_by_label(label).rect().width(), few.get_by_label(label).rect().width());
         assert!(width >= wanted - 0.5, "{label} is {width} px wide, not {wanted}");
     }

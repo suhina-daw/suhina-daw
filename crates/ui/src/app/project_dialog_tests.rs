@@ -27,18 +27,18 @@ fn the_dialog_makes_new_projects_and_opens_recent_ones() {
             PathBuf::from("templates/Old.als"),
         ],
         templates_folder: "templates".into(),
-        new_returns: true,
+        new_returns: 2,
         ..Lists::default()
     };
     let mut harness = dialog(lists);
     harness.run();
     harness.get_by_label("New blank project").click();
     harness.run();
-    assert_eq!(harness.state().1, Some(Choice::NewBlank { returns: true }));
+    assert_eq!(harness.state().1, Some(Choice::NewBlank { returns: 2 }));
     // The other way, for this project only (#898).
-    harness.get_by_label("New blank project without returns").click();
+    harness.get_by_label("New blank project without FX tracks").click();
     harness.run();
-    assert_eq!(harness.state().1, Some(Choice::NewBlank { returns: false }));
+    assert_eq!(harness.state().1, Some(Choice::NewBlank { returns: 0 }));
     harness.get_by_label("Template Beat").click();
     harness.run();
     assert_eq!(harness.state().1, Some(Choice::NewFromTemplate("templates/Beat.suhina".into())));

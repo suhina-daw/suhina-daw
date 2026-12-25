@@ -72,8 +72,9 @@ its per-track A/B buttons drive the same two commands.
   labeled **A** at the left and **B** at the right, its handle at the value. It is dragged left or
   right (double-click centers it); every frame is heard, and one drag is one undo step.
 - **Each track, group and return strip** holds one compact **A/B/off** button under its pan:
-  its face reads `A`, `B` or `Off`, lit while it is assigned. A click cycles A, B, off, running
-  `track.setCrossfadeAssign`. Main has no assign button.
+  its face reads `A` or `B`, lit, while it is assigned. On neither side it reads `A/B`, only while
+  the pointer is on the pan or the button has the keys, so no "Off" stands beside a pan. A click
+  cycles A, B, off, running `track.setCrossfadeAssign`. Main has no assign button.
 - The controls appear as the strip has room for them, in the same height steps as the pan, and
   follow the theme like the strip's other controls.
 

@@ -712,6 +712,9 @@ fn a_selections_track_on_and_solo_buttons_take_the_whole_selection() {
 #[test]
 fn a_return_in_the_arrangement_has_a_tracks_controls_and_main_a_volume_bar_and_they_grow_upward() {
     let mut harness = arrangement_app();
+    let volume = harness.get_by_label("A Reverb volume").rect();
+    let pan = harness.get_by_label("A Reverb pan").rect();
+    assert!(volume.right() < pan.left() && volume.width() >= 40.0);
     harness.get_by_label("Expand A Reverb").click();
     harness.run();
     // A return's header is a track's: volume and pan, its on switch, its automation lanes.
@@ -719,7 +722,8 @@ fn a_return_in_the_arrangement_has_a_tracks_controls_and_main_a_volume_bar_and_t
         assert!(harness.query_by_label(label).is_some(), "missing {label}");
     }
     assert!(harness.query_by_label("Show automation of A Reverb").is_some(), "its automation lanes button");
-    // A track's header has a send knob to the return, as its strip has.
+    harness.get_by_label("Sends on Drums").click();
+    harness.run();
     assert!(harness.query_by_label("Drums send to A Reverb").is_some(), "a track's send knob");
     assert!(harness.query_by_label("A Reverb send to A Reverb").is_none(), "no send on a return");
     // Main: a bar a drag sets, up or across, one undo step.
@@ -799,12 +803,12 @@ fn a_return_in_the_arrangement_has_a_tracks_controls_and_main_a_volume_bar_and_t
 fn hide_returns_takes_the_return_rows_out_of_the_arrangement_and_show_brings_them_back() {
     let mut harness = arrangement_app();
     assert!(harness.query_by_label("A Reverb volume").is_some());
-    harness.get_by_label("Hide returns").click();
+    harness.get_by_label("Hide FX tracks").click();
     harness.run_steps(3);
     assert!(harness.query_by_label("A Reverb volume").is_none(), "the return's row is gone");
     assert!(harness.query_by_label("Main volume").is_some(), "Main stays");
     assert!(harness.state().settings().view.returns_hidden, "kept as a setting");
-    harness.get_by_label("Show returns").click();
+    harness.get_by_label("Show FX tracks").click();
     harness.run_steps(3);
     assert!(harness.query_by_label("A Reverb volume").is_some(), "back again");
 }
@@ -971,4 +975,242 @@ fn a_tracks_crossfade_button_cycles_a_b_off() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();
     assert_eq!(assign(&harness), Some(CrossfadeAssign::B), "one click, one step");
+}
+
+/// The colors of the edges drawn exactly around `rect`.
+fn edges_at(harness: &Harness<'static, App>, rect: egui::Rect) -> Vec<egui::Color32> {
+    let around = |shape: &egui::epaint::RectShape| {
+        shape.stroke.width > 1.0
+            && (shape.rect.min - rect.min).length() < 0.5
+            && (shape.rect.max - rect.max).length() < 0.5
+    };
+    let shapes = &harness.output().shapes;
+    shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(shape) if around(shape) => Some(shape.stroke.color),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The words drawn inside `rect`.
+fn words_in(harness: &Harness<'static, App>, rect: egui::Rect) -> Vec<String> {
+    let shapes = &harness.output().shapes;
+    shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if rect.contains(text.visual_bounding_rect().center()) => {
+                Some(text.galley.text().to_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A track's on switch shows its number on and off, and marks a track its mute silences with a red
+/// edge, in both views; soloed, the track is heard, so the mark goes.
+#[test]
+fn a_muted_track_keeps_its_number_and_is_marked_silent_in_both_views() {
+    let red = suhina_ui::kit::theme::default_color("recording").unwrap();
+    for mut harness in [window(demo_app()), arrangement_app()] {
+        let on = harness.get_by_label("Turn Keys off").rect();
+        assert_eq!(words_in(&harness, on), ["3"]);
+        assert!(!edges_at(&harness, on).contains(&red), "a track that is on has no mark");
+        harness.get_by_label("Turn Keys off").click();
+        harness.run();
+        let off = harness.get_by_label("Turn Keys on").rect();
+        assert_eq!(words_in(&harness, off), ["3"], "its number stays");
+        assert!(edges_at(&harness, off).contains(&red), "a muted track is marked");
+        harness.get_by_label("Solo Keys").click();
+        harness.run();
+        let soloed = harness.get_by_label("Turn Keys on").rect();
+        assert!(!edges_at(&harness, soloed).contains(&red), "a solo makes it heard");
+    }
+}
+
+/// However short the fader, its scale keeps the label of 0 dB.
+#[test]
+fn the_fader_scale_labels_0_db_at_every_height() {
+    for height in [100, 166, 260, 470] {
+        let mut app = demo_app();
+        let mut settings = app.settings().clone();
+        settings.view.mixer_height = height;
+        app.set_settings(&egui::Context::default(), settings);
+        let harness = window(app);
+        let fader = harness.get_by_label("Drums volume").rect();
+        let scale = egui::Rect::from_min_max(egui::pos2(fader.left() - 20.0, fader.top()), fader.left_bottom());
+        let labels = words_in(&harness, scale);
+        assert!(labels.iter().any(|label| label == "0"), "{height}: {labels:?}");
+    }
+}
+
+/// A pan drawn as a field is filled from its middle to the side it is turned to, in the track's
+/// color, over its whole height.
+#[test]
+fn a_pan_field_is_filled_toward_the_side_it_is_turned_to() {
+    let mut harness = arrangement_app();
+    let fills = |harness: &Harness<'static, App>| -> Vec<egui::Rect> {
+        let pan = harness.get_by_label("Drums pan").rect();
+        let shapes = harness.output().shapes.iter();
+        let inside = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(fill) if fill.fill.a() > 0 && pan.expand(0.5).contains_rect(fill.rect) => Some(fill.rect),
+            _ => None,
+        });
+        inside.filter(|rect| rect.width() < pan.width() - 1.0 && rect.height() > pan.height() - 1.0).collect()
+    };
+    assert!(fills(&harness).is_empty(), "in the middle there is no fill");
+    for (pan, left) in [(-0.6, true), (0.6, false)] {
+        let params = serde_json::json!({ "tracks": ["Drums"], "pan": pan });
+        harness.state_mut().projects_mut().execute("track.setPan", &params).unwrap();
+        harness.state_mut().note_outside_change();
+        harness.run_steps(30);
+        let middle = harness.get_by_label("Drums pan").rect().center().x;
+        let fill = *fills(&harness).first().expect("a fill");
+        assert!(fill.width() > 5.0, "{pan}: {fill:?}");
+        let (near, far) = if left { (fill.right(), fill.left()) } else { (fill.left(), fill.right()) };
+        assert!((near - middle).abs() <= 1.0 && (far < middle) == left, "{pan}: {fill:?} around {middle}");
+    }
+}
+
+/// The crossfader's button shows nothing on a track that is on neither side until the pointer is on
+/// its pan, so no "Off" stands beside a pan; a track with a side always shows it.
+#[test]
+fn the_crossfader_s_button_shows_only_a_side_or_under_the_pointer() {
+    let mut harness = window(demo_app());
+    let words = |harness: &Harness<'static, App>, label: &str| {
+        let rect = harness.get_by_label(label).rect();
+        words_in(harness, rect.expand(1.0))
+    };
+    assert!(words(&harness, "Drums crossfade: Off").is_empty());
+    let at = harness.get_by_label("Drums pan").rect().center();
+    harness.hover_at(at);
+    harness.run_steps(4);
+    assert_eq!(words(&harness, "Drums crossfade: Off"), ["A/B"]);
+    harness.get_by_label("Drums crossfade: Off").click();
+    harness.run_steps(8);
+    harness.event(egui::Event::PointerGone);
+    harness.run_steps(8);
+    assert_eq!(words(&harness, "Drums crossfade: A"), ["A"]);
+}
+
+/// Drags the volume `label` by `points` up in steps of one, with `modifiers`, and lets go; what it
+/// was at after each step, and at the end.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn drag_volume_up(harness: &mut Harness<'static, App>, label: &str, points: i32, modifiers: Modifiers) -> Vec<f64> {
+    let db = |harness: &Harness<'static, App>| {
+        20.0 * harness.state().session().unwrap().project().channels[0].volume.log10()
+    };
+    let at = harness.get_by_label(label).rect().center();
+    harness.event(egui::Event::ModifiersChanged(modifiers));
+    harness.drag_at(at);
+    harness.run_steps(2);
+    let mut seen = Vec::new();
+    for step in 1..=points.abs() {
+        harness.hover_at(at - egui::vec2(0.0, (step * points.signum()) as f32));
+        harness.run_steps(2);
+        seen.push(db(harness));
+    }
+    harness.drop_at(at - egui::vec2(0.0, points as f32));
+    harness.run_steps(4);
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    seen.push(db(harness));
+    seen
+}
+
+/// The window in the Launcher or the Arrangement view, Drums at `db` and the default volume `default`.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn at_volume(arrangement: bool, db: f64, default: i16) -> Harness<'static, App> {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.volume_default = default;
+    app.set_settings(&egui::Context::default(), settings.clone());
+    let mut harness = window_with_step(app, 1.0 / 60.0);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().set_settings(&ctx, settings);
+    if arrangement {
+        harness.get_by_label("Arrangement view").click();
+        harness.run();
+    }
+    let params = serde_json::json!({ "tracks": ["Drums"], "db": db });
+    harness.state_mut().projects_mut().execute("track.setVolume", &params).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run_steps(30);
+    harness
+}
+
+/// A dragged volume stops at the default level on its way and comes loose as the drag goes on, on
+/// a strip's fader and on a header's bar; with Shift it does not stop.
+#[test]
+fn a_dragged_volume_stops_at_the_default_level_and_comes_loose() {
+    for (arrangement, default) in [(false, 0), (true, 0), (false, -60), (true, -60)] {
+        let stop = f64::from(default) / 10.0;
+        let mut harness = at_volume(arrangement, stop - 3.0, default);
+        let seen = drag_volume_up(&mut harness, "Drums volume", 30, Modifiers::NONE);
+        // A point is a quarter of a dB on a bar, and more than one on so short a fader.
+        let stopped = seen.iter().filter(|db| (**db - stop).abs() < 1e-9).count();
+        assert!(stopped >= if arrangement { 6 } else { 1 }, "{arrangement} {stop}: {seen:?}");
+        assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]), "never back: {seen:?}");
+        assert!(*seen.last().unwrap() > stop + 1.0, "it comes loose: {seen:?}");
+    }
+    let mut harness = at_volume(true, -0.5, 0);
+    let seen = drag_volume_up(&mut harness, "Drums volume", 30, Modifiers::SHIFT);
+    assert!(seen.iter().any(|db| db.abs() > 1e-6 && db.abs() < 0.45), "Shift passes it by: {seen:?}");
+}
+
+/// Let go at the stop, the volume is the default level to the last digit; a double-click puts it
+/// there from anywhere.
+#[test]
+fn a_volume_let_go_at_the_stop_or_double_clicked_is_the_default_level() {
+    for (arrangement, default) in [(false, 0), (true, 0), (true, -60)] {
+        let stop = f64::from(default) / 10.0;
+        let mut harness = at_volume(arrangement, stop - 3.0, default);
+        let seen = drag_volume_up(&mut harness, "Drums volume", 30, Modifiers::NONE);
+        let steps = seen.iter().position(|db| (*db - stop).abs() < 1e-9).expect("a stop") as i32 + 1;
+        let mut harness = at_volume(arrangement, stop - 3.0, default);
+        let seen = drag_volume_up(&mut harness, "Drums volume", steps, Modifiers::NONE);
+        assert!((seen.last().unwrap() - stop).abs() < 1e-9, "{seen:?}");
+        let mut harness = at_volume(arrangement, -20.0, default);
+        let at = harness.get_by_label("Drums volume").rect().center();
+        double_click_at(&mut harness, at);
+        harness.run_steps(8);
+        let db = 20.0 * harness.state().session().unwrap().project().channels[0].volume.log10();
+        assert!((db - stop).abs() < 1e-9, "a double-click: {db}");
+    }
+}
+
+/// A dragged pan stops in the middle on its way across and comes loose as the drag goes on, on a
+/// strip and on a header; let go there it is the middle to the last digit. Shift passes it by.
+#[test]
+fn a_dragged_pan_stops_in_the_middle_and_comes_loose() {
+    fn drag(arrangement: bool, from: f64, points: i32, modifiers: Modifiers) -> Vec<f64> {
+        let mut harness = at_volume(arrangement, 0.0, 0);
+        let params = serde_json::json!({ "tracks": ["Drums"], "pan": from });
+        harness.state_mut().projects_mut().execute("track.setPan", &params).unwrap();
+        harness.state_mut().note_outside_change();
+        harness.run_steps(30);
+        let at = harness.get_by_label("Drums pan").rect().center();
+        harness.event(egui::Event::ModifiersChanged(modifiers));
+        harness.drag_at(at);
+        harness.run_steps(2);
+        let mut seen = Vec::new();
+        for step in 1..=points {
+            harness.hover_at(at - egui::vec2(0.0, step as f32));
+            harness.run_steps(2);
+            seen.push(harness.state().session().unwrap().project().channels[0].pan);
+        }
+        harness.drop_at(at - egui::vec2(0.0, points as f32));
+        harness.run_steps(4);
+        seen.push(harness.state().session().unwrap().project().channels[0].pan);
+        seen
+    }
+    for arrangement in [false, true] {
+        let seen = drag(arrangement, -0.2, 45, Modifiers::NONE);
+        assert!(seen.iter().filter(|pan| **pan == 0.0).count() >= 6, "{arrangement}: {seen:?}");
+        assert!(*seen.last().unwrap() > 0.1, "it comes loose: {seen:?}");
+        let steps = seen.iter().position(|pan| *pan == 0.0).expect("a stop") as i32 + 2;
+        assert_eq!(*drag(arrangement, -0.2, steps, Modifiers::NONE).last().unwrap(), 0.0, "let go at the stop");
+        let fine = drag(arrangement, -0.05, 45, Modifiers::SHIFT);
+        assert!(fine.iter().any(|pan| *pan != 0.0 && pan.abs() < 0.035), "Shift passes it by: {fine:?}");
+    }
 }

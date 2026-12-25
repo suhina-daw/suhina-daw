@@ -55,7 +55,7 @@ fn a_duplicated_track_comes_right_after_with_its_devices_sends_and_clips_of_its_
     let mut session = session();
     run(&mut session, "device.add", json!({ "track": "Bass", "id": "utility" })).unwrap();
     run(&mut session, "return.add", json!({})).unwrap();
-    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A Return", "level": -6 })).unwrap();
+    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A FX", "level": -6 })).unwrap();
     let added = run(&mut session, "track.duplicate", json!({ "tracks": ["Bass"] })).unwrap();
     assert_eq!(added["tracks"].as_array().unwrap().len(), 1);
     assert_eq!(names(&session)[..3], ["Bass", "Bass (2)", "Lead"]);
@@ -152,11 +152,18 @@ fn copying_a_group_copies_its_tracks_into_the_copy() {
 }
 
 #[test]
-fn returns_are_not_copied_and_an_empty_clipboard_does_not_paste() {
+fn an_fx_track_is_copied_beside_itself_and_an_empty_clipboard_does_not_paste() {
     let mut session = session();
     assert!(run(&mut session, "track.paste", json!({})).is_err());
     run(&mut session, "return.add", json!({})).unwrap();
-    assert!(run(&mut session, "track.copy", json!({ "tracks": ["A Return"] })).is_err());
+    run(&mut session, "return.add", json!({})).unwrap();
+    run(&mut session, "device.add", json!({ "track": "A FX", "id": "reverb" })).unwrap();
+    run(&mut session, "track.duplicate", json!({ "tracks": ["A FX"] })).unwrap();
+    let names = names(&session);
+    assert_eq!(names[names.len() - 3..], ["A FX", "A FX (2)", "B FX"]);
+    assert_eq!(channel(&session, "A FX (2)").devices.len(), 1);
+    let copy = track(&session, "A FX (2)").id;
+    assert!(session.project().launcher.columns.iter().all(|c| c.track != copy), "no clip slots");
 }
 
 #[test]

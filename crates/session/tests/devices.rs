@@ -1300,6 +1300,57 @@ fn a_device_moves_or_copies_to_another_track_in_one_step() {
     );
 }
 
+/// Several devices dragged together keep their order, on another track or along their own, in one
+/// undo step; two instruments are refused whole rather than one replacing the other.
+#[test]
+fn several_devices_move_together_in_their_order_in_one_step() {
+    let mut session = Session::new(project());
+    run(&mut session, "track.add", json!({ "kind": "audio", "name": "From" })).unwrap();
+    run(&mut session, "track.add", json!({ "kind": "audio", "name": "To" })).unwrap();
+    for id in ["eq", "delay", "utility", "compressor"] {
+        run(&mut session, "device.add", json!({ "track": "From", "id": id })).unwrap();
+    }
+    run(&mut session, "device.add", json!({ "track": "To", "id": "limiter" })).unwrap();
+    let chain = |s: &Session, name: &str| {
+        let p = s.project();
+        let channel = p.tracks.iter().find(|t| t.name == name).and_then(|t| t.channel).unwrap();
+        p.channel(channel).unwrap().devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>()
+    };
+    let (from, to) = (chain(&session, "From"), chain(&session, "To"));
+    let pick = |list: &[String], at: &[usize]| at.iter().map(|i| list[*i].clone()).collect::<Vec<_>>();
+    let both = [to.clone(), pick(&from, &[0, 2, 3])].concat();
+
+    run(&mut session, "device.moveMany", json!({ "track": "From", "devices": [3, 0, 2], "toTrack": "To" })).unwrap();
+    assert_eq!((chain(&session, "From"), chain(&session, "To")), (pick(&from, &[1]), both.clone()));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!((chain(&session, "From"), chain(&session, "To")), (from.clone(), to.clone()), "one step");
+
+    let copy = json!({ "track": "From", "devices": [0, 2, 3], "toTrack": "To", "copy": true });
+    run(&mut session, "device.moveMany", copy).unwrap();
+    assert_eq!((chain(&session, "From"), chain(&session, "To")), (from.clone(), both), "copies leave them");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+
+    run(&mut session, "device.moveMany", json!({ "track": "From", "devices": [0, 1], "to": 3 })).unwrap();
+    assert_eq!(chain(&session, "From"), pick(&from, &[2, 0, 1, 3]), "along their own chain");
+    run(&mut session, "device.moveMany", json!({ "track": "From", "devices": [1, 3], "to": 0 })).unwrap();
+    assert_eq!(chain(&session, "From"), pick(&from, &[0, 3, 2, 1]));
+    for bad in [json!({ "to": 9 }), json!({}), json!({ "to": 0, "toTrack": "To" }), json!({ "toTrack": "From" })] {
+        let mut params = json!({ "track": "From", "devices": [0, 1] });
+        params.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        assert!(run(&mut session, "device.moveMany", params.clone()).is_err(), "{params}");
+    }
+
+    // Two groups that each hold an instrument.
+    for name in ["One", "Two", "Three"] {
+        run(&mut session, "track.add", json!({ "kind": "midi", "name": name })).unwrap();
+    }
+    run(&mut session, "device.add", json!({ "track": "One", "id": "fm-synth" })).unwrap();
+    run(&mut session, "device.group", json!({ "track": "One", "device": 0, "name": "Layer" })).unwrap();
+    run(&mut session, "device.add", json!({ "track": "One", "id": "delay" })).unwrap();
+    run(&mut session, "device.moveMany", json!({ "track": "One", "devices": ["0/0/0", 1], "toTrack": "Two" })).unwrap();
+    assert_eq!(chain(&session, "Two").len(), 2, "out of a group and off the track: {:?}", chain(&session, "Two"));
+}
+
 #[test]
 fn an_instrument_group_moved_to_another_track_takes_its_instrument_s_place() {
     let mut session = Session::new(project());

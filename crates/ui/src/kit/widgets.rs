@@ -508,16 +508,50 @@ impl Toggle {
 }
 
 /// A track's number, `track-number`: its own `color`, `font-size` and `display: none`, and
-/// `[muted]` while the track is off.
-pub fn track_number_text(painter: &Painter, rect: Rect, number: &str, ink: Color32, muted: bool) {
-    let el = super::element::TRACK_NUMBER.attr(super::element::Muted, muted).enter();
+/// `[muted]` while the track is off. `track` is the track's color, its `color` attribute. On a
+/// `fill` the sheet's color does not read on, the number takes `ink`, the button's own.
+pub fn track_number_text(
+    painter: &Painter,
+    rect: Rect,
+    number: &str,
+    (fill, ink): (Color32, Color32),
+    track: Color32,
+    muted: bool,
+) {
+    let el = super::element::TRACK_NUMBER.color(track).attr(super::element::Muted, muted).enter();
     let computed = el.style();
     if computed.as_ref().is_some_and(|c| !c.visible) {
         return;
     }
     let size = computed.as_ref().filter(|c| c.authored.font_size).map_or(theme::TEXT_SMALL, |c| c.font_size);
-    let ink = el.color_or(ink);
+    let own = el.color_or(ink);
+    let reads = |ink| theme::text_contrast(ink, fill);
+    // Only a color given to the number itself: one of the button's is the theme's own pair.
+    let given = computed.as_ref().is_some_and(|c| c.declared(suhina_style::property::Property::Color));
+    let ink = if given && !muted && reads(own) < 3.0 && reads(ink) > reads(own) { ink } else { own };
     text_in(painter, rect, Align2::CENTER_CENTER, number, theme::mono_font(size), ink);
+}
+
+/// The mark on a track's on switch in `rect` while its mute silences the track: a red edge, and a
+/// crossed-out speaker before the number where both fit. An armed track's button is red too, so
+/// the edge is never the only sign. Returns the room left for the number.
+pub fn mute_mark(painter: &Painter, rect: Rect) -> Rect {
+    const ICON: Vec2 = Vec2::new(9.0, 8.0);
+    let red = super::element::METER_CLIP.look().background();
+    painter.rect_stroke(rect, 3.0, Stroke::new(1.5, red), egui::StrokeKind::Inside);
+    if rect.width() < 24.0 || rect.height() < ICON.y {
+        return rect;
+    }
+    let at = Pos2::new(rect.left() + 3.0, rect.center().y - ICON.y / 2.0);
+    let point = |x: f32, y: f32| at + Vec2::new(x, y);
+    // The speaker's box, then its cone.
+    painter.rect_filled(Rect::from_min_max(point(0.0, 2.5), point(2.0, 5.5)), 0.0, red);
+    let cone = vec![point(1.5, 2.5), point(4.5, 0.0), point(4.5, 8.0), point(1.5, 5.5)];
+    painter.add(egui::Shape::convex_polygon(cone, red, Stroke::NONE));
+    let cross = Stroke::new(1.2, red);
+    painter.line_segment([point(6.0, 2.5), point(9.0, 5.5)], cross);
+    painter.line_segment([point(6.0, 5.5), point(9.0, 2.5)], cross);
+    Rect::from_min_max(Pos2::new(at.x + ICON.x, rect.top()), rect.max)
 }
 
 /// Where a knob's value goes, from `value-position` on the control or an element it is in:
@@ -1721,6 +1755,114 @@ pub fn drag_value_without_keys(
     default: f64,
 ) -> Drag {
     drag_value_inner(ui, response, preview, value, per_point, per_tick, range, default, DragAxis::Vertical, None, None)
+}
+
+/// How far from the default level a dragged volume stops at it: in points along a fader, and in dB
+/// on a fader and on a field.
+pub const VOLUME_SNAP: (f32, f64) = (4.0, 1.0);
+
+fn volume_default_id() -> Id {
+    Id::unique("volume-default")
+}
+
+/// Sets the level a volume stops at when it is dragged past it and a double-click puts it to
+/// (Settings › Launcher and mixer › Default volume), in dB.
+pub fn set_volume_default(ctx: &egui::Context, db: f64) {
+    ctx.data_mut(|d| d.insert_temp(volume_default_id(), db));
+}
+
+/// The level [`set_volume_default`] gave; 0 dB until then.
+pub fn volume_default(ctx: &egui::Context) -> f64 {
+    ctx.data(|d| d.get_temp(volume_default_id())).unwrap_or(0.0)
+}
+
+/// Where a drag is without its stop ([`drag_stopping_at`]), kept from frame to frame so the drag
+/// comes loose from the stop again.
+pub fn loose_drag(ctx: &egui::Context, response: &Response) -> Option<f64> {
+    ctx.data(|d| d.get_temp(response.id.with("loose-drag")))
+}
+
+/// Keeps [`loose_drag`]; `None` ends it.
+pub fn keep_loose_drag(ctx: &egui::Context, response: &Response, value: Option<f64>) {
+    let id = response.id.with("loose-drag");
+    ctx.data_mut(|d| match value {
+        Some(value) => {
+            d.insert_temp(id, value);
+        }
+        None => d.remove::<f64>(id),
+    });
+}
+
+/// [`drag_value_axis_at`] for a volume: dragged, it stops at the default level
+/// ([`drag_stopping_at`]). A double-click puts it to the default level.
+pub fn drag_volume(
+    ui: &Ui,
+    response: &Response,
+    preview: &mut Option<f64>,
+    value: f64,
+    axis: DragAxis,
+    typed_at: Rect,
+) -> Drag {
+    let default = volume_default(ui.ctx());
+    drag_stopping_at(
+        ui,
+        response,
+        preview,
+        VOLUME_SNAP.1,
+        |preview| drag_value_axis_at(ui, response, preview, value, 0.25, 1.0, VOLUME_RANGE, default, axis, typed_at),
+        default,
+    )
+}
+
+/// How far from the middle a dragged pan stops at it: two of the fifty steps to a side.
+const PAN_SNAP: f64 = 0.04;
+
+/// [`drag_value_axis`] for a pan, -1 to 1: dragged, it stops in the middle ([`drag_stopping_at`]),
+/// where a double-click puts it.
+pub fn drag_pan(ui: &Ui, response: &Response, preview: &mut Option<f64>, value: f64, axis: DragAxis) -> Drag {
+    drag_stopping_at(
+        ui,
+        response,
+        preview,
+        PAN_SNAP,
+        |preview| drag_value_axis(ui, response, preview, value, 0.01, 0.02, (-1.0, 1.0), 0.0, axis),
+        0.0,
+    )
+}
+
+/// `drag`, a value's, stopping at `stop` when it comes within `near` of it and coming loose as the
+/// drag goes on; with Shift, for a value right beside it, it does not stop.
+fn drag_stopping_at(
+    ui: &Ui,
+    response: &Response,
+    preview: &mut Option<f64>,
+    near: f64,
+    drag: impl FnOnce(&mut Option<f64>) -> Drag,
+    stop: f64,
+) -> Drag {
+    let ctx = ui.ctx();
+    let fine = ui.input(|i| i.modifiers.shift);
+    let snap = |value: f64| if !fine && (value - stop).abs() <= near { stop } else { value };
+    let shown = *preview;
+    if let Some(loose) = loose_drag(ctx, response).filter(|_| shown.is_some()) {
+        *preview = Some(loose);
+    }
+    match drag(preview) {
+        Drag::Moving(value) => {
+            keep_loose_drag(ctx, response, Some(value));
+            *preview = Some(snap(value));
+            Drag::Moving(snap(value))
+        }
+        // What was shown last is what stays.
+        Drag::Done(value) if shown.is_some() && response.drag_stopped() => {
+            keep_loose_drag(ctx, response, None);
+            Drag::Done(shown.unwrap_or(value))
+        }
+        drag => {
+            keep_loose_drag(ctx, response, None);
+            drag
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

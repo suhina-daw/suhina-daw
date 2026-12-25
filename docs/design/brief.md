@@ -138,7 +138,7 @@ a theme file can change any of them (see Themes). Current values:
 | `selection.background` | `#DBDAFF` | Selected track headers and clips in both views, and a light tint of the selected tracks' lanes and Launcher columns; the built-in themes mix it from their `accent` and white; Settings › Appearance › Selection color can replace it |
 | `recording` | `#E5484D` | Recording and errors |
 | `recording.background` | `#4D2F2B` | Behind an armed track's arm button and a recording clip |
-| `meter.normal` | `#8BC48A` | A level meter below the top |
+| `meter.normal` | `#4AE977` | A level meter below the top |
 | `meter.hot` | `#E3C86A` | A level meter near the top |
 | `slot.empty` | `#484642` | The mark in an empty clip slot |
 | `track.mutedBackground` | `#21201D` | The fills of a muted track |

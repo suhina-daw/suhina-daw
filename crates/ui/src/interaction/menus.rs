@@ -21,8 +21,10 @@ pub struct TrackMenu<'a> {
     /// The color the track shows, outlined among the swatches.
     pub color: Rgb,
     pub is_group: bool,
-    /// A return track: new tracks from its menu go after the regular tracks.
-    pub is_return: bool,
+    /// A folder: it has no mixer channel, so there is nothing to route.
+    pub folder: bool,
+    /// The sends it has and what it can send to; `None` for an FX track and a folder.
+    pub sends: Option<(&'a [crate::interaction::grid::SendKnob], &'a [crate::interaction::outputs::SendTarget])>,
     /// The tracks selected in the view; grouping takes them when this track is one of them.
     pub selection: &'a [TrackId],
     /// The groups the track can move into, with their names.
@@ -648,6 +650,46 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     let selected = menu.selection.contains(&menu.track) && menu.selection.len() > 1;
     // The selection when this track is among it, else this track alone.
     let tracks: Vec<u32> = if selected { menu.selection.iter().map(|t| t.0).collect() } else { vec![track] };
+    gather_items(ui, menu, selected, &tracks, actions);
+    if let Some((sends, targets)) = menu.sends {
+        menu::submenu(ui, "Send to", !sends.is_empty(), |ui| {
+            let of = crate::interaction::outputs::SendsOf { track: menu.track, sends, selection: menu.selection };
+            crate::interaction::outputs::send_list(ui, &of, targets, actions);
+        });
+    }
+    // A bus of its own for the tracks, which stay where they are (`docs/spec/buses.md`).
+    if !menu.folder && menu::entry(ui, "Route to new bus", None, true).clicked() {
+        actions.push(Action::new("bus.add", json!({ "tracks": tracks })));
+        ui.close();
+    }
+    menu::separator(ui);
+    insert_items(ui, Some(menu.track), actions);
+    menu::separator(ui);
+    // Cut, copy and duplicate take the selected tracks when this one is among them (#919).
+    for (label, keys, command) in
+        [("Cut", "Ctrl+X", "track.cut"), ("Copy", "Ctrl+C", "track.copy"), ("Duplicate", "Ctrl+D", "track.duplicate")]
+    {
+        if menu::entry(ui, label, Some(&shown(keys)), true).clicked() {
+            actions.push(Action::new(command, json!({ "tracks": tracks })));
+            ui.close();
+        }
+    }
+    if menu::entry(ui, "Paste", Some(&shown("Ctrl+V")), menu.tracks_copied).clicked() {
+        actions.push(Action::new("track.paste", json!({ "after": track })));
+        ui.close();
+    }
+    menu::separator(ui);
+    // On a selected track it deletes the selection, as Cut does, in one undo step (#1188).
+    if menu::entry(ui, "Delete track", None, true).clicked() {
+        actions.push(Action::new("track.delete", json!({ "tracks": tracks })));
+        ui.close();
+    }
+}
+
+/// Group, folder, Ungroup and the moves into and out of a group: what puts `tracks`, the selected
+/// ones or this one, inside another track.
+fn gather_items(ui: &mut Ui, menu: &TrackMenu<'_>, selected: bool, tracks: &[u32], actions: &mut Vec<Action>) {
+    let track = menu.track.0;
     let group_label = if selected { "Group selected tracks" } else { "Group" };
     if menu::entry(ui, group_label, Some(&shown("Ctrl+G")), true).clicked() {
         actions.push(Action::new("track.group", json!({ "tracks": tracks })));
@@ -679,36 +721,10 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
         actions.push(out.clone());
         ui.close();
     }
-    menu::separator(ui);
-    insert_items(ui, (!menu.is_return).then_some(menu.track), actions);
-    menu::separator(ui);
-    // Cut, copy and duplicate take the selected tracks when this one is among them (#919).
-    if !menu.is_return {
-        for (label, keys, command) in [
-            ("Cut", "Ctrl+X", "track.cut"),
-            ("Copy", "Ctrl+C", "track.copy"),
-            ("Duplicate", "Ctrl+D", "track.duplicate"),
-        ] {
-            if menu::entry(ui, label, Some(&shown(keys)), true).clicked() {
-                actions.push(Action::new(command, json!({ "tracks": tracks })));
-                ui.close();
-            }
-        }
-        if menu::entry(ui, "Paste", Some(&shown("Ctrl+V")), menu.tracks_copied).clicked() {
-            actions.push(Action::new("track.paste", json!({ "after": track })));
-            ui.close();
-        }
-        menu::separator(ui);
-    }
-    // On a selected track it deletes the selection, as Cut does, in one undo step (#1188).
-    if menu::entry(ui, "Delete track", None, true).clicked() {
-        actions.push(Action::new("track.delete", json!({ "tracks": tracks })));
-        ui.close();
-    }
 }
 
-/// Insert audio track, Insert MIDI track (after `after`, or after the regular tracks) and Insert
-/// return track, as the track menus and the empty space's menu offer them.
+/// Insert audio track, Insert MIDI track (after `after`, or after the regular tracks), Insert
+/// FX track and Insert bus, as the track menus and the empty space's menu offer them.
 pub fn insert_items(ui: &mut Ui, after: Option<TrackId>, actions: &mut Vec<Action>) {
     for (kind, label, keys) in
         [("audio", "Insert audio track", "Ctrl+T"), ("midi", "Insert MIDI track", "Ctrl+Shift+T")]
@@ -722,8 +738,12 @@ pub fn insert_items(ui: &mut Ui, after: Option<TrackId>, actions: &mut Vec<Actio
             ui.close();
         }
     }
-    if menu::entry(ui, "Insert return track", None, true).clicked() {
+    if menu::entry(ui, "Insert FX track", None, true).clicked() {
         actions.push(Action::new("return.add", json!({})));
+        ui.close();
+    }
+    if menu::entry(ui, "Insert bus", None, true).clicked() {
+        actions.push(Action::new("bus.add", json!({})));
         ui.close();
     }
 }

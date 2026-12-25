@@ -103,6 +103,7 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("header-side", "the Arrangement header column's side of the timeline: left or right"),
     ("disclosure", "a container's reserved full-height disclosure gutter: left or right"),
     ("narrow", "a mixer strip 96 points wide or less"),
+    ("tall", "a mixer strip tall enough for its Inserts and Sends sections"),
     ("name", "which dialog a dialog is: export, color-picker, unsaved and the others its element lists"),
 ];
 
@@ -149,6 +150,9 @@ pub const GROUP_IDS: &[&str] = &[
 pub const BAR_ITEM_IDS: &[&str] = &[
     "status-message",
     "status-counts",
+    "status-clip",
+    "status-devices",
+    "status-mixer",
     "app-name",
     "project-name",
     "project-timing",
@@ -173,6 +177,11 @@ const CONTROL_IDS: &[&str] = &[
     "mixer-monitor-off",
     "back-to-arrangement",
     "returns-toggle",
+    "buses-toggle",
+    "mixer-toggle",
+    "mixer-options",
+    "clip-view-toggle",
+    "device-view-toggle",
     "take-delete",
     "take-solo",
     "take-promote",
@@ -282,8 +291,8 @@ pub const ELEMENTS: &[Element] = &[
         .attributes(&["kind", "checked"]),
     element("status-bar", Region, "The bar at the bottom of the window.").parts(&["bar-item"]),
     element("notice-bar", Region, "The strip over the views that asks about an opened project or names missing files."),
-    element("workspace-panel", Region, "A panel of the window: the browser, the main view, the detail area.")
-        .ids(Ids::Listed { prefix: "", names: &["panel-browser", "panel-main", "panel-detail"] })
+    element("workspace-panel", Region, "A panel of the window: the browser, the main view, the Arrangement view's mixer, the detail area.")
+        .ids(Ids::Listed { prefix: "", names: &["panel-browser", "panel-main", "panel-mixer", "panel-detail"] })
         .attributes(&["kind", "closed"]),
     element("divider", Control, "A strip's divider and the workspace's splitters; each is `[kind]` its id too; `#detail-splitter` (`divider[kind=\"detail-splitter\"]`, its strip's `background-color` and its grip's `color`) is `[closed]` while the detail area is closed.")
         .ids(Ids::Listed {
@@ -293,6 +302,7 @@ pub const ELEMENTS: &[Element] = &[
                 "mixer-splitter",
                 "detail-splitter",
                 "browser-splitter",
+                "mixer-panel-splitter",
                 "arrangement-header-splitter",
             ],
         })
@@ -319,7 +329,8 @@ pub const ELEMENTS: &[Element] = &[
     element("browser-preview-wave", Drawn, "The waveform of the sound being previewed."),
     element("browser-fill", Drawn, "The fill the browser paints for itself where the region behind it gives none: its `background-color`, `browser-fill[kind=\"panel\"]` under the list, the sample map's cards and its similar strip, `browser-fill[kind=\"window\"]` behind the search field, the preview strip and a cluster's name on the sample map; the browser's splitter takes it too (`browser-fill[kind=\"splitter\"]`, stronger under the pointer) where `#browser-splitter` has none.")
         .attributes(&["kind"]),
-    element("session", Region, "The Launcher view: tracks as columns of clip slots.")
+    element("session", Region, "The Launcher view: tracks as columns of clip slots. The Arrangement view's mixer, which has the Launcher's headers and strips, is `session[kind=\"mixer\"]`.")
+        .attributes(&["kind"])
         .parts(&["track-column", "scene-column"])
         .settings(&["track-width", "return-width", "scene-width", "slot-height", "header-height"]),
     element("track-column", Container, "A track's column in the Launcher view; its background is drawn under its slots. While `[selected]`, what that state changes in its background is drawn over the whole column, header, slots and mixer strip, so give `track-column[selected]` a translucent one.")
@@ -374,7 +385,7 @@ pub const ELEMENTS: &[Element] = &[
         own("track.name.mixer"),
         own("track.name.arrangement"),
     ]),
-    element("track-number", Part, "A track's number in its Arrangement header.").attributes(&["muted"]),
+    element("track-number", Part, "A track's number in its Arrangement header and mixer strip; its `color` attribute is the track's.").attributes(&["color", "muted"]),
     element("track-color", Part, "The band of a track's color in its header or mixer strip; a click on it opens the color picker."),
     element("fold", Control, "The triangle that folds a track or a group.")
         .attributes(&["checked"])
@@ -432,9 +443,9 @@ pub const ELEMENTS: &[Element] = &[
         .attributes(&["checked"]),
     element("playhead", Drawn, "The play position line, in the arrangement, the piano roll and the browser's preview strip; where a jump waits for its beat is `playhead[kind=\"pending\"]`; the piano roll's is `playhead[kind=\"piano\"]` and the preview strip's `playhead[kind=\"preview\"]`.")
         .attributes(&["kind"]),
-    element("mixer", Region, "The mixer, and a mixer strip in any view: `[narrow]` at 96 points or less, Main's `mixer[kind=\"main\"]`.")
+    element("mixer", Region, "The mixer, and a mixer strip in any view: `[narrow]` at 96 points or less, `[tall]` once it has its Inserts and Sends sections, Main's `mixer[kind=\"main\"]`.")
         .parts(&["fader", "pan", "send", "meter", "device-list", "track-color", "mixer-toggles", "group"])
-        .attributes(&["color", "selected", "muted", "narrow", "kind"]),
+        .attributes(&["color", "selected", "muted", "narrow", "tall", "kind"]),
     element("device-list", Container, "A mixer strip's list of its track's devices.").parts(&["device-row", "label"]),
     element("mixer-toggles", Container, "A mixer strip's solo, cue and arm, beside its track-on switch.").parts(&["button"]),
     element("device-row", Control, "A device in a mixer strip's list: `[selected]` while it is picked, `[muted]` while it is off; a device group's branch in its panel, `device-row[kind=\"branch\"]`, `[selected]` while its devices show, `[muted]` while it is muted.")

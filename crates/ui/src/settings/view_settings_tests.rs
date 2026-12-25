@@ -29,10 +29,21 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         },
         audio_color_strength: 64,
         header_color_strength: 75,
+        send_panel: false,
         mixer_height: 300,
         strip_fader: 90,
+        volume_default: -65,
+        metronome_level: -125,
+        fx_docked: false,
+        return_width: 90,
+        launcher_mixer: false,
+        mixer_inserts: false,
+        mixer_sends: false,
         mixer_io: true,
         mixer_io_restore: 166,
+        arrangement_mixer: true,
+        arrangement_mixer_height: 260,
+        arrangement_mixer_io_restore: 200,
         detail_layout: DetailLayout::FullWidth,
         double_click_clip: false,
         automation_click_anywhere: true,
@@ -59,7 +70,8 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         new_clip_track_color: false,
         recent_chips: true,
         returns_hidden: true,
-        new_returns: false,
+        buses_hidden: true,
+        new_returns: 6,
         copy_wrapped: false,
         audio_editor_theme_waveform: true,
         audio_editor_line_drag: true,
@@ -173,7 +185,7 @@ fn color_strengths_are_bounded_and_invalid_input_does_not_change_defaults() {
     let (read, warnings) = Settings::from_text("audio_clip_color_strength = 9999\ntrack_header_color_strength = -1\n");
     assert_eq!(warnings.len(), 1);
     assert_eq!(read.view.audio_color_strength, 100);
-    assert_eq!(read.view.header_color_strength, 82);
+    assert_eq!(read.view.header_color_strength, 10);
 }
 
 #[test]
@@ -222,4 +234,26 @@ track_header_arm = off
     );
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(read.view.track_buttons, TrackButtons::default());
+}
+
+#[test]
+fn send_display_defaults_to_a_panel_and_rejects_unknown_modes() {
+    let (read, warnings) = Settings::from_text("arrangement_sends = unknown\n");
+    assert!(read.view.send_panel);
+    assert_eq!(warnings.len(), 1);
+    let (read, warnings) = Settings::from_text("arrangement_sends = inline\ntrack_header_color_strength = 100\n");
+    assert!(warnings.is_empty());
+    assert!(!read.view.send_panel);
+    assert_eq!(read.view.header_color_strength, 100);
+}
+
+#[test]
+fn the_default_volume_is_0_db_and_stays_within_its_range() {
+    assert_eq!(Settings::from_text("").0.view.volume_default, 0);
+    for (text, tenths, warns) in
+        [("-6.5", -65, 0), ("-90", -240, 0), ("12", 60, 0), ("loud", 0, 1), ("nan", 0, 1), ("-inf", 0, 1)]
+    {
+        let (read, warnings) = Settings::from_text(&format!("default_volume = {text}\n"));
+        assert_eq!((read.view.volume_default, warnings.len()), (tenths, warns), "{text}");
+    }
 }

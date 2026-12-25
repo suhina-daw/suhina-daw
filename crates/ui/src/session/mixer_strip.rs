@@ -60,6 +60,19 @@ const UNDER_DEVICES: f32 = 4.0;
 const FADER_COLUMN: f32 = 20.0;
 const SCALE_WIDTH: f32 = 14.0;
 const SEND_HEIGHT: f32 = 22.0;
+/// The fader scale's marks, the ones a short fader keeps its labels for first: 0 dB above all.
+const SCALE_DB: [f64; 10] = [0.0, -70.0, -12.0, -24.0, 6.0, -6.0, -36.0, -18.0, -48.0, -60.0];
+const RACK_AT: f32 = 384.0;
+const SECTION: f32 = 20.0;
+const SEND_ROW: f32 = 29.0;
+/// A tall strip's own sizes: the parts have room to be read and hit as on a console.
+const TALL_NAME: f32 = 22.0;
+const TALL_OUTPUT: f32 = 20.0;
+const TALL_PAN: f32 = 40.0;
+const TALL_BUTTONS: f32 = 26.0;
+const TALL_READOUT: f32 = 20.0;
+const TALL_DEVICE_ROW: f32 = 20.0;
+const SEND_RACK: f32 = SECTION + 2.0 * SEND_ROW;
 /// Launcher meters use wider stereo bars than compact Arrangement headers.
 pub const METER_WIDTH: f32 = 14.0;
 const CAP: Vec2 = Vec2::new(20.0, 26.0);
@@ -74,6 +87,34 @@ pub(crate) fn cap_size() -> Vec2 {
     )
 }
 
+/// The cap's size on `fader`: taller on a long one, as [`cap_size`] says where the theme does.
+fn cap_on(fader: Rect) -> Vec2 {
+    let size = cap_size();
+    if size != CAP {
+        return size;
+    }
+    let long = ((fader.height() - 100.0) / 100.0).clamp(0.0, 1.0);
+    Vec2::new(size.x + 2.0 * long, size.y + 18.0 * long).round()
+}
+
+/// The widths of the meter, the scale and the fader in `full` points of a strip.
+fn level_widths(full: f32, tall: bool) -> [f32; 3] {
+    if !tall {
+        [METER_WIDTH, SCALE_WIDTH, FADER_COLUMN]
+    } else if full < 96.0 {
+        [16.0, 16.0, 28.0]
+    } else {
+        [18.0, 18.0, 40.0]
+    }
+}
+
+/// The device list's least height in a tall strip with `rest` points for it and the fader: its
+/// heading and three rows, and a fourth once the fader is long enough to work with.
+fn tall_list(rest: f32) -> f32 {
+    let three = SECTION + 3.0 * TALL_DEVICE_ROW;
+    three + (rest - three - UNDER_DEVICES - 180.0).clamp(0.0, TALL_DEVICE_ROW)
+}
+
 /// The fader rail's thickness: `fader-rail { width }` in the theme, else 5 points.
 #[cfg(test)]
 pub(crate) fn rail_width() -> f32 {
@@ -86,7 +127,7 @@ fn rail_width_of(el: &crate::kit::element::Entered) -> f32 {
     el.style().and_then(|c| c.width).filter(|w| *w >= 1.0).unwrap_or(5.0).min(32.0)
 }
 const LEAST_FADER: f32 = 48.0;
-const TALLEST_FADER_WITH_DEVICES: f32 = 140.0;
+const TALLEST_FADER_WITH_DEVICES: f32 = 280.0;
 
 /// The mixer heights at which each part appears (`docs/design/components.md` › Height steps).
 pub const FADER_AT: f32 = 96.0;
@@ -128,6 +169,8 @@ pub struct Layout {
     /// strip's height between them (`divider#mixer-divider`).
     pub divider: Option<Rect>,
     pub sends: Option<Rect>,
+    /// The room of the sends on a tall strip that has none.
+    pub no_sends: Option<Rect>,
     pub pan: Option<Rect>,
     /// Main's A–B crossfader.
     pub crossfader: Option<Rect>,
@@ -151,6 +194,8 @@ pub struct Layout {
     pub arm: Option<Rect>,
     /// Main's metronome, where a track has its track-on switch.
     pub metronome: Option<Rect>,
+    /// The strip is tall enough for its sections: Inserts, Sends, and larger controls.
+    pub tall: bool,
 }
 
 /// What every strip of the mixer lays itself out by, besides its own track.
@@ -163,6 +208,13 @@ pub struct Shared {
     pub fader: f32,
     /// The I/O button over Main's strip shows the strips' I/O sections ([`crate::session::mixer_io`]).
     pub io: bool,
+    /// The Inserts and the Sends are left out (the mixer's menu in the status bar): the fader has
+    /// their room.
+    pub no_inserts: bool,
+    pub no_sends: bool,
+    /// A header over the strip names it (the Arrangement view's mixer): the strip has no name row,
+    /// and its other parts have that room.
+    pub named_above: bool,
 }
 
 /// What a strip is laid out under: on its own (under `html` and `body`, as in tests), as the
@@ -259,7 +311,19 @@ pub fn layout_in(
     bar = bar.flag("narrow", narrow);
     let inner = row::inset(rect, insets).shrink(PAD);
     let height = rect.height() - insets[0] - insets[2];
-    let footer = height >= SENDS_AT;
+    let rack = height >= RACK_AT + if shared.io { crate::session::mixer_io::HEIGHT } else { 0.0 };
+    let button_height = if rack { TALL_BUTTONS } else { theme::TOGGLE };
+    let readout_height = if rack { TALL_READOUT } else { READOUT };
+    let name_height = if rack { TALL_NAME } else { NAME };
+    let output_height = if rack { TALL_OUTPUT } else { OUTPUT };
+    // A tall strip never loses its Inserts heading, which says how many devices there are.
+    let least_list = if rack { SECTION + TALL_DEVICE_ROW } else { DEVICE_ROW };
+    let footer = height >= SENDS_AT && !rack && !shared.no_sends;
+    let send_rack = rack && !shared.no_sends;
+    let pan_extra = if rack { TALL_PAN - theme::KNOB } else { 0.0 };
+    // The meter, the scale and the fader spread over a tall strip, where they fit.
+    let spread = rack && inner.width() >= 70.0;
+    bar = bar.flag("tall", spread);
     // The I/O section takes the audio block's place (its source and monitoring are in it).
     let io = shared.io && height >= IO_AT;
     let input = !io && (can_hear_input || shared.reserve_input) && height >= INPUT_AT;
@@ -267,30 +331,34 @@ pub fn layout_in(
     // The room above the toggles and the input's block, from the strip's top.
     let bottom = inner.bottom()
         - if footer { SEND_HEIGHT + SEND_GAP } else { 0.0 }
-        - theme::TOGGLE
+        - button_height
         - ABOVE_TOGGLES
         - if input { AUDIO_MONITOR + UNDER_AUDIO + AUDIO_LIST + UNDER_AUDIO + AUDIO_CAPTION } else { 0.0 };
-    let name = !compact && height >= NAME_AT;
+    let name = !compact && !shared.named_above && height >= NAME_AT;
     let output = !compact && height >= OUTPUT_AT;
     let pan = !compact && height >= PAN_AT;
-    // The name is a bar along the strip's top, in the body's padding (the user-agent sheet's
-    // `margin: -6px -6px 2px`), so the parts under it have that much more room.
+    // The name uses the bottom padding, reserving NAME + UNDER_NAME - PAD points.
     let top = inner.top()
-        + if name { NAME + UNDER_NAME - PAD } else { 0.0 }
-        + if output { OUTPUT + UNDER_OUTPUT } else { 0.0 }
+        + if name { name_height + UNDER_NAME - PAD } else { 0.0 }
+        + if output { output_height + UNDER_OUTPUT } else { 0.0 }
         + if io { crate::session::mixer_io::HEIGHT + UNDER_IO } else { 0.0 };
-    let fixed = READOUT + UNDER_READOUT + if pan { KNOB_ROW } else { 0.0 };
+    let fixed = pan_extra
+        + if send_rack { SEND_RACK + SEND_GAP } else { 0.0 }
+        + readout_height
+        + UNDER_READOUT
+        + if pan { KNOB_ROW } else { 0.0 };
     let rest = (bottom - top - fixed).max(0.0);
     // Devices, pan and fader align across tracks, returns and Main, including the send footer.
-    let (devices, fader) = if !compact && height >= DEVICES_AT {
+    let (devices, fader) = if !compact && height >= DEVICES_AT && !shared.no_inserts {
         let fader = if shared.fader > 0.0 {
             // The divider's height, as long as one device row still shows over it.
-            shared.fader.clamp(LEAST_FADER, (rest - DEVICE_ROW - UNDER_DEVICES).max(LEAST_FADER))
+            shared.fader.clamp(LEAST_FADER, (rest - least_list - UNDER_DEVICES).max(LEAST_FADER))
         } else {
-            (rest - LEAST_DEVICES * DEVICE_ROW - UNDER_DEVICES).clamp(LEAST_FADER, TALLEST_FADER_WITH_DEVICES)
+            let least = if rack { tall_list(rest) } else { LEAST_DEVICES * DEVICE_ROW };
+            (rest - least - UNDER_DEVICES).clamp(LEAST_FADER, TALLEST_FADER_WITH_DEVICES)
         };
         let list = rest - fader - UNDER_DEVICES;
-        if list >= DEVICE_ROW { (Some(list), fader) } else { (None, rest) }
+        if list >= least_list { (Some(list), fader) } else { (None, rest) }
     } else {
         (None, rest)
     };
@@ -302,9 +370,9 @@ pub fn layout_in(
     add(part("track-color", "mixer-color").width(COLOR_BAND), Slot::Band);
     let body = add(part("group", "mixer-body"), Slot::None);
     if name {
-        add(part("track-name", "mixer-name").height(NAME).in_group(body), Slot::Name);
+        add(part("track-name", "mixer-name").height(name_height).in_group(body), Slot::Name);
     }
-    if output {
+    if output && !rack {
         add(part("group", "mixer-output").height(OUTPUT).in_group(body), Slot::Output);
     }
     if io {
@@ -325,19 +393,34 @@ pub fn layout_in(
     } else {
         if let Some(list) = devices {
             add(part("device-list", "mixer-devices").height(list).in_group(body), Slot::Devices);
+        }
+        if send_rack && (devices.is_some() || shared.no_inserts) {
+            add(part("group", "mixer-sends").height(SEND_RACK).in_group(body), Slot::Sends);
+        }
+        if devices.is_some() {
             add(part("divider", "mixer-divider").height(UNDER_DEVICES + 2.0).in_group(body), Slot::Divider);
         }
+        if rack && output {
+            add(part("group", "mixer-output").height(output_height).in_group(body), Slot::Output);
+        }
         if pan {
-            add(part("pan", "mixer-pan").height(theme::KNOB).in_group(body), Slot::Pan);
+            add(part("pan", "mixer-pan").height(theme::KNOB + pan_extra).in_group(body), Slot::Pan);
         }
         // The dB value over the fader, as wide as its column: drawn and taking the pointer there.
-        add(part("value", "mixer-volume-readout").width(FADER_COLUMN).height(READOUT).in_group(body), Slot::Readout);
+        add(
+            part("value", "mixer-volume-readout")
+                .width(((full - 3.0) / 2.0).clamp(FADER_COLUMN, if rack { 80.0 } else { 50.0 }))
+                .height(readout_height)
+                .in_group(body),
+            Slot::Readout,
+        );
         // The fader's length is its content size: the row of the fader, its scale and the meter
         // takes the room the other parts leave.
         let level = add(part("group", "mixer-level").in_group(body), Slot::None);
-        add(part("fader-scale", "mixer-volume-scale").width(SCALE_WIDTH).in_group(level), Slot::Scale);
-        add(part("fader", "mixer-volume").width(FADER_COLUMN).height(fader).in_group(level), Slot::Fader);
-        add(part("meter", "mixer-meter").width(METER_WIDTH).in_group(level), Slot::Meter);
+        let [meter_width, scale_width, fader_width] = level_widths(full, spread);
+        add(part("fader-scale", "mixer-volume-scale").width(scale_width).in_group(level), Slot::Scale);
+        add(part("fader", "mixer-volume").width(fader_width).height(fader).in_group(level), Slot::Fader);
+        add(part("meter", "mixer-meter").width(meter_width).in_group(level), Slot::Meter);
     }
     if input {
         let block = add(part("group", "mixer-input").in_group(body), Slot::Input);
@@ -351,16 +434,16 @@ pub fn layout_in(
     let buttons = add(part("group", "mixer-buttons").in_group(body), Slot::Toggles);
     if main {
         add(
-            part("button", "main-metronome").width(28.0_f32.min(full)).height(theme::TOGGLE).in_group(buttons),
+            part("button", "main-metronome").width(28.0_f32.min(full)).height(button_height).in_group(buttons),
             Slot::Metronome,
         );
     } else {
-        add(part("button", "track-on").height(theme::TOGGLE).in_group(buttons), Slot::TrackOn);
+        add(part("button", "track-on").height(button_height).in_group(buttons), Slot::TrackOn);
         let toggles = add(part("mixer-toggles", "mixer-toggles").in_group(buttons), Slot::None);
-        add(part("button", "solo").width(small).height(theme::TOGGLE).in_group(toggles), Slot::Solo);
-        add(part("button", "cue").width(small).height(theme::TOGGLE).in_group(toggles), Slot::Cue);
+        add(part("button", "solo").width(small).height(button_height).in_group(toggles), Slot::Solo);
+        add(part("button", "cue").width(small).height(button_height).in_group(toggles), Slot::Cue);
         if matches!(strip, Strip::Track { armable: true }) {
-            add(part("button", "arm").width(small).height(theme::TOGGLE).in_group(toggles), Slot::Arm);
+            add(part("button", "arm").width(small).height(button_height).in_group(toggles), Slot::Arm);
         }
     }
     if footer {
@@ -378,6 +461,7 @@ pub fn layout_in(
         devices: None,
         divider: None,
         sends: None,
+        no_sends: None,
         pan: None,
         crossfader: None,
         assign: None,
@@ -392,6 +476,7 @@ pub fn layout_in(
         cue: None,
         arm: None,
         metronome: None,
+        tall: rack,
     };
     for (slot, at) in tree.lay_out(&bar, rect.min) {
         match slot {
@@ -422,7 +507,8 @@ pub fn layout_in(
             Slot::Cue => parts.cue = at,
             Slot::Arm => parts.arm = at,
             Slot::Metronome => parts.metronome = at,
-            Slot::Sends => parts.sends = at.filter(|_| has_sends),
+            Slot::Sends if has_sends => parts.sends = at,
+            Slot::Sends => parts.no_sends = at,
         }
     }
     // The crossfader shares Main's toggle row with its metronome; a track's assign shares its
@@ -432,9 +518,15 @@ pub fn layout_in(
             Rect::from_min_max(Pos2::new(m.right() + 2.0, m.top()), Pos2::new(parts.toggles.right(), m.bottom()))
         });
     } else {
-        parts.assign = parts
-            .pan
-            .map(|p| Rect::from_min_max(Pos2::new((p.right() - ASSIGN_WIDTH).max(p.left() + 8.0), p.top()), p.max));
+        parts.assign = parts.pan.map(|p| {
+            if rack {
+                // In the corner over the pan's R, clear of its knob.
+                let width = ASSIGN_WIDTH.min((p.width() - TALL_PAN) / 2.0).max(8.0);
+                Rect::from_min_size(Pos2::new(p.right() - width, p.top()), Vec2::new(width, 14.0))
+            } else {
+                Rect::from_min_max(Pos2::new((p.right() - ASSIGN_WIDTH).max(p.left() + 8.0), p.top()), p.max)
+            }
+        });
     }
     // A strip with no input of its own keeps the block's room, empty: nothing in it is drawn.
     if !can_hear_input {
@@ -503,12 +595,8 @@ pub fn show(
         .attr(Selected, state.selected == Some(column.track))
         .attr(Muted, column.mute)
         .enter();
-    // The strip in a shade of its track's color, as the column above it.
-    let tint = style_class.background_or(motion::mix(
-        crate::kit::style_class::surface_or(style_class.background()),
-        egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2),
-        0.16,
-    ));
+    // Keep the strip neutral so its name and edge carry the track color.
+    let tint = style_class.background_or(crate::kit::style_class::surface_or(style_class.background()));
     let strip = ui.interact(rect.intersect(painter.clip_rect()), id.with("strip"), Sense::click());
     if !crate::kit::skin::paint_in_view(
         painter,
@@ -542,22 +630,25 @@ pub fn show(
         }
     }
     // The track's color down the left edge, at every height; a click opens the palette.
-    let shared = Shared { reserve_input: state.reserve_input, fader: state.strip_fader_shown(), io: state.show_io };
+    let shared = state.strips_shared();
     let kind = Strip::Track { armable: column.armable };
     let parts = layout_in(Host::Strip(&style_class), whole, !column.sends.is_empty(), column.plays_audio, shared, kind);
     if let Some(band) = parts.band {
-        painter.rect_filled(band, 0.0, color_picker::fill(column.color, column.mute));
+        if whole.height() < RACK_AT {
+            painter.rect_filled(band, 0.0, color_picker::fill(column.color, column.mute));
+        }
         let band_hit = band.intersect(painter.clip_rect());
         if band_hit.is_positive() {
             let color_id = id.with("strip-color");
             color_picker::area(ui, band_hit, color_id, column.track, &column.name, column.color, actions);
         }
     }
+    section_lines(painter, whole, &parts);
     if let Some(name) = parts.name {
         name_row(ui, painter, name, column, id, state.selected == Some(column.track));
     }
     if let Some(row) = parts.output {
-        output_row(ui, painter, row, column, ports.groups, id, actions);
+        output_row(ui, painter, row, column, ports, id, actions);
     }
     if let Some(section) = parts.io {
         io_scroll_area(&mut state.scroll_areas, section);
@@ -571,18 +662,26 @@ pub fn show(
         audio_block(ui, painter, caption, row, parts.monitor_buttons, column, ports.input_channels, id, actions);
     }
     if let Some(list) = parts.devices {
-        devices(ui, painter, list, column, state, id);
+        let of = (column.track, column.name.as_str());
+        device_list(ui, painter, list, parts.tall, of, &column.devices, state, id, actions);
         if let (Some(fader), Some(line)) = (parts.fader, parts.divider) {
             divider(ui, painter, rect, line, fader.height(), state);
         }
     }
+    if let Some(at) = parts.no_sends {
+        if parts.tall {
+            sends_heading(ui, painter, at, column, ports, id, actions);
+        } else {
+            add_send_button(ui, painter, at, column, ports, id, actions);
+        }
+    }
     // Sends first, so a dragged send's level can stand where the pan's value is.
-    let sending = parts.sends.and_then(|row| send_knobs(ui, painter, row, column, state, id, actions));
+    let sending = parts.sends.and_then(|row| send_knobs(ui, painter, row, column, ports, state, id, actions));
     if let Some(row) = parts.pan {
         pan_row(ui, painter, row, column, sending, state, id, actions);
     }
-    if let Some(rect) = parts.assign {
-        assign_button(ui, painter, rect, column, id, actions);
+    if let (Some(rect), Some(row)) = (parts.assign, parts.pan) {
+        assign_button(ui, painter, (rect, row), column, id, actions);
     }
     if let Some(fader) = parts.fader {
         let readout = parts.readout.unwrap_or(Rect::NOTHING);
@@ -593,7 +692,10 @@ pub fn show(
     }
     if let Some(at) = parts.meter {
         let level = state.meters.track(column.track);
-        meter::show(ui, painter, at, &column.name, meter::Source::Track(column.track), &level, actions);
+        let source = (meter::Source::Track(column.track), "mixer");
+        if let Some(inks) = meter::show(ui, painter, at, &column.name, source, &level, actions) {
+            peak_value(painter, parts.readout, level.peak, inks);
+        }
     }
     toggles(ui, painter, &parts, column, track_number, id, actions);
     strip
@@ -637,7 +739,296 @@ fn divider(ui: &Ui, painter: &egui::Painter, strip: Rect, rect: Rect, fader: f32
     }
 }
 
-/// The track's name at the top of a tall strip; screen readers and tests find it as a label.
+/// The lines between a tall strip's sections, across `strip`.
+pub(super) fn section_lines(painter: &egui::Painter, strip: Rect, parts: &Layout) {
+    if !parts.tall {
+        return;
+    }
+    let ink = crate::kit::element::SEPARATOR.attribute("kind", "column").look().color();
+    let toggles = Some(parts.toggles).filter(|row| row.is_positive());
+    for part in [parts.sends.or(parts.no_sends), parts.output, parts.pan, parts.readout, toggles].into_iter().flatten()
+    {
+        painter.hline(strip.x_range(), part.top().round() - 2.5, theme::hairline(ink));
+    }
+}
+
+/// What a section's heading was asked this frame.
+#[derive(Default)]
+struct Heading {
+    switched: bool,
+    menu: Option<egui::Response>,
+    add: Option<egui::Response>,
+}
+
+/// The heading of a strip's section, Inserts or Sends: a power switch lit while `power` says so,
+/// the title, a triangle that opens the section's menu and a plus that adds to it. Each control is
+/// there only with its name for screen readers, so nothing is drawn that does nothing. While `more`
+/// of the section's rows have no room, the menu's button says so ("+3") in place of its triangle.
+fn heading(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    title: &str,
+    id: Id,
+    power: Option<(bool, String)>,
+    (menu, more, add): (Option<String>, usize, Option<String>),
+) -> Heading {
+    let list = crate::kit::element::DEVICE_LIST.look();
+    let ink = crate::kit::element::value_ink();
+    let hint = crate::kit::element::hint_ink();
+    painter.rect_filled(rect, 0.0, list.background());
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, theme::hairline(motion::mix(list.background(), ink, 0.18)));
+    let mut asked = Heading::default();
+    let mut text = Rect::from_min_max(rect.min + Vec2::new(4.0, 0.0), rect.max);
+    // A return's strip is narrow: its controls stand closer, so the title keeps its room.
+    let (tight, size) = if rect.width() < 80.0 { (2.0, 10.0) } else { (0.0, 11.0) };
+    let button = |at: Rect, part: &str, label: String| {
+        let at = at.intersect(painter.clip_rect());
+        at.is_positive().then(|| widgets::button_area(ui, at, id.with(part), label.clone()).on_hover_text(label))
+    };
+    let shade = |response: &Option<egui::Response>, ink| {
+        motion::mix(ink, list.color(), if response.as_ref().is_some_and(egui::Response::hovered) { 0.5 } else { 0.0 })
+    };
+    let quiet = !(power.is_some() || menu.is_some() || add.is_some());
+    if let Some((on, label)) = power {
+        let at = Rect::from_min_size(rect.min, Vec2::new(16.0 - tight, rect.height()));
+        let response = button(at, "power", label);
+        let mark = Rect::from_center_size(at.center(), Vec2::splat(11.0));
+        let ink = shade(&response, if on { list.accent() } else { hint });
+        crate::detail::detail_view::paint_power(painter, mark, ink);
+        asked.switched = response.is_some_and(|r| r.clicked());
+        text.min.x = at.right() + 1.0;
+    }
+    let mut right = rect.right();
+    if let Some(label) = add {
+        let at = Rect::from_min_max(Pos2::new(right - 14.0 + tight, rect.top()), Pos2::new(right, rect.bottom()));
+        let response = button(at, "add", label);
+        let stroke = egui::Stroke::new(1.4, shade(&response, ink));
+        let center = at.center();
+        painter.hline(egui::Rangef::new(center.x - 4.0, center.x + 4.0), center.y, stroke);
+        painter.vline(center.x, egui::Rangef::new(center.y - 4.0, center.y + 4.0), stroke);
+        asked.add = response;
+        right = at.left();
+    }
+    if let Some(label) = menu {
+        let width = if more > 0 { 19.0 } else { 12.0 - tight };
+        let at = Rect::from_min_max(Pos2::new(right - width, rect.top()), Pos2::new(right, rect.bottom()));
+        let response = button(at, "menu", label);
+        if more > 0 {
+            let chip = Rect::from_center_size(at.center(), Vec2::new(width - 1.0, 13.0));
+            painter.rect_filled(chip, 3.0, shade(&response, list.accent()));
+            let on = theme::text_on(list.accent());
+            let text = format!("+{}", more.min(99));
+            widgets::text_in(painter, chip, Align2::CENTER_CENTER, &text, theme::mono_font(9.0), on);
+        } else {
+            triangle(painter, at.center(), shade(&response, ink));
+        }
+        asked.menu = response;
+        right = at.left();
+    }
+    text.max.x = right;
+    let ink = if quiet { hint } else { ink };
+    let size = if more > 0 && rect.width() < 80.0 { 9.0 } else { size };
+    widgets::text_in(painter, text, Align2::LEFT_CENTER, title, theme::ui_font(size), ink);
+    asked
+}
+
+/// The filled triangle of a control that opens a menu.
+fn triangle(painter: &egui::Painter, center: Pos2, ink: egui::Color32) {
+    let corners = [Vec2::new(-3.5, -1.5), Vec2::new(3.5, -1.5), Vec2::new(0.0, 2.5)].map(|d| center + d).to_vec();
+    painter.add(egui::Shape::convex_polygon(corners, ink, egui::Stroke::NONE));
+}
+
+/// The Sends section's heading over `rect`'s sends: its plus opens the list of what the track can
+/// send to, and its menu takes all of the track's sends before or after the fader. An FX track has
+/// no sends, so its heading is only the title.
+fn sends_heading(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    column: &Column,
+    ports: &crate::session::mixer_io::Ports<'_>,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
+    let row = Rect::from_min_size(rect.min, Vec2::new(rect.width(), SECTION.min(rect.height())));
+    let name = &column.name;
+    let sends = !column.sends.is_empty();
+    let menu = sends.then(|| format!("Sends menu of {name}"));
+    let add = (column.kind != ColumnKind::Return).then(|| format!("Add a send to {name}"));
+    let asked = heading(ui, painter, row, "Sends", id.with("sends-heading"), None, (menu, 0, add));
+    if let Some(add) = asked.add {
+        send_list_on(&add, column, ports, actions);
+    }
+    let Some(response) = asked.menu else { return };
+    egui::Popup::menu(&response).show(|ui| {
+        for (label, mode, pre) in [("All before the fader", "pre", true), ("All after the fader", "post", false)] {
+            let on = column.sends.iter().all(|send| send.pre_fader == pre);
+            if crate::kit::menu::item(ui, label, on).clicked() {
+                for send in column.sends.iter().filter(|send| send.pre_fader != pre) {
+                    actions.push(Action::new(
+                        "track.setSendMode",
+                        json!({ "track": column.track.0, "return": send.target.0, "mode": mode }),
+                    ));
+                }
+                ui.close();
+            }
+        }
+    });
+}
+
+/// Opens the list of what `column`'s track can send to under `button`, when it is clicked.
+fn send_list_on(
+    button: &egui::Response,
+    column: &Column,
+    ports: &crate::session::mixer_io::Ports<'_>,
+    actions: &mut Vec<Action>,
+) {
+    egui::Popup::menu(button).show(|ui| {
+        ui.set_min_width(140.0);
+        let of = crate::interaction::outputs::SendsOf {
+            track: column.track,
+            sends: &column.sends,
+            selection: ports.selection,
+        };
+        crate::interaction::outputs::send_list(ui, &of, ports.send_targets, actions);
+    });
+}
+
+/// In a strip too low for the section's heading, on a track with no sends: where to add one.
+fn add_send_button(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    column: &Column,
+    ports: &crate::session::mixer_io::Ports<'_>,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
+    let at = rect.intersect(painter.clip_rect());
+    if column.kind == ColumnKind::Return || !at.is_positive() {
+        return;
+    }
+    let label = format!("Add a send to {}", column.name);
+    let response = widgets::button_area(ui, at, id.with("add-send"), &label).on_hover_text(label);
+    let hover = widgets::hover(ui, &response);
+    let ink = motion::mix(crate::kit::element::hint_ink(), crate::kit::element::value_ink(), hover);
+    let font = theme::ui_font(theme::TEXT_SMALL);
+    widgets::text_in(painter, rect, Align2::CENTER_CENTER, "+ Send", font, ink);
+    send_list_on(&response, column, ports, actions);
+}
+
+/// Picks a track's device as a click on its row does, and opens the detail area on it.
+fn pick_device(state: &mut SessionViewState, track: TrackId, index: usize, (add, run): (bool, bool)) {
+    state.selected = Some(track);
+    if !state.selected_tracks.contains(&track) {
+        state.selected_tracks = vec![track];
+    }
+    state.selected_slot = None;
+    state.shown_device = Some((track, index));
+    state.open_detail = true;
+    state.device_event = Some(crate::session::session_view::DeviceEvent::Pick { track, index, add, run });
+}
+
+/// The Inserts section's heading: its switch turns every device off, and back on those it turned
+/// off; its menu does the same and shows the chain; its plus opens quick add for the track.
+#[allow(clippy::too_many_arguments)]
+fn inserts_heading(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    (track, name): (TrackId, &str),
+    (devices, more): (&[crate::interaction::grid::StripDevice], usize),
+    state: &mut SessionViewState,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
+    let on: Vec<usize> = devices.iter().filter(|d| d.enabled).map(|d| d.at).collect();
+    let any = !on.is_empty();
+    let label =
+        if any { format!("Bypass every device on {name}") } else { format!("Turn the devices on {name} back on") };
+    let power = (!devices.is_empty()).then_some((any, label));
+    let menu = (!devices.is_empty()).then(|| match more {
+        0 => format!("Inserts menu of {name}"),
+        more => format!("Inserts menu of {name}, {more} more than fit"),
+    });
+    let add = Some(format!("Add a device to {name} from its strip"));
+    let asked = heading(ui, painter, rect, "Inserts", id.with("inserts-heading"), power, (menu, more, add));
+    if any && !asked.switched {
+        // Devices are on again, by the switch or one by one: nothing is left to bring back.
+        state.inserts_off.remove(&track);
+    }
+    let set = |devices: &[usize], enabled: bool| {
+        Action::new("device.setEnabledMany", json!({ "track": track.0, "devices": devices, "enabled": enabled }))
+    };
+    let all: Vec<usize> = devices.iter().map(|d| d.at).collect();
+    if asked.switched {
+        if any {
+            state.inserts_off.insert(track, on.clone());
+            actions.push(set(&on, false));
+        } else {
+            // Those the switch turned off, the ones still there; else every one.
+            let mut back = state.inserts_off.remove(&track).unwrap_or_default();
+            back.retain(|at| all.contains(at));
+            actions.push(set(if back.is_empty() { &all } else { &back }, true));
+        }
+    }
+    if asked.add.is_some_and(|add| add.clicked()) {
+        actions.push(Action::new("view.quickAdd", json!({ "track": track.0, "devices": true })));
+    }
+    let Some(response) = asked.menu else { return };
+    let popup = egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    popup.show(|ui| {
+        const WIDTH: f32 = 180.0;
+        ui.set_max_width(WIDTH);
+        // Every device, the ones the strip has no room for too: its switch, and its name, which
+        // shows it in the detail area.
+        for device in devices {
+            let (row, _) = ui.allocate_exact_size(Vec2::new(WIDTH, 22.0), Sense::hover());
+            let (power, body) = row.split_left_right_at_x(row.left() + 22.0);
+            let part = |part| Id::unique(("inserts-menu", part, track.0, device.at));
+            let verb = if device.enabled { "off" } else { "on" };
+            let switch =
+                widgets::button_area(ui, power, part("power"), format!("Turn {} {verb} in the menu", device.name));
+            let show = widgets::button_area(ui, body, part("show"), format!("Show {} from the menu", device.name));
+            let look = crate::kit::element::DEVICE_ROW.attr(crate::kit::element::Muted, !device.enabled).look();
+            if switch.hovered() || show.hovered() {
+                let hovered = crate::kit::element::DEVICE_ROW.pointer(true, false, false).enter().background();
+                ui.painter().rect_filled(row, 3.0, hovered);
+            }
+            let dot = if device.enabled {
+                crate::kit::element::DEVICE_LIST.look().accent()
+            } else {
+                crate::kit::element::hint_ink()
+            };
+            let mark = Rect::from_center_size(power.center(), Vec2::splat(11.0));
+            crate::detail::detail_view::paint_power(ui.painter(), mark, dot);
+            let font = theme::ui_font(theme::TEXT);
+            widgets::text_in(ui.painter(), body, Align2::LEFT_CENTER, &device.name, font, look.color());
+            if switch.clicked() {
+                actions.push(set(&[device.at], !device.enabled));
+            }
+            if show.clicked() {
+                pick_device(state, track, device.at, (false, false));
+                ui.close();
+            }
+        }
+        crate::kit::menu::separator(ui);
+        if crate::kit::menu::entry(ui, "Show the devices", None, true).clicked() {
+            state.open_devices = Some(track);
+            ui.close();
+        }
+        if crate::kit::menu::entry(ui, "Turn all on", None, on.len() < all.len()).clicked() {
+            actions.push(set(&all, true));
+            ui.close();
+        }
+        if crate::kit::menu::entry(ui, "Turn all off", None, any).clicked() {
+            actions.push(set(&all, false));
+            ui.close();
+        }
+    });
+}
+
 fn name_row(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, id: Id, selected: bool) {
     let response = ui.interact(rect.intersect(painter.clip_rect()), id.with("strip-name"), Sense::hover());
     let track_id = format!("track-{}", column.track.0);
@@ -667,53 +1058,49 @@ fn name_row(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, id: I
     widgets::text_in(
         painter,
         text,
-        Align2::LEFT_CENTER,
+        Align2::CENTER_CENTER,
         &column.name,
-        theme::ui_font(theme::TEXT),
+        theme::ui_font(if rect.height() >= TALL_NAME { 13.0 } else { theme::TEXT }),
         // Ink that reads on the fill, unless the sheet gives the name a color.
         name_style.color_or(theme::text_on(fill)),
     );
 }
 
-/// Where the track's audio goes: "→" and a dropdown of "Main" and the group tracks; picking one
-/// runs `track.setOutput`. A track cannot play into itself, so a group is not offered its own name.
+/// Where the track's audio goes: "→" and a dropdown of Main, the groups and the buses; picking one
+/// runs `track.setOutput`.
 fn output_row(
     ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
     column: &Column,
-    groups: &[(TrackId, String)],
+    ports: &crate::session::mixer_io::Ports<'_>,
     id: Id,
     actions: &mut Vec<Action>,
 ) {
     let current = column.output_name.as_deref().unwrap_or("Main");
-    let arrow = Rect::from_min_size(rect.min, Vec2::new(ARROW, rect.height()));
-    let hint = crate::kit::element::hint_ink();
-    widgets::text_in(painter, arrow, Align2::LEFT_CENTER, "→", theme::ui_font(theme::TEXT_SMALL), hint);
-    let field = Rect::from_min_max(Pos2::new(arrow.right(), rect.top()), rect.max);
-    let response = widgets::button_area(
-        ui,
-        field.intersect(painter.clip_rect()),
-        id.with("strip-output"),
-        format!("{} strip output: {current}", column.name),
-    );
-    widgets::dropdown(ui, painter, field, &response, current);
-    let mut picked = None;
-    egui::Popup::menu(&response).show(|ui| {
-        if crate::kit::menu::item(ui, "Main", column.output_name.is_none()).clicked() && column.output_name.is_some() {
-            picked = Some(serde_json::Value::from("main"));
-        }
-        for (group, name) in groups.iter().filter(|(g, _)| *g != column.track) {
-            if crate::kit::menu::item(ui, name, column.output == Some(*group)).clicked()
-                && column.output != Some(*group)
-            {
-                picked = Some(serde_json::Value::from(group.0));
-            }
-        }
-    });
-    if let Some(to) = picked {
-        actions.push(Action::new("track.setOutput", json!({ "track": column.track.0, "to": to })));
+    let label = format!("{} strip output: {current}", column.name);
+    painter.rect_filled(rect, 3.0, crate::kit::element::DEVICE_LIST.look().background());
+    if rect.height() >= TALL_OUTPUT {
+        // One box, all of it the dropdown.
+        let response = widgets::button_area(ui, rect.intersect(painter.clip_rect()), id.with("strip-output"), label);
+        let ink = crate::kit::element::value_ink();
+        let edge = motion::mix(crate::kit::element::DEVICE_LIST.look().background(), ink, 0.18);
+        painter.rect_stroke(rect, 3.0, theme::hairline(edge), egui::StrokeKind::Inside);
+        widgets::dropdown(ui, painter, rect.shrink2(Vec2::new(2.0, 1.0)), &response, &format!("Out: {current}"));
+        egui::Popup::menu(&response).show(|ui| {
+            crate::interaction::outputs::output_list(ui, &column.output_of(ports.selection), ports.targets, actions);
+        });
+        return;
     }
+    let arrow = Rect::from_min_size(rect.min, Vec2::new(ARROW + 11.0, rect.height()));
+    let hint = crate::kit::element::hint_ink();
+    widgets::text_in(painter, arrow, Align2::CENTER_CENTER, "Out:", theme::ui_font(theme::TEXT_SMALL), hint);
+    let field = Rect::from_min_max(Pos2::new(arrow.right(), rect.top()), rect.max);
+    let response = widgets::button_area(ui, field.intersect(painter.clip_rect()), id.with("strip-output"), label);
+    widgets::dropdown(ui, painter, field, &response, current);
+    egui::Popup::menu(&response).show(|ui| {
+        crate::interaction::outputs::output_list(ui, &column.output_of(ports.selection), ports.targets, actions);
+    });
 }
 
 /// The main channel's devices in its strip, at the same height as every track's list, and with
@@ -723,17 +1110,13 @@ pub fn main_devices(
     ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
+    tall: bool,
     devices: &[crate::interaction::grid::StripDevice],
     state: &mut SessionViewState,
+    actions: &mut Vec<Action>,
 ) {
     let id = Id::unique("session-main-devices");
-    device_list(ui, painter, rect, TrackId::MAIN, "Main", devices, state, id);
-}
-
-/// The track's devices and plug-ins, one row each; the wheel scrolls them, a click shows the
-/// track's chain in the detail area.
-fn devices(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, state: &mut SessionViewState, id: Id) {
-    device_list(ui, painter, rect, column.track, &column.name, &column.devices, state, id);
+    device_list(ui, painter, rect, tall, (TrackId::MAIN, "Main"), devices, state, id, actions);
 }
 
 /// A strip's device list, a track's or Main's: one row a device, which the wheel scrolls, a click
@@ -743,16 +1126,26 @@ fn device_list(
     ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
-    track: TrackId,
-    name: &str,
+    tall: bool,
+    (track, name): (TrackId, &str),
     devices: &[crate::interaction::grid::StripDevice],
     state: &mut SessionViewState,
     id: Id,
+    actions: &mut Vec<Action>,
 ) {
+    let row_height = if tall { TALL_DEVICE_ROW } else { DEVICE_ROW };
     // The strip's `device-list`, a `device-row` for each device in it.
     let list = crate::kit::element::DEVICE_LIST.enter();
     painter.rect_filled(rect, 0.0, list.background_or(crate::kit::style_class::surface_or(list.background())));
     let hint = crate::kit::element::hint_ink();
+    let mut rect = rect;
+    if rect.height() >= SECTION + DEVICE_ROW {
+        let heading = Rect::from_min_size(rect.min, Vec2::new(rect.width(), SECTION));
+        rect.min.y += SECTION;
+        let fit = ((rect.height() + 0.5) / row_height).floor().max(0.0) as usize;
+        let listed = (devices, devices.len().saturating_sub(fit));
+        inserts_heading(ui, painter, heading, (track, name), listed, state, id, actions);
+    }
     if devices.is_empty() {
         widgets::text_in(
             painter,
@@ -768,7 +1161,7 @@ fn device_list(
     let list_painter = painter.with_clip_rect(clip);
     // The wheel over the list scrolls it, not the view.
     state.scroll_areas.push(rect);
-    let most = (devices.len() as f32 * DEVICE_ROW - rect.height()).max(0.0);
+    let most = (devices.len() as f32 * row_height - rect.height()).max(0.0);
     let mut scroll = state.device_scroll.get(&track).copied().unwrap_or(0.0);
     if ui.rect_contains_pointer(clip) {
         scroll -= ui.input(|i| i.smooth_scroll_delta().y);
@@ -782,13 +1175,15 @@ fn device_list(
     let mut slots = Vec::new();
     for (row_index, device) in devices.iter().enumerate() {
         let index = device.at;
-        let top = rect.top() - scroll + row_index as f32 * DEVICE_ROW;
-        let row = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), DEVICE_ROW));
+        let top = rect.top() - scroll + row_index as f32 * row_height;
+        let row = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), row_height));
         slots.push((index, row));
         if !row.intersects(clip) {
             continue;
         }
-        let response = ui.interact(row.intersect(clip), id.with(("device", index)), Sense::click_and_drag());
+        let mut body = row;
+        body.min.x += 16.0;
+        let response = ui.interact(body.intersect(clip), id.with(("device", index)), Sense::click_and_drag());
         let label = format!("Show {} on {name}", device.name);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         // Dragged onto another track: moved there, Ctrl copies it (#688).
@@ -799,15 +1194,7 @@ fn device_list(
             state.device_event =
                 Some(crate::session::session_view::DeviceEvent::Open { track, index, plugin: device.plugin });
         } else if response.clicked() {
-            state.selected = Some(track);
-            if !state.selected_tracks.contains(&track) {
-                state.selected_tracks = vec![track];
-            }
-            state.selected_slot = None;
-            state.shown_device = Some((track, index));
-            state.open_detail = true;
-            let (add, run) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-            state.device_event = Some(crate::session::session_view::DeviceEvent::Pick { track, index, add, run });
+            pick_device(state, track, index, ui.input(|i| (i.modifiers.command, i.modifiers.shift)));
         }
         // Lit as the detail area's chain lights it: the devices picked in either.
         let lit = state.device_picks.iter().any(|(t, at)| *t == track && at.index() == Some(index));
@@ -819,8 +1206,34 @@ fn device_list(
         // Its fill fades in under the pointer; `[selected]` and `[muted]` give the lit fill and the
         // dim ink.
         let fill = el.hover_fade(widgets::hover(ui, &response), crate::kit::element::Look::background);
-        list_painter.rect_filled(row, 0.0, fill);
-        let text = row.shrink2(Vec2::new(4.0, 0.0));
+        list_painter.rect_filled(row.shrink(0.7), 2.0, fill);
+        let mut text = row.shrink2(Vec2::new(4.0, 0.0));
+        if tall {
+            let edge = motion::mix(fill, el.color(), 0.14);
+            list_painter.rect_stroke(row.shrink(0.7), 2.0, theme::hairline(edge), egui::StrokeKind::Inside);
+            text.max.x = row.right() - 14.0;
+            let at = Rect::from_min_max(Pos2::new(text.max.x, row.top()), row.max);
+            device_row_menu(ui, &list_painter, at, (track, name), device, el.color(), id, actions);
+        }
+        let dot = if device.enabled { list.accent() } else { hint };
+        let power = Rect::from_min_size(row.min, Vec2::new(16.0, row_height));
+        let mark = Rect::from_center_size(power.center(), Vec2::splat(if tall { 11.0 } else { 10.0 }));
+        crate::detail::detail_view::paint_power(&list_painter, mark, dot);
+        if power.intersects(clip) {
+            let switch = widgets::button_area(
+                ui,
+                power.intersect(clip),
+                id.with(("bypass", index)),
+                format!("{} {} on {name}", if device.enabled { "Bypass" } else { "Enable" }, device.name),
+            );
+            if switch.clicked() {
+                actions.push(Action::new(
+                    "device.setEnabled",
+                    json!({"track":track.0,"device":index,"enabled":!device.enabled}),
+                ));
+            }
+        }
+        text.min.x += 13.0;
         let color = el.color();
         let tag = match device.group {
             Some(count) => Some(format!("group {count}")),
@@ -836,12 +1249,19 @@ fn device_list(
             name,
             Align2::LEFT_CENTER,
             &device.name,
-            theme::ui_font(theme::TEXT_SMALL),
+            theme::ui_font(if tall && row.width() >= 80.0 { 11.0 } else { theme::TEXT_SMALL }),
             color,
         );
         if let Some(tag) = &tag {
             widgets::text_in(&list_painter, text, Align2::RIGHT_CENTER, tag, theme::ui_font(theme::TEXT_TINY), hint);
         }
+    }
+    if most > 0.0 {
+        // How far it is scrolled, at its right edge.
+        let size = rect.height() * rect.height() / (rect.height() + most);
+        let top = rect.top() + scroll / most * (rect.height() - size);
+        let bar = Rect::from_min_size(Pos2::new(rect.right() - 2.0, top), Vec2::new(2.0, size));
+        list_painter.rect_filled(bar, 1.0, hint);
     }
     // A device of this track carried over its list: a line where it would go, and its place
     // for the drop (#688).
@@ -866,6 +1286,32 @@ fn device_list(
         ui.ctx(),
         crate::interaction::drop::DeviceSlots { track, area: clip, slots, vertical: true, pass, host_floor: None },
     );
+}
+
+/// The triangle at the end of a tall strip's device row: the menu the device's own panel has.
+#[allow(clippy::too_many_arguments)]
+fn device_row_menu(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    (track, name): (TrackId, &str),
+    device: &crate::interaction::grid::StripDevice,
+    ink: egui::Color32,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
+    triangle(painter, rect.center(), ink);
+    let at = rect.intersect(painter.clip_rect());
+    if !at.is_positive() {
+        return;
+    }
+    let label = format!("Menu of {} on {name}", device.name);
+    let response = widgets::button_area(ui, at, id.with(("device-menu", device.at)), label);
+    let place = crate::interaction::device_at::DeviceAt::at(device.at);
+    egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let builtin = !device.plugin && device.group.is_none();
+        menus::device_menu(ui, track, &place, None, builtin, false, &device.name, None, actions);
+    });
 }
 
 /// The audio tracking's block above the toggles: "Audio From" with a dropdown of where the
@@ -1022,7 +1468,7 @@ fn volume_drag(
 
 /// The dB a vertical fader's cap stands for with its center at `y`.
 fn fader_db_at(y: f32, fader: Rect) -> f64 {
-    let (bottom, top) = (fader.bottom() - cap_size().y / 2.0, fader.top() + cap_size().y / 2.0);
+    let (bottom, top) = (fader.bottom() - cap_on(fader).y / 2.0, fader.top() + cap_on(fader).y / 2.0);
     let position = f64::from((bottom - y) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
     suhina_engine::model::automation::volume_db(position).clamp(VOLUME_RANGE.0, VOLUME_RANGE.1)
 }
@@ -1041,15 +1487,26 @@ fn volume_gesture(
     typed_at: Rect,
 ) -> Drag {
     let typed_at = if typed_at.is_positive() { typed_at } else { response.rect };
-    let on_fader = !lies(fader) && fader.height() > cap_size().y && fader.contains(response.rect.center());
+    let on_fader = !lies(fader) && fader.height() > cap_on(fader).y && fader.contains(response.rect.center());
     if on_fader && response.dragged_by(egui::PointerButton::Primary) {
         // The arrows and typing go to the fader dragged last, as to any value.
         let _ = widgets::value_keys_at(ui, response, typed_at);
-        let (bottom, top) = (fader.bottom() - cap_size().y / 2.0, fader.top() + cap_size().y / 2.0);
+        let (bottom, top) = (fader.bottom() - cap_on(fader).y / 2.0, fader.top() + cap_on(fader).y / 2.0);
         let cap_y = |db: f64| bottom + (top - bottom) * widgets::volume_position(db);
         let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
         let moved = widgets::value_drag_delta(ui, response).y * fine;
-        let db = fader_db_at(cap_y(preview.unwrap_or(value)) + moved, fader);
+        // The cap stops at the default level as it comes near, and comes loose as the drag goes on;
+        // Shift passes it by, for a level right beside it.
+        let default = widgets::volume_default(ui.ctx());
+        let from = widgets::loose_drag(ui.ctx(), response).or(*preview).unwrap_or(value);
+        let loose = fader_db_at(cap_y(from) + moved, fader);
+        widgets::keep_loose_drag(ui.ctx(), response, Some(loose));
+        // Near in points and in dB: a point of a short fader is more than a dB, and its stop must not
+        // reach the top.
+        let (points, decibels) = widgets::VOLUME_SNAP;
+        let near =
+            fine == 1.0 && (cap_y(loose) - cap_y(default)).abs() <= points && (loose - default).abs() <= decibels;
+        let db = if near { default } else { loose };
         widgets::value_drag_returns_to(ui.ctx(), Pos2::new(fader.center().x, cap_y(db)));
         *preview = Some(db);
         return Drag::Moving(db);
@@ -1057,10 +1514,11 @@ fn volume_gesture(
     // A drag cut off by losing focus ends here, so the next one is its own undo step.
     if !response.dragged() && !response.drag_stopped() {
         *preview = None;
+        widgets::keep_loose_drag(ui.ctx(), response, None);
     }
     // A fader drags along its long side: across, one laid out wider than tall.
     let axis = if lies(fader) { widgets::DragAxis::Horizontal } else { widgets::DragAxis::Vertical };
-    widgets::drag_value_axis_at(ui, response, preview, value, 0.25, 1.0, VOLUME_RANGE, 0.0, axis, typed_at)
+    widgets::drag_volume(ui, response, preview, value, axis, typed_at)
 }
 
 /// Whether a fader laid out in `fader` lies on its side: wider than it is tall.
@@ -1175,6 +1633,26 @@ pub fn main_fader(
     paint_fader(ui, painter, readout, fader, scale, db, &response);
 }
 
+/// Where the peak stands: left of the volume's readout, as wide, on a strip with room for both.
+fn peak_area(painter: &egui::Painter, readout: Rect) -> Option<Rect> {
+    let area = readout.translate(Vec2::new(-readout.width() - 3.0, 0.0));
+    (readout.is_positive() && readout.width() >= 30.0 && area.left() >= painter.clip_rect().left()).then_some(area)
+}
+
+/// The peak of a strip's meter beside its volume, in the colors the meter drew its level with.
+pub(super) fn peak_value(
+    painter: &egui::Painter,
+    readout: Option<Rect>,
+    peak: [f32; 2],
+    [normal, over]: [egui::Color32; 2],
+) {
+    let Some(area) = readout.and_then(|readout| peak_area(painter, readout)) else { return };
+    let db = 20.0 * f64::from(peak[0].max(peak[1])).log10();
+    let ink = if db > 0.0 { over } else { normal };
+    let size = if area.height() > 14.0 { 12.0 } else { 10.0 };
+    painter.text(area.center(), Align2::CENTER_CENTER, widgets::format_db(db), theme::mono_font(size), ink);
+}
+
 /// Where a drag on the main fader is kept in [`SessionViewState::drag`]: no track has this id.
 pub const MAIN: TrackId = TrackId(u32::MAX);
 
@@ -1200,7 +1678,10 @@ fn paint_fader(
         // `#mixer-volume-readout`: its own background, corners, `font-size`, `color` and number format.
         let readout = crate::kit::element::VALUE.id("mixer-volume-readout").enter();
         readout.paint(painter, area);
-        let size = readout.font_size_or(9.0);
+        if let Some(peak) = peak_area(painter, area) {
+            readout.paint(painter, peak);
+        }
+        let size = readout.font_size_or(if area.height() > 14.0 { 12.0 } else { 10.0 });
         let ink = readout.color_or(value_color);
         let text = widgets::formatted_value(&readout, &widgets::format_db(db));
         painter.text(area.center(), Align2::CENTER_CENTER, text, theme::mono_font(size), ink);
@@ -1209,7 +1690,7 @@ fn paint_fader(
         paint_horizontal_fader(painter, fader, scale, db, hover, response);
         return;
     }
-    let cap_size = cap_size();
+    let cap_size = cap_on(fader);
     if fader.height() < cap_size.y {
         return;
     }
@@ -1242,22 +1723,37 @@ fn paint_fader(
         egui::pos2(if centered { fader.left() - SCALE_WIDTH - 2.0 } else { fader.right() }, fader.top()),
         egui::vec2(SCALE_WIDTH, fader.height()),
     );
-    let mut last_label_y = f32::NEG_INFINITY;
-    for db in [0.0, -6.0, -12.0, -24.0, -70.0].into_iter().filter(|_| scale.is_positive()) {
+    let mut labels: Vec<f32> = Vec::new();
+    for db in SCALE_DB.into_iter().filter(|_| scale.is_positive()) {
         let y = (scale.top()
             + (at(widgets::volume_position(db)) - native_scale.top()) * scale.height() / native_scale.height())
         .round()
             + 0.5;
-        if y - last_label_y >= 10.0 {
-            let label = if db == -70.0 { "−∞".to_owned() } else { format!("{db:.0}") };
+        if labels.iter().all(|other| (y - other).abs() >= 10.0) {
+            let label = if db == 6.0 {
+                "+6".to_owned()
+            } else if db == -70.0 {
+                "−∞".to_owned()
+            } else {
+                format!("{db:.0}")
+            };
             painter.text(
                 Pos2::new(scale.right() - if centered { 0.0 } else { 1.0 }, y),
                 Align2::RIGHT_CENTER,
                 label,
-                theme::mono_font(8.0),
+                theme::mono_font(if fader.height() >= 120.0 { 9.0 } else { 8.0 }),
                 ink,
             );
-            last_label_y = y;
+            labels.push(y);
+        }
+        if fader.width() > FADER_COLUMN + 4.0 {
+            // Room beside the rail: a line at each side of it, longer at 0 dB.
+            let inner = rail.width() / 2.0 + 3.0;
+            let reach = fader.width() / 2.0 - if db == 0.0 { 1.0 } else { 4.0 };
+            let ink = theme::hairline(motion::mix(ink, crate::kit::mixer_controls::recess(), 0.35));
+            painter.hline(egui::Rangef::new(x - reach, x - inner), y, ink);
+            painter.hline(egui::Rangef::new(x + inner, x + reach), y, ink);
+            continue;
         }
         let length = if db == 0.0 { 5.0 } else { 3.0 };
         let shift = scale.left() - native_scale.left();
@@ -1401,9 +1897,18 @@ fn compact_volume(
     widgets::text_in(painter, text, Align2::RIGHT_CENTER, &widgets::format_db(db), font, ink);
 }
 
-/// A track's A/B/off assign under its pan: a click cycles A, B, off through
-/// `track.setCrossfadeAssign`; the face reads the side and is lit while assigned.
-fn assign_button(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, id: Id, actions: &mut Vec<Action>) {
+/// A track's A/B/off assign at its pan: a click cycles A, B, off through
+/// `track.setCrossfadeAssign`; the face reads the side and is lit while assigned. Off, which most
+/// tracks always are, it shows only while the pointer is on the pan's `row`: "Off" beside a pan
+/// reads as the pan's being off.
+fn assign_button(
+    ui: &Ui,
+    painter: &egui::Painter,
+    (rect, row): (Rect, Rect),
+    column: &Column,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
     use suhina_engine::model::CrossfadeAssign;
     let assign = column.crossfade_assign;
     let label = match assign {
@@ -1411,12 +1916,18 @@ fn assign_button(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, 
         CrossfadeAssign::B => "B",
         CrossfadeAssign::Off => "Off",
     };
+    let hint = match assign {
+        CrossfadeAssign::Off => "Crossfader: plays on both sides. Click for side A",
+        CrossfadeAssign::A => "Crossfader: side A. Click for side B",
+        CrossfadeAssign::B => "Crossfader: side B. Click for both",
+    };
     let response = widgets::button_area(
         ui,
         rect.intersect(painter.clip_rect()),
         id.with("crossfade"),
         format!("{} crossfade: {label}", column.name),
-    );
+    )
+    .on_hover_text(hint);
     if response.clicked() {
         let next = match assign.next() {
             CrossfadeAssign::A => "a",
@@ -1425,6 +1936,11 @@ fn assign_button(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, 
         };
         actions.push(Action::new("track.setCrossfadeAssign", json!({ "tracks": [column.track.0], "assign": next })));
     }
+    let off = assign == CrossfadeAssign::Off;
+    if off && !response.has_focus() && !ui.rect_contains_pointer(row.intersect(painter.clip_rect())) {
+        return;
+    }
+    let label = if off { "A/B" } else { label };
     let lit = widgets::lit_toggle(
         ui,
         &response,
@@ -1524,7 +2040,14 @@ fn pan_row(
 ) {
     let style = crate::kit::element::PAN.id("mixer-pan").enter();
     let track = column.track;
-    let knob_rect = row;
+    // A tall strip's pan is a knob with room beside it: only the knob is the pan's, and the rest of
+    // the row the strip's own, whose click selects the track.
+    let knob = crate::kit::style_class::knob_preference(&style, state.knobs || row.height() >= TALL_PAN);
+    let knob_rect = if knob && row.height() >= TALL_PAN {
+        Rect::from_center_size(row.center(), Vec2::splat(row.height().min(row.width())))
+    } else {
+        row
+    };
     state.value_areas.push(knob_rect);
     let pan_response = widgets::value_area(
         ui,
@@ -1541,7 +2064,7 @@ fn pan_row(
     // Every frame of a drag sets the value, so it is heard while dragging, all in one gesture,
     // so the drag is one step (`ChannelControlDrag`, as the Arrangement's headers do).
     let mut committed = None;
-    let drag = widgets::drag_value(ui, &pan_response, &mut preview, column.pan, 0.01, 0.02, (-1.0, 1.0), 0.0);
+    let drag = widgets::drag_pan(ui, &pan_response, &mut preview, column.pan, widgets::DragAxis::Vertical);
     if !matches!(drag, Drag::None) {
         let frame = commands::ChannelControlDrag { track, control: commands::ChannelControl::Pan }.frame(drag);
         state.drag = frame.moving.map(|v| (track, Control::Pan, v));
@@ -1553,18 +2076,51 @@ fn pan_row(
         Some((t, Control::Pan, v)) if t == track => v,
         _ => committed.unwrap_or(column.pan),
     };
-    if crate::kit::style_class::knob_preference(&style, state.knobs) {
+    // A tall strip has the room for a knob: it is one there unless the theme says `field`.
+    let color = egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2);
+    if knob {
         let size = row.height().min(row.width());
+        let center = row.center();
         widgets::knob(
             painter,
-            Pos2::new(row.left() + size / 2.0, row.center().y),
-            size,
+            center,
+            // Room for the ring around a tall strip's.
+            if row.height() >= TALL_PAN { size - 4.0 } else { size },
             ((pan.clamp(-1.0, 1.0) + 1.0) / 2.0) as f32,
             style.color_or(crate::kit::element::value_ink()),
             Some(&pan_response),
         );
-        let beside = Rect::from_min_max(egui::pos2(row.left() + size + 4.0, row.top()), row.max);
-        let fits = row.width() >= size + 20.0;
+        let mut beside = Rect::from_min_max(row.min, Pos2::new(center.x - size / 2.0, row.bottom()));
+        if row.height() >= TALL_PAN {
+            // Around the knob, how far it is turned from the middle, in the track's color.
+            let ring = |from: f64, to: f64, ink| {
+                let point = |step: i32| {
+                    let angle = (135.0 * (from + (to - from) * f64::from(step) / 24.0)).to_radians() as f32;
+                    center + Vec2::new(angle.sin(), -angle.cos()) * (size / 2.0 - 1.0)
+                };
+                let points: Vec<Pos2> = (0..=24).map(point).collect();
+                painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, ink)));
+            };
+            ring(-1.0, 1.0, motion::mix(style.color(), crate::kit::mixer_controls::recess(), 0.62));
+            if pan.abs() > 0.005 {
+                ring(0.0, pan.clamp(-1.0, 1.0), color);
+            }
+            // L and R at the knob's feet; the side it is turned to says how far.
+            let foot = row.bottom() - 13.0;
+            let right = Rect::from_min_max(Pos2::new(center.x + size / 2.0, foot), row.max);
+            beside.min.y = foot;
+            let value = widgets::format_pan(pan);
+            let font = |text: &str| theme::mono_font(if text.len() > 2 { 9.0 } else { theme::TEXT_SMALL });
+            for (at, letter) in [(beside, 'L'), (right, 'R')] {
+                let own = value.ends_with(letter);
+                let text = if own { value.clone() } else { letter.to_string() };
+                let ink = if own { style.color() } else { crate::kit::element::hint_ink() };
+                widgets::text_in(painter, at, Align2::CENTER_CENTER, &text, font(&text), ink);
+            }
+            widgets::typed_shows_at(ui.ctx(), pan_response.id, Some(beside.intersect(painter.clip_rect())));
+            return;
+        }
+        let fits = beside.width() >= 17.0;
         if fits {
             widgets::text_in(
                 painter,
@@ -1579,24 +2135,37 @@ fn pan_row(
         let at = fits.then(|| beside.intersect(painter.clip_rect()));
         widgets::typed_shows_at(ui.ctx(), pan_response.id, at);
     } else {
-        crate::kit::mixer_controls::pan_field(painter, row, &style, pan, widgets::hover(ui, &pan_response));
+        // Clear of the crossfader's side, which stands at the row's end while the track has one.
+        let mut field = row;
+        if column.crossfade_assign != suhina_engine::model::CrossfadeAssign::Off {
+            field.max.x = (field.max.x - ASSIGN_WIDTH - 2.0).max(field.min.x + 8.0);
+        }
+        crate::kit::mixer_controls::pan_field(painter, field, &style, pan, widgets::hover(ui, &pan_response), color);
         widgets::typed_shows_at(ui.ctx(), pan_response.id, None);
     }
 }
 
-/// The labelled send fields, one per return from the left of `row`, as many as fit: dragged up or down for
+/// The labelled fields of the sends the track has, from the left of `row`, as many as fit: dragged up or down for
 /// the level (`track.setSend`), double-click for none, right-click for before or after the fader
 /// (`track.setSendMode`). Returns the return's letter and the level while one is dragged.
+#[allow(clippy::too_many_arguments)]
 fn send_knobs(
     ui: &Ui,
     painter: &egui::Painter,
     row: Rect,
     column: &Column,
+    ports: &crate::session::mixer_io::Ports<'_>,
     state: &mut SessionViewState,
     id: Id,
     actions: &mut Vec<Action>,
 ) -> Option<(String, f64)> {
     let track = column.track;
+    let stacked = row.height() >= SEND_RACK - 1.0;
+    let mut row = row;
+    if stacked {
+        sends_heading(ui, painter, row, column, ports, id, actions);
+        row.min.y += SECTION;
+    }
     let clip = row.intersect(painter.clip_rect());
     let painter = painter.with_clip_rect(clip);
     state.scroll_areas.push(row);
@@ -1611,8 +2180,12 @@ fn send_knobs(
     let width =
         sheet.as_ref().and_then(|s| s.width).map_or((row.width() - SEND_GAP) / 2.0, |w| w.clamp(8.0, row.width()));
     let height = sheet.as_ref().and_then(|s| s.height).map_or(row.height() - 2.0, |h| h.clamp(8.0, row.height()));
-    let pitch = width + SEND_GAP;
-    let most = (count as f32 * pitch - SEND_GAP - row.width()).max(0.0);
+    let (width, height, pitch, extent) = if stacked {
+        (row.width() - 3.0, SEND_ROW - 2.0, SEND_ROW, row.height())
+    } else {
+        (width, height, width + SEND_GAP, row.width())
+    };
+    let most = (count as f32 * pitch - if stacked { 0.0 } else { SEND_GAP } - extent).max(0.0);
     let mut scroll = state.send_scroll.get(&track).copied().unwrap_or(0.0);
     if ui.rect_contains_pointer(clip) && !widgets::wheel_moves_value(ui) {
         let delta = ui.input(|i| i.smooth_scroll_delta());
@@ -1621,14 +2194,22 @@ fn send_knobs(
     scroll = scroll.clamp(0.0, most);
     state.send_scroll.insert(track, scroll);
     let mut sending = None;
-    if most > 0.0 {
+    if stacked && most > 0.0 {
+        let size = extent * extent / (extent + most);
+        let y = row.top() + scroll / most * (extent - size);
+        painter.rect_filled(Rect::from_min_size(Pos2::new(row.right() - 2.0, y), Vec2::new(2.0, size)), 1.0, bar);
+    } else if most > 0.0 {
         let width = (row.width() * row.width() / (row.width() + most)).max(8.0).min(row.width());
         let x = row.left() + (row.width() - width) * scroll / most;
         painter.rect_filled(Rect::from_min_size(Pos2::new(x, row.bottom() - 1.0), Vec2::new(width, 1.0)), 1.0, bar);
     }
     for (index, send) in column.sends.iter().enumerate() {
         let rect = Rect::from_min_size(
-            Pos2::new(row.left() + pitch * index as f32 - scroll, row.top()),
+            if stacked {
+                Pos2::new(row.left(), row.top() + pitch * index as f32 - scroll)
+            } else {
+                Pos2::new(row.left() + pitch * index as f32 - scroll, row.top())
+            },
             Vec2::new(width, height),
         );
         let name = format!("mixer-send-{}", index + 1);
@@ -1681,6 +2262,7 @@ fn send_knobs(
                     ui.close();
                 }
             }
+            crate::interaction::outputs::remove_send_entry(ui, track, send.target, actions);
         });
         let shown = match state.drag {
             Some((t, c, v)) if t == track && c == control => {
@@ -1713,6 +2295,17 @@ fn send_knobs(
                 7.0,
             );
         } else {
+            if stacked {
+                let row = crate::kit::mixer_controls::SendRow {
+                    name: &send.name,
+                    db: shown,
+                    position,
+                    pre_fader: send.pre_fader,
+                    color: egui::Color32::from_rgb(send.color.0, send.color.1, send.color.2),
+                };
+                crate::kit::mixer_controls::send_row(&painter, rect, &el, &row);
+                continue;
+            }
             let state = crate::kit::skin::State::response(&response, false);
             el.paint_with(
                 &painter,
@@ -1789,7 +2382,11 @@ fn toggles(
     };
     let state = crate::kit::skin::State::response(&response, !column.mute);
     if !crate::kit::skin::paint(painter, toggle, "track-on", state, text, 0.0) {
-        widgets::track_number_text(painter, toggle, &number, text, column.mute);
+        // A solo outranks the track's own mute: it is heard, so nothing says it is silent.
+        let silent = column.mute && !column.solo;
+        let room = if silent { widgets::mute_mark(painter, toggle) } else { toggle };
+        let color = egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2);
+        widgets::track_number_text(painter, room, &number, (fill, text), color, column.mute);
     }
 }
 

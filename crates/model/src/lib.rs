@@ -230,6 +230,10 @@ pub struct Track {
     /// Frozen: its chain before the fader plays from a render kept outside the project instead of
     /// running its devices (`docs/spec/track-freeze.md`). The project records only this flag.
     pub frozen: bool,
+    /// A bus (`docs/spec/buses.md`): a track that plays the sum of what other tracks send and
+    /// play into it, on a [`ChannelRole::Submix`] channel as a group's. No track is inside it, it
+    /// is inside none, and it holds no clips; unlike a group it stays when nothing feeds it.
+    pub bus: bool,
     pub extensions: Extensions,
 }
 
@@ -1840,6 +1844,9 @@ pub struct Extension {
 pub enum ValidationError {
     /// A presentation folder that names a channel (#1416).
     FolderWithChannel(TrackId),
+    /// A bus without a summing channel, inside a group or folder, with a track inside it, or
+    /// with clips (`docs/spec/buses.md`).
+    BadBus(TrackId),
     DuplicateTrack(TrackId),
     DuplicateChannel(ChannelId),
     DuplicateContent(ContentId),
@@ -1976,6 +1983,11 @@ impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::FolderWithChannel(id) => write!(f, "track {} is a folder and cannot have a mixer channel", id.0),
+            Self::BadBus(id) => write!(
+                f,
+                "track {} is a bus: it needs a summing mixer channel, and holds no tracks or clips and is in no group",
+                id.0
+            ),
             Self::DuplicateTrack(id) => write!(f, "track id {} is used twice", id.0),
             Self::DuplicateChannel(id) => write!(f, "channel id {} is used twice", id.0),
             Self::DuplicateContent(id) => write!(f, "clip content id {} is used twice", id.0),
@@ -2230,6 +2242,9 @@ impl Project {
             if track.folder && track.channel.is_some() {
                 errors.push(ValidationError::FolderWithChannel(track.id));
             }
+            if track.bus && !self.fits_a_bus(track) {
+                errors.push(ValidationError::BadBus(track.id));
+            }
             if let Some(parent) = track.parent {
                 track_ref(parent, &mut errors);
                 match self.group_depth(track.id) {
@@ -2380,6 +2395,60 @@ impl Project {
             };
         }
         true
+    }
+
+    /// Whether `bus` is as a bus has to be: on a summing channel, holding no track and no clip.
+    pub fn fits_a_bus(&self, bus: &Track) -> bool {
+        let sums = bus.channel.and_then(|id| self.channel(id)).is_some_and(|c| c.role == ChannelRole::Submix);
+        let clips = self.arrangement.lanes.iter().any(|l| l.track == Some(bus.id) && !l.clips.is_empty())
+            || self.arrangement.takes.iter().any(|t| t.track == bus.id)
+            || self.launcher.columns.iter().any(|c| c.track == bus.id && c.slots.iter().any(|s| s.clip.is_some()));
+        sums && !bus.folder && !clips && !self.tracks.iter().any(|t| t.parent == Some(bus.id))
+    }
+
+    /// Whether `track` is an FX track (a return: it plays what other tracks send it) or a bus:
+    /// one that holds no clips and stands wherever it is put (`docs/spec/fx-tracks.md`).
+    pub fn placed_freely(&self, track: &Track) -> bool {
+        track.bus || track.channel.and_then(|id| self.channel(id)).is_some_and(|c| c.role == ChannelRole::Effect)
+    }
+
+    /// Takes out the sends that are silent and after the fader: what a project from where every track
+    /// has a send to every return leaves of those nobody turned up. Here a track has the sends it was
+    /// given (`docs/spec/sends-and-returns.md`).
+    pub fn drop_silent_sends(&mut self) {
+        // −70 dB, the lowest a send is turned up from.
+        const SILENT: f64 = 0.000_316_3;
+        for channel in &mut self.channels {
+            channel.sends.retain(|s| s.pre_fader || s.level > SILENT);
+        }
+    }
+
+    /// Puts the FX tracks in no folder after every other track but Main, each in the order they were
+    /// in: where every view showed them before their place was their own.
+    pub fn returns_last(&mut self) {
+        let place = |t: &Track| match t.channel.and_then(|id| self.channel(id)).map(|c| c.role) {
+            Some(ChannelRole::Effect) if t.parent.is_none() => 1,
+            Some(ChannelRole::Master) => 2,
+            _ => 0,
+        };
+        let places: std::collections::HashMap<TrackId, u8> = self.tracks.iter().map(|t| (t.id, place(t))).collect();
+        self.tracks.sort_by_key(|t| places.get(&t.id).copied().unwrap_or(0));
+    }
+
+    /// How many tracks come before the last run of FX tracks and buses in no folder (and Main): the
+    /// ones the views keep at the edge, and before which a new track goes.
+    pub fn regular_tracks_end(&self) -> usize {
+        let last = |t: &Track| {
+            t.parent.is_none()
+                && (self.placed_freely(t)
+                    || t.channel.and_then(|id| self.channel(id)).is_some_and(|c| c.role == ChannelRole::Master))
+        };
+        self.tracks.iter().rposition(|t| !last(t)).map_or(0, |i| i + 1)
+    }
+
+    /// Whether the track `track` is a bus (`docs/spec/buses.md`).
+    pub fn is_bus(&self, track: TrackId) -> bool {
+        self.track(track).is_some_and(|t| t.bus)
     }
 
     /// How many groups `track` is inside (0 at the top level); `None` when its parents lead

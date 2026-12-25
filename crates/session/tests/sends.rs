@@ -22,8 +22,8 @@ fn project_built() -> Project {
         .midi_track(1, "Bass")
         .bus_track(5, "Group", ChannelRole::Submix)
         .midi_track(2, "Lead")
-        .bus_track(3, "A Return", ChannelRole::Effect)
-        .bus_track(4, "B Return", ChannelRole::Effect)
+        .bus_track(3, "A FX", ChannelRole::Effect)
+        .bus_track(4, "B FX", ChannelRole::Effect)
         .channel(Channel { role: ChannelRole::Master, ..Channel::new(ChannelId(100), "C100") })
         .parent(2, 5)
         .output(1, 100)
@@ -43,8 +43,7 @@ fn sends(session: &Session, channel: u32) -> Vec<Send> {
 #[test]
 fn a_send_is_made_set_and_undone() {
     let mut session = crate::support::toned(project());
-    let out =
-        run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A Return", "level": -6 })).unwrap();
+    let out = run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A FX", "level": -6 })).unwrap();
     assert_eq!(out["level_db"], -6.0);
     let s = sends(&session, 1);
     assert_eq!(s.len(), 1);
@@ -55,7 +54,7 @@ fn a_send_is_made_set_and_undone() {
     run(&mut session, "track.setSendMode", json!({ "track": 1, "return": 3, "mode": "pre" })).unwrap();
     assert!(sends(&session, 1)[0].pre_fader);
     // The same send again: no second one.
-    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A Return", "level": "-inf" })).unwrap();
+    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A FX", "level": "-inf" })).unwrap();
     assert_eq!(sends(&session, 1).len(), 1);
     assert_eq!(sends(&session, 1)[0].level, 0.0);
     assert!(sends(&session, 1)[0].pre_fader);
@@ -69,7 +68,7 @@ fn a_send_is_made_set_and_undone() {
 #[test]
 fn a_send_mode_without_a_send_makes_a_silent_one() {
     let mut session = crate::support::toned(project());
-    run(&mut session, "track.setSendMode", json!({ "track": "Lead", "return": "B Return", "mode": "PRE" })).unwrap();
+    run(&mut session, "track.setSendMode", json!({ "track": "Lead", "return": "B FX", "mode": "PRE" })).unwrap();
     let s = sends(&session, 2);
     assert_eq!(s, vec![Send { target: ChannelId(4), level: 0.0, pre_fader: true }]);
 }
@@ -77,21 +76,19 @@ fn a_send_mode_without_a_send_makes_a_silent_one() {
 #[test]
 fn sends_are_listed_with_the_tracks() {
     let mut session = crate::support::toned(project());
-    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "B Return", "level": 0 })).unwrap();
+    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "B FX", "level": 0 })).unwrap();
     let tracks = run(&mut session, "project.tracks", json!({})).unwrap();
-    assert_eq!(tracks[0]["sends"], json!([{ "return": 4, "name": "B Return", "level_db": 0.0, "mode": "post" }]));
+    assert_eq!(tracks[0]["sends"], json!([{ "return": 4, "name": "B FX", "level_db": 0.0, "mode": "post" }]));
     assert_eq!(tracks[1]["sends"], json!([]));
 }
 
 #[test]
 fn returns_send_to_other_returns_but_never_in_a_loop() {
     let mut session = crate::support::toned(project());
-    run(&mut session, "track.setSend", json!({ "track": "A Return", "return": "B Return", "level": 0 })).unwrap();
-    let err = run(&mut session, "track.setSend", json!({ "track": "B Return", "return": "A Return", "level": 0 }))
-        .unwrap_err();
+    run(&mut session, "track.setSend", json!({ "track": "A FX", "return": "B FX", "level": 0 })).unwrap();
+    let err = run(&mut session, "track.setSend", json!({ "track": "B FX", "return": "A FX", "level": 0 })).unwrap_err();
     assert!(err.contains("loop"), "{err}");
-    let err = run(&mut session, "track.setSend", json!({ "track": "A Return", "return": "A Return", "level": 0 }))
-        .unwrap_err();
+    let err = run(&mut session, "track.setSend", json!({ "track": "A FX", "return": "A FX", "level": 0 })).unwrap_err();
     assert!(err.contains("itself"), "{err}");
 
     // A return that plays into a group cannot be fed by that group.
@@ -99,10 +96,10 @@ fn returns_send_to_other_returns_but_never_in_a_loop() {
     p.channels[3].output = Some(ChannelId(5));
     let mut session = crate::support::toned(p);
     let err =
-        run(&mut session, "track.setSend", json!({ "track": "Group", "return": "A Return", "level": 0 })).unwrap_err();
+        run(&mut session, "track.setSend", json!({ "track": "Group", "return": "A FX", "level": 0 })).unwrap_err();
     assert!(err.contains("loop"), "{err}");
     // A track inside the group can: the group does not send.
-    run(&mut session, "track.setSend", json!({ "track": "Lead", "return": "A Return", "level": 0 })).unwrap();
+    run(&mut session, "track.setSend", json!({ "track": "Lead", "return": "A FX", "level": 0 })).unwrap();
 }
 
 #[test]
@@ -110,21 +107,21 @@ fn bad_send_parameters_change_nothing() {
     let cases = [
         ("track.setSend", json!({ "track": "Bass", "return": "Lead", "level": 0 })),
         ("track.setSend", json!({ "track": "Bass", "return": "nope", "level": 0 })),
-        ("track.setSend", json!({ "track": "Bass", "return": "A Return", "level": 0.5 })),
-        ("track.setSend", json!({ "track": "Bass", "return": "A Return", "level": "loud" })),
-        ("track.setSend", json!({ "track": "Bass", "return": "A Return" })),
-        ("track.setSend", json!({ "track": 99, "return": "A Return", "level": 0 })),
+        ("track.setSend", json!({ "track": "Bass", "return": "A FX", "level": 0.5 })),
+        ("track.setSend", json!({ "track": "Bass", "return": "A FX", "level": "loud" })),
+        ("track.setSend", json!({ "track": "Bass", "return": "A FX" })),
+        ("track.setSend", json!({ "track": 99, "return": "A FX", "level": 0 })),
         ("track.setSend", json!({ "track": "Bass", "return": -1, "level": 0 })),
-        ("track.setSendMode", json!({ "track": "Bass", "return": "A Return", "mode": "middle" })),
-        ("track.setSendMode", json!({ "track": "Bass", "return": "A Return", "mode": 1 })),
+        ("track.setSendMode", json!({ "track": "Bass", "return": "A FX", "mode": "middle" })),
+        ("track.setSendMode", json!({ "track": "Bass", "return": "A FX", "mode": 1 })),
         ("track.setSendMode", json!({ "track": "Bass", "return": "Lead", "mode": "pre" })),
         ("return.add", json!({ "name": "  " })),
         ("return.add", json!({ "name": 3 })),
         ("return.remove", json!({ "return": "Bass" })),
         ("return.remove", json!({})),
         ("return.rename", json!({ "return": "Group", "name": "X" })),
-        ("return.rename", json!({ "return": "A Return", "name": "" })),
-        ("return.rename", json!({ "return": "A Return" })),
+        ("return.rename", json!({ "return": "A FX", "name": "" })),
+        ("return.rename", json!({ "return": "A FX" })),
     ];
     for (id, params) in cases {
         let mut session = crate::support::toned(project());
@@ -138,7 +135,7 @@ fn bad_send_parameters_change_nothing() {
 fn returns_are_added_renamed_and_removed_with_their_sends() {
     let mut session = crate::support::toned(project());
     let added = run(&mut session, "return.add", json!({})).unwrap();
-    assert_eq!(added["name"], "C Return");
+    assert_eq!(added["name"], "C FX");
     let id = added["track"].as_u64().unwrap();
     let p = session.project();
     let track = p.tracks.last().unwrap();
@@ -150,9 +147,9 @@ fn returns_are_added_renamed_and_removed_with_their_sends() {
     assert!(p.launcher.columns.iter().all(|c| c.track != track.id));
     assert!(p.arrangement.lanes.iter().all(|l| l.track != Some(track.id)));
 
-    run(&mut session, "return.rename", json!({ "return": "C Return", "name": "Echo" })).unwrap();
+    run(&mut session, "return.rename", json!({ "return": "C FX", "name": "Echo" })).unwrap();
     run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "Echo", "level": 0 })).unwrap();
-    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A Return", "level": 0 })).unwrap();
+    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A FX", "level": 0 })).unwrap();
     run(&mut session, "return.remove", json!({ "return": "Echo" })).unwrap();
     assert!(session.project().tracks.iter().all(|t| t.name != "Echo"));
     assert_eq!(sends(&session, 1).len(), 1);
@@ -177,12 +174,12 @@ fn a_send_set_by_command_is_heard_through_the_return() {
     let mut session = crate::support::toned(project());
     run(&mut session, "track.setVolume", json!({ "tracks": ["Bass"], "db": "-inf" })).unwrap();
     assert!(peak(session.project()) < 1e-6);
-    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A Return", "level": 0 })).unwrap();
+    run(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A FX", "level": 0 })).unwrap();
     // After the fader, a send follows the track's silent volume.
     assert!(peak(session.project()) < 1e-6);
-    run(&mut session, "track.setSendMode", json!({ "track": "Bass", "return": "A Return", "mode": "pre" })).unwrap();
+    run(&mut session, "track.setSendMode", json!({ "track": "Bass", "return": "A FX", "mode": "pre" })).unwrap();
     assert!(peak(session.project()) > 0.1);
-    run(&mut session, "track.setMute", json!({ "tracks": ["A Return"], "mute": true })).unwrap();
+    run(&mut session, "track.setMute", json!({ "tracks": ["A FX"], "mute": true })).unwrap();
     assert!(peak(session.project()) < 1e-6);
 }
 
@@ -194,7 +191,7 @@ fn a_send_dragged_is_one_undo_step() {
         run(
             &mut session,
             "track.setSend",
-            json!({ "track": "Bass", "return": "A Return", "level": level, "gesture": "send" }),
+            json!({ "track": "Bass", "return": "A FX", "level": level, "gesture": "send" }),
         )
         .unwrap();
     }
@@ -211,7 +208,7 @@ fn several_tracks_take_their_own_values_in_one_undo_step() {
         run(
             &mut session,
             "track.setMixerValues",
-            json!({ "tracks": ["Bass", "Lead"], "control": "send", "return": "A Return", "values": values, "gesture": "sends" }),
+            json!({ "tracks": ["Bass", "Lead"], "control": "send", "return": "A FX", "values": values, "gesture": "sends" }),
         )
         .unwrap();
     }
@@ -243,7 +240,7 @@ fn several_tracks_take_their_own_values_in_one_undo_step() {
         json!({ "tracks": ["Bass"], "control": "width", "values": [0.0] }),
         json!({ "tracks": ["Bass"], "control": "send", "values": [0.0] }),
         json!({ "tracks": ["Bass"], "control": "volume", "values": [12.0] }),
-        json!({ "tracks": ["Bass"], "control": "send", "return": "A Return", "values": [0.5] }),
+        json!({ "tracks": ["Bass"], "control": "send", "return": "A FX", "values": [0.5] }),
     ] {
         assert!(run(&mut session, "track.setMixerValues", bad.clone()).is_err(), "{bad}");
     }
@@ -260,7 +257,7 @@ fn a_send_turned_up_from_silence_takes_one_graph_then_messages() {
     let mut session = crate::support::toned(project);
     session.attach_player(suhina_session::Player::new(renderer.controller(), None));
     // No gesture: a move that needed a new graph would fail here, not catch up later.
-    let level = |db: f64| json!({ "track": "Bass", "return": "A Return", "level": db });
+    let level = |db: f64| json!({ "track": "Bass", "return": "A FX", "level": db });
     run(&mut session, "track.setSend", level(-30.0)).unwrap();
     // Every later graph waits: the engine's queue of new graphs fills.
     let mut full = false;
@@ -417,4 +414,43 @@ fn a_key_switched_off_keeps_its_source_and_switches_back_on() {
     let bad = run(&mut session, "device.setKeyEnabled", json!({ "track": "Lead", "device": 0, "enabled": "yes" }));
     assert!(bad.is_err());
     assert!(session.project().validate().is_ok());
+}
+
+/// A track has the sends it was given: one is added at a level that is heard, to several tracks at
+/// once, keeps what a track has already, and is taken away whole.
+#[test]
+fn sends_are_added_to_tracks_and_taken_away() {
+    let mut project = ProjectBuilder::new().midi_track(1, "One").midi_track(2, "Two").build();
+    project.channels.iter_mut().for_each(|c| c.sends.clear());
+    let mut session = Session::new(project);
+    let run = |s: &mut Session, id: &str, params: serde_json::Value| s.execute(id, &params);
+    let levels = |s: &Session, name: &str| -> Vec<f64> {
+        let p = s.project();
+        let track = p.tracks.iter().find(|t| t.name == name).unwrap().id;
+        p.channel_of_track(track).unwrap().sends.iter().map(|s| (20.0 * s.level.log10()).round()).collect()
+    };
+    run(&mut session, "return.add", json!({ "name": "Verb" })).unwrap();
+    assert!(levels(&session, "One").is_empty(), "a new FX track gives nobody a send");
+    run(&mut session, "track.addSend", json!({ "track": "One", "return": "Verb", "level": -6 })).unwrap();
+    run(&mut session, "track.addSend", json!({ "tracks": ["One", "Two"], "return": "Verb" })).unwrap();
+    assert_eq!((levels(&session, "One"), levels(&session, "Two")), (vec![-6.0], vec![-12.0]));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert!(levels(&session, "Two").is_empty(), "one undo step");
+
+    run(&mut session, "return.add", json!({ "name": "Echo", "tracks": ["One", "Two"] })).unwrap();
+    assert_eq!((levels(&session, "One"), levels(&session, "Two")), (vec![-6.0, -12.0], vec![-12.0]));
+    run(&mut session, "track.removeSend", json!({ "tracks": ["One", "Two"], "return": "Echo" })).unwrap();
+    assert_eq!((levels(&session, "One"), levels(&session, "Two")), (vec![-6.0], vec![]));
+
+    let before = session.project().clone();
+    for (id, params) in [
+        ("track.removeSend", json!({ "track": "Two", "return": "Verb" })),
+        ("track.addSend", json!({ "track": "Verb", "return": "Verb" })),
+        ("track.addSend", json!({ "track": "One", "return": "Two" })),
+        ("track.addSend", json!({ "track": "Two", "return": "Verb", "level": 3 })),
+        ("track.addSend", json!({ "return": "Verb" })),
+    ] {
+        assert!(run(&mut session, id, params.clone()).is_err(), "{id} {params}");
+        assert_eq!(session.project(), &before, "{id} {params}");
+    }
 }

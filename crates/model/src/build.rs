@@ -54,6 +54,7 @@ impl Track {
             folder: false,
             crossfade_assign: crate::CrossfadeAssign::default(),
             frozen: false,
+            bus: false,
             extensions: Extensions::default(),
         }
     }

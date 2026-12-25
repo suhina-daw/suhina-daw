@@ -592,28 +592,52 @@ pub(crate) static ROWS: &[Entry] = &[
     row(
         Page::Arrangement,
         "Tracks",
-        "Return tracks",
-        "The return tracks' rows show along the bottom of the Arrangement view",
-        &["arrangement_returns"],
-        |cx, r| cx.choose(r, &[("Shown", false), ("Hidden", true)], |s| &mut s.view.returns_hidden),
-    ),
-    row(
-        Page::Arrangement,
-        "Tracks",
-        "Returns in new projects",
-        "Whether a new blank project starts with the A and B return tracks or with none",
-        &["new_project_returns"],
-        |cx, r| cx.choose(r, &[("A and B", true), ("None", false)], |s| &mut s.view.new_returns),
-    ),
-    row(
-        Page::Arrangement,
-        "Tracks",
         "Alt+wheel resizes",
         "Whether Alt and the mouse wheel resize all tracks and their lanes or only the one under the pointer",
         &["alt_wheel"],
         |cx, r| {
             cx.choose(r, &[("All tracks", false), ("The one under the pointer", true)], |s| &mut s.view.alt_wheel_one)
         },
+    ),
+    row(
+        Page::Arrangement,
+        "FX tracks and buses",
+        "FX tracks",
+        "The rows of the FX tracks, which play what other tracks send them, show in the Arrangement view",
+        &["arrangement_returns"],
+        |cx, r| cx.choose(r, &[("Shown", false), ("Hidden", true)], |s| &mut s.view.returns_hidden),
+    ),
+    row(
+        Page::Arrangement,
+        "FX tracks and buses",
+        "FX tracks at end",
+        "Whether the FX tracks at the end of the track list stay in view at the edge or scroll with the others",
+        &["fx_tracks_at_end"],
+        |cx, r| cx.choose(r, &[("Stay in view", true), ("Scroll", false)], |s| &mut s.view.fx_docked),
+    ),
+    row(
+        Page::Arrangement,
+        "FX tracks and buses",
+        "Bus tracks",
+        "The bus tracks' rows show in the Arrangement view",
+        &["arrangement_buses"],
+        |cx, r| cx.choose(r, &[("Shown", false), ("Hidden", true)], |s| &mut s.view.buses_hidden),
+    ),
+    row(
+        Page::Arrangement,
+        "FX tracks and buses",
+        "FX in new projects",
+        "How many FX tracks a new blank project starts with",
+        &["new_project_returns"],
+        |cx, r| cx.choose(r, &[("None", 0), ("2", 2), ("4", 4), ("6", 6)], |s| &mut s.view.new_returns),
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
+        "Show sends",
+        "Open sends below the track or adjust them directly in its header",
+        &["arrangement_sends"],
+        |cx, r| cx.choose(r, &[("Panel", true), ("Inline", false)], |s| &mut s.view.send_panel),
     ),
     row(
         Page::Arrangement,
@@ -678,8 +702,8 @@ pub(crate) static ROWS: &[Entry] = &[
     row(
         Page::Arrangement,
         "Track sizes",
-        "Default return size",
-        "The named height return tracks are drawn at",
+        "Default FX track size",
+        "The named height the FX tracks along the bottom are drawn at",
         &["arrangement_return_size"],
         |cx, r| {
             cx.choose(
@@ -928,6 +952,22 @@ pub(crate) static ROWS: &[Entry] = &[
             let options = [("Field", MixerControls::Field), ("Knob", MixerControls::Knob)];
             cx.choose(r, &options, |s| &mut s.mixer_controls);
         },
+    ),
+    row(
+        Page::Session,
+        "Mixer",
+        "Default volume",
+        "The level a fader stops at when you drag it near, and a double-click puts it to",
+        &["default_volume"],
+        |cx, r| cx.volume_default(r),
+    ),
+    row(
+        Page::Session,
+        "Mixer",
+        "FX track width",
+        "How wide the FX tracks are in the Launcher and the mixer, up to the width of the other tracks",
+        &["return_width"],
+        |cx, r| cx.return_width(r),
     ),
     row(
         Page::ClipEditor,

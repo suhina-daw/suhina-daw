@@ -27,27 +27,34 @@ pub fn crossfader_field(painter: &egui::Painter, rect: Rect, el: &Entered, value
 }
 
 /// A pan as a field in `rect`, drawn as `el`, the pan control its caller entered (`pan`,
-/// `#mixer-pan`).
-pub fn pan_field(painter: &egui::Painter, rect: Rect, el: &Entered, pan: f64, hover: f32) {
+/// `#mixer-pan`): filled from its middle to where it is turned, in the color `track` of its track
+/// unless the theme colors the pan's `value-fill`.
+pub fn pan_field(painter: &egui::Painter, rect: Rect, el: &Entered, pan: f64, hover: f32, track: Color32) {
     let to = (0.5 + 0.5 * pan.clamp(-1.0, 1.0)) as f32;
     let span = (0.5f32.min(to), 0.5f32.max(to));
     if crate::kit::skin::has_own("pan.track") || authored_shape(el) {
         level_bar(painter, rect, el, "pan", span, hover, &widgets::format_pan(pan), Align2::CENTER_CENTER);
         return;
     }
-    // The native look: a flat field with center ticks and a thin bar along its bottom.
+    // The native look: a flat field with center ticks, filled from them to the value.
     // `pan` and `#mixer-pan` color it as well: the theme's background, border and text.
     let fill = el.hover_fade(hover, Look::background);
     el.paint_with(painter, rect, Native { radius: 0.0, fill });
     let center = rect.center().x.round() - 0.5;
-    // The center's ticks are `pan-center`, the bar from the center the pan's `value-fill`.
+    let to = rect.center().x + rect.width() / 2.0 * pan.clamp(-1.0, 1.0) as f32;
+    if (to - rect.center().x).abs() >= 0.5 {
+        // Soft enough for the value to read on it, with a line in the full color where it ends.
+        let own = super::element::VALUE_FILL.look().themed(super::element::Paint::Background);
+        let (body, end) = own.map_or((motion::mix(fill, track, 0.45), track), |own| (own, own));
+        let span = egui::Rangef::new(center.min(to), center.max(to));
+        painter.rect_filled(Rect::from_x_y_ranges(span, rect.y_range()), 0.0, body);
+        let end_at = to.clamp(rect.left() + 1.0, rect.right() - 1.0);
+        painter.vline(end_at, rect.y_range(), egui::Stroke::new(2.0, end));
+    }
+    // The center's ticks are `pan-center`, the fill the pan's `value-fill`.
     let tick = theme::hairline(super::element::PAN_CENTER.look().color());
     painter.vline(center, egui::Rangef::new(rect.top(), rect.top() + 2.0), tick);
     painter.vline(center, egui::Rangef::new(rect.bottom() - 2.0, rect.bottom()), tick);
-    let to = rect.center().x + rect.width() / 2.0 * pan.clamp(-1.0, 1.0) as f32;
-    let bar =
-        Rect::from_min_max(Pos2::new(center.min(to), rect.bottom() - 2.0), Pos2::new(center.max(to), rect.bottom()));
-    painter.rect_filled(bar, 0.0, super::element::VALUE_FILL.look().background());
     widgets::text_in(
         painter,
         rect,
@@ -335,6 +342,49 @@ pub fn fader_cap(painter: &egui::Painter, cap: Rect, hover: f32, response: &egui
         cap.center().y.round() + 0.5,
         egui::Stroke::new(2.0, theme::text_on(dark)),
     );
+}
+
+/// What a [`send_row`] shows.
+pub struct SendRow<'a> {
+    pub name: &'a str,
+    pub db: f64,
+    /// 0 to 1.
+    pub position: f32,
+    pub pre_fader: bool,
+    /// The color of the track at the send's other end.
+    pub color: Color32,
+}
+
+/// A send as a line of its own in `rect`, under others: a box as a strip's device rows are, filled
+/// from its left up to the level as a pan's field is, in the other track's color, with a line in the
+/// full color where it ends; the name at its left, the level at its right. The one look of a
+/// send in a tall mixer strip and in the list under a track. `el` is the `send`, whose background
+/// (its `:hover` too) a theme sets.
+pub fn send_row(painter: &egui::Painter, rect: Rect, el: &super::element::Entered, row: &SendRow<'_>) {
+    let fill = el.background();
+    let ink = theme::text_on(fill);
+    // As round as the sheet has a send; its level and its edge follow the same corners.
+    let native = super::element::Native { radius: (rect.height() * 0.25).min(5.0), fill };
+    let radius = el.paint_with(painter, rect, native).radius;
+    if row.position > 0.0 {
+        let to = rect.left() + rect.width() * row.position.min(1.0);
+        let level = painter.with_clip_rect(painter.clip_rect().intersect(rect.with_max_x(to)));
+        level.rect_filled(rect, radius, motion::mix(fill, row.color, 0.45));
+        let end = to.clamp(rect.left() + 1.0, rect.right() - 1.0);
+        // Fainter where it runs under the level's number.
+        let line = if end > rect.right() - 42.0 { motion::mix(fill, row.color, 0.62) } else { row.color };
+        painter.vline(end, rect.shrink(1.0).y_range(), egui::Stroke::new(2.0, line));
+    }
+    painter.rect_stroke(rect, radius, theme::hairline(motion::mix(fill, ink, 0.14)), egui::StrokeKind::Inside);
+    let inside = rect.shrink2(Vec2::new(6.0, 0.0));
+    let (mut label, value) = inside.split_left_right_at_x(inside.right() - 34.0);
+    if row.pre_fader {
+        painter.circle_filled(Pos2::new(label.left() + 1.5, label.center().y), 1.5, ink);
+        label.min.x += 6.0;
+    }
+    widgets::text_in(painter, label, Align2::LEFT_CENTER, row.name, theme::ui_font(11.0), ink);
+    let font = theme::mono_font(theme::TEXT_SMALL);
+    widgets::text_in(painter, value, Align2::RIGHT_CENTER, &widgets::format_db(row.db), font, ink);
 }
 
 /// The color a frozen track's clips (`kind` "clip") are veiled with.

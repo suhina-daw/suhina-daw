@@ -7,7 +7,8 @@ use super::*;
 
 /// A header's send knob to one return: dragged up or down for the level (`track.setSend`, sent
 /// when let go), double-click for none, right-click for before or after the fader
-/// (`track.setSendMode`), as the Launcher view's strip's.
+/// (`track.setSendMode`), as the Launcher view's strip's. `row`, the name and
+/// the color of the track at the other end, draws it as a line of the open send list.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn send_knob(
     ui: &Ui,
@@ -16,6 +17,7 @@ pub(super) fn send_knob(
     clip: Rect,
     lane: &Lane,
     send: &crate::interaction::grid::SendKnob,
+    row: Option<(&str, Color32)>,
     id: Id,
     state: &mut ArrangementViewState,
     background: Color32,
@@ -65,6 +67,7 @@ pub(super) fn send_knob(
                 ui.close();
             }
         }
+        crate::interaction::outputs::remove_send_entry(ui, track, send.target, actions);
     });
     let shown = match state.gesture.send().copied() {
         Some((t, r, v)) if t == track && r == send.target => v,
@@ -78,8 +81,15 @@ pub(super) fn send_knob(
     let amount = widgets::hover(ui, &response);
     let hot = el.look_hovered(true).background();
     let surface = motion::mix(background, hot, amount);
-    el.paint(painter, rect);
+    if row.is_none() {
+        el.paint(painter, rect);
+    }
     let pointer = el.color_or(theme::text_on(surface));
+    if let Some((name, color)) = row {
+        let shown = crate::kit::mixer_controls::SendRow { name, db: shown, position, pre_fader: send.pre_fader, color };
+        crate::kit::mixer_controls::send_row(painter, rect, &el, &shown);
+        return;
+    }
     if amount > 0.0 || response.has_focus() {
         let fill = hot.gamma_multiply(amount.max(0.3));
         let button = crate::kit::element::BUTTON.response(&response).enter();
@@ -134,9 +144,9 @@ pub(super) fn value_control(
     // The innermost of the two, which the field or knob is drawn as.
     let el = pan_style.as_ref().unwrap_or(&value_style);
     let track = lane.track;
-    let (value, per_point, per_tick, range, default) = match control {
-        Control::Volume => (lane.volume_db, 0.25, 1.0, VOLUME_RANGE, 0.0),
-        Control::Pan => (lane.pan, 0.01, 0.02, (-1.0, 1.0), 0.0),
+    let value = match control {
+        Control::Volume => lane.volume_db,
+        Control::Pan => lane.pan,
     };
     // The tracks this drag moves: one track, or the whole selection it is part of.
     let tracks = state.controlled_tracks(track);
@@ -176,8 +186,10 @@ pub(super) fn value_control(
             Control::Pan => commands::ChannelControl::Pan,
         };
         let set = |v: f64| commands::ChannelControlDrag { track, control: channel }.action(v, true);
-        let drag =
-            widgets::drag_value_axis(ui, &response, &mut preview, value, per_point, per_tick, range, default, axis);
+        let drag = match control {
+            Control::Volume => widgets::drag_volume(ui, &response, &mut preview, value, axis, response.rect),
+            Control::Pan => widgets::drag_pan(ui, &response, &mut preview, value, axis),
+        };
         let mine = |g: &Gesture| matches!(g, Gesture::Value(d) if d.track == track && d.control == control);
         let start = || Gesture::Value(ValueDrag { track, control, now: value, tracks: tracks.clone() });
         match state.gesture.value_frame(&response, drag, start, mine) {
@@ -221,7 +233,7 @@ pub(super) fn value_control(
         Control::Pan if crate::kit::style_class::knob_preference(el, state.knobs) => {
             pan_knob(painter, rect, el, shown, control_response.as_ref())
         }
-        Control::Pan => crate::kit::mixer_controls::pan_field(painter, rect, el, shown, hover),
+        Control::Pan => crate::kit::mixer_controls::pan_field(painter, rect, el, shown, hover, rgb(lane.color)),
     }
 }
 

@@ -440,7 +440,7 @@ frame, the grille with the dark slots its controls sit in, the logo and the brus
 the knobs) is an image layer under the controls, at three times the canvas's points so it stays
 sharp on a high-DPI screen; the folder's `README.md` records its author and licence. What the
 artwork does not hold follows the panel's own sheet: the texts, the dropdowns and the steppers
-sit in the panel's own colors, in light and dark. The knobs keep the device's own face, which no theme's knob artwork replaces;
+sit in the panel's own colors, in light and dark. The knobs are the ones every device has, so a theme's knob artwork reaches them;
 their pointer line takes `knob-pointer { color }` where the theme gives one. EQ, HQ and Mono are
 the canvas's buttons, styled by the panel's own sheet (`ui.style`,
 [sd-device-format.md](sd-device-format.md) › Panel style sheets): a dark bezel with a cream
@@ -475,8 +475,8 @@ bottom:
    box beside it, which a vertical drag sets (logarithmic, Shift for precision, a double click
    resets), whole Hz (kHz from 1000).
 3. **The knobs** — on the plate, one row, left to right: **Gain**; **Bass / Mid / Treble**;
-   **Delay**; **Volume**; each with its name over it and its value under it. A knob's face is the
-   device's own knob (`Dial { image }`, a dark body with a grey rim), its value's arc around it and its pointer over it;
+   **Delay**; **Volume**; each with its name over it and its value under it. A knob is the
+   SDK's dial, drawn as every device's is, with the theme's artwork;
    a drag up or down turns, a double-click returns to the default, arrow keys step when a knob
    has focus. Values read as the SDK's formats write them: dB with one decimal, milliseconds two
    decimals. Labels: "Amp Modeler: gain" … "Amp Modeler: volume".
@@ -498,7 +498,7 @@ metal in a light one; the sheet hides the other look's artwork and boxes with
 `@media (prefers-color-scheme: …)` and `light-dark()`. The pack and file boxes are the panel's own
 drawings; the Phase and HP buttons, the knobs and the Volume lane follow the Amp Modeler's sheet
 rules: `image: none` keeps a theme's button artwork off, a lit button is `button[checked]` in the
-theme's accent (`var(--accent)`), the knobs keep the device's own face and draw their value arcs in
+theme's accent (`var(--accent)`), the knobs are every device's, with their pointers in
 that accent, and the Volume lane's dark rail carries a handle in that accent. A panel's sheet is
 scoped to its device, so the Cab Loader's sheet repeats the Amp Modeler's rules; the two are kept
 in step. Top to bottom:
