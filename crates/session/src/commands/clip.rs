@@ -432,6 +432,14 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "clip.splitAtTransients",
+        label: "Cut an arrangement audio clip at every note start of its file that plays inside it (a looping clip each time the loop comes round to one), each cut as clip.split makes it, in one undo step. No warp marker is added; the result lists the parts' clip ids in order and the song positions cut at. At most 1024 cuts",
+        params: &[CLIP_TRACK, CLIP, CLIP_INDEX, TRANSIENTS],
+        kind: CommandKind::EDIT,
+        run: crate::clip_audio::split_at_transients,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "clip.consolidate",
         label: "Turn a range of one track into one clip: MIDI clips by joining their notes, audio clips by rendering them (no devices; a clip with a live ARA editor is refused until printed) to a new file next to the project",
         params: &[
@@ -808,6 +816,22 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         params: &[CLIP_TRACK, CLIP, CLIP_INDEX, CLIP_SCENE],
         kind: CommandKind::READ,
         run: crate::clip_audio::find_tempo,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "clip.warpMarkers",
+        label: "An audio clip's warp markers as [content beat, seconds in its file] pairs in beat order, and whether its warp is on (a clip whose warp is off answers with the markers it keeps). Changes nothing",
+        params: &[CLIP_TRACK, CLIP, CLIP_INDEX, CLIP_SCENE],
+        kind: CommandKind::READ,
+        run: crate::clip_audio::warp_markers,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "clip.transients",
+        label: "The note starts of an audio clip's file, each with its second in the file, the content beat its sound is on as the clip plays now, and the song position where an arrangement clip first plays it (null when it never does). Changes nothing and adds no warp marker",
+        params: &[CLIP_TRACK, CLIP, CLIP_INDEX, CLIP_SCENE, TRANSIENTS],
+        kind: CommandKind::READ,
+        run: crate::clip_audio::transients,
         policy: Policy::DEFAULT,
     },
     CommandSpec {

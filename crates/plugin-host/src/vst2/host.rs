@@ -1095,6 +1095,11 @@ impl Vst2Plugin {
         let _ = self.send(EffectOp::EditClose, 0, 0, std::ptr::null_mut(), 0.0);
     }
 
+    /// The window the open editor is in.
+    pub(crate) fn editor_window(&self) -> Option<crate::window::WindowId> {
+        self.editor.as_ref().map(|editor| editor.window.id())
+    }
+
     /// Closes the editor, if one is open: the op-code first, then the window. The
     /// plug-in's `effEditClose` goes out while the window it was opened with still exists,
     /// whose handle it holds to the end (tearing its own things down with it); the

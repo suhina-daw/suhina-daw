@@ -387,6 +387,7 @@ pub(super) const LATER: &[Field] = &[
         },
     },
     switch!("agents", agents),
+    switch!("mcp_audio", mcp_audio),
     switch!("mcp_project_folder", mcp_project_folder),
 ];
 

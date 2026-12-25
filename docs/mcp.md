@@ -5,6 +5,7 @@ type: system
 status: current
 last_verified: 2026-12-24
 covers:
+  - crates/automation/src/server/knowledge.rs
   - crates/automation/src/server.rs
   - crates/automation/src/workspace.rs
   - crates/session/src/audio.rs
@@ -238,7 +239,10 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   track — a bar long by default, in an empty slot or at a beat
   ([arrangement editing](spec/arrangement-editing.md#making-an-empty-clip)).
   `clip.split {track, index, at}` cuts a clip in two at a song position (`ats` instead: at
-  several positions in one undo step, the result listing the parts' clip ids); `clip.consolidate
+  several positions in one undo step, the result listing the parts' clip ids);
+  `clip.splitAtTransients {clip}` cuts an audio clip at every note start of its file that plays
+  inside it, and `clip.transients` and `clip.warpMarkers` read a clip's note starts and warp
+  markers without changing anything; `clip.consolidate
   {track, start, end}` turns a range of one track into one clip (audio is rendered to a file next
   to the project, which must have been saved).
 
@@ -396,8 +400,8 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   presets and projects in it, the built-in effects and instruments, and installed plug-ins; `library.list`,
   `library.info`, `library.folders`, `library.refresh`, `library.recent`, `library.pinned`,
   `library.tags` read it; `library.pin`, `library.unpin`, `library.tag`, `library.setTag` and
-  `library.removeTag` change pins and color tags. `library.addFolder` and
-  `library.removeFolder` are refused for agents: the user chooses the browser's folders. The
+  `library.removeTag` change pins and color tags. `library.addFolder`,
+  `library.setFolderContent` and `library.removeFolder` are refused for agents: the user chooses the browser's folders. The
   server reads `browser.json` once and writes it whole at each change, as the app does, so while
   the app is open an agent reaches the library through it with `--attach`: a standalone server
   and the app would each write over the pins, tags, recent items and trusted files the other saved.
@@ -577,7 +581,40 @@ Commands are defined once in `suhina-session` (ADR 0002); the MCP server, the CL
 desktop app all run the same ones. [`commands.md`](commands.md) lists every command with its
 parameters; it is generated from the registry, so a new command needs no edit there.
 
+## Music guides and patterns
+
+The read-only `agent_knowledge` tool works both attached and standalone. Call
+it with `{}` for the guide and pattern index, `{"id":"core"}` for a guide,
+`{"query":"house drums"}` to search pattern records or `{"id":"house.drums.basic"}`
+for a single pattern. The guides and draft patterns ship in the executable
+from [the knowledge pack](../packs/agent-knowledge/README.md). These calls
+read no project files and send no audio.
+
 ## Attached to the app
+
+With **Share audio over MCP** enabled, an approved client can request `audio_listen`.
+For what just played, call it with `{"recent":true,"seconds":4}`. This reads the
+active project's stereo main output from memory without rendering. Sharing keeps up
+to 30 seconds of playback, including monitored inputs routed to main. Stop playback
+to hold the end still and add `"before":4` for the preceding four seconds. Frame
+numbers count captured playback across loops and seeks. Turning off sharing or
+changing the player invalidates the history.
+
+For isolated sources or specific song positions, call the offline path with e.g.
+`{"track":"Bass","start":12,"seconds":2}`. This can load plug-ins again and process
+the song from the beginning. The text block
+reports the source, actual range, warnings and `next_start`. The next block contains
+a stereo PCM16 WAV. Follow `next_start` until null for longer selections. Check
+that each `start_frame` matches the previous exclusive `end_frame`. A non-null
+`missing_tail` reports a requested interval beyond the source end. Each request
+uses the project as it sounds at that call. To compare synth settings, request the
+same MIDI clip and range before and after the edit. The client handles model support.
+
+Use `command_run` with `{"id":"audio.analyze","params":{"clip":42}}` to measure
+locally with audio sharing off. Both operations accept one of `track` (including
+groups), `clip`, `sample` or `reference` (files under read roots), or the mix by
+default. The optional `start` and `seconds` are relative to that source. See
+[audio previews and measurements](spec/mcp-audio.md) for units and limits.
 
 `suhina-cli mcp --attach` works on the projects open in the running desktop app instead of
 projects of its own ([ADR 0028](decisions/0028-mcp-in-the-running-app.md)): the person sees each
@@ -614,7 +651,7 @@ suhina-cli mcp --attach
   operations and exports still gathering state; it does not cancel a render already started.
 - **Settings.** Commands that change the app's settings or the person's library rather than a
   project are refused: `audio.setOutput`, `audio.setTrackInput`, `output.setCuePair`, `output.setCueVolume`,
-  `midi.setInput`, `plugin.setHosting`, `library.setPluginsView`, `library.pin`, `library.unpin`,
+  `midi.setInput`, `plugin.setHosting`, `plugin.setPresetPlugin`, `library.setPluginsView`, `library.pin`, `library.unpin`,
   `library.tag`, `library.setTag`, `library.removeTag`, `soundmap.setKind`, and
   `project.autosave` with `interval` or `cleanUp`. Transport commands play on the window's output.
 - **Plug-ins.** `plugin.setEnabled`, `plugin.setOwned` and `plugin.setFolderEnabled` change the

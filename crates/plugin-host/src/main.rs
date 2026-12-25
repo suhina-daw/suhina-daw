@@ -849,6 +849,17 @@ fn answer<W: Write>(instances: &mut Instances, writer: &Shared<W>, message: Mess
             }
             Message::EditorClosed { instance }
         }
+        Message::DropFile { instance, path } => {
+            let offered = instances.get(&instance).map(|loaded| {
+                let editor = loaded.editor_window().ok_or("the plug-in's editor is not open")?;
+                window::offer_file(editor, std::path::Path::new(&path))
+            });
+            match offered {
+                Some(Ok(())) => Message::FileDropped { instance },
+                Some(Err(message)) => failed(instance, message),
+                None => missing(instance),
+            }
+        }
         Message::GetParams { instance } => match instances.get_mut(&instance).map(|p| p.params()) {
             Some(Ok(params)) => Message::Params { instance, params },
             Some(Err(message)) => failed(instance, message),

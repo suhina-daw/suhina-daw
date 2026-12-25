@@ -1174,6 +1174,7 @@ thread_local! {
 /// plug-ins' own). Called from the host's main loop.
 pub(crate) fn pump() {
     follow_owners();
+    super::file_drop::finish();
     // SAFETY: a zeroed message is a valid value to be filled.
     let mut message: MSG = unsafe { std::mem::zeroed() };
     // SAFETY: the message is filled by the call; null asks for any window of this thread.

@@ -2551,7 +2551,8 @@ impl App {
                 return;
             }
             PickField::BrowserFolder => {
-                match self.projects.execute("library.addFolder", &json!({ "folder": text })) {
+                let content = self.browser.new_folder_content.name();
+                match self.projects.execute("library.addFolder", &json!({ "folder": text, "content": content })) {
                     Ok(_) => {
                         self.browser.relist();
                         self.status = Status::Done(format!("Added {text} to the browser"));
@@ -3687,10 +3688,10 @@ impl App {
             }
         }
         // The fields themselves, not `note_added_plugin`: `session` still borrows the projects.
+        let always = self.settings.plugin_editor_on_add;
+        let now = std::time::Instant::now();
         if let Ok(result) = &ran
-            && self.settings.plugin_editor_on_add
-            && let Some(added) =
-                plugin_host::pending_editor(active_project, action.id, params, result, std::time::Instant::now())
+            && let Some(added) = plugin_host::pending_editor(active_project, action.id, params, result, always, now)
         {
             self.pending_editors.push(added);
         }

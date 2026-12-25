@@ -20,9 +20,51 @@ pub const MAX_DEPTH: usize = 32;
 pub const MAX_NAME: usize = 1024;
 /// Largest index file read back.
 const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
-const HEADER: &str = "suhina-library-index 2";
-/// The same format, written before the program was renamed.
-const OLD_HEADER: &str = "loopwerk-library-index 2"; // rename_suhina: keep
+/// Version 3 lists plug-ins' preset files (`.fxp`, `.fxb`, `.vstpreset`), version 4 also the ones
+/// only their plug-in reads (`.SerumPreset`): an index of an earlier version lacks them, so it is
+/// not read and its folder is scanned again.
+const HEADER: &str = "suhina-library-index 4";
+
+/// Which of a folder's files its index lists: what the person keeps the folder for
+/// (`docs/spec/browser.md` › Places). A folder of presets often holds audio of its plug-in's
+/// own (wavetables, noise samples), which are not samples to search or to put on the sample map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FolderContent {
+    /// Every file the browser lists.
+    #[default]
+    All,
+    /// Everything but presets.
+    Samples,
+    /// Presets only: Suhina's own and plug-ins' preset files.
+    Presets,
+}
+
+impl FolderContent {
+    pub const EVERY: [Self; 3] = [Self::All, Self::Samples, Self::Presets];
+
+    /// The name it is saved and given to commands as.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Samples => "samples",
+            Self::Presets => "presets",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::EVERY.into_iter().find(|content| content.name() == text)
+    }
+
+    /// Whether a folder kept for this lists files of `kind`.
+    pub fn lists(self, kind: FileKind) -> bool {
+        let preset = matches!(kind, FileKind::Preset | FileKind::PluginPreset);
+        match self {
+            Self::All => true,
+            Self::Samples => !preset,
+            Self::Presets => preset,
+        }
+    }
+}
 
 /// A file in the index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +84,8 @@ pub struct FolderIndex {
     pub dirs: BTreeMap<String, u64>,
     /// Why the index is not complete, when a limit was reached.
     pub note: Option<String>,
+    /// Which of the folder's files are listed.
+    pub content: FolderContent,
 }
 
 /// Nanoseconds since 1970: folder times must tell apart changes within one second.
@@ -79,7 +123,12 @@ pub fn path_of(root: &Path, rel: &str) -> PathBuf {
 impl FolderIndex {
     /// Walks `root` within the limits.
     pub fn scan(root: &Path) -> Self {
-        let mut index = Self::default();
+        Self::scan_as(root, FolderContent::All)
+    }
+
+    /// Walks `root` within the limits, listing the files a folder kept for `content` lists.
+    pub fn scan_as(root: &Path, content: FolderContent) -> Self {
+        let mut index = Self { content, ..Self::default() };
         index.read_tree(root, "");
         index
     }
@@ -142,7 +191,7 @@ impl FolderIndex {
                     self.note = Some(format!("folders deeper than {MAX_DEPTH} levels are left out"));
                 }
             } else if kind.is_file()
-                && let Some(file_kind) = kind_of(Path::new(&name))
+                && let Some(file_kind) = kind_of(Path::new(&name)).filter(|kind| self.content.lists(*kind))
             {
                 old_files.retain(|f| *f != child);
                 if !self.files.contains_key(&child) && self.full() {
@@ -249,6 +298,9 @@ impl FolderIndex {
         suhina_fs::write_atomic_with(file, |out| {
             writeln!(out, "{HEADER}")?;
             writeln!(out, "root\t{}", root.display())?;
+            if self.content != FolderContent::All {
+                writeln!(out, "content\t{}", self.content.name())?;
+            }
             if let Some(note) = &self.note {
                 writeln!(out, "note\t{}", note.replace(['\t', '\n', '\r'], " "))?;
             }
@@ -263,7 +315,8 @@ impl FolderIndex {
     }
 
     /// Reads an index saved for `root`; `None` when the file is missing, too large, of another
-    /// version or for another folder. Lines that do not parse are skipped.
+    /// version or for another folder, or names a content this version does not know. Lines that
+    /// do not parse are skipped.
     pub fn load(root: &Path, file: &Path) -> Option<Self> {
         let size = std::fs::metadata(file).ok()?.len();
         if size > MAX_INDEX_BYTES {
@@ -271,7 +324,7 @@ impl FolderIndex {
         }
         let text = std::fs::read_to_string(file).ok()?;
         let mut lines = text.lines();
-        if !matches!(lines.next()?, HEADER | OLD_HEADER) {
+        if lines.next()? != HEADER {
             return None;
         }
         let saved_root = lines.next()?.strip_prefix("root\t")?;
@@ -283,6 +336,7 @@ impl FolderIndex {
             let mut parts = line.split('\t');
             match parts.next() {
                 Some("note") => index.note = parts.next().map(str::to_string),
+                Some("content") => index.content = parts.next().and_then(FolderContent::parse)?,
                 Some("d") => {
                     let (Some(rel), Some(time)) = (parts.next(), parts.next().and_then(|t| t.parse().ok())) else {
                         continue;

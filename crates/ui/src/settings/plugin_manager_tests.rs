@@ -43,6 +43,7 @@ fn plugin(name: &str, vendor: &str, kind: &str, format: &str, enabled: bool) -> 
         hosting: "binary".into(),
         ara: false,
         ara_disabled: false,
+        presets: Vec::new(),
     }
 }
 
@@ -230,6 +231,43 @@ fn each_of_two_same_named_files_is_scanned_again_by_its_own_button() {
     harness.get_by_label(&scan_again_label(&two)).click();
     harness.run();
     assert_eq!(harness.state().1, Some(PluginRequest::ScanFiles(vec![two])), "the second row's own file");
+}
+
+#[test]
+fn a_preset_type_two_plug_ins_open_has_a_choice_and_the_first_is_the_default() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let (vst3, vst2) =
+        (plugin("Lead", "Maker", "instrument", "vst3", true), plugin("Lead", "Maker", "instrument", "vst2", true));
+    let row = PresetRow {
+        key: "vst2:4C656164".into(),
+        files: ".fxp and .fxb".into(),
+        plugin: vst3.spec.clone(),
+        choices: vec![vst3.spec.clone(), vst2.spec.clone()],
+    };
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(400.0, 300.0)).build_ui_state(
+        |ui, state: &mut (PluginsView, PresetRow, Option<Option<String>>)| {
+            crate::kit::theme::install(ui.ctx());
+            let rect = Rect::from_min_size(ui.max_rect().min, Vec2::new(260.0, 24.0));
+            if let Some(picked) = preset_choice(ui, rect, &state.0, &state.1, ".fxp and .fxb presets open in") {
+                state.2 = Some(picked);
+            }
+        },
+        (PluginsView { found: vec![vst3, vst2.clone()], ..PluginsView::default() }, row, None),
+    );
+    harness.run();
+    harness.get_by_label(".fxp and .fxb presets open in: Lead (VST3)").click();
+    harness.run();
+    harness.get_by_label("Lead (VST2)").click();
+    harness.run();
+    assert_eq!(harness.state().2, Some(Some(vst2.spec.clone())));
+    // The first is what the type opens in without a choice, so picking it takes the choice away.
+    harness.state_mut().1.plugin = vst2.spec;
+    harness.run();
+    harness.get_by_label(".fxp and .fxb presets open in: Lead (VST2)").click();
+    harness.run();
+    harness.get_by_label("Lead (VST3)").click();
+    harness.run();
+    assert_eq!(harness.state().2, Some(None));
 }
 
 #[test]

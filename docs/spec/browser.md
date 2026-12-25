@@ -53,6 +53,7 @@ project.
 | Sample | `.wav` `.aif` `.aiff` `.flac` `.mp3` `.ogg` `.oga` | Samples |
 | Stems file | `.stem.mp4` `.stem.m4a` (a master and its stems, [spec](stems-format.md)) | Samples |
 | MIDI file | `.mid` `.midi` | MIDI |
+| Plug-in preset | `.fxp`, `.fxb` (a VST2 program or bank), `.vstpreset` (a VST3 preset), `.SerumPreset` (Serum 2); dragged to a track it adds the plug-in it is for, starting on the preset; `device.loadPreset` loads it into a running one ([plug-in hosting](plugin-hosting.md) › Preset files) | Presets |
 | Preset | `.preset.suhina` (one device's values, [ADR 0014](../decisions/0014-stock-presets.md)); `.syx` (DX7 voice data: one voice, or a bank of 32; [spec](dx7-voice-format.md)) | Presets |
 | Project | `.suhina` other than a preset, `.als` | All only |
 | Device effect | `.sd` (data-only Suhina graph) | All, Effects |
@@ -130,10 +131,23 @@ reopens.
 - **Library:** All, Samples, MIDI, Instruments, Effects, Presets, Plug-ins: each shows the whole
   of its kind, never only the recent ones (Plug-ins lists every plug-in).
 - **Folders:** the added folders by name, each with a mark when it is not plain (`…` while
-  scanning, `poll` when it is polled, `gone` when missing), then **+ Add folder**: a field where a path is typed (Enter adds it), with a **Browse…** button
-  at its end that picks the folder in the system's folder dialog instead.
+  scanning, `gone` when missing, `samples` or `presets` when it is kept for one of them, `poll`
+  when it is polled), then **+ Add folder**: a field as wide as the sidebar where a path is typed (Enter adds it), with a **Browse…** button
+  on the row under it that picks the folder in the system's folder dialog instead.
   A folder dragged from the system onto the window is added too (and the browser shows). A folder's right-click menu
-  has Refresh, Pin and Remove from the browser.
+  has what it is kept for, Refresh, Pin and Remove from the browser.
+- **What a folder is kept for.** A folder is kept for **all files** (the rule), for **samples**
+  or for **presets**. A folder of presets lists only presets (Suhina's own and plug-ins'
+  preset files); a folder of samples lists everything but presets. The files a folder does not
+  list are not in its index, so they are not found by a search, not shown under Samples or
+  Presets, and not put on the sample map: a plug-in's folder often holds audio of the plug-in's
+  own (wavetables, noise samples) beside its presets, and kept for presets it adds none of them
+  to the samples. Opening the folder itself still shows every file in it. The choice is made
+  under the field while a folder is added (a button beside Browse… that says the choice; a
+  press takes the next one), and changed later in the folder's right-click menu (**Keep for all
+  files**, **Keep for samples**, **Keep for presets**, the one in force checked); changing it
+  reads the folder again. It is kept in `browser.json` (`folder_content`, by folder), and a
+  folder with no record there is kept for all files.
 
 One entry is selected at a time. Clicking it again keeps it; a **×** at the right of a selected
 place lets go of it (All shows again). A recent kind shows only its kind; Pinned, Recent and the
@@ -685,13 +699,14 @@ the CLI can do the same.
 
 | Command | Params | Does |
 |---|---|---|
-| `library.folders` | | the folders with their state (`watching`, `polling`, `scanning`, `missing`, `idle`) and file counts |
-| `library.addFolder` | `folder` | adds a folder and indexes it |
+| `library.folders` | | the folders with their state (`watching`, `polling`, `scanning`, `missing`, `idle`), what each is kept for (`content`: `all`, `samples`, `presets`) and file counts |
+| `library.addFolder` | `folder`, `content?` | adds a folder and indexes it, kept for `content` (default `all`) |
+| `library.setFolderContent` | `folder`, `content` | keeps one of the folders for `all`, `samples` or `presets` from now on and reads it again |
 | `library.removeFolder` | `folder` | removes it and its part of the index |
 | `library.refresh` | `folder?` | reads a folder (or every folder) again |
 | `library.list` | `folder` | what is directly in a folder: sub-folders and files of the kinds above, with kind and size |
 | `library.search` | `text?`, `category?`, `place?`, `tags?`, `limit?` | matching items as in *Results* (`limit` at most 500); `place` takes a tag's place (`tag:<name>`, `tag:#<id>`, or the ids joined `tag:#<id>+#<id>` for a place of several, [#1254]), which lists the items carrying it or any of them of any kind no matter the folders, a tagged library folder among them as an item of kind `folder` (as `pinned` lists a pinned one, [#1254] review); `tags` narrows a listed place to its items carrying one of them, and filters the rest of the search ([#1250] review); a plug-in's item carries its `format` (`vst2`, `vst3`, `clap`) |
-| `library.info` | `item` | a file's kind, size, duration, sample rate, channels, tempo (and where it came from) and key; a Stems file's stems and mastering; a MIDI file's tracks with their notes; a preset's voices; a built-in device's or plug-in's role (and a plug-in's vendor, format and version); the item's tags |
+| `library.info` | `item` | a file's kind, size, duration, sample rate, channels, tempo (and where it came from) and key; a Stems file's stems and mastering; a MIDI file's tracks with their notes; a preset's voices; a plug-in preset's `format` (`vst2`, `vst3`), `shape` (`program`, `bank`, `preset`), the `plugin` it was saved from (its id as `plugin.list` gives it) and a bank's `programs`; a built-in device's or plug-in's role (and a plug-in's vendor, format and version); the item's tags |
 | `library.pinned` | | the pinned items |
 | `library.pin`, `library.unpin` | `item` | pins or unpins an item |
 | `library.recent` | `group?` | the recent items of one group or all |
@@ -725,7 +740,8 @@ previews a sample from `from` seconds at `gain` dB (−6 by default), or a MIDI 
 when it has none); `preview.stop`. `launcher.state` reports `preview` (`playing`, `seconds`).
 
 Over MCP, every path a command reads (`paths`, `path`, `preset`, `folder`, a file `item`) must
-be inside the server's read root, and `library.addFolder` and `library.removeFolder` are refused:
+be inside the server's read root, and `library.addFolder`, `library.setFolderContent` and
+`library.removeFolder` are refused:
 the user chooses the browser's folders ([`mcp.md`](../mcp.md)). `library.copyTo` reads its
 `items` below the read root and writes only into a `folder` below the write root.
 

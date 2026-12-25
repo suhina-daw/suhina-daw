@@ -38,6 +38,7 @@ pub mod follower;
 pub mod gain;
 pub mod iir_oversample;
 pub mod lfo;
+pub mod measurement;
 pub mod modal;
 pub mod multimode;
 pub mod oscillator;

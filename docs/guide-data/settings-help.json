@@ -501,7 +501,7 @@
   "Plugins/Editors/plugin_editor_on_add": {
     "sourceFingerprint": "8174d7c3343cbd373c86419a6f860400ea8174acbdf66fecbc979c1f348ad503",
     "summary": "Open a plug-in’s editor as soon as you add the plug-in.",
-    "description": "When this is on, adding a plug-in to a track (from the browser, the quick-add palette or a drop) opens its editor by itself once the plug-in has loaded, where Plug-in editors open in says. Built-in devices are not affected.\n\nA plug-in that fails to load, or takes more than about ten seconds, opens no editor; open it with the P key or the device panel's button.",
+    "description": "When this is on, adding a plug-in to a track (from the browser, the quick-add palette or a drop) opens its editor by itself once the plug-in has loaded, where Plug-in editors open in says. Built-in devices are not affected. A plug-in added by dropping one of its preset files opens its editor whether this is on or off.\n\nA plug-in that fails to load, or takes more than about ten seconds, opens no editor; open it with the P key or the device panel's button.",
     "options": [
       {
         "name": "On",
@@ -2751,6 +2751,16 @@
       "docs/decisions/0028-mcp-in-the-running-app.md",
       "apps/suhina/src/main.rs"
     ]
+  },
+  "Agents/Agents/mcp_audio": {
+    "sourceFingerprint": "f0567b405b90cf59e57357e7a409bce21b085f91e11c81806e0c034e48245eec",
+    "description": "An approved AI client can request samples, clips, individual tracks, groups, references or the mix in short sections. While sharing is on, Suhina keeps up to 30 seconds of the active project’s main output in memory during playback. This includes any monitored input audible in that mix. An approved client can request recent playback even after you stop. Turning sharing off clears access to that history. With a model that supports audio, you can compare two synth sounds or ask how clearly the bass comes through in the chorus.\n\nYou choose the client, configure its MCP connection and select the model. Suhina runs locally and returns audio directly to the connected client. Your client may forward it to an external AI service. Check how that service uses and stores audio.\n\nFor example, you could export a drum track as a WAV file and upload it in Firefox. With sharing enabled, your client can request the track directly through MCP. Suhina does not check sample licences or ask for confirmation for each excerpt. Check that you have permission to share the material with your chosen service. A licence to use a sample in a song may have different terms for sharing the isolated sample.",
+    "options": [
+      {"name": "On", "description": "Allow approved clients to request audio from open projects and permitted files."},
+      {"name": "Off", "description": "Block new audio responses and cancel pending previews. This is the default. Copies already received stay with the client."}
+    ],
+    "whenToChange": "Turn this on when you want an approved client to hear audio. Local measurements work with sharing off.",
+    "references": ["crates/ui/src/settings/settings_rows.rs", "crates/automation/src/server/listen.rs", "docs/spec/mcp-audio.md"]
   },
   "Agents/MCP write permissions/mcp_project_folder": {
     "sourceFingerprint": "3962619501af94dbaf019079e073ee55b8f3774e71205bfebe6a2d727ad801b7",

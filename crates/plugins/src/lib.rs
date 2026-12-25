@@ -39,12 +39,15 @@ pub mod bridge;
 pub mod library;
 pub mod matching;
 pub mod offline;
+pub mod preset_file;
 pub mod protocol;
 pub mod scan;
 pub mod scan_pool;
+pub mod serum_preset;
 pub mod surface;
 pub mod trace;
 pub mod vst2;
+pub mod vstpreset;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1759,6 +1762,20 @@ impl Plugin {
         let process = group.process.as_mut().ok_or_else(|| PluginError::Protocol("the host is not running".into()))?;
         process.send(&Message::AraSelect { instance: self.instance, region: region.map(str::to_string) })?;
         Ok(true)
+    }
+
+    /// Hands the file at `path` to the open editor as a file dropped on its window, for a preset
+    /// only the plug-in reads. Fails when the window does not take it; one that does reads it
+    /// after this returns, so its state changes a moment later.
+    pub fn drop_file(&mut self, path: &std::path::Path) -> Result<(), PluginError> {
+        let instance = self.instance;
+        let path = path.to_str().ok_or_else(|| PluginError::Host("the file's path is not Unicode".into()))?;
+        self.request(
+            &Message::DropFile { instance, path: path.to_string() },
+            "drop_file",
+            |m| matches!(m, Message::FileDropped { instance: i } if *i == instance),
+        )?;
+        Ok(())
     }
 
     /// Closes the plug-in's editor, if it is open.
