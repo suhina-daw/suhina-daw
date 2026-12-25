@@ -64,7 +64,8 @@ offline selections keep their meanings.
 ## Local measurements
 
 `audio.analyze` uses the same source and time selection. It measures the complete
-selection by default, up to one hour. It returns channel peak and RMS in dBFS,
+selection by default, up to one hour: a source that goes on past the hour is measured up
+to it, with a warning and no `next_start`. It returns channel peak and RMS in dBFS,
 clipping above full scale, crest factor, true peak in dBTP, normalized L/R
 correlation, side energy as a fraction of mid plus side energy, and the strongest
 frame-to-frame change per side. Frequency bands sum the powers of both channels

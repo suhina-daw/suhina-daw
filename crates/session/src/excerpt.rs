@@ -41,6 +41,8 @@ struct Selection {
     rate: u32,
     more: bool,
     missing: u64,
+    /// The source goes on past the one-hour limit and no duration was asked for.
+    capped: bool,
 }
 
 impl Selection {
@@ -61,19 +63,30 @@ impl Selection {
         let frames_at = |s: f64| (s * f64::from(rate)).round() as u64;
         let first = frames_at(start);
         let requested = seconds.map_or(frames, |s| frames_at(start + s));
+        let limit = frames_at(suhina_engine::MAX_RENDER_SECONDS);
         let mut end = requested.min(frames);
+        // With no duration asked for, a source longer than the limit is read up to it.
+        let capped = seconds.is_none() && end > limit;
+        if capped {
+            end = limit;
+        }
         if listen {
             // Keep the base64 PCM16 stereo WAV below one MiB even at high sample rates.
             end = end.min(first + 192_000);
         }
-        if end <= first || end > frames_at(suhina_engine::MAX_RENDER_SECONDS) {
+        if end <= first || end > limit {
             return Err("empty or out-of-range audio selection".into());
         }
-        Ok(Self { start: first, end, rate, more: end < frames, missing: requested.saturating_sub(frames) })
+        // A start at the limit is refused, so a selection that ends there has no next one.
+        let more = end < frames && end < limit;
+        Ok(Self { start: first, end, rate, more, missing: requested.saturating_sub(frames), capped })
     }
 
     fn describe(&self, params: &Value, mut warnings: Vec<String>) -> Value {
         let rate = f64::from(self.rate);
+        if self.capped {
+            warnings.push("The source is longer than one hour; the selection ends at the one-hour limit.".into());
+        }
         let missing_tail = (!self.more && self.missing > 0 && Args::new(params).has("seconds")).then(|| {
             warnings.push("The source ends before the requested interval is complete.".into());
             json!({"start":self.end as f64 / rate, "seconds":self.missing as f64 / rate})
@@ -360,3 +373,7 @@ pub fn analyze(data: ExportData, params: &Value) -> Result<Value, CommandError> 
     result["stereo"] = json!({"correlation":m.correlation,"side_fraction":m.side_fraction});
     Ok(result)
 }
+
+#[cfg(test)]
+#[path = "excerpt_tests.rs"]
+mod tests;
