@@ -414,6 +414,14 @@ struct StateGather {
     names: HashMap<u64, String>,
 }
 
+/// What of an instance's imported parameters its last listing lacked: the parameters, their
+/// lanes for the engine, and their ids and names for the notice.
+struct Unmatched {
+    parameters: Vec<catalog::ImportedParam>,
+    lanes: Arc<[suhina_engine::HeldLane]>,
+    noticed: Arc<[(u32, String)]>,
+}
+
 struct Instance {
     status: PluginStatus,
     plugin: Option<(String, String, &'static str)>,
@@ -422,7 +430,14 @@ struct Instance {
     spec: String,
     parameter_identity_matches: bool,
     /// The imported lanes' parameters to look for in a plug-in that stands in.
-    imported: Vec<(u32, String)>,
+    imported: Vec<catalog::ImportedParam>,
+    /// The `ParameterIds` extension bytes `imported` was read from, when the device has imported
+    /// lanes, so a timeline edit that renews their marks (or an undo that restores them) refreshes
+    /// `imported` too.
+    imported_from: Option<Vec<u8>>,
+    /// Those of them its last list does not have; `None` until compared with it
+    /// ([`Rack::held_map`]).
+    unmatched: Option<Unmatched>,
     info: PluginSlotInfo,
     /// `None` while it starts, or while a thread of its own talks to it.
     control: Option<Plugin>,
@@ -544,6 +559,7 @@ impl Instance {
         self.hung_since = None;
         // The parameters: the new process may list others, and its panel waits for its own list.
         self.listed = None;
+        self.unmatched = None;
         self.list_tried = None;
     }
 
@@ -561,12 +577,20 @@ impl Instance {
         self.listing = false;
         self.list_tried = Some(now);
         if let Some(list) = list {
-            self.ranges = Some(ranges(&list));
-            self.steps = Some(steps(&list));
-            self.step_sizes = Some(step_sizes(&list));
-            self.grids = Some(grids(&list));
-            self.listed = Some((list.into(), now));
+            self.keep_list(list, now);
         }
+    }
+
+    /// The list it gave, from the panel's listing or from one a command asked for
+    /// ([`Rack::params`]): the values keep their ranges and steps, the panel shows it, and the
+    /// imported lanes of parameters it does not have wait for a later one (#1810).
+    fn keep_list(&mut self, list: Vec<suhina_plugins::ParamInfo>, now: Instant) {
+        self.ranges = Some(ranges(&list));
+        self.steps = Some(steps(&list));
+        self.step_sizes = Some(step_sizes(&list));
+        self.grids = Some(grids(&list));
+        self.listed = Some((list.into(), now));
+        self.unmatched = None;
     }
 
     /// A request for texts of `values` of parameter `id` ended with `texts`, or with nothing when
@@ -644,6 +668,8 @@ impl Instance {
             spec: String::new(),
             parameter_identity_matches: true,
             imported: Vec::new(),
+            imported_from: None,
+            unmatched: None,
             info: PluginSlotInfo::default(),
             ranges: None,
             steps: None,
@@ -817,8 +843,15 @@ pub struct Rack {
     /// Clips' edits on their way to another track's plug-in ([`Rack::carry`]).
     carries: Vec<Carry>,
     next_carry: u64,
-    /// The stepped parameters the player was last told of ([`Rack::step_map`]).
-    steps_sent: suhina_engine::PluginSteps,
+    /// The engine was too busy to take the last graph built for a change here: it is sent again.
+    graph_due: bool,
+    /// The last graph update for a change here failed: wait for a graph update to succeed before
+    /// handing over any audio half waiting to play.
+    graph_stale: bool,
+    /// The unmatched parameter ids and names of each running plug-in device the last notice
+    /// named, so a notice follows each change of the policy and is not given again when only a
+    /// lane's mark moved with inserted time.
+    held_told: HashMap<u64, Arc<[(u32, String)]>>,
     /// The one plug-in device this rack starts, when it is limited to one ([`Rack::only`]).
     only: Option<u64>,
 }
@@ -860,7 +893,9 @@ impl Default for Rack {
             ara_plugins_revision: 0,
             carries: Vec::new(),
             next_carry: 0,
-            steps_sent: Default::default(),
+            graph_due: false,
+            graph_stale: false,
+            held_told: Default::default(),
             only: None,
         }
     }
@@ -1616,6 +1651,105 @@ impl Rack {
         self.instances.iter().filter_map(|(key, i)| Some((*key, std::sync::Arc::clone(i.steps.as_ref()?)))).collect()
     }
 
+    /// The imported lanes of each plug-in device standing in for another that are not played:
+    /// those of parameters its last list does not have, all of them before it lists any
+    /// ([`unmatched_parameters`]). When a running plug-in's changed since the last notice,
+    /// `notices` names those still among the device's lanes, which `lanes_of` gives by its key.
+    fn held_map<'a>(
+        &mut self,
+        lanes_of: impl Fn(u64) -> &'a [suhina_model::AutomationLane],
+        notices: &mut Vec<String>,
+    ) -> suhina_engine::PluginHeld {
+        let mut held = suhina_engine::PluginHeld::new();
+        let mut told = HashMap::new();
+        for (key, instance) in &mut self.instances {
+            if instance.imported.is_empty() {
+                continue;
+            }
+            let unmatched = instance.unmatched.get_or_insert_with(|| {
+                let listed = instance.listed.as_ref().map(|(list, _)| &list[..]);
+                let parameters = unmatched_parameters(&instance.imported, listed);
+                let lanes = held_lanes(&parameters);
+                let noticed: Arc<[(u32, String)]> =
+                    parameters.iter().map(|(id, name, _)| (*id, name.clone())).collect();
+                Unmatched { parameters, lanes, noticed }
+            });
+            if instance.status == PluginStatus::Running {
+                if self.held_told.get(key) != Some(&unmatched.noticed) {
+                    let name = instance.plugin.as_ref().map_or("", |p| p.0.as_str());
+                    notices.extend(unmatched_notice(name, &unmatched.parameters, lanes_of(*key)));
+                }
+                told.insert(*key, Arc::clone(&unmatched.noticed));
+            }
+            if !unmatched.lanes.is_empty() {
+                held.insert(*key, Arc::clone(&unmatched.lanes));
+            }
+        }
+        self.held_told = told;
+        held
+    }
+
+    /// Reads the `ParameterIds` extension of each standing-in device again when an edit changed
+    /// its bytes (`range.insertTime` renews the marks of imported lanes it moved, and an undo
+    /// restores them), so the held lanes and notices follow the marks in the project.
+    fn refresh_imported(&mut self, project: &Project, devices: &[suhina_engine::PluginDevice]) {
+        if !self.instances.values().any(|instance| instance.imported_from.is_some()) {
+            return;
+        }
+        for (key, instance) in &mut self.instances {
+            let Some(seen) = instance.imported_from.as_deref() else { continue };
+            let Some(found) = devices.iter().find(|found| found.key == *key) else { continue };
+            let Some(device) = device_of(project, found) else { continue };
+            let data = catalog::parameter_ids_bytes(device);
+            if data == seen {
+                continue;
+            }
+            instance.imported = catalog::parameter_ids(device);
+            instance.imported_from = Some(data.to_vec());
+            instance.unmatched = None;
+        }
+    }
+
+    /// Brings the player's stepped-parameter and held-lane maps in line with the project and the
+    /// plug-ins' last lists, refreshing the imported marks first. Returns whether the maps the
+    /// engine's graphs are built with changed.
+    pub(crate) fn sync_player_maps(
+        &mut self,
+        project: &Project,
+        devices: &[suhina_engine::PluginDevice],
+        player: &mut Player,
+        notices: &mut Vec<String>,
+    ) -> bool {
+        self.refresh_imported(project, devices);
+        let mut changed = false;
+        let steps = self.step_map();
+        if steps != *player.plugin_steps() {
+            player.set_plugin_steps(steps);
+            changed = true;
+        }
+        let lanes_of = |key| {
+            let found = devices.iter().find(|d| d.key == key);
+            found.and_then(|found| device_of(project, found)).map_or(&[][..], |d| &d.automation[..])
+        };
+        let held = self.held_map(lanes_of, notices);
+        if held != *player.plugin_held() {
+            player.set_plugin_held(held);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Queues notices for the next [`Rack::sync`] return (for work outside it).
+    pub(crate) fn push_notices(&mut self, notices: Vec<String>) {
+        self.notices.extend(notices);
+    }
+
+    /// A graph with the current project and plug-in maps has been built, by an edit or an
+    /// output opening: waiting audio halves may be handed over again.
+    pub(crate) fn graph_updated(&mut self) {
+        self.graph_stale = false;
+    }
+
     /// How parameter `id` of the plug-in device `key` plays its lane, as its plug-in listed it,
     /// for its reports to be matched with what the lane sent: holding each value until the next
     /// point (a switch, a list of choices), or along the line in steps of a size (#1482); `None`
@@ -1776,6 +1910,7 @@ impl Rack {
             let mut instance = Instance::new(PluginStatus::Loading, Some(shown), generation);
             instance.spec = spec;
             instance.parameter_identity_matches = parameter_identity;
+            instance.imported_from = (!imported.is_empty()).then(|| catalog::parameter_ids_bytes(device).to_vec());
             instance.imported = imported;
             if !instance.parameter_identity_matches && !device.automation.is_empty() {
                 notices.push(format!(
@@ -1797,25 +1932,35 @@ impl Rack {
         if !missing.is_empty() {
             notices.push(missing_notice(&env, &missing));
         }
-        changed |= self.receive(player, &mut notices);
+        changed |= self.receive(&mut notices);
         self.take_returned(&mut notices);
         changed |= self.follow_latencies();
         self.follow_notes(project, &devices);
         self.send_placements();
         changed |= self.watch(&mut notices);
-        // The parameters that take steps, from the lists the plug-ins gave as they started
-        // (#1205): the engine holds their lanes' values.
-        let steps = self.step_map();
-        if steps != self.steps_sent {
-            player.set_plugin_steps(steps.clone());
-            self.steps_sent = steps;
-            changed = true;
-        }
-        if changed {
+        // The stepped parameters and the imported lanes their plug-ins have not listed the
+        // parameter of (#1205, #1810), compared with what this player's engine has, not with what
+        // was last sent: after a change of output or sample rate it is another engine, which may
+        // not have it.
+        changed |= self.sync_player_maps(project, &devices, player, &mut notices);
+        if changed || self.graph_due {
             player.set_plugin_info(self.slot_info());
-            if let Err(e) = player.update(project) {
-                notices.push(format!("plug-ins: {}", e.message));
+            // A busy engine is sent it again with the next sync. Any other failure would come again
+            // every frame, so it is said once, and the next edit builds a graph with the change.
+            let sent = player.update_with_scenes(project, None);
+            self.graph_due =
+                matches!(sent, Err(suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy));
+            self.graph_stale = sent.is_err();
+            if let Err(e) = sent
+                && !self.graph_due
+            {
+                notices.push(format!("plug-ins: {e}"));
             }
+        }
+        // Only once the graph with the current held lanes has gone out: a restarted processor
+        // must not reach the old graph that still plays a lane held for it (#1810).
+        if !self.graph_stale {
+            self.send_waiting(player);
         }
         notices
     }
@@ -2103,9 +2248,10 @@ impl Rack {
         !stopped.is_empty()
     }
 
-    /// Takes in plug-ins that have started: hands each one's audio half to the engine. Returns
-    /// whether what the graphs need to know changed (a latency).
-    fn receive(&mut self, player: &mut Player, notices: &mut Vec<String>) -> bool {
+    /// Takes in plug-ins that have started: queues each one's audio half to be sent once the graph
+    /// with its held lanes is published. Returns whether what the graphs need to know changed (a
+    /// latency).
+    fn receive(&mut self, notices: &mut Vec<String>) -> bool {
         let mut changed = false;
         let mut reopen = Vec::new();
         while let Ok(started) = self.receiver.try_recv() {
@@ -2121,7 +2267,6 @@ impl Rack {
                 self.edits.read(started.key, &state);
                 instance.last_state = Some(state);
             }
-            let unmatched = unmatched_parameters(instance.imported.clone(), started.listed.as_deref());
             if let Some(list) = started.listed {
                 instance.list_done(Some(list), Instant::now());
             }
@@ -2137,11 +2282,9 @@ impl Rack {
                         changed = true;
                     }
                     instance.state_refused = refused;
-                    notices.extend(unmatched_notice(&name, &unmatched));
                     // A plug-in with an ARA document plays its regions at the song's position.
                     let hosted = Hosted::new(audio)
                         .with_parameter_identity(instance.parameter_identity_matches)
-                        .without_parameters(&unmatched)
                         .with_instrument_transport(instance.info.instrument, self.sample_rate);
                     instance.counts = Some(hosted.counts());
                     // It runs from here on. The engine takes its audio half below, or at a later
@@ -2179,7 +2322,6 @@ impl Rack {
                 }
             }
         }
-        self.send_waiting(player);
         for key in reopen {
             if let Err(e) = self.open_editor(key) {
                 notices.push(format!("the editor did not open again: {}", e.message));
@@ -2511,10 +2653,9 @@ impl Rack {
         }
         let list = self.running(key)?.params().map_err(|e| CommandError::new(e.to_string()))?;
         if let Some(instance) = self.instances.get_mut(&key) {
-            instance.ranges = Some(ranges(&list));
-            instance.steps = Some(steps(&list));
-            instance.step_sizes = Some(step_sizes(&list));
-            instance.grids = Some(grids(&list));
+            // The list it just gave is as good as the panel's: the lanes it has stop waiting, and
+            // a listing already under way keeps its own and replaces this one when it ends.
+            instance.keep_list(list.clone(), Instant::now());
         }
         Ok(list)
     }

@@ -657,6 +657,9 @@ pub struct Plugins {
     /// its plug-in listed them: their lanes hold each value until the next point, as they are
     /// drawn (#1205). A knob listed with steps moves along the line (#1482).
     pub(crate) steps: PluginSteps,
+    /// The imported lanes of each plug-in device that wait for their plug-in
+    /// ([`PluginHeld`]): the graphs leave them out, and the device's set values play.
+    pub(crate) held: PluginHeld,
     pub(crate) processors: HashMap<u64, Box<dyn PluginProcessor>>,
     /// Processors retained from a closed renderer can still hold its sounding notes.
     pub(crate) carried: bool,
@@ -699,6 +702,12 @@ impl Plugins {
         self.steps.insert(key, ids);
     }
 
+    /// The imported lanes of the plug-in device `key` that its plug-in is not to play
+    /// ([`PluginHeld`]).
+    pub fn set_held(&mut self, key: u64, lanes: std::sync::Arc<[HeldLane]>) {
+        self.held.insert(key, lanes);
+    }
+
     /// The plug-in device `key`, running in `processor`.
     pub fn insert(&mut self, key: u64, info: PluginSlotInfo, processor: Box<dyn PluginProcessor>) {
         self.info.insert(key, info);
@@ -707,6 +716,13 @@ impl Plugins {
 
     pub fn info(&self) -> &HashMap<u64, PluginSlotInfo> {
         &self.info
+    }
+
+    /// The imported lanes each plug-in device's graphs leave out ([`PluginHeld`]), as they stand
+    /// in the renderer they came from; a controller's newest go over them with
+    /// [`crate::Controller::carry_over`].
+    pub fn held(&self) -> &PluginHeld {
+        &self.held
     }
 }
 
@@ -717,6 +733,40 @@ pub type PluginSteps = HashMap<u64, std::sync::Arc<[u32]>>;
 /// The most events a block hands a plug-in: a chain's span holds as many, and so does a group
 /// branch's.
 const SLOT_EVENTS: usize = 512;
+
+/// An imported lane that waits for its plug-in: the parameter's id and the
+/// [`suhina_model::AutomationLane::fingerprint`] of the lane as it was imported, `None` for any
+/// lane of that parameter. A lane of that id with other points (drawn or edited since) plays.
+pub type HeldLane = (u32, Option<u64>);
+
+/// Holds back every lane of a device, for one with more imported lanes than are checked one by
+/// one. Its id is no parameter's: VST3 (`kNoParamId`) and CLAP (`CLAP_INVALID_ID`) reserve it.
+pub const EVERY_LANE: HeldLane = (u32::MAX, None);
+
+/// The imported lanes of each plug-in device that are not played, by the device's key: those of
+/// parameters that the plug-in standing in for the one the file named has not listed as the
+/// same (`docs/spec/als-format.md` › Plug-in parameters). Its set values and other lanes of the
+/// same parameter still play.
+pub type PluginHeld = HashMap<u64, std::sync::Arc<[HeldLane]>>;
+
+/// Looks up which of a device's lanes are held back ([`HeldLane`]).
+pub struct HeldBack(std::collections::HashSet<HeldLane>);
+
+impl HeldBack {
+    pub fn new(held: &[HeldLane]) -> Self {
+        Self(held.iter().copied().collect())
+    }
+
+    /// Whether `lane` is one of them: the lane as it was imported, not one drawn or edited since.
+    pub fn contains(&self, lane: &suhina_model::AutomationLane) -> bool {
+        !self.0.is_empty()
+            && crate::param_id(&lane.param).is_some_and(|id| {
+                self.0.contains(&EVERY_LANE)
+                    || self.0.contains(&(id, None))
+                    || self.0.contains(&(id, Some(lane.fingerprint())))
+            })
+    }
+}
 
 /// A plug-in device's place in a chain.
 pub(crate) struct PluginSlot {

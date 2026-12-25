@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use roxmltree::Node;
 use suhina_model::automation::{self, Curve, MAX_VOLUME, MUTE, PAN, VOLUME};
 use suhina_model::{AutomationLane, AutomationPoint, Channel, Device, DeviceKind, DeviceParam, Extension, MACROS};
+use suhina_plugins::protocol::MAX_PARAMS;
 
 use crate::devices::{self, Stored};
 use crate::{MAX_ENVELOPE_EVENTS, Reader, SEND_OFF, child, number, parse_number, path, value};
@@ -23,8 +24,10 @@ const BEFORE_EVERYTHING: f64 = -63_072_000.0;
 pub(crate) const MAX_TRACK_EVENTS: usize = 1_000_000;
 
 /// The extension that marks a plug-in device whose lanes name parameters by the ids the file
-/// gave, with a line of id, tab and the plug-in's name for each: on another plug-in that stands in
-/// for it the session plays only the lanes of parameters it has too.
+/// gave, with a line of id, tab, the plug-in's name, tab and the lane's
+/// [`suhina_model::AutomationLane::fingerprint`] in hex for each: on another plug-in that stands
+/// in for it the session plays such a lane, while it is still the one imported, only when the
+/// plug-in has that parameter too.
 const PARAMETER_IDS: &str = "ParameterIds";
 
 /// One point of an envelope.
@@ -268,10 +271,13 @@ impl Reader {
     /// Automation › Plug-in parameters). A lane holds the normalized value, 0 to 1. A VST2
     /// parameter's points are that; a VST3 parameter's are its plain value, which is the same
     /// only when its range is 0 to 1: only the plug-in can convert another range, so such an
-    /// envelope is left for the track's warning, as is one of a parameter without an id.
+    /// envelope is left for the track's warning, as is one of a parameter without an id or past
+    /// the [`MAX_PARAMS`] the session reads the marks of: without its mark it would play unchecked
+    /// on another plug-in (#1810).
     pub(crate) fn plugin_lanes(&mut self, node: Node, device: &mut Device, who: &str) {
         let Some(list) = child(node, "ParameterList") else { return };
         let mut ids = String::new();
+        let mut taken: HashSet<u32> = HashSet::new();
         for slot in list.children().filter(|n| n.has_tag_name("PluginFloatParameter")) {
             let Some(parameter) = child(slot, "ParameterValue") else { continue };
             let Some(target) = target_id(parameter).filter(|id| self.envelopes.contains_key(*id)) else { continue };
@@ -280,10 +286,10 @@ impl Reader {
                 DeviceKind::Vst2 { .. } => true,
                 _ => range(parameter) == Some((0.0, 1.0)),
             };
-            let param = id.to_string();
-            if !normalized || device.automation.iter().any(|lane| lane.param == param) {
+            if !normalized || taken.len() >= MAX_PARAMS || taken.contains(&id) {
                 continue;
             }
+            let param = id.to_string();
             let Some(events) = self.envelopes.remove(target) else { continue };
             let values: Vec<Option<f64>> = events
                 .iter()
@@ -293,9 +299,10 @@ impl Reader {
                 })
                 .collect();
             if let Some(lane) = self.lane(who, &param, &events, &values) {
-                device.automation.push(lane);
                 let name = value(slot, &["ParameterName"]).unwrap_or_default().replace(char::is_control, " ");
-                ids.push_str(&format!("{param}\t{name}\n"));
+                ids.push_str(&format!("{param}\t{name}\t{:016x}\n", lane.fingerprint()));
+                taken.insert(id);
+                device.automation.push(lane);
             }
         }
         if !ids.is_empty() {

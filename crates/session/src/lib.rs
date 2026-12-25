@@ -1418,8 +1418,17 @@ impl Session {
                 player.settle_suspended();
                 player.set_audio(std::sync::Arc::new(self.audio.pool.clone()));
                 player.set_device_assets(std::sync::Arc::new(self.device_files.assets.clone()));
+            }
+            let devices = suhina_engine::plugin_devices(&self.project);
+            let mut notices = Vec::new();
+            let changed = self.plugins.sync_player_maps(&self.project, &devices, player, &mut notices);
+            self.plugins.push_notices(notices);
+            // A changed rate rebuilds the parked graph from the carried maps: refresh it too when
+            // imported marks moved while suspended.
+            if changed || (retained && !changed_rate) {
                 player.update(&self.project)?;
             }
+            self.plugins.graph_updated();
             if let Err(error) = player.resume(idle, cue_gain) {
                 self.release_player();
                 self.sync.output_open_failed = true;
@@ -2599,8 +2608,17 @@ impl Session {
             player.set_frozen(frozen);
         }
         let heard = self.heard_project();
+        let heard = heard.as_ref().unwrap_or(&self.project);
+        let devices = suhina_engine::plugin_devices(heard);
         let Some(player) = self.sync.player.as_mut() else { return Ok(()) };
-        player.update_with_scenes(heard.as_ref().unwrap_or(&self.project), scenes).map_err(|e| PlayerLag {
+        let mut notices = Vec::new();
+        self.plugins.sync_player_maps(heard, &devices, player, &mut notices);
+        self.plugins.push_notices(notices);
+        let updated = player.update_with_scenes(heard, scenes);
+        if updated.is_ok() {
+            self.plugins.graph_updated();
+        }
+        updated.map_err(|e| PlayerLag {
             transient: matches!(e, suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy),
             error: CommandError::new(format!("the edit was made, but the playing engine could not follow it: {e}")),
         })

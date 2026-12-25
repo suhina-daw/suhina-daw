@@ -15,8 +15,8 @@ use suhina_model::*;
 
 use crate::chain_tests::{BEAT, SR, blocks, device, left, max_diff, note, peak, project};
 use crate::{
-    AudioPool, OFFLINE_TIMEOUT, PluginProcessor, PluginSlotInfo, Plugins, Renderer, Sent, SongPosition, plugin_devices,
-    render_offline,
+    AudioPool, OFFLINE_TIMEOUT, PluginHeld, PluginProcessor, PluginSlotInfo, Plugins, Renderer, Sent, SongPosition,
+    plugin_devices, render_offline,
 };
 
 /// What a stand-in plug-in does with a block.
@@ -1050,6 +1050,34 @@ fn a_renderer_hands_its_plug_ins_to_the_next_one() {
     )
     .unwrap();
     assert!(peak(&blocks(&mut third, 4, 256)) > 0.1, "the queued plug-in plays");
+}
+
+/// A lane the controller was told to hold back after its renderer was built is carried into the
+/// graph built from that renderer's processors, and not left as the copy the renderer was built
+/// with (#1810).
+#[test]
+fn a_lane_held_back_after_the_renderer_was_built_is_carried_over() {
+    let p = project(vec![note(0.0, 8.0, 69)], 8.0, vec![plug(vst3())]);
+    let key = plugin_devices(&p)[0].key;
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()),
+        SR,
+        RenderOptions::STOPPED,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let mut held = PluginHeld::new();
+    held.insert(key, Arc::from(vec![(0u32, None::<u64>)]));
+    controller.set_plugin_held(held.clone());
+    let mut plugins = renderer.into_plugins();
+    assert!(plugins.held().is_empty(), "the renderer was built before the lane was held");
+    controller.carry_over(&mut plugins);
+    assert_eq!(plugins.held(), &held, "the next graph holds the lane back");
+    // Released since: the list the plug-ins still have goes too.
+    controller.set_plugin_held(PluginHeld::new());
+    controller.carry_over(&mut plugins);
+    assert!(plugins.held().is_empty(), "the next graph plays the lane");
 }
 
 /// A plug-in that arrived while playing (its slot told to the controller after the renderer
