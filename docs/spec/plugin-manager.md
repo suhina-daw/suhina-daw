@@ -3,7 +3,7 @@ description: The plug-in manager and the plug-in folders: every plug-in and ever
 read_when: plug-in manager, owned plug-ins, mark as owned, plugin.setOwned, manage plug-ins, switch a plug-in off, disable plug-in, blocklist, plug-in folders, VST2 folder, folder format, scan again, failed plug-ins, incompatible architecture, Intel plug-in on Apple silicon, plugin.setEnabled, plugin.setFolderEnabled, plugin.scanFile, Audio Unit, AU, AUv3
 type: spec
 status: current
-last_verified: 2026-12-09
+last_verified: 2026-12-21
 covers:
   - crates/ui/src/settings/plugin_manager.rs
   - crates/ui/src/settings/plugin_manager_tests.rs
@@ -27,12 +27,13 @@ current theme: switching the theme changes the manager with the rest of the app.
 
 - **Top bar:** the title and how many plug-ins were found on the left; **Scan for new** (drawn
   as the page's main button, in the theme's accent), **Rescan all** and **Close** on the right.
-  While a scan runs the scan buttons wait.
+  While a scan runs, **Stop scan** stands in place of the two scan buttons (see
+  [Stopping a scan](#stopping-a-scan)).
 - **Library sidebar** on the left: **All** (every row), **Plug-ins** (the plug-ins, no files),
   **Enabled**, **Disabled**, **Owned** (the
   plug-ins marked as owned, below) and **Needs attention** (the files that failed and those built for another processor), each with how
   many rows it holds; under **Needs attention**, **Failed** and **Other processor** apart. Below,
-  the filters: **Type** (all types, effects, instruments), **Format** (CLAP, VST3 and VST2
+  the filters: **Type** (all types, effects, instruments), **Format** (CLAP, VST3, VST2 and ARA
   checkboxes, and AU on macOS; none ticked shows every format, a file's format comes from its
   extension and a library file counts as VST2) and **Vendor** (a drop-down of every vendor
   found). A type or a vendor leaves the files out, since they have neither. At the bottom
@@ -66,7 +67,14 @@ current theme: switching the theme changes the manager with the rest of the app.
   click switches on the ones that are off, as `plugin.setEnabled` each), **Scan N files again**
   for the picked files, and the list of what is picked with each one's state.
 - **Status bar:** how many plug-ins, how many rows the filters show when not all, and how many
-  are picked on the left; whether a scan runs on the right.
+  are picked. During a scan this area shows, in one line, the stage and count, how many files
+  are left and how many failed, how many the catalog already knew unchanged, the time taken,
+  and after **Now:** every file open in a worker, by name, with the seconds it has been open
+  (`Scanning 7 / 12 files · 5 left · 1 failed · 1085 unchanged · 00:42 · Now: Delay (12 s)`).
+  Once the file count is known, the bar and percentage show completed files out of those
+  needing a read. A file with several plug-ins counts once, and a retry counts only when it
+  finishes. Discovery, Audio Unit lookup and saving show a moving bar without a percentage.
+  The Settings page's **Scan** row shows the same line as its note.
 
 A dialog too narrow for all three drops the selected plug-in's panel first, then the sidebar.
 
@@ -131,6 +139,16 @@ right-click picks it and the menu acts on that plug-in alone. They go through on
 `plugin.setEnabled` with the list, saved once; a name not found changes none of them and shows its error. The menu
 entries wait while a scan runs, as the checkbox does.
 
+## Switching ARA clip editing off
+
+The **ARA** format filter shows detected clip editors and those switched off for ARA.
+Select one row and switch **ARA clip editing** off to keep it available as an ordinary
+insert while removing it from the clip menu. The switch applies to this plug-in class only.
+Existing clip assignments stay in the project and are bypassed during playback and export
+until enabled again. The filter keeps that row visible so the switch can be turned back on.
+`plugin.setAraEnabled { plugin, enabled }` saves exceptions in `plugin-ara-disabled.json`
+across restarts and rescans. `plugin.list` reports effective `ara` and the override `ara_disabled`.
+
 ## Marking a plug-in as owned
 
 `plugin.setOwned { plugin, owned }`, or `{ plugins: [...], owned }` for several saved at once
@@ -160,7 +178,9 @@ one switch marks them all (or, when all are marked, takes every mark away).
 What a scan gives for a file is one of four (ADR 0006 › 9):
 
 - **Plug-ins**: listed, and in the browser.
-- **Failed** (crashed, hung, could not load, no factory): may be passing, so it is read once
+- **Failed** (crashed, hung, could not load, no factory): the scanner's answer is looked for
+  anywhere on a line, since a plug-in may print its own text without a line break before it
+  (Universal Audio's VST2 plug-ins do); a missed answer looked like a hang. May be passing, so it is read once
   more in the same scan and later scans try it again (a hang at most once a day). Listed as
   *Failed* with the reason; **Scan again** (`plugin.scanFile { file }`, `suhina-cli plugins
   scan-file <file>`) reads it again now. A file row's right-click menu has **Scan again**, for
@@ -179,6 +199,16 @@ What a scan gives for a file is one of four (ADR 0006 › 9):
   ([plug-in hosting › 32-bit plug-ins on Windows](plugin-hosting.md#32-bit-plug-ins-on-windows)).
 - **No plug-ins**: the file loads and holds no audio plug-ins (a vendor's shell bundle with no
   classes). Settled and not in the table; `plugin.list` with `ignored: true` lists it.
+
+## Stopping a scan
+
+**Stop scan** (the manager's top bar, and the Settings page's **Scan** row, in place of the scan
+buttons while a scan runs) ends the scan at once: no file starts any more, a file still being
+read has its worker ended, and the status line says *Stopping…* until it is done. What was read
+so far is kept and saved; a file the scan did not finish keeps what the catalog knew of it, so
+even a stopped **Rescan all** loses nothing, and the next **Scan for new** reads the rest. A
+stopped scan does not ask the Audio Unit registry. The message bar then says how many files
+were read, how many failed and how many were not read.
 
 ## Folders
 

@@ -509,3 +509,88 @@ fn set_mpe_reports_success_when_only_the_listing_after_the_change_fails() {
     assert!(result["notices"][0].as_str().unwrap().contains("could not be listed"));
     assert_eq!(projects.midi_mpe()["Keys"].mode, suhina_session::MpeMode::Manual, "the change is kept");
 }
+
+#[test]
+fn a_pad_bank_maps_controller_notes_releases_held_notes_and_leaves_unmapped_notes() {
+    use suhina_engine::LiveSource;
+    let midi = ports(&["Pads"], None);
+    let stand = Arc::new(Stand::default());
+    let mut projects = Projects::new();
+    projects.set_audio_system(stand.clone());
+    projects.set_midi_system(midi.clone());
+    projects.add(Session::new(suhina_session::blank_project()), None).unwrap();
+    let ids = track_ids(&mut projects);
+    run(&mut projects, "device.add", json!({ "track": ids[0], "id": "fm-synth" })).unwrap();
+    projects.open_output(None).unwrap();
+    projects.poll_plugins();
+    run(&mut projects, "track.setArm", json!({ "track": ids[0], "armed": true })).unwrap();
+    let input = Arc::clone(&midi.inputs.lock().unwrap()[0]);
+    let source = LiveSource { port: suhina_engine::port_id("Pads"), channel: 0 };
+    let settle = || {
+        for _ in 0..80 {
+            stand.run_latest();
+        }
+    };
+    settle();
+    assert_eq!(stand.run_latest(), 0.0);
+    // Controller notes 36–51 map to the visible bank's sixteen keys in reading order.
+    let mut bank = [0u8; 16];
+    for (i, key) in bank.iter_mut().enumerate() {
+        *key = 60 + i as u8;
+    }
+    input.set_pad_bank(Some(bank));
+    input.send_from(source, LiveEvent::NoteOn { key: 36, velocity: 1.0 });
+    let seen = input.drain_observed();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].mapped, Some(60), "controller pad 36 plays the visible key 60");
+    assert!(matches!(seen[0].event, LiveEvent::NoteOn { key: 36, .. }), "the original event is kept for follow");
+    assert!(stand.run_latest() > 0.0, "the mapped key plays");
+    // Changing banks releases the note started on the old bank's key before mapping the new one.
+    let mut next = [0u8; 16];
+    for (i, key) in next.iter_mut().enumerate() {
+        *key = 72 + i as u8;
+    }
+    input.set_pad_bank(Some(next));
+    settle();
+    assert!(stand.run_latest() < 1e-4, "the held mapped note was released on the bank change");
+    input.send_from(source, LiveEvent::NoteOn { key: 36, velocity: 1.0 });
+    let seen = input.drain_observed();
+    assert_eq!(seen[0].mapped, Some(72), "the same controller pad now plays the new bank's key");
+    assert!(stand.run_latest() > 0.0);
+    input.send_from(source, LiveEvent::NoteOff { key: 36 });
+    let seen = input.drain_observed();
+    assert_eq!(seen[0].mapped, Some(72), "the note-off releases the key its note-on started");
+    // Unmapped MIDI notes and unmapped sources keep their original keys.
+    input.send_from(source, LiveEvent::NoteOn { key: 65, velocity: 1.0 });
+    let seen = input.drain_observed();
+    assert_eq!((seen[0].mapped, seen[0].event), (None, LiveEvent::NoteOn { key: 65, velocity: 1.0 }));
+    input.send(LiveEvent::NoteOn { key: 36, velocity: 1.0 });
+    let seen = input.drain_observed();
+    assert_eq!((seen[0].mapped, seen[0].event), (None, LiveEvent::NoteOn { key: 36, velocity: 1.0 }));
+    input.send(LiveEvent::NoteOff { key: 36 });
+    input.send_from(source, LiveEvent::NoteOff { key: 65 });
+    let _ = input.drain_observed();
+    settle();
+    // With the mapping off every note keeps its key.
+    input.set_pad_bank(None);
+    input.send_from(source, LiveEvent::NoteOn { key: 40, velocity: 1.0 });
+    let seen = input.drain_observed();
+    assert_eq!((seen[0].mapped, seen[0].event), (None, LiveEvent::NoteOn { key: 40, velocity: 1.0 }));
+    input.send_from(source, LiveEvent::NoteOff { key: 40 });
+    // Disconnect releases a note the mapped controller was holding.
+    input.set_pad_bank(Some(bank));
+    input.send_from(source, LiveEvent::NoteOn { key: 36, velocity: 1.0 });
+    assert_eq!(input.held_pad_notes(), [60]);
+    // Plugging in an unrelated port keeps the held note sounding.
+    midi.ports.lock().unwrap().push(("Extra".into(), "Extra#1".into()));
+    run(&mut projects, "midi.inputs", json!({})).unwrap();
+    settle();
+    assert_eq!(input.held_pad_notes(), [60], "a new unrelated port releases nothing");
+    assert!(stand.run_latest() > 0.0);
+    // Removing the mapped controller's port releases its note; the unrelated port stays open.
+    midi.ports.lock().unwrap().retain(|(name, _)| name != "Pads");
+    run(&mut projects, "midi.inputs", json!({})).unwrap();
+    settle();
+    assert!(input.held_pad_notes().is_empty(), "the vanished controller's note is released");
+    assert!(stand.run_latest() < 1e-4, "disconnecting the port leaves no stuck note");
+}

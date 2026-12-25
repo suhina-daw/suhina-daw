@@ -39,8 +39,8 @@ pub(crate) struct Graph {
     /// Every track's bus and the gains its sources are mixed at (muted tracks at zero), so
     /// sounding voices follow an edit to their track's mix.
     pub(crate) routes: Vec<(TrackId, u32, (f32, f32))>,
-    /// Latency compensation: the most delay any chain adds, in frames, and the delay of
-    /// everything that does not go through a chain (each chain delays itself up to it).
+    /// How late the sound is at the output, in frames: the most delay any chain adds, which
+    /// latency compensation brings every track to, and then the main channel's own devices.
     pub(crate) latency: u32,
     pub(crate) direct_delay: Delay,
     /// Every track's block of sound, for its level meter.
@@ -211,14 +211,16 @@ impl Graph {
                                 continue;
                             }
                             let gains = (gain_left * AUDIO_HEADROOM, gain_right * AUDIO_HEADROOM);
-                            // A track whose chain has a clip host: its ARA clips are the host's to
-                            // play, at their gains and fades; its other clips go past it (#990).
-                            let has_host = usize::try_from(bus)
-                                .ok()
-                                .and_then(|b| b.checked_sub(1))
-                                .and_then(|i| chains.get(i))
-                                .is_some_and(|c| c.ara.is_some());
-                            if has_host && clip.ara {
+                            // A track whose chain has clip hosts: an ARA clip is its host's to play,
+                            // at its gain and fades; its other clips, and one whose host does not
+                            // run, go past them (#990, ADR 0033 › Amendment: several ARA plug-ins on
+                            // a track).
+                            let chain =
+                                usize::try_from(bus).ok().and_then(|b| b.checked_sub(1)).and_then(|i| chains.get(i));
+                            let has_host = chain.is_some_and(|c| c.ara.is_some());
+                            let host = chain
+                                .and_then(|c| project.clip_host_of(track, clip).and_then(|device| c.host_slot(device)));
+                            if let Some(host) = host {
                                 let gain =
                                     if clip.audio.gain.is_finite() { clip.audio.gain.max(0.0) as f32 } else { 0.0 };
                                 let to_frame = |beats: f64| tempo::frame_of(&tempo, beats);
@@ -230,6 +232,7 @@ impl Graph {
                                     fades: Fades::on(clip, &crate::tempo::TempoClock::of(&tempo), sample_rate),
                                     column,
                                     bus,
+                                    host,
                                 });
                                 continue;
                             }
@@ -298,6 +301,7 @@ impl Graph {
             .iter()
             .map(|a| a.event.end)
             .chain(stretch_events.iter().map(|e: &StretchEvent| e.end))
+            .chain(hosted.iter().map(|clip| clip.end))
             .max()
             .unwrap_or(0)
             .max(notes_end)
@@ -369,11 +373,11 @@ impl Graph {
         ));
         // The main channel's chain delays what reaches the output by its devices' latency and
         // its own compensation; a click joining after it is that much later too.
-        let click_latency = chains
+        let output_latency = chains
             .iter()
             .find(|c| c.track == TrackId::MAIN)
-            .map_or(0, |main| u64::from(main.latency) + main.delay.frames() as u64)
-            .saturating_add(u64::from(latency));
+            .map_or(0, |main| main.latency.saturating_add(u32::try_from(main.delay.frames()).unwrap_or(u32::MAX)))
+            .saturating_add(latency);
         let click_cue_latency = click_cue_latency(&chains, latency);
         Ok(Box::new(Graph {
             envelope_messages: Vec::with_capacity(ENVELOPE_MESSAGES),
@@ -400,10 +404,10 @@ impl Graph {
             levels,
             chains,
             capture,
-            latency,
+            latency: output_latency,
             direct_delay: Delay::new(latency as usize),
             main_fader: main_fader(project, source),
-            click_delay: Delay::new(click_latency as usize),
+            click_delay: Delay::new(output_latency as usize),
             click_cue_delay: Delay::new(click_cue_latency as usize),
             main_silent: project.main_channel().is_some() && main_fader(project, source).is_none(),
         }))

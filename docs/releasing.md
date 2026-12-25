@@ -1,14 +1,15 @@
 ---
 description: How versions are numbered, how release builds, the nightly and test builds of pull requests are made, and how pull requests are merged (squash, no merge queue)
-read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
+read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, nightly without macOS, macOS runner, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
 type: howto
 status: current
-last_verified: 2026-12-12
+last_verified: 2026-12-24
 covers:
   - .github/workflows/ci.yml
   - .config/nextest.toml
   - scripts/install_nextest.sh
   - .github/workflows/release.yml
+  - .github/workflows/release-macos-retry.yml
   - .github/workflows/nightly-notes.yml
   - .github/workflows/discord.yml
   - .github/workflows/test-build.yml
@@ -38,6 +39,8 @@ covers:
   - scripts/discord_api.py
   - scripts/nightly_notes.py
   - scripts/test_nightly_notes.py
+  - scripts/nightly_macos.py
+  - scripts/test_nightly_macos.py
   - apps/suhina/build.rs
   - apps/suhina-cli/build.rs
   - crates/plugin-host/build.rs
@@ -93,8 +96,9 @@ becomes the latest.
 
 Running the workflow by hand (Actions › Release › Run workflow) builds the same packages as
 workflow artifacts without creating a release, to test the pipeline. Every run's artifacts are
-kept for 7 days; a nightly or a release keeps its packages on its release page. A release or a
-nightly needs all eight packages and installers and their eight SHA-256 files.
+kept for 7 days; a nightly or a release keeps its packages on its release page. A release needs
+all eight packages and installers and their eight SHA-256 files, a nightly those of Linux and
+Windows at least ([A nightly without macOS](#a-nightly-without-macos)).
 `scripts/release_packages_check.sh` checks each downloaded file against its checksum and
 recorded name, rejects extra files and lists exactly what to upload. This runs before
 the previous nightly is removed. Re-run the whole workflow if any artifacts have expired.
@@ -114,7 +118,7 @@ requests merge, not a release. Running the workflow from `next` with **nightly**
 `next` and publishes it as the release **`nightly`**, replacing the previous one: its release and tag are deleted and made
 again on the new commit, published at once without a draft. The workflow has no schedule of its
 own: a scheduled agent starts it twice a day (`gh workflow run release.yml -f nightly=true`) when
-`next` has moved since the last nightly, or a maintainer does by hand; once every package is
+`next` has moved since the last nightly, or a maintainer does by hand; once the nightly is
 published, `main` follows ([The next branch](#the-next-branch)). A second agent then rewrites
 its notes and posts it to Discord (see [Nightly notes](#nightly-notes)).
 
@@ -145,6 +149,36 @@ published, so a rerun replaces only a dated release matching its version date an
 another build's. Without a match, it creates a new dated release. The nightly job deletes the dated nightlies older than `NIGHTLY_KEEP_DAYS` (30) with
 their tags; it touches no other release, and a failure there leaves the new nightly published.
 
+### A nightly without macOS
+
+A nightly needs Linux and Windows. When the macOS build does not succeed it is published without
+macOS, and a paragraph on its page, above the notes, says why and links the latest dated nightly
+that has it. [`scripts/nightly_macos.py`](../scripts/nightly_macos.py) reads the reason from the
+run's jobs:
+
+- **GitHub had no machine.** GitHub gives up on a job that no runner took in about 15 minutes, and
+  cancels it before its first step. `main` still moves to the nightly's commit: nothing says the
+  code is at fault.
+- **The build failed.** The paragraph links the run, and `main` stays where it is until a nightly's
+  macOS build succeeds or gets no machine.
+
+When only the machine was missing,
+[`release-macos-retry.yml`](../.github/workflows/release-macos-retry.yml) starts the macOS job
+again, 15 minutes after each attempt ends and at most six times, which takes three to four hours.
+It stops when a newer Release run has started. The jobs that wait for the macOS job run again with
+it, and the nightly job finds the nightly it already published without macOS: it adds the package
+and the disk image to the dated release, and to `nightly` while that is the same build, and takes
+the paragraph out. The other packages, the notes and the Discord marker stay, so nothing is posted
+twice. A maintainer can do the same by hand for 7 days, while the packages are kept: open the
+Release run and re-run its job *build (macos-universal)*, not all jobs; `main`, which has moved
+on by then, stays where it is. A tagged release's macOS
+job is started again the same way, but its draft is made only with all three.
+
+The run itself stays red in Actions while macOS is missing. The link to the latest macOS package,
+`releases/download/nightly/suhina-nightly-macos-universal.tar.gz`, finds nothing until a nightly
+has it again, and the app says that the nightly has no build for its system yet
+([Updates](spec/updates.md#when-a-build-is-newer)).
+
 ### Nightly notes
 
 The workflow publishes the nightly with the list from
@@ -170,8 +204,10 @@ start with `### New since the previous nightly`, carry no HTML, images, `@`, cha
 to this repository, also once Markdown's backslash escapes are undone. It then replaces the notes section of that dated release (and of `nightly` when it
 is the same build) and adds `<!-- notes: composed -->`, and posts the notes to Discord's releases
 channel (see [Discord](#discord)) as one embed whose title links to the dated release, so the link
-still leads to the build it announced after the next night. Before sending, the dated release gets a
-`<!-- discord: pending -->` marker. After Discord returns a message ID, the script replaces it with `<!-- discord: posted -->`.
+still leads to the build it announced after the next night. The paragraph saying why macOS is
+missing, when there is one, stays above the notes and begins the post. Before sending, the dated release gets a
+`<!-- discord: pending -->` marker. After Discord returns a message ID, the script reads the release
+again, so a macOS build added meanwhile stays, and replaces the marker with `<!-- discord: posted -->`.
 A definite refusal clears the pending marker for a retry. If delivery or confirmation is uncertain,
 the next run stops. A maintainer checks the releases channel for that dated release and replaces
 the pending marker with the posted marker if the message is there. If it was never delivered,
@@ -185,8 +221,8 @@ latest. A release is never made from it: it is made from a version tag as above.
 ## The next branch
 
 In use since 2026-11-18. Pull requests merge into an integration branch, `next`, and `main` holds
-only code that built and packaged on Linux, Windows and macOS, so that every nightly is green and a
-pull request need not wait for a test build of its own.
+only code that built and packaged on Linux and Windows, and on macOS unless GitHub had no machine
+for it, so that a pull request need not wait for a test build of its own.
 
 1. Pull requests target `next`, the repository's default branch, and are squashed into it once
    `ci` is green. New branches start from `next`. A maintainer's own pull request is built for
@@ -194,8 +230,9 @@ pull request need not wait for a test build of its own.
    `/test-build` builds all three, for anyone's pull request.
 2. The scheduled agent starts the nightly from `next` (`--ref next`) when `next` has moved since the
    last nightly.
-3. When every system's package is published, the release workflow's job `promote` moves `main`
-   to the commit the nightly was built from. It is a fast-forward only: if `main` is not an
+3. When the nightly is published, the release workflow's job `promote` moves `main` to the commit
+   it was built from, unless its macOS build failed
+   ([A nightly without macOS](#a-nightly-without-macos)). It is a fast-forward only: if `main` is not an
    ancestor of that commit, GitHub refuses and `main` stays. A failed build or publish never
    reaches the job, and `main` waits for the next night; the fix merges into `next` like any other.
    Nothing is cherry-picked and no commit is made: `main` gets the very commits of `next`, one
@@ -286,9 +323,9 @@ not built and, without the label, says that `/test-build` builds them. `/test-bu
 Windows-only build for one of every system (`scripts/build_reuse.py`), so it starts a new build.
 
 Only a pull request that changes what goes into the binaries is built: `apps/`, `crates/`,
-`devices/`, `presets/`, `third_party/`, `Cargo.toml`, `Cargo.lock`, `.cargo/` or `test-build.yml`
-itself. One that changes only documentation, scripts, other workflows or agent files has no new
-binary to try.
+`devices/`, `presets/`, `third_party/`, `Cargo.toml`, `Cargo.lock`, `.cargo/`, the pinned Rust
+version (`rust-toolchain.toml`, `.github/actions/rust/`) or `test-build.yml` itself. One that
+changes only documentation, scripts, other workflows or agent files has no new binary to try.
 
 The build is of the pull request's head merged with `main`, as the event saw it, so a push after
 the label is not what gets built. A push by anyone but a maintainer takes the label off, and the
@@ -380,7 +417,8 @@ merges only, and Settings › General allows no merge commits; the queue merged 
 **Which changes build Rust.** In a pull request and on the default branch, `ci.yml`'s
 `changes` job skips fmt, clippy and the tests when every changed file is documentation (`docs/`,
 any `.md`, `LICENSE`, `NOTICE`), a script under `scripts/` or a file under `.github/`: no Rust
-build or test reads them. A change to `ci.yml` itself still runs every job. The `docs` job runs on
+build or test reads them. A change to `ci.yml` itself or to the action that installs Rust
+(`.github/actions/rust/action.yml`) still runs every job. The `docs` job runs on
 every change, so the script tests and the tests of the claim bot and the Depends on check still run,
 and so do the Depends on check itself and the settings guide export; `cargo deny` skips with the
 build jobs, since only a Rust change can change a dependency. In the Actions tab the skipped jobs
@@ -505,7 +543,8 @@ over the first 20 s of their phrases, every amp model over two 1 s passages; the
 give the measurements. Two of them audit the pack's data, every amp model and every stock preset
 that names a file: a pull request that changes none of what they read (`ci.yml`'s `changes` job
 lists it: the pack, the presets, the NAM devices and the crates they are built from, the vendored
-`nam-rs`, the workspace manifest and lock file) leaves them out through nextest's `ci-pr` profile,
+`nam-rs`, the workspace manifest and lock file, the pinned Rust version) leaves them out through
+nextest's `ci-pr` profile,
 and the default branch always runs them. In the 300 merges to `main` before 2026-11-18, 61
 changed what they read.
 

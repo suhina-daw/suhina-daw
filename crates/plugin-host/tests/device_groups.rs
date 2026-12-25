@@ -115,3 +115,35 @@ fn a_plug_in_in_a_group_runs_saves_and_restarts_by_its_path() {
     session.execute("device.restart", &device).unwrap();
     wait_running(&mut session, &mut renderer, &device);
 }
+
+#[test]
+fn a_macro_sets_a_plug_in_parameter_inside_its_group() {
+    let p = project();
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    let mut session = Session::new(p);
+    session.attach_player(Player::new(renderer.controller(), None));
+    session.rack_mut().set_env(env());
+    let device = json!({ "track": 1, "device": "0/0/0" });
+    wait_running(&mut session, &mut renderer, &device);
+    // Its parameter list, with the gain's range, comes from the running plug-in.
+    let listed = session.execute("device.pluginParams", &device).unwrap();
+    assert_eq!(listed[0]["id"], 0);
+
+    let map = json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "0", "min": 0.0, "max": 0.5 });
+    session.execute("macro.map", &map).unwrap();
+    session.execute("device.setParam", &json!({ "track": 1, "device": 0, "param": "macro.1", "value": 1.0 })).unwrap();
+    let gain = |session: &Session| {
+        let plugin = device_at(&session.project().channels[0].devices, &[0, 0, 0]).unwrap();
+        plugin.params.iter().find(|p| p.id == "0").map(|p| p.value)
+    };
+    assert_eq!(gain(&session), Some(0.5));
+    session.execute("device.setParam", &json!({ "track": 1, "device": 0, "param": "macro.1", "value": 0.5 })).unwrap();
+    assert_eq!(gain(&session), Some(0.25));
+    // Set by hand, the mapped gain is refused.
+    let refused =
+        session.execute("device.setParam", &json!({ "track": 1, "device": "0/0/0", "param": "0", "value": 0.9 }));
+    assert!(refused.unwrap_err().message().contains("macro 1"));
+    // A parameter the plug-in does not have cannot be mapped.
+    let missing = json!({ "track": 1, "device": 0, "macro": 2, "target": "0/0", "param": "99" });
+    assert!(session.execute("macro.map", &missing).unwrap_err().message().contains("no parameter 99"));
+}

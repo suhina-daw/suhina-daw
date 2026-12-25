@@ -167,7 +167,7 @@ fn sdk_knob_and_button_use_theme_svg_without_changing_parameter_commands() {
         .values()
         .flat_map(|d| d.iter())
         .flat_map(|delta| match &delta.image {
-            egui::ImageData::Color(image) => image.pixels.iter().copied(),
+            egui::ImageData::Color(image) => image.pixels().iter().copied(),
         })
         .collect();
     assert!(colors.contains(&Color32::from_rgb(0x12, 0xAB, 0x34)));
@@ -389,7 +389,9 @@ fn sample_waveform_draws_a_line_for_each_active_voice() {
             Rect::from_min_size(Pos2::ZERO, Vec2::new(550., 180.)),
             &[],
             TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
             0,
+            &[],
             serde_json::json!(0),
             &mut Vec::new(),
             false,
@@ -428,7 +430,13 @@ fn the_device_widgets_show_state_and_dispatch_their_commands() {
         enabled: bool,
         file: &'a str,
     ) -> crate::detail::device_widgets::PanelState<'a> {
-        crate::detail::device_widgets::PanelState { name: "NAM Amp Modeler".into(), enabled, file, lists: Some(lists) }
+        crate::detail::device_widgets::PanelState {
+            name: "NAM Amp Modeler".into(),
+            enabled,
+            file,
+            lists: Some(lists),
+            mapping: None,
+        }
     }
     let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
         id: id.into(),
@@ -598,6 +606,7 @@ fn a_folder_and_its_file_read_apart_and_the_folder_carries_the_artwork() {
             enabled: true,
             file,
             lists: Some(lists),
+            mapping: None,
         }
     }
     let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
@@ -720,7 +729,8 @@ fn sample_stop_is_only_visible_while_recording() {
                     ui,
                     Rect::from_min_size(Pos2::new(8., 8.), Vec2::new(550., 180.)),
                     TrackId(1),
-                    0,
+                    &serde_json::json!(0),
+                    sample_source_id(TrackId(1), 0),
                     &mut Vec::new(),
                 );
             });
@@ -1883,7 +1893,9 @@ fn unknown_tempo_has_a_time_grid_under_its_times_whatever_the_grid() {
                 Rect::from_min_size(Pos2::ZERO, Vec2::new(832., 110.)),
                 &parameters,
                 TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
                 0,
+                &[],
                 serde_json::json!(0),
                 &mut Vec::new(),
                 false,
@@ -2758,6 +2770,7 @@ fn the_pack_dropdown_groups_a_collections_captures() {
             enabled: true,
             file: &state.1,
             lists: Some(&lists),
+            mapping: None,
         };
         show(
             ui,
@@ -2865,7 +2878,7 @@ fn drawn_with(
         )
     });
     let painted = output.textures_delta.set.values().flat_map(|deltas| deltas.iter()).any(|delta| match &delta.image {
-        egui::ImageData::Color(image) => image.pixels.contains(&color),
+        egui::ImageData::Color(image) => image.pixels().contains(&color),
     });
     output.textures_delta.clear();
     crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
@@ -2977,7 +2990,7 @@ fn button_drawn_with(style: Option<&str>, on: bool, fill: Color32, colors: &[(&s
     crate::kit::skin::configure(&crate::kit::skin::Skin::default());
     crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
     let artwork = output.textures_delta.set.values().flat_map(|deltas| deltas.iter()).any(|delta| match &delta.image {
-        egui::ImageData::Color(image) => image.pixels.contains(&Color32::from_rgb(0xE0, 0x10, 0x20)),
+        egui::ImageData::Color(image) => image.pixels().contains(&Color32::from_rgb(0xE0, 0x10, 0x20)),
     });
     output.textures_delta.clear();
     (artwork, filled(&output.shapes, fill))
@@ -3390,4 +3403,811 @@ fn the_eqs_canvas_grows_with_its_room() {
     let strip = suhina_device_eq::panel::layout().expanded.expect("the strip");
     assert!(!follows_room(&strip));
     assert_eq!(fitted_size(&strip, 600.0), Vec2::from(strip.size));
+}
+
+#[test]
+fn cycling_scope_pointer_mapping_sets_tilt_and_hold() {
+    let tilt = GraphParameter::new(&suhina_device_sdk::Parameter::new("tilt", "Tilt", (0., 1.), 0.5), 0.5);
+    let hold = GraphParameter::new(&suhina_device_sdk::Parameter::new("hold", "Hold", (0., 1.), 0.), 0.);
+    let bounds = Rect::from_min_size(Pos2::new(10., 20.), Vec2::new(140., 58.));
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(10., 78.)), (0., 0.));
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(150., 20.)), (1., 1.));
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(80., 49.)), (0.5, 0.5));
+    // Pointer positions outside the bounds clamp to the edges.
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(-50., 200.)), (0., 0.));
+    assert_eq!(cycling_values(&tilt, &hold, bounds, Pos2::new(500., -50.)), (1., 1.));
+}
+
+#[test]
+fn a_cycling_scope_with_a_128_byte_id_keeps_command_gestures_bounded() {
+    let tilt = GraphParameter::new(&suhina_device_sdk::Parameter::new("env2_tilt", "Tilt", (0., 1.), 0.5), 0.5);
+    let hold = GraphParameter::new(&suhina_device_sdk::Parameter::new("env2_hold", "Hold", (0., 1.), 0.), 0.);
+    let canvas = Arc::new(DeviceUi {
+        size: [160., 80.],
+        controls: vec![CustomControl {
+            id: "c".repeat(128),
+            name: "Cycling Envelope shape".into(),
+            tooltip: String::new(),
+            bounds: [0., 0., 160., 80.],
+            widget: Some(Widget::CyclingScope { tilt: "env2_tilt".into(), hold: "env2_hold".into() }),
+            visible_when: None,
+            gesture: UiGesture::Position,
+            x: None,
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let parameters = [tilt, hold];
+    let center = Pos2::new(80., 40.);
+    let drag = pointer_gesture(&canvas, &parameters, center, Some(Pos2::new(130., 15.)));
+    let edits: Vec<&Action> = drag.iter().filter(|action| action.id == "device.setParam").collect();
+    assert!(!edits.is_empty(), "a drag of the cycling scope sent no edits: {drag:?}");
+    let gesture = edits[0].params["gesture"].as_str().expect("a gesture string");
+    assert!(!gesture.is_empty() && gesture.len() <= 128, "gesture length {}", gesture.len());
+    assert!(edits.iter().all(|action| action.params["gesture"] == gesture), "both axes share one gesture: {edits:?}");
+    assert!(edits.iter().any(|action| action.params["param"] == "env2_tilt"), "{edits:?}");
+    assert!(edits.iter().any(|action| action.params["param"] == "env2_hold"), "{edits:?}");
+    let reset = pointer_gesture_with_clicks(&canvas, &parameters, center, None, 2);
+    let resets: Vec<&Action> = reset.iter().filter(|action| action.id == "device.setParam").collect();
+    assert!(resets.iter().any(|action| action.params["param"] == "env2_tilt"), "double-click did not reset: {reset:?}");
+    assert!(resets.iter().any(|action| action.params["param"] == "env2_hold"), "double-click did not reset: {reset:?}");
+    for action in resets {
+        let gesture = action.params["gesture"].as_str().expect("a gesture string");
+        assert!(!gesture.is_empty() && gesture.len() <= 128, "reset gesture length {}", gesture.len());
+    }
+}
+
+#[test]
+fn oscillator_scope_maps_wave_labels_and_handles_both_oscillator_lists() {
+    use suhina_dsp::oscillator::Waveform;
+    let parameter = |options: &[&str], value: f64| {
+        let mut p = suhina_device_sdk::Parameter::new("wave", "Wave", (0., (options.len() - 1) as f64), 0.);
+        p.control = suhina_device_sdk::ParameterControl::Choice;
+        p.ui.options = options.iter().map(|s| (*s).to_string()).collect();
+        GraphParameter::new(&p, value)
+    };
+    let osc1 = ["Sine", "Triangle", "Shark Tooth", "Saturated", "Saw", "Pulse", "Rectangle"];
+    for (index, expected) in [
+        Waveform::Sine,
+        Waveform::Triangle,
+        Waveform::SharkTooth,
+        Waveform::Saturated,
+        Waveform::Saw,
+        Waveform::Pulse,
+        Waveform::Rectangle,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(oscillator_waveform(&parameter(&osc1, index as f64)), expected);
+    }
+    let osc2 = ["Sine", "Triangle", "Saturated", "Saw", "Rectangle"];
+    for (index, expected) in
+        [Waveform::Sine, Waveform::Triangle, Waveform::Saturated, Waveform::Saw, Waveform::Rectangle]
+            .into_iter()
+            .enumerate()
+    {
+        assert_eq!(oscillator_waveform(&parameter(&osc2, index as f64)), expected);
+    }
+}
+
+#[test]
+fn oscillator_preview_draws_clean_edges_without_midpoint_spikes() {
+    use suhina_dsp::oscillator::Waveform;
+    let saw = oscillator_preview(Waveform::Saw, 0.0, 160);
+    // At phase zero and at the half-way cycle wrap, an ideal saw is at its trough, not at the
+    // midpoint PolyBLEP puts its edge sample on.
+    assert!((saw[0] + 1.0).abs() < 1e-9, "start: {}", saw[0]);
+    assert!((saw[80] + 1.0).abs() < 1e-9, "wrap: {}", saw[80]);
+    assert!(saw[1..80].iter().any(|&v| v > 0.9));
+    let shaped = oscillator_preview(Waveform::Saw, 0.35, 160);
+    assert!((shaped[0] + 1.0).abs() < 1e-9);
+    assert!((shaped[80] + 1.0).abs() < 1e-9);
+    let pulse = oscillator_preview(Waveform::Pulse, 0.35, 160);
+    assert!(pulse.iter().all(|v| (v.abs() - 1.0).abs() < 1e-9), "{pulse:?}");
+    let rectangle = oscillator_preview(Waveform::Rectangle, 0.35, 160);
+    assert!(rectangle.iter().all(|v| (v.abs() - 1.0).abs() < 1e-9));
+    for waveform in [Waveform::Sine, Waveform::Triangle, Waveform::SharkTooth, Waveform::Saturated] {
+        let values = oscillator_preview(waveform, 0.35, 160);
+        assert!(values.iter().all(|v| v.is_finite() && v.abs() <= 1.5), "{waveform:?}");
+    }
+}
+
+#[test]
+fn oscillator_mix_preview_sums_sources_respects_switches_and_noise() {
+    let choice = |id: &str, options: &[&str], value: f64| {
+        let mut parameter = suhina_device_sdk::Parameter::new(id, id, (0., (options.len() - 1) as f64), value);
+        parameter.control = suhina_device_sdk::ParameterControl::Choice;
+        parameter.ui.options = options.iter().map(|s| (*s).to_string()).collect();
+        parameter
+    };
+    let continuous =
+        |id: &str, min: f64, max: f64, value: f64| suhina_device_sdk::Parameter::new(id, id, (min, max), value);
+    let params = [
+        choice("osc1_wave", &["Sine", "Saw"], 0.),
+        continuous("osc1_shape", 0., 1., 0.),
+        continuous("osc1_gain", -70.6, 6., -6.0206),
+        continuous("osc1_on", 0., 1., 1.),
+        continuous("osc1_oct", -2., 3., 0.),
+        choice("osc2_wave", &["Sine", "Triangle", "Saw"], 0.),
+        continuous("osc2_gain", -70.6, 6., -6.0206),
+        continuous("osc2_on", 0., 1., 1.),
+        continuous("osc2_oct", -2., 3., 0.),
+        continuous("osc2_detune", -7., 7., 0.),
+        continuous("noise_gain", -70.6, 6., -18.),
+        continuous("noise_on", 0., 1., 0.),
+    ];
+    let parameters: Vec<_> = params.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let sources = vec![
+        OscillatorMixSource {
+            wave: "osc1_wave".into(),
+            shape: Some("osc1_shape".into()),
+            gain: "osc1_gain".into(),
+            enabled: Some("osc1_on".into()),
+            octave: Some("osc1_oct".into()),
+            detune: None,
+        },
+        OscillatorMixSource {
+            wave: "osc2_wave".into(),
+            shape: None,
+            gain: "osc2_gain".into(),
+            enabled: Some("osc2_on".into()),
+            octave: Some("osc2_oct".into()),
+            detune: Some("osc2_detune".into()),
+        },
+    ];
+    let noise = NoiseMixSource { gain: "noise_gain".into(), enabled: Some("noise_on".into()) };
+    // Two equal in-phase half-amplitude sines sum to full amplitude; a quarter cycle is the peak.
+    let both = oscillator_mix_preview(&sources, Some(&noise), &parameters, 8);
+    assert!((both[1] - 1.0).abs() < 0.01, "{both:?}");
+    assert!(both.iter().all(|v| v.abs() <= 1.0));
+    // Muting Osc 2 halves the sum.
+    let mut muted = parameters.clone();
+    muted.iter_mut().find(|p| p.id == "osc2_on").unwrap().value = 0.;
+    let one = oscillator_mix_preview(&sources, Some(&noise), &muted, 8);
+    assert!((one[1] - 0.5).abs() < 0.01, "{one:?}");
+    // An octave up on Osc 2 moves its phase twice as fast, so the sum changes.
+    let mut octave = parameters.clone();
+    octave.iter_mut().find(|p| p.id == "osc2_oct").unwrap().value = 1.;
+    let shifted = oscillator_mix_preview(&sources, Some(&noise), &octave, 8);
+    assert!((shifted[1] - 0.5).abs() < 0.01, "at t=1/8 Osc 1 peaks and Osc 2 is silent: {shifted:?}");
+    // All sources silent (muted) draw a flat line.
+    let mut silent = parameters.clone();
+    for id in ["osc1_on", "osc2_on"] {
+        silent.iter_mut().find(|p| p.id == id).unwrap().value = 0.;
+    }
+    let flat = oscillator_mix_preview(&sources, Some(&noise), &silent, 8);
+    assert!(flat.iter().all(|v| *v == 0.), "{flat:?}");
+    // Noise adds deterministic movement only while it is on.
+    let mut noisy = silent.clone();
+    noisy.iter_mut().find(|p| p.id == "noise_on").unwrap().value = 1.;
+    let first = oscillator_mix_preview(&sources, Some(&noise), &noisy, 8);
+    let second = oscillator_mix_preview(&sources, Some(&noise), &noisy, 8);
+    assert_eq!(first, second);
+    assert!(first.iter().any(|v| v.abs() > 0.01), "{first:?}");
+    // High gains clamp to the scope's unit range.
+    let mut hot = parameters.clone();
+    hot.iter_mut().find(|p| p.id == "osc1_gain").unwrap().value = 6.;
+    hot.iter_mut().find(|p| p.id == "osc2_gain").unwrap().value = 6.;
+    let clipped = oscillator_mix_preview(&sources, Some(&noise), &hot, 8);
+    assert!(clipped.iter().all(|v| v.abs() <= 1.0));
+    assert!(clipped.iter().any(|v| (v.abs() - 1.0).abs() < 1e-9));
+}
+
+/// The filter response curve leaves the plot through its bottom edge where the response falls
+/// below the plotted range, instead of clamping to a flat line along the bottom.
+#[test]
+fn filter_response_curve_exits_the_plot_at_the_bottom() {
+    use suhina_dsp::synth_filter::FilterKind;
+    let field = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(120.0, 40.0));
+    let points = filter_scope_points(FilterKind::LowPass, 200.0, 0.1, field, 128);
+    assert!(points.len() == 129);
+    assert!(points.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    assert!(points[0].y >= field.top() && points[0].y <= field.bottom());
+    let tail = &points[points.len() - 12..];
+    assert!(tail.iter().all(|p| p.y > field.bottom() + 1.0), "the low-pass tail goes below the plot: {tail:?}");
+    assert!(
+        tail.windows(2).all(|pair| pair[1].y > pair[0].y),
+        "and keeps falling rather than flattening on the bottom: {tail:?}"
+    );
+    let high_pass = filter_scope_points(FilterKind::HighPass, 20_000.0, 0.1, field, 128);
+    let head = &high_pass[..12];
+    assert!(head.iter().all(|p| p.y > field.bottom() + 1.0), "the high-pass head exits below: {head:?}");
+    // At 100% resonance the zero-damping peak at cutoff clips above the top rather than falling
+    // to the bottom of the graph as a false null.
+    let resonant = filter_scope_points(FilterKind::LowPass, 20.0, 1.0, field, 128);
+    assert!(resonant[0].y < field.top() - 1.0, "the resonant cutoff peak must clip above: {:?}", resonant[0]);
+    let resonant_high = filter_scope_points(FilterKind::HighPass, 20_000.0, 1.0, field, 128);
+    assert!(
+        resonant_high[128].y < field.top() - 1.0,
+        "the high-pass resonant cutoff peak must clip above: {:?}",
+        resonant_high[128]
+    );
+}
+
+/// An X/Y control with only its Y mapped to a macro (`macro_map`): its menu names each axis, so Y
+/// can be unmapped and X mapped on its own, and a drag sends X alone.
+#[test]
+fn an_xy_control_s_menu_maps_and_unmaps_each_axis() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            widget: None,
+            visible_when: None,
+            id: "xy".into(),
+            name: "XY".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 40.0],
+            gesture: UiGesture::Drag,
+            x: Some(UiBinding::new("a")),
+            y: Some(UiBinding::new("b")),
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let parameters = vec![
+        GraphParameter { name: "Cutoff".into(), ..parameter("a", false) },
+        GraphParameter { name: "Resonance".into(), ..parameter("b", false) },
+    ];
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "b".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 3,
+            name: "Macro 3".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 300.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(60., 60.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    // A drag moves X; Y follows its macro and sends nothing.
+    let centre = harness.get_by_label("XY").rect().center();
+    harness.drag_at(centre);
+    harness.run();
+    harness.hover_at(centre + Vec2::new(10.0, -10.0));
+    harness.run();
+    harness.drop_at(centre + Vec2::new(10.0, -10.0));
+    harness.run();
+    let set: Vec<&str> = harness
+        .state()
+        .iter()
+        .filter(|a| a.id == "device.setParam")
+        .filter_map(|a| a.params["param"].as_str())
+        .collect();
+    assert!(!set.is_empty() && set.iter().all(|p| *p == "a"), "{set:?}");
+    harness.state_mut().clear();
+    // The menu has an entry for each axis.
+    harness.get_by_label("XY").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Map Cutoff to macro").is_some());
+    harness.get_by_label("Unmap Resonance from Macro 3").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1);
+    assert_eq!(unmap[0].params["param"], "b");
+    assert_eq!(unmap[0].params["macro"], 3);
+}
+
+/// The cycling envelope's scope (the Subtractive's `env2_tilt`/`env2_hold`) with only its hold
+/// mapped to a macro (`macro_map`): a drag and a double-click send the tilt alone, and its menu
+/// maps the tilt and unmaps the hold.
+#[test]
+fn a_cycling_scope_with_one_axis_mapped_sends_the_other_and_unmaps() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(DeviceUi {
+        size: [160., 80.],
+        controls: vec![CustomControl {
+            id: "cycling".into(),
+            name: "Cycling Envelope shape".into(),
+            tooltip: String::new(),
+            bounds: [0., 0., 160., 80.],
+            widget: Some(Widget::CyclingScope { tilt: "env2_tilt".into(), hold: "env2_hold".into() }),
+            visible_when: None,
+            gesture: UiGesture::Position,
+            x: None,
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let parameters = vec![
+        GraphParameter::new(&suhina_device_sdk::Parameter::new("env2_tilt", "Tilt", (0., 1.), 0.5), 0.5),
+        GraphParameter::new(&suhina_device_sdk::Parameter::new("env2_hold", "Hold", (0., 1.), 0.), 0.),
+    ];
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "env2_hold".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 2,
+            name: "Macro 2".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 300.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 80.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    let centre = harness.get_by_label("Cycling Envelope shape").rect().center();
+    harness.drag_at(centre);
+    harness.run();
+    harness.hover_at(centre + Vec2::new(30.0, -20.0));
+    harness.run();
+    harness.drop_at(centre + Vec2::new(30.0, -20.0));
+    harness.run();
+    let set: Vec<&str> = harness
+        .state()
+        .iter()
+        .filter(|a| a.id == "device.setParam")
+        .filter_map(|a| a.params["param"].as_str())
+        .collect();
+    assert!(!set.is_empty() && set.iter().all(|p| *p == "env2_tilt"), "the drag sends the tilt alone: {set:?}");
+    harness.state_mut().clear();
+    harness.get_by_label("Cycling Envelope shape").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Map Tilt to macro").is_some());
+    harness.get_by_label("Unmap Hold from Macro 2").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1);
+    assert_eq!(unmap[0].params["param"], "env2_hold");
+    assert_eq!(unmap[0].params["macro"], 2);
+}
+
+/// The EQ's curve with a band's frequency mapped to a macro (`macro_map`): dragging the band moves
+/// its gain alone, so the edit is not refused whole at the mapped frequency.
+#[test]
+fn a_band_with_its_frequency_mapped_drags_its_gain_alone() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(suhina_device_eq::panel::layout().ui.expect("the compact panel"));
+    let parameters: Vec<GraphParameter> = suhina_device_sdk::builtin::parameters(&suhina_device_eq::INFO)
+        .iter()
+        .map(|p| GraphParameter::new(p, p.default))
+        .collect();
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "a1Frequency".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 1,
+            name: "Macro 1".into(),
+        }],
+    };
+    let size = Vec2::new(canvas.size[0], canvas.size[1]);
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(size + Vec2::splat(20.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, size),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(3);
+    let band = harness.get_by_label_contains("Band 1: ").rect().center();
+    harness.drag_at(band);
+    harness.run();
+    for step in 1..=4 {
+        harness.hover_at(band + Vec2::new(5.0, -5.0) * step as f32);
+        harness.run();
+    }
+    harness.drop_at(band + Vec2::new(20.0, -20.0));
+    harness.run();
+    let named = |a: &Action| -> Vec<String> {
+        match a.id {
+            "device.setParam" => vec![a.params["param"].as_str().unwrap_or_default().to_owned()],
+            "device.setParams" => a.params["ids"]
+                .as_array()
+                .map(|ids| ids.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    };
+    let sent: Vec<String> = harness.state().iter().flat_map(named).collect();
+    assert!(sent.iter().any(|p| p == "a1Gain"), "the gain follows the drag: {sent:?}");
+    assert!(!sent.iter().any(|p| p == "a1Frequency"), "the mapped frequency is left out: {sent:?}");
+}
+
+/// A bordered rate field (the sampler's LFO rate) is drawn by a branch of its own: mapped to a
+/// macro (`macro_map`), its drag sends nothing and its right-click unmaps it.
+#[test]
+fn a_mapped_rate_field_sends_nothing_and_unmaps() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 40.0],
+        controls: vec![CustomControl {
+            widget: Some(Widget::Number {
+                decimals: 2,
+                format: suhina_device_sdk::ui::TextFormat::Frequency,
+                color: [255, 255, 255, 255],
+                center: true,
+                bordered: true,
+                prefix: String::new(),
+                suffix: String::new(),
+            }),
+            visible_when: None,
+            id: "rate".into(),
+            name: "Rate".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 60.0, 20.0],
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("a")),
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let parameters = vec![GraphParameter { name: "LFO rate".into(), ..parameter("a", false) }];
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "a".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 2,
+            name: "Macro 2".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 300.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(80., 40.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    let centre = harness.get_by_label("Rate").rect().center();
+    harness.drag_at(centre);
+    harness.run();
+    harness.hover_at(centre + Vec2::new(30.0, 0.0));
+    harness.run();
+    harness.drop_at(centre + Vec2::new(30.0, 0.0));
+    harness.run();
+    assert!(harness.state().iter().all(|a| a.id != "device.setParam"), "{:?}", harness.state());
+    harness.get_by_label("Rate").click_secondary();
+    harness.run();
+    harness.get_by_label("Unmap from Macro 2").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1);
+    assert_eq!(unmap[0].params["param"], "a");
+}
+
+/// An envelope on a device inside a nested group with its decay mapped to a macro (`macro_map`):
+/// a point's drag sends its free parameter to the device's whole path and leaves the mapped one
+/// to the macro, and a right-click on the point maps and unmaps each of its parameters.
+#[test]
+fn a_nested_envelope_follows_its_macros_and_maps_from_its_points() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(DeviceUi {
+        size: [200.0, 60.0],
+        controls: vec![CustomControl {
+            widget: Some(Widget::Envelope {
+                attack: "a".into(),
+                decay: "d".into(),
+                level: "s".into(),
+                release: Some("r".into()),
+            }),
+            visible_when: None,
+            id: "env".into(),
+            name: "Envelope".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 200.0, 60.0],
+            gesture: UiGesture::Drag,
+            x: None,
+            y: None,
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let named = |id: &str, name: &str| GraphParameter { name: name.into(), value: 0.2, ..parameter(id, false) };
+    let parameters = vec![named("a", "Attack"), named("d", "Decay"), named("s", "Sustain"), named("r", "Release")];
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 1, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!("0/0/1"), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "d".into(),
+            group: serde_json::json!("0/0/1"),
+            target: "0/0".into(),
+            number: 2,
+            name: "Macro 2".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 300.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(200., 60.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    let centre = harness.get_by_label("Decay + Sustain").rect().center();
+    harness.hover_at(centre);
+    harness.run();
+    harness.drag_at(centre);
+    harness.run();
+    harness.hover_at(centre + Vec2::new(20.0, 10.0));
+    harness.run();
+    harness.drop_at(centre + Vec2::new(20.0, 10.0));
+    harness.run();
+    let sent: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setParam").collect();
+    assert!(sent.iter().any(|a| a.params["param"] == "s"), "the free sustain moves: {sent:?}");
+    assert!(sent.iter().all(|a| a.params["param"] != "d"), "the mapped decay is left out: {sent:?}");
+    assert!(sent.iter().all(|a| a.params["device"] == at.value()), "the device's whole path: {sent:?}");
+    harness.hover_at(centre);
+    harness.run();
+    harness.get_by_label("Decay + Sustain").click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Map Sustain to macro").is_some());
+    harness.get_by_label("Unmap Decay from Macro 2").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1);
+    assert_eq!(unmap[0].params["param"], "d");
+}
+
+#[test]
+fn envelope_edits_and_resets_keep_the_selected_nested_device_path() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.clone().unwrap();
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    for (id, value) in [("panel_view", 1.), ("attack", 0.1), ("decay", 0.2), ("sustain", 0.6), ("release", 0.3)] {
+        parameters.iter_mut().find(|p| p.id == id).unwrap().value = value;
+    }
+    let control = canvas.controls.iter().find(|c| c.id == "AMP_envelope").unwrap();
+    let [x, y, w, h] = control.bounds;
+    let plot =
+        EnvelopePlot::new(Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)), [0.1, 0.2, 0.6, 0.3], 30.0, true);
+    let start = plot.points[2] + Vec2::new(3.0, 1.0);
+    let end = Pos2::new(plot.x(0.5) + 3.0, plot.points[2].y + 1.0);
+    let first = crate::detail::detail_view::DeviceAt(vec![0, 37, 0]);
+    let second = crate::detail::detail_view::DeviceAt(vec![0, 40, 0]);
+    let top = crate::detail::detail_view::DeviceAt(vec![0]);
+    // Two sibling Samplers with the same final index: each drag names its own full path.
+    let a = pointer_gesture_at(&canvas, &parameters, &first, start, Some(end), 1);
+    let edit = a.iter().find(|a| a.params["param"] == "decay").expect("the decay handle moves");
+    assert_eq!(edit.params["device"], "0/37/0");
+    let b = pointer_gesture_at(&canvas, &parameters, &second, start, Some(end), 1);
+    let edit = b.iter().find(|a| a.params["param"] == "decay").expect("the decay handle moves");
+    assert_eq!(edit.params["device"], "0/40/0");
+    // A top-level Sampler names its integer index as before.
+    let c = pointer_gesture_at(&canvas, &parameters, &top, start, Some(end), 1);
+    let edit = c.iter().find(|a| a.params["param"] == "decay").expect("the decay handle moves");
+    assert_eq!(edit.params["device"], 0);
+    // Reset (double-click) goes to the same nested device and the default value.
+    let reset = pointer_gesture_at(&canvas, &parameters, &first, start, None, 2);
+    let reset = reset
+        .iter()
+        .find(|a| a.params["param"] == "decay" && a.params["value"].as_f64() != Some(0.2))
+        .expect("double-click edits decay");
+    assert_eq!(reset.params["device"], "0/37/0");
+    for action in a.iter().chain(&b).filter(|a| a.params["param"] == "decay") {
+        assert!(action.params["gesture"].as_str().is_some_and(|g| g.contains("0/37/0") || g.contains("0/40/0")));
+    }
+
+    for (id, value) in [
+        ("filter_attack", 0.1),
+        ("filter_decay", 0.2),
+        ("filter_sustain", 0.6),
+        ("filter_release", 0.3),
+        ("pitch_attack", 0.1),
+        ("pitch_decay", 0.2),
+        ("pitch_env", 12.),
+    ] {
+        parameters.iter_mut().find(|p| p.id == id).unwrap().value = value;
+    }
+    // Dispatch drag, reset and undo against a real session with two sibling Sampler pads.
+    let mut session = suhina_session::Session::new(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Drums").build_without_ids(),
+    );
+    session.execute("device.addDrumKit", &serde_json::json!({ "track": 1 })).unwrap();
+    let param = |session: &suhina_session::Session, branch: usize, id: &str| -> Option<f64> {
+        session.project().channels[0].devices[0].as_group().unwrap().branches[branch].devices[0]
+            .params
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.value)
+    };
+    let dispatch = |session: &mut suhina_session::Session, actions: &[Action]| {
+        let mut gesture = None;
+        for action in actions.iter().filter(|a| a.id == "device.setParam") {
+            session.execute(action.id, &action.params).unwrap();
+            gesture = action.params["gesture"].as_str().map(str::to_owned);
+        }
+        if let Some(gesture) = gesture {
+            session.execute("history.endGesture", &serde_json::json!({ "gesture": gesture })).unwrap();
+        }
+    };
+    for (control_id, param_id, stage) in
+        [("AMP_envelope", "decay", 2), ("FILTER_envelope", "filter_decay", 2), ("PITCH_envelope", "pitch_decay", 2)]
+    {
+        let control = canvas.controls.iter().find(|c| c.id == control_id).unwrap();
+        let [x, y, w, h] = control.bounds;
+        let adsr = control_id != "PITCH_envelope";
+        let plot = EnvelopePlot::new(
+            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)),
+            [0.1, 0.2, if adsr { 0.6 } else { 0.625 }, 0.3],
+            if adsr { 30. } else { 20. },
+            adsr,
+        );
+        let start = plot.points[stage] + Vec2::new(3., 1.);
+        let end = Pos2::new(plot.x(0.6) + 3., plot.points[stage].y + 1.);
+        let drag = pointer_gesture_at(&canvas, &parameters, &first, start, Some(end), 1);
+        dispatch(&mut session, &drag);
+        let dragged = param(&session, 37, param_id);
+        assert!(dragged.is_some(), "{param_id} moved on the selected sibling");
+        assert_eq!(param(&session, 40, param_id), None, "the other sibling is untouched");
+        let reset = pointer_gesture_at(&canvas, &parameters, &first, start, None, 2);
+        dispatch(&mut session, &reset);
+        let default = parameters.iter().find(|p| p.id == param_id).unwrap().default;
+        assert!((param(&session, 37, param_id).unwrap() - default).abs() < 1e-9, "{param_id} reset to default");
+        assert_eq!(param(&session, 40, param_id), None, "reset leaves the other sibling untouched");
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(param(&session, 37, param_id), dragged, "{param_id}: one undo takes back the reset");
+        session.execute("edit.undo", &serde_json::json!({})).unwrap();
+        assert_eq!(param(&session, 37, param_id), None, "{param_id}: undo takes back the drag");
+        assert_eq!(param(&session, 40, param_id), None);
+    }
+}
+
+/// A Sampler waveform marker whose parameter a macro maps: the drag sends nothing, the marker
+/// has no own edit, and its right-click offers Unmap from the macro.
+#[test]
+fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::Queryable;
+    let parameter =
+        |id: &str, value: f64| GraphParameter::new(&suhina_device_sdk::Parameter::new(id, id, (0., 1.), 0.), value);
+    let parameters =
+        vec![parameter("start", 0.5), parameter("end", 0.6), parameter("mode", 0.), parameter("playback", 0.)];
+    let canvas = Arc::new(DeviceUi {
+        size: [200., 80.],
+        controls: vec![CustomControl {
+            id: "sample".into(),
+            name: "Sample".into(),
+            tooltip: String::new(),
+            bounds: [0., 0., 200., 80.],
+            widget: Some(Widget::SampleWaveform),
+            gesture: UiGesture::Position,
+            visible_when: None,
+            x: None,
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "start".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 2,
+            name: "Macro 2".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 220.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(200., 80.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    // Start is at 0.5 in the 200 px control: the waveform field is inset 6 px each side, so its
+    // marker sits at x = 6 + 0.5 * 188, near the top of the field.
+    let centre = Pos2::new(100., 10.);
+    harness.hover_at(centre);
+    harness.run();
+    harness.drag_at(centre);
+    harness.run();
+    harness.hover_at(centre + Vec2::new(18., 0.));
+    harness.run();
+    harness.drop_at(centre + Vec2::new(18., 0.));
+    harness.run();
+    assert!(
+        !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "start"),
+        "a mapped marker drag sends nothing: {:?}",
+        harness.state()
+    );
+    harness.state_mut().clear();
+    harness.hover_at(centre);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: centre,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.run();
+    }
+    harness.run();
+    harness.get_by_label("Unmap from Macro 2").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1, "{:?}", harness.state());
+    assert_eq!(unmap[0].params["param"], "start");
 }

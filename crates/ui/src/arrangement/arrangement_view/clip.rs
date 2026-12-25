@@ -349,12 +349,6 @@ pub(super) fn clip_box<'a>(
             && shown.iter().any(|c| c.stack_key.0 != shown[0].stack_key.0);
         let links = menus::ClipLinks { linked: clip.linked, linkable };
         menus::clip_menu(ui, lane.track, &menu_clips, stack, clip.enabled, links, &clip.name, actions);
-        let ara = state
-            .ara_tracks
-            .iter()
-            .find(|(t, _)| *t == lane.track)
-            .map(|(_, name)| name.as_str())
-            .or(state.ara_default.as_deref());
         // Consolidate joins every clip of the menu's on this track, from the first start to the
         // last end, so two selected clips become one.
         let joined = menu_clips
@@ -366,10 +360,16 @@ pub(super) fn clip_box<'a>(
         if let Some(view) = &clip.audio_view {
             crate::arrangement::envelope::clear_item(ui, clip.id, &view.envelope, actions);
         }
-        if clip.audio
-            && let Some(name) = ara
-        {
-            menus::ara_menu(ui, lane.track, clip.id, name, clip.ara, actions);
+        if clip.audio {
+            menus::ara_menu(
+                ui,
+                lane.track,
+                clip.id,
+                &state.ara_plugins,
+                &state.ara_in_use,
+                clip.ara.as_deref().map(|name| (name, clip.ara_spec.as_deref())),
+                actions,
+            );
         }
     });
     let (shift, command) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
@@ -3106,7 +3106,8 @@ pub(super) fn paint_live_take(
         stack_key: (0, take.start.to_bits(), 0),
         // It holds takes from its first pass on: the corner mark says so (#1078).
         take: Some(0),
-        ara: false,
+        ara: None,
+        ara_spec: None,
         linked: false,
         material: 0,
     };

@@ -4,7 +4,7 @@ read_when: MCP in the app, attach, suhina-cli mcp --attach, live agent edits, ag
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-11-02
+last_verified: 2026-12-22
 covers:
   - crates/automation/src/attach.rs
   - crates/automation/src/endpoint.rs
@@ -77,10 +77,16 @@ stdout to it and back, so a client changes only its arguments.
   sends no request. Remote clients are refused.
 - **Suhina cannot tell which program connects.** An MCP client's `clientInfo.name` is whatever it
   says, so no rule trusts a client for being a particular agent.
-- **The person allows every connection.** At its first tool call a connection's calls wait while
-  the window asks "*client name* wants to work on your open projects: Allow / Deny". Allow lasts as
-  long as that connection does; Deny closes it. There is no "always allow", because a name can be
-  faked.
+- **The person allows a connection, and may remember the answer for the session.** At its first
+  tool call a connection's calls wait while the window asks "*client name* wants to work on your
+  open projects: Allow / Deny", with a **Remember decision** box. Without it, Allow lasts as long as
+  that connection does and Deny closes it. With it ticked, the same answer (Allow or Deny) is given
+  to connections already waiting and later ones without asking, until the person closes or
+  replaces the last open project, clicks **Disconnect**, turns agents off or quits Suhina. When a
+  remembered Allow ends with the last project, connections it let in ask again before their next
+  work. The remembered answer lives only in the window's memory: it is never saved and is not
+  keyed to the client's name (which can be faked), only the person's choice for the time the
+  project stays open.
 - **The person sees and can end it.** While an agent is connected the control bar says so, with a
   **Disconnect** button. Turning the setting off disconnects every agent.
 
@@ -119,7 +125,8 @@ window's own audio output, as the window's transport buttons do.
 Closing a tab loses its unsaved changes and its undo history and cannot be undone, so
 `project.close`, and anything else that closes a project, is refused over an attached connection.
 Only the person closes tabs. When the person closes a tab, commands aimed at it return an error and
-the connection stays open.
+the connection stays open; a remembered Allow that ends with the last project makes it ask again
+(decision 3).
 
 ### 8. One instance per build
 
@@ -166,6 +173,8 @@ cannot overwrite each other, and an agent has one app to reach. The lock is the 
 - **A token in a file that the client must present.** Every process of the user can read the file,
   so it adds nothing over the endpoint's own permissions, and it is one more thing to set up.
   Rejected; the person's Allow is the check that a process of theirs cannot fake.
-- **Trusting known clients by name, or "always allow".** The name is self-reported. Rejected.
+- **Trusting known clients by name, or a saved "always allow".** The name is self-reported and a
+  saved grant would outlive the person's intent. Rejected; **Remember decision** lasts only while
+  the project is open and is not tied to a name.
 - **Letting `suhina-cli mcp` open the same file and merge on save.** Two histories and a merge is
   the collaboration problem of ADR 0023, not a shortcut to it. Rejected.

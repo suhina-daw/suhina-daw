@@ -214,6 +214,9 @@ pub struct PluginReport {
     /// It is bound to an ARA document of its track's audio clips (ADR 0033), so its editor
     /// edits them.
     pub ara: bool,
+    /// Its plug-in edits clips over ARA: the scan marked it, or a host found it to; its panel
+    /// offers to make it a clip host (`device.setAra`).
+    pub can_edit_clips: bool,
     /// Its parameters as it last listed them, for its generated panel (#679); `None` until it
     /// has, or while it does not run.
     pub params: Option<Arc<[suhina_plugins::ParamInfo]>>,
@@ -342,6 +345,18 @@ fn step_sizes(list: &[suhina_plugins::ParamInfo]) -> Vec<(u32, f64)> {
         .collect()
 }
 
+/// The distance between two values of each stepped parameter of a list (`steps` of them across
+/// its range), by id, as [`Instance::grids`] keeps them.
+fn grids(list: &[suhina_plugins::ParamInfo]) -> Vec<(u32, f64)> {
+    list.iter()
+        .filter(|p| p.steps >= 1)
+        .filter_map(|p| {
+            let grid = (p.max - p.min).abs() / f64::from(p.steps);
+            (grid.is_finite() && grid > 0.0).then_some((p.id, grid))
+        })
+        .collect()
+}
+
 /// A parameter list's ids and ranges (lowest, highest), as [`Instance::ranges`] keeps them.
 fn ranges(list: &[suhina_plugins::ParamInfo]) -> Vec<(u32, f64, f64)> {
     list.iter().map(|p| (p.id, p.min.min(p.max), p.max.max(p.min))).collect()
@@ -399,6 +414,14 @@ struct StateGather {
     names: HashMap<u64, String>,
 }
 
+/// What of an instance's imported parameters its last listing lacked: the parameters, their
+/// lanes for the engine, and their ids and names for the notice.
+struct Unmatched {
+    parameters: Vec<catalog::ImportedParam>,
+    lanes: Arc<[suhina_engine::HeldLane]>,
+    noticed: Arc<[(u32, String)]>,
+}
+
 struct Instance {
     status: PluginStatus,
     plugin: Option<(String, String, &'static str)>,
@@ -407,7 +430,14 @@ struct Instance {
     spec: String,
     parameter_identity_matches: bool,
     /// The imported lanes' parameters to look for in a plug-in that stands in.
-    imported: Vec<(u32, String)>,
+    imported: Vec<catalog::ImportedParam>,
+    /// The `ParameterIds` extension bytes `imported` was read from, when the device has imported
+    /// lanes, so a timeline edit that renews their marks (or an undo that restores them) refreshes
+    /// `imported` too.
+    imported_from: Option<Vec<u8>>,
+    /// Those of them its last list does not have; `None` until compared with it
+    /// ([`Rack::held_map`]).
+    unmatched: Option<Unmatched>,
     info: PluginSlotInfo,
     /// `None` while it starts, or while a thread of its own talks to it.
     control: Option<Plugin>,
@@ -424,6 +454,8 @@ struct Instance {
     /// come, 0 to 1, while it runs ([`Rack::ara_activity`]).
     track: Option<suhina_model::TrackId>,
     ara_progress: Option<f32>,
+    ara_revision: u64,
+    param_revision: u64,
     /// How the editor was opened: embedded in the session's window, or in a window of its
     /// own. Set when it is asked to open, so a placement that comes while it opens is kept.
     editor_embedded: bool,
@@ -476,6 +508,9 @@ struct Instance {
     /// steps that does not hold), by id, once listed: a report that far from what a lane sent is
     /// still the lane's own value, rounded onto a step by the plug-in (#1482).
     step_sizes: Option<Vec<(u32, f64)>>,
+    /// The distance between two values of each stepped parameter (a switch, a list, a knob listed
+    /// with steps), by id, once listed: what a value set on it rounds to.
+    grids: Option<Vec<(u32, f64)>>,
     /// Its parameters as last listed in the background for its generated panel, and when.
     listed: Option<(Arc<[suhina_plugins::ParamInfo]>, Instant)>,
     /// A listing for the panel is under way.
@@ -524,6 +559,7 @@ impl Instance {
         self.hung_since = None;
         // The parameters: the new process may list others, and its panel waits for its own list.
         self.listed = None;
+        self.unmatched = None;
         self.list_tried = None;
     }
 
@@ -541,11 +577,20 @@ impl Instance {
         self.listing = false;
         self.list_tried = Some(now);
         if let Some(list) = list {
-            self.ranges = Some(ranges(&list));
-            self.steps = Some(steps(&list));
-            self.step_sizes = Some(step_sizes(&list));
-            self.listed = Some((list.into(), now));
+            self.keep_list(list, now);
         }
+    }
+
+    /// The list it gave, from the panel's listing or from one a command asked for
+    /// ([`Rack::params`]): the values keep their ranges and steps, the panel shows it, and the
+    /// imported lanes of parameters it does not have wait for a later one (#1810).
+    fn keep_list(&mut self, list: Vec<suhina_plugins::ParamInfo>, now: Instant) {
+        self.ranges = Some(ranges(&list));
+        self.steps = Some(steps(&list));
+        self.step_sizes = Some(step_sizes(&list));
+        self.grids = Some(grids(&list));
+        self.listed = Some((list.into(), now));
+        self.unmatched = None;
     }
 
     /// A request for texts of `values` of parameter `id` ended with `texts`, or with nothing when
@@ -623,10 +668,13 @@ impl Instance {
             spec: String::new(),
             parameter_identity_matches: true,
             imported: Vec::new(),
+            imported_from: None,
+            unmatched: None,
             info: PluginSlotInfo::default(),
             ranges: None,
             steps: None,
             step_sizes: None,
+            grids: None,
             listed: None,
             listing: false,
             texts: Arc::default(),
@@ -642,6 +690,8 @@ impl Instance {
             editor_open: false,
             track: None,
             ara_progress: None,
+            ara_revision: 0,
+            param_revision: 0,
             editor_embedded: false,
             editor_size: None,
             placement_wanted: None,
@@ -775,6 +825,9 @@ pub struct Rack {
     /// [`Rack::take_ara_learned`] for the catalog.
     ara_plugins: std::collections::HashSet<String>,
     ara_learned: Vec<String>,
+    /// Counts changes to the catalog environment and the learned ARA plug-ins, so the window
+    /// can cache the ARA plug-in list until they change.
+    ara_plugins_revision: u64,
     /// The plug-ins (by spec) `clip.setAra` made a clip host although neither the catalog nor a
     /// host says they support ARA (`Session::ara_plugin`'s Melodyne): their devices keep the mark
     /// until a host answers, by loading one or refusing it ([`crate::clip_ara::drop_false_hosts`]).
@@ -790,8 +843,15 @@ pub struct Rack {
     /// Clips' edits on their way to another track's plug-in ([`Rack::carry`]).
     carries: Vec<Carry>,
     next_carry: u64,
-    /// The stepped parameters the player was last told of ([`Rack::step_map`]).
-    steps_sent: suhina_engine::PluginSteps,
+    /// The engine was too busy to take the last graph built for a change here: it is sent again.
+    graph_due: bool,
+    /// The last graph update for a change here failed: wait for a graph update to succeed before
+    /// handing over any audio half waiting to play.
+    graph_stale: bool,
+    /// The unmatched parameter ids and names of each running plug-in device the last notice
+    /// named, so a notice follows each change of the policy and is not given again when only a
+    /// lane's mark moved with inserted time.
+    held_told: HashMap<u64, Arc<[(u32, String)]>>,
     /// The one plug-in device this rack starts, when it is limited to one ([`Rack::only`]).
     only: Option<u64>,
 }
@@ -830,9 +890,12 @@ impl Default for Rack {
             ara_plugins: std::collections::HashSet::new(),
             ara_awaited: std::collections::HashSet::new(),
             ara_learned: Vec::new(),
+            ara_plugins_revision: 0,
             carries: Vec::new(),
             next_carry: 0,
-            steps_sent: Default::default(),
+            graph_due: false,
+            graph_stale: false,
+            held_told: Default::default(),
             only: None,
         }
     }
@@ -847,6 +910,12 @@ impl Rack {
         }
         self.instances.retain(|_, i| !matches!(i.status, PluginStatus::Missing | PluginStatus::Failed(_)));
         self.env = Some(env);
+        self.ara_plugins_revision = self.ara_plugins_revision.wrapping_add(1);
+    }
+
+    /// Changes whenever the catalog environment or the plug-ins known to edit clips changes.
+    pub fn ara_plugins_revision(&self) -> u64 {
+        self.ara_plugins_revision
     }
 
     /// The plug-ins (by spec) found to edit clips over ARA since the last call although the
@@ -858,7 +927,14 @@ impl Rack {
     /// Whether a host found the plug-in `spec` to edit clips over ARA in this session, the
     /// catalog maybe not saying so yet.
     pub(crate) fn found_to_edit_clips(&self, spec: &str) -> bool {
-        self.ara_plugins.contains(spec)
+        self.ara_plugins.contains(spec) && self.env.as_ref().is_none_or(|env| env.catalog.ara_enabled(spec))
+    }
+
+    /// Whether the plug-in `spec` edits clips over ARA: the catalog marks it, or a host found it
+    /// to (ADR 0033).
+    fn can_edit_clips(&self, spec: &str) -> bool {
+        self.found_to_edit_clips(spec)
+            || self.env.as_ref().is_some_and(|env| env.catalog.plugins().any(|p| p.ara && p.spec() == spec))
     }
 
     /// Notes that a device of the plug-in `spec` was made a clip host before anything said it
@@ -897,6 +973,21 @@ impl Rack {
     pub(crate) fn current_states_of(&mut self, keys: &[u64]) -> HashMap<u64, SavedState> {
         self.read_states_until(Instant::now() + SAVE_WAIT, Some(keys));
         self.known_states()
+    }
+
+    /// The parameter ranges of the plug-in `key` (`id`, `min`, `max`) as if a list had answered
+    /// them; macro tests use it without a host.
+    #[cfg(test)]
+    pub(crate) fn set_ranges_for_test(&mut self, key: u64, ranges: Vec<(u32, f64, f64)>) {
+        let instance = self.instances.entry(key).or_insert_with(|| Instance::new(PluginStatus::Missing, None, 0));
+        instance.ranges = Some(ranges);
+    }
+
+    /// A state for the plug-in `key` as if a read had answered it; group preset tests use it
+    /// without a host.
+    #[cfg(test)]
+    pub(crate) fn set_state_for_test(&mut self, key: u64, state: SavedState) {
+        self.kept.insert(key, state);
     }
 
     /// The plug-ins' states as last read (every [`SAVE_EVERY`] and at each save), without asking
@@ -1207,6 +1298,10 @@ impl Rack {
     /// editor opens again with it.
     fn restart_with_state(&mut self, key: u64) {
         let Some(instance) = self.instances.remove(&key) else { return };
+        // A save before the stop worker returns must not fall back to an older project state.
+        if let Some(state) = instance.control.as_ref().and_then(Plugin::last_state).or(instance.last_state.as_ref()) {
+            self.kept.insert(key, state.clone());
+        }
         if instance.editor_open {
             self.reopen_after_rebind.insert(key);
         }
@@ -1498,6 +1593,7 @@ impl Rack {
 
     /// What is known about the plug-in device `key`.
     pub fn report(&mut self, key: u64) -> Option<PluginReport> {
+        let can_edit_clips = self.instances.get(&key).is_some_and(|i| self.can_edit_clips(&i.spec));
         let instance = self.instances.get_mut(&key)?;
         if let Some(control) = instance.control.as_mut() {
             if control.editor_open() {
@@ -1522,6 +1618,7 @@ impl Rack {
             average_process_us: instance.counts.as_ref().map_or(0, |c| c.average_process_us()),
             state_refused: instance.state_refused.clone(),
             ara: !instance.ara_sources.is_empty(),
+            can_edit_clips,
             params: instance
                 .listed
                 .as_ref()
@@ -1554,6 +1651,105 @@ impl Rack {
         self.instances.iter().filter_map(|(key, i)| Some((*key, std::sync::Arc::clone(i.steps.as_ref()?)))).collect()
     }
 
+    /// The imported lanes of each plug-in device standing in for another that are not played:
+    /// those of parameters its last list does not have, all of them before it lists any
+    /// ([`unmatched_parameters`]). When a running plug-in's changed since the last notice,
+    /// `notices` names those still among the device's lanes, which `lanes_of` gives by its key.
+    fn held_map<'a>(
+        &mut self,
+        lanes_of: impl Fn(u64) -> &'a [suhina_model::AutomationLane],
+        notices: &mut Vec<String>,
+    ) -> suhina_engine::PluginHeld {
+        let mut held = suhina_engine::PluginHeld::new();
+        let mut told = HashMap::new();
+        for (key, instance) in &mut self.instances {
+            if instance.imported.is_empty() {
+                continue;
+            }
+            let unmatched = instance.unmatched.get_or_insert_with(|| {
+                let listed = instance.listed.as_ref().map(|(list, _)| &list[..]);
+                let parameters = unmatched_parameters(&instance.imported, listed);
+                let lanes = held_lanes(&parameters);
+                let noticed: Arc<[(u32, String)]> =
+                    parameters.iter().map(|(id, name, _)| (*id, name.clone())).collect();
+                Unmatched { parameters, lanes, noticed }
+            });
+            if instance.status == PluginStatus::Running {
+                if self.held_told.get(key) != Some(&unmatched.noticed) {
+                    let name = instance.plugin.as_ref().map_or("", |p| p.0.as_str());
+                    notices.extend(unmatched_notice(name, &unmatched.parameters, lanes_of(*key)));
+                }
+                told.insert(*key, Arc::clone(&unmatched.noticed));
+            }
+            if !unmatched.lanes.is_empty() {
+                held.insert(*key, Arc::clone(&unmatched.lanes));
+            }
+        }
+        self.held_told = told;
+        held
+    }
+
+    /// Reads the `ParameterIds` extension of each standing-in device again when an edit changed
+    /// its bytes (`range.insertTime` renews the marks of imported lanes it moved, and an undo
+    /// restores them), so the held lanes and notices follow the marks in the project.
+    fn refresh_imported(&mut self, project: &Project, devices: &[suhina_engine::PluginDevice]) {
+        if !self.instances.values().any(|instance| instance.imported_from.is_some()) {
+            return;
+        }
+        for (key, instance) in &mut self.instances {
+            let Some(seen) = instance.imported_from.as_deref() else { continue };
+            let Some(found) = devices.iter().find(|found| found.key == *key) else { continue };
+            let Some(device) = device_of(project, found) else { continue };
+            let data = catalog::parameter_ids_bytes(device);
+            if data == seen {
+                continue;
+            }
+            instance.imported = catalog::parameter_ids(device);
+            instance.imported_from = Some(data.to_vec());
+            instance.unmatched = None;
+        }
+    }
+
+    /// Brings the player's stepped-parameter and held-lane maps in line with the project and the
+    /// plug-ins' last lists, refreshing the imported marks first. Returns whether the maps the
+    /// engine's graphs are built with changed.
+    pub(crate) fn sync_player_maps(
+        &mut self,
+        project: &Project,
+        devices: &[suhina_engine::PluginDevice],
+        player: &mut Player,
+        notices: &mut Vec<String>,
+    ) -> bool {
+        self.refresh_imported(project, devices);
+        let mut changed = false;
+        let steps = self.step_map();
+        if steps != *player.plugin_steps() {
+            player.set_plugin_steps(steps);
+            changed = true;
+        }
+        let lanes_of = |key| {
+            let found = devices.iter().find(|d| d.key == key);
+            found.and_then(|found| device_of(project, found)).map_or(&[][..], |d| &d.automation[..])
+        };
+        let held = self.held_map(lanes_of, notices);
+        if held != *player.plugin_held() {
+            player.set_plugin_held(held);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Queues notices for the next [`Rack::sync`] return (for work outside it).
+    pub(crate) fn push_notices(&mut self, notices: Vec<String>) {
+        self.notices.extend(notices);
+    }
+
+    /// A graph with the current project and plug-in maps has been built, by an edit or an
+    /// output opening: waiting audio halves may be handed over again.
+    pub(crate) fn graph_updated(&mut self) {
+        self.graph_stale = false;
+    }
+
     /// How parameter `id` of the plug-in device `key` plays its lane, as its plug-in listed it,
     /// for its reports to be matched with what the lane sent: holding each value until the next
     /// point (a switch, a list of choices), or along the line in steps of a size (#1482); `None`
@@ -1571,7 +1767,11 @@ impl Rack {
     fn slot_info(&self) -> HashMap<u64, PluginSlotInfo> {
         self.instances
             .iter()
-            .filter(|(_, i)| i.status != PluginStatus::Missing)
+            .filter(|(_, i)| {
+                // A clip routed to an empty renderer has no input to pass through.
+                // Keep its source audible until the host is ready, including after a crash.
+                i.status != PluginStatus::Missing && (i.ara_layout.is_none() || i.status == PluginStatus::Running)
+            })
             .map(|(key, i)| (*key, i.info))
             .collect()
     }
@@ -1678,12 +1878,18 @@ impl Rack {
                     )
                 }
             };
+            if device.clip_host && !env.catalog.ara_enabled(&spec) {
+                // Keep the project assignment and stored edits for when the user turns ARA back on.
+                self.instances.insert(found.key, Instance::new(PluginStatus::Missing, None, 0));
+                continue;
+            }
             let state = self.kept.remove(&found.key).or_else(|| saved_state(device));
             // A clip host, or a device bound to its clips before (its state holds their edits),
             // gets its track's audio clips; any other plug-in is an insert, whatever it supports
             // (ADR 0033, amendment: an ARA plug-in in a chain is an insert).
-            let edits_clips = crate::ara::binds_clips(device, state.as_ref());
-            let layout = found.track.filter(|_| edits_clips).map(|t| crate::ara::Layout::of(project, audio, t));
+            let edits_clips = env.catalog.ara_enabled(&spec) && crate::ara::binds_clips(device, state.as_ref());
+            let layout =
+                found.track.filter(|_| edits_clips).map(|t| crate::ara::Layout::of(project, audio, t, found.position));
             let ara = layout.as_ref().and_then(|l| l.document(audio)).map(|(mut document, sources)| {
                 document.document.clone_from(&self.ara_document);
                 (document, sources)
@@ -1704,6 +1910,7 @@ impl Rack {
             let mut instance = Instance::new(PluginStatus::Loading, Some(shown), generation);
             instance.spec = spec;
             instance.parameter_identity_matches = parameter_identity;
+            instance.imported_from = (!imported.is_empty()).then(|| catalog::parameter_ids_bytes(device).to_vec());
             instance.imported = imported;
             if !instance.parameter_identity_matches && !device.automation.is_empty() {
                 notices.push(format!(
@@ -1725,25 +1932,35 @@ impl Rack {
         if !missing.is_empty() {
             notices.push(missing_notice(&env, &missing));
         }
-        changed |= self.receive(player, &mut notices);
+        changed |= self.receive(&mut notices);
         self.take_returned(&mut notices);
         changed |= self.follow_latencies();
         self.follow_notes(project, &devices);
         self.send_placements();
-        self.watch(&mut notices);
-        // The parameters that take steps, from the lists the plug-ins gave as they started
-        // (#1205): the engine holds their lanes' values.
-        let steps = self.step_map();
-        if steps != self.steps_sent {
-            player.set_plugin_steps(steps.clone());
-            self.steps_sent = steps;
-            changed = true;
-        }
-        if changed {
+        changed |= self.watch(&mut notices);
+        // The stepped parameters and the imported lanes their plug-ins have not listed the
+        // parameter of (#1205, #1810), compared with what this player's engine has, not with what
+        // was last sent: after a change of output or sample rate it is another engine, which may
+        // not have it.
+        changed |= self.sync_player_maps(project, &devices, player, &mut notices);
+        if changed || self.graph_due {
             player.set_plugin_info(self.slot_info());
-            if let Err(e) = player.update(project) {
-                notices.push(format!("plug-ins: {}", e.message));
+            // A busy engine is sent it again with the next sync. Any other failure would come again
+            // every frame, so it is said once, and the next edit builds a graph with the change.
+            let sent = player.update_with_scenes(project, None);
+            self.graph_due =
+                matches!(sent, Err(suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy));
+            self.graph_stale = sent.is_err();
+            if let Err(e) = sent
+                && !self.graph_due
+            {
+                notices.push(format!("plug-ins: {e}"));
             }
+        }
+        // Only once the graph with the current held lanes has gone out: a restarted processor
+        // must not reach the old graph that still plays a lane held for it (#1810).
+        if !self.graph_stale {
+            self.send_waiting(player);
         }
         notices
     }
@@ -1884,6 +2101,29 @@ impl Rack {
         let mut updates = Vec::new();
         for found in devices {
             let Some(instance) = self.instances.get_mut(&found.key) else { continue };
+            // A device switched to a clip host or back to an insert (`device.setAra`) is loaded
+            // again, bound to its clips or not (ADR 0033 › Amendment: several ARA plug-ins on a
+            // track); its state, with its ARA edits, comes along.
+            let device = project
+                .channels
+                .iter()
+                .find(|c| c.id == found.channel)
+                .and_then(|c| suhina_model::device_at(&c.devices, &found.path));
+            if instance.status == PluginStatus::Running
+                && instance.control.is_some()
+                && found.track.is_some()
+                && let Some(device) = device
+                && ((instance.ara_layout.is_some()
+                    && self.env.as_ref().is_some_and(|env| !env.catalog.ara_enabled(&instance.spec)))
+                    || (crate::ara::legacy_archive_bound(device)
+                        && instance.ara_layout.is_none()
+                        && self.env.as_ref().is_some_and(|env| env.catalog.ara_enabled(&instance.spec)))
+                    || ((device.clip_host || device.is_ara_insert())
+                        && device.clip_host != instance.ara_layout.is_some()))
+            {
+                rebind.push(found.key);
+                continue;
+            }
             let (Some(layout), Some(track)) = (&instance.ara_layout, found.track) else { continue };
             if instance.status != PluginStatus::Running || instance.control.is_none() {
                 continue;
@@ -1892,7 +2132,7 @@ impl Rack {
                 rebind.push(found.key);
                 continue;
             }
-            let now = crate::ara::Layout::of(project, audio, track);
+            let now = crate::ara::Layout::of(project, audio, track, found.position);
             if now == *layout {
                 instance.ara_changed = None;
                 continue;
@@ -2008,9 +2248,10 @@ impl Rack {
         !stopped.is_empty()
     }
 
-    /// Takes in plug-ins that have started: hands each one's audio half to the engine. Returns
-    /// whether what the graphs need to know changed (a latency).
-    fn receive(&mut self, player: &mut Player, notices: &mut Vec<String>) -> bool {
+    /// Takes in plug-ins that have started: queues each one's audio half to be sent once the graph
+    /// with its held lanes is published. Returns whether what the graphs need to know changed (a
+    /// latency).
+    fn receive(&mut self, notices: &mut Vec<String>) -> bool {
         let mut changed = false;
         let mut reopen = Vec::new();
         while let Ok(started) = self.receiver.try_recv() {
@@ -2026,7 +2267,6 @@ impl Rack {
                 self.edits.read(started.key, &state);
                 instance.last_state = Some(state);
             }
-            let unmatched = unmatched_parameters(instance.imported.clone(), started.listed.as_deref());
             if let Some(list) = started.listed {
                 instance.list_done(Some(list), Instant::now());
             }
@@ -2042,17 +2282,16 @@ impl Rack {
                         changed = true;
                     }
                     instance.state_refused = refused;
-                    notices.extend(unmatched_notice(&name, &unmatched));
                     // A plug-in with an ARA document plays its regions at the song's position.
                     let hosted = Hosted::new(audio)
                         .with_parameter_identity(instance.parameter_identity_matches)
-                        .without_parameters(&unmatched)
                         .with_instrument_transport(instance.info.instrument, self.sample_rate);
                     instance.counts = Some(hosted.counts());
                     // It runs from here on. The engine takes its audio half below, or at a later
                     // sync when its queue is full: that passes, and is no failure to start.
                     instance.unsent = Some(Box::new(hosted));
                     instance.status = PluginStatus::Running;
+                    changed |= instance.ara_layout.is_some();
                     // The host found it supports ARA where the catalog did not say so: the
                     // catalog learns it. The device stays as it was loaded: an insert is not
                     // bound to the clips for supporting ARA.
@@ -2061,6 +2300,7 @@ impl Rack {
                         && self.ara_plugins.insert(instance.spec.clone())
                     {
                         self.ara_learned.push(instance.spec.clone());
+                        self.ara_plugins_revision = self.ara_plugins_revision.wrapping_add(1);
                     }
                     self.ara_awaited.remove(&instance.spec);
                     // A restarted plug-in has a new instance number: placements go to it, again.
@@ -2082,7 +2322,6 @@ impl Rack {
                 }
             }
         }
-        self.send_waiting(player);
         for key in reopen {
             if let Err(e) = self.open_editor(key) {
                 notices.push(format!("the editor did not open again: {}", e.message));
@@ -2144,6 +2383,9 @@ impl Rack {
                 (None, Some(watch)) => watch.take_param_edits(),
                 (None, None) => continue,
             };
+            if !taken.is_empty() {
+                instance.param_revision = instance.param_revision.wrapping_add(1);
+            }
             for (id, value) in taken {
                 edits.push((*key, id, value));
             }
@@ -2181,6 +2423,9 @@ impl Rack {
                 shown.push(layout);
             }
             let Some(control) = instance.control.as_mut() else { continue };
+            if let Some(revision) = control.ara_revision() {
+                instance.ara_revision = revision;
+            }
             if let Some(progress) = control.take_ara_analysis() {
                 instance.ara_progress = progress;
             }
@@ -2230,9 +2475,10 @@ impl Rack {
     }
 
     /// Notices plug-ins that crashed or hung, and now and then reads each one's state.
-    fn watch(&mut self, notices: &mut Vec<String>) {
+    fn watch(&mut self, notices: &mut Vec<String>) -> bool {
+        let mut reroute = false;
         if self.checked.elapsed() < HEALTH_EVERY {
-            return;
+            return false;
         }
         self.checked = Instant::now();
         let save = self.saved.elapsed() >= self.save_every;
@@ -2261,6 +2507,7 @@ impl Rack {
                     notices
                         .push(format!("{name} crashed; the project plays on without it (restart it from its device)"));
                     instance.status = PluginStatus::Crashed("its host process exited".into());
+                    reroute |= instance.ara_layout.is_some();
                 }
                 Health::Hung if still_in_grace(&mut instance.hung_since, control.answered(), Instant::now()) => {}
                 Health::Hung => {
@@ -2269,6 +2516,7 @@ impl Rack {
                         "{name} stopped answering; the project plays on without it (restart it from its device)"
                     ));
                     instance.status = PluginStatus::Crashed("it stopped answering".into());
+                    reroute |= instance.ara_layout.is_some();
                 }
             }
         }
@@ -2276,6 +2524,7 @@ impl Rack {
         for key in to_save {
             let _busy_then_next_time = self.lend(key, read_state);
         }
+        reroute
     }
 
     /// Forgets the state kept for a plug-in restart, as a Faust source change makes it stale.
@@ -2381,7 +2630,9 @@ impl Rack {
         if !float {
             instance.force_floating = false;
         }
-        if instance.editor_open && instance.editor_embedded == float {
+        if !instance.editor_open {
+            self.open_editor(key)?;
+        } else if instance.editor_embedded == float {
             self.close_editor(key)?;
             if let Some(instance) = self.instances.get_mut(&key) {
                 instance.reopen_editor = true;
@@ -2402,9 +2653,9 @@ impl Rack {
         }
         let list = self.running(key)?.params().map_err(|e| CommandError::new(e.to_string()))?;
         if let Some(instance) = self.instances.get_mut(&key) {
-            instance.ranges = Some(ranges(&list));
-            instance.steps = Some(steps(&list));
-            instance.step_sizes = Some(step_sizes(&list));
+            // The list it just gave is as good as the panel's: the lanes it has stop waiting, and
+            // a listing already under way keeps its own and replaces this one when it ends.
+            instance.keep_list(list.clone(), Instant::now());
         }
         Ok(list)
     }
@@ -2423,11 +2674,52 @@ impl Rack {
         self.rebinding.contains(&key)
     }
 
+    pub(crate) fn ara_stamp(&self, key: u64) -> Option<(u64, u64, u64)> {
+        let i = self.instances.get(&key)?;
+        (i.status == PluginStatus::Running && i.editor_open && i.ara_progress.is_none() && i.ara_layout.is_some())
+            .then_some((i.generation, i.ara_revision, i.param_revision))
+    }
+
+    pub(crate) fn render_reader(&mut self, key: u64) -> Result<suhina_plugins::RenderReader, CommandError> {
+        Ok(self.running(key)?.render_reader())
+    }
+
+    /// Reads the state and parameters of the plug-in device `key` on a thread of its own and
+    /// sends them on the channel returned (`None` there when it did not answer). The window
+    /// thread never waits for it: a host placing an embedded editor waits for the window's
+    /// thread, which must not be waiting for the host meanwhile. `Ok(None)` while the control
+    /// half is out for other work; ask again on a later frame.
+    pub(crate) fn read_capture(
+        &mut self,
+        key: u64,
+    ) -> Result<Option<Receiver<Option<crate::AraCapture>>>, CommandError> {
+        let instance = self.instances.get(&key).ok_or("the device's plug-in is not running")?;
+        if instance.status == PluginStatus::Running && instance.control.is_none() {
+            return Ok(None);
+        }
+        self.running(key)?;
+        let (send, answer) = mpsc::channel();
+        self.lend(key, move |control| {
+            let state = control.save_state().ok();
+            let params = control.params().ok();
+            let capture = state.clone().zip(params).map(|(state, params)| crate::AraCapture { state, params });
+            let _unheard = send.send(capture);
+            Done::Saved(state)
+        })?;
+        Ok(Some(answer))
+    }
+
     /// The state of the plug-in device `key` as its plug-in gives it now, waiting for its
     /// answer. Unlike the states read for saving a project, never one read earlier: an error
     /// when the plug-in is not running or does not answer.
     pub fn state_now(&mut self, key: u64) -> Result<SavedState, CommandError> {
         self.running(key)?.save_state().map_err(|e| CommandError::new(e.to_string()))
+    }
+
+    /// The distance between two values of stepped parameter `id` of the plug-in device `key`:
+    /// `None` for a continuous one, or before its parameters are listed.
+    pub fn param_grid(&self, key: u64, id: u32) -> Option<f64> {
+        self.instances.get(&key)?.grids.as_ref()?.iter().find(|(i, _)| *i == id).map(|&(_, grid)| grid)
     }
 
     /// The range of parameter `id` of the plug-in device `key`: `None` when its parameters
@@ -2641,7 +2933,7 @@ fn spawn_start(sender: Sender<Started>, key: u64, generation: u64, launch: Launc
         launch.ara.as_ref().map_or(0, |a| a.regions.len())
     );
     let spawned = std::thread::Builder::new().name("suhina-plugin-start".into()).spawn(move || {
-        let mut result = start(launch, state).map_err(|e| e.to_string());
+        let mut result = start(launch, state, false, false).map_err(|e| e.to_string());
         suhina_plugins::trace!("rack started key {key} generation {generation}: {:?}", result.as_ref().map(|_| ()));
         let first_state = result.as_mut().ok().and_then(|(plugin, _, _)| plugin.save_state().ok());
         let listed = listed_after_start(&mut result);
@@ -2664,11 +2956,16 @@ fn listed_after_start(
 
 /// Starts the plug-in `launch` names and gives it `state`. A plug-in that refuses the state
 /// still runs, with its own defaults; the reason comes back.
-fn start(launch: Launch, state: Option<SavedState>) -> Result<(Plugin, PluginAudio, Option<String>), PluginError> {
-    let (mut plugin, audio) = Plugin::start(launch)?;
+fn start(
+    launch: Launch,
+    state: Option<SavedState>,
+    render: bool,
+    background: bool,
+) -> Result<(Plugin, PluginAudio, Option<String>), PluginError> {
+    let (mut plugin, audio) = if background { Plugin::start_background(launch)? } else { Plugin::start(launch)? };
     let mut refused = None;
     if let Some(state) = state {
-        match plugin.load_state(state) {
+        match if render { plugin.load_render_state(state) } else { plugin.load_state(state) } {
             Ok(()) => {}
             Err(PluginError::Host(why)) => refused = Some(why),
             Err(other) => return Err(other),

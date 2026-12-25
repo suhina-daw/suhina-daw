@@ -32,6 +32,8 @@ fn eq_device() -> Device {
         enabled: true,
         state: None,
         params,
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         extensions: Extensions::default(),
     }
@@ -177,6 +179,8 @@ fn grouped_eq_project() -> Project {
         enabled: true,
         state: None,
         params: suhina_engine::GROUP_PARAMS.iter().map(|&(id, _, _, default)| DeviceParam::new(id, default)).collect(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         extensions: Extensions::default(),
     };
@@ -1828,7 +1832,7 @@ fn a_playing_eqs_panel_draws_within_its_budget() {
             .filter(|p| display.contains_rect(p.clip_rect))
             .map(|p| match &p.primitive {
                 egui::epaint::Primitive::Mesh(mesh) => mesh.indices.len(),
-                egui::epaint::Primitive::Callback(_) => 0,
+                egui::epaint::Primitive::Callback(_) | egui::epaint::Primitive::Clear(_) => 0,
             })
             .sum();
         most = most.max(indices);

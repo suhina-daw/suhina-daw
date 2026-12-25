@@ -222,6 +222,8 @@ fn settings_survive_a_round_trip() {
         plugin_manager_owned_first: true,
         auto_arm: true,
         implicit_tones: true,
+        pad_controller_sync: true,
+        pad_follow_midi: true,
         render_threads: 4,
         freeze_space: FreezeSpace::Custom,
         freeze_space_custom: 35,

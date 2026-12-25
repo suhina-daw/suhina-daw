@@ -220,19 +220,19 @@ pub fn validate_artwork(source: &str) -> Result<(), String> {
 
 /// SVG `<text>` draws with Suhina's own typefaces, never the system's: Manrope as the default
 /// and sans-serif family, IBM Plex Mono as monospace.
-fn svg_fonts() -> Arc<resvg::usvg::fontdb::Database> {
-    static FONTS: std::sync::OnceLock<Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
-    FONTS
-        .get_or_init(|| {
+fn svg_fonts() -> &'static resvg::usvg::FontdbResolver {
+    static FONTS: std::sync::OnceLock<resvg::usvg::FontdbResolver> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        resvg::usvg::FontdbResolver::new(|| {
             let mut db = resvg::usvg::fontdb::Database::new();
             db.load_font_data(super::theme::UI_FONT.to_vec());
             db.load_font_data(super::theme::MONO_FONT.to_vec());
             db.set_sans_serif_family("Manrope");
             db.set_serif_family("Manrope");
             db.set_monospace_family("IBM Plex Mono");
-            Arc::new(db)
+            db
         })
-        .clone()
+    })
 }
 
 pub fn parse_svg(source: &str) -> Result<resvg::usvg::Tree, String> {
@@ -247,16 +247,15 @@ pub fn parse_svg(source: &str) -> Result<resvg::usvg::Tree, String> {
     {
         return Err("SVG must contain only self-contained vector artwork".into());
     }
-    let options = resvg::usvg::Options {
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+    let options = resvg::usvg::Options { font_family: "Manrope".into(), ..Default::default() };
+    let resolvers = resvg::usvg::Resolvers {
+        image_href: resvg::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        font_family: "Manrope".into(),
-        fontdb: svg_fonts(),
-        ..Default::default()
+        font: svg_fonts(),
     };
-    resvg::usvg::Tree::from_str(source, &options).map_err(|e| format!("invalid SVG: {e}"))
+    resvg::usvg::Tree::from_str(source, &options, &resolvers).map_err(|e| format!("invalid SVG: {e}"))
 }
 
 impl Skin {
@@ -662,7 +661,7 @@ impl RasterCache {
         }
         let rendered = raster_artwork(source, ink, width, height, contain).map(Arc::new);
         let pixel_bytes =
-            rendered.as_ref().map_or(0, |image| image.pixels.len().saturating_mul(std::mem::size_of::<Color32>()));
+            rendered.as_ref().map_or(0, |image| image.pixels().len().saturating_mul(std::mem::size_of::<Color32>()));
         if source.len().saturating_add(pixel_bytes) > MAX_SHARED_ENTRY_BYTES {
             return rendered;
         }
@@ -1064,7 +1063,7 @@ fn paint_variant(
     };
     if let Some(slice) = slice {
         let mut mesh = egui::Mesh::with_texture(texture.id());
-        let size = texture.size();
+        let size = texture.resolution();
         let texel = [1.0 / size[0].max(1) as f32, 1.0 / size[1].max(1) as f32];
         nine_slice(&mut mesh, rect, slice, texel);
         mesh.rotate(egui::emath::Rot2::from_angle(angle), rect.center());

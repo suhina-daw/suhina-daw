@@ -65,6 +65,8 @@ fn project() -> Project {
         enabled: true,
         state: Some(bank(0.25).into()),
         params: Vec::new(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         clip_host: false,
         extensions: Extensions(vec![Extension {
             format: "vst3".into(),

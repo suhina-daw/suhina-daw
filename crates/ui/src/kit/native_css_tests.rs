@@ -659,15 +659,15 @@ fn computed_linear_gradients_publish_their_real_rgba_pixels_and_reuse_textures()
         .set
         .values()
         .flat_map(|deltas| deltas.iter())
-        .filter(|delta| delta.image.size() == [1024, 1])
+        .filter(|delta| delta.image.resolution() == [1024, 1])
         .collect();
     assert_eq!(ramps.len(), 1);
     let egui::ImageData::Color(image) = &ramps[0].image;
-    let midpoint = image.pixels[512].to_srgba_unmultiplied();
+    let midpoint = image.pixels()[512].to_srgba_unmultiplied();
     assert_eq!(midpoint[0], 0, "CSS alpha interpolation is premultiplied");
     assert!(midpoint[2] > 250);
     assert!((127..=129).contains(&midpoint[3]));
-    assert_eq!(image.pixels[1023], Color32::BLUE);
+    assert_eq!(image.pixels()[1023], Color32::BLUE);
     output.textures_delta.clear();
     skin::configure(&skin::Skin::default());
 }
@@ -704,12 +704,12 @@ fn radial_and_conic_gradients_publish_spatial_pixels_at_the_authored_origin() {
             .set
             .values()
             .flat_map(|d| d.iter())
-            .filter(|d| d.image.size() == [256, 256])
+            .filter(|d| d.image.resolution() == [256, 256])
             .collect();
         assert_eq!(images.len(), 1, "spatial textures are cached");
         let egui::ImageData::Color(image) = &images[0].image;
-        assert_eq!(image.pixels[red.1 * 256 + red.0], Color32::RED, "{css}");
-        assert_eq!(image.pixels[blue.1 * 256 + blue.0], Color32::BLUE, "{css}");
+        assert_eq!(image.pixels()[red.1 * 256 + red.0], Color32::RED, "{css}");
+        assert_eq!(image.pixels()[blue.1 * 256 + blue.0], Color32::BLUE, "{css}");
         output.textures_delta.clear();
     }
     skin::configure(&skin::Skin::default());
@@ -807,8 +807,11 @@ fn computed_inset_shadow_uses_current_color_and_reuses_its_texture() {
     output.textures_delta.clear();
     assert_eq!(images.len(), 1);
     let egui::ImageData::Color(image) = &images[0];
-    assert_eq!(image.pixels[(image.size[1] / 2) * image.size[0] + image.size[0] / 16], Color32::from_rgb(120, 30, 180));
-    assert_eq!(image.pixels[(image.size[1] / 2) * image.size[0] + image.size[0] / 2].a(), 0);
+    assert_eq!(
+        image.pixels()[(image.height() / 2) * image.width() + image.width() / 16],
+        Color32::from_rgb(120, 30, 180)
+    );
+    assert_eq!(image.pixels()[(image.height() / 2) * image.width() + image.width() / 2].a(), 0);
     output.textures_delta.clear();
     skin::configure(&skin::Skin::default());
 }

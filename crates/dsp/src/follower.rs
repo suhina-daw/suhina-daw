@@ -7,11 +7,26 @@
 
 use crate::smooth::time_constant;
 
-/// One step of a one-pole filter: `value` moved toward `target`, keeping `coefficient` (0..1) of
-/// the distance between them. Every follower here takes this step.
+/// One step of a one-pole filter: `value` moved toward `target`, keeping `coefficient` (limited
+/// to 0..1) of the distance between them. Non-finite targets leave a finite value where it is,
+/// and a non-finite value moves to a finite target. Every follower here takes this step.
 #[inline]
 pub fn approach(value: f64, target: f64, coefficient: f64) -> f64 {
-    target + (value - target) * coefficient
+    if !target.is_finite() {
+        return if value.is_finite() { value } else { 0.0 };
+    }
+    if !value.is_finite() {
+        return target;
+    }
+    let coefficient = if coefficient.is_finite() { coefficient.clamp(0.0, 1.0) } else { 0.0 };
+    let difference = value - target;
+    if difference.is_finite() {
+        target + difference * coefficient
+    } else {
+        // Opposite extremes overflow `value - target`; the weighted form stays in their range
+        // for a coefficient in 0..=1.
+        value * coefficient + target * (1.0 - coefficient)
+    }
 }
 
 /// The attack and release coefficients of a follower. The value it follows is kept by the caller,
@@ -81,5 +96,19 @@ mod tests {
         for seconds in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(AttackRelease::new(seconds, seconds, 48_000.0).rise(0.0, 1.0), 1.0);
         }
+    }
+
+    #[test]
+    fn hostile_values_and_extremes_stay_finite() {
+        assert_eq!(approach(-f64::MAX, f64::MAX, 0.0), f64::MAX);
+        assert_eq!(approach(f64::MAX, -f64::MAX, 0.0), -f64::MAX);
+        assert_eq!(approach(-f64::MAX, f64::MAX, 0.5), 0.0);
+        assert!(approach(-f64::MAX, f64::MAX, 0.25).is_finite());
+        for target in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(approach(0.5, target, 0.25), 0.5, "{target}");
+            assert!(AttackRelease::new(0.001, 0.1, 48_000.0).rise(0.5, target).is_finite());
+        }
+        assert_eq!(approach(f64::NAN, 0.5, 0.25), 0.5);
+        assert_eq!(approach(0.5, 1.0, f64::NAN), 1.0);
     }
 }

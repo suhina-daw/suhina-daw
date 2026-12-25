@@ -49,8 +49,8 @@ fn an_analysis_the_plug_in_says_is_complete_stops_showing() {
 
 /// One progress covers all of a source's analyses: a plug-in whose notes are done while it
 /// still analyses the tempo keeps showing it, until that is done too, or until it has not
-/// reported for a while (a type it never analyses unasked). With no types listed, the notes
-/// alone settle it.
+/// reported for a while (a type it never analyses unasked). With no types listed, only a quiet
+/// period or explicit completion settles it.
 #[test]
 fn an_analysis_of_another_content_type_keeps_showing() {
     let notes = kARAContentTypeNotes as ARAContentType;
@@ -74,9 +74,11 @@ fn an_analysis_of_another_content_type_keeps_showing() {
     let analysis = Mutex::new(vec![(1, 0.0, long_ago)]);
     assert!(!settle_analysis(&analysis, &sources, &types, |_, kind| kind == notes));
 
-    // No analysable types listed: the notes alone.
+    // No exported content types: a fresh progress report still means work is in flight.
     let analysis = reported(&[(1, 0.6)]);
-    assert!(settle_analysis(&analysis, &sources, &[], tempo_left));
+    assert!(!settle_analysis(&analysis, &sources, &[], tempo_left));
+    let quiet = Mutex::new(vec![(1, 0.6, long_ago)]);
+    assert!(settle_analysis(&quiet, &sources, &[], tempo_left));
 }
 
 /// A plug-in whose analysis an archive replaced may keep saying the notes are incomplete while
@@ -153,7 +155,7 @@ fn a_position_asked_for_is_shown_until_the_engine_is_there() {
 #[test]
 fn reading_fills_each_channel_with_silence_outside() {
     let audio = AudioSource::from_interleaved(&[1.0, -1.0, 2.0, -2.0], 2, 48_000.0).unwrap();
-    let source = Box::new(Source { audio: AudioSource::open(&audio.address()).unwrap() });
+    let source = Box::new(Source { audio: AudioSource::open(&audio.address()).unwrap().into() });
     let source_ref: *const Source = &*source;
     // SAFETY: a reader of a live source, used and destroyed here.
     let reader = unsafe { create_reader(std::ptr::null_mut(), source_ref.cast_mut().cast(), 0) };

@@ -514,3 +514,112 @@ fn a_faust_instrument_is_external_and_marks_its_role() {
     marked.mark_external_instrument();
     assert!(marked.instrument && marked.is_external_instrument());
 }
+
+#[test]
+fn a_devices_parameter_map_round_trips_and_rejects_malformed_data() {
+    let mut device = Device::new("Subtractive", DeviceKind::Builtin("subtractive".into()));
+    assert_eq!(device.parameter_map(), None);
+    device.set_parameter_map(&["volume".into(), "filter_freq".into(), "osc1_oct".into()]).unwrap();
+    assert_eq!(device.parameter_map(), Some(vec!["volume".into(), "filter_freq".into(), "osc1_oct".into()]));
+    // An empty map is stored and reads back as enabled none, not as no map.
+    device.set_parameter_map(&[]).unwrap();
+    assert_eq!(device.parameter_map(), Some(vec![]));
+    assert!(device.set_parameter_map(&["volume".into(), "volume".into()]).is_err());
+    assert!(device.set_parameter_map(&["".into()]).is_err());
+    assert!(device.set_parameter_map(&["x".repeat(129)]).is_err());
+    assert!(device.set_parameter_map(&vec!["x".into(); 513]).is_err());
+    device.clear_parameter_map();
+    assert_eq!(device.parameter_map(), None);
+    device.set_parameter_map(&["volume".into()]).unwrap();
+    // Malformed stored bytes (wrong version, truncated, duplicate, non-UTF-8) mean no map.
+    for data in [
+        vec![1],
+        vec![2, 1, 0, 6, 0, b'v', b'o', b'l', b'u', b'm', b'e'],
+        vec![1, 1, 0, 6, 0, b'v', b'o', b'l'],
+        vec![1, 2, 0, 1, 0, b'a', 1, 0, b'a'],
+        vec![1, 1, 0, 1, 0, 0xff],
+        // Version 2: active names a configuration that is missing, or duplicate names.
+        vec![2, 0, 0, 1, 1, 0, b'X', 0, 0],
+        vec![2, 0, 0, 0, 2, 0, 1, 0, b'A', 0, 0, 1, 0, b'A', 0, 0],
+    ] {
+        device.extensions.0.iter_mut().find(|e| e.key == Device::PARAMETER_MAP).unwrap().data = data;
+        assert_eq!(device.parameter_map(), None);
+    }
+    // A version-1 map still reads as the current map with no named configurations.
+    device.extensions.0.iter_mut().find(|e| e.key == Device::PARAMETER_MAP).unwrap().data =
+        vec![1, 1, 0, 6, 0, b'v', b'o', b'l', b'u', b'm', b'e'];
+    assert_eq!(
+        device.parameter_map_state(),
+        Some(ParameterMapState { current: vec!["volume".into()], active: None, configs: vec![] })
+    );
+}
+
+#[test]
+fn a_devices_parameter_map_saves_selects_and_updates_named_configurations() {
+    let mut device = Device::new("Subtractive", DeviceKind::Builtin("subtractive".into()));
+    let default = vec!["volume".into(), "filter_freq".into(), "osc1_oct".into()];
+    device.save_parameter_map_config("Live", &["volume".into(), "filter_freq".into()]).unwrap();
+    assert_eq!(
+        device.parameter_map_state(),
+        Some(ParameterMapState {
+            current: vec!["volume".into(), "filter_freq".into()],
+            active: Some("Live".into()),
+            configs: vec![("Live".into(), vec!["volume".into(), "filter_freq".into()])],
+        })
+    );
+    // Editing leaves the selected configuration as saved until it is saved over.
+    device.set_parameter_map(&["filter_freq".into(), "volume".into()]).unwrap();
+    let state = device.parameter_map_state().unwrap();
+    assert_eq!(state.active.as_deref(), Some("Live"));
+    assert_eq!(state.configs[0].1, ["volume", "filter_freq"]);
+    assert_eq!(state.current, ["filter_freq", "volume"]);
+    // A second configuration can be saved and chosen; overwriting changes it in place.
+    device.save_parameter_map_config("Studio", &["osc1_oct".into()]).unwrap();
+    assert_eq!(device.parameter_map_state().unwrap().configs.len(), 2);
+    device.activate_parameter_map_config(Some("Live"), &default).unwrap();
+    let state = device.parameter_map_state().unwrap();
+    assert_eq!(state.current, ["volume", "filter_freq"], "Live keeps its saved order until overwritten");
+    assert_eq!(state.active.as_deref(), Some("Live"));
+    device.save_parameter_map_config("Live", &["filter_freq".into(), "volume".into()]).unwrap();
+    assert_eq!(device.parameter_map_state().unwrap().configs[0].1, ["filter_freq", "volume"]);
+    // Default restores the panel order and keeps saved configurations.
+    device.activate_parameter_map_config(None, &default).unwrap();
+    let state = device.parameter_map_state().unwrap();
+    assert_eq!(state.current, default);
+    assert_eq!(state.active, None);
+    assert_eq!(state.configs.len(), 2);
+    device.activate_parameter_map_config(Some("Studio"), &default).unwrap();
+    assert_eq!(device.parameter_map().unwrap(), ["osc1_oct"]);
+    assert!(device.activate_parameter_map_config(Some("missing"), &default).is_err());
+    assert!(device.save_parameter_map_config("", &["volume".into()]).is_err());
+    assert!(device.save_parameter_map_config("Bad name ", &["volume".into()]).is_err());
+    assert!(device.save_parameter_map_config("Live", &["volume".into(), "volume".into()]).is_err());
+    assert!(device.save_parameter_map_config(&"x".repeat(65), &["volume".into()]).is_err());
+    for index in 2..MAX_PARAMETER_MAP_CONFIGS {
+        device.save_parameter_map_config(&format!("Map {index}"), &["volume".into()]).unwrap();
+    }
+    assert!(device.save_parameter_map_config("One more", &["volume".into()]).is_err());
+    // Configurations loaded from disk replace the named list and keep the current map.
+    device
+        .replace_parameter_map_configs(vec![("Disk".into(), vec!["volume".into(), "filter_freq".into()])], &default)
+        .unwrap();
+    let state = device.parameter_map_state().unwrap();
+    assert_eq!(state.configs, [("Disk".into(), vec!["volume".into(), "filter_freq".into()])]);
+    assert_eq!(state.current, ["volume"]);
+    assert_eq!(state.active, None, "an active configuration no longer saved is released");
+    // Deleting a configuration releases an active selection but keeps the current map; a map
+    // matching the default with no configurations left clears the extension.
+    assert!(device.delete_parameter_map_config("Missing", &default).is_err());
+    device.activate_parameter_map_config(Some("Disk"), &default).unwrap();
+    device.delete_parameter_map_config("Disk", &default).unwrap();
+    let state = device.parameter_map_state().unwrap();
+    assert_eq!(state.configs, []);
+    assert_eq!(state.active, None);
+    assert_eq!(state.current, ["volume", "filter_freq"], "the deleted active map stays as Custom");
+    device.activate_parameter_map_config(None, &default).unwrap();
+    assert_eq!(device.parameter_map(), None);
+    device.save_parameter_map_config("Live", &default).unwrap();
+    device.delete_parameter_map_config("Live", &default).unwrap();
+    assert_eq!(device.parameter_map(), None, "deleting the last configuration of the default map clears it");
+    assert!(device.delete_parameter_map_config("", &default).is_err());
+}

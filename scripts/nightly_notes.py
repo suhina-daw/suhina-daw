@@ -18,6 +18,9 @@ reference-style link definitions, and link only to this repository. Then:
      releases channel as one embed. Record the attempt first. An uncertain delivery
      needs a maintainer to reconcile the pending marker before another attempt.
 
+A nightly without macOS says why in a paragraph above its notes (scripts/nightly_macos.py writes
+it, between MACOS_START and MACOS_END). The notes leave it alone, and the post begins with it.
+
 Environment: TAG, NOTES, GITHUB_REPOSITORY, GH_TOKEN (for gh) and DISCORD_WEBHOOK (optional:
 without it nothing is posted). Standard library and gh only; the webhook URL is never printed.
 """
@@ -40,6 +43,10 @@ POSTED = "<!-- discord: posted -->"
 PENDING = "<!-- discord: pending -->"
 TAG = re.compile(r"^nightly-[0-9]{8}(-[0-9]+)?$")
 RANGE = re.compile(r"^<!-- nightly-range: [0-9a-f]*\.\.[0-9a-f]+ -->$", re.MULTILINE)
+MACOS_START = "<!-- macos: missing -->"
+MACOS_END = "<!-- macos: end -->"
+# The whole paragraph with the blank line after it; its text is the group.
+MACOS_NOTE = re.compile(rf"{re.escape(MACOS_START)}\n(.*?)\n{re.escape(MACOS_END)}\n*", re.DOTALL)
 URL = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s)\]]+|www\.[^\s)\]]+")
 # The target of a Markdown link, whatever its scheme.
 LINK = re.compile(r"\]\(\s*([^)\s]*)")
@@ -102,29 +109,47 @@ def compose(body: str, notes: str) -> str:
     return "\n\n".join([head.rstrip(), notes.strip(), "\n".join([found.group(0)] + markers)]) + "\n"
 
 
+def without_pending(body: str) -> str:
+    return body.replace(PENDING + "\n", "").replace(PENDING, "")
+
+
 def mark_posted(body: str) -> str:
+    body = without_pending(body)
     return body if POSTED in body else body.rstrip("\n") + "\n" + POSTED + "\n"
 
 
-def description(notes: str) -> str:
+def macos_note(body: str) -> str:
+    """Why the nightly has no macOS build, as its release page says it; empty when it has one."""
+    found = MACOS_NOTE.search(body)
+    return found.group(1).strip() if found else ""
+
+
+def description(notes: str, first: str = "") -> str:
     """The notes as an embed's description: no top heading, each `#### ` heading a bold line, cut
-    to EMBED_LIMIT by dropping Under the hood first and then whole lines from the end."""
+    to EMBED_LIMIT by dropping Under the hood first and then whole lines from the end. `first` is a
+    paragraph put above them, never cut."""
+    if first:
+        return f"{first}\n\n{shortened(notes, EMBED_LIMIT - len(first) - 2)}"
+    return shortened(notes, EMBED_LIMIT)
+
+
+def shortened(notes: str, limit: int) -> str:
     lines = []
     for line in notes.strip().splitlines():
         if line.strip() == HEADING:
             continue
         lines.append(f"**{line[5:].strip()}**" if line.startswith("#### ") else line)
     text = "\n".join(lines).strip()
-    if len(text) > EMBED_LIMIT and "**Under the hood**" in text:
+    if len(text) > limit and "**Under the hood**" in text:
         text = text.split("**Under the hood**", 1)[0].rstrip()
-    if len(text) <= EMBED_LIMIT:
+    if len(text) <= limit:
         return text
     # Whole lines from the end, so no link is cut in half; "\n…" shows the cut.
     kept = text.splitlines()
-    while kept and len("\n".join(kept).rstrip()) > EMBED_LIMIT - 2:
+    while kept and len("\n".join(kept).rstrip()) > limit - 2:
         kept.pop()
     if not kept:
-        return text[: EMBED_LIMIT - 1] + "…"
+        return text[: limit - 1] + "…"
     return "\n".join(kept).rstrip() + "\n…"
 
 
@@ -180,7 +205,7 @@ def publish(tag: str, notes: str, repo: str, webhook: str, gh: Gh = run_gh, send
         embed = {
             "title": title[:256],
             "url": f"https://github.com/{repo}/releases/tag/{tag}",
-            "description": description(notes),
+            "description": description(notes, macos_note(body)),
             "color": EMBED_COLOR,
         }
         # A lost response from either service must not cause another post on rerun.
@@ -195,8 +220,20 @@ def publish(tag: str, notes: str, repo: str, webhook: str, gh: Gh = run_gh, send
                 raise RuntimeError("No Discord receipt. Check the releases channel before retrying.")
         except discord_api.DiscordError as error:
             if 400 <= error.status < 500 and error.status != 408:
-                set_body(gh, repo, dated["id"], body)
+                # Read again, as below: a macOS build added meanwhile stays.
+                try:
+                    body = release(gh, repo, tag).get("body") or body
+                except RuntimeError:
+                    pass
+                set_body(gh, repo, dated["id"], without_pending(body))
             raise
+        # Read again: the macOS build may have been added to the release meanwhile. The post is out,
+        # so a read GitHub did not answer still gets the marker, on the body as it was. The body
+        # read back carries the pending marker, which mark_posted takes out.
+        try:
+            body = release(gh, repo, tag).get("body") or body
+        except RuntimeError as error:
+            done.append(f"::warning::{tag} not read again before marking it posted: {error}")
         set_body(gh, repo, dated["id"], mark_posted(body))
         done.append("posted to Discord")
     return done

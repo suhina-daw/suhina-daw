@@ -33,8 +33,8 @@
 //! VST3 (no input for an instrument), notes and controllers, parameters, editors in a window of
 //! their own or embedded as a child in the engine's window where the engine says (Windows, X11 on
 //! Linux), with state and latency, and test plug-ins (`test:clap`, `test:clap-ports`,
-//! `test:clap-delay`, `test:vst3` (`-mix`, `-gate`), `test:gain`, `test:crash-after:<n>`, `test:hang-after:<n>`,
-//! `test:slow-load:<ms>`, `test:delay-after:<n>:<frames>`, `test:busy:<µs>`, `test:ring`,
+//! `test:clap-delay`, `test:clap-delay-tone`, `test:vst3` (`-mix`, `-gate`, `-late`), `test:gain`, `test:crash-after:<n>`, `test:hang-after:<n>`,
+//! `test:slow-load:<ms>`, `test:delay-after:<n>:<frames>`, `test:changing-latency`, `test:busy:<µs>`, `test:ring`,
 //! `test:await-ring`). A plug-in that reports another latency while it runs is restarted as its format asks and the engine is told
 //! unasked (`latency_changed`). `--scan <file>` and `--scan-worker` describe plug-in files for the
 //! scanner. ARA (ADR 0033): a VST3 instance loaded with a document is bound to a document
@@ -286,8 +286,10 @@ fn describe(file: &str) -> Result<Vec<suhina_plugins::scan::PluginInfo>, String>
         "test:hang" => loop {
             thread::sleep(Duration::from_secs(60));
         },
-        "test:clap" | "test:clap-mix" | "test:clap-delay" | "test:clap-ports" => clap::describe(file),
-        "test:vst3" | "test:vst3-mix" | "test:vst3-gate" => vst3::describe(file),
+        "test:clap" | "test:clap-mix" | "test:clap-delay" | "test:clap-delay-tone" | "test:clap-ports" => {
+            clap::describe(file)
+        }
+        "test:vst3" | "test:vst3-mix" | "test:vst3-gate" | "test:vst3-late" => vst3::describe(file),
         #[cfg(feature = "vst2")]
         "test:vst2" => vst2::host::describe(file),
         #[cfg(debug_assertions)]
@@ -381,11 +383,12 @@ fn start(
         || plugin == "test:clap"
         || plugin == "test:clap-mix"
         || plugin == "test:clap-delay"
+        || plugin == "test:clap-delay-tone"
         || plugin == "test:clap-ports"
     {
         return clap::ClapPlugin::load(plugin, instance, served, sample_rate).map(|p| Box::new(p) as Loaded);
     }
-    if plugin.starts_with("vst3:") || plugin == "test:vst3" || plugin == "test:vst3-mix" || plugin == "test:vst3-gate" {
+    if plugin.starts_with("vst3:") || vst3::is_test(plugin) {
         return vst3::Vst3Plugin::load(plugin, instance, served, sample_rate, ara).map(|p| Box::new(p) as Loaded);
     }
     #[cfg(feature = "vst2")]
@@ -630,6 +633,9 @@ fn run(address: &str) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 for (region, notes, truncated) in loaded.take_ara_notes() {
                     send(&mut writer, &Message::AraNotes { instance: *instance, region, notes, truncated })?;
+                }
+                if loaded.take_ara_changed() {
+                    send(&mut writer, &Message::AraChanged { instance: *instance })?;
                 }
                 if let Some(progress) = loaded.take_ara_analysis() {
                     send(&mut writer, &Message::AraAnalysis { instance: *instance, progress })?;
