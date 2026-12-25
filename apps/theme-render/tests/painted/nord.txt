@@ -49,12 +49,12 @@ quick-add nord 65ac60cf8b99461d
 sample-map nord 6dd909473f578897
 save-dialog nord aef4ccee15191490
 settings nord b1db557edd61cbd5
-settings-agents nord 9a1359a7686df70a
+settings-agents nord 993c435c7504dee8
 settings-appearance nord 0d87ffd659320905
 settings-audio nord baead9de956f8d1b
 settings-browser nord 3ed3c358024f838c
 settings-devices nord e8f029e5afa14d29
-settings-keys nord a6ba6c916f8f2281
+settings-keys nord e199e47716e98c7f
 settings-launcher nord 45c3cf289e37aae7
 settings-menu nord a092034f854aa368
 settings-midi nord 103e29b784200fa2

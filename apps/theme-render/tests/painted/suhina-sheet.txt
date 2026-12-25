@@ -49,12 +49,12 @@ quick-add suhina-sheet 52f4588533353cdd
 sample-map suhina-sheet 8ab201c8cd26ae3e
 save-dialog suhina-sheet 815b8dc6a7bfed9b
 settings suhina-sheet 2413e47bc185ec3b
-settings-agents suhina-sheet 3072800bc17d2cc5
+settings-agents suhina-sheet 4c92403cc95f539b
 settings-appearance suhina-sheet 1f8a6853e1e70558
 settings-audio suhina-sheet c8480533a0b2d594
 settings-browser suhina-sheet 85a165c4d19ebc7f
 settings-devices suhina-sheet af72d249b2c0e34e
-settings-keys suhina-sheet 3fa5077333f58f5f
+settings-keys suhina-sheet f2596462e9d9b339
 settings-launcher suhina-sheet 483e272e233bb55d
 settings-menu suhina-sheet 7c51790f8e28b731
 settings-midi suhina-sheet 10df0659bc909593

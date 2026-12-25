@@ -49,12 +49,12 @@ quick-add suhina-glass 287cb2636857fe9b
 sample-map suhina-glass 82d28a04ba4c66ee
 save-dialog suhina-glass c4ae7aadf5c75e8a
 settings suhina-glass 5afa9344b7bd566f
-settings-agents suhina-glass e73c34257a4bd049
+settings-agents suhina-glass 589c8e34cdadf359
 settings-appearance suhina-glass 0d850a3865fc2806
 settings-audio suhina-glass e237ce1f4a205448
 settings-browser suhina-glass dd3db2d1726a03b6
 settings-devices suhina-glass 2e1fa4190e777611
-settings-keys suhina-glass 6e42a7d15ca5ed8d
+settings-keys suhina-glass 99150fac2299eb8f
 settings-launcher suhina-glass e0038a56210badd4
 settings-menu suhina-glass 856e455702321e67
 settings-midi suhina-glass 3727f44ae035cf55

@@ -3,7 +3,7 @@ description: Audio previews over MCP, sharing permissions and local measurements
 read_when: implementing audio_listen, audio sharing permissions or the MCP audio test
 type: spec
 status: draft
-last_verified: 2026-12-15
+last_verified: 2026-12-25
 covers:
   - crates/automation/tests/audio_transport.rs
   - crates/automation/src/server/listen.rs
