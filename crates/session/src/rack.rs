@@ -845,6 +845,9 @@ pub struct Rack {
     next_carry: u64,
     /// The engine was too busy to take the last graph built for a change here: it is sent again.
     graph_due: bool,
+    /// The last graph update for a change here failed: wait for a graph update to succeed before
+    /// handing over any audio half waiting to play.
+    graph_stale: bool,
     /// The unmatched parameter ids and names of each running plug-in device the last notice
     /// named, so a notice follows each change of the policy and is not given again when only a
     /// lane's mark moved with inserted time.
@@ -891,6 +894,7 @@ impl Default for Rack {
             carries: Vec::new(),
             next_carry: 0,
             graph_due: false,
+            graph_stale: false,
             held_told: Default::default(),
             only: None,
         }
@@ -1740,6 +1744,12 @@ impl Rack {
         self.notices.extend(notices);
     }
 
+    /// A graph with the current project and plug-in maps has been built, by an edit or an
+    /// output opening: waiting audio halves may be handed over again.
+    pub(crate) fn graph_updated(&mut self) {
+        self.graph_stale = false;
+    }
+
     /// How parameter `id` of the plug-in device `key` plays its lane, as its plug-in listed it,
     /// for its reports to be matched with what the lane sent: holding each value until the next
     /// point (a switch, a list of choices), or along the line in steps of a size (#1482); `None`
@@ -1933,7 +1943,6 @@ impl Rack {
         // was last sent: after a change of output or sample rate it is another engine, which may
         // not have it.
         changed |= self.sync_player_maps(project, &devices, player, &mut notices);
-        let mut graph_ready = true;
         if changed || self.graph_due {
             player.set_plugin_info(self.slot_info());
             // A busy engine is sent it again with the next sync. Any other failure would come again
@@ -1941,7 +1950,7 @@ impl Rack {
             let sent = player.update_with_scenes(project, None);
             self.graph_due =
                 matches!(sent, Err(suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy));
-            graph_ready = sent.is_ok();
+            self.graph_stale = sent.is_err();
             if let Err(e) = sent
                 && !self.graph_due
             {
@@ -1950,7 +1959,7 @@ impl Rack {
         }
         // Only once the graph with the current held lanes has gone out: a restarted processor
         // must not reach the old graph that still plays a lane held for it (#1810).
-        if graph_ready {
+        if !self.graph_stale {
             self.send_waiting(player);
         }
         notices

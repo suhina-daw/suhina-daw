@@ -775,6 +775,102 @@ fn a_new_player_is_told_what_the_one_before_it_knew() {
     assert!(!rack.graph_due, "sent once there is room");
 }
 
+/// A failed graph update (not the engine merely being busy) keeps a waiting audio half here
+/// until a graph for the project is built, not sends it into the stale graph on the next sync.
+#[test]
+fn a_failed_graph_update_keeps_a_waiting_audio_half_until_a_graph_is_built() {
+    let mut project = Project::default();
+    let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    let let_go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.steps = Some(Arc::from(vec![2u32]));
+    instance.unsent = Some(Box::new(Half(Arc::clone(&let_go))));
+    rack.instances.insert(key, instance);
+    let (mut player, _renderer) = idle_player();
+    let mut broken = project.clone();
+    broken.transport.tempo_bpm = 0.0;
+    let notices = rack.sync(&broken, &AudioPool::new(), Some(&mut player));
+    assert!(notices.iter().any(|notice| notice.contains("plug-ins:")), "{notices:?}");
+    assert!(rack.graph_stale);
+    assert!(rack.instances[&key].unsent.is_some(), "it waits for a graph that can be built");
+    let notices = rack.sync(&broken, &AudioPool::new(), Some(&mut player));
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(rack.instances[&key].unsent.is_some(), "another sync alone does not release it");
+    rack.graph_updated();
+    rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(rack.instances[&key].unsent.is_none(), "a current graph lets it through");
+    assert!(!was_let_go(&let_go));
+}
+
+/// Changing the output sample rate while suspended rebuilds the parked graph from the carried
+/// maps; imported marks renewed by a suspended edit are refreshed into the player before it
+/// resumes, so the held lane stays held at the new rate (#1810).
+#[test]
+fn a_suspended_edit_resumed_at_another_rate_carries_its_renewed_held_mark() {
+    use suhina_model::{AutomationLane, AutomationPoint, Channel, ChannelId, DeviceKind, Extension};
+
+    let old_lane = AutomationLane {
+        param: "0".into(),
+        points: vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(4.0, 0.0)].into(),
+        enabled: true,
+    };
+    let old_mark = old_lane.fingerprint();
+    let mut new_lane = old_lane.clone();
+    new_lane.points[1].beat = 8.0;
+    let new_mark = new_lane.fingerprint();
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1 });
+    device.automation = vec![new_lane];
+    device.extensions.0.push(Extension {
+        format: "als".into(),
+        key: "ParameterIds".into(),
+        data: format!("0\tVolume\t{new_mark:016x}\n").into_bytes(),
+    });
+    let mut project = Project::default();
+    let mut channel = Channel::new(ChannelId(1), "C");
+    channel.devices.push(device);
+    project.channels.push(channel);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.imported = vec![(0, "Volume".into(), Some(old_mark))];
+    instance.imported_from = Some(format!("0\tVolume\t{old_mark:016x}\n").into_bytes());
+    session.plugins.instances.insert(key, instance);
+    let mut suspended =
+        Player::prepare(session.project(), &AudioPool::new(), &suhina_engine::DeviceAssets::default(), 44_100).unwrap();
+    let mut old_held = suhina_engine::PluginHeld::new();
+    old_held.insert(key, Arc::from(vec![(0u32, Some(old_mark))]));
+    suspended.set_plugin_held(old_held);
+    session.sync.suspended = Some(suspended);
+
+    struct Keep(Option<Box<suhina_engine::Renderer>>);
+    impl crate::OutputHandle for Keep {
+        fn exchange_renderer(
+            &mut self,
+            _next: Box<suhina_engine::Renderer>,
+        ) -> Result<Box<suhina_engine::Renderer>, String> {
+            self.0.take().ok_or_else(|| "already replaced".into())
+        }
+        fn close(self: Box<Self>) -> Option<(u32, Plugins)> {
+            None
+        }
+    }
+    let mut idle_renderer =
+        suhina_engine::Renderer::stopped(&Project::default(), &AudioPool::new(), 48_000, crate::devices()).unwrap();
+    let controller = idle_renderer.controller();
+    let retired =
+        suhina_engine::Renderer::stopped(&Project::default(), &AudioPool::new(), 44_100, crate::devices()).unwrap();
+    let mut idle = Player::new(controller, Some(Box::new(Keep(Some(Box::new(retired))))));
+    session.resume_output(&mut idle, 0.0).unwrap();
+    let held = session.player().unwrap().plugin_held();
+    assert_eq!(&held[&key][..], [(0, Some(new_mark))]);
+}
+
 /// A project saved by an import without a limit on a plug-in's lanes, whose parameters have no
 /// marks: up to the limit each lane is checked by itself, past it they all wait (#1810).
 #[test]
