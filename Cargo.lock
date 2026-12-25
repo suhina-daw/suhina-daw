@@ -1091,6 +1091,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "claxon"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bfbf56724aa9eca8afa4fcfadeb479e722935bb2a0900c2d37e0cc477af0688"
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2710,6 +2716,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df"
 dependencies = [
  "unicode-width",
+]
+
+[[package]]
+name = "getrandom"
+version = "0.2.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "wasi",
 ]
 
 [[package]]
@@ -6335,6 +6352,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "suhina-device-cello"
+version = "0.0.1"
+dependencies = [
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+ "suhina-ipc",
+ "suhina-strings-core",
+ "suhina-strings-fft",
+]
+
+[[package]]
 name = "suhina-device-compressor"
 version = "0.0.1"
 dependencies = [
@@ -6358,6 +6387,18 @@ version = "0.0.1"
 dependencies = [
  "suhina-device-api",
  "suhina-dsp",
+]
+
+[[package]]
+name = "suhina-device-double-bass"
+version = "0.0.1"
+dependencies = [
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+ "suhina-ipc",
+ "suhina-strings-core",
+ "suhina-strings-fft",
 ]
 
 [[package]]
@@ -6448,9 +6489,11 @@ dependencies = [
  "serde_json",
  "suhina-device-api",
  "suhina-device-auto-pan",
+ "suhina-device-cello",
  "suhina-device-compressor",
  "suhina-device-delay",
  "suhina-device-dj-eq",
+ "suhina-device-double-bass",
  "suhina-device-eq",
  "suhina-device-fm-synth",
  "suhina-device-instrument",
@@ -6467,6 +6510,8 @@ dependencies = [
  "suhina-device-subtractive",
  "suhina-device-utility",
  "suhina-device-vinyl-distortion",
+ "suhina-device-viola",
+ "suhina-device-violin",
  "suhina-dsp",
  "suhina-model",
 ]
@@ -6534,6 +6579,30 @@ version = "0.0.1"
 dependencies = [
  "suhina-device-api",
  "suhina-dsp",
+]
+
+[[package]]
+name = "suhina-device-viola"
+version = "0.0.1"
+dependencies = [
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+ "suhina-ipc",
+ "suhina-strings-core",
+ "suhina-strings-fft",
+]
+
+[[package]]
+name = "suhina-device-violin"
+version = "0.0.1"
+dependencies = [
+ "suhina-device-api",
+ "suhina-device-sdk",
+ "suhina-dsp",
+ "suhina-ipc",
+ "suhina-strings-core",
+ "suhina-strings-fft",
 ]
 
 [[package]]
@@ -6804,6 +6873,24 @@ version = "0.0.1"
 dependencies = [
  "hound",
  "rustfft",
+]
+
+[[package]]
+name = "suhina-strings-core"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "suhina-dsp",
+ "suhina-ipc",
+]
+
+[[package]]
+name = "suhina-strings-fft"
+version = "0.0.1"
+dependencies = [
+ "suhina-strings-core",
+ "synth",
 ]
 
 [[package]]
@@ -7116,6 +7203,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.7",
+]
+
+[[package]]
+name = "synth"
+version = "1.0.0"
+dependencies = [
+ "claxon",
+ "getrandom 0.2.17",
+ "realfft",
+ "rustfft",
 ]
 
 [[package]]

@@ -43,6 +43,7 @@
 //! files on every system (`sweep`, ADR 0006 › The boundary). One of the two crates allowed
 //! `unsafe`. Linked into the engine's process through `plugins`.
 
+pub mod denormals;
 mod doorbell;
 mod events;
 mod keyboard;

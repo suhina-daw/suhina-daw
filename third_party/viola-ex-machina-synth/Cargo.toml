@@ -1,0 +1,12 @@
+# Modified by Suhina contributors on 2026-12-25: added license metadata.
+[package]
+name = "synth"
+version = "1.0.0"
+edition = "2021"
+license = "LGPL-2.1-or-later"
+
+[dependencies]
+getrandom = "0.2.15"
+claxon = "0.4.3"
+rustfft = "6.4.1"
+realfft = "3.5.0"

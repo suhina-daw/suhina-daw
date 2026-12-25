@@ -1,0 +1,17 @@
+[package]
+name = "suhina-device-double-bass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+suhina-device-api.workspace = true
+suhina-device-sdk.workspace = true
+suhina-dsp.workspace = true
+suhina-strings-core.workspace = true
+suhina-strings-fft.workspace = true
+suhina-ipc.workspace = true
+
+[lints]
+workspace = true

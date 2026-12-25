@@ -196,10 +196,12 @@ jobs:
       # third_party/ is vendored unchanged; its README links artwork that was left out on purpose.
       # The generated files are rewritten on main after the merge, so a link they still hold to a
       # document a pull request deletes is mended there; the pull request may not edit them.
+      # works-now fragments are folded into ROADMAP.md as written; docs.py validates their links
+      # from the repository root, but lychee would resolve them beside the fragment file.
       - name: Links between repository files resolve
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
-          args: --offline --no-progress --exclude-path third_party --exclude-path docs/INDEX.md --exclude-path docs/commands.md "**/*.md"
+          args: --offline --no-progress --exclude-path third_party --exclude-path docs/INDEX.md --exclude-path docs/commands.md --exclude-path docs/works-now "**/*.md"
           fail: true
 
   fmt:
@@ -252,6 +254,10 @@ jobs:
       # out tests/fixtures, which the model_runtime and top-level wavenet tests read.
       - name: Vendored nam-rs (fast tanh, state copy, block kernel)
         run: cargo test --manifest-path third_party/nam-rs/Cargo.toml --lib -- fast_math wavenet::gating wavenet::layer wavenet::conv wavenet::array wavenet::head wavenet::film lstm
+      # third_party/viola-ex-machina-synth is outside the workspace too; these cover Suhina's
+      # changes to it (deterministic streams, safe conversions, reset, filter, reverb, resampler).
+      - name: Vendored FFT bowed-string engine
+        run: cargo test --manifest-path third_party/viola-ex-machina-synth/Cargo.toml
       - name: ASIO driver initialization and lifecycle contracts
         if: runner.os == 'Windows'
         env:

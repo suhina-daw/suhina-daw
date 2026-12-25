@@ -335,8 +335,23 @@ fn search_finds_built_in_devices_by_category() {
     let settings = temp("devices");
     let mut p = projects(&settings);
     let instruments = run(&mut p, "library.search", json!({ "category": "instruments" })).unwrap();
-    assert_eq!(names(&instruments), ["Sampler", "Drum Kit", "FM Synth", "Subtractive", "Instrument (experimental)"]);
-    assert_eq!(instruments["items"][0]["item"], "device:sampler");
+    assert_eq!(
+        names(&instruments),
+        [
+            "Cello",
+            "Viola",
+            "Violin",
+            "Sampler",
+            "Drum Kit",
+            "FM Synth",
+            "Double Bass",
+            "Subtractive",
+            "Instrument (experimental)"
+        ]
+    );
+    assert_eq!(instruments["items"][0]["item"], "device:cello");
+    assert_eq!(instruments["items"][1]["item"], "device:viola");
+    assert_eq!(instruments["items"][2]["item"], "device:violin");
     let kits = run(&mut p, "library.search", json!({ "text": "Drum Kit" })).unwrap();
     assert!(kits["items"].as_array().unwrap().iter().any(|item| item["item"] == "device:drum-kit"), "{kits}");
     let info = run(&mut p, "library.info", json!({ "item": "device:drum-kit" })).unwrap();
