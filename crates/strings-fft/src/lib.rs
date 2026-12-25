@@ -3,16 +3,12 @@
 
 //! Experimental adapter for the vendored FFT-based bowed-string synth.
 //!
-//! This crate is the A/B evaluation spike: it wraps the `synth` library in
-//! `third_party/viola-ex-machina-synth` (Viola Ex Machina by Peter Eastman, LGPL-2.1-or-later)
-//! behind a small engine-style API so Suhina can compare it with `strings-core` before deciding
-//! whether to switch. It is wired into the Violin, Viola, Cello and Double Bass devices
-//! behind each device's Engine parameter (Spectral is the default for now, Waveguide selects
-//! the physical core).
+//! It wraps the `synth` library in `third_party/viola-ex-machina-synth` (Viola Ex Machina by
+//! Peter Eastman, LGPL-2.1-or-later) for the Violin, Viola, Cello and Double Bass devices,
+//! which currently use this engine directly.
 //!
 //! The upstream engine is not audio-thread safe: its `Director` polls an `mpsc` channel,
-//! allocates and resizes buffers in `generate`, and seeds its random stream from the OS. Keep
-//! this crate to offline rendering and evaluation until those are addressed.
+//! allocates and resizes buffers in `generate`, and seeds its random stream from the OS.
 
 use std::fmt;
 use std::sync::mpsc;
@@ -121,6 +117,15 @@ impl FftStringsEngine {
         if !(1..=MAX_INSTRUMENTS).contains(&instrument_count) {
             return Err(FftEngineError::InvalidInstrumentCount(instrument_count));
         }
+        Ok(Self::assemble(instrument, instrument_count, sample_rate))
+    }
+
+    /// Creates a single-instrument engine at the native 48 kHz synth rate.
+    pub fn new_at_default_rate(instrument: FftInstrument) -> Self {
+        Self::assemble(instrument, 1, SYNTH_SAMPLE_RATE_HZ)
+    }
+
+    fn assemble(instrument: FftInstrument, instrument_count: usize, sample_rate: f64) -> Self {
         let (sender, receiver) = mpsc::channel();
         let director = synth::director::Director::new(instrument.upstream(), instrument_count, receiver);
         let mut engine = Self {
@@ -146,7 +151,7 @@ impl FftStringsEngine {
         engine.set_harmonics(false);
         engine.set_mute(false);
         engine.set_polyphonic(false);
-        Ok(engine)
+        engine
     }
 
     /// Host sample rate in hertz.

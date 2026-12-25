@@ -436,8 +436,6 @@ fn build_panel(parameters: &[Parameter]) -> Result<DeviceUi, suhina_device_sdk::
         tooltip: "Drag horizontally for frequency, vertically for width".into(),
         bounds: [0., 74., 166., 80.],
         visible_when: None,
-        disabled_when: None,
-        disabled_tooltip: String::new(),
         gesture: UiGesture::Position,
         x: Some(UiBinding::new("cutoff").logarithmic(true)),
         y: Some(UiBinding::new("width")),

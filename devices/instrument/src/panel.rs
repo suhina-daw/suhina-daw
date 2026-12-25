@@ -65,8 +65,6 @@ impl Canvas {
                     b: f32::from(page).into(),
                 }))
             }),
-            disabled_when: None,
-            disabled_tooltip: String::new(),
         });
     }
 

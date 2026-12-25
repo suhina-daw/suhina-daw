@@ -79,8 +79,6 @@ pub fn build() -> Result<DeviceGraph, Box<dyn std::error::Error>> {
     canvas.controls.push(CustomControl {
         widget: None,
         visible_when: None,
-        disabled_when: None,
-        disabled_tooltip: String::new(),
         id: "orbit".into(),
         name: "Frequency and stereo position".into(),
         tooltip: "X: logarithmic cutoff. Y: stereo balance. Arrow keys adjust each axis.".into(),
@@ -109,8 +107,6 @@ pub fn build() -> Result<DeviceGraph, Box<dyn std::error::Error>> {
     canvas.controls.push(CustomControl {
         widget: None,
         visible_when: None,
-        disabled_when: None,
-        disabled_tooltip: String::new(),
         id: "output".into(),
         name: "Output level".into(),
         tooltip: "Drag vertically or press Up/Down. Double click restores unity.".into(),

@@ -802,8 +802,6 @@ fn expanded_device() -> Device {
     big.controls.push(CustomControl {
         widget: None,
         visible_when: None,
-        disabled_when: None,
-        disabled_tooltip: String::new(),
         id: "power".into(),
         name: "Big power switch".into(),
         tooltip: String::new(),

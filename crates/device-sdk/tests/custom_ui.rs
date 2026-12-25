@@ -92,8 +92,6 @@ fn test_ui_graph() -> Result<DeviceGraph, Box<dyn std::error::Error>> {
             tooltip: String::new(),
             bounds: [0.0, 0.0, 100.0, 24.0],
             visible_when: None,
-            disabled_when: None,
-            disabled_tooltip: String::new(),
             gesture: UiGesture::Position,
             x: Some(UiBinding::new("level")),
             y: Some(UiBinding::new("balance")),

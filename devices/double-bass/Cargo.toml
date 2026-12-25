@@ -12,8 +12,6 @@ suhina-dsp.workspace = true
 suhina-strings-core.workspace = true
 suhina-strings-fft.workspace = true
 suhina-ipc.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

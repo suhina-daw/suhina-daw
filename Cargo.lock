@@ -6456,8 +6456,6 @@ dependencies = [
 name = "suhina-device-cello"
 version = "0.0.1"
 dependencies = [
- "serde",
- "serde_json",
  "suhina-device-api",
  "suhina-device-sdk",
  "suhina-dsp",
@@ -6496,8 +6494,6 @@ dependencies = [
 name = "suhina-device-double-bass"
 version = "0.0.1"
 dependencies = [
- "serde",
- "serde_json",
  "suhina-device-api",
  "suhina-device-sdk",
  "suhina-dsp",
@@ -6690,8 +6686,6 @@ dependencies = [
 name = "suhina-device-viola"
 version = "0.0.1"
 dependencies = [
- "serde",
- "serde_json",
  "suhina-device-api",
  "suhina-device-sdk",
  "suhina-dsp",

@@ -20,10 +20,10 @@ Suhina's GPL-3.0-or-later under LGPL-2.1 § 3 and AGENTS.md rule 10.
 
 ## Intended use and known gaps
 
-`suhina-strings-fft` is an experimental spike branch. The upstream engine is not yet suitable for
-Suhina's audio callback: `Director` polls an `mpsc` channel and allocates/resizes buffers inside
-`generate`, and its `Random::new` seeds from the OS, so renders are not deterministic. These are
-evaluation findings, not changes to this vendored copy.
+`suhina-strings-fft` is used by the Suhina Violin, Viola, Cello and Double Bass devices. The
+upstream engine is not yet suitable for Suhina's audio callback: `Director` polls an `mpsc`
+channel and allocates/resizes buffers inside `generate`, and its `Random::new` seeds from the
+OS, so renders are not deterministic. These are known limitations of this vendored copy.
 
 ## Updating
 
