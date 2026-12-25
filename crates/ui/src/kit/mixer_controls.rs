@@ -361,20 +361,21 @@ pub struct SendRow<'a> {
 /// send in a tall mixer strip and in the list under a track. `el` is the `send`, whose background
 /// (its `:hover` too) a theme sets.
 pub fn send_row(painter: &egui::Painter, rect: Rect, el: &super::element::Entered, row: &SendRow<'_>) {
-    const RADIUS: f32 = 3.0;
     let fill = el.background();
     let ink = theme::text_on(fill);
-    el.paint_with(painter, rect, super::element::Native { radius: RADIUS, fill });
+    // As round as the sheet has a send; its level and its edge follow the same corners.
+    let native = super::element::Native { radius: (rect.height() * 0.25).min(5.0), fill };
+    let radius = el.paint_with(painter, rect, native).radius;
     if row.position > 0.0 {
         let to = rect.left() + rect.width() * row.position.min(1.0);
         let level = painter.with_clip_rect(painter.clip_rect().intersect(rect.with_max_x(to)));
-        level.rect_filled(rect, RADIUS, motion::mix(fill, row.color, 0.45));
+        level.rect_filled(rect, radius, motion::mix(fill, row.color, 0.45));
         let end = to.clamp(rect.left() + 1.0, rect.right() - 1.0);
         // Fainter where it runs under the level's number.
         let line = if end > rect.right() - 42.0 { motion::mix(fill, row.color, 0.62) } else { row.color };
         painter.vline(end, rect.shrink(1.0).y_range(), egui::Stroke::new(2.0, line));
     }
-    painter.rect_stroke(rect, RADIUS, theme::hairline(motion::mix(fill, ink, 0.14)), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, radius, theme::hairline(motion::mix(fill, ink, 0.14)), egui::StrokeKind::Inside);
     let inside = rect.shrink2(Vec2::new(6.0, 0.0));
     let (mut label, value) = inside.split_left_right_at_x(inside.right() - 34.0);
     if row.pre_fader {

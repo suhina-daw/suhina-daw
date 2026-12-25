@@ -421,3 +421,110 @@ fn a_send_is_dragged_in_the_panel_and_inline() {
         assert!(level(&harness) > before, "panel {panel}: {before} to {}", level(&harness));
     }
 }
+
+/// Devices picked together in a strip and dragged by one of them all go to the other track, in one
+/// undo step, and in their order.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn the_devices_picked_in_a_strip_are_dragged_together() {
+    let mut session = Session::new(demo_project());
+    for id in ["eq", "delay", "utility"] {
+        session.execute("device.add", &json!({ "track": "Bass", "id": id })).unwrap();
+    }
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    let mut settings = app.settings().clone();
+    settings.view.arrangement_mixer_height = 440;
+    app.set_settings(&egui::Context::default(), settings);
+    let mut harness = mixer(app);
+    let chain = |h: &Harness<'static, App>, name: &str| {
+        let p = h.state().session().unwrap().project();
+        let track = p.tracks.iter().find(|t| t.name == name).unwrap().id;
+        p.channel_of_track(track).unwrap().devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>()
+    };
+    let (bass, keys) = (chain(&harness, "Bass"), chain(&harness, "Keys"));
+    let device = |h: &Harness<'static, App>, at: usize| {
+        let name = &bass[bass.len() - 3 + at];
+        // The list in the strip, above the detail area.
+        h.query_all_by_label(&format!("Show {name} on Bass")).next().unwrap().rect().center()
+    };
+    let (first, last) = (device(&harness, 0), device(&harness, 2));
+    click_at(&mut harness, first, Modifiers::NONE);
+    click_at(&mut harness, last, Modifiers::COMMAND);
+    let to = strip(&harness, "Keys").unwrap().center();
+    harness.hover_at(first);
+    harness.run_steps(2);
+    harness.drag_at(first);
+    harness.run_steps(2);
+    for part in [0.3, 0.7, 1.0] {
+        harness.hover_at(first + (to - first) * part);
+        harness.run_steps(2);
+    }
+    harness.drop_at(to);
+    harness.run_steps(6);
+    let count = bass.len();
+    let picked = [bass[count - 3].clone(), bass[count - 1].clone()];
+    assert_eq!(chain(&harness, "Keys"), [keys.clone(), picked.to_vec()].concat());
+    assert_eq!(chain(&harness, "Bass").len(), count - 2);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run_steps(6);
+    assert_eq!((chain(&harness, "Bass"), chain(&harness, "Keys")), (bass.clone(), keys), "one undo step");
+}
+
+/// Beside the knob of a tall strip's pan is the strip: a click there selects the track, and one on
+/// the knob does not.
+#[test]
+fn a_click_beside_the_pans_knob_selects_the_track() {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.arrangement_mixer_height = 440;
+    app.set_settings(&egui::Context::default(), settings);
+    let mut harness = mixer(app);
+    click_strip(&mut harness, "Drums", Modifiers::NONE);
+    let pan = harness.query_all_by_label("Bass pan").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    let pan = pan.unwrap().rect();
+    let strip = strip(&harness, "Bass").unwrap();
+    assert!(pan.width() < strip.width() * 0.6, "{pan:?} in {strip:?}");
+    click_at(&mut harness, pan.center(), Modifiers::NONE);
+    assert_eq!(selected(&harness), ["Drums"], "the knob leaves the selection");
+    click_at(&mut harness, egui::pos2(pan.left() - 8.0, pan.center().y), Modifiers::NONE);
+    assert_eq!(selected(&harness), ["Bass"]);
+}
+
+/// A return's strip is as wide as a track's, in both views, until the settings make it narrower.
+#[test]
+fn returns_are_as_wide_as_tracks_unless_set_narrower() {
+    let mut harness = mixer(demo_app());
+    let widths = |h: &Harness<'static, App>| ["Bass", "A Reverb"].map(|name| strip(h, name).unwrap().width());
+    for view in ["Arrangement view", "Launcher view"] {
+        harness.get_by_label(view).click();
+        harness.run();
+        let [track, fx] = widths(&harness);
+        assert!((track - fx).abs() < 0.5, "{view}: {track} and {fx}");
+    }
+    let ctx = harness.ctx.clone();
+    let mut settings = harness.state().settings().clone();
+    settings.view.return_width = 84;
+    harness.state_mut().set_settings(&ctx, settings);
+    harness.run();
+    let [track, fx] = widths(&harness);
+    assert!((fx - 84.0).abs() < 0.5 && track > 100.0, "{track} and {fx}");
+}
+
+/// Many returns in the Launcher view, where they stay in sight, give way to the tracks.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn many_returns_leave_the_tracks_half_the_launcher() {
+    let mut session = Session::new(demo_project());
+    for index in 0..6 {
+        session.execute("return.add", &json!({ "name": format!("FX {index}") })).unwrap();
+    }
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    let harness = window(app);
+    let width = |name: &str| strip(&harness, name).unwrap().width();
+    assert!((width("A Reverb") - 84.0).abs() < 0.5, "{}", width("A Reverb"));
+    assert!(width("Drums") > 100.0);
+}

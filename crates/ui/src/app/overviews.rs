@@ -71,15 +71,33 @@ pub(super) enum Part {
 
 impl App {
     /// The items at the right end of a status bar `width` wide.
-    pub(super) fn overview_items(&self, width: f32) -> Vec<(Part, Item)> {
+    pub(super) fn overview_items(&self, ui: &Ui, width: f32) -> Vec<(Part, Item)> {
         let item = |name, width| Item::named("bar-item", name).width(width);
         let mut items = Vec::new();
         if width >= PICTURES_AT {
             items.push((Part::Clip, item("status-clip", ARROW + CLIP)));
-            items.push((Part::Devices, item("status-devices", ARROW + NAME + GAP + CHAIN)));
+            items.push((Part::Devices, item("status-devices", ARROW + self.overview_name_width(ui) + CHAIN)));
         }
         items.push((Part::Mixer, item("status-mixer", MIXER + OPTIONS)));
         items
+    }
+
+    /// The name of the track whose devices are pictured.
+    fn overview_name(&self) -> String {
+        match (self.overview_track(), self.session()) {
+            (Some(TrackId::MAIN), _) => "Main".to_owned(),
+            (Some(track), Some(session)) => session.project().shown_track_name(track),
+            _ => String::new(),
+        }
+    }
+
+    /// The room that name takes, with a gap on both its sides: its own width, up to [`NAME`].
+    fn overview_name_width(&self, ui: &Ui) -> f32 {
+        let name = self.overview_name();
+        if name.is_empty() {
+            return GAP / 2.0;
+        }
+        widgets::text_width(ui, &name, theme::ui_font(theme::TEXT_SMALL)).ceil().min(NAME) + 2.0 * GAP
     }
 
     /// Draws `part` in `rect`, its item's whole box.
@@ -269,12 +287,7 @@ impl App {
         self.overview_arrow(ui, painter, arrow, Showing::Devices);
         let (name, picture) = rest.split_left_right_at_x(rest.right() - CHAIN);
         let track = self.overview_track();
-        let session = self.session();
-        let words = match (track, session) {
-            (Some(TrackId::MAIN), _) => "Main".to_owned(),
-            (Some(track), Some(session)) => session.project().shown_track_name(track),
-            _ => String::new(),
-        };
+        let words = self.overview_name();
         let font = theme::ui_font(theme::TEXT_SMALL);
         let name = name.shrink2(Vec2::new(GAP, 0.0));
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &words, font, ink);

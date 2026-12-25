@@ -14,6 +14,9 @@ pub fn tenths(db: f64) -> i16 {
     if db.is_finite() { (db.clamp(-160.0, 100.0) * 10.0).round() as i16 } else { -1600 }
 }
 
+/// The narrowest and the widest a return may be set to, in points.
+pub const RETURN_WIDTHS: (u16, u16) = (crate::kit::theme::RETURN_COLUMN as u16, crate::kit::theme::TRACK_COLUMN as u16);
+
 /// The least and the most the default volume may be, in dB.
 pub const VOLUME_DEFAULT_RANGE: (f64, f64) = (-24.0, 6.0);
 
@@ -263,6 +266,9 @@ pub struct ViewSettings {
     pub volume_default: i16,
     /// The metronome's level, as it was left, in tenths of a dB.
     pub metronome_level: i16,
+    /// How wide the returns are in the Launcher and the mixers, in points; the most is as wide as
+    /// the tracks.
+    pub return_width: u16,
     /// The Launcher view shows its mixer under the slots.
     pub launcher_mixer: bool,
     /// Both views' strips show their Inserts and their Sends, where they are tall enough.
@@ -432,6 +438,7 @@ impl Default for ViewSettings {
             strip_fader: 0,
             volume_default: 0,
             metronome_level: -60,
+            return_width: RETURN_WIDTHS.1,
             launcher_mixer: true,
             mixer_inserts: true,
             mixer_sends: true,
@@ -553,6 +560,7 @@ track_header_color_strength = {}
 arrangement_sends = {}
 default_volume = {:.1}
 metronome_level = {:.1}
+return_width = {}
 launcher_mixer = {}
 mixer_inserts = {}
 mixer_sends = {}
@@ -566,6 +574,7 @@ mixer_sends = {}
                 if self.send_panel { "panel" } else { "inline" },
                 f64::from(self.volume_default) / 10.0,
                 f64::from(self.metronome_level) / 10.0,
+                self.return_width,
                 if self.launcher_mixer { "shown" } else { "hidden" },
                 if self.mixer_inserts { "on" } else { "off" },
                 if self.mixer_sends { "on" } else { "off" },
@@ -707,6 +716,10 @@ selection_custom_color = {}
             }
             ("session_mixer_height", height) => match height.parse::<u32>() {
                 Ok(height) => self.mixer_height = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
+                Err(_) => return false,
+            },
+            ("return_width", width) => match width.parse::<u16>() {
+                Ok(width) => self.return_width = width.clamp(RETURN_WIDTHS.0, RETURN_WIDTHS.1),
                 Err(_) => return false,
             },
             ("launcher_mixer", "shown" | "hidden") => self.launcher_mixer = value == "shown",

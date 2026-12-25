@@ -26,7 +26,8 @@ than 920 px the two pictures are left out, so the messages keep their room.
 
 ## The devices and their picture
 
-- An arrow button does the same for the selected track's devices, whose track is named beside it.
+- An arrow button does the same for the selected track's devices, whose track is named beside it, the
+  picture right after the name.
 - The picture is the track's device chain as the detail area draws it, made small: every panel with
   its knobs, curves and displays in the theme's own look, the whole chain in the picture however
   long it is. It is there with the detail area closed too. It is drawn again when the project, the

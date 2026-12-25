@@ -146,3 +146,18 @@ fn the_mixers_menu_leaves_out_the_strips_sections() {
     harness.run();
     assert!(harness.state().settings().view.mixer_sends && sends(&harness));
 }
+
+/// The room before the devices' picture is the track's name's own, whatever its length.
+#[test]
+fn the_picture_stands_right_after_the_tracks_name() {
+    let mut harness = arrangement_app();
+    let mut lefts = Vec::new();
+    for track in ["Track Bass", "Track A Reverb"] {
+        harness.get_by_label(track).click();
+        harness.run();
+        let arrow = harness.get_by_label_contains("the device view").rect();
+        let picture = harness.get_by_label("Device chain overview").rect();
+        lefts.push(picture.left() - arrow.right());
+    }
+    assert!(lefts[0] > 15.0 && lefts[1] > lefts[0] + 8.0 && lefts[1] < 70.0, "{lefts:?}");
+}

@@ -118,6 +118,8 @@ pub struct SessionViewState {
     /// The strips leave out their Inserts, their Sends (the mixer's menu in the status bar).
     pub hide_inserts: bool,
     pub hide_sends: bool,
+    /// How wide the returns' columns and strips are, in points ([`column_width`]).
+    pub return_width: f32,
     /// The Launcher view shows no mixer: its slots have the room.
     pub mixer_hidden: bool,
     /// The mixer's height from before the I/O button grew it ([`toggle_io`]), to go back to when
@@ -367,12 +369,18 @@ pub(crate) enum Control {
 /// The gap between the last track and the first bus.
 pub(super) const BUS_GAP: f32 = 8.0;
 
-pub(super) fn column_width(column: &Column) -> f32 {
+/// How wide `column` is: a track's as the theme has it, and a return's as a track's, unless the
+/// theme gives returns a width of their own or the settings a narrower one (`returns`, in points;
+/// [`theme::TRACK_COLUMN`] and up is as the tracks).
+pub(super) fn column_width(column: &Column, returns: f32) -> f32 {
     let geometry = crate::kit::skin::current().session;
-    if column.kind == ColumnKind::Return {
-        geometry.return_width.map_or(theme::RETURN_COLUMN, f32::from)
+    let track = geometry.track_width.map_or(theme::TRACK_COLUMN, f32::from);
+    if column.kind != ColumnKind::Return {
+        track
+    } else if returns < theme::TRACK_COLUMN {
+        returns.clamp(theme::RETURN_COLUMN, theme::TRACK_COLUMN).min(track)
     } else {
-        geometry.track_width.map_or(theme::TRACK_COLUMN, f32::from)
+        geometry.return_width.map_or(track, f32::from)
     }
 }
 
@@ -461,9 +469,17 @@ pub fn show(
     let scenes_x = (area.right()
         - crate::kit::skin::current().session.scene_width.map_or(theme::SCENE_COLUMN, f32::from))
     .max(area.left());
-    // Return tracks sit against the scene column; regular tracks fill the space left of them.
-    let returns_width: f32 =
-        grid.columns.iter().filter(|c| c.kind == ColumnKind::Return).map(|c| column_width(c) + 1.0).sum();
+    // Return tracks sit against the scene column; regular tracks fill the space left of them. Many
+    // returns are narrower than set, down to the narrowest, so they leave the tracks half the view.
+    let returns = grid.columns.iter().filter(|c| c.kind == ColumnKind::Return).count().max(1) as f32;
+    let share = ((scenes_x - area.left()) / 2.0 / returns - 1.0).floor();
+    state.return_width = state.return_width.min(share.max(theme::RETURN_COLUMN));
+    let returns_width: f32 = grid
+        .columns
+        .iter()
+        .filter(|c| c.kind == ColumnKind::Return)
+        .map(|c| column_width(c, state.return_width) + 1.0)
+        .sum();
     let returns_x = (scenes_x - returns_width).max(area.left());
     let tracks_clip = Rect::from_min_max(area.min, Pos2::new(returns_x - 1.0, area.bottom()));
     let returns_clip = Rect::from_min_max(Pos2::new(returns_x, area.top()), Pos2::new(scenes_x - 1.0, area.bottom()));
@@ -480,7 +496,7 @@ pub fn show(
         .columns
         .iter()
         .filter(|c| c.kind != ColumnKind::Return && !hidden.contains(&c.track))
-        .map(|c| gap_before(c) + column_width(c) + 1.0)
+        .map(|c| gap_before(c) + column_width(c, state.return_width) + 1.0)
         .sum();
     let content_height = (grid.scenes.len() as f32 + 1.0) * slot_pitch() + rows_top + rows_bottom;
     let fields = std::mem::take(&mut state.value_areas);
@@ -519,7 +535,7 @@ pub fn show(
     if let Some(track) = state.reveal.take() {
         let mut left = 0.0;
         for column in grid.columns.iter().filter(|c| c.kind != ColumnKind::Return && !hidden.contains(&c.track)) {
-            let width = column_width(column) + 1.0;
+            let width = column_width(column, state.return_width) + 1.0;
             left += gap_before(column);
             if column.track == track {
                 if left < state.scroll.x {
@@ -579,7 +595,7 @@ pub fn show(
         state.clear_slots();
     }
     for (index, column) in grid.columns.iter().enumerate() {
-        let width = column_width(column);
+        let width = column_width(column, state.return_width);
         let (x, clip) = if column.kind == ColumnKind::Return {
             (&mut return_x, returns_clip)
         } else {

@@ -831,7 +831,7 @@ impl App {
         }
         // The clip's and the devices' pictures and the mixer's button, in the window's corner.
         let first = items.len();
-        let overviews = if grid.is_some() { self.overview_items(bar.width()) } else { Vec::new() };
+        let overviews = if grid.is_some() { self.overview_items(ui, bar.width()) } else { Vec::new() };
         let (parts, places): (Vec<_>, Vec<_>) = overviews.into_iter().unzip();
         items.extend(places);
         let Some(laid) = row::row(&Bar::of(style_class, bar.size()), &items) else { return };

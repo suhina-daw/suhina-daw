@@ -65,8 +65,9 @@ struct Place {
 }
 
 /// Every strip but Main's, left to right: tracks with their groups, a gap, the buses, the returns.
-/// `hidden` are the tracks folded away in a group. Returns the row's whole width too.
-fn places(grid: &TrackGrid, hidden: &std::collections::BTreeSet<TrackId>) -> (Vec<Place>, f32) {
+/// `hidden` are the tracks folded away in a group. The returns are
+/// `returns` points wide ([`session_view::column_width`]). Returns the row's whole width too.
+fn places(grid: &TrackGrid, hidden: &std::collections::BTreeSet<TrackId>, returns: f32) -> (Vec<Place>, f32) {
     let mut left = 0.0;
     let mut before: Option<ColumnKind> = None;
     let mut places = Vec::new();
@@ -83,7 +84,7 @@ fn places(grid: &TrackGrid, hidden: &std::collections::BTreeSet<TrackId>) -> (Ve
         if order(c) > 0 && before.is_some_and(|kind| !matches!(kind, ColumnKind::Bus | ColumnKind::Return)) {
             left += BUS_GAP;
         }
-        let width = session_view::column_width(c);
+        let width = session_view::column_width(c, returns);
         places.push(Place { column, left, width });
         left += width + 1.0;
         before = Some(c.kind);
@@ -131,7 +132,7 @@ pub fn show(ui: &mut Ui, grid: &TrackGrid, state: &mut SessionViewState, actions
 
     let tracks = TrackContext::new(grid, session_view::track_places(grid), state.tracks_copied);
     let hidden = nesting::hidden(&tracks.places, &state.folded);
-    let (places, width) = places(grid, &hidden);
+    let (places, width) = places(grid, &hidden, state.return_width);
     scroll(ui, row, (&places, width), grid, state);
     painter.hline(area.x_range(), header.top() - 0.5, theme::hairline(band_line));
 

@@ -55,7 +55,7 @@
   --art-7b9b85: color-mix(in oklab, color-mix(in oklab, var(--tint), white 50%), black 12%);
 }
 meter { meter-intensity: 90; }
-session { header-height: 24px; return-width: 80px; scene-width: 84px; slot-height: 22px; track-width: 88px; }
+session { header-height: 24px; scene-width: 84px; slot-height: 22px; track-width: 88px; }
 
 /* Copyright (C) 2026 The Suhina contributors
  * SPDX-License-Identifier: GPL-3.0-or-later

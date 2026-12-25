@@ -1987,7 +1987,14 @@ fn pan_row(
 ) {
     let style = crate::kit::element::PAN.id("mixer-pan").enter();
     let track = column.track;
-    let knob_rect = row;
+    // A tall strip's pan is a knob with room beside it: only the knob is the pan's, and the rest of
+    // the row the strip's own, whose click selects the track.
+    let knob = crate::kit::style_class::knob_preference(&style, state.knobs || row.height() >= TALL_PAN);
+    let knob_rect = if knob && row.height() >= TALL_PAN {
+        Rect::from_center_size(row.center(), Vec2::splat(row.height().min(row.width())))
+    } else {
+        row
+    };
     state.value_areas.push(knob_rect);
     let pan_response = widgets::value_area(
         ui,
@@ -2018,7 +2025,7 @@ fn pan_row(
     };
     // A tall strip has the room for a knob: it is one there unless the theme says `field`.
     let color = egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2);
-    if crate::kit::style_class::knob_preference(&style, state.knobs || row.height() >= TALL_PAN) {
+    if knob {
         let size = row.height().min(row.width());
         let center = row.center();
         widgets::knob(

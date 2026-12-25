@@ -34,6 +34,7 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         strip_fader: 90,
         volume_default: -65,
         metronome_level: -125,
+        return_width: 90,
         launcher_mixer: false,
         mixer_inserts: false,
         mixer_sends: false,

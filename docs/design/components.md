@@ -160,7 +160,7 @@ space, the mixer at the bottom.
 
 | Part | Spec |
 |---|---|
-| Track column | 116 px; return column 84 px; scene ("Main") column 96 px |
+| Track column | 116 px; return column the same, or down to 84 px (Settings › Launcher and mixer › Return track width); scene ("Main") column 96 px |
 | Column separator | 1 px `border.strong` through header, grid and mixer |
 | Row separator | 1 px `border` between scene rows, continued through returns and scenes |
 | Track header | 20 px, filled with the track color (55 % of it over `control.background` when off); name 11 px in the text color that reads on it (Color palette); a selected track's header has a 1.5 px inset outline in that same color. A click selects the track, a drag moves it, a right-click opens its menu; the strip's color band opens the palette |
@@ -359,7 +359,7 @@ The strips of [Mixer strip](#mixer-strip-session) in a panel between the timelin
 |---|---|
 | Panel | Strips with the Launcher column headers below: 166 px by default, from 46 px up to all but 160 px of the view, with the strip's height steps; `#panel-mixer` |
 | Splitter | 6 px above the panel, as the detail area's; a double-click gives 166 px |
-| Strips | Tracks, groups and buses 116 px, returns 84 px, as the Launcher's columns; a bus has a group's parts without the fold arrow |
+| Strips | 116 px, returns too unless the settings make them narrower, as the Launcher's columns; a bus has a group's parts without the fold arrow |
 | Main | At the right edge, fixed while the others scroll, 1 px `border.strong` at its left |
 | Gaps | 8 px before the buses and before Main |
 | Too low a window | The panel is drawn lower, to 46 px, then not at all; the timeline keeps 160 px |

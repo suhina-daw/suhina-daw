@@ -2091,6 +2091,7 @@ fn show_lanes(
             button.intersect(fixed),
             TrackId::MAIN,
             "Main",
+            fill,
             &mut state.automation,
             &timeline.automation,
         );

@@ -2172,13 +2172,16 @@ fn color(rgb: Rgb) -> Color32 {
     Color32::from_rgb(rgb.0, rgb.1, rgb.2)
 }
 
-/// The small envelope button in a track header that shows and hides its lanes.
+/// The small envelope button in a track header that shows and hides its lanes. `under` is the
+/// header's own fill, which the icon stands on where the button has none.
+#[allow(clippy::too_many_arguments)]
 pub fn header_button(
     ui: &Ui,
     painter: &egui::Painter,
     rect: Rect,
     track: TrackId,
     name: &str,
+    under: Color32,
     state: &mut LanesState,
     params: &Params,
 ) {
@@ -2199,6 +2202,13 @@ pub fn header_button(
     );
     let (fill, ink) = toggle.at(lit);
     widgets::toggle_face(painter, rect, &el, &response, fill, toggle.image(lit));
+    // A header may be of any color, so an icon with no box of its own takes its ink from it.
+    let ink = if fill.a() < 128 {
+        let hover = widgets::hover(ui, &response);
+        crate::kit::motion::mix(under, crate::kit::theme::text_on(under), 0.75 + 0.25 * hover)
+    } else {
+        ink
+    };
     if crate::kit::skin::paint_as(
         &el,
         painter,

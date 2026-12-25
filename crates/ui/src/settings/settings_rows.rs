@@ -954,6 +954,14 @@ pub(crate) static ROWS: &[Entry] = &[
         |cx, r| cx.volume_default(r),
     ),
     row(
+        Page::Session,
+        "Mixer",
+        "Return track width",
+        "How wide the return tracks are in the Launcher and the mixer, up to the width of the other tracks",
+        &["return_width"],
+        |cx, r| cx.return_width(r),
+    ),
+    row(
         Page::ClipEditor,
         "Audio editor",
         "Audio editor waveform color",

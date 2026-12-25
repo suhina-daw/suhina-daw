@@ -46,7 +46,7 @@
   --window-background: var(--ground);
 }
 meter { meter-segments: 32; meter-style: segmented; }
-session { header-height: 24px; return-width: 80px; scene-width: 84px; slot-height: 24px; track-width: 92px; }
+session { header-height: 24px; scene-width: 84px; slot-height: 24px; track-width: 92px; }
 
 /* Copyright (C) 2026 The Suhina contributors
  * SPDX-License-Identifier: GPL-3.0-or-later

@@ -108,6 +108,7 @@ impl App {
         self.view.mixer_height = settings.mixer_height as f32;
         self.view.strip_fader = settings.strip_fader as f32;
         self.view.show_io = settings.mixer_io;
+        self.view.return_width = f32::from(settings.return_width);
         self.view.hide_inserts = !settings.mixer_inserts;
         self.view.hide_sends = !settings.mixer_sends;
         self.view.mixer_hidden = !settings.launcher_mixer;

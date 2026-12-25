@@ -120,8 +120,14 @@ fn mark(
     if response.has_focus() {
         painter.rect_stroke(rect, 3.0, theme::hairline(el.accent()), egui::StrokeKind::Inside);
     }
-    let quiet = if count == 0 { 0.35 } else { 0.62 };
-    let ink = if open { accent } else { motion::mix(fill, ink, quiet + (1.0 - quiet) * hover) };
+    let quiet = if count == 0 { 0.55 } else { 0.75 };
+    // Open, in the accent where it reads on the header, whatever color that has.
+    let accent_reads = theme::contrast(accent, motion::mix(fill, accent, face)) >= 3.0;
+    let ink = if open {
+        if accent_reads { accent } else { ink }
+    } else {
+        motion::mix(fill, ink, quiet + (1.0 - quiet) * hover)
+    };
     // The arrow: up and out of the track, or down and into a return.
     let center = Pos2::new(rect.left() + 9.0, rect.center().y);
     let (from, to) = (center + Vec2::new(-3.0, 3.0), center + Vec2::new(3.0, -3.0));

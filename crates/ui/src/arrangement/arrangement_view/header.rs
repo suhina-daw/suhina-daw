@@ -510,6 +510,7 @@ pub(super) fn track_header(
             lanes_button,
             lane.track,
             &lane.name,
+            header_fill,
             &mut state.automation,
             &timeline.automation,
         );

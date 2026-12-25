@@ -439,6 +439,13 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   last scene (the slots stay in view), and always at least to its default height, so a project
   with many scenes still gets the whole strip while its slots scroll. The height is kept in
   Settings (`session_mixer_height`) and is the same for every project.
+- **Width.** Returns are as wide as the tracks. Settings › Launcher and mixer › **Return track
+  width** (`return_width`) makes them narrower, down to 84 points, in both views. In the Launcher,
+  where they stay in view at the right, many returns are narrower by themselves, down to 84 points,
+  so they take no more than half the view from the tracks.
+- **Selecting.** A click on a strip where it has no control selects its track. Beside the pan's
+  knob in a tall strip is such a place: the knob alone is the pan's, and turning it leaves the
+  selection as it is.
 - **Always shown**, at every height: the track on button (showing the track number, or the
   return's letter, lit while the track is on; a muted track's has a red edge and a crossed-out
   speaker, unless a solo makes the track heard), solo, cue, arm (on tracks that play notes or audio), and a volume control. At
@@ -474,7 +481,8 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   wheel scrolls it when it holds more than fits. A click selects the track and shows its devices
   in the detail area, opening the detail area if it was hidden; the clicked row stays lit.
   A row dragged up or down its own list moves the device there (`device.move`), a line showing
-  where it goes; dragged onto another track it moves there, with Ctrl it is copied, and that track
+  where it goes; dragged onto another track it moves there, with Ctrl it is copied (one of several
+  picked takes them all along, in their order, `device.moveMany`), and that track
   is selected with its chain shown, so the editor opened next is the moved or copied device's.
   Main's list behaves the same: its wheel, clicks, double-clicks and drags act on the main
   channel's devices (`track: "main"`), and Delete removes the picked ones (#683, #690).

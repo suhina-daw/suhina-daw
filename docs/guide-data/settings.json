@@ -2353,6 +2353,22 @@
       "workInProgress": false
     },
     {
+      "id": "Session/Mixer/return_width",
+      "page": "Session",
+      "section": "Mixer",
+      "name": "Return track width",
+      "note": "Set how wide the return tracks are.",
+      "keys": [
+        "return_width"
+      ],
+      "sourceFingerprint": "c51c56d6a3932c7366afd087468fc970c3438a6c8f8a5b319e2e10d00fe63398",
+      "helpStatus": "reviewed",
+      "description": "A slider from 84 px up to As tracks, the default. It sets the width of the returns' columns in the Launcher and of their strips in both views' mixers. Buses, groups and tracks keep their width, and so does Main.\n\nIn the Launcher the returns stay in view at the right, so many of them become narrower by themselves and leave the tracks at least half the view where they can.\n\nA theme may give returns a width of its own; it is used while the slider is at As tracks.",
+      "options": [],
+      "whenToChange": "Make returns narrower when you have many of them and want more tracks in view.",
+      "workInProgress": false
+    },
+    {
       "id": "ClipEditor/Audio editor/audio_editor_waveform_color",
       "page": "ClipEditor",
       "section": "Audio editor",
