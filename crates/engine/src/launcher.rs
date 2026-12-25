@@ -1063,7 +1063,7 @@ impl ClipLauncher {
                 continue;
             }
             new.overrides_since = old.overrides_since;
-            new.held = old.held.and_then(&map).filter(|&slot| new.slots.get(slot).is_some());
+            new.held = old.held.and_then(map).filter(|&slot| new.slots.get(slot).is_some());
             new.pending = old.pending.and_then(|p| match p.action {
                 Queued::Launch(slot) => map(slot)
                     .filter(|&slot| new.slots.get(slot).is_some_and(|s| s.clip.is_some()))
@@ -2031,7 +2031,7 @@ impl Renderer {
                 meter: note.meter,
                 scale: note.scale,
                 arranged: false,
-                curve: (!note.curve.is_empty()).then(|| crate::chain::mpe::NoteCurve {
+                curve: (!note.curve.is_empty()).then_some(crate::chain::mpe::NoteCurve {
                     source,
                     range: note.curve,
                     timing: if on_map {

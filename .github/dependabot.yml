@@ -28,7 +28,7 @@ updates:
       cargo-major:
         update-types: [major]
   - package-ecosystem: github-actions
-    directory: /
+    directories: [/, /.github/actions/rust]
     schedule:
       interval: weekly
       day: monday
