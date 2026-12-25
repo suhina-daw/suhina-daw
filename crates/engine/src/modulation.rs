@@ -571,10 +571,12 @@ impl Modulation {
                     source.begin_span(piece_beat, span_context.playing);
                     let stopped_settings = source.lfo.settings();
                     let stopped_output = if stopped_settings.hold {
-                        source.visual_held.unwrap_or_else(|| stopped_settings.output_at(source.visual_cycles, 1.0))
+                        *source.visual_held.get_or_insert_with(|| stopped_settings.output_at(source.visual_cycles, 1.0))
                     } else {
+                        source.visual_held = None;
                         stopped_settings.output_at(source.visual_cycles, 1.0)
                     };
+                    let mut target_playing_tail = false;
                     for mapping_index in 0..mappings.len() {
                         let Some(mapping) = mappings.get_mut(mapping_index) else { continue };
                         if mapping.source != source_index {
@@ -595,6 +597,7 @@ impl Modulation {
                             mapping.expected_beat = None;
                             continue;
                         }
+                        target_playing_tail |= !span_context.playing;
                         let target_tempo = target_context.tempo_or_default();
                         let target_beat = if target_context.beat.is_finite() { target_context.beat } else { 0.0 };
                         let frames_per_beat = 60.0 * sample_rate / target_tempo;
@@ -658,7 +661,11 @@ impl Modulation {
                             let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };
                             source.visual_cycles += piece_frames as f64 / sample_rate * rate;
                         }
-                        source.lfo.advance(source_tempo, span_context.beat, false, piece_frames, sample_rate);
+                        if target_playing_tail {
+                            source.lfo.advance_playing_clock(piece_frames, sample_rate);
+                        } else {
+                            source.lfo.advance(source_tempo, span_context.beat, false, piece_frames, sample_rate);
+                        }
                     }
                     local += piece_frames;
                 }

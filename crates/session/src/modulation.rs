@@ -189,37 +189,27 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
         (source_path.clone(), source.id, target_path, target.id, plugin_target)
     };
     let mut param = requested_param;
-    let mut plugin_base = None;
-    if let Some((key, id, name)) = plugin_target {
+    let plugin_info = if let Some((key, id, name)) = plugin_target {
         param = id.to_string();
-        let list = session.plugin_params_for(key)?;
-        let spec = list
-            .iter()
-            .find(|p| p.id == id)
-            .ok_or_else(|| format!("{name} has no parameter {id}; device.pluginParams lists them"))?;
-        if !plugin_param_modulatable(spec) {
-            return Err(format!(
-                "{name}'s {id} is not a knob, slider or number control; only numeric parameters can be mapped"
-            )
-            .into());
-        }
-        // The fresh listing can carry the value an automation lane or modulation is currently
-        // playing; keep the stable listed base the rack merged from the plug-in's first list.
-        let base = session.plugins.param_base(key, id).unwrap_or(spec.value);
-        plugin_base = Some((id, base));
-    }
+        Some((key, id, name))
+    } else {
+        None
+    };
     if !source_id.is_some() {
         return Err("the LFO has no device id yet".into());
     }
     if !target_id.is_some() {
         return Err("the target device has no device id yet".into());
     }
-    // One source per parameter: mapping the parameter again moves it here. One target per slot.
-    let same_param = |m: &ModulationMapping| {
-        m.target == target_id
-            && (m.param == param
-                || (plugin_base.is_some() && plugin_param_id(&m.param).ok() == plugin_param_id(&param).ok()))
+    // Validate the slot and the project limit before looking up a hosted plug-in's listing, so a
+    // rejected request never probes or starts a frozen track's plug-in.
+    let is_plugin = plugin_info.is_some();
+    let same_plugin_id = |a: &str, b: &str| {
+        is_plugin && plugin_param_id(a).ok().is_some() && plugin_param_id(a).ok() == plugin_param_id(b).ok()
     };
+    // One source per parameter: mapping the parameter again moves it here. One target per slot.
+    let same_param =
+        |m: &ModulationMapping| m.target == target_id && (m.param == param || same_plugin_id(&m.param, &param));
     // Leaving the slot out keeps a parameter already on this LFO in its slot; otherwise it takes
     // the first free one, so remapping never needs a ninth slot to stay where it is.
     let slot = match requested_slot {
@@ -238,6 +228,34 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
         already_mapped || session.project.modulations.iter().any(|m| m.source == source_id && m.slot == slot);
     if !replaces && session.project.modulations.len() >= MAX_MODULATIONS {
         return Err(format!("a project keeps at most {MAX_MODULATIONS} modulation mappings").into());
+    }
+    let mut plugin_base = None;
+    if let Some((key, id, name)) = plugin_info.clone() {
+        let list = session.plugin_params_for(key)?;
+        let spec = list
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("{name} has no parameter {id}; device.pluginParams lists them"))?;
+        if !plugin_param_modulatable(spec) {
+            return Err(format!(
+                "{name}'s {id} is not a knob, slider or number control; only numeric parameters can be mapped"
+            )
+            .into());
+        }
+        // The fresh listing can carry the value an automation lane or modulation is currently
+        // playing; keep the stable listed base the rack merged from the plug-in's first list.
+        let base = session.plugins.param_base(key, id).unwrap_or(spec.value);
+        plugin_base = Some((id, base));
+    }
+    let replaced: Vec<ModulationMapping> = session
+        .project
+        .modulations
+        .iter()
+        .filter(|m| same_param(m) || (m.source == source_id && m.slot == slot))
+        .cloned()
+        .collect();
+    for mapping in &replaced {
+        crate::devices::remember_mapping_echo(session, track, mapping);
     }
     if let Some((id, value)) = plugin_base
         && value.is_finite()

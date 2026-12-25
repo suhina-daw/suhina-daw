@@ -534,3 +534,25 @@ fn setting_a_mapping_range_through_the_session_player_updates_the_live_engine() 
     let second = monitor.modulation_value(suhina_model::TrackId(1), target, index).expect("live value");
     assert!((second - 0.7).abs() < 1e-4, "the live range change moves the effective value: {second}");
 }
+
+/// A rejected slot is reported before a frozen track's plug-in is probed or listed.
+#[test]
+fn mapping_refuses_a_bad_slot_before_probing_a_frozen_plugin() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+    let mut project = suhina_model::Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    channel.devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    project.assign_ids().unwrap();
+    let mut session = Session::new(project);
+    let error = run(&mut session, "lfo.map", json!({ "track": 1, "device": 1, "slot": 9, "target": 0, "param": "7" }))
+        .expect_err("slot 9 is invalid");
+    assert!(error.contains("slot must be from 1 to 8"), "{error}");
+    assert!(session.project().modulations.is_empty());
+}

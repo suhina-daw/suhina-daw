@@ -2124,6 +2124,17 @@
             "name": "Glue",
             "params": [],
             "state": null
+          },
+          {
+            "enabled": true,
+            "id": 29,
+            "kind": {
+              "id": "lfo",
+              "type": "builtin"
+            },
+            "name": "LFO",
+            "params": [],
+            "state": null
           }
         ],
         "id": 2,
@@ -2394,7 +2405,17 @@
         }
       ]
     },
-    "next_id": 29,
+    "modulations": [
+      {
+        "max": 0.9,
+        "min": 0.1,
+        "param": "volume",
+        "slot": 1,
+        "source": 29,
+        "target": 18
+      }
+    ],
+    "next_id": 30,
     "tracks": [
       {
         "audio": true,

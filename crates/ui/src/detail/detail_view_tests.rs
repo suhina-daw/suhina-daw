@@ -3268,7 +3268,7 @@ fn a_toggle_parameter_s_tick_box_is_in_the_middle_of_its_cell() {
     let mut value = 1.0;
     let mut hit = None;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        hit = Some(parameter_widget(ui, &parameter, cell, None, None, &mut value).rect);
+        hit = Some(parameter_widget(ui, &parameter, cell, None, None, false, &mut value).rect);
     });
     output.textures_delta.clear();
     // The mark: the 11-point square drawn for it.
@@ -4247,26 +4247,37 @@ fn a_mapped_generated_parameter_shows_a_live_readout_beside_its_base() {
         );
         output.textures_delta.clear();
         let mut texts = Vec::new();
-        fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+        let mut rects = Vec::new();
+        fn collect(shape: &egui::Shape, texts: &mut Vec<String>, rects: &mut Vec<(String, egui::Rect)>) {
             match shape {
-                egui::Shape::Text(text) => texts.push(text.galley.job.text.clone()),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts)),
+                egui::Shape::Text(text) => {
+                    texts.push(text.galley.job.text.clone());
+                    rects.push((text.galley.job.text.clone(), egui::Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts, rects)),
                 _ => {}
             }
         }
         for shape in &output.shapes {
-            collect(&shape.shape, &mut texts);
+            collect(&shape.shape, &mut texts, &mut rects);
         }
-        texts
+        (texts, rects)
     };
-    let first = render(-3.0);
-    let second = render(-1.5);
+    let (first, _) = render(-3.0);
+    let (second, rects) = render(-1.5);
     assert!(first.iter().any(|t| t.contains("-6")), "base value stays: {first:?}");
     assert!(first.iter().any(|t| t.contains("live -3")), "live readout appears: {first:?}");
     assert!(second.iter().any(|t| t.contains("live -1.5")), "live readout moves: {second:?}");
     let base =
         |texts: &[String]| -> Vec<String> { texts.iter().filter(|t| !t.starts_with("live ")).cloned().collect() };
     assert_eq!(base(&first), base(&second), "the live readout does not rewrite base text");
+    let live = rects.iter().find(|(text, _)| text.starts_with("live ")).map(|(_, rect)| *rect).expect("live text rect");
+    let base_value =
+        rects.iter().find(|(text, _)| text.contains("-6")).map(|(_, rect)| *rect).expect("base value rect");
+    assert!(
+        !live.intersects(base_value),
+        "the live readout gets its own line instead of covering the base value: live {live:?}, base {base_value:?}"
+    );
 }
 
 /// Clicking a mapped parameter in a generated list opens its mapping menu; Delete unmaps it.
@@ -4786,7 +4797,30 @@ fn a_plain_click_on_a_mapped_vertical_slider_opens_the_menu_without_writing_the_
     let detail = build(&project, Some(TrackId(1)), None);
     let mut harness = panel_harness_tall(detail.clone(), 400.0);
     harness.run();
-    harness.get_by_label("Gain mapped by LFO").click();
+    let at = harness.get_by_label("Gain mapped by LFO").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    // A real click is separate press and release frames; the press frame must not commit a
+    // device.setParam action before the release opens the mapping menu.
+    harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    harness.step();
+    assert!(
+        !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "gain"),
+        "the press frame alone writes nothing: {:?}",
+        harness.state()
+    );
+    harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    harness.step();
     harness.run();
     assert!(harness.query_by_label("Unmap Gain from LFO slot 1").is_some(), "the click opens the mapping menu");
     assert!(

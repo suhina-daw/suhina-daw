@@ -461,7 +461,33 @@ impl Lfo {
         self.sync_offset = if beat.is_finite() { -beat } else { 0.0 };
         self.cycles = self.settings.phase;
         self.phase = self.cycles.rem_euclid(1.0);
-        self.held = false;
+        self.held = self.settings.hold;
+    }
+
+    /// Advances the playing clock (fade-in elapsed time and free-running phase) without
+    /// evaluating a synced beat, for a stopped source whose delayed target still hears its
+    /// playing tail. Hold keeps the fade and free phase frozen, as in [`Lfo::advance`]. Never
+    /// allocates.
+    pub fn advance_playing_clock(&mut self, frames: usize, sample_rate: f64) {
+        if frames == 0 {
+            return;
+        }
+        if self.settings.hold {
+            if !self.was_playing {
+                self.elapsed = 0.0;
+            }
+            self.was_playing = true;
+            return;
+        }
+        let sample_rate = usable_sample_rate(sample_rate);
+        let started = !self.was_playing;
+        let elapsed0 = if started { 0.0 } else { self.elapsed };
+        self.elapsed = (elapsed0 + frames as f64 / sample_rate).min(1.0e9);
+        if !self.settings.synced {
+            let cycles = self.free_cycles + self.settings.rate_hz / sample_rate * frames as f64;
+            self.free_cycles = if cycles.is_finite() { cycles.rem_euclid(1.0e12) } else { 0.0 };
+        }
+        self.was_playing = true;
     }
 
     /// The sample at `frame` of the block starting at (`tempo`, `beat`), before [`Self::advance`]

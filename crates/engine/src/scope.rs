@@ -1,12 +1,14 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The LFO scope rings the device panels read (`docs/spec/lfo.md` › The panel): a lock-free,
-//! fixed-size history buffer per watched device, carried by the meter monitor. The audio thread
-//! appends the LFO device's control-tick output samples; the UI claims a row while a panel is
-//! drawn and reads the ring without locking. Nothing here allocates, locks or waits after the
-//! monitor is built; past samples never change when a live parameter changes, only the samples
-//! appended after it.
+//! The LFO scope rings the device panels read (`docs/spec/lfo.md` › The panel): a fixed-size
+//! history buffer per watched device, carried by the meter monitor. The UI claims a row while a
+//! panel is drawn and reads the ring lock-free. The audio thread appends the LFO device's
+//! control-tick output samples with a bounded CAS try-lock against an owner reset: it never waits
+//! or blocks, and drops that block's scope samples if a reset holds the short lock, while the UI
+//! waits for the fixed-size append to finish before wiping the new owner's ring. Nothing here
+//! allocates or waits on the audio thread after the monitor is built; past samples never change
+//! when a live parameter changes, only the samples appended after it.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 
@@ -120,7 +122,8 @@ pub(crate) struct Watched {
 }
 
 /// The scrolling LFO scope rings. Allocated once with the meter monitor off the audio thread;
-/// afterward every access is an atomic load or store.
+/// afterward every access is an atomic load or store, with the audio append acquiring only a
+/// non-blocking try-lock.
 #[derive(Debug)]
 pub struct ScopeMonitor {
     watches: Box<[Watch]>,

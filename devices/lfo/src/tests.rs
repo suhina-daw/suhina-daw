@@ -50,6 +50,17 @@ fn readouts_track_cycles_rate_elapsed_and_playing() {
     assert_eq!(stopped[READOUT_PLAYING], 0.0);
 }
 
+/// Resetting a synced LFO restores its default readout rate (120 BPM) instead of keeping the
+/// tempo of the block it last processed.
+#[test]
+fn reset_restores_the_default_tempo_for_synced_rate_readouts() {
+    let mut synced = device(&[(param::SYNC, 1.0), (param::TIME, DEFAULT_LFO_TIME as f64)]);
+    synced.process(&ProcessContext { tempo: 240.0, beat: 0.0, playing: true }, &mut [0.0; 2]);
+    assert_eq!(synced.readouts().expect("readouts")[READOUT_RATE], 4.0);
+    synced.reset();
+    assert_eq!(synced.readouts().expect("readouts")[READOUT_RATE], 2.0);
+}
+
 #[test]
 fn audio_passes_through_unchanged() {
     let input = test_signal(4_096);

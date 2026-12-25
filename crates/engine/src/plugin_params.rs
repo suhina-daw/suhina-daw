@@ -609,9 +609,14 @@ impl SlotParams {
                         let span_end = span.offset.saturating_add(span.frames);
                         let mut delta = m.start_delta;
                         let mut change_index = 0usize;
+                        let mut start_changed = false;
                         while let Some(&(frame, value)) = m.changes.get(change_index) {
-                            if frame <= span.offset {
+                            if frame < span.offset {
                                 delta = value;
+                                change_index += 1;
+                            } else if frame == span.offset {
+                                delta = value;
+                                start_changed = true;
                                 change_index += 1;
                             } else {
                                 break;
@@ -623,10 +628,10 @@ impl SlotParams {
                         let send_start = starts || fresh;
                         let mut next_change =
                             m.changes.get(change_index).copied().filter(|&(frame, _)| frame < span_end);
-                        let has_change = next_change.is_some();
+                        let has_change = start_changed || next_change.is_some();
                         if fresh || starts || boundary_end.is_some() || has_change {
                             let mut last_emitted = f64::NAN;
-                            let start_needed = send_start || next_change.is_some_and(|(frame, _)| frame == span.offset);
+                            let start_needed = send_start || start_changed;
                             if start_needed {
                                 let kind = if starts { Slot::Start } else { Slot::Extra };
                                 push(ParamEvent { frame: span.offset, id: m.id, value: effective }, kind);

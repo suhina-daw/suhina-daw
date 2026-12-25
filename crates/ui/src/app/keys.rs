@@ -88,6 +88,9 @@ impl App {
             || self.group_removal.is_some()
             || self.unfreeze.is_some()
             || self.folder_drop.is_some()
+            || self.folder_move.is_some()
+            || self.open_prompt.is_some()
+            || self.zip_prompt.is_some()
             || self.name_clash.is_some()
             || self.missing.open
             || self.audio_reset_shown

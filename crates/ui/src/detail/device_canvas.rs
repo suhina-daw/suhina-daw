@@ -2832,7 +2832,11 @@ fn modulation_arc(
     bounds: Rect,
     values: &Values,
 ) -> Option<super::lfo_modulation::KnobArc> {
-    if !matches!(control.widget, Some(Widget::Knob { .. } | Widget::Dial { .. })) {
+    let knob_like = matches!(control.widget, Some(Widget::Knob { .. } | Widget::Dial { .. }))
+        || (control.widget.is_none()
+            && control.gesture == UiGesture::Drag
+            && super::lfo_modulation::canvas_control_mappable(control));
+    if !knob_like {
         return None;
     }
     let (origin, scale) = control_frame(control, bounds);
@@ -3830,6 +3834,7 @@ pub(crate) fn show(
                     value,
                     preview,
                     None,
+                    0,
                     palette.accent,
                     palette.border,
                 );
@@ -3840,6 +3845,7 @@ pub(crate) fn show(
                     &parameter.unit,
                     palette.accent,
                     crate::kit::style_class::surface_or(palette.panel_background),
+                    0,
                 );
                 if let Some(marker) = super::lfo_modulation::map_marker(ui.ctx(), track, at, mapping) {
                     super::lfo_modulation::paint_map_mode_marker(
@@ -4237,7 +4243,7 @@ pub(crate) fn show(
         follow_macros(ui, &painter, bounds, &bound, (track, at), Some(&response), &mut control_actions, 0);
         // Both axes are one undo gesture, including a single click or a keyboard step.
         actions.extend(control_actions);
-        for &(parameter, mapping) in &mapped_targets {
+        for (row, &(parameter, mapping)) in mapped_targets.iter().enumerate() {
             let palette = colors();
             let base =
                 mapped_values.iter().find(|(id, _)| *id == parameter.id).map_or(parameter.value, |&(_, value)| value);
@@ -4255,6 +4261,7 @@ pub(crate) fn show(
                 base,
                 preview,
                 arc,
+                row,
                 palette.accent,
                 palette.border,
             );
@@ -4265,6 +4272,7 @@ pub(crate) fn show(
                 &parameter.unit,
                 palette.accent,
                 crate::kit::style_class::surface_or(palette.panel_background),
+                row,
             );
             if let Some(marker) = super::lfo_modulation::map_marker(ui.ctx(), track, at, mapping) {
                 super::lfo_modulation::paint_map_mode_marker(

@@ -239,6 +239,8 @@ impl Session {
         self.project.assign_ids()?;
         // A macro mapping whose device was removed or left its group goes with it.
         self.project.drop_lost_mappings();
+        // Any modulation mapping an edit or pruning removed may still have host echoes in flight.
+        crate::devices::remember_removed_modulations(self, before);
         if prepared.spec.id.starts_with("device.") || prepared.spec.id == "pad.loadSample" {
             crate::devices::name_new_devices(&self.project, params, before, &mut value);
         }

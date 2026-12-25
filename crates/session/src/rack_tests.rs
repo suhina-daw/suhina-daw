@@ -1140,6 +1140,150 @@ fn mapping_a_plugin_parameter_on_a_frozen_track_records_its_base() {
     assert_eq!(stored, Some(0.25), "the stable listed base was recorded");
 }
 
+/// A resting frozen-track plug-in's cached listing survives a rack sync (the resting device is
+/// filtered out of the engine device list) and still answers mapping/list requests without a host.
+#[test]
+fn resting_listings_survive_a_rack_sync() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let cached = CachedListing {
+        listed: Arc::from([listed]),
+        param_info: Arc::from([suhina_engine::PluginParamInfo {
+            id: 7,
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            value: 0.25,
+        }]),
+    };
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    rack.resting_listings.insert(key, cached);
+    rack.rest(vec![suhina_model::TrackId(1)], vec![]);
+    let (mut player, _renderer) = idle_player();
+    rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    let params = rack.params(key).expect("the resting listing stays cached across sync");
+    assert_eq!(params[0].id, 7);
+    assert_eq!(rack.param_base(key, 7), Some(0.25));
+}
+
+/// With no cached listing after a project reopen, params_for_project starts a background probe and
+/// returns immediately instead of waiting on the host; an `only` restriction is respected, and a
+/// completed probe's cached answer serves later requests.
+#[test]
+fn a_frozen_track_listing_probe_runs_in_the_background() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let env = || {
+        let plugin = suhina_plugins::scan::PluginInfo {
+            path: PathBuf::from("/Verb.vst3"),
+            id: "ABC".into(),
+            name: "Verb".into(),
+            vendor: String::new(),
+            version: String::new(),
+            features: Vec::new(),
+            replaces: Vec::new(),
+            ara: false,
+        };
+        let mut catalog = Catalog::default();
+        catalog.insert(PathBuf::from("/Verb.vst3"), vec![plugin]);
+        Arc::new(PluginEnv::new(catalog, PathBuf::from("no-such-host")))
+    };
+    let mut rack = Rack::default();
+    rack.set_env(env());
+    rack.sample_rate = 44_100;
+    let error = rack.params_for_project(&project, key).expect_err("the first request asks for a retry");
+    assert!(error.message.contains("listing its parameters in the background"), "{}", error.message);
+    assert!(rack.probing.contains(&key), "a probe is under way");
+    drop(rack);
+    // A rack limited to another device does not probe this one.
+    let mut restricted = Rack::default();
+    restricted.set_env(env());
+    restricted.sample_rate = 44_100;
+    restricted.only(Some(key.wrapping_add(1)));
+    let error = restricted.params_for_project(&project, key).expect_err("not running");
+    assert!(!error.message.contains("background"), "{}", error.message);
+    assert!(restricted.probing.is_empty());
+    // A completed probe caches its listing and serves it on the next request.
+    let mut completed = Rack::default();
+    completed.set_env(env());
+    completed.sample_rate = 44_100;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    completed
+        .probe_sender
+        .send(ProbedListing {
+            key,
+            result: Ok(CachedListing {
+                listed: Arc::from([listed]),
+                param_info: Arc::from([suhina_engine::PluginParamInfo {
+                    id: 7,
+                    min: 0.0,
+                    max: 1.0,
+                    default: 0.5,
+                    value: 0.25,
+                }]),
+            }),
+        })
+        .unwrap();
+    let mut notices = Vec::new();
+    completed.receive_probes(&mut notices);
+    assert!(notices.is_empty());
+    let params = completed.params_for_project(&project, key).expect("the cached listing answers");
+    assert_eq!(params[0].id, 7);
+}
+
 /// A parameter map sent to the engine stays pending while its graph update fails as busy, and
 /// follows once an update succeeds.
 #[test]

@@ -4368,6 +4368,7 @@ impl App {
         // theme moves them). Each region draws in its rectangle and takes input only there; a
         // region the grid gives none is not drawn.
         self.missing.sync(&mut self.projects, self.revision);
+        let prompt_was_open = self.open_prompt.is_some() || self.zip_prompt.is_some();
         let prompting = self.open_prompt.is_some() || self.zip_prompt.is_some();
         let missing_bar = !prompting && self.missing.bar_shows();
         // A newer build is offered in a bar over an open project; the start panel has its own
@@ -4553,6 +4554,7 @@ impl App {
             crate::detail::lfo_modulation::set_project(ui.ctx(), self.projects.active().map(|project| project.0));
             let modal_open = self.dialog_holds_actions()
                 || audio_reset_was_shown
+                || prompt_was_open
                 || self.settings_open
                 || self.sample_map.view.large
                 || detail_view::configured(ui.ctx()).is_some();

@@ -3462,10 +3462,10 @@ fn draw_display(ui: &mut egui::Ui, panel: &mut Panel<'_>, display: Rect, lane: f
             ui.ctx().data_mut(|d| d.remove::<Pos2>(box_id));
             let adding = adds_to_selection(ui);
             let mut group = if adding { panel.state.group } else { 0 };
-            let scale = value(panel.parameters, "scale");
+            let live_scale = parameter_value(panel.parameters, "scale", true);
             let mut first = None;
-            for (slot, band) in panel.bands.iter().enumerate().filter(|(_, b)| b.in_use) {
-                if area.contains(dot_position(band, scale, display, plot, panel.state.db_range)) {
+            for (slot, band) in shown_bands.iter().enumerate().filter(|(_, b)| b.in_use) {
+                if area.contains(dot_position(band, live_scale, display, plot, panel.state.db_range)) {
                     group |= 1 << slot;
                     first = first.or(Some(slot));
                 }
@@ -4846,7 +4846,7 @@ fn draw_dots(
             && let Some(anchor) = panel.state.selected
         {
             if once(ui, panel.address.ids.with(("once-group", slot))) {
-                panel.state.group = range_between(&panel.bands, anchor, slot);
+                panel.state.group = range_between(shown_bands, anchor, slot);
             }
             panel.state.selected = Some(slot);
         } else if response.clicked() && adding {

@@ -494,9 +494,23 @@ pub(crate) fn paint_delta_bar(
     accent: Color32,
     border: Color32,
 ) {
+    paint_delta_bar_row(painter, rect, base, effective, clamped, accent, border, 0.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_delta_bar_row(
+    painter: &egui::Painter,
+    rect: Rect,
+    base: Option<f32>,
+    effective: f32,
+    clamped: u8,
+    accent: Color32,
+    border: Color32,
+    offset: f32,
+) {
     let rect = Rect::from_min_max(
-        Pos2::new(rect.left() + 1.0, rect.bottom() - 5.0),
-        Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
+        Pos2::new(rect.left() + 1.0, rect.bottom() - 5.0 - offset),
+        Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0 - offset),
     );
     if rect.width() <= 2.0 {
         return;
@@ -568,6 +582,7 @@ pub(crate) fn paint_modulation_indicator(
     base: f64,
     modulation: Option<ParamModulation>,
     arc: Option<KnobArc>,
+    row: usize,
     accent: Color32,
     border: Color32,
 ) {
@@ -582,6 +597,7 @@ pub(crate) fn paint_modulation_indicator(
     // A knob/dial gets an accent arc and effective marker around its drawn circle; sliders and
     // rows keep the delta bar below. Both are drawn over the base control, never replacing it.
     if let Some(KnobArc { center, radius }) = arc {
+        let radius = radius + row as f32 * 2.5;
         let start = std::f32::consts::PI * 0.75;
         let sweep = std::f32::consts::PI * 1.5;
         let angle = |n: f32| start + sweep * n.clamp(0.0, 1.0);
@@ -623,11 +639,72 @@ pub(crate) fn paint_modulation_indicator(
             painter.circle_filled(bound, 2.0, accent);
         }
     }
-    paint_delta_bar(painter, bounds, Some(base_norm), effective_norm, modulation.clamped, accent, border);
+    paint_delta_bar_row(
+        painter,
+        bounds,
+        Some(base_norm),
+        effective_norm,
+        modulation.clamped,
+        accent,
+        border,
+        row as f32 * 4.0,
+    );
 }
 
-/// A live effective-value readout pill drawn over a mapped control (leaving the base value text
-/// untouched). Shows the current effective value and a bound marker when clamped.
+fn paint_live_pill(
+    painter: &egui::Painter,
+    rect: Rect,
+    modulation: ParamModulation,
+    unit: &str,
+    accent: Color32,
+    background: Color32,
+) {
+    let Some(rect) = rect.intersect(painter.clip_rect()).is_positive().then_some(rect) else { return };
+    let text = live_readout_text(Some(modulation.effective), modulation.clamped, unit);
+    if text.is_empty() {
+        return;
+    }
+    let font = theme::ui_font(theme::TEXT_TINY);
+    painter.rect_filled(rect, 2.0, background);
+    let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    widgets::text_in(&clipped, rect, Align2::CENTER_CENTER, &text, font, accent);
+}
+
+fn live_pill_width(text: &str, bounds: Rect) -> f32 {
+    (text.chars().count() as f32 * 4.7 + 6.0).min(bounds.width())
+}
+
+/// Draws the labeled live readout pill right-aligned in `area`, centered vertically. Callers use
+/// this when the layout reserved a dedicated line or strip for the readout.
+pub(crate) fn paint_live_readout_in(
+    painter: &egui::Painter,
+    area: Rect,
+    modulation: Option<ParamModulation>,
+    unit: &str,
+    accent: Color32,
+    background: Color32,
+) {
+    let Some(modulation) = modulation.filter(|m| m.effective.is_finite()) else { return };
+    if area.width() < 34.0 || area.height() < 11.0 {
+        return;
+    }
+    let text = live_readout_text(Some(modulation.effective), modulation.clamped, unit);
+    if text.is_empty() {
+        return;
+    }
+    let width = live_pill_width(&text, area);
+    let height = 11.0_f32.min(area.height());
+    let rect = Rect::from_min_size(
+        Pos2::new((area.right() - width - 2.0).max(area.left() + 1.0), area.center().y - height / 2.0),
+        Vec2::new(width, height),
+    );
+    paint_live_pill(painter, rect, modulation, unit, accent, background);
+}
+
+/// A live effective-value readout pill drawn over a mapped control, or just outside a short field
+/// so its base value text stays readable. `row` stacks readouts for a dual-axis control. Shows the
+/// current effective value and a bound marker when clamped.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_live_readout(
     painter: &egui::Painter,
     bounds: Rect,
@@ -635,6 +712,7 @@ pub(crate) fn paint_live_readout(
     unit: &str,
     accent: Color32,
     background: Color32,
+    row: usize,
 ) {
     let Some(modulation) = modulation.filter(|m| m.effective.is_finite()) else { return };
     if bounds.width() < 34.0 || bounds.height() < 13.0 {
@@ -644,16 +722,28 @@ pub(crate) fn paint_live_readout(
     if text.is_empty() {
         return;
     }
-    let font = theme::ui_font(theme::TEXT_TINY);
-    let width = (text.chars().count() as f32 * 4.7 + 6.0).min(bounds.width());
+    let width = live_pill_width(&text, bounds);
     let height = 11.0;
-    let rect = Rect::from_min_size(
-        Pos2::new((bounds.right() - width - 2.0).max(bounds.left() + 1.0), bounds.bottom() - height - 5.0),
-        Vec2::new(width, height),
-    );
-    painter.rect_filled(rect, 2.0, background);
-    let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    widgets::text_in(&clipped, rect, Align2::CENTER_CENTER, &text, font, accent);
+    let x = (bounds.right() - width - 2.0).max(bounds.left() + 1.0);
+    let rect = if bounds.height() < 22.0 && row == 0 {
+        // A short control has no room beside its value text; place the pill just outside it,
+        // preferring the side with room inside the current clip.
+        let clip = painter.clip_rect();
+        let above = bounds.top() - height - 2.0;
+        let below = bounds.bottom() + 2.0;
+        let y = if above >= clip.top() {
+            above
+        } else if below + height <= clip.bottom() {
+            below
+        } else {
+            (bounds.bottom() - height - 2.0).max(bounds.top())
+        };
+        Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height))
+    } else {
+        let y = (bounds.bottom() - height - 5.0 - row as f32 * (height + 2.0)).max(bounds.top() + 1.0);
+        Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height))
+    };
+    paint_live_pill(painter, rect, modulation, unit, accent, background);
 }
 
 /// A labeled live-effective readout ("live 0.75" with a clamp mark), or empty when no finite

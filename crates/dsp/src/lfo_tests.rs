@@ -249,7 +249,7 @@ fn hold_freezes_output_and_retrigger_jumps_to_phase() {
 }
 
 /// A Phase change or Retrigger while synced Hold is active survives the release instead of
-/// being cancelled by the old frozen cycle position.
+/// being canceled by the old frozen cycle position.
 #[test]
 fn synced_hold_release_keeps_phase_changes_and_retrigger() {
     let base = LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, ..LfoSettings::default() };
@@ -279,6 +279,24 @@ fn synced_hold_release_keeps_phase_changes_and_retrigger() {
     let jumped = lfo.sample(120.0, 2.0, true, 0, 48_000.0);
     assert!((jumped.cycles - 0.75).abs() < 1e-9, "retrigger during Hold survives release: {jumped:?}");
     assert!((jumped.phase - 0.75).abs() < 1e-9, "{jumped:?}");
+}
+
+/// A synced Hold retriggered while stopped keeps its frozen cycle when Hold is released before
+/// playback resumes at a different beat.
+#[test]
+fn synced_hold_retrigger_while_stopped_keeps_the_frozen_cycle_on_release() {
+    let base = LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(LfoSettings { hold: true, ..base });
+    let frozen = lfo.cycles();
+    lfo.advance(120.0, 0.0, true, 480, 48_000.0);
+    lfo.advance(120.0, 0.0, false, 480, 48_000.0);
+    lfo.retrigger(0.5);
+    lfo.advance(120.0, 0.5, false, 480, 48_000.0);
+    lfo.set_settings(base);
+    lfo.begin_block(3.0, true);
+    let resumed = lfo.sample(120.0, 3.0, true, 0, 48_000.0);
+    assert!((resumed.cycles - frozen).abs() < 1e-9, "retriggered stopped Hold keeps cycle {frozen}: {resumed:?}");
+    assert!((resumed.phase - frozen.rem_euclid(1.0)).abs() < 1e-9, "{resumed:?}");
 }
 
 #[test]

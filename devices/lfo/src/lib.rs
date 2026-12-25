@@ -176,6 +176,7 @@ impl Device for LfoDevice {
 
     fn reset(&mut self) {
         self.lfo = Lfo::new(self.settings());
+        self.tempo = 120.0;
         self.playing = false;
         self.scope_len = 0;
         self.scope_clock = 0.0;

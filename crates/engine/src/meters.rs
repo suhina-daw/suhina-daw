@@ -304,6 +304,22 @@ impl MeterMonitor {
         table.state(key)
     }
 
+    /// The current effective value and the values published before it for parameter `param` of
+    /// `device` on `track`, read as one coherent seqlock snapshot. Callers that must tell an
+    /// absent entry from a table being rewritten use this instead of two separate reads.
+    pub fn modulation_recent_state(&self, track: TrackId, device: DeviceId, param: usize) -> ModulationRecent {
+        let Some(key) = modulation_key(device, param) else { return ModulationRecent::Absent };
+        let table = if track == TrackId::MAIN {
+            &self.main_modulations
+        } else {
+            match self.row(track) {
+                Some(row) => &row.modulations,
+                None => return ModulationRecent::Absent,
+            }
+        };
+        table.recent_state(key)
+    }
+
     /// The live effective value and a few values published before it for parameter `param` of
     /// `device` on `track`, for recognizing an echo delayed across several moving blocks.
     pub fn modulation_recent_values(
@@ -312,9 +328,10 @@ impl MeterMonitor {
         device: DeviceId,
         param: usize,
     ) -> Option<([f32; MODULATION_RECENT], usize)> {
-        let key = modulation_key(device, param)?;
-        let table = if track == TrackId::MAIN { &self.main_modulations } else { &self.row(track)?.modulations };
-        table.recent(key)
+        match self.modulation_recent_state(track, device, param) {
+            ModulationRecent::Values { values, count } => Some((values, count)),
+            ModulationRecent::Absent | ModulationRecent::Busy => None,
+        }
     }
 
     /// The main output's level.
@@ -384,6 +401,18 @@ pub enum ModulationFeedback {
     Busy,
 }
 
+/// The current effective value and recent published values for one parameter, read coherently
+/// from the monitor's modulation table.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ModulationRecent {
+    /// Current effective value first, then values published before it, newest first.
+    Values { values: [f32; MODULATION_RECENT], count: usize },
+    /// No feedback entry exists for this parameter (or the track has no monitor row).
+    Absent,
+    /// The audio thread was rewriting the table; ask again later instead of treating it as absent.
+    Busy,
+}
+
 impl ModulationEntries {
     fn begin_write(&self) -> u32 {
         let sequence = self.sequence.load(Ordering::Relaxed);
@@ -428,7 +457,7 @@ impl ModulationEntries {
         ModulationFeedback::Busy
     }
 
-    fn recent(&self, key: u64) -> Option<([f32; MODULATION_RECENT], usize)> {
+    fn recent_state(&self, key: u64) -> ModulationRecent {
         for _ in 0..64 {
             let before = self.sequence.load(Ordering::Acquire);
             if before & 1 != 0 {
@@ -452,11 +481,14 @@ impl ModulationEntries {
             }
             fence(Ordering::SeqCst);
             if self.sequence.load(Ordering::Acquire) == before {
-                return (count > 0).then_some((values, count));
+                if settling {
+                    return ModulationRecent::Busy;
+                }
+                return if count > 0 { ModulationRecent::Values { values, count } } else { ModulationRecent::Absent };
             }
             std::hint::spin_loop();
         }
-        None
+        ModulationRecent::Busy
     }
 
     fn clear(&self) {
@@ -933,6 +965,9 @@ mod sample_position_tests {
         assert_eq!(values[0], 0.75, "the current effective value comes first");
         assert!(count >= 3 && values[..count].contains(&0.5) && values[..count].contains(&0.25));
         assert_eq!(writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 3), None);
+        assert_eq!(writer.monitor.modulation_recent_state(TrackId(7), DeviceId(4), 3), ModulationRecent::Absent);
+        row.modulations.settling.store(true, Ordering::Relaxed);
+        assert_eq!(writer.monitor.modulation_recent_state(TrackId(7), DeviceId(4), 2), ModulationRecent::Busy);
     }
 
     #[test]

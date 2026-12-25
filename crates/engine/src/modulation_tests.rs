@@ -1467,6 +1467,124 @@ fn stopped_modulation_feedback_follows_phase_and_retrigger_edits() {
     assert!((back - 1.0).abs() < 5e-3, "retrigger jumps to phase: {back}");
 }
 
+/// With Hold enabled while stopped, editing Phase or Retrigger keeps the modulation feedback at
+/// the cached held value, matching the LFO device's flat scope instead of moving off it.
+#[test]
+fn stopped_hold_keeps_the_cached_modulation_value_through_phase_and_retrigger_edits() {
+    let mut project = project(
+        vec![note(0.0, 4.0, 60)],
+        4.0,
+        vec![
+            lfo(&[("wave", 0.0), ("sync", 0.0), ("rate", 1.0), ("depth", 1.0), ("phase", 0.0)]),
+            device("subtractive", &[("osc1_shape", 0.5)]),
+        ],
+    );
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    let index = suhina_device_registry::info("subtractive").unwrap().param_index("osc1_shape").unwrap();
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "osc1_shape".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let mut renderer =
+        Renderer::stopped(&project, &crate::AudioPool::default(), SR, suhina_device_registry::factory()).unwrap();
+    let mut controller = renderer.controller();
+    let monitor = renderer.meter_monitor().clone();
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let lfo_info = suhina_device_registry::info("lfo").unwrap();
+    let hold = lfo_info.param_index("hold").unwrap();
+    let phase = lfo_info.param_index("phase").unwrap();
+    let retrigger = lfo_info.param_index("retrigger").unwrap();
+    controller.set_device_param(TrackId(1), 0, hold, 1.0).unwrap();
+    renderer.process(&mut block);
+    let held = monitor.modulation_value(TrackId(1), target, index).expect("held value");
+    // Let the stopped display advance, then edit it while Hold stays active; the cached value holds.
+    renderer.process(&mut vec![0.0f32; 12_000 * 2]);
+    renderer.process(&mut block);
+    assert!((monitor.modulation_value(TrackId(1), target, index).unwrap() - held).abs() < 1e-4);
+    controller.set_device_param(TrackId(1), 0, phase, 0.25).unwrap();
+    renderer.process(&mut block);
+    assert!(
+        (monitor.modulation_value(TrackId(1), target, index).unwrap() - held).abs() < 1e-4,
+        "phase edit keeps Hold"
+    );
+    controller.set_device_param(TrackId(1), 0, retrigger, 1.0).unwrap();
+    renderer.process(&mut block);
+    assert!((monitor.modulation_value(TrackId(1), target, index).unwrap() - held).abs() < 1e-4, "retrigger keeps Hold");
+}
+
+/// A latency-split transport stop gives a playing target tail the continuous pre-stop LFO value,
+/// independent of block size, without repeating or restarting the LFO each tail block.
+#[test]
+fn latency_split_stop_tail_keeps_the_modulation_continuous_across_block_sizes() {
+    let settings = [("wave", 0.0), ("sync", 0.0), ("rate", 5.0), ("depth", 1.0), ("attack", 0.25)];
+    let project_with = || {
+        let mut project = project(
+            vec![note(0.0, 4.0, 60)],
+            4.0,
+            vec![
+                device("subtractive", &[]),
+                lfo(&settings),
+                device("overdrive", &[]),
+                device("utility", &[("balance", 0.0)]),
+            ],
+        );
+        project.assign_ids().unwrap();
+        let source = project.channels[0].devices[1].id;
+        let target = project.channels[0].devices[3].id;
+        project.modulations.push(ModulationMapping {
+            source,
+            target,
+            slot: 1,
+            param: "balance".into(),
+            min: 0.0,
+            max: 1.0,
+            bipolar: true,
+        });
+        project
+    };
+    let render = |block: usize| {
+        let project = project_with();
+        let mut renderer = Renderer::build(
+            &project,
+            crate::RenderInputs::new(suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap();
+        let mut controller = renderer.controller();
+        let mut out = vec![0.0f32; 4_096 * 2];
+        let mut chunk = vec![0.0f32; block * 2];
+        let mut frames = 0usize;
+        while frames < 2_048 {
+            renderer.process(&mut chunk);
+            out[frames * 2..(frames + block) * 2].copy_from_slice(&chunk);
+            frames += block;
+        }
+        controller.send(crate::LaunchCommand::Stop).unwrap();
+        while frames < 4_096 {
+            renderer.process(&mut chunk);
+            out[frames * 2..(frames + block) * 2].copy_from_slice(&chunk);
+            frames += block;
+        }
+        out
+    };
+    let small = render(16);
+    let large = render(512);
+    // Compare the latency tail after the stop at frame 2048 (overdrive's 31 frames), before the
+    // stopped live-display updates per block differ with block size by design.
+    let tail = 2_048 * 2..(2_048 + 31) * 2;
+    let diff = max_diff(&small[tail.clone()], &large[tail]);
+    assert!(diff < 1e-4, "block 16 vs 512 stop tail differs by {diff}");
+}
+
 /// A synced LFO is sampled at its device's input time, matching its scope and readout after latency.
 #[test]
 fn synced_modulation_aligns_with_a_delayed_lfo_device() {

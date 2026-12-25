@@ -147,7 +147,7 @@ pub use live::{
 };
 pub use meters::{
     Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MODULATION_RECENT, MeterMonitor, ModulationFeedback,
-    PEAK_FALL_DB_PER_SECOND, RMS_SECONDS,
+    ModulationRecent, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS,
 };
 pub use metronome::{Click, ClickFamily, ClickRoute, ClickSet, MAX_CLICK_SECONDS, built_in_click_families};
 pub use midi_out::{MIDI_OUT_QUEUE, MidiOutMessage, MidiOutReceiver, encode as encode_midi};

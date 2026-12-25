@@ -137,7 +137,9 @@ window, the CLI and MCP are held to the same.
 - The state each had when it stopped is kept for when it starts again, also when the freeze is
   undone. A save holds the states in the project, the ones the file was rendered with.
 - Opening a project starts no plug-ins for a frozen track whose file is in the cache. One whose file
-  is missing starts them and plays live while it renders.
+  is missing starts them and plays live while it renders. A mapping or parameter-list request for
+  a resting plug-in with no cached listing after reopen starts a short background listing probe
+  and asks for a retry instead of starting the track's host on the window thread.
 
 ## What the project records
 

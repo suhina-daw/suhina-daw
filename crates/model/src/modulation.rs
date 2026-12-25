@@ -48,9 +48,9 @@ impl ModulationMapping {
         (1..=MAX_LFO_MAPPINGS as u8).contains(&self.slot)
     }
 
-    /// Whether its parameter id is a non-empty text of bounded length.
+    /// Whether its parameter id is a non-blank text of bounded length.
     pub fn valid_param(&self) -> bool {
-        !self.param.is_empty() && self.param.len() <= 128
+        !self.param.trim().is_empty() && self.param.len() <= 128
     }
 }
 
@@ -118,7 +118,7 @@ impl Project {
             }
             if let Some((_, target)) = top_level_device(self, mapping.target)
                 && is_hosted_plugin(target)
-                && let Ok(id) = mapping.param.parse::<u32>()
+                && let Ok(id) = mapping.param.trim().parse::<u32>()
             {
                 mapping.param = id.to_string();
             }
@@ -300,5 +300,14 @@ mod canonical_tests {
         project.drop_lost_modulations();
         assert_eq!(project.modulations.len(), 1);
         assert_eq!(project.modulations[0].param, "7");
+        // Leading and trailing whitespace canonicalizes the same as validation reads it, and a
+        // blank parameter id is dropped instead of surviving as an inert mapping.
+        project.modulations = vec![mapping(" 07 ")];
+        project.drop_lost_modulations();
+        assert_eq!(project.modulations.len(), 1);
+        assert_eq!(project.modulations[0].param, "7");
+        project.modulations = vec![mapping("   ")];
+        project.drop_lost_modulations();
+        assert!(project.modulations.is_empty());
     }
 }

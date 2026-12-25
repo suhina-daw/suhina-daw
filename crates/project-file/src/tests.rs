@@ -1911,7 +1911,7 @@ fn every_feature() -> Project {
         group.branches[0].devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
     }
     project.channels[0].devices.push(kit);
-    // Version 31: an LFO device and one modulation mapping of its channel's FM Synth.
+    // Version 30: an LFO device and one modulation mapping of its channel's FM Synth.
     project.channels[1].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
@@ -2101,8 +2101,8 @@ fn a_file_of_every_version_reads() {
                 device.knob_params.clear();
             }
         }
-        if version < 31 {
-            // LFO modulation mappings came with version 31 (docs/spec/lfo.md).
+        if version < 30 {
+            // LFO modulation mappings came with version 30 (docs/spec/lfo.md).
             expected.modulations.clear();
             for channel in &mut expected.channels {
                 channel.devices.retain(|d| d.name != "LFO");
@@ -2669,7 +2669,7 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
-    // A drum kit needs version 27 and an LFO with its mappings version 31; version 24 could not
+    // A drum kit needs version 27 and an LFO with its mappings version 30; version 24 could not
     // hold either.
     for channel in &mut project.channels {
         channel.devices.retain(|d| d.name != "Kit" && d.name != "LFO");

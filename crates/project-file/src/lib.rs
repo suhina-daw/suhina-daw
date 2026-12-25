@@ -48,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 31;
+pub const VERSION: u64 = 30;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -382,7 +382,7 @@ fn project_value(p: &Project) -> Value {
     if !p.controller_mappings.is_empty() {
         out.insert("controller_mappings".into(), p.controller_mappings.iter().map(mapping_value).collect());
     }
-    // From version 31: LFO modulation mappings, left out when there are none.
+    // From version 30: LFO modulation mappings, left out when there are none.
     if !p.modulations.is_empty() {
         out.insert(
             "modulations".into(),
@@ -1897,10 +1897,10 @@ fn read_lane_ref(value: &Value, at: &str) -> Result<LaneRef, ProjectFileError> {
     Ok(LaneRef { device: optional_whole(o, "device", at)?.map(DeviceId), param: text(o, "param", at)? })
 }
 
-/// The project's `modulations` (version 31 on): LFO modulation mappings, each whole and within
+/// The project's `modulations` (version 30 on): LFO modulation mappings, each whole and within
 /// the model's limits.
 fn read_modulations(p: &Obj, version: u64) -> Result<Vec<ModulationMapping>, ProjectFileError> {
-    if version < 31 {
+    if version < 30 {
         return Ok(Vec::new());
     }
     let items = list(p, "modulations", "project")?;

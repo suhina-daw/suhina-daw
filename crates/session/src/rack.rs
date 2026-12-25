@@ -828,6 +828,12 @@ struct CachedListing {
     param_info: Arc<[suhina_engine::PluginParamInfo]>,
 }
 
+/// A background listing probe's answer, sent back to the rack's own thread.
+struct ProbedListing {
+    key: u64,
+    result: Result<CachedListing, String>,
+}
+
 /// The plug-ins one project runs, while it plays.
 pub struct Rack {
     env: Option<std::sync::Arc<PluginEnv>>,
@@ -847,6 +853,11 @@ pub struct Rack {
     resting: std::collections::HashSet<u64>,
     sender: Sender<Started>,
     receiver: Receiver<Started>,
+    /// Background listing probes for resting frozen-track plug-ins, their answers and the keys
+    /// whose probes are still running.
+    probe_sender: Sender<ProbedListing>,
+    probes: Receiver<ProbedListing>,
+    probing: std::collections::HashSet<u64>,
     next_generation: u64,
     checked: Instant,
     /// Deadline and read rounds left for a nonblocking quit check.
@@ -915,6 +926,7 @@ pub struct Rack {
 impl Default for Rack {
     fn default() -> Self {
         let (sender, receiver) = mpsc::channel();
+        let (probe_sender, probes) = mpsc::channel();
         let (returned_sender, returned) = mpsc::channel();
         Self {
             returned_sender,
@@ -929,6 +941,9 @@ impl Default for Rack {
             resting: std::collections::HashSet::new(),
             sender,
             receiver,
+            probe_sender,
+            probes,
+            probing: std::collections::HashSet::new(),
             next_generation: 0,
             checked: Instant::now(),
             edit_check: None,
@@ -1814,7 +1829,7 @@ impl Rack {
         player: &mut Player,
         notices: &mut Vec<String>,
     ) -> bool {
-        self.resting_listings.retain(|key, _| devices.iter().any(|d| d.key == *key));
+        self.resting_listings.retain(|key, _| devices.iter().any(|d| d.key == *key) || self.resting.contains(key));
         self.refresh_imported(project, devices);
         let mut changed = false;
         let steps = self.step_map();
@@ -1886,6 +1901,7 @@ impl Rack {
             return notices;
         };
         let Some(env) = self.env.clone() else { return notices };
+        self.receive_probes(&mut notices);
         let sample_rate = player.sample_rate();
         if sample_rate != self.sample_rate {
             self.stop_all();
@@ -2341,7 +2357,11 @@ impl Rack {
             self.instances.iter().filter(|(_, i)| i.leaving && let_go(i) && here(i)).map(|(key, _)| *key).collect();
         for key in &stopped {
             if let Some(instance) = self.instances.remove(key) {
-                self.remember_listing(*key, &instance);
+                if self.resting.contains(key) {
+                    self.remember_listing(*key, &instance);
+                } else {
+                    self.resting_listings.remove(key);
+                }
                 if let Some(control) = instance.control {
                     // It starts again only once its state is back.
                     self.rebinding.insert(*key);
@@ -2772,19 +2792,18 @@ impl Rack {
         Ok(list)
     }
 
-    /// A plain parameter listing for the frozen track's plug-in `key`, queried by starting the
-    /// host briefly when no cached listing exists yet (for example after reopening a project).
-    /// Returns `None` when the device is not a frozen track's plug-in.
-    fn probe_resting_listing(&self, project: &Project, key: u64) -> Result<Option<CachedListing>, CommandError> {
+    /// The launch a background probe of the frozen track's plug-in `key` needs, when `key` is a
+    /// plug-in on a frozen track of `project` and the rack has a plug-in environment.
+    fn resting_probe_launch(&self, project: &Project, key: u64) -> Option<(Launch, Option<SavedState>)> {
         let devices = plugin_devices(project);
-        let Some(found) = devices.iter().find(|d| d.key == key) else { return Ok(None) };
+        let found = devices.iter().find(|d| d.key == key)?;
         if !found.track.is_some_and(|t| project.track(t).is_some_and(|t| t.frozen)) {
-            return Ok(None);
+            return None;
         }
-        let Some(env) = self.env.as_ref() else { return Ok(None) };
-        let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return Ok(None) };
-        let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return Ok(None) };
-        let Some((matched, _)) = find(&env.catalog, device) else { return Ok(None) };
+        let env = self.env.as_ref()?;
+        let channel = project.channels.iter().find(|c| c.id == found.channel)?;
+        let device = suhina_model::device_at(&channel.devices, &found.path)?;
+        let (matched, _) = find(&env.catalog, device)?;
         let spec = matched.plugin.spec();
         let launch = Launch {
             host: env.host.clone(),
@@ -2796,21 +2815,28 @@ impl Rack {
             group: env.launch_group(&matched),
             ara: None,
         };
-        let (mut plugin, audio, _refused) = start(launch, saved_state(device), false, false).map_err(|e| {
-            CommandError::new(format!("the target plug-in could not start to list its parameters: {e}"))
-        })?;
-        let list = plugin
-            .params_within(LIST_TIMEOUT)
-            .map_err(|e| CommandError::new(format!("the target plug-in could not list its parameters: {e}")))?;
-        drop(audio);
-        drop(plugin);
-        let listed: Arc<[suhina_plugins::ParamInfo]> = list.into();
-        let param_info = param_info(&listed);
-        Ok(Some(CachedListing { listed, param_info }))
+        Some((launch, saved_state(device)))
+    }
+
+    /// Takes in completed background listing probes, caching a successful answer for its resting
+    /// frozen-track plug-in and reporting failures as notices.
+    fn receive_probes(&mut self, notices: &mut Vec<String>) {
+        while let Ok(probed) = self.probes.try_recv() {
+            self.probing.remove(&probed.key);
+            match probed.result {
+                Ok(cached) if !self.instances.contains_key(&probed.key) => {
+                    self.resting_listings.insert(probed.key, cached);
+                }
+                Ok(_) => {}
+                Err(why) => notices.push(format!("the frozen track's plug-in could not list its parameters: {why}")),
+            }
+        }
     }
 
     /// Like [`Rack::params`], but for a frozen track's plug-in after a project reopen with no
-    /// cached listing yet, starts/querying the host for this explicit mapping/list request.
+    /// cached listing yet, starts a background host listing on the first request and asks the
+    /// caller to try again once the rack's next sync has taken the answer. Never waits for a host
+    /// on the calling thread.
     pub(crate) fn params_for_project(
         &mut self,
         project: &Project,
@@ -2818,9 +2844,24 @@ impl Rack {
     ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
         if !self.instances.contains_key(&key)
             && !self.resting_listings.contains_key(&key)
-            && let Some(cached) = self.probe_resting_listing(project, key)?
+            && self.only.is_none_or(|only| only == key)
+            && let Some((launch, state)) = self.resting_probe_launch(project, key)
         {
-            self.resting_listings.insert(key, cached);
+            if !self.probing.contains(&key) {
+                let sender = self.probe_sender.clone();
+                let spawned = std::thread::Builder::new().name("suhina-plugin-list".into()).spawn(move || {
+                    let result = probe_listing(launch, state);
+                    let _ = sender.send(ProbedListing { key, result });
+                });
+                if let Err(error) = spawned {
+                    return Err(format!("could not start listing the plug-in's parameters: {error}").into());
+                }
+                self.probing.insert(key);
+            }
+            return Err(
+                "the frozen track's plug-in is listing its parameters in the background; try again when it has answered"
+                    .into(),
+            );
         }
         self.params(key)
     }
@@ -3143,6 +3184,21 @@ fn start(
         }
     }
     Ok((plugin, audio, refused))
+}
+
+/// Starts a plug-in in the background, asks it for its parameter list and stops it again, for
+/// mapping a frozen track's plug-in after a project reopen. Runs on the probe's own worker thread.
+fn probe_listing(launch: Launch, state: Option<SavedState>) -> Result<CachedListing, String> {
+    let (mut plugin, audio, _refused) = start(launch, state, false, true)
+        .map_err(|e| format!("the target plug-in could not start to list its parameters: {e}"))?;
+    let list = plugin
+        .params_within(LIST_TIMEOUT)
+        .map_err(|e| format!("the target plug-in could not list its parameters: {e}"))?;
+    drop(audio);
+    drop(plugin);
+    let listed: Arc<[suhina_plugins::ParamInfo]> = list.into();
+    let param_info = param_info(&listed);
+    Ok(CachedListing { listed, param_info })
 }
 
 /// The title of `device`'s editor window, from the project as it is now.

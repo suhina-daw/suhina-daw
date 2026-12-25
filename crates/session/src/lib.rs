@@ -2720,6 +2720,7 @@ impl Session {
         let history::Step { project: previous_project, disk } = previous;
         let undone = std::mem::replace(&mut self.project, previous_project);
         self.keep_counter(&undone);
+        crate::devices::remember_removed_modulations(self, &undone);
         self.history.redo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
         // The step may map or unmap parameters: the moves sent back under the old mappings end.
@@ -2736,6 +2737,7 @@ impl Session {
         let history::Step { project: next_project, disk } = next;
         let undone = std::mem::replace(&mut self.project, next_project);
         self.keep_counter(&undone);
+        crate::devices::remember_removed_modulations(self, &undone);
         self.history.undo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
         self.macro_restored.clear();

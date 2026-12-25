@@ -133,6 +133,56 @@ fn main_channel_scope_rows_are_claimed_and_distinct() {
     assert_eq!(scope.samples(TrackId::MAIN, 1).map(|(s, n)| (s[0], n)), Some((0.75, 1)));
 }
 
+/// An append that meets a ring reset drops its samples without waiting and leaves the ring as the
+/// reset owner left it; a subsequent append after the reset starts the new history.
+#[test]
+fn an_append_during_a_ring_reset_is_dropped_without_blocking() {
+    let scope = ScopeMonitor::new();
+    let track = TrackId(3);
+    let (row, generation) = scope.watch(track, DeviceId(10), 0);
+    scope.append(row, generation, &[0.25]);
+    let ring = &scope.rings[row % ROWS];
+    assert!(ring.try_lock());
+    scope.append(row, generation, &[0.75]);
+    ring.unlock();
+    let (samples, count) = scope.samples(track, 0).expect("samples after contention");
+    assert_eq!((&samples[..count], count), (&[0.25][..], 1), "the contended append dropped its samples");
+    scope.append(row, generation, &[0.5]);
+    let (samples, count) = scope.samples(track, 0).expect("samples after reset");
+    assert_eq!((&samples[..count], count), (&[0.25, 0.5][..], 2));
+}
+
+/// A watch reset on another thread waits for an in-flight ring write to be released, then resets
+/// the row for its new owner and rejects appends under the old generation.
+#[test]
+fn a_concurrent_watch_reset_waits_for_the_ring_writer() {
+    let scope = std::sync::Arc::new(ScopeMonitor::new());
+    let track = TrackId(3);
+    let (row, old_generation) = scope.watch(track, DeviceId(1), 0);
+    scope.append(row, old_generation, &[0.25, 0.5]);
+    let ring = &scope.rings[row % ROWS];
+    assert!(ring.try_lock());
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|threads| {
+        let worker_scope = std::sync::Arc::clone(&scope);
+        let worker_barrier = &barrier;
+        let reset = threads.spawn(move || {
+            worker_barrier.wait();
+            worker_scope.watch(track, DeviceId(2), 0)
+        });
+        barrier.wait();
+        ring.unlock();
+        let (new_row, new_generation) = reset.join().expect("the reset thread finishes");
+        assert_eq!(new_row, row);
+        assert_ne!(new_generation, old_generation);
+        scope.append(row, old_generation, &[9.0]);
+        assert!(scope.samples(track, 0).is_none(), "an append under the old owner is rejected");
+        scope.append(new_row, new_generation, &[0.75]);
+        let (samples, count) = scope.samples(track, 0).expect("new owner samples");
+        assert_eq!((&samples[..count], count), (&[0.75][..], 1));
+    });
+}
+
 /// Hidden panels' rows are released after a couple of frames, and a new owner reuses one.
 #[test]
 fn expired_rows_are_released_and_watch_at_reuses_them() {

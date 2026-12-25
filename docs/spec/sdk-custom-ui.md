@@ -560,13 +560,15 @@ value anchored; graphs request panel repaints through the mapped-parameter feedb
 `WaveformPreview { shape }` draws a theme-aware oscillator preview. Its X binding controls rate (linear or logarithmic), and `shape` references a zero-based waveform parameter (0..5 or 0..6). It uses a Position gesture with no Y binding. The SDK owns the drawing; device authors only supply the widget and bindings.
 
 `LfoScope { wave, amount, offset }` draws the built-in LFO's scrolling history from the host's
-lock-free 120 Hz scope ring, newest at the right edge, with a horizontal baseline at the
-offset-shifted center and a live dot; samples are stored once so past history does not morph when
-shaping controls change, and drawing averages ring samples into graph columns. It uses the
-device's readouts for the live/playing state and the `wave`, `depth` (the JSON field is still
-`amount`), `offset`, `delay` and `attack` parameters, with no X/Y bindings. The three named
-parameters must be the LFO device's `wave`, `depth` and `offset`; it uses a Position gesture and
-the host's accent and panel colors. `LfoMappings {}` draws the LFO device's eight mapping slots,
+120 Hz scope ring, newest at the right edge, with a horizontal baseline at the offset-shifted
+center and a live dot; the device shapes the samples with its waveform, depth (the JSON field is
+still `amount`), offset, delay, attack, smoothing and jitter before recording them, samples are
+stored once so past history does not morph when shaping controls change, and drawing averages ring
+samples into graph columns. The widget itself reads the `offset` parameter for the baseline and
+`hold` for its repaint cadence, and uses the `#r0` output readout as the flat-line fallback before
+the first ring samples arrive; it has no X/Y bindings. The three named parameters must be the LFO
+device's `wave`, `depth` and `offset`; it uses a Position gesture and the host's accent and panel
+colors. `LfoMappings {}` draws the LFO device's eight mapping slots,
 each with Map and Unmap buttons, live target names/effective values and clamp marks; in an
 expanded panel it adds the min/max range fields and a Bi/Uni polarity toggle. Both require the
 built-in LFO parameter set and are handled by the host ([lfo.md](lfo.md)). The host-drawn EQ,

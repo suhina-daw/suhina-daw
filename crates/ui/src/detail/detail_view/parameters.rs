@@ -55,11 +55,15 @@ pub(super) fn parameter_cell(
         let accent = crate::detail::device_canvas::colors().accent;
         crate::detail::lfo_modulation::paint_target_fill(painter, cell, accent);
     }
+    let live_readout =
+        modulated.is_some() && parameter.modulation.is_some_and(|m| m.effective.is_finite()) && style.show_value;
+    let reserve_bottom = if live_readout && style.label_position != LabelPosition::Top { 16.0 } else { 0.0 };
     let row = cell.shrink(4.0);
+    let content = Rect::from_min_max(row.min, Pos2::new(row.right(), (row.bottom() - reserve_bottom).max(row.top())));
     let name_rect = match style.label_position {
-        LabelPosition::Left => Rect::from_min_size(row.min, Vec2::new(row.width() * 0.34, row.height())),
-        LabelPosition::Top => Rect::from_min_size(row.min, Vec2::new(row.width(), style.font_size + 4.0)),
-        LabelPosition::Hidden => Rect::from_min_size(row.min, Vec2::ZERO),
+        LabelPosition::Left => Rect::from_min_size(content.min, Vec2::new(content.width() * 0.34, content.height())),
+        LabelPosition::Top => Rect::from_min_size(content.min, Vec2::new(content.width(), style.font_size + 4.0)),
+        LabelPosition::Hidden => Rect::from_min_size(content.min, Vec2::ZERO),
     };
     if style.label_position != LabelPosition::Hidden {
         let align =
@@ -71,8 +75,11 @@ pub(super) fn parameter_cell(
         };
         widgets::text_in(painter, name_rect, align, &name, font.clone(), foreground);
     }
-    let value_height =
-        if style.show_value && style.label_position == LabelPosition::Top { style.font_size + 4.0 } else { 0.0 };
+    let value_height = if style.show_value && style.label_position == LabelPosition::Top {
+        style.font_size + 4.0 + if live_readout { style.font_size + 8.0 } else { 0.0 }
+    } else {
+        0.0
+    };
     // `device value { width }` sets the value's column; it never takes more than half the row.
     let sheet_value = {
         let value = crate::kit::element::VALUE.enter();
@@ -86,16 +93,16 @@ pub(super) fn parameter_cell(
     let control_min = match style.label_position {
         LabelPosition::Left => Pos2::new(name_rect.right(), row.top()),
         LabelPosition::Top => Pos2::new(row.left(), name_rect.bottom()),
-        LabelPosition::Hidden => row.min,
+        LabelPosition::Hidden => content.min,
     };
     let slider_rect =
-        Rect::from_min_max(control_min, Pos2::new(row.right() - value_width, row.bottom() - value_height));
+        Rect::from_min_max(control_min, Pos2::new(content.right() - value_width, content.bottom() - value_height));
     // The value under the control or in a column beside it.
     let value_place = style.show_value.then(|| {
         if value_height > 0.0 {
-            (Rect::from_min_max(Pos2::new(row.left(), slider_rect.bottom()), row.max), Align2::CENTER_CENTER)
+            (Rect::from_min_max(Pos2::new(content.left(), slider_rect.bottom()), content.max), Align2::CENTER_CENTER)
         } else {
-            (Rect::from_min_max(Pos2::new(slider_rect.right(), control_min.y), row.max), Align2::RIGHT_CENTER)
+            (Rect::from_min_max(Pos2::new(slider_rect.right(), control_min.y), content.max), Align2::RIGHT_CENTER)
         }
     });
     let mapped_tip = modulated.map(|mapped| {
@@ -149,7 +156,7 @@ pub(super) fn parameter_cell(
                 let typed_at = value_place.map(|(rect, _)| rect);
                 let mut response = ui
                     .add_enabled_ui(!macro_mapped, |ui| {
-                        parameter_widget(ui, parameter, slider_rect, accent, typed_at, &mut value)
+                        parameter_widget(ui, parameter, slider_rect, accent, typed_at, modulated.is_some(), &mut value)
                     })
                     .inner;
                 if response.double_clicked() {
@@ -249,10 +256,26 @@ pub(super) fn parameter_cell(
             value,
             preview_modulation,
             knob_arc,
+            0,
             colors.accent,
             colors.border,
         );
-        if !live_in_value_column {
+        if live_in_value_column {
+            // The base value and live line share the value column; nothing overlays the cell.
+        } else if reserve_bottom > 0.0 {
+            let strip = Rect::from_min_max(
+                Pos2::new(row.left(), row.bottom() - reserve_bottom),
+                Pos2::new(row.right(), row.bottom()),
+            );
+            crate::detail::lfo_modulation::paint_live_readout_in(
+                painter,
+                strip,
+                preview_modulation,
+                &parameter.unit,
+                colors.accent,
+                crate::kit::style_class::surface_or(colors.panel_background),
+            );
+        } else {
             crate::detail::lfo_modulation::paint_live_readout(
                 painter,
                 cell,
@@ -260,6 +283,7 @@ pub(super) fn parameter_cell(
                 &parameter.unit,
                 colors.accent,
                 crate::kit::style_class::surface_or(colors.panel_background),
+                0,
             );
         }
         if let Some(marker) = crate::detail::lfo_modulation::map_marker(ui.ctx(), track, at, mapped) {
@@ -346,6 +370,7 @@ pub(super) fn parameter_widget(
     rect: Rect,
     accent: Option<egui::Color32>,
     typed_at: Option<Rect>,
+    mapped: bool,
     value: &mut f64,
 ) -> egui::Response {
     let style = &parameter.ui;
@@ -427,10 +452,15 @@ pub(super) fn parameter_widget(
                     .max_decimals(style.decimals)
                     .step_by(style.step),
             );
-            // egui's slider senses drag only; a click-sensing response over it keeps a mapped
-            // control's plain click for the mapping menu while drags still edit its base.
-            let click = slider_ui.interact(slider.rect, slider.id.with("click"), Sense::click());
-            slider.union(click)
+            // Override egui's drag-only slider with a click-and-drag gesture that decides between
+            // a click and a drag: a mapped control's plain click opens its menu without writing
+            // the base, while a real drag still edits it.
+            let hit = slider_ui.interact(slider.rect, slider.id.with("click"), Sense::click_and_drag());
+            let mut slider = slider.union(hit.clone());
+            if vertical_slider_gesture(&hit, slider.rect, parameter, mapped, value) {
+                slider.mark_changed();
+            }
+            slider
         }
         control if themed_slider() => themed_slider_widget(ui, parameter, rect, control, value),
         // Edits clamping: the slider rounds a value to its step and decimals only when it is
@@ -457,6 +487,31 @@ pub(super) fn parameter_widget(
             slider
         }
     }
+}
+
+/// A click or drag on a vertical slider: a click sets the value at the pointer unless the control
+/// is mapped (where a plain click opens its mapping menu), and a drag moves the value to the
+/// pointer position, rounded to the parameter's step.
+fn vertical_slider_gesture(
+    hit: &egui::Response,
+    rect: Rect,
+    parameter: &GraphParameter,
+    mapped: bool,
+    value: &mut f64,
+) -> bool {
+    if !(hit.dragged_by(egui::PointerButton::Primary) || (hit.clicked() && !mapped)) {
+        return false;
+    }
+    let Some(pointer) = hit.interact_pointer_pos() else { return false };
+    let position = f64::from(((rect.bottom() - pointer.y) / rect.height().max(1.0)).clamp(0.0, 1.0));
+    let mut next = parameter.min + position * (parameter.max - parameter.min);
+    if parameter.ui.step > 0.0 {
+        next = (parameter.min + ((next - parameter.min) / parameter.ui.step).round() * parameter.ui.step)
+            .clamp(parameter.min, parameter.max);
+    }
+    let changed = next != *value;
+    *value = next;
+    changed
 }
 
 /// Whether the theme draws parameter sliders as knobs (`slider { appearance: knob }`).
@@ -795,9 +850,12 @@ pub(super) fn parameter_height(parameter: &GraphParameter) -> f32 {
         return height;
     }
     let extra = if parameter.ui.label_position == LabelPosition::Top { parameter.ui.font_size + 4.0 } else { 0.0 };
+    let live = parameter.modulation.is_some_and(|m| m.effective.is_finite()) && parameter.ui.show_value;
     extra
         + if parameter.ui.show_value && parameter.ui.label_position == LabelPosition::Top {
-            parameter.ui.font_size + 4.0
+            parameter.ui.font_size + 4.0 + if live { parameter.ui.font_size + 8.0 } else { 0.0 }
+        } else if live {
+            16.0
         } else {
             0.0
         }

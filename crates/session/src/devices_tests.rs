@@ -554,7 +554,14 @@ fn a_remembered_modulation_value_is_still_an_echo_after_unmapping() {
     let project = project();
     let devices = suhina_engine::plugin_devices(&project);
     let key = devices[0].key;
-    let remembered = [SentModulation { key, id: 0, values: vec![0.75], idle: 0 }];
+    let remembered = [SentModulation {
+        key,
+        id: 0,
+        track: TrackId(1),
+        device: project.channels[0].devices[0].id,
+        values: vec![0.75],
+        idle: 0,
+    }];
     assert_eq!(
         super::plugin_modulation_echo(&project, &devices, None, &remembered, (key, 0, 0.75), None),
         Some(true),
@@ -564,6 +571,111 @@ fn a_remembered_modulation_value_is_still_an_echo_after_unmapping() {
         super::plugin_modulation_echo(&project, &devices, None, &remembered, (key, 0, 0.25), None),
         Some(false),
         "a different value is a manual edit"
+    );
+}
+
+/// A remembered modulation value stops suppressing an equal-looking manual edit after the brief
+/// post-unmap grace; before it expires, the host echo is still ignored.
+#[test]
+fn remembered_modulation_echoes_expire_so_old_values_do_not_hide_manual_edits() {
+    let mut session = Session::new(project());
+    let key = suhina_engine::plugin_devices(session.project())[0].key;
+    let device = session.project().channels[0].devices[0].id;
+    session.modulation_sent.push(SentModulation { key, id: 0, track: TrackId(1), device, values: vec![0.75], idle: 0 });
+    // The first report while the entry is young is an echo and does not become the base.
+    session.deferred_plugin_edits.push((key, 0, 0.75));
+    session.sync_plugins();
+    let stored = |session: &Session| {
+        session.project().channels[0].devices[0].params.iter().find(|p| p.id == "0").map(|p| p.value)
+    };
+    assert_eq!(stored(&session), None, "the remembered value is still treated as an echo");
+    // After the grace the entry is gone and the same report is a manual edit.
+    session.sync_plugins();
+    session.sync_plugins();
+    assert!(session.modulation_sent.is_empty(), "the remembered history expires");
+    session.deferred_plugin_edits.push((key, 0, 0.75));
+    session.sync_plugins();
+    assert_eq!(stored(&session), Some(0.75), "a manual edit equal to an old effective value is kept");
+}
+
+/// A remembered entry for a removed mapping keeps refreshing from the old graph while that graph
+/// still publishes new effective values, so a late host echo of the new value is recognized.
+#[test]
+fn a_removed_mappings_echo_history_refreshes_while_the_old_graph_publishes() {
+    use std::sync::Arc;
+    use suhina_engine::{PluginParamInfo, PluginSlotInfo, Plugins, RenderInputs, RenderOptions, Renderer};
+
+    let mut project = project();
+    project.channels[0].devices[0].params.push(DeviceParam::new("7", 0.25));
+    project.channels[0].devices.push(Device {
+        params: vec![
+            DeviceParam::new("wave", 0.0),
+            DeviceParam::new("sync", 0.0),
+            DeviceParam::new("rate", 4.0),
+            DeviceParam::new("depth", 1.0),
+        ],
+        ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+    });
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(suhina_model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.5,
+        bipolar: false,
+    });
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let mut plugins = Plugins::new();
+    plugins.set_param_info(key, Arc::from([PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.0, value: 0.0 }]));
+    plugins.insert(key, PluginSlotInfo::default(), Box::new(SilentPlugin));
+    let mut renderer = Box::new(
+        Renderer::build(
+            &project,
+            RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+            48_000,
+            RenderOptions::PLAYING,
+        )
+        .unwrap(),
+    );
+    let monitor = renderer.meter_monitor().clone();
+    let mut session = Session::new(project);
+    session.attach_player(crate::Player::new(renderer.controller(), None));
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let first = monitor.modulation_value(TrackId(1), target, 7).expect("first value");
+    let mapping = session.project().modulations[0].clone();
+    super::remember_mapping_echo(&mut session, TrackId(1), &mapping);
+    // The mapping leaves the session project without rebuilding the running old graph.
+    session.project.modulations.clear();
+    for _ in 0..20 {
+        renderer.process(&mut block);
+    }
+    let second = monitor.modulation_value(TrackId(1), target, 7).expect("second value");
+    assert!((second - first).abs() > 0.02, "the old graph moved the effective value: {first} -> {second}");
+    let devices = suhina_engine::plugin_devices(session.project());
+    super::remember_modulation_sent(&mut session, &[], &devices);
+    let entry =
+        session.modulation_sent.iter().find(|entry| entry.key == key && entry.id == 7).expect("remembered entry");
+    assert!(
+        entry.values.iter().any(|&value| (value - f64::from(second)).abs() < 1e-6),
+        "the lingering history followed the old graph: {:?} vs {second}",
+        entry.values
+    );
+    assert_eq!(
+        super::plugin_modulation_echo(
+            session.project(),
+            &devices,
+            Some(&monitor),
+            &session.modulation_sent,
+            (key, 7, f64::from(second)),
+            None,
+        ),
+        Some(true),
+        "the late report matching the old graph's new value is an echo"
     );
 }
 

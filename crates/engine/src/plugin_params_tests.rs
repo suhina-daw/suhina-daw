@@ -364,6 +364,40 @@ fn a_stopped_modulated_plugin_parameter_sends_changes_after_frame_zero() {
     assert_eq!(events, [(0, 0.7), (72, 0.9)], "a stopped span emits every modulation change at its frame");
 }
 
+/// A parked stopped plug-in (after its first block) still sends a modulation delta that changes
+/// at frame 0, as a moving stopped LFO display or a range edit produces.
+#[test]
+fn a_parked_stopped_modulated_plugin_parameter_sends_frame_zero_changes() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(crate::SongPosition::default(), 512);
+    params.plan_delayed(&songs, 0, 512);
+    params.begin_modulation_block();
+    assert!(params.push_modulation(7, 0, 0.2));
+    assert!(params.push_modulation(7, 72, 0.4));
+    params.plan_delayed(&songs, 0, 512);
+    let events: Vec<(usize, f64)> =
+        params.block().iter().filter(|event| event.id == 7).map(|event| (event.frame, event.value)).collect();
+    assert_eq!(events, [(0, 0.7), (72, 0.9)], "a parked stopped span emits the frame-0 change and later changes");
+    // A later stopped block with only a frame-0 change also emits it.
+    params.begin_modulation_block();
+    assert!(params.push_modulation(7, 0, 0.6));
+    params.plan_delayed(&songs, 0, 512);
+    let events: Vec<(usize, f64)> =
+        params.block().iter().filter(|event| event.id == 7).map(|event| (event.frame, event.value)).collect();
+    assert_eq!(events, [(0, 1.0)], "frame-0 change sent: {events:?}");
+}
+
 /// A full modulation change list does not advance the parameter's current delta, so the next
 /// block retries the dropped change instead of losing it.
 #[test]

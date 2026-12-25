@@ -516,6 +516,15 @@ fn a_shift_click_selects_the_bands_between_two_frequencies() {
     assert_eq!(range_between(&bands, 0, 4), 0b10101, "bands 1, 3 and 5 (100 – 900 Hz); 4 is not in use");
     assert_eq!(range_between(&bands, 4, 0), 0b10101, "either way round");
     assert_eq!(range_between(&bands, 2, 2), 0b00100, "one band alone");
+    // With band 5 modulated below band 1, range selection follows the visible live ordering.
+    let band5 = parameters.iter_mut().find(|p| p.id == "a5Frequency").unwrap();
+    band5.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 50.0,
+        delta: -850.0,
+        normalized_delta: -0.5,
+        clamped: 0,
+    });
+    assert_eq!(range_between(&live_bands(&parameters), 0, 4), 0b10001, "live bands 1 and 5 (50 – 100 Hz)");
 }
 
 /// A cut's name carries its slope, a cut's Gain field is its Slope, typed in dB/octave onto the
