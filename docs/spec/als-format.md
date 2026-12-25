@@ -812,8 +812,9 @@ lists are compared again each time the plug-in lists its parameters (as it start
 its generated panel), so a plug-in that lists them only later plays the lanes it matches from
 then on, and the notice follows the result, naming only lanes that are still the ones imported; an
 offline render compares them with the list the plug-in gives once it has started, and asks once
-more when that is empty. A line without a mark (a project saved before it was kept)
-holds back any lane of its parameter. A device with more than 65,536 such lines (a project saved by
+more when that is empty. Inserting empty time (`range.insertTime`) moves the imported lanes with
+the song and renews their marks, so they stay held. A line without a mark (a project saved before
+it was kept) holds back any lane of its parameter. A device with more than 65,536 such lines (a project saved by
 an import that had no limit, or edited by hand) is not checked past them: all its lanes wait while
 another plug-in stands in, and the notice says so. MUtility's VST3 version lists its
 Volume and Gain under the VST2 one's indices, `0` and `1`, and names.

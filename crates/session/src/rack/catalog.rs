@@ -133,6 +133,17 @@ pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Ve
     if same_plugin(device, installed) {
         return Vec::new();
     }
+    parameter_ids(device)
+}
+
+/// The bytes of `device`'s `als` `ParameterIds` extension, empty when it has none.
+pub(super) fn parameter_ids_bytes(device: &Device) -> &[u8] {
+    device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds").map_or(&[], |e| e.data.as_slice())
+}
+
+/// The parameters in `device`'s `als` `ParameterIds` extension, whether or not another plug-in
+/// stands in for it, with the same bound on what is read as [`imported_parameters`].
+pub(super) fn parameter_ids(device: &Device) -> Vec<ImportedParam> {
     let Some(list) = device.extensions.0.iter().find(|e| e.format == "als" && e.key == "ParameterIds") else {
         return Vec::new();
     };
@@ -152,6 +163,84 @@ pub(super) fn imported_parameters(device: &Device, installed: &PluginInfo) -> Ve
         imported.push((id, String::new(), mark));
     }
     imported
+}
+
+/// Moves the lanes of `device` with `shift`, and renews the mark in its `als` `ParameterIds`
+/// extension of every lane that was still the imported one before the move: inserting time
+/// (`range.insertTime`) shifts the points of whole lanes without editing them, so their mark
+/// must follow or the lane would play on a stand-in's unmatched parameter (#1810). A lane whose
+/// points did not match its mark before the move (drawn or edited in Suhina) keeps the old mark,
+/// so it still plays; a legacy line without a mark still holds any lane of its parameter.
+pub(crate) fn renew_marks_after_shift(
+    device: &mut Device,
+    shift: &mut impl FnMut(&mut Vec<suhina_model::AutomationLane>),
+) {
+    let Some(extension) = device.extensions.0.iter().position(|e| e.format == "als" && e.key == "ParameterIds") else {
+        shift(&mut device.automation);
+        return;
+    };
+    let data = device.extensions.0[extension].data.clone();
+    let Ok(text) = std::str::from_utf8(&data) else {
+        shift(&mut device.automation);
+        return;
+    };
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut lanes: HashMap<u32, Vec<(u64, usize)>> = HashMap::new();
+    for (index, lane) in device.automation.iter().enumerate() {
+        if let Some(id) = suhina_engine::param_id(&lane.param) {
+            lanes.entry(id).or_default().push((lane.fingerprint(), index));
+        }
+    }
+    // Which imported lane each marked line still matches before the shift, by line index.
+    let mut matched: Vec<Option<(usize, u64)>> = vec![None; lines.len()];
+    for (line_index, line) in lines.iter().enumerate() {
+        let body = line.strip_suffix('\n').map_or(*line, |body| body.strip_suffix('\r').unwrap_or(body));
+        let Some((id, rest)) = body.split_once('\t') else { continue };
+        let Some((_, mark)) = rest.split_once('\t') else { continue };
+        let (Ok(id), Ok(mark)) = (id.parse::<u32>(), u64::from_str_radix(mark.trim(), 16)) else { continue };
+        let lane =
+            lanes.get(&id).and_then(|lanes| lanes.iter().find(|(print, _)| *print == mark).map(|&(_, lane)| lane));
+        matched[line_index] = lane.map(|lane| (lane, mark));
+    }
+    shift(&mut device.automation);
+    let mut renewed = false;
+    let mut out = String::with_capacity(text.len());
+    for (line_index, line) in lines.iter().enumerate() {
+        let Some((lane, old_mark)) = matched[line_index] else {
+            out.push_str(line);
+            continue;
+        };
+        let mark = device.automation.get(lane).map_or(old_mark, |lane| lane.fingerprint());
+        if mark == old_mark {
+            out.push_str(line);
+            continue;
+        }
+        let (body, ending) = match line.strip_suffix('\n') {
+            Some(before) => match before.strip_suffix('\r') {
+                Some(body) => (body, "\r\n"),
+                None => (before, "\n"),
+            },
+            None => (*line, ""),
+        };
+        let Some((id, rest)) = body.split_once('\t') else {
+            out.push_str(line);
+            continue;
+        };
+        let Some((name, _)) = rest.split_once('\t') else {
+            out.push_str(line);
+            continue;
+        };
+        out.push_str(id);
+        out.push('\t');
+        out.push_str(name);
+        out.push('\t');
+        out.push_str(&format!("{mark:016x}"));
+        out.push_str(ending);
+        renewed = true;
+    }
+    if renewed {
+        device.extensions.0[extension].data = out.into_bytes();
+    }
 }
 
 /// Those of the `imported` parameters that are not the same in the plug-in standing in, which
@@ -331,6 +420,70 @@ mod identity_tests {
         assert!(unmatched_notice("Effect", &[], &lanes).is_none());
         d.extensions.0.clear();
         assert!(imported_parameters(&d, &p).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod mark_shift_tests {
+    use super::*;
+    use suhina_model::{AutomationLane, AutomationPoint};
+
+    fn lane(param: &str, points: &[(f64, f64)]) -> AutomationLane {
+        AutomationLane {
+            param: param.into(),
+            points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect::<Vec<_>>().into(),
+            enabled: true,
+        }
+    }
+
+    /// A lane whose points match its mark gets a new mark when a timeline edit shifts it; a
+    /// drawn lane whose points never matched its mark keeps it, and a legacy line without a mark
+    /// stays as it was. The new mark still holds the shifted imported lane on a stand-in (#1810).
+    #[test]
+    fn a_shifted_imported_lane_renews_its_mark_and_a_drawn_one_does_not() {
+        let imported = lane("0", &[(0.0, 0.0), (4.0, 1.0)]);
+        let old_mark = imported.fingerprint();
+        let drawn = lane("1", &[(0.0, 0.5), (6.0, 0.5)]);
+        let drawn_mark = drawn.fingerprint() ^ 0x55;
+        let data = format!("0\tGain\t{old_mark:016x}\n1\tMix\t{drawn_mark:016x}\n2\tWidth\n");
+        let mut device = Device::new("Effect", DeviceKind::Vst2 { id: 1 });
+        device.automation = vec![imported, drawn];
+        device.extensions.0.push(suhina_model::Extension {
+            format: "als".into(),
+            key: "ParameterIds".into(),
+            data: data.into_bytes(),
+        });
+        let mut shift = |lanes: &mut Vec<AutomationLane>| {
+            for point in lanes.iter_mut().flat_map(|lane| &mut lane.points) {
+                if point.beat >= 2.0 {
+                    point.beat += 4.0;
+                }
+            }
+        };
+        renew_marks_after_shift(&mut device, &mut shift);
+        let lines: Vec<&str> = std::str::from_utf8(&device.extensions.0[0].data).unwrap().lines().collect();
+        let new_mark = device.automation[0].fingerprint();
+        assert_ne!(new_mark, old_mark);
+        assert_eq!(lines[0], format!("0\tGain\t{new_mark:016x}"));
+        assert_eq!(lines[1], format!("1\tMix\t{drawn_mark:016x}"), "a drawn lane keeps the old mark");
+        assert_eq!(lines[2], "2\tWidth", "a legacy line has no mark to renew");
+        let imported = imported_parameters(
+            &device,
+            &PluginInfo {
+                path: "test:vst3".into(),
+                id: "x".into(),
+                name: "Stand-in".into(),
+                vendor: String::new(),
+                version: String::new(),
+                features: Vec::new(),
+                replaces: Vec::new(),
+                ara: false,
+            },
+        );
+        let held = held_lanes(&imported);
+        let held = suhina_engine::HeldBack::new(&held);
+        assert!(held.contains(&device.automation[0]), "the shifted imported lane is still held");
+        assert!(!held.contains(&device.automation[1]), "the drawn lane still plays");
     }
 }
 

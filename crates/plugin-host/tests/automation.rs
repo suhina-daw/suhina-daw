@@ -469,6 +469,41 @@ fn a_released_lane_still_plays_when_the_engine_is_replaced() {
     assert!((set / held - 1.0).abs() < 0.05, "{held} then {set}");
 }
 
+/// Inserting empty time moves an imported lane's points without editing it: its mark follows
+/// the move, so the lane stays held on the stand-in's unmatched parameter (#1810).
+#[test]
+fn inserting_time_keeps_an_imported_lane_held() {
+    let p = project(512.0, vec![imported_gain("Volume")]);
+    let mut renderer = Renderer::stopped(&p, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+    renderer.set_offline(true);
+    let mut session = Session::new(p);
+    session.set_implicit_tones(true);
+    session.attach_player(Player::new(renderer.controller(), None));
+    session.rack_mut().set_env(stand_in_env("test:vst3"));
+    session.execute("transport.play", &json!({})).unwrap();
+    let notices = session.wait_for_plugins();
+    assert!(notices.iter().any(|n| n.contains("Volume")), "{notices:?}");
+    play(&mut renderer, 100);
+    let level = |out: &[f32]| rms(out, 0, out.len() / 2);
+    let held = level(&play(&mut renderer, 10));
+    assert!(held > 0.01, "the set value plays: {held}");
+    session.execute("range.insertTime", &json!({ "start": 256.0, "end": 260.0 })).unwrap();
+    let repeated = session.sync_plugins();
+    assert!(repeated.iter().all(|notice| !notice.contains("Volume")), "the same held lane is named once: {repeated:?}");
+    play(&mut renderer, 100);
+    let after = level(&play(&mut renderer, 10));
+    assert!((after / held - 1.0).abs() < 0.05, "the imported lane stays held: {held} then {after}");
+    let beats: Vec<f64> =
+        session.project().channels[0].devices[0].automation[0].points.iter().map(|point| point.beat).collect();
+    assert_eq!(beats, [0.0, 516.0]);
+    // Undo restores the old points and mark together; the lane still waits.
+    session.execute("edit.undo", &json!({})).unwrap();
+    session.sync_plugins();
+    play(&mut renderer, 100);
+    let undone = level(&play(&mut renderer, 10));
+    assert!((undone / held - 1.0).abs() < 0.05, "the imported lane stays held after undo: {held} then {undone}");
+}
+
 /// A lane held back stays so when another engine takes over, as on a change of the audio output:
 /// with the running plug-ins handed on, and with them started again (#1810).
 #[test]
