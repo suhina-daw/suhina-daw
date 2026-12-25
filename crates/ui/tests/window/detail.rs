@@ -1452,5 +1452,10 @@ fn an_audio_clips_menu_reverses_it() {
     harness.get_by_label("Reverse audio").click();
     harness.run();
     assert!(dir.join("Reversed").join("loop reversed.wav").is_file());
+    // The clip plays it: its panel's switch reads on.
+    let at = harness.get_by_label("Clip Loop on Loop at bar 1").rect().center();
+    double_click_at(&mut harness, at);
+    harness.run();
+    harness.get_by_label("Reverse: On");
     let _ = std::fs::remove_dir_all(&dir);
 }

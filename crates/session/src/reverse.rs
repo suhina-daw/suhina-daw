@@ -13,19 +13,20 @@ use serde_json::{Value, json};
 use suhina_model::{
     AudioRegion, Clip, ContentId, Extension, GainPoint, LaneData, LoopRange, Project, TrackId, WarpMarker,
 };
+use suhina_project_file::REVERSED_FROM;
 
 use crate::audio_timing::{Mapping, region_on};
 use crate::commands::Args;
 use crate::editing::{free_path, sanitized};
 use crate::notes::{ClipAt, clip_at, clip_mut, locate};
-use crate::{CommandError, Session};
+use crate::{CommandError, Session, freeze_lock};
 
 /// The folder next to the project file that reversed audio is written to.
-const REVERSED_FOLDER: &str = "Reversed";
-/// The content's note of the file it is the reverse of, so reversing again goes back to it.
-const EXTENSION: (&str, &str) = ("suhina", "reversedFrom");
+pub const REVERSED_FOLDER: &str = "Reversed";
 /// Shortest a clip or loop is left by a reverse, in beats.
 const SHORTEST: f64 = 1.0 / 64.0;
+/// How far a marker may be past another by rounding, in beats.
+const ROUNDING: f64 = 1e-6;
 
 /// Whether the content plays a reversed copy of another file.
 pub fn is_reversed(project: &Project, content: ContentId) -> bool {
@@ -35,7 +36,7 @@ pub fn is_reversed(project: &Project, content: ContentId) -> bool {
 /// The region `content` was reversed from.
 fn original(project: &Project, content: ContentId) -> Option<AudioRegion> {
     let extensions = &project.content(content)?.extensions.0;
-    let data = &extensions.iter().find(|e| (e.format.as_str(), e.key.as_str()) == EXTENSION)?.data;
+    let data = &extensions.iter().find(|e| (e.format.as_str(), e.key.as_str()) == REVERSED_FROM)?.data;
     let v: Value = serde_json::from_slice(data).ok()?;
     let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
     let whole = |key: &str| v.get(key).and_then(Value::as_u64);
@@ -58,7 +59,7 @@ fn remembered(region: &AudioRegion) -> Extension {
         "seconds": region.duration_seconds,
         "stream": region.stream,
     });
-    Extension { format: EXTENSION.0.into(), key: EXTENSION.1.into(), data: v.to_string().into_bytes() }
+    Extension { format: REVERSED_FROM.0.into(), key: REVERSED_FROM.1.into(), data: v.to_string().into_bytes() }
 }
 
 /// The clips that share one content, which get one reversed file between them.
@@ -78,7 +79,10 @@ pub(crate) fn reverse(session: &mut Session, params: &Value) -> Result<Value, Co
     groups.retain(|g| wanted != Some(is_reversed(&session.project, g.content)));
     let tempo = session.project.transport.tempo_bpm;
 
-    // Every clip is worked out before any file is written or anything changes.
+    // Every clip is checked and worked out before any file is written or anything changes.
+    for group in &groups {
+        refuse_frozen(&session.project, group)?;
+    }
     let mut regions = Vec::with_capacity(groups.len());
     for group in &mut groups {
         let data = session
@@ -97,30 +101,46 @@ pub(crate) fn reverse(session: &mut Session, params: &Value) -> Result<Value, Co
         regions.push(data);
     }
 
+    // What each group plays next, and whether that is the file it was reversed from.
     let mut written: Vec<(AudioRegion, AudioRegion)> = Vec::new();
-    let mut ids = Vec::new();
-    let mut files = Vec::new();
-    for (group, data) in groups.into_iter().zip(regions) {
-        // A reversed clip goes back to the file it came from; with that file not loaded, the
+    let mut plays = Vec::with_capacity(groups.len());
+    for (group, data) in groups.iter().zip(&regions) {
+        // A reversed clip goes back to the file it came from; with that file gone, the
         // reversed one is reversed, which plays forwards all the same.
         let came_from = original(&session.project, group.content);
         let restoring = came_from.is_some();
-        let back = came_from.filter(|r| session.audio().files.contains_key(r.pool_key().as_ref()));
-        let region = match back.or_else(|| written.iter().find(|w| w.0 == group.source).map(|w| w.1.clone())) {
+        let back = came_from.filter(|r| session.load_region(r));
+        let known = back.or_else(|| written.iter().find(|w| w.0 == group.source).map(|w| w.1.clone()));
+        let region = match known {
             Some(region) => region,
-            None => {
-                let region = write_reversed(session, &group.source, &data)?;
-                written.push((group.source.clone(), region.clone()));
-                region
-            }
+            None => match write_reversed(session, &group.source, data) {
+                Ok(region) => {
+                    written.push((group.source.clone(), region.clone()));
+                    region
+                }
+                Err(error) => {
+                    // A later group's failure leaves no file of an earlier one behind.
+                    for (_, region) in &written {
+                        let _ = std::fs::remove_file(&region.file);
+                        session.drop_audio(&region.file);
+                    }
+                    return Err(error);
+                }
+            },
         };
+        plays.push((region, restoring));
+    }
+
+    let mut ids = Vec::new();
+    let mut files = Vec::new();
+    for (group, (region, restoring)) in groups.into_iter().zip(plays) {
         files.push(region.file.clone());
 
         let p = &mut session.project;
         let mut content = p.content(group.content).cloned().ok_or("the clip's content is missing")?;
         content.id =
             ContentId(p.contents.iter().map(|c| c.id.0).max().unwrap_or(0).checked_add(1).ok_or("too many clips")?);
-        content.extensions.0.retain(|e| (e.format.as_str(), e.key.as_str()) != EXTENSION);
+        content.extensions.0.retain(|e| (e.format.as_str(), e.key.as_str()) != REVERSED_FROM);
         if !restoring {
             content.extensions.0.push(remembered(&group.source));
         }
@@ -141,6 +161,26 @@ pub(crate) fn reverse(session: &mut Session, params: &Value) -> Result<Value, Co
         }
     }
     Ok(json!({ "clips": ids, "files": files }))
+}
+
+/// Refuses a group with a clip on a frozen track, or one that plays on a frozen track, here
+/// rather than by the lock after the edit, so that no file is written first.
+fn refuse_frozen(p: &Project, group: &Group) -> Result<(), CommandError> {
+    for (at, _) in &group.clips {
+        freeze_lock::refuse(p, track_of(p, *at).unwrap_or(group.track), "clips")?;
+    }
+    for target in p.content(group.content).iter().flat_map(|c| &c.lanes).filter_map(|l| l.target) {
+        freeze_lock::refuse(p, target, "clips")?;
+    }
+    Ok(())
+}
+
+/// The track the clip at `at` is on.
+fn track_of(p: &Project, at: ClipAt) -> Option<TrackId> {
+    match at {
+        ClipAt::Arrangement(lane, _) => p.arrangement.lanes.get(lane)?.track,
+        ClipAt::Slot(column, _) => p.launcher.columns.get(column).map(|c| c.track),
+    }
 }
 
 /// The clips `params` names (`clips`, or one clip by itself), and the linked copies of each,
@@ -174,7 +214,9 @@ fn groups(session: &Session, params: &Value) -> Result<Vec<Group>, CommandError>
             continue;
         }
         for (at, clip) in linked_clips(p, group.content) {
-            if p.clip_host_of(group.track, clip).is_some() || !clip.audio.ara_stages.is_empty() {
+            // Each copy's own track says which plug-in it plays through.
+            let track = track_of(p, at).unwrap_or(group.track);
+            if p.clip_host_of(track, clip).is_some() || !clip.audio.ara_stages.is_empty() {
                 return Err("a linked copy is edited by an ARA plug-in and cannot be reversed".into());
             }
             if !group.clips.iter().any(|(a, _)| same(*a, at)) {
@@ -219,6 +261,17 @@ fn mirror(clip: &mut Clip, at: ClipAt, seconds: f64, tempo: f64) -> Result<(), C
         Mapping::Warp(_) => 1.0,
     };
 
+    // One loop cannot say either of these backwards, so they are refused.
+    let looped = clip.loop_range.filter(|r| r.end > r.start);
+    if let Some(r) = looped {
+        if clip.offset < r.start - ROUNDING {
+            return Err("the clip starts before its loop: move its start marker into the loop to reverse it".into());
+        }
+        if r.end > end + ROUNDING {
+            return Err("the clip's loop runs past the end of its audio: shorten the loop to reverse it".into());
+        }
+    }
+
     // Markers an unwarped clip keeps for when it is warped again turn round on their own beats.
     let mut kept = clip.audio.clone();
     kept.warped = true;
@@ -236,7 +289,7 @@ fn mirror(clip: &mut Clip, at: ClipAt, seconds: f64, tempo: f64) -> Result<(), C
     clip.audio.warp_markers.sort_by(|a, b| a.time.total_cmp(&b.time));
 
     // Each segment's curve goes with it, seen from its other end.
-    let points = &clip.audio.gain_envelope;
+    let points = up_to(clip.audio.envelope_points(), end);
     let mirrored: Vec<GainPoint> = (0..points.len())
         .rev()
         .filter_map(|i| {
@@ -253,7 +306,6 @@ fn mirror(clip: &mut Clip, at: ClipAt, seconds: f64, tempo: f64) -> Result<(), C
     clip.audio.gain_envelope = mirrored;
 
     // The part played: from the start marker, round the loop, to the clip's end.
-    let looped = clip.loop_range.filter(|r| r.end > r.start);
     let from = match looped {
         Some(r) if clip.offset >= r.end => r.start,
         _ => clip.offset,
@@ -285,6 +337,30 @@ fn mirror(clip: &mut Clip, at: ClipAt, seconds: f64, tempo: f64) -> Result<(), C
     offset = offset.max(0.0);
     clip.offset = offset;
     Ok(())
+}
+
+/// The envelope of `points` (sorted by beat) up to beat `end`, the file's end: a point past it
+/// would come before beat 0 once turned round, so the segment that leads there is cut at `end`,
+/// at the level and with the shape it has there.
+fn up_to(mut points: Vec<GainPoint>, end: f64) -> Vec<GainPoint> {
+    let kept = points.partition_point(|p| p.beat <= end);
+    let Some(&past) = points.get(kept) else { return points };
+    points.truncate(kept);
+    let Some(last) = points.last_mut() else {
+        // Every point is past the end: the first one's level holds over the whole file.
+        return vec![GainPoint::new(end, past.db)];
+    };
+    let t = (end - last.beat) / (past.beat - last.beat);
+    if t > 0.0 {
+        let (share, curve) = match last.curve.split(t) {
+            Some(split) => (split.share, split.before),
+            None => (last.curve.shape(t), last.curve),
+        };
+        let db = last.db + (past.db - last.db) * share;
+        last.curve = curve;
+        points.push(GainPoint::new(end, db));
+    }
+    points
 }
 
 /// Writes `data` backwards to a new WAV file in the project's folder, and returns the region that
