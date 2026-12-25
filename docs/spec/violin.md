@@ -208,8 +208,12 @@ a digital waveguide:
   second pass. **Quality modes** select the modal count and solver oversampling from the profile:
   Low = 10 modes at 96 kHz (sympathetic scale 0.25), Balanced = all 26 modes at 192 kHz (the
   default, full coupling) and High = all 26 modes at 384 kHz (full coupling). Changing quality
-  reuses the preallocated delay lines and clears the sounding wave state when the solver rate
-  changes.
+  reuses the preallocated delay lines and preserves the note slot, contact, length and thermal
+  friction state when the solver rate changes. **Engine** selects the default Waveguide core or
+  the experimental Spectral engine (`crates/strings-fft`, wrapping the vendored FFT bowed-string
+  library in `third_party/viola-ex-machina-synth`, LGPL-2.1-or-later); switching engines resets
+  sounding state and maps the shared performance controls onto the spectral engine for A/B
+  evaluation.
 - **Rates, control and inner loops:** the string/bridge/body/friction solver runs at the active
   quality mode's fixed internal rate (96/192/384 kHz for Low/Balanced/High), independent of the
   host rate. Host audio is converted by a preallocated causal Lagrange resampler: when the host
@@ -280,6 +284,7 @@ a digital waveguide:
 | Mute | toggle | off | practice mute: darkens and damps the string and body |
 | Pizzicato | toggle | off | notes started while on are plucked at the bow point |
 | Quality | choice | Balanced | Low = 10 modes at 96 kHz; Balanced = 26 modes at 192 kHz; High = 26 modes at 384 kHz |
+| Engine | choice | Waveguide | Waveguide = the physical `strings-core` engine; Spectral = the experimental vendored FFT bowed-string engine (`crates/strings-fft`, LGPL-2.1-or-later, for A/B evaluation) |
 | Play Mode | choice | Expression | Expression (performance layer + polyphonic double stops), LegatoMono, RawPhysics |
 | Expression CC | choice | CC11 | continuous bow-energy source: CC11, CC1 Mod Wheel or Aftertouch |
 | Expression Min | 30 to 100% | 40% | lowest physical bow-energy fraction used at 0% expression |
@@ -356,7 +361,7 @@ Violin keep their stored values.
 The compact panel is a 920 × 168 performance page: Bow (Force, Speed, Point, Rosin, Tilt, Engage,
 Attack), Fingers (Press, Depth, Rate, Delay, P.Vib), Strings & Body (Damp, Bow Lift, Body, Reso),
 Output (Volume, Pan), a live Expression readout, and a switch/menu row for Mute, Pizzicato,
-Quality, Play Mode, Articulation, Profile, Auto Bow and Finish. Advanced shaping (Bow Noise,
+Quality, Play Mode, Engine, Articulation, Profile, Auto Bow and Finish. Advanced shaping (Bow Noise,
 Knock, Prep, Expression CC, glide/humanize/stroke variation, Expression Min/Max, reversal,
 feathering, crossing dip, legato threshold, harmonic nodes, Body/Air, Chord Roll and room/mic/
 finish tone) is in the expanded 1080 × 330 editor, which lays out every parameter with larger

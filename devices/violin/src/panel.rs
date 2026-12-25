@@ -410,10 +410,12 @@ fn add_controls(ui: &mut DeviceUi, y: f32, dial_height: f32) {
         [800.0, row2 + 16.0, 240.0, 20.0],
         "Performance profile tuning smoothing, vibrato coupling, noise floor and resonance",
     );
-    label(
+    menu(
         ui,
-        "Harmonic nodes glide over the two-point pad contact; profiles tune smoothing and resonance",
-        [414.0, row2 + 44.0, 520.0, 16.0],
+        "engine",
+        "Engine",
+        [414.0, row2 + 44.0, 160.0, 20.0],
+        "Waveguide: the physical strings-core model; Spectral: the vendored FFT bowed-string model",
     );
 
     // Control strip: switches and choice menus.
@@ -642,35 +644,42 @@ fn compact() -> DeviceUi {
         &mut ui,
         "play_mode",
         "Play Mode",
-        [284.0, controls_y, 108.0, 20.0],
+        [284.0, controls_y, 104.0, 20.0],
         "Expression with the performance layer, LegatoMono, or RawPhysics bypass",
+    );
+    menu(
+        &mut ui,
+        "engine",
+        "Engine",
+        [392.0, controls_y, 88.0, 20.0],
+        "Waveguide: the physical strings-core model; Spectral: the vendored FFT bowed-string model",
     );
     menu(
         &mut ui,
         "articulation",
         "Articulation",
-        [396.0, controls_y, 116.0, 20.0],
+        [484.0, controls_y, 104.0, 20.0],
         "Detache, Martele, Spiccato, Tremolo or Retake stroke style",
     );
     menu(
         &mut ui,
         "performance_profile",
         "Profile",
-        [516.0, controls_y, 132.0, 20.0],
+        [592.0, controls_y, 100.0, 20.0],
         "Performance profile tuning smoothing, vibrato coupling, noise floor and resonance",
     );
     toggle(
         &mut ui,
         "auto_bow",
         "Auto Bow",
-        [652.0, controls_y, 96.0, 20.0],
+        [696.0, controls_y, 84.0, 20.0],
         "Alternate down/up bow direction on new strokes; resets to down after a phrase gap",
     );
     toggle(
         &mut ui,
         "post_on",
         "Room / Finish",
-        [752.0, controls_y, 88.0, 20.0],
+        [784.0, controls_y, 88.0, 20.0],
         "Enable the optional post-body room, near/far mic blend and finish tone stage",
     );
     ui

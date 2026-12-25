@@ -52,10 +52,11 @@ pub mod p {
     pub const FINISH: usize = 42;
     pub const POST_ON: usize = 43;
     pub const PERFORMANCE_PROFILE: usize = 44;
+    pub const ENGINE: usize = 45;
 }
 
 /// Number of parameters.
-pub const COUNT: usize = 45;
+pub const COUNT: usize = 46;
 
 const SPECS: [ParamSpec; COUNT] = [
     ParamSpec::continuous("bow_force", "Bow Force", (0.05, 4.0), 0.75, Unit::None, Scale::Linear).in_group("Bow"),
@@ -150,6 +151,7 @@ const SPECS: [ParamSpec; COUNT] = [
         0,
     )
     .in_group("Performance"),
+    ParamSpec::choice("engine", "Engine", &["Waveguide", "Spectral"], 0).in_group("Performance"),
 ];
 
 /// The instrument's parameters, in [`p`] order.

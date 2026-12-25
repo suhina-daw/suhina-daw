@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "devices/*", "apps/*"]
-exclude = ["third_party/asio-sys", "third_party/cpal", "third_party/nam-rs"]
+exclude = ["third_party/asio-sys", "third_party/cpal", "third_party/nam-rs", "third_party/viola-ex-machina-synth"]
 
 [patch.crates-io]
 cpal = { path = "third_party/cpal" }
@@ -33,6 +33,7 @@ suhina-mac-open = { path = "crates/mac-open" }
 suhina-library = { path = "crates/library" }
 suhina-dsp = { path = "crates/dsp" }
 suhina-strings-core = { path = "crates/strings-core" }
+suhina-strings-fft = { path = "crates/strings-fft" }
 suhina-test-support = { path = "crates/test-support" }
 suhina-device-api = { path = "crates/device-api" }
 suhina-device-sdk = { path = "crates/device-sdk" }

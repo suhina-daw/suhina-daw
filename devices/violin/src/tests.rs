@@ -78,6 +78,32 @@ fn out_of_range_note_is_silent(key: u8) -> bool {
 }
 
 #[test]
+fn engine_choice_switches_between_waveguide_and_spectral_renders() {
+    let mut violin = Violin::new();
+    set(&mut violin, "engine", 1.0);
+    Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
+    let spectral = render(&mut violin, 24_000);
+    assert!(spectral.iter().all(|value| value.is_finite()));
+    let spectral_rms = rms(&mono(&spectral));
+    assert!(spectral_rms > 1.0e-4, "spectral engine was silent: {spectral_rms}");
+
+    // Switching while a note is held clears the engines cleanly, and the default engine returns.
+    set(&mut violin, "engine", 0.0);
+    let cleared = render(&mut violin, 4_800);
+    assert!(cleared.iter().all(|value| value.is_finite()));
+    Device::event(&mut violin, NoteEvent::On { key: 62, velocity: 0.8 });
+    let waveguide = render(&mut violin, 24_000);
+    let waveguide_rms = rms(&mono(&waveguide));
+    assert!(waveguide_rms > 1.0e-4, "waveguide engine was silent after switch: {waveguide_rms}");
+
+    set(&mut violin, "engine", 1.0);
+    Device::event(&mut violin, NoteEvent::On { key: 55, velocity: 0.8 });
+    let again = render(&mut violin, 24_000);
+    assert!(again.iter().all(|value| value.is_finite()));
+    assert!(rms(&mono(&again)) > 1.0e-4, "spectral engine was silent after switching back");
+}
+
+#[test]
 fn a_default_note_sounds_and_releases() {
     let mut violin = Violin::new();
     Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });

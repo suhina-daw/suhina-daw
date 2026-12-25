@@ -17,11 +17,12 @@ mod panel_tests;
 #[cfg(test)]
 mod tests;
 
-use strings_core::articulation::control::{Controls, OutputControl};
+use strings_core::articulation::control::{CONTROL_RATE_HZ, Controls, OutputControl};
 use strings_core::articulation::performance::{ExpressionSource, PerformanceStyle as PerformanceProfile};
 use strings_core::engine::{EngineError, StringsEngine};
 use strings_core::profile::{InstrumentProfile, ProfileError, QualityLevel};
 use strings_core::voice::{NoteEventError, NoteExpressionKind, NoteExpressionState, NoteId};
+use strings_fft::{FftArticulation, FftInstrument, FftStringsEngine};
 use suhina_device_api::{
     DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, MAX_READOUTS, NoteEvent, NoteInstanceDevice,
     NoteInstanceDispatchError, NoteInstanceEvent, NoteInstanceId, ParamBank, ProcessContext, Role, check_sample_rate,
@@ -38,10 +39,28 @@ pub use strings_core::profile::presets::violin_profile;
 /// The instrument's static description.
 pub static INFO: DeviceInfo = DeviceInfo::new("violin", "Violin", Role::Instrument, &PARAMS);
 
+/// Mapped controls sent to the spectral engine only when they change.
+#[derive(Clone, Copy, PartialEq)]
+struct SpectralControls {
+    articulation: FftArticulation,
+    dynamics: f32,
+    vibrato: f32,
+    bow_position: f32,
+    bow_noise: f32,
+    release_rate: f32,
+    harmonics: bool,
+    mute: bool,
+    pitch_bend: f32,
+}
+
 /// The device wrapper: parameters, host bindings, finish stage and output controls.
 pub struct Violin {
     params: ParamBank<COUNT>,
     engine: StringsEngine,
+    sample_rate: f64,
+    spectral: Option<FftStringsEngine>,
+    spectral_controls: Option<SpectralControls>,
+    spectral_control_phase: f64,
     output_control: OutputControl,
     finish: FinishStage,
     finish_active: bool,
@@ -62,6 +81,10 @@ impl Violin {
         let mut violin = Self {
             params: ParamBank::new(&PARAMS),
             engine,
+            sample_rate,
+            spectral: None,
+            spectral_controls: None,
+            spectral_control_phase: 1.0,
             output_control: OutputControl::new(),
             finish: FinishStage::new(sample_rate, character),
             finish_active: false,
@@ -84,6 +107,129 @@ impl Violin {
 
     fn param(&self, index: usize) -> f64 {
         self.params.get(index)
+    }
+
+    fn spectral_selected(&self) -> bool {
+        self.param(p::ENGINE) >= 0.5
+    }
+
+    fn ensure_spectral_engine(&mut self) {
+        if self.spectral.is_none()
+            && let Ok(engine) = FftStringsEngine::new(FftInstrument::Violin, self.sample_rate)
+        {
+            self.spectral = Some(engine);
+            self.spectral_controls = None;
+            self.spectral_control_phase = 1.0;
+        }
+    }
+
+    fn spectral_controls_now(&self, controls: &Controls) -> SpectralControls {
+        let articulation = if self.params.on(p::PIZZICATO) {
+            FftArticulation::Pizzicato
+        } else {
+            match Articulation::from_param(self.param(p::ARTICULATION)) {
+                Articulation::Auto | Articulation::Detache | Articulation::Retake => FftArticulation::Arco,
+                Articulation::Martele => FftArticulation::Marcato,
+                Articulation::Spiccato => FftArticulation::Spiccato,
+                Articulation::Tremolo => FftArticulation::Tremolo,
+            }
+        };
+        SpectralControls {
+            articulation,
+            dynamics: controls.expression.clamp(0.0, 1.0) as f32,
+            vibrato: (controls.vibrato_depth_cents / 80.0).clamp(0.0, 1.0) as f32,
+            bow_position: ((controls.bridge_distance_m * 1000.0 - 8.0) / 62.0).clamp(0.0, 1.0) as f32,
+            bow_noise: controls.bow_noise.clamp(0.0, 1.0) as f32,
+            release_rate: (controls.release_seconds / 0.25).clamp(0.0, 1.0) as f32,
+            harmonics: HarmonicMode::from_param(self.param(p::HARMONIC)) != HarmonicMode::Off,
+            mute: self.params.on(p::MUTE),
+            pitch_bend: (controls.pitch_bend * 2.0) as f32,
+        }
+    }
+
+    fn sync_spectral_controls(&mut self, controls: &Controls) {
+        let snapshot = self.spectral_controls_now(controls);
+        if self.spectral_controls == Some(snapshot) {
+            return;
+        }
+        if let Some(spectral) = self.spectral.as_mut() {
+            spectral.set_articulation(snapshot.articulation);
+            spectral.set_dynamics(snapshot.dynamics);
+            spectral.set_vibrato(snapshot.vibrato);
+            spectral.set_bow_position(snapshot.bow_position);
+            spectral.set_bow_noise(snapshot.bow_noise);
+            spectral.set_release_rate(snapshot.release_rate);
+            spectral.set_harmonics(snapshot.harmonics);
+            spectral.set_mute(snapshot.mute);
+            spectral.set_pitch_bend_semitones(snapshot.pitch_bend);
+        }
+        self.spectral_controls = Some(snapshot);
+    }
+
+    fn reset_spectral_state(&mut self) {
+        if let Some(spectral) = self.spectral.as_mut() {
+            spectral.reset();
+        }
+        self.spectral_controls = None;
+        self.spectral_control_phase = 1.0;
+    }
+
+    fn reset_engines_after_switch(&mut self) {
+        let target = self.target_controls();
+        self.engine.reset_with_controls(&target);
+        let mut finished = [None; 16];
+        while self.engine.drain_finished(&mut finished) > 0 {}
+        self.reset_spectral_state();
+        self.finish.reset();
+        self.finish_active = self.output_control.post_mix > 0.0;
+        if self.spectral_selected() && self.spectral.is_some() {
+            self.sync_spectral_controls(&target);
+        }
+    }
+
+    fn note_on_backend(&mut self, key: u8, velocity: f32) {
+        if self.spectral_selected() {
+            self.ensure_spectral_engine();
+            let target = self.target_controls();
+            self.sync_spectral_controls(&target);
+            if let Some(spectral) = self.spectral.as_mut() {
+                spectral.note_on(key, velocity);
+                return;
+            }
+        }
+        self.engine.note_on(key, velocity);
+    }
+
+    fn note_off_backend(&mut self, key: u8) {
+        if self.spectral_selected() {
+            self.ensure_spectral_engine();
+            if let Some(spectral) = self.spectral.as_mut() {
+                spectral.note_off(key);
+                return;
+            }
+        }
+        self.engine.note_off(key);
+    }
+
+    fn all_notes_off_backend(&mut self) {
+        if self.spectral_selected() {
+            self.ensure_spectral_engine();
+            if let Some(spectral) = self.spectral.as_mut() {
+                spectral.all_notes_off();
+                return;
+            }
+        }
+        self.engine.all_notes_off();
+    }
+
+    fn advance_spectral_control_ticks(&mut self) -> u32 {
+        self.spectral_control_phase += CONTROL_RATE_HZ / self.sample_rate.max(1.0);
+        let mut ticks = 0u32;
+        while self.spectral_control_phase >= 1.0 {
+            self.spectral_control_phase -= 1.0;
+            ticks = ticks.saturating_add(1);
+        }
+        ticks
     }
 
     fn controller_targets(&mut self) {
@@ -179,12 +325,14 @@ impl Violin {
         self.engine.set_release(self.param(p::RELEASE));
         self.engine.set_pizzicato(self.params.on(p::PIZZICATO));
         self.sync_performance_params();
+        self.reset_spectral_state();
     }
 
     /// Immediately clears all sounding strings, body and stick-slip state.
     pub fn panic(&mut self) {
         let target = self.target_controls();
         self.engine.panic_with_controls(&target);
+        self.reset_spectral_state();
         self.finish.reset();
         self.finish_active = self.output_control.post_mix > 0.0;
     }
@@ -289,12 +437,21 @@ impl Device for Violin {
 
     fn readouts(&self) -> Option<[f32; MAX_READOUTS]> {
         let mut out = [0.0f32; MAX_READOUTS];
-        out[0] = self.engine.controls_ref().expression.clamp(0.0, 2.0) as f32;
+        let expression = if self.spectral_selected() {
+            self.target_controls().expression
+        } else {
+            self.engine.controls_ref().expression
+        };
+        out[0] = expression.clamp(0.0, 2.0) as f32;
         Some(out)
     }
 
     fn prepare(&mut self, sample_rate: f64) -> Result<(), DeviceError> {
         let sample_rate = check_sample_rate(sample_rate)?;
+        self.sample_rate = sample_rate;
+        self.spectral = None;
+        self.spectral_controls = None;
+        self.spectral_control_phase = 1.0;
         self.engine.prepare(sample_rate).map_err(|_| DeviceError::InvalidSampleRate(sample_rate))?;
         let character = self.engine.profile().character;
         self.finish.prepare(sample_rate, character);
@@ -309,7 +466,14 @@ impl Device for Violin {
     fn set_param(&mut self, index: usize, value: f64) {
         let previous = self.param(index);
         if let Some(stored) = self.params.set(index, value) {
-            if index == p::BODY_KNOCK {
+            if index == p::ENGINE {
+                if stored != previous {
+                    if stored >= 0.5 {
+                        self.ensure_spectral_engine();
+                    }
+                    self.reset_engines_after_switch();
+                }
+            } else if index == p::BODY_KNOCK {
                 if stored > 0.0 && stored != previous {
                     self.engine.trigger_body_knock(stored);
                 }
@@ -332,37 +496,52 @@ impl Device for Violin {
         // handles the engine's pre-dispatch path so a frame-zero live note survives a stop.
         self.sync_transport(context);
 
+        if self.spectral_selected() {
+            self.ensure_spectral_engine();
+        }
+        let spectral_active = self.spectral_selected() && self.spectral.is_some();
         // FTZ/DAZ guard, idle transition and fixed-rate solver resampling all live in the core.
-        self.engine.begin_block();
+        if !spectral_active {
+            self.engine.begin_block();
+        }
 
         let target = self.target_controls();
+        if spectral_active {
+            self.sync_spectral_controls(&target);
+        }
         let pan_target = self.param(p::PAN);
         let volume_target = self.param(p::VOLUME);
         let mic_target = self.param(p::MIC_BLEND);
         let room_target = self.param(p::ROOM);
         let finish_target = self.param(p::FINISH);
         let post_on = self.params.on(p::POST_ON);
-        let trim = self.engine.profile().body.output_trim;
+        let trim = if spectral_active { 1.0 } else { self.engine.profile().body.output_trim };
         let frames = buffer.len() / 2;
         for frame in 0..frames {
-            let host = self.engine.next_host_sample(&target);
-            for _ in 0..host.control_ticks {
+            let (raw_left, raw_right, control_ticks) = if spectral_active {
+                let ticks = self.advance_spectral_control_ticks();
+                let (left, right) = self.spectral.as_mut().map_or((0.0, 0.0), |spectral| spectral.next_host_sample());
+                (f64::from(left), f64::from(right), ticks)
+            } else {
+                let host = self.engine.next_host_sample(&target);
+                (host.sample, host.sample, host.control_ticks)
+            };
+            for _ in 0..control_ticks {
                 self.output_control.tick(pan_target, volume_target, mic_target, room_target, finish_target, post_on);
             }
-            let voiced = host.sample;
             let (voiced_l, voiced_r) = if self.output_control.post_mix > 0.0 {
                 if !self.finish_active {
                     self.finish.reset();
                     self.finish_active = true;
                 }
                 let output = self.output_control;
-                self.finish.process(voiced, voiced, output.mic_blend, output.room, output.finish, output.post_mix)
+                self.finish.process(raw_left, raw_right, output.mic_blend, output.room, output.finish, output.post_mix)
             } else {
                 if self.finish_active {
                     self.finish.reset();
                     self.finish_active = false;
                 }
-                (voiced, voiced)
+                (raw_left, raw_right)
             };
             let gain = self.output_control.gain * trim;
             let left_gain = self.output_control.left_gain;
@@ -382,12 +561,12 @@ impl Device for Violin {
             }
             NoteEvent::On { key, velocity } if key <= 127 && velocity.is_finite() => {
                 if velocity <= 0.0 {
-                    self.engine.note_off(key);
+                    self.note_off_backend(key);
                 } else {
-                    self.engine.note_on(key, velocity);
+                    self.note_on_backend(key, velocity);
                 }
             }
-            NoteEvent::Off { key, .. } if key <= 127 => self.engine.note_off(key),
+            NoteEvent::Off { key, .. } if key <= 127 => self.note_off_backend(key),
             NoteEvent::Controller { number, value } if value.is_finite() => {
                 let value = f64::from(value.clamp(0.0, 1.0));
                 match number {
@@ -396,7 +575,7 @@ impl Device for Violin {
                     64 => {}
                     74 => self.cc74_target = value,
                     120 => self.panic(),
-                    123 => self.engine.all_notes_off(),
+                    123 => self.all_notes_off_backend(),
                     _ => {}
                 }
             }
@@ -406,12 +585,18 @@ impl Device for Violin {
             NoteEvent::Pressure(value) if value.is_finite() => {
                 self.pressure_target = f64::from(value.clamp(0.0, 1.0));
             }
-            NoteEvent::AllNotesOff => self.engine.all_notes_off(),
+            NoteEvent::AllNotesOff => self.all_notes_off_backend(),
             _ => {}
         }
     }
 
     fn note_instances(&mut self) -> Option<&mut dyn NoteInstanceDevice> {
+        if self.spectral_selected() {
+            self.ensure_spectral_engine();
+            if self.spectral.is_some() {
+                return None;
+            }
+        }
         Some(self)
     }
 }
@@ -449,6 +634,17 @@ impl NoteInstanceDevice for Violin {
     fn event(&mut self, id: NoteInstanceId, event: NoteInstanceEvent) -> Result<(), NoteInstanceDispatchError> {
         let event = event.validated().ok_or(NoteInstanceDispatchError::InvalidEvent)?;
         let core_id = core_note_id(id)?;
+        if self.spectral_selected() {
+            self.ensure_spectral_engine();
+            if let Some(spectral) = self.spectral.as_mut() {
+                match event {
+                    NoteInstanceEvent::On { key, velocity, .. } => spectral.note_on(key, velocity),
+                    NoteInstanceEvent::Off { key, .. } | NoteInstanceEvent::Choke { key, .. } => spectral.note_off(key),
+                    NoteInstanceEvent::Expression { .. } => {}
+                }
+                return Ok(());
+            }
+        }
         match event {
             NoteInstanceEvent::On { key, velocity, expression } => {
                 self.engine.note_on_instance(core_id, key, velocity, core_expression(expression)).map_err(device_error)
