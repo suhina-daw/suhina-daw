@@ -451,6 +451,31 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "track.addSend",
+        label: "Give a track, or several, a send to an FX track, a bus or a group; a track shows only the sends it was given",
+        params: &[
+            optional("track", ParamType::Track, "the track, by id or name; or tracks"),
+            optional("tracks", ParamType::Tracks, "several tracks, as one undo step"),
+            RETURN,
+            optional("level", ParamType::Decibels, "its level in dB, at most 0; \"-inf\" is silence (default -12)"),
+        ],
+        kind: CommandKind::EDIT,
+        run: crate::sends::add_send,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
+        id: "track.removeSend",
+        label: "Take a send away from a track, or from several",
+        params: &[
+            optional("track", ParamType::Track, "the track, by id or name; or tracks"),
+            optional("tracks", ParamType::Tracks, "several tracks, as one undo step"),
+            RETURN,
+        ],
+        kind: CommandKind::EDIT,
+        run: crate::sends::remove_send,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "track.setMixerValues",
         label: "Set the volume, the pan or the send to one FX track of several tracks, each to its own value, as one undo step",
         params: &[

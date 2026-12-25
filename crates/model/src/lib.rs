@@ -2412,6 +2412,17 @@ impl Project {
         track.bus || track.channel.and_then(|id| self.channel(id)).is_some_and(|c| c.role == ChannelRole::Effect)
     }
 
+    /// Takes out the sends that are silent and after the fader: what a project from where every track
+    /// has a send to every return leaves of those nobody turned up. Here a track has the sends it was
+    /// given (`docs/spec/sends-and-returns.md`).
+    pub fn drop_silent_sends(&mut self) {
+        // −70 dB, the lowest a send is turned up from.
+        const SILENT: f64 = 0.000_316_3;
+        for channel in &mut self.channels {
+            channel.sends.retain(|s| s.pre_fader || s.level > SILENT);
+        }
+    }
+
     /// Puts the FX tracks in no folder after every other track but Main, each in the order they were
     /// in: where every view showed them before their place was their own.
     pub fn returns_last(&mut self) {

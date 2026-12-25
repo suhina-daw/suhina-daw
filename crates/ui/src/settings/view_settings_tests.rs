@@ -71,7 +71,7 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         recent_chips: true,
         returns_hidden: true,
         buses_hidden: true,
-        new_returns: false,
+        new_returns: 6,
         copy_wrapped: false,
         audio_editor_theme_waveform: true,
         audio_editor_line_drag: true,

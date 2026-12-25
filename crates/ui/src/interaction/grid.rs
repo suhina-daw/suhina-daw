@@ -10,7 +10,7 @@ use suhina_engine::model::{
 };
 use suhina_engine::{LauncherMonitor, PlayingMeter, Queued};
 
-use crate::interaction::outputs::{OutputTarget, output_targets, send_destinations, send_knobs};
+use crate::interaction::outputs::{OutputTarget, SendTarget, output_targets, send_knobs, send_targets};
 
 /// The color a track at `index` among the tracks shows: its own, or for a track saved without
 /// one, Suhina's fixed color for its place.
@@ -266,6 +266,8 @@ pub struct TrackGrid {
     pub columns: Vec<Column>,
     /// The groups and buses an output can name, for every output list.
     pub output_targets: Vec<OutputTarget>,
+    /// The FX tracks, groups and buses a track can be given a send to.
+    pub send_targets: Vec<SendTarget>,
     /// The MIDI input ports there are, for the tracks' MIDI input menus; set by the app.
     pub midi_ports: Vec<String>,
     /// The MIDI output ports there are, for MIDI To.
@@ -329,7 +331,6 @@ impl TrackGrid {
         let statuses = monitor.and_then(LauncherMonitor::snapshot);
 
         let mut columns = Vec::new();
-        let destinations = send_destinations(project);
         let mut number = 0;
         for (index, track) in project.tracks.iter().enumerate() {
             let channel = track.channel.and_then(|id| project.channel(id));
@@ -435,7 +436,7 @@ impl TrackGrid {
                 pan: channel.map_or(0.0, |c| c.pan),
                 sends: match (kind, channel) {
                     (ColumnKind::Return, _) | (_, None) => Vec::new(),
-                    (_, Some(channel)) => send_knobs(project, &destinations, track, channel),
+                    (_, Some(channel)) => send_knobs(project, channel),
                 },
                 devices: channel.map_or_else(Vec::new, |c| strip_devices(&c.devices)),
                 crossfade_assign: track.crossfade_assign,
@@ -484,6 +485,7 @@ impl TrackGrid {
         }
         let mut grid = Self {
             output_targets: output_targets(project),
+            send_targets: send_targets(project),
             columns,
             midi_ports: Vec::new(),
             midi_output_ports: Vec::new(),

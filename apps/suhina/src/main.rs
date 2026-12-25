@@ -853,7 +853,7 @@ impl Window {
     fn new_project(&mut self, new: NewProject) {
         let made = match new {
             NewProject::Blank { returns } => {
-                Ok((Session::new(suhina_session::blank_project_with(returns)), Vec::new()))
+                Ok((Session::new(suhina_session::blank_project_with(returns.into())), Vec::new()))
             }
             NewProject::Template(path) => Session::from_template(&path, Some(&documents_base())),
         };

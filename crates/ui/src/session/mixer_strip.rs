@@ -508,7 +508,7 @@ pub fn layout_in(
             Slot::Arm => parts.arm = at,
             Slot::Metronome => parts.metronome = at,
             Slot::Sends if has_sends => parts.sends = at,
-            Slot::Sends => parts.no_sends = at.filter(|_| rack),
+            Slot::Sends => parts.no_sends = at,
         }
     }
     // The crossfader shares Main's toggle row with its metronome; a track's assign shares its
@@ -669,10 +669,14 @@ pub fn show(
         }
     }
     if let Some(at) = parts.no_sends {
-        sends_heading(ui, painter, at, column, id, actions);
+        if parts.tall {
+            sends_heading(ui, painter, at, column, ports, id, actions);
+        } else {
+            add_send_button(ui, painter, at, column, ports, id, actions);
+        }
     }
     // Sends first, so a dragged send's level can stand where the pan's value is.
-    let sending = parts.sends.and_then(|row| send_knobs(ui, painter, row, column, state, id, actions));
+    let sending = parts.sends.and_then(|row| send_knobs(ui, painter, row, column, ports, state, id, actions));
     if let Some(row) = parts.pan {
         pan_row(ui, painter, row, column, sending, state, id, actions);
     }
@@ -753,7 +757,7 @@ pub(super) fn section_lines(painter: &egui::Painter, strip: Rect, parts: &Layout
 struct Heading {
     switched: bool,
     menu: Option<egui::Response>,
-    add: bool,
+    add: Option<egui::Response>,
 }
 
 /// The heading of a strip's section, Inserts or Sends: a power switch lit while `power` says so,
@@ -803,7 +807,7 @@ fn heading(
         let center = at.center();
         painter.hline(egui::Rangef::new(center.x - 4.0, center.x + 4.0), center.y, stroke);
         painter.vline(center.x, egui::Rangef::new(center.y - 4.0, center.y + 4.0), stroke);
-        asked.add = response.is_some_and(|r| r.clicked());
+        asked.add = response;
         right = at.left();
     }
     if let Some(label) = menu {
@@ -835,18 +839,26 @@ fn triangle(painter: &egui::Painter, center: Pos2, ink: egui::Color32) {
     painter.add(egui::Shape::convex_polygon(corners, ink, egui::Stroke::NONE));
 }
 
-/// The Sends section's heading over `rect`'s sends: its plus adds a return, which every track can
-/// send to, and its menu takes all of the track's sends before or after the fader. A return has no
-/// sends, so its heading is only the title.
-fn sends_heading(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, id: Id, actions: &mut Vec<Action>) {
+/// The Sends section's heading over `rect`'s sends: its plus opens the list of what the track can
+/// send to, and its menu takes all of the track's sends before or after the fader. An FX track has
+/// no sends, so its heading is only the title.
+fn sends_heading(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    column: &Column,
+    ports: &crate::session::mixer_io::Ports<'_>,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
     let row = Rect::from_min_size(rect.min, Vec2::new(rect.width(), SECTION.min(rect.height())));
     let name = &column.name;
     let sends = !column.sends.is_empty();
     let menu = sends.then(|| format!("Sends menu of {name}"));
-    let add = (column.kind != ColumnKind::Return).then(|| format!("Add an FX track for {name}"));
+    let add = (column.kind != ColumnKind::Return).then(|| format!("Add a send to {name}"));
     let asked = heading(ui, painter, row, "Sends", id.with("sends-heading"), None, (menu, 0, add));
-    if asked.add {
-        actions.push(Action::new("return.add", json!({})));
+    if let Some(add) = asked.add {
+        send_list_on(&add, column, ports, actions);
     }
     let Some(response) = asked.menu else { return };
     egui::Popup::menu(&response).show(|ui| {
@@ -863,6 +875,47 @@ fn sends_heading(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, 
             }
         }
     });
+}
+
+/// Opens the list of what `column`'s track can send to under `button`, when it is clicked.
+fn send_list_on(
+    button: &egui::Response,
+    column: &Column,
+    ports: &crate::session::mixer_io::Ports<'_>,
+    actions: &mut Vec<Action>,
+) {
+    egui::Popup::menu(button).show(|ui| {
+        ui.set_min_width(140.0);
+        let of = crate::interaction::outputs::SendsOf {
+            track: column.track,
+            sends: &column.sends,
+            selection: ports.selection,
+        };
+        crate::interaction::outputs::send_list(ui, &of, ports.send_targets, actions);
+    });
+}
+
+/// In a strip too low for the section's heading, on a track with no sends: where to add one.
+fn add_send_button(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    column: &Column,
+    ports: &crate::session::mixer_io::Ports<'_>,
+    id: Id,
+    actions: &mut Vec<Action>,
+) {
+    let at = rect.intersect(painter.clip_rect());
+    if column.kind == ColumnKind::Return || !at.is_positive() {
+        return;
+    }
+    let label = format!("Add a send to {}", column.name);
+    let response = widgets::button_area(ui, at, id.with("add-send"), &label).on_hover_text(label);
+    let hover = widgets::hover(ui, &response);
+    let ink = motion::mix(crate::kit::element::hint_ink(), crate::kit::element::value_ink(), hover);
+    let font = theme::ui_font(theme::TEXT_SMALL);
+    widgets::text_in(painter, rect, Align2::CENTER_CENTER, "+ Send", font, ink);
+    send_list_on(&response, column, ports, actions);
 }
 
 /// Picks a track's device as a click on its row does, and opens the detail area on it.
@@ -920,7 +973,7 @@ fn inserts_heading(
             actions.push(set(if back.is_empty() { &all } else { &back }, true));
         }
     }
-    if asked.add {
+    if asked.add.is_some_and(|add| add.clicked()) {
         actions.push(Action::new("view.quickAdd", json!({ "track": track.0, "devices": true })));
     }
     let Some(response) = asked.menu else { return };
@@ -2092,14 +2145,16 @@ fn pan_row(
     }
 }
 
-/// The labelled send fields, one per return from the left of `row`, as many as fit: dragged up or down for
+/// The labelled fields of the sends the track has, from the left of `row`, as many as fit: dragged up or down for
 /// the level (`track.setSend`), double-click for none, right-click for before or after the fader
 /// (`track.setSendMode`). Returns the return's letter and the level while one is dragged.
+#[allow(clippy::too_many_arguments)]
 fn send_knobs(
     ui: &Ui,
     painter: &egui::Painter,
     row: Rect,
     column: &Column,
+    ports: &crate::session::mixer_io::Ports<'_>,
     state: &mut SessionViewState,
     id: Id,
     actions: &mut Vec<Action>,
@@ -2108,7 +2163,7 @@ fn send_knobs(
     let stacked = row.height() >= SEND_RACK - 1.0;
     let mut row = row;
     if stacked {
-        sends_heading(ui, painter, row, column, id, actions);
+        sends_heading(ui, painter, row, column, ports, id, actions);
         row.min.y += SECTION;
     }
     let clip = row.intersect(painter.clip_rect());
@@ -2207,6 +2262,7 @@ fn send_knobs(
                     ui.close();
                 }
             }
+            crate::interaction::outputs::remove_send_entry(ui, track, send.target, actions);
         });
         let shown = match state.drag {
             Some((t, c, v)) if t == track && c == control => {

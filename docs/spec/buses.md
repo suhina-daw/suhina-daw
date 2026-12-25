@@ -58,9 +58,8 @@ too, keeps its output: it reaches the bus through that one.
 - **Output.** Every output list (the strip's, the header's, the I/O section's) names Main, then the
   groups, then the buses, under a heading each. A pick on one of several selected tracks routes them
   all, one undo step.
-- **Send.** Every bus is a send destination from the moment it exists, after the returns, so the
-  first send into it can be made in the window. A send into a bus follows the rules for one into a
-  return ([sends and returns](sends-and-returns.md)).
+- **Send.** A bus is in the list of what a track can be given a send to, with the FX tracks and the
+  groups ([sends and returns](sends-and-returns.md) › The sends a track has).
 - **What may play into a bus:** tracks, groups, returns and other buses. Main may not.
 - **Where a bus may play:** Main, a group or another bus.
 - **No loops.** An output is refused when the target already plays into the track, through outputs

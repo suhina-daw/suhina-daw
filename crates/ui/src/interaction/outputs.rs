@@ -114,46 +114,106 @@ fn refusal(target: &OutputTarget, routed: &[TrackId], of: &OutputOf<'_>) -> Opti
     Some(format!("{} already plays into {who}, so this would make a loop", target.name))
 }
 
-/// The tracks every other one can send to, in the order their knobs stand: the returns and the
-/// groups something already sends to, then every bus.
-pub(crate) fn send_destinations(project: &Project) -> Vec<&Track> {
-    let role = |t: &Track| t.channel.and_then(|id| project.channel(id)).map(|c| c.role);
-    let sent_to = |t: &Track| {
-        t.channel.is_some_and(|id| project.channels.iter().any(|c| c.sends.iter().any(|send| send.target == id)))
-    };
-    let first = project.tracks.iter().filter(|t| {
-        !t.bus
-            && match role(t) {
-                Some(ChannelRole::Effect) => true,
-                Some(ChannelRole::Submix) => sent_to(t),
-                _ => false,
-            }
-    });
-    first.chain(project.tracks.iter().filter(|t| t.bus && role(t).is_some())).collect()
+/// An FX track, a group or a bus a track can be given a send to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendTarget {
+    pub track: TrackId,
+    pub name: String,
+    kind: ChannelRole,
+    bus: bool,
+    /// The tracks it plays into itself, through outputs and sends: none of them can send to it.
+    plays_into: Vec<TrackId>,
 }
 
-/// `track`'s send to each of `destinations` but itself.
-pub(crate) fn send_knobs(
-    project: &Project,
-    destinations: &[&Track],
-    track: &Track,
-    channel: &Channel,
-) -> Vec<SendKnob> {
-    destinations
-        .iter()
-        .filter(|to| to.id != track.id)
-        .map(|to| {
-            let send = channel.sends.iter().find(|s| Some(s.target) == to.channel);
-            let index = project.tracks.iter().position(|t| t.id == to.id).unwrap_or(0);
-            SendKnob {
-                target: to.id,
-                name: to.name.clone(),
-                color: super::grid::track_color(to, index),
-                level_db: send.map_or(f64::NEG_INFINITY, |s| gain_to_db(s.level)),
-                pre_fader: send.is_some_and(|s| s.pre_fader),
-            }
+/// Every FX track, group and bus of `project`, in track order.
+pub fn send_targets(project: &Project) -> Vec<SendTarget> {
+    let target = |track: &Track| {
+        let channel = project.channel(track.channel?)?;
+        if !matches!(channel.role, ChannelRole::Effect | ChannelRole::Submix) {
+            return None;
+        }
+        let fed = suhina_session::channels_fed_by(project, channel.id);
+        let into = |t: &&Track| t.id != track.id && t.channel.is_some_and(|c| fed.contains(&c));
+        Some(SendTarget {
+            track: track.id,
+            name: project.shown_track_name(track.id),
+            kind: channel.role,
+            bus: track.bus,
+            plays_into: project.tracks.iter().filter(into).map(|t| t.id).collect(),
         })
-        .collect()
+    };
+    project.tracks.iter().filter_map(target).collect()
+}
+
+/// The tracks a pick in a send menu is for, and the sends the one it was opened on has.
+pub struct SendsOf<'a> {
+    pub track: TrackId,
+    pub sends: &'a [SendKnob],
+    /// The selected tracks, all of which a pick is for when this one is among them.
+    pub selection: &'a [TrackId],
+}
+
+/// What a track sends to: the FX tracks, groups and buses under a heading each, the ones it has a
+/// send to ticked. A pick gives it the send or takes it away; the last entry adds an FX track with
+/// a send to it. One that plays into the track is grayed and says why.
+pub fn send_list(ui: &mut Ui, of: &SendsOf<'_>, targets: &[SendTarget], actions: &mut Vec<Action>) {
+    let several = of.selection.len() > 1 && of.selection.contains(&of.track);
+    let from: Vec<TrackId> =
+        if several { of.selection.iter().copied().filter(|t| *t != TrackId::MAIN).collect() } else { vec![of.track] };
+    let tracks = json!(from.iter().map(|t| t.0).collect::<Vec<_>>());
+    // Groups and buses are on summing channels, told apart by whether the track is a bus.
+    let sections = [
+        ("FX tracks", ChannelRole::Effect, false),
+        ("Groups", ChannelRole::Submix, false),
+        ("Buses", ChannelRole::Submix, true),
+    ];
+    for (heading, kind, bus) in sections {
+        let mut listed =
+            targets.iter().filter(|t| (t.kind, t.bus) == (kind, bus) && !from.contains(&t.track)).peekable();
+        if listed.peek().is_some() {
+            menu::heading(ui, heading);
+        }
+        for target in listed {
+            let on = of.sends.iter().any(|s| s.target == target.track);
+            let loops = !on && target.plays_into.iter().any(|t| from.contains(t));
+            let entry = menu::Entry::new(&target.name).check(on).enabled(!loops).show(ui);
+            if loops {
+                entry.on_hover_text(format!("{} plays into this track, so a send would make a loop", target.name));
+            } else if entry.clicked() {
+                let command = if on { "track.removeSend" } else { "track.addSend" };
+                actions.push(Action::new(command, json!({ "tracks": tracks, "return": target.track.0 })));
+                ui.close();
+            }
+        }
+    }
+    menu::separator(ui);
+    if menu::entry(ui, "New FX track", None, true).clicked() {
+        actions.push(Action::new("return.add", json!({ "tracks": tracks })));
+        ui.close();
+    }
+}
+
+/// The entry of a send's own menu that takes it away from its track.
+pub fn remove_send_entry(ui: &mut Ui, track: TrackId, target: TrackId, actions: &mut Vec<Action>) {
+    if menu::entry(ui, "Remove send", None, true).clicked() {
+        actions.push(Action::new("track.removeSend", json!({ "track": track.0, "return": target.0 })));
+        ui.close();
+    }
+}
+
+/// The sends `channel` has, in the order of the tracks they go to, so every strip has them alike.
+pub(crate) fn send_knobs(project: &Project, channel: &Channel) -> Vec<SendKnob> {
+    let knob = |(index, to): (usize, &Track)| {
+        let send = channel.sends.iter().find(|s| Some(s.target) == to.channel)?;
+        Some(SendKnob {
+            target: to.id,
+            name: to.name.clone(),
+            color: super::grid::track_color(to, index),
+            level_db: gain_to_db(send.level),
+            pre_fader: send.pre_fader,
+        })
+    };
+    if channel.sends.is_empty() { Vec::new() } else { project.tracks.iter().enumerate().filter_map(knob).collect() }
 }
 
 #[cfg(test)]

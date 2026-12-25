@@ -19,6 +19,26 @@ clips and plays only what other tracks send it. A **send** is a channel's tap in
 saved by Suhina keep sends ([suhina format](suhina-format.md)); Live Sets bring theirs in, one
 per return track, all after the fader ([als format](als-format.md) › Mixer).
 
+## The sends a track has
+
+A track has the sends it was given, and shows no others: a new track has none, and a new FX track
+gives nobody one. A send is
+
+- **added** from the plus in the strip's Sends heading (**+ Send** in a low strip), from **+ Add
+  send** at the end of the list under a track's header, or from **Send to** in a track's menu. Each
+  opens the same list: the FX tracks, groups and buses under a heading each, those the track sends to
+  ticked, one that would make a loop grayed with the reason, and **New FX track**, which adds one with
+  a send to it. With several tracks selected the pick is for them all. A new send starts at −12 dB,
+  after the fader.
+- **taken away** by the same tick, or with **Remove send** in the send's own menu. Turned all the way
+  down, or double-clicked, it stays, silent.
+
+The sends stand in the order of the tracks they go to. Dragging one of several selected tracks' sends
+moves the same send of those that have it.
+
+A project from where every track has a send to every return (a Suhina file from before version 30, a
+DAWproject) opens without the ones that are silent and after the fader, which nobody turned up.
+
 ## What a send takes
 
 - **After the fader (post, the default):** the track's sound after its devices, its own volume
@@ -66,9 +86,11 @@ track delays what it sends, once.
 | Command | Parameters | Does |
 |---|---|---|
 | `track.setSend` | `track`, `return`, `level` (dB, at most 0; `"-inf"` is silence) | Sets the level of the track's send to the return, making the send (after the fader) when there is none |
+| `track.addSend` | `track` or `tracks`, `return`, `level` (optional, default -12) | Gives the tracks a send to it; one that has it keeps it as it is |
+| `track.removeSend` | `track` or `tracks`, `return` | Takes the send away |
 | `track.setMixerValues` | `tracks`, `control` (`volume`, `pan` or `send`), `values` (one per track), `return` with `send`, `gesture` | Sets each track's volume, pan or send to the return to its own value, one undo step (a drag on a selection) |
 | `track.setSendMode` | `track`, `return`, `mode` (`pre` or `post`) | Takes the send before or after the track's volume and pan; makes a silent send when there is none |
-| `return.add` | `name` (optional) | Adds a return after every other track, playing into the main channel; named A FX, B FX and so on when no name is given |
+| `return.add` | `name` (optional), `tracks` (optional) | Adds a return after every other track, playing into the main channel, with a send to it from each of `tracks`; named A FX, B FX and so on when no name is given |
 | `return.remove` | `return` | Removes the return and every send to it |
 | `return.rename` | `return`, `name` | Renames it |
 
@@ -78,8 +100,8 @@ dB, mode).
 
 ## In the window
 
-The Launcher view's mixer strip has one knob per return beside the pan knob, as many as the row
-holds (three in a track column), with the return's letter in it
+The Launcher view's mixer strip has one knob for each send of the track, as many as the row
+holds, with the letter of what it goes to in it
 ([components](../design/components.md) › Mixer strip). A vertical drag sets the level
 (`track.setSend`, 0.25 dB a point, Shift finer, up to 0 dB, −70 dB and below is off), a double-click turns
 the send off, and a right-click opens a menu with **Before the fader (pre)** and **After the
@@ -89,8 +111,7 @@ columns have no send knobs.
 
 A send knob dragged on one of several selected tracks, in either view, moves the same send of them
 all by the same amount while it is dragged (`track.setMixerValues`, one undo step), each keeping
-its distance from the others; a send at silence counts as −70 dB, so sends not used yet come up
-together, and a drag down to silence silences them all. A number typed or a double-click sets them
+its distance from the others; a send at silence counts as −70 dB, and a drag down to silence silences them all. A number typed or a double-click sets them
 all to that value. A fader or a pan knob in the Launcher
 view's strip moves its selection the same way.
 

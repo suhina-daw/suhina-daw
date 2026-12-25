@@ -136,8 +136,8 @@ pub enum OpenAs {
 /// A new project the user asked for, for the app to make and open in a new tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewProject {
-    /// A blank project, with the A and B return tracks when `returns` (#898).
-    Blank { returns: bool },
+    /// A blank project with `returns` FX tracks (#898).
+    Blank { returns: u8 },
     /// An untitled project made from this template file.
     Template(PathBuf),
 }

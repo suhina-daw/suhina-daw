@@ -68,6 +68,7 @@ pub fn read_file(path: &Path) -> Result<Import, DawProjectError> {
     warnings.append(&mut container.warnings);
     let media = std::mem::take(&mut container.extracted_files);
     mark_buses(&mut project);
+    project.drop_silent_sends();
     project.assign_ids().map_err(|_| DawProjectError::TooLarge)?;
     project.validate().map_err(DawProjectError::Invalid)?;
     Ok(Import { project, warnings, media })

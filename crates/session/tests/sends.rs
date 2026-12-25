@@ -415,3 +415,42 @@ fn a_key_switched_off_keeps_its_source_and_switches_back_on() {
     assert!(bad.is_err());
     assert!(session.project().validate().is_ok());
 }
+
+/// A track has the sends it was given: one is added at a level that is heard, to several tracks at
+/// once, keeps what a track has already, and is taken away whole.
+#[test]
+fn sends_are_added_to_tracks_and_taken_away() {
+    let mut project = ProjectBuilder::new().midi_track(1, "One").midi_track(2, "Two").build();
+    project.channels.iter_mut().for_each(|c| c.sends.clear());
+    let mut session = Session::new(project);
+    let run = |s: &mut Session, id: &str, params: serde_json::Value| s.execute(id, &params);
+    let levels = |s: &Session, name: &str| -> Vec<f64> {
+        let p = s.project();
+        let track = p.tracks.iter().find(|t| t.name == name).unwrap().id;
+        p.channel_of_track(track).unwrap().sends.iter().map(|s| (20.0 * s.level.log10()).round()).collect()
+    };
+    run(&mut session, "return.add", json!({ "name": "Verb" })).unwrap();
+    assert!(levels(&session, "One").is_empty(), "a new FX track gives nobody a send");
+    run(&mut session, "track.addSend", json!({ "track": "One", "return": "Verb", "level": -6 })).unwrap();
+    run(&mut session, "track.addSend", json!({ "tracks": ["One", "Two"], "return": "Verb" })).unwrap();
+    assert_eq!((levels(&session, "One"), levels(&session, "Two")), (vec![-6.0], vec![-12.0]));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert!(levels(&session, "Two").is_empty(), "one undo step");
+
+    run(&mut session, "return.add", json!({ "name": "Echo", "tracks": ["One", "Two"] })).unwrap();
+    assert_eq!((levels(&session, "One"), levels(&session, "Two")), (vec![-6.0, -12.0], vec![-12.0]));
+    run(&mut session, "track.removeSend", json!({ "tracks": ["One", "Two"], "return": "Echo" })).unwrap();
+    assert_eq!((levels(&session, "One"), levels(&session, "Two")), (vec![-6.0], vec![]));
+
+    let before = session.project().clone();
+    for (id, params) in [
+        ("track.removeSend", json!({ "track": "Two", "return": "Verb" })),
+        ("track.addSend", json!({ "track": "Verb", "return": "Verb" })),
+        ("track.addSend", json!({ "track": "One", "return": "Two" })),
+        ("track.addSend", json!({ "track": "Two", "return": "Verb", "level": 3 })),
+        ("track.addSend", json!({ "return": "Verb" })),
+    ] {
+        assert!(run(&mut session, id, params.clone()).is_err(), "{id} {params}");
+        assert_eq!(session.project(), &before, "{id} {params}");
+    }
+}

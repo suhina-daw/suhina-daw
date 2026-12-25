@@ -224,6 +224,8 @@ pub struct Timeline {
     pub lanes: Vec<Lane>,
     /// The groups and buses an output can name, for every output list.
     pub output_targets: Vec<crate::interaction::outputs::OutputTarget>,
+    /// The FX tracks, groups and buses a track can be given a send to.
+    pub send_targets: Vec<crate::interaction::outputs::SendTarget>,
     /// The sub-row each stacked clip was put in, by track and [`ClipBox::stack_key`]: the next
     /// build keeps them there, so deleting one clip of a stack leaves the others where they are.
     pub stack_rows: StackRows,
@@ -433,7 +435,6 @@ impl Timeline {
         let meter = project.transport.meter();
         let marks = ruler_marks(project, &meter);
         let mut lanes = Vec::new();
-        let destinations = crate::interaction::outputs::send_destinations(project);
         let mut number = 0;
         for (position, track) in project.tracks.iter().enumerate() {
             let channel = track.channel.and_then(|id| project.channel(id));
@@ -507,9 +508,7 @@ impl Timeline {
                 pan: channel.map_or(0.0, |c| c.pan),
                 sends: match (kind, channel) {
                     (ColumnKind::Return, _) | (_, None) => Vec::new(),
-                    (_, Some(channel)) => {
-                        crate::interaction::outputs::send_knobs(project, &destinations, track, channel)
-                    }
+                    (_, Some(channel)) => crate::interaction::outputs::send_knobs(project, channel),
                 },
                 output: channel
                     .and_then(|c| c.output)
@@ -570,6 +569,7 @@ impl Timeline {
             key_readers: crate::interaction::menus::key_readers(project),
             input_channels: 0,
             output_targets: crate::interaction::outputs::output_targets(project),
+            send_targets: crate::interaction::outputs::send_targets(project),
             lanes,
             main_volume_db,
             swing: project.transport.swing,

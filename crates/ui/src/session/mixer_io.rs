@@ -102,6 +102,8 @@ pub struct Ports<'a> {
     pub input_channels: u16,
     /// The groups and buses an audio output can name.
     pub targets: &'a [OutputTarget],
+    /// What a track can be given a send to.
+    pub send_targets: &'a [crate::interaction::outputs::SendTarget],
     /// The selected tracks, all of which a pick of an output routes.
     pub selection: &'a [TrackId],
 }

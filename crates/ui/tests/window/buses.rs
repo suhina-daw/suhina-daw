@@ -118,19 +118,23 @@ fn a_pick_in_the_output_list_routes_the_selected_tracks() {
 }
 
 #[test]
-fn an_empty_bus_has_a_send_from_every_other_track_and_no_slots() {
+fn a_new_bus_is_sent_to_by_no_track_and_has_no_slots() {
     let mut harness = window(demo_app());
     run(&mut harness, "bus.add", json!({}));
     let grid = TrackGrid::build(harness.state().session().unwrap().project(), None);
     let column = |name: &str| grid.columns.iter().find(|c| c.name == name).unwrap();
     let sends = |name: &str| column(name).sends.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
-    assert_eq!(sends("Drums"), ["A Reverb", "B Delay", "Bus"], "the buses after the returns");
-    assert_eq!(sends("Bus"), ["A Reverb", "B Delay"], "a bus does not send to itself");
+    assert_eq!(sends("Drums"), ["A Reverb"], "the one send the track was given");
+    assert!(sends("Bus").is_empty());
     assert!(column("Bus").slots.is_empty());
     let order: Vec<&str> = grid.columns.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(order, ["Drums", "Bass", "Keys", "Vox", "Bus", "A Reverb", "B Delay"]);
     assert!(harness.query_by_label("Stop Bus").is_none(), "nothing to stop on a bus");
     assert!(harness.query_by_label("Turn Bus off").is_some(), "its strip has the mixer's controls");
+    run(&mut harness, "track.addSend", json!({ "track": "Drums", "return": "Bus" }));
+    let grid = TrackGrid::build(harness.state().session().unwrap().project(), None);
+    let drums = grid.columns.iter().find(|c| c.name == "Drums").unwrap();
+    assert_eq!(drums.sends.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Bus", "A Reverb"]);
 }
 
 #[test]

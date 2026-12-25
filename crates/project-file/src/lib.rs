@@ -123,6 +123,7 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
     let mut project = read_project(root.get("project").ok_or("the project is missing")?, version)?;
     if version < 30 {
         project.returns_last();
+        project.drop_silent_sends();
     }
     check_project_returns(&project)?;
     project.validate().map_err(|errors| {

@@ -393,7 +393,7 @@ when controllers are built; keys keep working as below.
 
 ### Sends (toggleable)
 
-One knob per return track (A, B, …). Return tracks show pre/post toggles on the main column.
+One field for each send the track was given; none until one is added.
 
 **Built:** sends form a horizontal row below the track on/solo/cue/arm buttons. Two
 labelled fields fit side by side; further destinations continue to the right. Scrolling over

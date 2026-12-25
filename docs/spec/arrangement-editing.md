@@ -300,9 +300,9 @@ beside the zoom.
 The **Hide FX tracks** button in the header column's top corner, by the ruler, takes the FX
 tracks' rows out of the view and **Show FX tracks** brings them back; it is kept as a setting
 (Settings › Arrangement › FX tracks, `arrangement_returns`). Main's row stays. While the project has a bus,
-**Hide buses** and **Show buses** beside it do the same for the buses' rows (Settings › Arrangement › Bus tracks, `arrangement_buses`). Whether a new
-blank project has returns at all is Settings › Arrangement › FX in new projects (#898,
-[ADR 0010](../decisions/0010-project-files.md) › 8); with none, no header or strip shows sends.
+**Hide buses** and **Show buses** beside it do the same for the buses' rows (Settings › Arrangement › Bus tracks, `arrangement_buses`). How many FX tracks a new
+blank project starts with, none, 2, 4 or 6, is Settings › Arrangement › FX in new projects (`new_project_returns`, #898,
+[ADR 0010](../decisions/0010-project-files.md) › 8).
 The FX tracks at the end, along the bottom ([their place](fx-tracks.md)), have a track's header: volume and pan, the on switch and solo,
 the menu, automation lanes under them (shown with the header's button), a click to select them
 (the detail area shows their devices) and a top edge that sets their height (tall enough for

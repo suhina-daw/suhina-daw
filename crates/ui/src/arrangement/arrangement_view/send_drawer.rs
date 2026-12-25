@@ -19,6 +19,8 @@ pub(super) struct Drawer {
     shown: Option<TrackId>,
     offset: usize,
     routes: Vec<(usize, usize)>,
+    /// The list ends with the row that adds a send.
+    adds: bool,
     incoming_counts: HashMap<TrackId, usize>,
 }
 
@@ -56,7 +58,9 @@ impl Drawer {
         } else if panel {
             self.routes.extend((0..lane.sends.len()).map(|j| (index, j)));
         }
-        if !self.routes.is_empty() {
+        // Under the sends a track has, a row to add one from.
+        self.adds = panel && !incoming(lane);
+        if self.adds || !self.routes.is_empty() {
             self.shown = Some(track);
             if self.offset >= self.routes.len() {
                 self.offset = 0;
@@ -69,12 +73,13 @@ impl Drawer {
             return 0.0;
         }
         let count = self.routes.len();
-        STEP * ((count - self.offset).min(PAGE) + usize::from(count > PAGE)) as f32
+        let rows = count.saturating_sub(self.offset).min(PAGE) + usize::from(count > PAGE) + usize::from(self.adds);
+        STEP * rows as f32
     }
 }
 
 /// The quiet mark at the end of the name's row that opens the list: an arrow out of the track (into
-/// it, on a return) and how many sends are up. It has no box of its own until it is pointed at or
+/// it, on a return) and how many sends it has. It has no box of its own until it is pointed at or
 /// open, so the names stay what is read down the headers. Returns whether it was clicked.
 #[allow(clippy::too_many_arguments)]
 fn mark(
@@ -95,13 +100,9 @@ fn mark(
         (true, 1) => "1 track sends here. Click for its level".to_owned(),
         (true, n) => format!("{n} tracks send here. Click for their levels"),
         (false, _) => {
-            let up: Vec<String> = lane
-                .sends
-                .iter()
-                .filter(|s| active(s))
-                .map(|s| format!("{} {}", s.name, widgets::format_db(s.level_db)))
-                .collect();
-            if up.is_empty() { "No sends up. Click for the sends".to_owned() } else { up.join("\n") }
+            let up: Vec<String> =
+                lane.sends.iter().map(|s| format!("{} {}", s.name, widgets::format_db(s.level_db))).collect();
+            if up.is_empty() { "No sends. Click to add one".to_owned() } else { up.join("\n") }
         }
     };
     let response = widgets::button_area(ui, rect.intersect(visible), id, label).on_hover_text(hint);
@@ -189,7 +190,7 @@ pub(super) fn show(
     actions: &mut Vec<Action>,
 ) {
     let from = incoming(lane);
-    if !from && (!state.send_panel || lane.sends.is_empty() || lane.folder) {
+    if !from && (!state.send_panel || lane.folder) {
         return;
     }
     let track = lane.track;
@@ -199,7 +200,7 @@ pub(super) fn show(
         let Some(&count) = state.send_drawer.incoming_counts.get(&track) else { return };
         count
     } else {
-        lane.sends.iter().filter(|s| active(s)).count()
+        lane.sends.len()
     };
     let title = if from { "From" } else { "Sends" };
     // Reserve the editable text and any leading icons before taking a button slot.
@@ -281,6 +282,44 @@ pub(super) fn show(
         let row = Some((text.as_str(), rgb(color)));
         send_knob(ui, painter, at, clip, source, send, row, id.with(source.track.0), state, fill, actions);
     }
+    if !from {
+        let at = row(len.saturating_sub(offset).min(PAGE) + usize::from(paged));
+        add_row(ui, painter, at, clip, id, lane, timeline, &state.selected_tracks, fill, actions);
+    }
+}
+
+/// The last row of a track's list: opens what the track can send to.
+#[allow(clippy::too_many_arguments)]
+fn add_row(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    clip: Rect,
+    id: Id,
+    lane: &Lane,
+    timeline: &Timeline,
+    selection: &[TrackId],
+    fill: Color32,
+    actions: &mut Vec<Action>,
+) {
+    let at = rect.intersect(clip);
+    if !at.is_positive() {
+        return;
+    }
+    let response = widgets::button_area(ui, at, id.with("add"), format!("Add a send to {}", lane.name));
+    let hover = widgets::hover(ui, &response);
+    let ink = theme::text_on(fill);
+    if hover > 0.0 {
+        painter.rect_filled(rect, 5.0, motion::mix(fill, ink, 0.12 * hover));
+    }
+    let text = rect.shrink2(Vec2::new(8.0, 0.0));
+    let ink = motion::mix(fill, ink, 0.7 + 0.3 * hover);
+    widgets::text_in(painter, text, Align2::LEFT_CENTER, "+ Add send", theme::ui_font(11.0), ink);
+    egui::Popup::menu(&response).show(|ui| {
+        ui.set_min_width(140.0);
+        let of = crate::interaction::outputs::SendsOf { track: lane.track, sends: &lane.sends, selection };
+        crate::interaction::outputs::send_list(ui, &of, &timeline.send_targets, actions);
+    });
 }
 
 #[cfg(test)]

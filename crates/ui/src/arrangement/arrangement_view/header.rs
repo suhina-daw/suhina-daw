@@ -317,6 +317,8 @@ pub(super) fn track_header(
             color: lane.color,
             is_group: lane.kind == ColumnKind::Group,
             folder: lane.folder,
+            sends: (lane.kind != ColumnKind::Return && !lane.folder)
+                .then_some((lane.sends.as_slice(), timeline.send_targets.as_slice())),
             selection: &selection,
             into: &into,
             out: nesting::out_of_group(nest.places, lane.track),

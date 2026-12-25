@@ -712,9 +712,19 @@ fn a_device_inside_a_group_is_picked_and_ctrl_a_picks_the_whole_chain() {
     assert_eq!(drums(&harness), grouped);
 }
 
+/// Gives Drums, which sends to A Reverb in the demo, a send to B Delay as well.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn drums_sends_to_b_delay(harness: &mut Harness<'static, App>) {
+    let send = serde_json::json!({ "track": "Drums", "return": "B Delay" });
+    harness.state_mut().projects_mut().execute("track.addSend", &send).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run();
+}
+
 #[test]
 fn session_pan_spans_the_strip_and_sends_have_room_for_values() {
-    let harness = window_at(320.0);
+    let mut harness = window_at(320.0);
+    drums_sends_to_b_delay(&mut harness);
     let pan = harness.get_by_label("Drums pan").rect();
     let name = harness.get_by_label("Drums strip").rect();
     // The name is a bar out to the strip's edges (#1487 L12), the pan inside its padding.
@@ -737,8 +747,13 @@ fn session_pan_spans_the_strip_and_sends_have_room_for_values() {
 #[test]
 fn scrolling_the_send_grid_reaches_later_returns_without_moving_the_fader() {
     let mut harness = window_at(SENDS_AT);
+    drums_sends_to_b_delay(&mut harness);
     for name in ["C Return", "D Return", "E Return", "F Return", "G Return", "H Return"] {
-        harness.state_mut().projects_mut().execute("return.add", &serde_json::json!({"name": name})).unwrap();
+        harness
+            .state_mut()
+            .projects_mut()
+            .execute("return.add", &serde_json::json!({"name": name, "tracks": ["Drums"]}))
+            .unwrap();
     }
     harness.run();
     let fader = harness.get_by_label("Drums volume").rect();
@@ -763,8 +778,13 @@ fn scrolling_the_send_grid_reaches_later_returns_without_moving_the_fader() {
 #[test]
 fn further_sends_continue_horizontally_and_shift_wheel_reaches_them() {
     let mut harness = window_at(320.0);
+    drums_sends_to_b_delay(&mut harness);
     for name in ["C Return", "D Return", "E Return"] {
-        harness.state_mut().projects_mut().execute("return.add", &serde_json::json!({"name": name})).unwrap();
+        harness
+            .state_mut()
+            .projects_mut()
+            .execute("return.add", &serde_json::json!({"name": name, "tracks": ["Drums"]}))
+            .unwrap();
     }
     harness.run();
     let a = harness.get_by_label("Drums send to A Reverb").rect();
@@ -1066,13 +1086,15 @@ fn the_inserts_switch_brings_back_only_the_devices_it_turned_off() {
 #[test]
 fn a_tall_strips_sections_have_menus_and_add_a_return() {
     let mut harness = window_at(640.0);
-    assert!(harness.query_by_label("Add an FX track for A Reverb").is_none());
+    assert!(harness.query_by_label("Add a send to A Reverb").is_none());
     let returns = |harness: &Harness<'static, App>| {
         let project = harness.state().session().unwrap().project();
         project.tracks.iter().filter(|t| t.name.ends_with("FX") || t.name.ends_with("Reverb")).count()
     };
     let had = returns(&harness);
-    harness.get_by_label("Add an FX track for Drums").click();
+    harness.get_by_label("Add a send to Drums").click();
+    harness.run();
+    harness.get_by_label("New FX track").click();
     harness.run();
     assert_eq!(returns(&harness), had + 1);
     let devices =

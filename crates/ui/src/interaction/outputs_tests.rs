@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use suhina_engine::model::{ChannelId, Send};
+use suhina_engine::model::ChannelId;
 
 /// Bass into bus One, One into bus Two, Two into Main; the group Drums and the return A Return,
 /// both into Main. Every channel is numbered as its track, and Main is channel 100.
@@ -70,23 +70,39 @@ fn one_selected_track_that_cannot_play_there_refuses_the_target() {
     assert!(why.contains("cannot play into itself"), "{why}");
 }
 
-/// Every bus has a send knob, silent until it is sent to; a group has one once something sends to
-/// it; no track has one to itself.
+/// A track shows the sends it was given and no others, in the order of the tracks they go to.
 #[test]
-fn sends_go_to_the_returns_then_the_buses_and_to_groups_already_sent_to() {
+fn a_track_has_the_sends_it_was_given() {
     let mut project = project();
-    let names = |project: &Project| -> Vec<String> {
-        send_destinations(project).iter().map(|track| track.name.clone()).collect()
-    };
-    assert_eq!(names(&project), ["A Return", "One", "Two"]);
-    project.channels[2].sends = vec![Send { target: ChannelId(1), level: 1.0, pre_fader: true }];
-    assert_eq!(names(&project), ["Drums", "A Return", "One", "Two"]);
+    let channel = |p: &Project, name: &str| p.tracks.iter().find(|t| t.name == name).and_then(|t| t.channel).unwrap();
+    let names = |p: &Project, id| send_knobs(p, p.channel(id).unwrap()).into_iter().map(|s| s.name).collect::<Vec<_>>();
+    let from = channel(&project, "Bass");
+    project.channel_mut(from).unwrap().sends.clear();
+    assert!(names(&project, from).is_empty(), "none until one is added");
+    for to in ["One", "A Return"] {
+        let target = channel(&project, to);
+        let sends = &mut project.channel_mut(from).unwrap().sends;
+        sends.push(suhina_engine::model::Send { target, level: 0.0, pre_fader: true });
+    }
+    let order: Vec<String> = project.tracks.iter().map(|t| t.name.clone()).collect();
+    let place = |name: &str| order.iter().position(|n| n == name);
+    let shown = names(&project, from);
+    assert_eq!(shown.len(), 2);
+    assert!(place(&shown[0]) < place(&shown[1]), "{shown:?}");
+    let knob = &send_knobs(&project, project.channel(from).unwrap())[0];
+    assert!(knob.pre_fader && knob.level_db == f64::NEG_INFINITY, "a silent one is there too");
+}
 
-    let destinations = send_destinations(&project);
-    let bass = send_knobs(&project, &destinations, &project.tracks[1], &project.channels[2]);
-    let levels: Vec<_> = bass.iter().map(|knob| (knob.target.0, knob.level_db, knob.pre_fader)).collect();
-    let silent = f64::NEG_INFINITY;
-    assert_eq!(levels, [(1, 0.0, true), (5, silent, false), (3, silent, false), (4, silent, false)]);
-    let one = send_knobs(&project, &destinations, &project.tracks[2], &project.channels[3]);
-    assert!(one.iter().all(|knob| knob.target != TrackId(3)), "none to itself");
+/// What a track can be given a send to: every FX track, group and bus.
+#[test]
+fn a_send_goes_to_any_fx_track_group_or_bus() {
+    let project = project();
+    let sums = |t: &&Track| {
+        t.channel
+            .and_then(|id| project.channel(id))
+            .is_some_and(|c| matches!(c.role, ChannelRole::Effect | ChannelRole::Submix))
+    };
+    let expected: Vec<TrackId> = project.tracks.iter().filter(sums).map(|t| t.id).collect();
+    assert_eq!(send_targets(&project).iter().map(|t| t.track).collect::<Vec<_>>(), expected);
+    assert!(!expected.is_empty());
 }

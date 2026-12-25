@@ -385,7 +385,7 @@ pub struct ViewSettings {
     pub buses_hidden: bool,
     /// A new blank project gets the A and B return tracks (on by default); off, it starts with
     /// none, so no sends show until a return is inserted (#898).
-    pub new_returns: bool,
+    pub new_returns: u8,
     /// A copy of a track whose name is taken reads "Bass (2)" (on by default) or, off, "Bass #2"
     /// (#946).
     pub copy_wrapped: bool,
@@ -489,7 +489,7 @@ impl Default for ViewSettings {
             recent_chips: false,
             returns_hidden: false,
             buses_hidden: false,
-            new_returns: true,
+            new_returns: 2,
             copy_wrapped: true,
             alt_wheel_one: false,
             folder_drop: FolderDrop::Ask,
@@ -538,7 +538,12 @@ impl ViewSettings {
             if self.recent_chips { "chips" } else { "indented" },
             if self.returns_hidden { "hidden" } else { "shown" },
             if self.buses_hidden { "hidden" } else { "shown" },
-            if self.new_returns { "two" } else { "none" },
+            match self.new_returns {
+                0 => "none",
+                2 => "two",
+                4 => "four",
+                _ => "six",
+            },
             self.copy_suffix(),
             if self.alt_wheel_one { "pointer" } else { "all" },
             self.folder_drop.param(),
@@ -804,7 +809,10 @@ selection_custom_color = {}
             ("arrangement_returns", "hidden" | "shown") => self.returns_hidden = value == "hidden",
             ("arrangement_buses", "hidden" | "shown") => self.buses_hidden = value == "hidden",
             ("arrangement_sends", "panel" | "inline") => self.send_panel = value == "panel",
-            ("new_project_returns", "two" | "none") => self.new_returns = value == "two",
+            ("new_project_returns", "none") => self.new_returns = 0,
+            ("new_project_returns", "two") => self.new_returns = 2,
+            ("new_project_returns", "four") => self.new_returns = 4,
+            ("new_project_returns", "six") => self.new_returns = 6,
             ("copy_names", "wrapped" | "hash") => self.copy_wrapped = value == "wrapped",
             ("empty_group_processing", "ask" | "remove") => self.remove_group_processing = value == "remove",
             ("alt_wheel", "pointer" | "all") => self.alt_wheel_one = value == "pointer",

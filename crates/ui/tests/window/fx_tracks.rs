@@ -131,3 +131,57 @@ fn fx_tracks_at_the_end_scroll_with_the_others_when_set_so() {
     let after = harness.get_by_label("Track Vox").rect().bottom();
     assert!((top(&harness, "A Reverb") - after).abs() < 8.0, "{} after {after}", top(&harness, "A Reverb"));
 }
+
+/// A track shows the sends it was given and no others: the demo's tracks send to A Reverb alone. The
+/// plus lists what it can send to, a pick adds the send or takes it away, and so does the menu of a
+/// send.
+#[test]
+fn a_track_shows_only_its_own_sends_and_the_plus_adds_one() {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.mixer_height = 440;
+    app.set_settings(&egui::Context::default(), settings);
+    let mut harness = window(app);
+    let has = |h: &Harness<'static, App>, to: &str| h.query_by_label(&format!("Bass send to {to}")).is_some();
+    assert!(has(&harness, "A Reverb") && !has(&harness, "B Delay"));
+    let pick = |h: &mut Harness<'static, App>, entry: &str| {
+        h.get_by_label("Add a send to Bass").click();
+        h.run_steps(4);
+        h.query_all_by_label(entry).last().unwrap().click();
+        h.run_steps(6);
+    };
+    pick(&mut harness, "B Delay");
+    assert!(has(&harness, "B Delay") && !harness.query_by_label("Keys send to B Delay").is_some(), "Bass alone");
+    pick(&mut harness, "A Reverb");
+    assert!(!has(&harness, "A Reverb"), "a ticked one is taken away");
+    harness.get_by_label("Bass send to B Delay").click_secondary();
+    harness.run_steps(4);
+    harness.get_by_label("Remove send").click();
+    harness.run_steps(6);
+    assert!(!has(&harness, "B Delay"));
+    pick(&mut harness, "New FX track");
+    assert!(has(&harness, "C FX"), "a new one with a send to it");
+}
+
+/// The same under a track's header in the Arrangement, whose list is there with no send in it.
+#[test]
+fn a_send_is_added_from_the_list_under_a_track() {
+    let mut app = demo_app();
+    if let Ok(session) = app.projects_mut().session_mut(None) {
+        session.execute("track.removeSend", &json!({ "track": "Bass", "return": "A Reverb" })).ok();
+    }
+    let mut harness = window(app);
+    harness.get_by_label("Arrangement view").click();
+    harness.run_steps(6);
+    harness.get_by_label("Sends on Bass").click();
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Bass send to A Reverb").is_none());
+    harness.get_by_label("Add a send to Bass").click();
+    harness.run_steps(4);
+    harness.query_all_by_label("B Delay").last().unwrap().click();
+    harness.run_steps(6);
+    assert!(harness.query_by_label("Bass send to B Delay").is_some());
+    let list = harness.get_by_label("Bass send to B Delay").rect();
+    let add = harness.get_by_label("Add a send to Bass").rect();
+    assert!((add.top() - list.bottom()).abs() < 6.0, "the row under it: {list:?} {add:?}");
+}

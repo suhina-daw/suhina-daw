@@ -97,7 +97,7 @@ what is inside it).
 | Arrangement | Time and play | Select time with, Start marker follows selection, Play from, Playhead after Stop |
 | Arrangement | View | Grid inside clips, Waveform size, Waveform and note color (Theme, Auto, Light, Dark, Custom), Custom waveform color (shown with Custom), Audio clip color strength |
 | Arrangement | Tracks | New track color, New clip color, Track header color strength (10% by default), Track header side (Theme, Left, Right), Alt+wheel resizes |
-| Arrangement | FX tracks and buses | FX tracks, FX tracks at end, Bus tracks, FX in new projects (A and B, or None, #898) |
+| Arrangement | FX tracks and buses | FX tracks, FX tracks at end, Bus tracks, FX in new projects (None, 2, 4 or 6, #898) |
 | Arrangement | Track header buttons | Show sends (Panel opens a list below the header, Inline keeps the level fields in the header), Show Solo button, Show Cue button (Off by default), Show Arm button, Show Monitor button: which buttons the Arrangement's track headers have ([components](../design/components.md#track-header-levels)); the mixer strips keep theirs |
 | Arrangement | Groups | Empty group processing (Ask, the default, or Remove; desktop consent for removing a dissolving group's processing, never inherited by CLI/MCP) |
 | Arrangement | Tools | Toolbar (On or Off, Off by default, #991), Default grid |

@@ -1247,20 +1247,28 @@
     ]
   },
   "Arrangement/FX tracks and buses/new_project_returns": {
-    "sourceFingerprint": "a4dfd15be500f7e6e0de96f00d77e4fad342e1def5b044ce829284a2b235991b",
-    "summary": "Choose whether a new blank project starts with FX tracks.",
-    "description": "FX tracks receive sound sent from other channels, often for shared effects. This preference decides whether a new blank project gets the A and B FX tracks.\n\nWith None the project has no FX tracks, so no track shows send controls until you insert a FX track. It only affects new blank projects: a project you open that already has returns always shows them, and the New or open dialog offers the other kind for a single project.",
+    "sourceFingerprint": "1d41fce6810e70324e2441a59462e6b0040ab2e9750893864e6081db4ebbbcae",
+    "summary": "Choose how many FX tracks new blank projects start with.",
+    "description": "An FX track receives sound that other tracks send it, often for a shared effect such as a reverb. A new blank project starts with this many, named A FX, B FX and so on, empty and with no track sending to them. You can add, move, group or delete them later.\n\nIt only affects new blank projects: a project you open keeps the FX tracks it has, and the New or open dialog offers the other kind for a single project.",
     "options": [
       {
-        "name": "A and B",
-        "description": "New blank projects get two FX tracks, A and B. This is the default."
+        "name": "None",
+        "description": "Start without FX tracks and add them as you need them."
       },
       {
-        "name": "None",
-        "description": "New blank projects have no FX tracks and no send controls."
+        "name": "2",
+        "description": "Start with A FX and B FX. This is the default."
+      },
+      {
+        "name": "4",
+        "description": "Start with A FX to D FX."
+      },
+      {
+        "name": "6",
+        "description": "Start with A FX to F FX."
       }
     ],
-    "whenToChange": "Choose None if you never use FX tracks and want new projects without them and without send controls; keep A and B if you often send several tracks to shared effects.",
+    "whenToChange": "Choose the number of shared effects you use in most projects.",
     "references": [
       "crates/ui/src/settings/settings_rows.rs",
       "crates/ui/src/settings/view_settings.rs",

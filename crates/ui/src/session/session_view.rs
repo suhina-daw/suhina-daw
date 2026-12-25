@@ -1158,6 +1158,8 @@ pub(super) struct TrackContext<'a> {
     groups: Vec<(TrackId, String)>,
     /// The groups and buses an output can name.
     targets: &'a [crate::interaction::outputs::OutputTarget],
+    /// What a track can be given a send to.
+    send_targets: &'a [crate::interaction::outputs::SendTarget],
 }
 
 impl<'a> TrackContext<'a> {
@@ -1177,6 +1179,7 @@ impl<'a> TrackContext<'a> {
                 .map(|c| (c.track, c.name.clone()))
                 .collect(),
             targets: &grid.output_targets,
+            send_targets: &grid.send_targets,
         }
     }
 }
@@ -1283,6 +1286,7 @@ pub(super) fn track_strip(
         midi_out: tracks.midi_output_ports,
         input_channels: tracks.input_channels,
         targets: tracks.targets,
+        send_targets: tracks.send_targets,
         selection: &selection,
     };
     let strip = crate::session::mixer_strip::show(ui, painter, rect, column, &ports, track_number, state, id, actions);
@@ -1371,6 +1375,8 @@ fn track_menu_on(response: &Response, column: &Column, tracks: &TrackContext<'_>
             color: column.color,
             is_group: column.kind == ColumnKind::Group,
             folder: column.folder,
+            sends: (column.kind != ColumnKind::Return && !column.folder)
+                .then_some((column.sends.as_slice(), tracks.send_targets)),
             selection: &[],
             into: &into,
             out: nesting::out_of_group(&tracks.places, column.track),

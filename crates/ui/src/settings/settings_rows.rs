@@ -627,9 +627,9 @@ pub(crate) static ROWS: &[Entry] = &[
         Page::Arrangement,
         "FX tracks and buses",
         "FX in new projects",
-        "Whether a new blank project starts with the FX tracks A and B or with none",
+        "How many FX tracks a new blank project starts with",
         &["new_project_returns"],
-        |cx, r| cx.choose(r, &[("A and B", true), ("None", false)], |s| &mut s.view.new_returns),
+        |cx, r| cx.choose(r, &[("None", 0), ("2", 2), ("4", 4), ("6", 6)], |s| &mut s.view.new_returns),
     ),
     row(
         Page::Arrangement,

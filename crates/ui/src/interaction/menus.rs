@@ -23,6 +23,8 @@ pub struct TrackMenu<'a> {
     pub is_group: bool,
     /// A folder: it has no mixer channel, so there is nothing to route.
     pub folder: bool,
+    /// The sends it has and what it can send to; `None` for an FX track and a folder.
+    pub sends: Option<(&'a [crate::interaction::grid::SendKnob], &'a [crate::interaction::outputs::SendTarget])>,
     /// The tracks selected in the view; grouping takes them when this track is one of them.
     pub selection: &'a [TrackId],
     /// The groups the track can move into, with their names.
@@ -649,6 +651,12 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     // The selection when this track is among it, else this track alone.
     let tracks: Vec<u32> = if selected { menu.selection.iter().map(|t| t.0).collect() } else { vec![track] };
     gather_items(ui, menu, selected, &tracks, actions);
+    if let Some((sends, targets)) = menu.sends {
+        menu::submenu(ui, "Send to", !sends.is_empty(), |ui| {
+            let of = crate::interaction::outputs::SendsOf { track: menu.track, sends, selection: menu.selection };
+            crate::interaction::outputs::send_list(ui, &of, targets, actions);
+        });
+    }
     // A bus of its own for the tracks, which stay where they are (`docs/spec/buses.md`).
     if !menu.folder && menu::entry(ui, "Route to new bus", None, true).clicked() {
         actions.push(Action::new("bus.add", json!({ "tracks": tracks })));

@@ -9,7 +9,10 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "return.add",
         label: "Add an FX track (a return), after every other track, playing into the main channel; tracks reach it through sends",
-        params: &[optional("name", ParamType::Text, "its name (default: A FX, B FX and so on)")],
+        params: &[
+            optional("name", ParamType::Text, "its name (default: A FX, B FX and so on)"),
+            optional("tracks", ParamType::Tracks, "tracks to give a send to it, at -12 dB"),
+        ],
         kind: CommandKind::EDIT,
         run: crate::sends::add_return,
         policy: Policy::DEFAULT,
