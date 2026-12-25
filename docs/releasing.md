@@ -208,6 +208,11 @@ missing, when there is one, stays above the notes and begins the post. Only afte
 `<!-- discord: posted -->` added, so a failed post is tried again by the next run and a nightly is
 never posted twice. A maintainer can run the workflow by hand with the same inputs.
 
+The notes job and the release workflow's nightly job write the same releases, so they share the
+concurrency group `nightly` and run one at a time: notes published while a macOS build is being
+added wait for it, and the other way round. Both set `queue: max`, so every waiting job keeps its
+place; without it a newer waiting job would cancel an older one.
+
 Until Suhina has a release of its own (published, not a release candidate), the nightly is the
 repository's **latest** release, so the Releases box on the repository page offers its downloads.
 From the first release on, the nightly is published as a pre-release that never becomes the

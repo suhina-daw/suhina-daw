@@ -564,9 +564,14 @@ jobs:
       actions: read
     outputs:
       macos: ${{ steps.macos.outputs.state }}
+    # Shared with nightly-notes.yml's job, which writes the same releases' notes: one of the two
+    # runs at a time, so neither writes over what the other just wrote. `queue: max` lets every
+    # waiting job keep its place; without it a newer waiting job cancels an older one, and a notes
+    # run could cancel a waiting nightly.
     concurrency:
       group: nightly
       cancel-in-progress: false
+      queue: max
     steps:
       # The whole history, for the list of changes (scripts/release_notes.py).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
