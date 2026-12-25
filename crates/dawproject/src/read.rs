@@ -73,7 +73,7 @@ pub fn read_file(path: &Path) -> Result<Import, DawProjectError> {
     Ok(Import { project, warnings, media })
 }
 
-/// Makes every top-level track on a submix channel that holds no tracks and no clips a bus
+/// Makes every track outside the groups on a submix channel that holds no tracks and no clips a bus
 /// (`docs/spec/buses.md` › In the project file); one that holds tracks is a group.
 fn mark_buses(project: &mut Project) {
     let buses: Vec<TrackId> = project.tracks.iter().filter(|t| project.fits_a_bus(t)).map(|t| t.id).collect();
@@ -83,7 +83,6 @@ fn mark_buses(project: &mut Project) {
     }
     // A bus has no clip slots.
     project.launcher.columns.retain(|c| !buses.contains(&c.track));
-    project.order_buses();
 }
 
 /// A unit a real parameter is written in.

@@ -121,12 +121,14 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
         return Err(format!("the project is version {version}; this Suhina reads up to version {VERSION}").into());
     }
     let mut project = read_project(root.get("project").ok_or("the project is missing")?, version)?;
+    if version < 30 {
+        project.returns_last();
+    }
     check_project_returns(&project)?;
     project.validate().map_err(|errors| {
         let list: Vec<String> = errors.iter().take(5).map(ToString::to_string).collect();
         format!("the project does not hold together: {}", list.join("; "))
     })?;
-    project.order_buses();
     Ok(project)
 }
 

@@ -2397,36 +2397,42 @@ impl Project {
         true
     }
 
-    /// Whether `bus` is as a bus has to be: on a summing channel, in no group or folder, holding
-    /// no track and no clip.
+    /// Whether `bus` is as a bus has to be: on a summing channel, holding no track and no clip.
     pub fn fits_a_bus(&self, bus: &Track) -> bool {
         let sums = bus.channel.and_then(|id| self.channel(id)).is_some_and(|c| c.role == ChannelRole::Submix);
         let clips = self.arrangement.lanes.iter().any(|l| l.track == Some(bus.id) && !l.clips.is_empty())
             || self.arrangement.takes.iter().any(|t| t.track == bus.id)
             || self.launcher.columns.iter().any(|c| c.track == bus.id && c.slots.iter().any(|s| s.clip.is_some()));
-        sums && !bus.folder && bus.parent.is_none() && !clips && !self.tracks.iter().any(|t| t.parent == Some(bus.id))
+        sums && !bus.folder && !clips && !self.tracks.iter().any(|t| t.parent == Some(bus.id))
     }
 
-    /// Puts the tracks in the order a project with buses keeps: tracks with their groups and
-    /// folders, then buses, then returns, then Main, each in the order they were in. A project
-    /// without a bus is left as it is.
-    pub fn order_buses(&mut self) {
-        if !self.tracks.iter().any(|t| t.bus) {
-            return;
-        }
-        // A return in a folder stands where its folder does.
-        let place = |t: &Track| {
-            let top = self.ancestors(t.id).last().copied().unwrap_or(t.id);
-            let Some(top) = self.track(top) else { return 0 };
-            match top.channel.and_then(|id| self.channel(id)).map(|c| c.role) {
-                _ if top.bus => 1,
-                Some(ChannelRole::Effect) => 2,
-                Some(ChannelRole::Master) => 3,
-                _ => 0,
-            }
+    /// Whether `track` is an FX track (a return: it plays what other tracks send it) or a bus:
+    /// one that holds no clips and stands wherever it is put (`docs/spec/fx-tracks.md`).
+    pub fn placed_freely(&self, track: &Track) -> bool {
+        track.bus || track.channel.and_then(|id| self.channel(id)).is_some_and(|c| c.role == ChannelRole::Effect)
+    }
+
+    /// Puts the FX tracks in no folder after every other track but Main, each in the order they were
+    /// in: where every view showed them before their place was their own.
+    pub fn returns_last(&mut self) {
+        let place = |t: &Track| match t.channel.and_then(|id| self.channel(id)).map(|c| c.role) {
+            Some(ChannelRole::Effect) if t.parent.is_none() => 1,
+            Some(ChannelRole::Master) => 2,
+            _ => 0,
         };
         let places: std::collections::HashMap<TrackId, u8> = self.tracks.iter().map(|t| (t.id, place(t))).collect();
         self.tracks.sort_by_key(|t| places.get(&t.id).copied().unwrap_or(0));
+    }
+
+    /// How many tracks come before the last run of FX tracks and buses in no folder (and Main): the
+    /// ones the views keep at the edge, and before which a new track goes.
+    pub fn regular_tracks_end(&self) -> usize {
+        let last = |t: &Track| {
+            t.parent.is_none()
+                && (self.placed_freely(t)
+                    || t.channel.and_then(|id| self.channel(id)).is_some_and(|c| c.role == ChannelRole::Master))
+        };
+        self.tracks.iter().rposition(|t| !last(t)).map_or(0, |i| i + 1)
     }
 
     /// Whether the track `track` is a bus (`docs/spec/buses.md`).

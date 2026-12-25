@@ -319,7 +319,7 @@ fn a_track_is_added_before_the_returns_with_its_channel_slots_and_lane() {
     let added = run(&mut session, "track.add", json!({ "kind": "audio" })).unwrap();
     let id = TrackId(added["track"].as_u64().unwrap() as u32);
     let p = session.project();
-    assert_eq!(names(p), ["1 MIDI", "2 MIDI", "3 Audio", "4 Audio", "5 Audio", "A Return", "B Return"]);
+    assert_eq!(names(p), ["1 MIDI", "2 MIDI", "3 Audio", "4 Audio", "5 Audio", "A FX", "B FX"]);
     let track = p.track(id).unwrap();
     assert_eq!(track.content, ContentKinds { notes: false, audio: true });
     let channel = p.channels.iter().find(|c| Some(c.id) == track.channel).unwrap();
@@ -747,7 +747,7 @@ fn unreadable_files_are_skipped_and_reported() {
         json!({ "paths": [text(&good)], "start": 1e12 }),
         json!({ "paths": [text(&good)], "scene": -1 }),
         json!({ "paths": [text(&good)], "scene": 1_000_000 }),
-        json!({ "paths": [text(&good)], "start": 0.0, "track": "A Return" }),
+        json!({ "paths": [text(&good)], "start": 0.0, "track": "A FX" }),
         json!({ "paths": [text(&good)], "start": 0.0, "warp": "elastic" }),
         json!({ "paths": [1, 2], "start": 0.0 }),
     ] {

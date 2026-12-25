@@ -37,7 +37,7 @@ fn destination_at(
         .ok_or_else(|| {
             format!(
                 "{key} must be a {}; project.tracks lists them",
-                if allow_group { "return track, a bus or a group" } else { "return track" }
+                if allow_group { "FX track, a bus or a group" } else { "FX track" }
             )
         })?;
     Ok((track, channel.id))
@@ -142,11 +142,11 @@ pub(crate) fn set_send_mode(session: &mut Session, params: &Value) -> Result<Val
 fn next_name(p: &Project) -> String {
     let taken = |name: &str| p.tracks.iter().any(|t| t.name.eq_ignore_ascii_case(name));
     ('A'..='Z')
-        .map(|letter| format!("{letter} Return"))
-        .chain((27..).map(|n| format!("Return {n}")))
+        .map(|letter| format!("{letter} FX"))
+        .chain((27..).map(|n| format!("FX {n}")))
         .take(MAX_TRACKS + 32)
         .find(|name| !taken(name))
-        .unwrap_or_else(|| "Return".to_string())
+        .unwrap_or_else(|| "FX".to_string())
 }
 
 pub(crate) fn add_return(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
@@ -177,7 +177,7 @@ pub(crate) fn add_return(session: &mut Session, params: &Value) -> Result<Value,
         automation: Vec::new(),
         extensions: Default::default(),
     });
-    // Returns come after every other track, in the order they were added.
+    // After every other track, in the order they were added, until it is moved.
     p.tracks.push(Track {
         folder: false,
         crossfade_assign: Default::default(),

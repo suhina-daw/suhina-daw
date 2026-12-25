@@ -1066,13 +1066,13 @@ fn the_inserts_switch_brings_back_only_the_devices_it_turned_off() {
 #[test]
 fn a_tall_strips_sections_have_menus_and_add_a_return() {
     let mut harness = window_at(640.0);
-    assert!(harness.query_by_label("Add a return track for A Reverb").is_none());
+    assert!(harness.query_by_label("Add an FX track for A Reverb").is_none());
     let returns = |harness: &Harness<'static, App>| {
         let project = harness.state().session().unwrap().project();
-        project.tracks.iter().filter(|t| t.name.ends_with("Return") || t.name.ends_with("Reverb")).count()
+        project.tracks.iter().filter(|t| t.name.ends_with("FX") || t.name.ends_with("Reverb")).count()
     };
     let had = returns(&harness);
-    harness.get_by_label("Add a return track for Drums").click();
+    harness.get_by_label("Add an FX track for Drums").click();
     harness.run();
     assert_eq!(returns(&harness), had + 1);
     let devices =

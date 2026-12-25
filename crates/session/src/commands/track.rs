@@ -263,7 +263,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "track.setSolo",
-        label: "Solo the named tracks or end their solo: while any track is soloed, only soloed tracks, the groups they play into and return tracks are heard",
+        label: "Solo the named tracks or end their solo: while any track is soloed, only soloed tracks, the groups they play into and FX tracks are heard",
         params: &[
             TRACKS,
             param("solo", ParamType::Bool, "true solos the tracks"),
@@ -439,7 +439,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "track.setSend",
-        label: "Set how much of a track goes to a return track (its send); the return runs its devices over what it is sent",
+        label: "Set how much of a track goes to an FX track, a bus or a group (its send); an FX track runs its devices over what it is sent",
         params: &[
             TRACK,
             RETURN,
@@ -452,7 +452,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "track.setMixerValues",
-        label: "Set the volume, the pan or the send to one return of several tracks, each to its own value, as one undo step",
+        label: "Set the volume, the pan or the send to one FX track of several tracks, each to its own value, as one undo step",
         params: &[
             TRACKS,
             param("control", ParamType::Text, "\"volume\", \"pan\" or \"send\""),
@@ -470,7 +470,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "track.setSendMode",
-        label: "Take a track's send to a return before its volume and pan (pre) or after them (post, the default)",
+        label: "Take a track's send before its volume and pan (pre) or after them (post, the default)",
         params: &[TRACK, RETURN, param("mode", ParamType::Text, "\"pre\" or \"post\"")],
         kind: CommandKind::EDIT,
         run: crate::sends::set_send_mode,
@@ -740,7 +740,7 @@ fn set_group(session: &mut Session, params: &Value) -> Result<Value, CommandErro
     let track = track_id(&session.project, params)?;
     let sources = source_ancestors(&session.project, &[track]);
     let mut removal = lifecycle::Removal::new(params)?;
-    let mut result = set_group_with_routing(session, params, true)?;
+    let mut result = set_group_with_routing(session, params, true, &[])?;
     removal.cleanup(session, &sources)?;
     removal.finish()?;
     result["position"] = json!(session.project.tracks.iter().position(|t| t.id == track));
@@ -762,7 +762,20 @@ fn source_ancestors(project: &Project, roots: &[TrackId]) -> Vec<TrackId> {
     sources
 }
 
-fn set_group_with_routing(session: &mut Session, params: &Value, route: bool) -> Result<Value, CommandError> {
+/// The tracks directly inside `group`, or in none, in project order: Main aside, which stays last.
+fn siblings(p: &Project, group: Option<TrackId>) -> Vec<TrackId> {
+    let main = |t: &Track| t.channel.and_then(|id| p.channel(id)).is_some_and(|c| c.role == ChannelRole::Master);
+    p.tracks.iter().filter(|t| t.parent == group && !main(t)).map(|t| t.id).collect()
+}
+
+/// [`set_group`], changing where the track plays when `route`; `along` are the channels of the tracks
+/// that move there with it.
+fn set_group_with_routing(
+    session: &mut Session,
+    params: &Value,
+    route: bool,
+    along: &[ChannelId],
+) -> Result<Value, CommandError> {
     let p = &mut session.project;
     let track = track_id(p, params)?;
     let role_of = |p: &Project, t: TrackId| channel_id_of(p, t).and_then(|id| p.channel(id)).map(|c| c.role);
@@ -779,11 +792,11 @@ fn set_group_with_routing(session: &mut Session, params: &Value, route: bool) ->
     let presentation_only = group.is_some_and(|id| p.track(id).is_some_and(|t| t.is_folder()))
         || (group.is_none()
             && p.track(track).and_then(|t| t.parent).and_then(|id| p.track(id)).is_some_and(|t| t.is_folder()));
-    if role_of(p, track) == Some(ChannelRole::Master)
-        || (role_of(p, track) == Some(ChannelRole::Effect) && !presentation_only)
-    {
-        return Err("a return track can only move into or out of a presentation folder".into());
+    if role_of(p, track) == Some(ChannelRole::Master) {
+        return Err("Main stays where it is, after every other track".into());
     }
+    let free = p.track(track).is_some_and(|t| p.placed_freely(t));
+    let left = p.track(track).and_then(|t| t.parent).and_then(|id| channel_id_of(p, id));
     let output = match group {
         None => None,
         Some(g) => {
@@ -810,7 +823,23 @@ fn set_group_with_routing(session: &mut Session, params: &Value, route: bool) ->
             channel_id_of(p, g)
         }
     };
+    // Where it plays from now on. Out of a group an output an FX track or a bus was given stays.
+    let own = channel_id_of(p, track);
+    let output = match (own, output, group) {
+        (Some(own), Some(into), Some(g)) => {
+            let mut inside = crate::buses::channels_of(p, &siblings(p, Some(g)));
+            inside.extend(along);
+            inside.retain(|id| *id != own);
+            crate::buses::output_in_group(p, own, into, left, &inside)
+        }
+        (Some(own), None, None) if free => {
+            let now = p.channel(own).and_then(|c| c.output);
+            now.filter(|_| crate::buses::given(p, now, left))
+        }
+        _ => output,
+    };
     if route
+        && !free
         && !presentation_only
         && let (Some(from), Some(to), Some(g)) = (channel_id_of(p, track), output, group)
         && crate::sends::plays_into(p, to, from)
@@ -822,21 +851,31 @@ fn set_group_with_routing(session: &mut Session, params: &Value, route: bool) ->
     let bus = p.is_bus(track);
     let block: Vec<Track> = p.tracks.iter().filter(|t| family.contains(&t.id)).cloned().collect();
     p.tracks.retain(|t| !family.contains(&t.id));
-    // The group's own tracks, top-level returns aside, and where the block goes among them. A bus
-    // has its place among the buses, and any other track among the rest.
-    let is_return =
-        |p: &Project, t: &Track| t.channel.and_then(|id| p.channel(id)).is_some_and(|c| c.role == ChannelRole::Effect);
-    let siblings: Vec<TrackId> =
-        p.tracks.iter().filter(|t| t.parent == group && t.bus == bus && !is_return(p, t)).map(|t| t.id).collect();
-    let index = index.map_or(siblings.len(), |i| usize::try_from(i).unwrap_or(usize::MAX).min(siblings.len()));
+    // The group's own tracks, and where the block goes among them: the last, or outside every
+    // group before the FX tracks and buses the list ends with, among which one of those is last.
+    let siblings = siblings(p, group);
+    let last = match group {
+        Some(_) => siblings.len(),
+        None => {
+            let end = if bus {
+                files::end_of_buses(p)
+            } else if free {
+                p.tracks.len()
+            } else {
+                files::end_of_regular_tracks(p)
+            };
+            let before = |id: &TrackId| p.tracks.iter().position(|t| t.id == *id).is_some_and(|i| i < end);
+            siblings.iter().filter(|id| before(id)).count()
+        }
+    };
+    let index = index.map_or(last, |i| usize::try_from(i).unwrap_or(usize::MAX).min(siblings.len()));
     let position_of = |p: &Project, id: TrackId| p.tracks.iter().position(|t| t.id == id);
     let at = match (siblings.get(index), index.checked_sub(1).and_then(|i| siblings.get(i)), group) {
         (Some(&next), _, _) => position_of(p, next),
         // After the last sibling and everything inside it.
         (None, Some(&last), _) => p.with_descendants(last).last().and_then(|&t| position_of(p, t)).map(|i| i + 1),
         (None, None, Some(g)) => position_of(p, g).map(|i| i + 1),
-        (None, None, None) if bus => Some(files::end_of_regular_tracks(p)),
-        (None, None, None) => p.tracks.iter().position(|t| t.bus),
+        (None, None, None) => Some(0),
     }
     .unwrap_or(p.tracks.len())
     .min(p.tracks.len());
@@ -877,32 +916,19 @@ fn move_to(session: &mut Session, params: &Value) -> Result<Value, CommandError>
         return Err("the destination is inside a moving track, or is that track".into());
     }
     let destination = p.track(target).ok_or("the destination track is missing")?;
-    if destination
-        .channel
-        .and_then(|id| p.channel(id))
-        .is_some_and(|c| matches!(c.role, ChannelRole::Master | ChannelRole::Effect))
-    {
-        return Err("the destination cannot be Main or a return track".into());
+    if destination.channel.and_then(|id| p.channel(id)).is_some_and(|c| c.role == ChannelRole::Master) {
+        return Err("the destination cannot be Main, which stays after every other track".into());
     }
-    let onto_bus = destination.bus;
-    let first_bus = p.tracks.iter().find(|t| t.bus).map(|t| t.id);
-    if onto_bus && placement == "inside" {
+    if placement == "inside" && p.placed_freely(destination) {
         return Err(format!(
-            "{:?} is a bus: tracks play into it through their outputs and sends, and none go inside it",
-            destination.name
+            "{:?} holds no tracks: they play into it through their outputs and sends",
+            p.shown_track_name(target)
         )
         .into());
     }
-    // The one place both share is the border: a track right before the first bus.
-    let before_buses = placement == "before" && first_bus == Some(target);
-    // Tracks and buses named together have no one place to go.
-    let buses = roots.iter().filter(|&&t| p.is_bus(t)).count();
-    let own_kind = if onto_bus { buses == roots.len() || (buses == 0 && before_buses) } else { buses == 0 };
-    if !own_kind {
-        return Err("buses stand after the tracks and before the returns, and move only among themselves".into());
-    }
     let parent = if placement == "inside" { Some(target) } else { destination.parent };
     let sources = source_ancestors(p, &roots);
+    let along = crate::buses::channels_of(p, &roots);
     // Keep the target as the anchor while each source block is removed. Reversing the roots
     // for after/inside prevents previously inserted roots from reversing their project order.
     let mut moving = roots.clone();
@@ -914,24 +940,16 @@ fn move_to(session: &mut Session, params: &Value) -> Result<Value, CommandError>
         let route = p.track(track).and_then(|t| t.parent) != parent;
         let index = if placement == "inside" {
             0
-        } else if onto_bus && !p.is_bus(track) {
-            // After every other track, which is right before the first bus.
-            p.tracks.len()
         } else {
-            p.tracks
+            siblings(p, parent)
                 .iter()
-                .filter(|t| {
-                    t.parent == parent
-                        && t.id != track
-                        && t.bus == onto_bus
-                        && !t.channel.and_then(|id| p.channel(id)).is_some_and(|c| c.role == ChannelRole::Effect)
-                })
-                .position(|t| t.id == target)
+                .filter(|id| **id != track)
+                .position(|id| *id == target)
                 .ok_or("the destination track is missing")?
                 + usize::from(placement == "after")
         };
         let group = parent.map_or_else(|| json!("none"), |id| json!(id.0));
-        set_group_with_routing(session, &json!({ "track": track.0, "group": group, "index": index }), route)?;
+        set_group_with_routing(session, &json!({ "track": track.0, "group": group, "index": index }), route, &along)?;
     }
     removal.cleanup(session, &sources)?;
     removal.finish()?;
@@ -947,11 +965,6 @@ fn move_track(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     p.tracks.retain(|t| !family.contains(&t.id));
     let at = usize::try_from(to).unwrap_or(usize::MAX).min(p.tracks.len());
     p.tracks.splice(at..at, block);
-    let placed: Vec<TrackId> = p.tracks.iter().map(|t| t.id).collect();
-    p.order_buses();
-    if p.tracks.iter().map(|t| t.id).ne(placed) {
-        return Err("tracks stand first, then buses, then returns; move a track among its own kind".into());
-    }
     Ok(json!({ "track": track.0, "position": at }))
 }
 
@@ -1399,7 +1412,7 @@ fn can_freeze(session: &Session, track: TrackId) -> Result<(), CommandError> {
         return Err("a folder has no sound of its own to freeze".into());
     }
     if role != Some(ChannelRole::Regular) || p.tracks.iter().any(|other| other.parent == Some(track)) {
-        return Err("only a track that plays its own clips can be frozen, not a group, bus, return or Main".into());
+        return Err("only a track that plays its own clips can be frozen, not a group, bus, FX track or Main".into());
     }
     if session.is_armed(track) {
         return Err("the track is armed: disarm it to freeze it".into());

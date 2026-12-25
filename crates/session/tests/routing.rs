@@ -55,7 +55,7 @@ fn project_built() -> Project {
             track(1, "Bass", true),
             track(2, "Group", false),
             track(3, "Outer", false),
-            track(4, "A Return", false),
+            track(4, "A FX", false),
         ],
         channels: vec![
             channel(1, ChannelRole::Regular),
@@ -164,7 +164,7 @@ fn loops_unknown_targets_and_tracks_that_are_not_groups_are_refused() {
         (json!({ "track": "Outer", "to": "Group" }), "a loop through another group"),
         (json!({ "track": "Bass", "to": "Nope" }), "a name no track has"),
         (json!({ "track": "Bass", "to": 99 }), "an id no track has"),
-        (json!({ "track": "Bass", "to": "A Return" }), "a return track"),
+        (json!({ "track": "Bass", "to": "A FX" }), "a return track"),
         (json!({ "track": "Bass", "to": "Bass" }), "a track that is not a group"),
         (json!({ "track": "Bass" }), "no target"),
         (json!({ "track": "Bass", "to": true }), "not a track"),

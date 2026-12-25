@@ -36,7 +36,7 @@ fn the_see_through_theme_has_no_holes_under_artwork() {
 fn nothing_scrolled_shows_through_a_frozen_header() {
     let theme = super::see_through().unwrap();
     let gpu = Gpu::new().unwrap();
-    for (scene, header) in [("launcher-scrolled", "Select Main"), ("arrangement-scrolled", "Hide returns")] {
+    for (scene, header) in [("launcher-scrolled", "Select Main"), ("arrangement-scrolled", "Hide FX tracks")] {
         let scene = scenes::find(scene).expect("the scene");
         let mut h = rendered((scene.app)().unwrap(), &theme, scene.width, 1.0, &gpu);
         if scene.name == "arrangement-scrolled" {

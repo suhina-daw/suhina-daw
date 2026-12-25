@@ -470,7 +470,7 @@
       ],
       "sourceFingerprint": "f5ecbcb5615be3e18a1cb4ebed1aa1344591adaf8c4fba689b5254de0cb91fca",
       "helpStatus": "reviewed",
-      "description": "When this is on, selecting a track (clicking its header, or a clip slot in its column) arms it for recording, and the track armed this way before is disarmed again. On a MIDI track, a MIDI keyboard or controller then plays the track's instrument; on an audio track, the track hears its audio input, and a track with no input chosen gets the device's first input, as its arm button gives it.\n\nReturn tracks, the main track and groups are left as they are, and the arm does not move while a take is recording. A track you armed yourself stays armed when you select another one. Arming is not an edit: it is not undone and not saved with the project. The setting is off unless you turn it on.",
+      "description": "When this is on, selecting a track (clicking its header, or a clip slot in its column) arms it for recording, and the track armed this way before is disarmed again. On a MIDI track, a MIDI keyboard or controller then plays the track's instrument; on an audio track, the track hears its audio input, and a track with no input chosen gets the device's first input, as its arm button gives it.\n\nFX tracks, the main track and groups are left as they are, and the arm does not move while a take is recording. A track you armed yourself stays armed when you select another one. Arming is not an edit: it is not undone and not saved with the project. The setting is off unless you turn it on.",
       "options": [
         {
           "name": "On",
@@ -1437,40 +1437,65 @@
       "workInProgress": false
     },
     {
-      "id": "Arrangement/Returns and buses/arrangement_returns",
+      "id": "Arrangement/FX tracks and buses/arrangement_returns",
       "page": "Arrangement",
-      "section": "Returns and buses",
-      "name": "Return tracks",
-      "note": "Show or hide the Arrangement rows for return tracks.",
+      "section": "FX tracks and buses",
+      "name": "FX tracks",
+      "note": "Show or hide the Arrangement rows for FX tracks.",
       "keys": [
         "arrangement_returns"
       ],
-      "sourceFingerprint": "d54e309ffb728dca16dab0eef6c13b75705228eb85da331c709848dca89acb2d",
+      "sourceFingerprint": "7178530179bcda3f303bd12bfcc2c9e5b4f5ea4d963f1c6fc3ad9535a436ed60",
       "helpStatus": "reviewed",
-      "description": "Return tracks receive sound sent from other channels, often for shared effects. This preference hides or shows their rows at the bottom of the Arrangement. Hiding is visual: it does not remove return tracks or mute their audio. The Hide returns / Show returns button near the ruler changes the same preference; the main output row remains.",
+      "description": "FX tracks receive sound sent from other channels, often for shared effects. This preference hides or shows their rows at the bottom of the Arrangement. Hiding is visual: it does not remove FX tracks or mute their audio. The Hide FX tracks / Show FX tracks button near the ruler changes the same preference; the main output row remains.",
       "options": [
         {
           "name": "Shown",
-          "description": "Include return rows at the bottom. This is the default."
+          "description": "Include their rows at the bottom. This is the default."
         },
         {
           "name": "Hidden",
-          "description": "Leave return rows out of the Arrangement display."
+          "description": "Leave their rows out of the Arrangement display."
         }
       ],
-      "whenToChange": "Hide returns to make more room for ordinary tracks when you are not editing return effects or automation.",
+      "whenToChange": "Hide FX tracks to make more room for ordinary tracks when you are not editing their effects or automation.",
       "workInProgress": false
     },
     {
-      "id": "Arrangement/Returns and buses/arrangement_buses",
+      "id": "Arrangement/FX tracks and buses/fx_tracks_at_end",
       "page": "Arrangement",
-      "section": "Returns and buses",
+      "section": "FX tracks and buses",
+      "name": "FX tracks at end",
+      "note": "Keep the last FX tracks in view, or let them scroll.",
+      "keys": [
+        "fx_tracks_at_end"
+      ],
+      "sourceFingerprint": "369a3b20d88bec3f6f07bd4751bed1857d07ab51903bad380a4fef8c746cb19b",
+      "helpStatus": "reviewed",
+      "description": "An FX track plays what other tracks send it, often for shared effects. The ones at the end of the track list, in no group or folder, stay in view: beside the scenes in the Launcher and along the bottom of the Arrangement. Set to Scroll they follow the other tracks instead.\n\nAn FX track you move among the other tracks always scrolls with them. The mixer is the same either way.",
+      "options": [
+        {
+          "name": "Stay in view",
+          "description": "The FX tracks at the end stay at the edge of the view."
+        },
+        {
+          "name": "Scroll",
+          "description": "They scroll with the other tracks."
+        }
+      ],
+      "whenToChange": "Choose Scroll when many FX tracks take too much room from the other tracks.",
+      "workInProgress": false
+    },
+    {
+      "id": "Arrangement/FX tracks and buses/arrangement_buses",
+      "page": "Arrangement",
+      "section": "FX tracks and buses",
       "name": "Bus tracks",
       "note": "Show or hide the Arrangement rows for bus tracks.",
       "keys": [
         "arrangement_buses"
       ],
-      "sourceFingerprint": "980a08a1b0723d3f9a05d8297d5980576845fd604b36a4c99eb134c7260aa3d1",
+      "sourceFingerprint": "62f017d9e290342f26871d154b53f6146b722f9e14b98750b0f3ea1d687dd200",
       "helpStatus": "reviewed",
       "description": "A bus is a track without clips that sums the tracks played or sent into it, so one set of effects and one volume treats them together. This preference hides or shows the bus rows, the last rows of the track list in the Arrangement. Hiding is visual: a hidden bus plays as before and keeps its strip in both views' mixers. The Hide buses / Show buses button near the ruler changes the same preference; it shows only while the project has a bus.",
       "options": [
@@ -1487,28 +1512,28 @@
       "workInProgress": false
     },
     {
-      "id": "Arrangement/Returns and buses/new_project_returns",
+      "id": "Arrangement/FX tracks and buses/new_project_returns",
       "page": "Arrangement",
-      "section": "Returns and buses",
-      "name": "Returns in new projects",
-      "note": "Choose whether a new blank project starts with return tracks.",
+      "section": "FX tracks and buses",
+      "name": "FX in new projects",
+      "note": "Choose whether a new blank project starts with FX tracks.",
       "keys": [
         "new_project_returns"
       ],
-      "sourceFingerprint": "08acb9d0e575f400f8f9234665e18cd591db9d6821efdbe29d0ae300e1e5323f",
+      "sourceFingerprint": "a4dfd15be500f7e6e0de96f00d77e4fad342e1def5b044ce829284a2b235991b",
       "helpStatus": "reviewed",
-      "description": "Return tracks receive sound sent from other channels, often for shared effects. This preference decides whether a new blank project gets the A and B return tracks.\n\nWith None the project has no returns, so no track shows send controls until you insert a return track. It only affects new blank projects: a project you open that already has returns always shows them, and the New or open dialog offers the other kind for a single project.",
+      "description": "FX tracks receive sound sent from other channels, often for shared effects. This preference decides whether a new blank project gets the A and B FX tracks.\n\nWith None the project has no FX tracks, so no track shows send controls until you insert a FX track. It only affects new blank projects: a project you open that already has returns always shows them, and the New or open dialog offers the other kind for a single project.",
       "options": [
         {
           "name": "A and B",
-          "description": "New blank projects get two return tracks, A and B. This is the default."
+          "description": "New blank projects get two FX tracks, A and B. This is the default."
         },
         {
           "name": "None",
-          "description": "New blank projects have no return tracks and no send controls."
+          "description": "New blank projects have no FX tracks and no send controls."
         }
       ],
-      "whenToChange": "Choose None if you never use return tracks and want new projects without them and without send controls; keep A and B if you often send several tracks to shared effects.",
+      "whenToChange": "Choose None if you never use FX tracks and want new projects without them and without send controls; keep A and B if you often send several tracks to shared effects.",
       "workInProgress": false
     },
     {
@@ -1522,7 +1547,7 @@
       ],
       "sourceFingerprint": "b1875db0b21a9263885d8435eaf8942154fa48297362876fa873f24ce8d18fb1",
       "helpStatus": "reviewed",
-      "description": "Open Sends under a track to see the destinations and adjust their levels. On a return, From lists the source tracks in either mode. A number on the button counts active sends. Both views adjust the same levels.",
+      "description": "Open Sends under a track to see the destinations and adjust their levels. On an FX track, From lists the source tracks in either mode. A number on the button counts active sends. Both views adjust the same levels.",
       "options": [
         {
           "name": "Panel",
@@ -1597,7 +1622,7 @@
       ],
       "sourceFingerprint": "e428da3024c939361fa83f3909573762541897556deefe23abbbf338fe0d0f40",
       "helpStatus": "reviewed",
-      "description": "Arm (the round button) chooses the tracks that record and that the keyboard plays. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. Return tracks have no Arm button; their headers keep its room empty so every track's buttons line up.",
+      "description": "Arm (the round button) chooses the tracks that record and that the keyboard plays. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. FX tracks have no Arm button; their headers keep its room empty so every track's buttons line up.",
       "options": [
         {
           "name": "On",
@@ -1622,7 +1647,7 @@
       ],
       "sourceFingerprint": "9f0c29dd7510b7811c9bad9b69cc6980bf59c98322c4b3206029fb65edb2b49b",
       "helpStatus": "reviewed",
-      "description": "The monitor button (it reads Auto, In or Off) chooses when you hear the MIDI input of a track that plays notes. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. Audio and return tracks have no monitor button; their headers keep its room empty so every track's name starts at the same place.",
+      "description": "The monitor button (it reads Auto, In or Off) chooses when you hear the MIDI input of a track that plays notes. The button is left out of every track header in the Arrangement view, and the track name moves into the room it leaves. Hiding a button changes nothing in the project: the track keeps its state, and the mixer strips in the Launcher view still have the button. Audio and FX tracks have no monitor button; their headers keep its room empty so every track's name starts at the same place.",
       "options": [
         {
           "name": "On",
@@ -1672,7 +1697,7 @@
       ],
       "sourceFingerprint": "f5c03a2f1e905bf9a71e0940f03483e10226addcea8dbb781d9c05fac1ab1714",
       "helpStatus": "reviewed",
-      "description": "The named height ordinary tracks start at when a project opens. A row of this kind added to the project later comes in as tall as the project's lanes are zoomed. Changing it leaves the open project's rows as they are; the next project opened starts at the new size. Heights of return tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
+      "description": "The named height ordinary tracks start at when a project opens. A row of this kind added to the project later comes in as tall as the project's lanes are zoomed. Changing it leaves the open project's rows as they are; the next project opened starts at the new size. Heights of FX tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
       "options": [
         {
           "name": "Tiny",
@@ -1680,7 +1705,7 @@
         },
         {
           "name": "Compact",
-          "description": "A compact row, initially 20 pixels; the default for returns."
+          "description": "A compact row, initially 20 pixels; the default for FX tracks."
         },
         {
           "name": "Small",
@@ -1702,14 +1727,14 @@
       "id": "Arrangement/Track sizes/arrangement_return_size",
       "page": "Arrangement",
       "section": "Track sizes",
-      "name": "Default return size",
-      "note": "Choose the default Arrangement height for return tracks.",
+      "name": "Default FX track size",
+      "note": "Choose the default Arrangement height for FX tracks.",
       "keys": [
         "arrangement_return_size"
       ],
-      "sourceFingerprint": "78a1096236cabac761de1c28d2210c9dba411fbf386176114d6da723b4012653",
+      "sourceFingerprint": "6a73c71de2db8cd5a9f3ed06672214ca368e6ae47893e3aedca8a367496918f6",
       "helpStatus": "reviewed",
-      "description": "The named height return tracks start at when a project opens. A row of this kind added to the project later comes in as tall as the project's lanes are zoomed. Changing it leaves the open project's rows as they are; the next project opened starts at the new size. Heights of ordinary tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
+      "description": "The named height FX tracks start at when a project opens. A row of this kind added to the project later comes in as tall as the project's lanes are zoomed. Changing it leaves the open project's rows as they are; the next project opened starts at the new size. Heights of ordinary tracks stay unchanged. Customize the named heights with the height controls below; this changes the view rather than project data or undo history.",
       "options": [
         {
           "name": "Tiny",
@@ -1717,7 +1742,7 @@
         },
         {
           "name": "Compact",
-          "description": "A compact row, initially 20 pixels; the default for returns."
+          "description": "A compact row, initially 20 pixels; the default for FX tracks."
         },
         {
           "name": "Small",
@@ -2356,16 +2381,16 @@
       "id": "Session/Mixer/return_width",
       "page": "Session",
       "section": "Mixer",
-      "name": "Return track width",
-      "note": "Set how wide the return tracks are.",
+      "name": "FX track width",
+      "note": "Set how wide the FX tracks are.",
       "keys": [
         "return_width"
       ],
-      "sourceFingerprint": "c51c56d6a3932c7366afd087468fc970c3438a6c8f8a5b319e2e10d00fe63398",
+      "sourceFingerprint": "9f4a63cb49912523b3e7c5e805bccaa626f9b1a16363d9d521f743aa309b4ed3",
       "helpStatus": "reviewed",
-      "description": "A slider from 84 px up to As tracks, the default. It sets the width of the returns' columns in the Launcher and of their strips in both views' mixers. Buses, groups and tracks keep their width, and so does Main.\n\nIn the Launcher the returns stay in view at the right, so many of them become narrower by themselves and leave the tracks at least half the view where they can.\n\nA theme may give returns a width of its own; it is used while the slider is at As tracks.",
+      "description": "A slider from 84 px up to As tracks, the default. It sets the width of the FX tracks' columns in the Launcher and of their strips in both views' mixers. Buses, groups and tracks keep their width, and so does Main.\n\nIn the Launcher the ones at the end stay in view at the right, so many of them become narrower by themselves and leave the tracks at least half the view where they can.\n\nA theme may give FX tracks a width of its own; it is used while the slider is at As tracks.",
       "options": [],
-      "whenToChange": "Make returns narrower when you have many of them and want more tracks in view.",
+      "whenToChange": "Make them narrower when you have many of them and want more tracks in view.",
       "workInProgress": false
     },
     {
@@ -2424,7 +2449,7 @@
       "options": [
         {
           "name": "Edited track",
-          "description": "Keep the Arrangement ruler and edited track’s lane above the editor, hiding the other tracks and returns. This is the default."
+          "description": "Keep the Arrangement ruler and edited track’s lane above the editor, hiding the other tracks and the FX tracks. This is the default."
         },
         {
           "name": "Whole window",

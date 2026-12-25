@@ -166,7 +166,7 @@ pub struct ArrangementViewState {
     pub grid: PianoGrid,
     /// Track headers on the left of the timeline instead of the right.
     pub headers_left: bool,
-    /// The return tracks' rows are left out (the "Hide returns" button by the ruler).
+    /// The return tracks' rows are left out (the "Hide FX tracks" button by the ruler).
     pub returns_hidden: bool,
     /// The bus tracks' rows are left out (the "Hide buses" button beside it).
     pub buses_hidden: bool,
@@ -904,10 +904,7 @@ impl ArrangementViewState {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
-        let lanes: Vec<&Lane> = lanes
-            .iter()
-            .filter(|l| l.kind != ColumnKind::Return && !(self.buses_hidden && l.kind == ColumnKind::Bus))
-            .collect();
+        let lanes: Vec<&Lane> = lanes.iter().filter(|l| !l.docked && !self.hides(l)).collect();
         // Every lane already at the limit it is zoomed towards: nothing moves.
         let stuck = lanes.iter().all(|l| {
             let h = self.height(l);
@@ -1030,7 +1027,7 @@ impl ArrangementViewState {
         for lane in drawn {
             let height = self.height(lane);
             if y < top + height {
-                let kept = if lane.kind == ColumnKind::Return { height } else { self.kept_height(lane.track) };
+                let kept = if lane.docked { height } else { self.kept_height(lane.track) };
                 self.heights.insert(lane.track, (kept * factor).clamp(MIN_LANE, MAX_LANE));
                 return Some((top, self.height(lane)));
             }
@@ -1151,8 +1148,13 @@ impl ArrangementViewState {
             + self.send_drawer.height(track)
     }
 
+    /// Whether `lane`'s row is hidden with the FX tracks' or the buses' (the corner's buttons).
+    pub(super) fn hides(&self, lane: &Lane) -> bool {
+        (self.returns_hidden && lane.kind == ColumnKind::Return) || (self.buses_hidden && lane.kind == ColumnKind::Bus)
+    }
+
     pub(super) fn height(&self, lane: &Lane) -> f32 {
-        if lane.kind == ColumnKind::Return { self.return_height(lane.track) } else { self.lane_height(lane.track) }
+        if lane.docked { self.return_height(lane.track) } else { self.lane_height(lane.track) }
     }
 
     /// How tall a return track's row is: a row's height until its edge is dragged.

@@ -266,6 +266,9 @@ pub struct ViewSettings {
     pub volume_default: i16,
     /// The metronome's level, as it was left, in tenths of a dB.
     pub metronome_level: i16,
+    /// The FX tracks at the end of the list stay at the views' edge instead of scrolling with the
+    /// others.
+    pub fx_docked: bool,
     /// How wide the returns are in the Launcher and the mixers, in points; the most is as wide as
     /// the tracks.
     pub return_width: u16,
@@ -376,7 +379,7 @@ pub struct ViewSettings {
     /// The browser shows Recent's kinds as chips over its list rather than as items indented
     /// under it in the sidebar (#711).
     pub recent_chips: bool,
-    /// The Arrangement view leaves out the return tracks' rows (its "Hide returns" button).
+    /// The Arrangement view leaves out the return tracks' rows (its "Hide FX tracks" button).
     pub returns_hidden: bool,
     /// The Arrangement view leaves out the bus tracks' rows (its "Hide buses" button).
     pub buses_hidden: bool,
@@ -438,6 +441,7 @@ impl Default for ViewSettings {
             strip_fader: 0,
             volume_default: 0,
             metronome_level: -60,
+            fx_docked: true,
             return_width: RETURN_WIDTHS.1,
             launcher_mixer: true,
             mixer_inserts: true,
@@ -560,6 +564,7 @@ track_header_color_strength = {}
 arrangement_sends = {}
 default_volume = {:.1}
 metronome_level = {:.1}
+fx_tracks_at_end = {}
 return_width = {}
 launcher_mixer = {}
 mixer_inserts = {}
@@ -574,6 +579,7 @@ mixer_sends = {}
                 if self.send_panel { "panel" } else { "inline" },
                 f64::from(self.volume_default) / 10.0,
                 f64::from(self.metronome_level) / 10.0,
+                if self.fx_docked { "fixed" } else { "scroll" },
                 self.return_width,
                 if self.launcher_mixer { "shown" } else { "hidden" },
                 if self.mixer_inserts { "on" } else { "off" },
@@ -718,6 +724,7 @@ selection_custom_color = {}
                 Ok(height) => self.mixer_height = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
                 Err(_) => return false,
             },
+            ("fx_tracks_at_end", "fixed" | "scroll") => self.fx_docked = value == "fixed",
             ("return_width", width) => match width.parse::<u16>() {
                 Ok(width) => self.return_width = width.clamp(RETURN_WIDTHS.0, RETURN_WIDTHS.1),
                 Err(_) => return false,

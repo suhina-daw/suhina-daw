@@ -290,6 +290,7 @@ fn a_selection_over_a_folded_groups_row_takes_every_track_inside_it() {
 #[test]
 fn a_fold_inside_a_fold_hides_exactly_what_it_covers() {
     let lane = |track: u32, kind: ColumnKind, depth: usize| Lane {
+        docked: kind == ColumnKind::Return,
         folder: false,
         track: TrackId(track),
         name: format!("T{track}"),

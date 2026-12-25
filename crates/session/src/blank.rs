@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The project a new blank project starts as: two note tracks, two audio tracks, two returns (or
-//! none, Settings › Arrangement › Returns in new projects), the main channel and eight empty
+//! none, Settings › Arrangement › FX in new projects), the main channel and eight empty
 //! scenes, so there is somewhere to put clips and devices before tracks can be added.
 
 use suhina_model::{
@@ -21,7 +21,7 @@ pub fn blank_project() -> Project {
 /// A blank project, with the A and B return tracks when `returns`, or with none (#898).
 pub fn blank_project_with(returns: bool) -> Project {
     let main = ChannelId(100);
-    let all_returns = [(ChannelId(90), "A Return"), (ChannelId(91), "B Return")];
+    let all_returns = [(ChannelId(90), "A FX"), (ChannelId(91), "B FX")];
     let returns = if returns { &all_returns[..] } else { &[] };
     let tracks = [("# MIDI", true), ("# MIDI", true), ("# Audio", false), ("# Audio", false)];
     let channel = |id: ChannelId, name: &str, role: ChannelRole, output: Option<ChannelId>| Channel {

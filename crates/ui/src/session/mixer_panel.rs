@@ -64,30 +64,29 @@ struct Place {
     width: f32,
 }
 
-/// Every strip but Main's, left to right: tracks with their groups, a gap, the buses, the returns.
+/// The first of the buses and FX tracks the project ends with, docked in the views or not.
+fn tail(grid: &TrackGrid) -> Option<TrackId> {
+    let free = |c: &Column| c.parent.is_none() && matches!(c.kind, ColumnKind::Bus | ColumnKind::Return);
+    let last = grid.columns.iter().rposition(|c| !free(c))?;
+    grid.columns.get(last + 1).map(|c| c.track)
+}
+
+/// Every strip but Main's, left to right in the project's order, with a gap where only buses and
+/// FX tracks follow.
 /// `hidden` are the tracks folded away in a group. The returns are
 /// `returns` points wide ([`session_view::column_width`]). Returns the row's whole width too.
 fn places(grid: &TrackGrid, hidden: &std::collections::BTreeSet<TrackId>, returns: f32) -> (Vec<Place>, f32) {
     let mut left = 0.0;
-    let mut before: Option<ColumnKind> = None;
     let mut places = Vec::new();
-    let order = |column: &Column| match column.kind {
-        ColumnKind::Bus => 1,
-        ColumnKind::Return => 2,
-        _ => 0,
-    };
-    let mut columns: Vec<(usize, &Column)> =
-        grid.columns.iter().enumerate().filter(|(_, c)| !hidden.contains(&c.track)).collect();
-    columns.sort_by_key(|(_, c)| order(c));
-    for (column, c) in columns {
+    let tail = tail(grid);
+    for (column, c) in grid.columns.iter().enumerate().filter(|(_, c)| !hidden.contains(&c.track)) {
         // One gap, where the tracks end.
-        if order(c) > 0 && before.is_some_and(|kind| !matches!(kind, ColumnKind::Bus | ColumnKind::Return)) {
+        if tail == Some(c.track) {
             left += BUS_GAP;
         }
         let width = session_view::column_width(c, returns);
         places.push(Place { column, left, width });
         left += width + 1.0;
-        before = Some(c.kind);
     }
     (places, left)
 }

@@ -8,15 +8,15 @@ use super::*;
 pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "return.add",
-        label: "Add a return track, after every other track, playing into the main channel; tracks reach it through sends",
-        params: &[optional("name", ParamType::Text, "its name (default: A Return, B Return and so on)")],
+        label: "Add an FX track (a return), after every other track, playing into the main channel; tracks reach it through sends",
+        params: &[optional("name", ParamType::Text, "its name (default: A FX, B FX and so on)")],
         kind: CommandKind::EDIT,
         run: crate::sends::add_return,
         policy: Policy::DEFAULT,
     },
     CommandSpec {
         id: "return.remove",
-        label: "Remove a return track and every send to it",
+        label: "Remove an FX track and every send to it",
         params: &[RETURN],
         kind: CommandKind::EDIT,
         run: crate::sends::remove_return,
@@ -24,7 +24,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "return.rename",
-        label: "Rename a return track",
+        label: "Rename an FX track",
         params: &[RETURN, param("name", ParamType::Text, "the new name, not empty")],
         kind: CommandKind::EDIT,
         run: crate::sends::rename_return,

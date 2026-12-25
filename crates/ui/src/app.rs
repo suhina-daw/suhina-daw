@@ -4252,6 +4252,7 @@ impl App {
         self.keep_metronome_level(ui.ctx());
         let grid = self.session().map(|s| {
             let mut grid = TrackGrid::build(s.project(), s.player().map(|p| p.monitor()));
+            grid.dock(self.settings.view.fx_docked);
             grid.midi_ports = self.projects.midi_ports().to_vec();
             grid.midi_output_ports = self.projects.midi_output_ports().to_vec();
             grid.metronome = s.metronome();
@@ -4820,6 +4821,7 @@ impl App {
                                 }
                             };
                             let mut timeline = timeline;
+                            timeline.dock(self.settings.view.fx_docked);
                             self.frame_trace.mark("timeline build");
                             timeline.automation.take_plugins(session.project(), plugin_lists);
                             self.frame_trace.mark("lane plug-ins");

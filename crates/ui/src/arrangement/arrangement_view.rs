@@ -356,8 +356,8 @@ fn drawn_lanes(lanes: &[Lane], folds: &Folds) -> Vec<DrawnLane> {
     // The lanes the last one is inside, innermost last: their depth, and whether they are folded.
     let mut open: Vec<(usize, bool)> = Vec::new();
     for (index, lane) in lanes.iter().enumerate() {
-        // A return track is a fixed row along the bottom, not a lane in the list.
-        if lane.kind == ColumnKind::Return {
+        // An FX track at the end is a fixed row along the bottom, not a lane in the list.
+        if lane.docked {
             continue;
         }
         while open.last().is_some_and(|(depth, _)| lane.depth <= *depth) {
@@ -568,30 +568,25 @@ fn show_lanes(
         Rect::from_min_size(Pos2::new(time.left(), ruler.bottom() + 1.0), Vec2::new(time.width(), loop_row_height()));
     let marker_row =
         Rect::from_min_size(Pos2::new(time.left(), loop_row.bottom() + 1.0), Vec2::new(time.width(), MARKER_ROW));
-    // Return tracks and the main track are fixed rows along the bottom.
+    // The FX tracks at the end and the main track are fixed rows along the bottom.
     let has_returns = timeline.lanes.iter().any(|l| l.kind == ColumnKind::Return);
-    let returns: Vec<&Lane> = timeline
-        .lanes
-        .iter()
-        .filter(|l| l.kind == ColumnKind::Return && focus.is_none() && !state.returns_hidden)
-        .collect();
+    let returns: Vec<&Lane> =
+        timeline.lanes.iter().filter(|l| l.docked && focus.is_none() && !state.returns_hidden).collect();
     let main_volume_db = timeline.main_volume_db.filter(|_| focus.is_none());
     // The tracks in their groups, and those a folded group hides.
-    let places: Vec<Place> = timeline.lanes.iter().filter(|l| l.kind != ColumnKind::Return).map(Lane::place).collect();
+    let places: Vec<Place> = timeline.lanes.iter().map(Lane::place).collect();
     // The lanes the view draws: a folded group stands in for one of its tracks and hides the
     // rest; with the piano roll pulled to the top, the focused track alone.
     let drawn: Vec<DrawnLane> = match focus {
         None => {
             let mut drawn = drawn_lanes(&timeline.lanes, &state.folds);
-            if state.buses_hidden {
-                drawn.retain(|d| timeline.lanes.get(d.lane).is_none_or(|l| l.kind != ColumnKind::Bus));
-            }
+            drawn.retain(|d| timeline.lanes.get(d.lane).is_none_or(|l| !state.hides(l)));
             drawn
         }
         Some(f) => timeline
             .lanes
             .iter()
-            .position(|l| l.track == f && l.kind != ColumnKind::Return)
+            .position(|l| l.track == f && !l.docked)
             .map(|lane| DrawnLane { lane, clips: lane, children: inside_lanes(&timeline.lanes, lane), folded: false })
             .into_iter()
             .collect(),
@@ -619,8 +614,7 @@ fn show_lanes(
     state.viewport_width = time.width();
     let whole = (timeline.end + TAIL_BARS * bar_beats).max(1.0);
     state.fit_beat_width = (time.width() / whole as f32).max(0.001);
-    state.return_tracks =
-        timeline.lanes.iter().filter(|lane| lane.kind == ColumnKind::Return).map(|lane| lane.track).collect();
+    state.return_tracks = timeline.lanes.iter().filter(|lane| lane.docked).map(|lane| lane.track).collect();
 
     let ruler_response = ui.interact(ruler, Id::unique("arrangement-ruler"), Sense::click_and_drag());
     // Lock the axis once, before laying out the grid and clips. A sideways drag keeps
@@ -1306,7 +1300,7 @@ fn show_lanes(
         response.clicked()
     };
     if has_returns && focus.is_none() {
-        let label = if state.returns_hidden { "Show returns" } else { "Hide returns" };
+        let label = if state.returns_hidden { "Show FX tracks" } else { "Hide FX tracks" };
         if corner_button(ui, "returns-toggle", "returns", label) {
             state.returns_hidden = !state.returns_hidden;
         }
@@ -1890,9 +1884,11 @@ fn show_lanes(
         }
     }
     // The same three drop zones work for open and folded containers.
-    let tracks: Vec<&Lane> = drawn.iter().filter_map(|d| timeline.lanes.get(d.lane)).collect();
+    let tracks: Vec<&Lane> =
+        drawn.iter().filter_map(|d| timeline.lanes.get(d.lane)).chain(returns.iter().copied()).collect();
     let target_of = |y: f32| {
-        let lane = tracks.iter().find(|l| row_of(l.track).is_some_and(|r| r.time.y_range().contains(y)))?;
+        // A row scrolled under the fixed ones is not where the pointer is.
+        let lane = tracks.iter().find(|l| row_of(l.track).is_some_and(|r| r.clip.y_range().contains(y)))?;
         let row = row_of(lane.track)?;
         let fraction = (y - row.time.top()) / row.time.height().max(1.0);
         Some((*lane, nesting::Placement::at(fraction, lane.kind == ColumnKind::Group)))
@@ -1903,7 +1899,7 @@ fn show_lanes(
         && nesting::drop_action(&places, &dragged.tracks, lane.track, placement).is_some()
         && let Some(row) = row_of(lane.track)
     {
-        let painter = painter.with_clip_rect(lanes_area);
+        let painter = painter.with_clip_rect(if lane.docked { fixed.expand(1.0) } else { lanes_area });
         if placement == nesting::Placement::Inside {
             let ink = crate::kit::element::DROP_TARGET.attribute("kind", "area").look().color();
             let target = Rect::from_x_y_ranges(area.x_range(), row.time.y_range());

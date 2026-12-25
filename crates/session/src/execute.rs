@@ -219,9 +219,8 @@ impl Session {
             mended = Some(self.project.clone());
         }
         let mut value = (prepared.spec.run)(self, params)?;
-        // Whatever the edit was, a bus stays one, after the tracks and before the returns.
+        // Whatever the edit was, a bus stays one.
         crate::buses::check(&self.project)?;
-        self.project.order_buses();
         // The Launcher's columns follow the tracks' order, so a moved track takes its strip and
         // clip slots with it in surface programs and the window alike.
         self.project.order_launcher_columns();

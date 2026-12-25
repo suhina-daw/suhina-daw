@@ -13,6 +13,40 @@ use crate::files::{MAX_TRACKS, end_of_buses};
 use crate::sends::plays_into;
 use crate::{CommandError, Session};
 
+/// Where `channel` plays once its track is put into the group of `group`, whose tracks play into
+/// the channels `inside` (the ones moving with it too): into the group, except that
+///
+/// - one that plays into another of them keeps doing so, as it reaches the group through that one;
+/// - an FX track or a bus keeps an output it was given (another bus, another group), and one the
+///   group already plays into, as a send from the group does, keeps its own: into the group it
+///   would feed itself.
+pub(crate) fn output_in_group(
+    p: &Project,
+    channel: ChannelId,
+    group: ChannelId,
+    left: Option<ChannelId>,
+    inside: &[ChannelId],
+) -> Option<ChannelId> {
+    let own = p.channel(channel).and_then(|c| c.output);
+    if own.is_some_and(|output| inside.contains(&output)) {
+        return own;
+    }
+    let free = p.tracks.iter().any(|t| t.channel == Some(channel) && p.placed_freely(t));
+    if free && (given(p, own, left) || plays_into(p, group, channel)) { own } else { Some(group) }
+}
+
+/// Whether `output` was chosen: not Main, nor the group `left` the track is in.
+pub(crate) fn given(p: &Project, output: Option<ChannelId>, left: Option<ChannelId>) -> bool {
+    output.is_some()
+        && output != left
+        && output.and_then(|id| p.channel(id)).is_some_and(|c| c.role != ChannelRole::Master)
+}
+
+/// The channels of `tracks` and of every track inside them.
+pub(crate) fn channels_of(p: &Project, tracks: &[TrackId]) -> Vec<ChannelId> {
+    tracks.iter().flat_map(|t| p.with_descendants(*t)).filter_map(|t| p.channel_of_track(t).map(|c| c.id)).collect()
+}
+
 /// The name of the next bus: "Bus", "Bus 2", "Bus 3" and so on, the lowest that is free.
 fn next_name(p: &Project) -> String {
     let taken = |name: &str| p.tracks.iter().any(|t| t.name.eq_ignore_ascii_case(name));
@@ -76,7 +110,7 @@ fn feeders(p: &Project, params: &Value) -> Result<Vec<ChannelId>, CommandError> 
 
 /// The group or bus every one of `feeders` plays into, so a bus put after them keeps its
 /// processing in their path; `None` when they play into Main or into different ones.
-fn shared_output(p: &Project, feeders: &[ChannelId]) -> Option<ChannelId> {
+pub(crate) fn shared_output(p: &Project, feeders: &[ChannelId]) -> Option<ChannelId> {
     let output = |id: &ChannelId| p.channel(*id).and_then(|c| c.output);
     let first = feeders.first().and_then(output)?;
     let sums = p.channel(first).is_some_and(|c| c.role == ChannelRole::Submix);
@@ -136,15 +170,12 @@ pub(crate) fn loop_error(p: &Project, from: ChannelId, to: &str) -> CommandError
     format!("{from:?} cannot play into {to:?}: {to:?} already plays into it, which would make a loop").into()
 }
 
-/// Refuses an edit that left a bus as one cannot be: in a group or folder, holding tracks or
-/// clips, frozen, or with an input or a MIDI output. Looked at after every edit, so it holds for
-/// a command that reaches the bus through a selection, a range or a drag as well.
+/// Refuses an edit that left a bus as one cannot be: holding tracks or clips, frozen, or with an
+/// input or a MIDI output. Looked at after every edit, so it holds for a command that reaches the
+/// bus through a selection, a range or a drag as well.
 pub(crate) fn check(p: &Project) -> Result<(), CommandError> {
     for bus in p.tracks.iter().filter(|t| t.bus) {
         let refuse = |why: &str| -> Result<(), CommandError> { Err(format!("{:?} is a bus: {why}", bus.name).into()) };
-        if bus.parent.is_some() {
-            return refuse("it stays out of groups and folders, and plays into a group through its output");
-        }
         if p.tracks.iter().any(|t| t.parent == Some(bus.id)) {
             return refuse("tracks play into it through their outputs and sends, and none go inside it");
         }

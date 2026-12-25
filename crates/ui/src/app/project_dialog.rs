@@ -45,7 +45,7 @@ pub struct Lists {
     pub saved: Vec<Option<std::time::SystemTime>>,
     pub templates: Vec<PathBuf>,
     pub templates_folder: String,
-    /// A new blank project gets the A and B returns (Settings › Arrangement › Returns in new
+    /// A new blank project gets the A and B returns (Settings › Arrangement › FX in new
     /// projects): the first New row follows it, the second offers the other (#898).
     pub new_returns: bool,
 }
@@ -99,10 +99,10 @@ fn draw(
     // New: blank, or from a template.
     heading(&painter, left, "New");
     let mut y = left.top() + LINE;
-    // The first row as Settings › Arrangement › Returns in new projects says, the second the other
+    // The first row as Settings › Arrangement › FX in new projects says, the second the other
     // way, for this project only (#898).
     let detail =
-        |returns: bool| if returns { "4 tracks, 2 returns, 8 scenes" } else { "4 tracks, no returns, 8 scenes" };
+        |returns: bool| if returns { "4 tracks, 2 FX tracks, 8 scenes" } else { "4 tracks, no FX tracks, 8 scenes" };
     let blank = Rect::from_min_size(Pos2::new(left.left(), y), Vec2::new(half, LINE));
     let returns = lists.new_returns;
     let note_ink = hint_ink();
@@ -111,7 +111,7 @@ fn draw(
         choice = Some(Choice::NewBlank { returns });
     }
     let other = Rect::from_min_size(Pos2::new(left.left(), blank.bottom()), Vec2::new(half, LINE));
-    let other_name = if returns { "New blank project without returns" } else { "New blank project with returns" };
+    let other_name = if returns { "New blank project without FX tracks" } else { "New blank project with FX tracks" };
     if row(ui, &painter, other, "other", (other_name, detail(!returns)), (other_name, note_ink)).clicked() {
         choice = Some(Choice::NewBlank { returns: !returns });
     }

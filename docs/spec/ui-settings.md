@@ -97,13 +97,13 @@ what is inside it).
 | Arrangement | Time and play | Select time with, Start marker follows selection, Play from, Playhead after Stop |
 | Arrangement | View | Grid inside clips, Waveform size, Waveform and note color (Theme, Auto, Light, Dark, Custom), Custom waveform color (shown with Custom), Audio clip color strength |
 | Arrangement | Tracks | New track color, New clip color, Track header color strength (10% by default), Track header side (Theme, Left, Right), Alt+wheel resizes |
-| Arrangement | Returns and buses | Return tracks, Bus tracks, Returns in new projects (A and B, or None, #898) |
+| Arrangement | FX tracks and buses | FX tracks, FX tracks at end, Bus tracks, FX in new projects (A and B, or None, #898) |
 | Arrangement | Track header buttons | Show sends (Panel opens a list below the header, Inline keeps the level fields in the header), Show Solo button, Show Cue button (Off by default), Show Arm button, Show Monitor button: which buttons the Arrangement's track headers have ([components](../design/components.md#track-header-levels)); the mixer strips keep theirs |
 | Arrangement | Groups | Empty group processing (Ask, the default, or Remove; desktop consent for removing a dissolving group's processing, never inherited by CLI/MCP) |
 | Arrangement | Tools | Toolbar (On or Off, Off by default, #991), Default grid |
 | Arrangement | Automation | Click anywhere adds (On or Off, Off by default: a click adds a point only on or near the line, a double-click anywhere), Group plug-in lanes (On or Off, On by default: a lane mounted from a plug-in goes into that plug-in's group, #1322), Top lane shows, Automation color (Track color, the default, or Fixed, #1518), Automation line color and Automation point color (shown with Fixed: the theme's `automation-line[kind="fixed"]` and `automation-point[kind="fixed"]` colors until one is picked, **Theme** beside the picker gives the theme's back) |
 | Arrangement | Gain envelope | Show gain envelope (On by default), Gain envelope ceiling (+3, +6, +12, +24 dB; +6 by default), Gain envelope grid (0.5, 1, 2, 3, 6 dB; 1 dB by default), Envelope points move (On the grid by default, or Freely; [clip panel](clip-panel.md#gain-envelope)) |
-| Arrangement | Track sizes | Default track size, Default return size, Tiny height, Compact height, Small height, Medium height, Large height |
+| Arrangement | Track sizes | Default track size, Default FX track size, Tiny height, Compact height, Small height, Medium height, Large height |
 | Arrangement | Advanced | Edge drag stretches audio, Rename all selected clips, Exact track heights, Copy names |
 | Launcher and mixer | Launching | Select launched clip |
 | Launcher and mixer | Mixer | Mixer control style |

@@ -52,18 +52,19 @@ turning a device's knob while watching the strips is the point of having both.
 
 ## What it shows
 
-- **Order:** tracks with their groups, a gap, buses, returns, a gap, Main, as in the track list
-  ([buses](buses.md) › Where buses stand).
+- **Order:** the project's own, the one the timeline and the Launcher show too: a strip dragged by its
+  header, or grouped here, moves and is grouped in all of them ([FX tracks](fx-tracks.md)). A gap
+  stands before the buses and FX tracks the list ends with, and before Main.
 - **Main stays in view** at the right edge. The other strips scroll sideways: Shift and the wheel, a
   sideways swipe, or a drag with the middle button. The wheel over a fader or a pan changes its value,
   as in the Launcher view.
 - **Folded groups** fold here too. Folding is shared by the timeline, the mixer and the Launcher view.
 - **Folders** show their name and color over the tracks inside them and have no controls.
 - **Hidden rows still have strips:** buses and returns taken out of the timeline with *Hide buses* and
-  *Hide returns* stay in the mixer.
+  *Hide FX tracks* stay in the mixer.
 - With many tracks, only the strips in view are laid out and drawn.
 - The empty space after the last strip has the same menu as the empty space after the tracks, with
-  *Insert bus* and *Insert return track*. Double-clicking it does nothing.
+  *Insert bus* and *Insert FX track*. Double-clicking it does nothing.
 
 ## The strips
 

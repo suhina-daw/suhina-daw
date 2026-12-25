@@ -85,6 +85,8 @@ pub struct Slot {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
+    /// An FX track at the end of the list, which stays at the view's edge ([`TrackGrid::dock`]).
+    pub docked: bool,
     /// Presentation-only parent, without an audio mixer strip.
     pub folder: bool,
     pub track: TrackId,
@@ -229,6 +231,8 @@ impl Column {
             position: self.position,
             group: self.kind == ColumnKind::Group,
             bus: self.kind == ColumnKind::Bus,
+            fx: self.kind == ColumnKind::Return,
+            docked: self.docked,
         }
     }
 }
@@ -301,13 +305,30 @@ pub struct TrackGrid {
 }
 
 impl TrackGrid {
+    /// Whether the FX tracks at the end, in no folder or group, stay at the view's edge, in sight
+    /// (Settings › Arrangement › FX tracks at end), or scroll with the others.
+    pub fn dock(&mut self, dock: bool) {
+        let ends = self.columns.iter().rposition(|c| c.kind != ColumnKind::Return || c.parent.is_some());
+        for (index, column) in self.columns.iter_mut().enumerate() {
+            column.docked = dock && ends.is_none_or(|last| index > last);
+        }
+    }
+
+    /// The first of the buses and FX tracks the scrolling columns end with, before which a gap is
+    /// left; `None` with no other track before them.
+    pub fn tail(&self) -> Option<TrackId> {
+        let ends =
+            |c: &&Column| !(c.docked || c.parent.is_none() && matches!(c.kind, ColumnKind::Bus | ColumnKind::Return));
+        let last = self.columns.iter().rposition(|c| ends(&c))?;
+        self.columns.get(last + 1).filter(|c| !c.docked).map(|c| c.track)
+    }
+
     /// The grid for `project`; with a monitor, slots show what the engine plays and has queued.
     pub fn build(project: &Project, monitor: Option<&LauncherMonitor>) -> Self {
         let scene_count = project.launcher.scenes.len();
         let statuses = monitor.and_then(LauncherMonitor::snapshot);
 
         let mut columns = Vec::new();
-        let mut returns = Vec::new();
         let destinations = send_destinations(project);
         let mut number = 0;
         for (index, track) in project.tracks.iter().enumerate() {
@@ -369,7 +390,8 @@ impl TrackGrid {
                     })
                     .collect(),
             };
-            let column = Column {
+            columns.push(Column {
+                docked: false,
                 folder: track.is_folder(),
                 track: track.id,
                 // Its `#` read as its number (#946).
@@ -417,10 +439,8 @@ impl TrackGrid {
                 },
                 devices: channel.map_or_else(Vec::new, |c| strip_devices(&c.devices)),
                 crossfade_assign: track.crossfade_assign,
-            };
-            if kind == ColumnKind::Return { returns.push(column) } else { columns.push(column) }
+            });
         }
-        columns.extend(returns);
 
         let scenes = project
             .launcher
@@ -493,6 +513,7 @@ impl TrackGrid {
             click_route: suhina_engine::ClickRoute::PreFader,
         };
         grid.follow_automation(project);
+        grid.dock(true);
         grid
     }
 

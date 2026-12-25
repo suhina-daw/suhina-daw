@@ -117,7 +117,7 @@ behind cells; empty slots retain the texture, with native stop marks and hover
 feedback. Launch, selection, mapping and drop geometry are unchanged. Omission or
 `off` retains native slot fills. See [theme skins](theme-skins.md).
 
-A grid. **Columns are tracks** in project order: regular tracks, then a gap, then return tracks,
+A grid. **Columns are tracks** in project order, the FX tracks at the end ([their place](fx-tracks.md)) after a gap,
 then the main track at the far right. **Rows are scenes.** The main track's column holds the scene
 launch buttons, numbered from 1; an extra empty area below the last scene accepts drops to
 create a new scene or track.
@@ -137,7 +137,7 @@ track; dragging a selected header moves the selected roots together in project o
 middle half of a group or folder header accepts them inside, whether open or folded, with an
 outline; its outer quarters mean before/after and show an insertion line. Ordinary headers
 use two halves ([arrangement editing](arrangement-editing.md) › Audio group nesting); right-clicking opens its menu (rename, color, group, ungroup, move into group, move out
-of group, **Insert audio track** and **Insert MIDI track** after it, **Insert return track**,
+of group, **Insert audio track** and **Insert MIDI track** after it, **Insert FX track**,
 delete). The track's channel strip and a return's column, which has no slots, open the same menu
 on a right-click and select the track on a click. A track inside groups has its name stepped in 4 px per level; a group's name
 follows a fold arrow, and a folded group hides the columns of the tracks inside it.
@@ -439,7 +439,7 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   last scene (the slots stay in view), and always at least to its default height, so a project
   with many scenes still gets the whole strip while its slots scroll. The height is kept in
   Settings (`session_mixer_height`) and is the same for every project.
-- **Width.** Returns are as wide as the tracks. Settings › Launcher and mixer › **Return track
+- **Width.** Returns are as wide as the tracks. Settings › Launcher and mixer › **FX track
   width** (`return_width`) makes them narrower, down to 84 points, in both views. In the Launcher,
   where they stay in view at the right, many returns are narrower by themselves, down to 84 points,
   so they take no more than half the view from the tracks.

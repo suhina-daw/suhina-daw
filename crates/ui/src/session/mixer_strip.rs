@@ -843,7 +843,7 @@ fn sends_heading(ui: &Ui, painter: &egui::Painter, rect: Rect, column: &Column, 
     let name = &column.name;
     let sends = !column.sends.is_empty();
     let menu = sends.then(|| format!("Sends menu of {name}"));
-    let add = (column.kind != ColumnKind::Return).then(|| format!("Add a return track for {name}"));
+    let add = (column.kind != ColumnKind::Return).then(|| format!("Add an FX track for {name}"));
     let asked = heading(ui, painter, row, "Sends", id.with("sends-heading"), None, (menu, 0, add));
     if asked.add {
         actions.push(Action::new("return.add", json!({})));

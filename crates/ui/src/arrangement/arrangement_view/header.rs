@@ -316,8 +316,6 @@ pub(super) fn track_header(
             name: &lane.name,
             color: lane.color,
             is_group: lane.kind == ColumnKind::Group,
-            is_return: lane.kind == ColumnKind::Return,
-            is_bus: lane.kind == ColumnKind::Bus,
             folder: lane.folder,
             selection: &selection,
             into: &into,
@@ -819,9 +817,9 @@ pub(super) fn track_header(
     }
 
     work_trace.mark("controls and routing");
-    // The bottom edge resizes the lane; a return's top edge, as the fixed rows sit along the
+    // The bottom edge resizes the lane; a fixed row's top edge, as those sit along the
     // bottom and grow upward.
-    let upward = lane.kind == ColumnKind::Return;
+    let upward = lane.docked;
     let rect = lane_rect;
     let edge = if upward {
         Rect::from_min_max(Pos2::new(rect.left(), rect.top() - 1.0), Pos2::new(rect.right(), rect.top() + 3.0))

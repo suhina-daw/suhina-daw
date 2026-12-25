@@ -1069,16 +1069,6 @@ fn groups_nest_up_to_the_cap() {
 }
 
 #[test]
-fn a_return_track_stays_out_of_groups() {
-    let mut p = project();
-    p.channels[1].role = ChannelRole::Effect;
-    let mut session = Session::new(p);
-    run(&mut session, "track.group", json!({ "tracks": ["Bass"], "name": "Low" })).unwrap();
-    let error = run(&mut session, "track.setGroup", json!({ "track": "Lead", "group": "Low" })).unwrap_err();
-    assert!(error.contains("return"), "{error}");
-}
-
-#[test]
 fn tracks_rename_color_and_delete() {
     let mut session = Session::new(project());
     run(&mut session, "track.rename", json!({ "track": "Lead", "name": "Keys" })).unwrap();

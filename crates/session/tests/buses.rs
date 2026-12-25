@@ -33,7 +33,7 @@ fn session() -> Session {
             track(3, "Snare", Some(1), true),
             track(4, "Bass", None, true),
             track(5, "Keys", None, true),
-            track(6, "A Return", None, false),
+            track(6, "A FX", None, false),
         ],
         channels: vec![
             channel(100, ChannelRole::Master, 0),
@@ -79,7 +79,7 @@ fn a_bus_goes_after_the_tracks_and_before_the_returns() {
     assert_eq!(first["name"], "Bus");
     ok(&mut session, "bus.add", json!({}));
     ok(&mut session, "bus.add", json!({ "name": " Glue " }));
-    assert_eq!(names(&session), ["Drums", "Kick", "Snare", "Bass", "Keys", "Bus", "Bus 2", "Glue", "A Return"]);
+    assert_eq!(names(&session), ["Drums", "Kick", "Snare", "Bass", "Keys", "Bus", "Bus 2", "Glue", "A FX"]);
     assert_eq!(plays_into(&session, "Bus"), "Main");
     assert_eq!(channel(&session, "Bus").role, ChannelRole::Submix);
     // The lowest free number is taken again.
@@ -112,10 +112,7 @@ fn a_new_track_and_a_new_return_keep_the_buses_in_their_place() {
     // One added after a bus goes after the tracks too.
     ok(&mut session, "track.add", json!({ "kind": "audio", "name": "Choir", "after": bus }));
     ok(&mut session, "return.add", json!({}));
-    assert_eq!(
-        names(&session),
-        ["Drums", "Kick", "Snare", "Bass", "Keys", "Vox", "Choir", "Bus", "A Return", "B Return"]
-    );
+    assert_eq!(names(&session), ["Drums", "Kick", "Snare", "Bass", "Keys", "Vox", "Choir", "Bus", "A FX", "B FX"]);
 }
 
 #[test]
@@ -123,7 +120,7 @@ fn tracks_are_routed_to_a_new_bus_in_one_step_and_stay_where_they_are() {
     let mut session = session();
     let before = session.project().clone();
     ok(&mut session, "bus.add", json!({ "tracks": ["Kick", "Bass"] }));
-    assert_eq!(names(&session), ["Drums", "Kick", "Snare", "Bass", "Keys", "Bus", "A Return"]);
+    assert_eq!(names(&session), ["Drums", "Kick", "Snare", "Bass", "Keys", "Bus", "A FX"]);
     assert_eq!(session.project().track(TrackId(2)).unwrap().parent, Some(TrackId(1)), "Kick stays in its group");
     assert_eq!(plays_into(&session, "Kick"), "Bus");
     assert_eq!(plays_into(&session, "Bass"), "Bus");
@@ -137,10 +134,10 @@ fn tracks_are_routed_to_a_new_bus_in_one_step_and_stay_where_they_are() {
     ok(&mut session, "edit.undo", json!({}));
 
     // A group with its tracks: they reach the bus through the group.
-    ok(&mut session, "bus.add", json!({ "tracks": ["Drums", "Kick", "Snare", "A Return"] }));
+    ok(&mut session, "bus.add", json!({ "tracks": ["Drums", "Kick", "Snare", "A FX"] }));
     assert_eq!(plays_into(&session, "Drums"), "Bus");
     assert_eq!(plays_into(&session, "Kick"), "Drums");
-    assert_eq!(plays_into(&session, "A Return"), "Bus", "a return may play into a bus");
+    assert_eq!(plays_into(&session, "A FX"), "Bus", "a return may play into a bus");
     assert_eq!(plays_into(&session, "Bus"), "Main");
 }
 
@@ -217,10 +214,6 @@ fn what_a_bus_cannot_be_or_hold_is_refused() {
     ok(&mut session, "bus.add", json!({}));
     let before = session.project().clone();
     for (id, params) in [
-        ("track.group", json!({ "tracks": ["Bus"] })),
-        ("track.group", json!({ "tracks": ["Bass", "Bus"] })),
-        ("track.folder", json!({ "tracks": ["Bus"] })),
-        ("track.setGroup", json!({ "track": "Bus", "group": "Drums" })),
         ("track.setGroup", json!({ "track": "Bass", "group": "Bus" })),
         ("track.moveTo", json!({ "tracks": ["Bass"], "target": "Bus", "placement": "inside" })),
         ("track.ungroup", json!({ "track": "Bus" })),
@@ -242,39 +235,113 @@ fn what_a_bus_cannot_be_or_hold_is_refused() {
     assert_eq!(channel(&session, "Bus").devices.len(), 1);
 }
 
+/// A bus and an FX track stand anywhere in the list, and moving one changes nothing it plays
+/// (docs/spec/fx-tracks.md).
 #[test]
-fn buses_move_among_themselves_and_tracks_up_to_them() {
+fn buses_and_fx_tracks_stand_anywhere_and_play_as_before() {
     let mut session = session();
-    for name in ["One", "Two", "Three"] {
+    for name in ["One", "Two"] {
         ok(&mut session, "bus.add", json!({ "name": name }));
     }
     let to = |tracks: &[&str], target: &str, placement: &str| json!({ "tracks": tracks, "target": target, "placement": placement });
-    ok(&mut session, "track.moveTo", to(&["Three"], "One", "before"));
-    ok(&mut session, "track.moveTo", to(&["One"], "Two", "after"));
-    assert_eq!(names(&session)[5..], ["Three", "Two", "One", "A Return"]);
-    // Right before the first bus is the end of the tracks.
-    ok(&mut session, "track.moveTo", to(&["Bass"], "Three", "before"));
-    assert_eq!(names(&session), ["Drums", "Kick", "Snare", "Keys", "Bass", "Three", "Two", "One", "A Return"]);
-    ok(&mut session, "track.move", json!({ "track": "One", "to": 5 }));
-    assert_eq!(names(&session)[5..], ["One", "Three", "Two", "A Return"]);
-
-    let before = session.project().clone();
-    for (id, params) in [
-        ("track.moveTo", to(&["Bass"], "Three", "after")),
-        ("track.moveTo", to(&["Bass"], "Two", "before")),
-        ("track.moveTo", to(&["Two"], "Bass", "before")),
-        ("track.moveTo", to(&["Two"], "Drums", "inside")),
-        ("track.moveTo", to(&["Bass", "Two"], "One", "before")),
-        ("track.move", json!({ "track": "Two", "to": 0 })),
-        ("track.move", json!({ "track": "Two", "to": 99 })),
-        ("track.move", json!({ "track": "Bass", "to": 6 })),
-    ] {
-        assert!(run(&mut session, id, params.clone()).is_err(), "{id} {params}");
-        assert_eq!(session.project(), &before, "{id} {params}");
-    }
+    let channels = session.project().channels.clone();
+    ok(&mut session, "track.moveTo", to(&["Two"], "Drums", "before"));
+    ok(&mut session, "track.moveTo", to(&["A FX"], "Bass", "after"));
+    assert_eq!(names(&session), ["Two", "Drums", "Kick", "Snare", "Bass", "A FX", "Keys", "One"]);
+    // Back to the end, where a new track goes before them and a new bus after the last bus.
+    ok(&mut session, "track.moveTo", to(&["A FX"], "One", "after"));
+    assert_eq!(session.project().channels, channels, "only their places changed");
+    ok(&mut session, "track.add", json!({ "kind": "midi", "name": "New" }));
+    ok(&mut session, "bus.add", json!({ "name": "Three" }));
+    assert_eq!(names(&session)[5..], ["Keys", "New", "One", "Three", "A FX"]);
+    // One added after a track among them goes there, and one after an FX track at the end before them.
+    ok(&mut session, "track.add", json!({ "kind": "midi", "name": "Up", "after": "Two" }));
+    ok(&mut session, "track.add", json!({ "kind": "midi", "name": "Last", "after": "A FX" }));
+    assert_eq!(names(&session)[..2], ["Two", "Up"]);
+    assert_eq!(names(&session)[7..], ["New", "Last", "One", "Three", "A FX"]);
     // Out of its group with no place named: after the tracks, not after the buses.
     ok(&mut session, "track.setGroup", json!({ "track": "Kick", "group": "none" }));
-    assert_eq!(names(&session)[..6], ["Drums", "Snare", "Keys", "Bass", "Kick", "One"]);
+    assert_eq!(names(&session)[7..10], ["Last", "Kick", "One"]);
+    assert_eq!(session.project().validate(), Ok(()));
+}
+
+/// In a folder they play as before, and a copy of the folder has routes of its own.
+#[test]
+fn a_folder_holds_buses_and_fx_tracks_and_is_copied_with_them() {
+    let mut session = session();
+    ok(&mut session, "bus.add", json!({}));
+    ok(&mut session, "track.setOutput", json!({ "track": "A FX", "to": "Drums" }));
+    let channels = session.project().channels.clone();
+    ok(&mut session, "track.folder", json!({ "tracks": ["Bass", "Bus", "A FX"], "name": "Room" }));
+    assert_eq!(inside(&session, "Room"), ["Bass", "Bus", "A FX"]);
+    assert_eq!(session.project().channels, channels);
+    ok(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A FX", "level": -6 }));
+    ok(&mut session, "track.duplicate", json!({ "tracks": ["Room"] }));
+    assert_eq!(channel(&session, "Bass (2)").sends[0].target, channel(&session, "A FX (2)").id);
+    assert_eq!(plays_into(&session, "A FX (2)"), "Drums");
+    assert_eq!(session.project().validate(), Ok(()));
+}
+
+/// Grouped, they play into the group as every track does, whichever way they get there; one that
+/// was given an output keeps it, and so does one the group itself sends to, as it would feed itself.
+#[test]
+fn buses_and_fx_tracks_are_grouped_as_other_tracks_are() {
+    let mut session = session();
+    ok(&mut session, "return.add", json!({}));
+    ok(&mut session, "bus.add", json!({ "name": "One", "tracks": ["Bass", "Keys"] }));
+    ok(&mut session, "bus.add", json!({ "name": "Two" }));
+
+    // The FX tracks in a group of their own, one fader for them all.
+    ok(&mut session, "track.group", json!({ "tracks": ["A FX", "B FX"], "name": "Effects" }));
+    assert_eq!(inside(&session, "Effects"), ["A FX", "B FX"]);
+    assert_eq!((plays_into(&session, "A FX"), plays_into(&session, "B FX")), ("Effects".into(), "Effects".into()));
+    ok(&mut session, "track.setSend", json!({ "track": "Bass", "return": "A FX", "level": -6 }));
+    // Out again it plays where the others do.
+    ok(&mut session, "track.setGroup", json!({ "track": "A FX", "group": "none" }));
+    assert_eq!(plays_into(&session, "A FX"), "Main");
+
+    // A bus with the tracks that feed it: they reach the group through it.
+    ok(&mut session, "track.group", json!({ "tracks": ["Bass", "Keys", "One"], "name": "Band" }));
+    for (track, to) in [("Bass", "One"), ("Keys", "One"), ("One", "Band"), ("Band", "Main")] {
+        assert_eq!(plays_into(&session, track), to, "{track}");
+    }
+    ok(&mut session, "edit.undo", json!({}));
+    let params = json!({ "tracks": ["Bass", "Keys", "One"], "target": "Drums", "placement": "inside" });
+    ok(&mut session, "track.moveTo", params);
+    for (track, to) in [("Bass", "One"), ("Keys", "One"), ("One", "Drums")] {
+        assert_eq!(plays_into(&session, track), to, "{track}");
+    }
+    ok(&mut session, "edit.undo", json!({}));
+
+    // Given an output, it keeps it in and out of a group.
+    ok(&mut session, "track.setOutput", json!({ "track": "A FX", "to": "Two" }));
+    ok(&mut session, "track.setGroup", json!({ "track": "A FX", "group": "Drums" }));
+    assert_eq!(plays_into(&session, "A FX"), "Two");
+    ok(&mut session, "track.setGroup", json!({ "track": "A FX", "group": "none" }));
+    assert_eq!(plays_into(&session, "A FX"), "Two");
+
+    // The group sends to it: it goes in and plays past the group; into it, the send is refused.
+    ok(&mut session, "track.setOutput", json!({ "track": "A FX", "to": "main" }));
+    ok(&mut session, "track.setSend", json!({ "track": "Drums", "return": "A FX", "level": -6 }));
+    ok(&mut session, "track.setGroup", json!({ "track": "A FX", "group": "Drums" }));
+    assert_eq!((plays_into(&session, "A FX"), inside(&session, "Drums").len()), ("Main".into(), 3));
+    assert!(run(&mut session, "track.setOutput", json!({ "track": "A FX", "to": "Drums" })).is_err());
+    ok(&mut session, "track.setGroup", json!({ "track": "Two", "group": "Drums" }));
+    assert!(run(&mut session, "track.setSend", json!({ "track": "Drums", "return": "Two", "level": -6 })).is_err());
+
+    // Tracks that all play into a bus keep it after the group they are put in.
+    ok(&mut session, "track.group", json!({ "tracks": ["Bass", "Keys"], "name": "Low" }));
+    assert_eq!((plays_into(&session, "Bass"), plays_into(&session, "Low")), ("Low".into(), "One".into()));
+    assert_eq!(session.project().validate(), Ok(()));
+    ok(&mut session, "track.ungroup", json!({ "track": "Effects" }));
+    assert_eq!(plays_into(&session, "B FX"), "Main");
+}
+
+/// The tracks directly inside the group or folder `name`.
+fn inside(session: &Session, name: &str) -> Vec<String> {
+    let p = session.project();
+    let holder = p.tracks.iter().find(|t| t.name == name).map(|t| t.id);
+    p.tracks.iter().filter(|t| t.parent.is_some() && t.parent == holder).map(|t| t.name.clone()).collect()
 }
 
 #[test]
@@ -325,11 +392,11 @@ fn a_duplicated_bus_starts_with_nothing_playing_into_it() {
     ok(&mut session, "bus.add", json!({ "name": "One", "tracks": ["Kick", "Snare"] }));
     ok(&mut session, "bus.add", json!({ "name": "Two" }));
     ok(&mut session, "track.setVolume", json!({ "tracks": ["One"], "db": -6 }));
-    ok(&mut session, "track.setSend", json!({ "track": "One", "return": "A Return", "level": -12 }));
+    ok(&mut session, "track.setSend", json!({ "track": "One", "return": "A FX", "level": -12 }));
     ok(&mut session, "track.setSend", json!({ "track": "One", "return": "Two", "level": -12 }));
     ok(&mut session, "device.add", json!({ "track": "One", "id": "utility" }));
     ok(&mut session, "track.duplicate", json!({ "tracks": ["One"] }));
-    assert_eq!(names(&session)[5..], ["One", "One (2)", "Two", "A Return"]);
+    assert_eq!(names(&session)[5..], ["One", "One (2)", "Two", "A FX"]);
     assert_eq!(plays_into(&session, "Kick"), "One", "the tracks stay with the original");
     assert_eq!(plays_into(&session, "One (2)"), "Drums", "its output is copied, a group's too");
     let (one, copy) = (channel(&session, "One"), channel(&session, "One (2)"));
@@ -359,7 +426,7 @@ fn copied_tracks_play_into_the_copy_of_their_bus_or_stay_with_the_original() {
     let copy = channel(&session, "Bus (2)").id;
     assert_eq!(channel(&session, "Kick (2)").sends.iter().map(|s| s.target).collect::<Vec<_>>(), [copy]);
     let places = names(&session);
-    assert_eq!(places[places.len() - 3..], ["Bus", "Bus (2)", "A Return"]);
+    assert_eq!(places[places.len() - 3..], ["Bus", "Bus (2)", "A FX"]);
 }
 
 /// A track copied from its bus and pasted after that bus is gone plays into Main, never into a

@@ -142,6 +142,9 @@ pub struct ClipBox {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lane {
+    /// An FX track at the end of the list, a fixed row along the view's bottom
+    /// ([`Timeline::dock`]).
+    pub docked: bool,
     /// Presentation-only parent: no audio controls or routing of its own.
     pub folder: bool,
     pub track: TrackId,
@@ -348,6 +351,8 @@ impl Lane {
             position: self.position,
             group: self.kind == ColumnKind::Group,
             bus: self.kind == ColumnKind::Bus,
+            fx: self.kind == ColumnKind::Return,
+            docked: self.docked,
         }
     }
 }
@@ -406,6 +411,15 @@ fn ruler_marks(project: &Project, meter: &Meter) -> Vec<RulerMark> {
 }
 
 impl Timeline {
+    /// Whether the FX tracks at the end are fixed rows along the bottom, or scroll with the others
+    /// ([`TrackGrid::dock`](crate::interaction::grid::TrackGrid::dock)).
+    pub fn dock(&mut self, dock: bool) {
+        let ends = self.lanes.iter().rposition(|l| l.kind != ColumnKind::Return || l.parent.is_some());
+        for (index, lane) in self.lanes.iter_mut().enumerate() {
+            lane.docked = dock && ends.is_none_or(|last| index > last);
+        }
+    }
+
     pub fn build(project: &Project, monitor: Option<&LauncherMonitor>) -> Self {
         Self::build_after(project, monitor, &std::collections::HashMap::new())
     }
@@ -419,7 +433,6 @@ impl Timeline {
         let meter = project.transport.meter();
         let marks = ruler_marks(project, &meter);
         let mut lanes = Vec::new();
-        let mut returns = Vec::new();
         let destinations = crate::interaction::outputs::send_destinations(project);
         let mut number = 0;
         for (position, track) in project.tracks.iter().enumerate() {
@@ -458,7 +471,8 @@ impl Timeline {
                 })
                 .unwrap_or_default();
             let clips = sub_rows(clips, track.id, rows_before, &mut stack_rows);
-            let lane = Lane {
+            lanes.push(Lane {
+                docked: false,
                 folder: track.is_folder(),
                 track: track.id,
                 // Its `#` read as its number (#946).
@@ -504,10 +518,8 @@ impl Timeline {
                 output_name: crate::interaction::grid::output_name(project, channel),
                 overrides: false,
                 clips,
-            };
-            if kind == ColumnKind::Return { returns.push(lane) } else { lanes.push(lane) }
+            });
         }
-        lanes.extend(returns);
         // Linked copies (#1414): a content marked linked that two or more arrangement clips play.
         if project.contents.iter().any(|c| c.linked) {
             let mut plays: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
@@ -578,6 +590,7 @@ impl Timeline {
             live_takes: Vec::new(),
             comp_cuts,
         };
+        timeline.dock(true);
         timeline.follow(monitor);
         timeline
     }

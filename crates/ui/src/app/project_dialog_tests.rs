@@ -36,7 +36,7 @@ fn the_dialog_makes_new_projects_and_opens_recent_ones() {
     harness.run();
     assert_eq!(harness.state().1, Some(Choice::NewBlank { returns: true }));
     // The other way, for this project only (#898).
-    harness.get_by_label("New blank project without returns").click();
+    harness.get_by_label("New blank project without FX tracks").click();
     harness.run();
     assert_eq!(harness.state().1, Some(Choice::NewBlank { returns: false }));
     harness.get_by_label("Template Beat").click();

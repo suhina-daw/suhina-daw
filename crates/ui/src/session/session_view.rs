@@ -469,17 +469,13 @@ pub fn show(
     let scenes_x = (area.right()
         - crate::kit::skin::current().session.scene_width.map_or(theme::SCENE_COLUMN, f32::from))
     .max(area.left());
-    // Return tracks sit against the scene column; regular tracks fill the space left of them. Many
-    // returns are narrower than set, down to the narrowest, so they leave the tracks half the view.
-    let returns = grid.columns.iter().filter(|c| c.kind == ColumnKind::Return).count().max(1) as f32;
+    // The FX tracks at the end sit against the scene column; the others fill the space left of them.
+    // Many are narrower than set, down to the narrowest, so they leave the tracks half the view.
+    let returns = grid.columns.iter().filter(|c| c.docked).count().max(1) as f32;
     let share = ((scenes_x - area.left()) / 2.0 / returns - 1.0).floor();
     state.return_width = state.return_width.min(share.max(theme::RETURN_COLUMN));
-    let returns_width: f32 = grid
-        .columns
-        .iter()
-        .filter(|c| c.kind == ColumnKind::Return)
-        .map(|c| column_width(c, state.return_width) + 1.0)
-        .sum();
+    let returns_width: f32 =
+        grid.columns.iter().filter(|c| c.docked).map(|c| column_width(c, state.return_width) + 1.0).sum();
     let returns_x = (scenes_x - returns_width).max(area.left());
     let tracks_clip = Rect::from_min_max(area.min, Pos2::new(returns_x - 1.0, area.bottom()));
     let returns_clip = Rect::from_min_max(Pos2::new(returns_x, area.top()), Pos2::new(scenes_x - 1.0, area.bottom()));
@@ -489,13 +485,13 @@ pub fn show(
     // The tracks in their groups, and those a folded group hides.
     let places = track_places(grid);
     let hidden = nesting::hidden(&places, &state.folded);
-    // The buses stand after the tracks, a gap between them.
-    let first_bus = grid.columns.iter().find(|c| c.kind == ColumnKind::Bus).map(|c| c.track);
-    let gap_before = |column: &Column| if first_bus == Some(column.track) { BUS_GAP } else { 0.0 };
+    // The buses and FX tracks at the end stand after the tracks, a gap between them.
+    let tail = grid.tail();
+    let gap_before = |column: &Column| if tail == Some(column.track) { BUS_GAP } else { 0.0 };
     let content_width: f32 = grid
         .columns
         .iter()
-        .filter(|c| c.kind != ColumnKind::Return && !hidden.contains(&c.track))
+        .filter(|c| !c.docked && !hidden.contains(&c.track))
         .map(|c| gap_before(c) + column_width(c, state.return_width) + 1.0)
         .sum();
     let content_height = (grid.scenes.len() as f32 + 1.0) * slot_pitch() + rows_top + rows_bottom;
@@ -534,7 +530,7 @@ pub fn show(
     // A track asked to be shown comes into view, its whole column when it fits (#918).
     if let Some(track) = state.reveal.take() {
         let mut left = 0.0;
-        for column in grid.columns.iter().filter(|c| c.kind != ColumnKind::Return && !hidden.contains(&c.track)) {
+        for column in grid.columns.iter().filter(|c| !c.docked && !hidden.contains(&c.track)) {
             let width = column_width(column, state.return_width) + 1.0;
             left += gap_before(column);
             if column.track == track {
@@ -596,10 +592,12 @@ pub fn show(
     }
     for (index, column) in grid.columns.iter().enumerate() {
         let width = column_width(column, state.return_width);
-        let (x, clip) = if column.kind == ColumnKind::Return {
+        if column.kind != ColumnKind::Return {
+            track_number += 1;
+        }
+        let (x, clip) = if column.docked {
             (&mut return_x, returns_clip)
         } else {
-            track_number += 1;
             if hidden.contains(&column.track) {
                 continue;
             }
@@ -617,7 +615,7 @@ pub fn show(
         };
         let span = egui::Rangef::new(*x, *x + width);
         *x += width + 1.0;
-        if column.kind == ColumnKind::Return {
+        if column.docked {
             return_spans.push((column, span));
         } else {
             spans.push((column, span));
@@ -771,7 +769,8 @@ pub fn show(
     }
     // Container centers mean inside; edges mean before/after, even when folded.
     let target_of = |x: f32| {
-        spans.iter().find(|(_, span)| span.contains(x)).map(|(c, span)| {
+        // The fixed columns first: the others scroll under them.
+        return_spans.iter().chain(&spans).find(|(_, span)| span.contains(x)).map(|(c, span)| {
             let fraction = (x - span.min) / span.span().max(1.0);
             (*c, nesting::Placement::at(fraction, c.kind == ColumnKind::Group))
         })
@@ -780,9 +779,9 @@ pub fn show(
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
         && let Some((column, placement)) = target_of(pointer.x)
         && nesting::drop_action(&bands.tracks.places, &dragged.tracks, column.track, placement).is_some()
-        && let Some((_, span)) = spans.iter().find(|(c, _)| c.track == column.track)
+        && let Some((_, span)) = return_spans.iter().chain(&spans).find(|(c, _)| c.track == column.track)
     {
-        let painter = painter.with_clip_rect(tracks_clip);
+        let painter = painter.with_clip_rect(if column.docked { returns_clip.expand(1.0) } else { tracks_clip });
         if placement == nesting::Placement::Inside {
             let color = DROP_TARGET.attribute("kind", "area").look().color();
             let target = Rect::from_x_y_ranges(*span, area.y_range());
@@ -1136,9 +1135,9 @@ impl Lines {
     }
 }
 
-/// The project's tracks but the returns, in track order, as their nesting goes.
+/// The project's tracks, in track order, as their nesting goes.
 pub(super) fn track_places(grid: &TrackGrid) -> Vec<Place> {
-    grid.columns.iter().filter(|c| c.kind != ColumnKind::Return).map(Column::place).collect()
+    grid.columns.iter().map(Column::place).collect()
 }
 
 /// What a track's header, menu and strip need of the project besides the track's own column: one
@@ -1371,8 +1370,6 @@ fn track_menu_on(response: &Response, column: &Column, tracks: &TrackContext<'_>
             name: &column.name,
             color: column.color,
             is_group: column.kind == ColumnKind::Group,
-            is_return: column.kind == ColumnKind::Return,
-            is_bus: column.kind == ColumnKind::Bus,
             folder: column.folder,
             selection: &[],
             into: &into,

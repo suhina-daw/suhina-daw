@@ -995,7 +995,20 @@ pub(crate) fn group_tracks(session: &mut Session, params: &Value) -> Result<Valu
     };
     let id = TrackId(p.tracks.iter().map(|t| t.id.0).max().unwrap_or(0) + 1);
     let channel_id = ChannelId(p.channels.iter().map(|c| c.id.0).max().unwrap_or(0) + 1);
-    let output = parent.and_then(|t| channel_id_of(p, t));
+    // Tracks that all play into one bus outside the group keep it after them.
+    let member_channels: Vec<ChannelId> = members.iter().filter_map(|m| channel_id_of(p, *m)).collect();
+    let inside = crate::buses::channels_of(p, &members);
+    let bus = crate::buses::shared_output(p, &member_channels)
+        .filter(|id| !inside.contains(id) && p.tracks.iter().any(|t| t.bus && t.channel == Some(*id)));
+    let left = parent.and_then(|t| channel_id_of(p, t));
+    let output = bus.or(left);
+    let outputs: Vec<(ChannelId, Option<ChannelId>)> = member_channels
+        .iter()
+        .map(|id| {
+            let shared = bus.is_some().then_some(channel_id);
+            (*id, shared.or_else(|| crate::buses::output_in_group(p, *id, channel_id, left, &inside)))
+        })
+        .collect();
     p.channels.push(Channel {
         id: channel_id,
         name: name.clone(),
@@ -1037,9 +1050,10 @@ pub(crate) fn group_tracks(session: &mut Session, params: &Value) -> Result<Valu
     for track in p.tracks.iter_mut().filter(|t| members.contains(&t.id)) {
         track.parent = Some(id);
     }
-    let member_channels: Vec<ChannelId> = members.iter().filter_map(|m| channel_id_of(p, *m)).collect();
-    for channel in p.channels.iter_mut().filter(|c| member_channels.contains(&c.id)) {
-        channel.output = Some(channel_id);
+    for (id, output) in outputs {
+        if let Some(channel) = p.channel_mut(id) {
+            channel.output = output;
+        }
     }
     Ok(json!({ "track": id.0 }))
 }

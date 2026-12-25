@@ -41,6 +41,7 @@ mod control_bar;
 mod detail;
 mod elements;
 mod export;
+mod fx_tracks;
 mod mixer;
 mod overviews;
 mod session;

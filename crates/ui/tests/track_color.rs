@@ -355,14 +355,14 @@ fn custom_presets_apply_live_and_resize_all_includes_hidden_returns() {
     h.run();
     assert!((h.get_by_label("Track Drums").rect().height() - 44.0).abs() < 0.5);
     assert!((h.get_by_label("Track A Reverb").rect().height() - 24.0).abs() < 0.5);
-    h.get_by_label("Hide returns").click();
+    h.get_by_label("Hide FX tracks").click();
     h.run();
     h.get_by_label("Resize all tracks").click();
     h.run();
     h.get_by_label("Medium").click();
     h.run();
     assert!((h.get_by_label("Track Drums").rect().height() - 64.0).abs() < 0.5);
-    h.get_by_label("Show returns").click();
+    h.get_by_label("Show FX tracks").click();
     h.run();
     assert!((h.get_by_label("Track A Reverb").rect().height() - 64.0).abs() < 0.5);
     assert!(!h.state().session().unwrap().can_undo(), "resizing never edits the music project");

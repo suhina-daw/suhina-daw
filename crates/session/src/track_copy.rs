@@ -25,6 +25,13 @@ struct CopiedTrack {
     column: Option<LauncherColumn>,
 }
 
+impl CopiedTrack {
+    /// A bus or an FX track ([`Project::placed_freely`]).
+    fn free(&self) -> bool {
+        self.track.bus || self.channel.as_ref().is_some_and(|c| c.role == ChannelRole::Effect)
+    }
+}
+
 /// What `track.copy` and `track.cut` hold for `track.paste`: the tracks in project order (a
 /// group followed by the tracks in it) and the clip contents their clips play.
 #[derive(Debug, Clone, Default)]
@@ -64,8 +71,7 @@ pub(crate) fn with_their_tracks(p: &Project, tracks: &[TrackId]) -> Vec<TrackId>
         .collect()
 }
 
-/// Copies `tracks` (and the tracks in the groups among them). Return tracks and Main are not
-/// copied.
+/// Copies `tracks` (and the tracks in the groups among them). Main is not copied.
 pub(crate) fn copy(p: &Project, tracks: &[TrackId]) -> Result<TrackClipboard, CommandError> {
     let ids = with_their_tracks(p, tracks);
     if ids.is_empty() {
@@ -76,8 +82,8 @@ pub(crate) fn copy(p: &Project, tracks: &[TrackId]) -> Result<TrackClipboard, Co
     for id in ids {
         let track = p.track(id).ok_or("a track to copy is missing")?.clone();
         let channel = track.channel.and_then(|c| p.channel(c)).cloned();
-        if channel.as_ref().is_some_and(|c| matches!(c.role, ChannelRole::Effect | ChannelRole::Master)) {
-            return Err(format!("{:?} is a return track or Main, which are not copied", track.name).into());
+        if channel.as_ref().is_some_and(|c| c.role == ChannelRole::Master) {
+            return Err(format!("{:?} is the main channel, which is not copied", track.name).into());
         }
         let lane = p.arrangement.lanes.iter().find(|l| l.track == Some(id)).cloned();
         let takes: Vec<TakeLane> = p.arrangement.takes.iter().filter(|t| t.track == id).cloned().collect();
@@ -112,7 +118,7 @@ fn left_behind(p: &Project, copied: &[CopiedTrack]) -> Vec<ChannelId> {
         let Some(channel) = &t.channel else { continue };
         for target in channel.output.into_iter().chain(channel.sends.iter().map(|s| s.target)) {
             let kept = is_bus_channel(p, target)
-                || t.track.bus && p.channel(target).is_some_and(|c| c.role == ChannelRole::Submix);
+                || t.free() && p.channel(target).is_some_and(|c| c.role == ChannelRole::Submix);
             if kept && !own.contains(&target) && !found.contains(&target) {
                 found.push(target);
             }
@@ -130,22 +136,24 @@ fn is_bus_channel(p: &Project, channel: ChannelId) -> bool {
 /// the regular tracks, with new ids, new clip contents and names as [`copy_name`] gives them.
 /// Returns the new tracks no other new track holds, in order. A send to a return `p` lacks is
 /// left out; a track plays into its group or bus, as copied, or into where it is pasted. A copied
-/// bus goes after `after` when that is a bus, and otherwise after the last one.
+/// bus or FX track goes after `after` when that is one of those, and otherwise after the last bus
+/// or at the end.
 pub(crate) fn paste(
     p: &mut Project,
     clipboard: &TrackClipboard,
     after: Option<TrackId>,
     suffix: Suffix,
 ) -> Result<Vec<TrackId>, CommandError> {
-    paste_at(p, clipboard, after, after.filter(|&t| p.is_bus(t)), suffix)
+    let free = after.filter(|&t| p.track(t).is_some_and(|t| p.placed_freely(t)));
+    paste_at(p, clipboard, after, free, suffix)
 }
 
-/// [`paste`], the copied buses after the bus `after_bus`.
+/// [`paste`], the copied buses and FX tracks after the bus or FX track `after_free`.
 fn paste_at(
     p: &mut Project,
     clipboard: &TrackClipboard,
     after: Option<TrackId>,
-    after_bus: Option<TrackId>,
+    after_free: Option<TrackId>,
     suffix: Suffix,
 ) -> Result<Vec<TrackId>, CommandError> {
     if clipboard.tracks.is_empty() {
@@ -181,14 +189,14 @@ fn paste_at(
     }
     let content_of = |id: ContentId| contents.get(&id).copied().unwrap_or(id);
     let returns: Vec<ChannelId> = p.channels.iter().filter(|c| c.role == ChannelRole::Effect).map(|c| c.id).collect();
-    // The buses, and for a copied bus the groups, left behind that are still here.
+    // The buses, and for a copied bus or FX track the groups, left behind that are still here.
     let kept: Vec<(ChannelId, bool)> = clipboard
         .left_behind
         .iter()
         .filter(|&&id| p.channel(id).is_some_and(|c| c.role == ChannelRole::Submix))
         .map(|&id| (id, is_bus_channel(p, id)))
         .collect();
-    let keeps = |bus: bool, target: ChannelId| kept.iter().any(|&(id, is_bus)| id == target && (is_bus || bus));
+    let keeps = |free: bool, target: ChannelId| kept.iter().any(|&(id, is_bus)| id == target && (is_bus || free));
     let scenes = p.launcher.scenes.len();
     let mut names: Vec<String> = p.tracks.iter().map(|t| t.name.clone()).collect();
     let mut added = Vec::new();
@@ -206,15 +214,15 @@ fn paste_at(
         let channel = copied.channel.as_ref().map(|c| {
             let output = match c.output.and_then(|o| channels.get(&o).copied()) {
                 Some(group) => Some(group),
-                None if c.output.is_some_and(|o| keeps(copied.track.bus, o)) => c.output,
-                None if copied.track.bus => main,
+                None if c.output.is_some_and(|o| keeps(copied.free(), o)) => c.output,
+                None if copied.free() => main,
                 None if inner.is_some() => c.output,
                 None => into,
             };
             // A send into a bus copied with the track goes into the copy.
             let send = |s: &suhina_model::Send| {
                 let copy = channels.get(&s.target).copied();
-                let stays = returns.contains(&s.target) || keeps(copied.track.bus, s.target);
+                let stays = returns.contains(&s.target) || keeps(copied.free(), s.target);
                 let target = copy.or(stays.then_some(s.target))?;
                 Some(suhina_model::Send { target, ..s.clone() })
             };
@@ -243,7 +251,7 @@ fn paste_at(
             id,
             name: name.clone(),
             channel: channel.as_ref().map(|c| c.id),
-            parent: if copied.track.bus { None } else { inner.or(parent) },
+            parent: if copied.free() { inner } else { inner.or(parent) },
             midi_output,
             ..copied.track.clone()
         };
@@ -287,8 +295,8 @@ fn paste_at(
             .take(scenes)
             .collect();
         slots.resize(scenes, Slot { clip: None, has_stop: true });
-        // A bus has no clip slots.
-        if !copied.track.bus {
+        // A bus and an FX track have no clip slots.
+        if !copied.free() {
             p.launcher.columns.push(LauncherColumn { track: id, slots });
         }
         if let Some(channel) = channel {
@@ -310,13 +318,24 @@ fn paste_at(
         p.contents.push(copy);
     }
     let at = at.min(p.tracks.len());
-    let (buses, others): (Vec<Track>, Vec<Track>) = added.into_iter().partition(|t| t.bus);
+    // A bus or FX track in a copied folder stays in it; the others have places of their own.
+    let (free, others): (Vec<Track>, Vec<Track>) =
+        added.into_iter().partition(|t| t.parent.is_none() && p.placed_freely(t));
     p.tracks.splice(at..at, others);
-    let at = after_bus
-        .and_then(|bus| p.tracks.iter().position(|t| t.id == bus))
-        .map_or_else(|| end_of_buses(p), |place| place + 1)
-        .min(p.tracks.len());
-    p.tracks.splice(at..at, buses);
+    let beside = after_free
+        .and_then(|id| p.tracks.iter().position(|t| t.id == id))
+        .and_then(|at| Some((at + 1, p.tracks.get(at)?.parent)));
+    match beside {
+        Some((at, parent)) => {
+            p.tracks.splice(at..at, free.into_iter().map(|t| Track { parent, ..t }));
+        }
+        None => {
+            let (buses, returns): (Vec<Track>, Vec<Track>) = free.into_iter().partition(|t| t.bus);
+            let at = end_of_buses(p);
+            p.tracks.splice(at..at, buses);
+            p.tracks.extend(returns);
+        }
+    }
     p.assign_ids().map_err(|e| e.to_string())?;
     for (track, before) in &renamed {
         let now: Vec<suhina_model::DeviceId> =
@@ -368,10 +387,11 @@ pub(crate) fn duplicate(
         return Err("no track to duplicate".into());
     }
     let clipboard = copy(source, &tops)?;
-    // The buses' copies stand after the last bus of them, and the others' after the last of those.
-    let last = |bus: bool| tops.iter().copied().rfind(|&t| p.is_bus(t) == bus);
-    let (after, after_bus) = (last(false), last(true));
-    paste_at(p, &clipboard, after, after_bus, suffix)
+    // The buses' and FX tracks' copies stand after the last of them, and the others' after the last
+    // of those.
+    let last = |free: bool| tops.iter().copied().rfind(|&t| p.track(t).is_some_and(|t| p.placed_freely(t)) == free);
+    let (after, after_free) = (last(false), last(true));
+    paste_at(p, &clipboard, after, after_free, suffix)
 }
 
 /// How a copy's name says it is a copy when the name is taken (Settings › Arrangement).

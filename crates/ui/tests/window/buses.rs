@@ -71,15 +71,17 @@ fn route_to_new_bus_takes_every_selected_track_in_one_undo_step() {
 }
 
 #[test]
-fn a_bus_menu_has_no_groups_and_a_group_has_a_route_to_a_new_bus() {
+fn a_bus_menu_groups_it_and_routes_it_to_a_new_bus() {
     let mut harness = arrangement_app();
     run(&mut harness, "bus.add", json!({}));
     harness.get_by_label("Track Bus").click_secondary();
     harness.run();
-    assert!(harness.query_by_label("Group").is_none());
-    assert!(harness.query_by_label("Put in a folder").is_none());
+    assert!(harness.query_by_label("Put in a folder").is_some());
     assert!(harness.query_by_label("Route to new bus").is_some());
     assert!(harness.query_by_label("Duplicate").is_some());
+    harness.get_by_label("Group").click();
+    harness.run();
+    assert_eq!(plays_into(&harness, "Bus"), "Group");
 }
 
 #[test]

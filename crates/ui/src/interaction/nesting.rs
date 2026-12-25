@@ -24,9 +24,13 @@ pub struct Place {
     pub depth: usize,
     /// Its place in the project's track order, as `track.move` counts it.
     pub position: usize,
+    /// It holds tracks: a group, or a folder.
     pub group: bool,
-    /// A bus: it stays among the buses, after every other track (`docs/spec/buses.md`).
     pub bus: bool,
+    /// An FX track (a return).
+    pub fx: bool,
+    /// An FX track at the end of the list, at the view's edge.
+    pub docked: bool,
 }
 
 /// The tracks inside a folded group, at any depth. `places` are the tracks in track order.
@@ -107,14 +111,14 @@ impl Placement {
     }
 }
 
-/// One command for the whole selection. Moving subtrees cannot be their own targets. Buses move
-/// among the buses, and other tracks no further than right before the first bus.
+/// One command for the whole selection. Moving subtrees cannot be their own targets. Any track
+/// goes anywhere, but only FX tracks among those at the views' edge.
 pub fn drop_action(places: &[Place], dragged: &[TrackId], target: TrackId, placement: Placement) -> Option<Action> {
     let target_index = places.iter().position(|p| p.track == target)?;
     if dragged.is_empty()
         || dragged.iter().any(|&track| block(places, track).is_none_or(|range| range.contains(&target_index)))
         || (placement == Placement::Inside && !places.get(target_index)?.group)
-        || !keeps_buses_last(places, dragged, target_index, placement)
+        || !fits(places, dragged, target_index, placement)
     {
         return None;
     }
@@ -128,20 +132,15 @@ pub fn drop_action(places: &[Place], dragged: &[TrackId], target: TrackId, place
     ))
 }
 
-/// Whether putting `dragged` at `target` leaves the buses together after every other track.
-fn keeps_buses_last(places: &[Place], dragged: &[TrackId], target: usize, placement: Placement) -> bool {
-    let is_bus = |index: usize| places.get(index).is_some_and(|p| p.bus);
-    let buses = places.iter().filter(|p| p.bus && dragged.contains(&p.track)).count();
-    if is_bus(target) {
-        let first = placement == Placement::Before && !target.checked_sub(1).is_some_and(is_bus);
-        buses == dragged.len() || (buses == 0 && first)
-    } else {
-        buses == 0
-    }
+/// Whether `dragged` may stand at `target`: see [`drop_action`].
+fn fits(places: &[Place], dragged: &[TrackId], target: usize, placement: Placement) -> bool {
+    let first = !target.checked_sub(1).and_then(|i| places.get(i)).is_some_and(|p| p.docked);
+    let fx = |t: &TrackId| places.iter().any(|p| p.track == *t && p.fx);
+    !places.get(target).is_some_and(|p| p.docked) || dragged.iter().all(fx) || (placement == Placement::Before && first)
 }
 
-/// The groups `track` can move into from its menu: every group but the one it is in, itself
-/// and the groups inside it.
+/// The groups and folders `track` can move into from its menu: every one but the one it is in,
+/// itself and those inside it.
 pub fn move_targets(places: &[Place], track: TrackId) -> Vec<TrackId> {
     let own = block(places, track).unwrap_or(0..0);
     let parent = places.iter().find(|p| p.track == track).and_then(|p| p.parent);
@@ -237,6 +236,8 @@ mod tests {
             position,
             group,
             bus: false,
+            fx: false,
+            docked: false,
         };
         vec![
             place(1, None, 0, 0, true),     // Band
@@ -292,24 +293,38 @@ mod tests {
     }
 
     #[test]
-    fn a_bus_moves_among_the_buses_and_a_track_no_further_than_before_them() {
+    fn buses_and_fx_tracks_go_anywhere_and_into_groups() {
         let mut places = places();
-        for (track, position) in [(6, 5), (7, 6)] {
-            places.push(Place { track: TrackId(track), parent: None, depth: 0, position, group: false, bus: true });
-        }
+        let place = |track: u32, parent: Option<u32>| Place {
+            track: TrackId(track),
+            parent: parent.map(TrackId),
+            depth: usize::from(parent.is_some()),
+            position: track as usize - 1,
+            group: false,
+            bus: false,
+            fx: false,
+            docked: false,
+        };
+        places.push(Place { group: true, ..place(6, None) });
+        places.push(place(7, Some(6)));
+        places.push(Place { bus: true, ..place(8, None) });
+        places.push(Place { fx: true, docked: true, ..place(9, None) });
+        places.push(Place { fx: true, docked: true, ..place(10, None) });
         let allowed = |dragged: &[u32], target: u32, placement: Placement| {
             let dragged: Vec<TrackId> = dragged.iter().map(|&t| TrackId(t)).collect();
             drop_action(&places, &dragged, TrackId(target), placement).is_some()
         };
-        assert!(allowed(&[7], 6, Placement::Before));
-        assert!(allowed(&[6], 7, Placement::After));
-        assert!(!allowed(&[6], 5, Placement::After));
-        assert!(!allowed(&[6], 1, Placement::Inside));
-        assert!(allowed(&[3], 6, Placement::Before));
-        assert!(!allowed(&[3], 6, Placement::After));
-        assert!(!allowed(&[3], 7, Placement::Before));
-        assert!(!allowed(&[3, 6], 7, Placement::After));
-        assert_eq!(Placement::at(0.5, false), Placement::After, "nothing is dropped into a bus");
+        use Placement::{After, Before, Inside};
+        for free in [8, 9] {
+            assert!(allowed(&[free], 1, Before) && allowed(&[free], 5, After), "among the tracks");
+            assert!(allowed(&[free], 6, Inside) && allowed(&[free], 7, After), "into a group");
+            assert_eq!(move_targets(&places, TrackId(free)), [TrackId(1), TrackId(2), TrackId(6)]);
+        }
+        assert!(allowed(&[5], 8, After) && allowed(&[5], 9, Before), "a track up to the edge");
+        assert!(!allowed(&[5], 9, After) && !allowed(&[8], 10, Before), "and not among the FX tracks there");
+        assert!(allowed(&[10], 9, Before), "which change places");
+        assert!(!allowed(&[5], 8, Inside) && !allowed(&[5], 9, Inside));
+        assert_eq!(Placement::at(0.5, false), After, "nothing is dropped into a bus");
     }
 
     #[test]

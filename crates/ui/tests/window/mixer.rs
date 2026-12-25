@@ -803,12 +803,12 @@ fn a_return_in_the_arrangement_has_a_tracks_controls_and_main_a_volume_bar_and_t
 fn hide_returns_takes_the_return_rows_out_of_the_arrangement_and_show_brings_them_back() {
     let mut harness = arrangement_app();
     assert!(harness.query_by_label("A Reverb volume").is_some());
-    harness.get_by_label("Hide returns").click();
+    harness.get_by_label("Hide FX tracks").click();
     harness.run_steps(3);
     assert!(harness.query_by_label("A Reverb volume").is_none(), "the return's row is gone");
     assert!(harness.query_by_label("Main volume").is_some(), "Main stays");
     assert!(harness.state().settings().view.returns_hidden, "kept as a setting");
-    harness.get_by_label("Show returns").click();
+    harness.get_by_label("Show FX tracks").click();
     harness.run_steps(3);
     assert!(harness.query_by_label("A Reverb volume").is_some(), "back again");
 }

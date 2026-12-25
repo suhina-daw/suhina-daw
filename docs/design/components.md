@@ -160,14 +160,14 @@ space, the mixer at the bottom.
 
 | Part | Spec |
 |---|---|
-| Track column | 116 px; return column the same, or down to 84 px (Settings › Launcher and mixer › Return track width); scene ("Main") column 96 px |
+| Track column | 116 px; return column the same, or down to 84 px (Settings › Launcher and mixer › FX track width); scene ("Main") column 96 px |
 | Column separator | 1 px `border.strong` through header, grid and mixer |
 | Row separator | 1 px `border` between scene rows, continued through returns and scenes |
 | Track header | 20 px, filled with the track color (55 % of it over `control.background` when off); name 11 px in the text color that reads on it (Color palette); a selected track's header has a 1.5 px inset outline in that same color. A click selects the track, a drag moves it, a right-click opens its menu; the strip's color band opens the palette |
 | Main header | 20 px, `control.background`, "Main" in `text.primary`, no color strip |
 | Scene button | 20 px, `control.background` (hover `#3F3D3A`), a 4.5 px play glyph in `text.secondary` (`text.primary` hovered) 6 px from its left, name after it in 11 px, number right in 10 px mono `text.hint`; a playing scene `control.playingBackground`, its glyph the stop square, its click `scene.stop` |
 | Stop row | 20 px under the last scene, `panel.background`: per track a 7 × 7 square outline in `text.secondary` (`accent` while the stop is queued), centred; in the scene column the square and "Stop all" |
-| Empty space | Right of the last track: "+ MIDI track", "+ Audio track" and "+ Return track" buttons (a right-click anywhere there offers Insert audio track, Insert MIDI track, Insert return track) (20 px, `control.background`, 10 px `text.secondary`, 2 px apart, 6 px from its top left) and, below them, "Drop files or devices to add a track" in 10 px `text.hint`. Drops from the browser there make new tracks; the Arrangement has the same under its last lane |
+| Empty space | Right of the last track: "+ MIDI track", "+ Audio track" and "+ FX track" buttons (a right-click anywhere there offers Insert audio track, Insert MIDI track, Insert FX track) (20 px, `control.background`, 10 px `text.secondary`, 2 px apart, 6 px from its top left) and, below them, "Drop files or devices to add a track" in 10 px `text.hint`. Drops from the browser there make new tracks; the Arrangement has the same under its last lane |
 
 Track colors: the track's own color if it has one, else Suhina's fixed color for its place (`#FF9A3C` `#F2D541` `#4FC3F7` `#B38BFF` in turn). New tracks and clips get Suhina's MIDI (`#4FC3F7`) or audio (`#FF9A3C`) color, never the theme's.
 

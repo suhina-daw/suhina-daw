@@ -1869,12 +1869,12 @@ fn every_feature() -> Project {
     // The channel's second device is its VST3 "Verb", not the device group on channel 1.
     project.channels[1].devices[1].hidden_params = vec![2, 94];
     project.channels[1].devices[1].knob_params = vec![3];
-    // Version 30: a bus, after the tracks and before the return.
+    // Version 30: a bus, and tracks in the order they are in.
     let bus = TrackId(project.tracks.iter().map(|t| t.id.0).max().unwrap_or(0) + 1);
     let channel = ChannelId(project.channels.iter().map(|c| c.id.0).max().unwrap_or(0) + 1);
     project.channels.push(Channel { role: ChannelRole::Submix, ..Channel::new(channel, "Bus") });
     project.tracks.push(Track { channel: Some(channel), bus: true, ..Track::new(bus, "Bus") });
-    project.order_buses();
+    project.returns_last();
     project
 }
 
@@ -1888,8 +1888,8 @@ fn without_buses(project: &mut Project) {
     project.tracks.sort_by_key(|t| t.id.0);
 }
 
-/// A bus is refused when it is not one: without a channel or on another kind, inside a group,
-/// with a track inside it, or with a clip (docs/spec/buses.md › In the project file).
+/// A bus is refused when it is not one: without a channel or on another kind, with a track
+/// inside it, or with a clip (docs/spec/buses.md › In the project file).
 #[test]
 fn a_damaged_bus_refuses_the_file() {
     let read = |bus: &str, more_tracks: &str, more: &str| {
@@ -1899,15 +1899,15 @@ fn a_damaged_bus_refuses_the_file() {
                 "tracks": [ {{ "id": 1, "name": "Bus", "bus": true{bus} }}, {{ "id": 3, "name": "Group", "channel": 3 }}{more_tracks} ]{more} }} }}"#
         ))
     };
+    assert!(read(r#", "channel": 1, "parent": 3"#, "", "").is_ok(), "in a group is fine");
     let fine = read(r#", "channel": 1"#, "", "").expect("a bus on a submix channel");
-    // Read into its place, whatever place the file gave it.
-    assert_eq!(fine.tracks.iter().map(|t| (t.id.0, t.bus)).collect::<Vec<_>>(), [(3, false), (1, true)]);
+    // Where the file has it.
+    assert_eq!(fine.tracks.iter().map(|t| (t.id.0, t.bus)).collect::<Vec<_>>(), [(1, true), (3, false)]);
     let clip = r#", "contents": [ { "id": 1, "length": 4 } ],
         "arrangement": { "lanes": [ { "id": 1, "track": 1, "clips": [ { "id": 2, "content": 1, "start": 0, "length": 4 } ] } ] }"#;
     for (why, file) in [
         ("no channel", read("", "", "")),
         ("a regular channel", read(r#", "channel": 2"#, "", "")),
-        ("inside a group", read(r#", "channel": 1, "parent": 3"#, "", "")),
         (
             "a track inside",
             read(r#", "channel": 1"#, r#", { "id": 2, "name": "Bass", "channel": 2, "parent": 1 }"#, ""),
@@ -2096,6 +2096,8 @@ fn a_file_of_every_version_reads() {
         }
         if version < 30 {
             without_buses(&mut expected);
+            // Read with its FX tracks after every other track, where the views showed them.
+            expected.returns_last();
         }
         // Devices get their ids in document order when a file before version 6 is read.
         assert_eq!(from_json(&text).map(renumbered), Ok(renumbered(expected)), "version {version}");

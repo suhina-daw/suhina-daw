@@ -297,14 +297,13 @@ sets the project's swing, 0 to 100 %, which every MIDI clip without a swing of i
 ([swing spec](swing.md); `transport.setSwing`). It is left out when the corner is too narrow for it
 beside the zoom.
 
-The **Hide returns** button in the header column's top corner, by the ruler, takes the return
-tracks' rows out of the view and **Show returns** brings them back; it is kept as a setting
-(Settings › Arrangement › Return tracks, `arrangement_returns`). Main's row stays. While the project has a bus,
-**Hide buses** and **Show buses** beside it do the same for the buses' rows, the last of the track
-list (Settings › Arrangement › Bus tracks, `arrangement_buses`). Whether a new
-blank project has returns at all is Settings › Arrangement › Returns in new projects (#898,
+The **Hide FX tracks** button in the header column's top corner, by the ruler, takes the FX
+tracks' rows out of the view and **Show FX tracks** brings them back; it is kept as a setting
+(Settings › Arrangement › FX tracks, `arrangement_returns`). Main's row stays. While the project has a bus,
+**Hide buses** and **Show buses** beside it do the same for the buses' rows (Settings › Arrangement › Bus tracks, `arrangement_buses`). Whether a new
+blank project has returns at all is Settings › Arrangement › FX in new projects (#898,
 [ADR 0010](../decisions/0010-project-files.md) › 8); with none, no header or strip shows sends.
-Return tracks, along the bottom, have a track's header: volume and pan, the on switch and solo,
+The FX tracks at the end, along the bottom ([their place](fx-tracks.md)), have a track's header: volume and pan, the on switch and solo,
 the menu, automation lanes under them (shown with the header's button), a click to select them
 (the detail area shows their devices) and a top edge that sets their height (tall enough for
 volume and pan by default): the fixed rows sit along the bottom, so they grow upward, as the
@@ -948,11 +947,11 @@ Every command that changes the track order keeps each track's Launcher column wi
 |---|---|
 | `track.group {tracks, name?}` | A new group track takes the place of the first track; the tracks (with what is inside them) follow it, play into it, and it plays where they played. They must all be in the same group, or in none. Grouping tracks already in a group nests the new group inside it. |
 | `track.ungroup {track}` | The group goes; its tracks stay where they were and play where the group played. |
-| `track.setGroup {track, group, index?}` | Moves a track, a group with everything inside it, into the group track `group` (an id or a name), or out of every group with `"none"`, and its channel plays into that group (the main output for `"none"`). It lands at `index` among the tracks directly in that group (or at the top level), from 0; at the end without `index`, or with one past the end. Refused for a return track, a target that is not a group, a group into itself or a group inside it, and a move that would nest deeper than the cap. |
+| `track.setGroup {track, group, index?}` | Moves a track, a group with everything inside it, into the group track `group` (an id or a name), or out of every group with `"none"`, and its channel plays into that group (the main output for `"none"`). It lands at `index` among the tracks directly in that group (or at the top level), from 0; at the end without `index`, or with one past the end. An FX track or a bus keeps an output it was given ([in a group](fx-tracks.md)). Refused for Main, a target that is not a group, a group into itself or a group inside it, and a move that would nest deeper than the cap. |
 | `track.move {track, to}` | Moves a track, a group with everything inside it, to position `to` in the track order. |
 | `track.moveTo {tracks, target, placement}` | Moves the selected roots in project order before, inside or after `target` (`placement`: `before`, `inside`, `after`), as one undo step. A selected descendant of another selected track travels with its ancestor exactly once. Inside requires an audio group or presentation folder and inserts the roots as its first children. Before/after use the target's parent, after its entire subtree. Invalid targets, cycles and nesting beyond the limit reject the whole move. Reordering within a parent preserves routing; changing parents follows `track.setGroup`, including the presentation-folder routing contract below. |
 | `track.rename`, `track.setColor`, `track.delete` | Name (not empty), color (`#rrggbb` or `none`), and deleting a track with its clips and slots; deleting a group ungroups it. `track.delete` takes one `track` or a `tracks` list, which goes as one undo step: Delete with several tracks selected and **Delete track** on a selected track's menu delete the selection so (#1188). |
-| `track.copy {tracks}`, `track.cut {tracks}` | Copy whole tracks for `track.paste`: each with its channel (volume, pan, mute, sends, output, inputs, monitoring; solo is not copied), devices with their parameters and plug-in states, automation, arrangement clips, take lanes and slots, and the clip contents they play; a group with every track in it. Cut deletes them after copying, as one undo step. Return tracks and Main are not copied. The copy reaches every open project, so it pastes in another tab too (#919). |
+| `track.copy {tracks}`, `track.cut {tracks}` | Copy whole tracks for `track.paste`: each with its channel (volume, pan, mute, sends, output, inputs, monitoring; solo is not copied), devices with their parameters and plug-in states, automation, arrangement clips, take lanes and slots, and the clip contents they play; a group with every track in it. Cut deletes them after copying, as one undo step. Main is not copied. The copy reaches every open project, so it pastes in another tab too (#919). |
 | `track.paste {after?}` | Adds the copied tracks after `after` (in its group) or after the last regular track, with new ids and clip contents of their own (editing one copy's notes leaves the other alone), a number added to a name a track already has ("Bass 2"), slots fitted to the project's scenes, and sends only to returns the project has. A copied group's tracks play into the new group; the rest play into the group they land in, or Main. |
 | `track.duplicate {tracks}` | Copies the named tracks as a copy and paste do. Tracks next to each other in one group (or at the top), a group counted with its tracks, are copied as one block after the last of them, so two adjacent tracks give "A", "B", "A 2", "B 2"; a track apart from the others is copied right after itself (after a group's tracks, for a group). Returns the copies; the window selects them, so the next Ctrl+D copies them on. |
 | `track.add {kind?, name?, after?, device?, preset?, voice?, sd?}` | A new audio or MIDI track with its channel, slots and lane, after `after` or after the last regular track. `sd` adds a data-only `.sd` effect to a new audio track; `device.addSd {track, path, position?}` inserts one on an existing track ([browser](browser.md) › Commands, [ADR 0021](../decisions/0021-device-graph-files.md)). |
@@ -1283,7 +1282,7 @@ remain accessible. Existing four-size settings retain their heights and gain Tin
 Changing a default updates all rows of that kind, replacing their earlier height overrides. Changing a preset updates matching
 preset heights, preserving other manual sizes.
 
-Resize all, beside Hide returns and waveform zoom above the track headers, sets every track
+Resize all, beside Hide FX tracks and waveform zoom above the track headers, sets every track
 and return to one of the five named heights (including hidden returns and folded children).
 It changes view state, not the project or its undo history. A track added later (the new tracks
 a drop makes, say) comes in at that height too and zooms with the rest from there, as the lanes'
