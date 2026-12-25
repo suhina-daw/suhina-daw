@@ -241,6 +241,10 @@ fn a_note_without_a_bend_is_a_straight_band_while_bends_are_drawn_bent() {
     layout.bent = true;
     let rect = layout.note_rect(&note);
     assert_eq!(band_line(&layout, &note, &[]), vec![rect.left_center(), rect.right_center()]);
+    layout.straight_bands = false;
+    assert!(band_line(&layout, &note, &[]).is_empty(), "with MPE off it fills its row");
+    let bend = points(&[(0.0, 0.0), (1.0, 2.0)]);
+    assert!(!band_line(&layout, &note, &bend).is_empty(), "a bent one is still drawn bent");
 }
 
 #[test]
