@@ -1920,13 +1920,28 @@ fn pan_row(
         widgets::knob(
             painter,
             center,
-            size,
+            // Room for the ring around a tall strip's.
+            if row.height() >= TALL_PAN { size - 4.0 } else { size },
             ((pan.clamp(-1.0, 1.0) + 1.0) / 2.0) as f32,
             style.color_or(crate::kit::element::value_ink()),
             Some(&pan_response),
         );
         let mut beside = Rect::from_min_max(row.min, Pos2::new(center.x - size / 2.0, row.bottom()));
         if row.height() >= TALL_PAN {
+            // Around the knob, how far it is turned from the middle, in the track's color.
+            let color = egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2);
+            let ring = |from: f64, to: f64, ink| {
+                let point = |step: i32| {
+                    let angle = (135.0 * (from + (to - from) * f64::from(step) / 24.0)).to_radians() as f32;
+                    center + Vec2::new(angle.sin(), -angle.cos()) * (size / 2.0 - 1.0)
+                };
+                let points: Vec<Pos2> = (0..=24).map(point).collect();
+                painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, ink)));
+            };
+            ring(-1.0, 1.0, motion::mix(style.color(), crate::kit::mixer_controls::recess(), 0.62));
+            if pan.abs() > 0.005 {
+                ring(0.0, pan.clamp(-1.0, 1.0), color);
+            }
             // L and R at the knob's feet; the side it is turned to says how far.
             let foot = row.bottom() - 13.0;
             let right = Rect::from_min_max(Pos2::new(center.x + size / 2.0, foot), row.max);

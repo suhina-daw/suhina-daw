@@ -69,10 +69,13 @@ mixer send {
 }
 fader-scale { color: var(--text-secondary); }
 mixer button {
-  border-radius: 3px;
-  background-image: linear-gradient(to bottom, color-mix(in oklab, transparent, var(--ink) 12%), transparent);
+  border-radius: 5px;
+  border-width: 1px;
+  border-color: color-mix(in oklab, var(--ground), transparent 40%);
+  background-image: linear-gradient(to bottom, color-mix(in oklab, transparent, var(--ink) 9%), transparent 60%);
 }
-arrangement track-header button { border-radius: 3px; }
+mixer button:not([checked]) { background-color: color-mix(in oklab, var(--ground), var(--ink) 9%); }
+arrangement track-header button { border-radius: 5px; }
 arrangement track-header button:not([checked]) { background-color: color-mix(in oklab, var(--ground), transparent 20%); }
 arrangement track-header #control-automation:not([checked]) { background-color: transparent; color: var(--text-hint); }
 /* The faders of the headers are quiet: the names and the colors are what is read down them. */
