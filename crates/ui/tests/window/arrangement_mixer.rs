@@ -128,15 +128,17 @@ fn its_strips_are_painted_inside_their_panel() {
     assert!(painted.count() > 5, "the strip's fader, meter and buttons");
 }
 
-/// The Mixer button is the last thing in the window's bottom right corner; the Launcher view, whose
-/// mixer is always there, has none, and a theme can hide it.
+/// The mixer's button and the arrow of its menu are the last things in the window's bottom right
+/// corner; a theme can hide them.
 #[test]
 fn the_button_in_the_corner_shows_and_hides_it() {
     let mut harness = arrangement_app();
     let window = harness.ctx.content_rect();
     let button = harness.get_by_label("Show mixer").rect();
+    let options = harness.get_by_label("Mixer options").rect();
     // The harness draws the window 8 points in from its edges, and the bar pads its items by 6.
-    assert!(window.right() - button.right() < 16.0 && window.bottom() - button.bottom() < 16.0, "{button:?}");
+    assert!(window.right() - options.right() < 16.0 && window.bottom() - button.bottom() < 16.0, "{options:?}");
+    assert!((options.left() - button.right()).abs() < 0.5, "{button:?} {options:?}");
     harness.get_by_label("Show mixer").click();
     harness.run();
     assert_eq!(state(&harness), (true, true));
@@ -145,10 +147,6 @@ fn the_button_in_the_corner_shows_and_hides_it() {
     harness.run();
     assert_eq!(state(&harness), (false, false));
 
-    harness.get_by_label("Launcher view").click();
-    harness.run();
-    assert!(harness.query_by_label("Show mixer").is_none());
-    harness.get_by_label("Arrangement view").click();
     suhina_ui::kit::native_css::set_user_sheet(Some("#status-mixer { display: none; }".into()));
     harness.run();
     let hidden = harness.query_by_label("Show mixer").is_none();
@@ -156,14 +154,22 @@ fn the_button_in_the_corner_shows_and_hides_it() {
     assert!(hidden, "no input where it is hidden");
 }
 
-/// The Launcher view has its own mixer: the key does nothing there, while the command, which says
-/// what it wants, sets what the Arrangement view shows.
+/// Each view has its own mixer: in the Launcher view the button and the key hide and show the
+/// Launcher's, whose slots then have the room, while the command sets what the Arrangement view
+/// shows.
 #[test]
-fn in_the_launcher_view_only_the_command_changes_it() {
+fn in_the_launcher_view_the_button_and_the_key_hide_the_launchers_mixer() {
     let mut harness = window(demo_app());
+    assert!(strip(&harness, "Bass").is_some(), "shown until it is hidden");
+    harness.get_by_label("Hide mixer").click();
+    harness.run();
+    assert!(strip(&harness, "Bass").is_none());
+    assert!(!harness.state().settings().view.launcher_mixer);
+    assert!(harness.query_by_label("Mixer height").is_none(), "no edge to drag");
     harness.key_press_modifiers(Modifiers::SHIFT, Key::M);
     harness.run();
-    assert_eq!(state(&harness), (false, false));
+    assert!(strip(&harness, "Bass").is_some());
+    assert_eq!(state(&harness), (false, false), "the Arrangement view's is as it was");
     assert!(harness.state_mut().projects_mut().execute("view.mixer", &json!({ "show": true })).is_ok());
     harness.run();
     assert_eq!(state(&harness), (true, false), "on, and not drawn in this view");

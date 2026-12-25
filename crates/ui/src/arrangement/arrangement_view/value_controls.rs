@@ -86,7 +86,7 @@ pub(super) fn send_knob(
     let pointer = el.color_or(theme::text_on(surface));
     if let Some((name, color)) = row {
         let shown = crate::kit::mixer_controls::SendRow { name, db: shown, position, pre_fader: send.pre_fader, color };
-        crate::kit::mixer_controls::send_row(painter, rect, &shown, amount);
+        crate::kit::mixer_controls::send_row(painter, rect, &el, &shown);
         return;
     }
     if amount > 0.0 || response.has_focus() {

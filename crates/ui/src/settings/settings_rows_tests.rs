@@ -6,7 +6,7 @@ use crate::settings::Settings;
 
 /// Kept in `settings.json` but changed outside the Settings window: the browser, the map window
 /// and the plug-in manager's table as they were left.
-const NOT_IN_THE_WINDOW: [&str; 20] = [
+const NOT_IN_THE_WINDOW: [&str; 23] = [
     "saved_colors",
     "color_window_rect",
     // The piano roll toolbar's Highlight switches it.
@@ -21,6 +21,10 @@ const NOT_IN_THE_WINDOW: [&str; 20] = [
     "session_strip_fader",
     // The metronome button, held and dragged, sets it.
     "metronome_level",
+    // The mixer's button in the status bar and its menu set these.
+    "launcher_mixer",
+    "mixer_inserts",
+    "mixer_sends",
     // The I/O button over Main's strip sets them.
     "session_mixer_io",
     "session_mixer_io_restore",

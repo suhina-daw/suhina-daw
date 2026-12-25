@@ -146,7 +146,7 @@ const WINDOW_ACTIONS: [(&str, &str, &str); 109] = [
     ("view.arrangement", "Show the Arrangement view", "View"),
     ("settings.open", "Open or close Settings", "View"),
     ("view.detail", "Show or hide the detail area", "View"),
-    ("view.mixer", "Show or hide the Arrangement's mixer", "View"),
+    ("view.mixer", "Show or hide the mixer", "View"),
     ("view.editor", "Hide the clip editor, or show it again", "View"),
     ("view.mappingMode", "Map keys to clip slots, scenes and stop buttons, or stop mapping", "View"),
     ("view.browser", "Show or hide the browser", "View"),

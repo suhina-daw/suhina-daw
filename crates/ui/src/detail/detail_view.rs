@@ -221,6 +221,39 @@ fn chain_panels(
     chain_panels_in(ui, painter, area, &shown, selected, actions, places, ara_only, true)
 }
 
+/// A device's panel in the chain on show, in points from the chain's start.
+#[derive(Clone)]
+pub(crate) struct ChainPanel {
+    pub at: DeviceAt,
+    pub name: String,
+    pub on: bool,
+    pub left: f32,
+    pub width: f32,
+}
+
+/// The chain the detail area drew last, side by side: what the status bar's picture of it shows.
+#[derive(Clone)]
+pub(crate) struct ChainShown {
+    /// The pass it was drawn in: an older one is no longer on show.
+    pub pass: u64,
+    pub track: TrackId,
+    /// What part of its `total` width is in view: `view` points from `offset`.
+    pub offset: f32,
+    pub view: f32,
+    pub total: f32,
+    pub panels: Vec<ChainPanel>,
+}
+
+/// Where the chain on show ([`ChainShown`]) is kept for the status bar.
+pub(crate) fn chain_shown_id() -> Id {
+    Id::unique("chain-shown")
+}
+
+/// Where `track`'s chain keeps how far it is scrolled sideways, in points.
+pub(crate) fn chain_scroll_id(track: TrackId) -> Id {
+    Id::unique(("chain-scroll", track.0))
+}
+
 /// The clipped panels themselves, with the tabs already decided and `ara_only` telling whether
 /// the list shows just the clip hosts (so drops stay after them). `embedded` places an embedded
 /// editor in its panel; the ARA tab's host strip shows the panels above the editor instead.
@@ -353,7 +386,7 @@ fn chain_panels_in(
     ui.data_mut(|d| d.insert_temp(shown_panel_height_id(), panel_height));
     // The panels, then the slot after the last one that takes a dropped effect (#1487 L11).
     let total = boxes.iter().map(|(w, ..)| w + 1.0).sum::<f32>() + APPEND_SLOT;
-    let scroll_id = Id::unique(("chain-scroll", chain.track.0));
+    let scroll_id = chain_scroll_id(chain.track);
     let most = (total - area.width()).max(0.0);
     let mut offset = ui.data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0).clamp(0.0, most);
     if most > 0.0 && ui.rect_contains_pointer(area) {
@@ -379,6 +412,28 @@ fn chain_panels_in(
     // The bar along the bottom while the chain is wider than the area. It is drawn and takes the
     // pointer after the panels, so it stays reachable where they reach the area's bottom.
     let bar = (most > 0.0).then(|| Rect::from_min_max(Pos2::new(area.left(), area.bottom() - 6.0), area.max));
+    if embedded {
+        let mut left = 0.0;
+        let panels = entries.iter().zip(&boxes).map(|(device, (width, ..))| {
+            left += width + 1.0;
+            ChainPanel {
+                at: device.at.clone(),
+                name: device.name.clone(),
+                on: device.enabled,
+                left: left - width - 1.0,
+                width: *width,
+            }
+        });
+        let shown = ChainShown {
+            pass: ui.ctx().cumulative_pass_nr(),
+            track: chain.track,
+            offset,
+            view: area.width(),
+            total: total - APPEND_SLOT,
+            panels: panels.collect(),
+        };
+        ui.data_mut(|d| d.insert_temp(chain_shown_id(), shown));
+    }
     // Panels past the area's edges take no clicks there.
     let outer_clip = ui.clip_rect();
     ui.set_clip_rect(area.intersect(outer_clip));

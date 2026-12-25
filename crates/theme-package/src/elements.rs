@@ -150,6 +150,8 @@ pub const GROUP_IDS: &[&str] = &[
 pub const BAR_ITEM_IDS: &[&str] = &[
     "status-message",
     "status-counts",
+    "status-clip",
+    "status-devices",
     "status-mixer",
     "app-name",
     "project-name",
@@ -177,6 +179,9 @@ const CONTROL_IDS: &[&str] = &[
     "returns-toggle",
     "buses-toggle",
     "mixer-toggle",
+    "mixer-options",
+    "clip-view-toggle",
+    "device-view-toggle",
     "take-delete",
     "take-solo",
     "take-promote",

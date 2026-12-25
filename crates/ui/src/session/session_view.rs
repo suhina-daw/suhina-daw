@@ -115,6 +115,11 @@ pub struct SessionViewState {
     pub reveal: Option<TrackId>,
     /// The mixer strips show their I/O sections (the I/O button over Main's strip).
     pub show_io: bool,
+    /// The strips leave out their Inserts, their Sends (the mixer's menu in the status bar).
+    pub hide_inserts: bool,
+    pub hide_sends: bool,
+    /// The Launcher view shows no mixer: its slots have the room.
+    pub mixer_hidden: bool,
     /// The mixer's height from before the I/O button grew it ([`toggle_io`]), to go back to when
     /// the I/O sections are hidden again; `None` while the button has not changed it.
     pub io_restore: Option<f32>,
@@ -193,6 +198,8 @@ impl SessionViewState {
             reserve_input: self.reserve_input,
             fader: self.strip_fader_shown(),
             io: self.show_io,
+            no_inserts: self.hide_inserts,
+            no_sends: self.hide_sends,
             named_above: self.named_above,
         }
     }
@@ -442,7 +449,11 @@ pub fn show(
         let [border_top, _, border_bottom, _] = plain.style().map_or([0.0; 4], |style| style.border_sides);
         (top, bottom, (border_top, border_bottom))
     };
-    let mixer_height = mixer_height(state, area.height(), grid.scenes.len(), rows_top + rows_bottom);
+    let mixer_height = if state.mixer_hidden {
+        0.0
+    } else {
+        mixer_height(state, area.height(), grid.scenes.len(), rows_top + rows_bottom)
+    };
     let mixer =
         Rect::from_min_max(Pos2::new(area.left(), (area.bottom() - mixer_height).max(header.bottom())), area.max);
     let body =
@@ -793,6 +804,10 @@ pub fn show(
         actions,
     );
     let main_mixer = Rect::from_x_y_ranges(scene_span, mixer.y_range());
+    if state.mixer_hidden {
+        main_areas(ui, header_rect, header_rect, "session-main", state);
+        return;
+    }
     main_areas(ui, header_rect, main_mixer, "session-main", state);
     let row = main_strip(ui, &painter.with_clip_rect(main_mixer), main_mixer, grid, &style_class, state, actions);
     // The I/O button where Main's name would be: it shows or hides every strip's I/O section.
@@ -1207,7 +1222,9 @@ fn draw_column(
             track_menu_on(&response, column, &bands.tracks, actions);
         }
     }
-    track_strip(ui, &mixer_painter, mixer_rect, column, &bands.tracks, track_number, state, id, actions);
+    if !state.mixer_hidden {
+        track_strip(ui, &mixer_painter, mixer_rect, column, &bands.tracks, track_number, state, id, actions);
+    }
     // Column separator through header, grid and mixer.
     let full = egui::Rangef::new(bands.header.top(), bands.mixer.bottom());
     painter.with_clip_rect(clip).vline(span.max + 0.5, full, theme::hairline(bands.lines.column));

@@ -34,8 +34,43 @@ impl App {
         (strips + room, (MIXER_HEIGHTS.0 as f32 + room, MIN_VIEW))
     }
 
+    /// Whether the mixer of the view on show is on.
+    pub(super) fn mixer_on(&self) -> bool {
+        match self.shown {
+            View::Arrangement => self.settings.view.arrangement_mixer,
+            View::Session => self.settings.view.launcher_mixer,
+        }
+    }
+
+    /// Shows the mixer of the view on show, or hides it: each view has its own.
+    pub(super) fn toggle_mixer(&mut self) {
+        match self.shown {
+            View::Arrangement => self.show_arrangement_mixer(None),
+            View::Session => {
+                self.settings.view.launcher_mixer = !self.settings.view.launcher_mixer;
+                self.settings_changed = true;
+            }
+        }
+    }
+
+    /// Shows or hides the strips' I/O sections, as the I/O button over Main's strip does.
+    pub(super) fn toggle_mixer_io(&mut self) {
+        self.mixer_setup();
+        match self.shown {
+            View::Arrangement => {
+                let height = self.view.panel.height;
+                session_view::toggle_panel_io(&mut self.view, height);
+            }
+            View::Session => {
+                let height = self.view.mixer_height;
+                session_view::toggle_io(&mut self.view, height);
+            }
+        }
+        self.session_view_done();
+    }
+
     /// Shows or hides the Arrangement view's mixer; `None` turns it over.
-    pub(super) fn show_mixer(&mut self, show: Option<bool>) {
+    pub(super) fn show_arrangement_mixer(&mut self, show: Option<bool>) {
         let show = show.unwrap_or(!self.settings.view.arrangement_mixer);
         if show != self.settings.view.arrangement_mixer {
             self.settings.view.arrangement_mixer = show;
@@ -73,6 +108,9 @@ impl App {
         self.view.mixer_height = settings.mixer_height as f32;
         self.view.strip_fader = settings.strip_fader as f32;
         self.view.show_io = settings.mixer_io;
+        self.view.hide_inserts = !settings.mixer_inserts;
+        self.view.hide_sends = !settings.mixer_sends;
+        self.view.mixer_hidden = !settings.launcher_mixer;
         self.view.io_restore = restore(settings.mixer_io_restore);
         self.view.panel.height = settings.arrangement_mixer_height as f32;
         self.view.panel.io_restore = restore(settings.arrangement_mixer_io_restore);

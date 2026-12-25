@@ -112,7 +112,7 @@ Arrangement or the Launcher (the clip and slot keys below, the Arrangement's too
 | Arm the selected tracks for recording, or disarm them when all are armed (`selection.arm`): arming disarms the other tracks, as a click on an arm button does, so select a MIDI and an audio track to arm both; with no track selected, the selected clip's track ([recording](spec/recording.md)) | none; give it one in Settings › Keys |
 | Switch between Launcher and Arrangement (`view.toggle`) | Tab |
 | Show or hide the detail area (`view.detail`) | Shift+Tab |
-| Show or hide the Arrangement's mixer (`view.mixer`; [spec](spec/arrangement-mixer.md)); nothing in the Launcher, whose mixer is part of it | Shift+M |
+| Show or hide the mixer of the view on show (`view.mixer`; [spec](spec/arrangement-mixer.md)) | Shift+M |
 | Hide the clip editor, or show it again (`view.editor`; [spec](spec/ui-clip-editor.md) › Least height and closing). Escape in the piano roll keeps clearing the note selection | Ctrl+Shift+E |
 | Let go of the drag under way in the Arrangement without doing what its release would ([spec](spec/arrangement-editing.md#one-drag-at-a-time)); not a rebindable shortcut | Escape |
 | Pull the clip editor (or the track's devices) to the top of the Arrangement, or let it go again ([spec](spec/ui-clip-editor.md) › Pulled to the top); not a rebindable shortcut | Escape twice |

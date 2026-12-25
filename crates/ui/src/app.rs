@@ -31,6 +31,7 @@ pub mod menus;
 pub mod missing_files;
 mod mixer_area;
 pub mod name_clash_dialog;
+mod overviews;
 mod pad_controller;
 mod plugin_configure_dialog;
 mod plugin_host;
@@ -683,6 +684,7 @@ pub struct App {
     detail_asked: f32,
     /// Where the window's grid put the status bar last, which Settings keeps clear of.
     status_bar_rect: Option<Rect>,
+    overviews: overviews::Overviews,
     /// Where each frame's time goes, written to the trace log when tracing is on.
     frame_trace: crate::kit::frame_trace::FrameTrace,
     /// What auto-arm (Settings › MIDI) last saw and armed.
@@ -1053,6 +1055,7 @@ impl App {
             detail_shown: Vec2::new(detail_view::STACK_WIDTH, DETAIL_HEIGHT),
             detail_asked: 0.0,
             status_bar_rect: None,
+            overviews: overviews::Overviews::default(),
             frame_trace: crate::kit::frame_trace::FrameTrace::default(),
             auto_arm: AutoArm::default(),
             fitted_editors: std::collections::HashSet::new(),
@@ -4194,7 +4197,7 @@ impl App {
             for (id, params) in view_actions {
                 match id.as_str() {
                     // A command says whether to show it, and works from either view.
-                    "view.mixer" => self.show_mixer(params["show"].as_bool()),
+                    "view.mixer" => self.show_arrangement_mixer(params["show"].as_bool()),
                     _ => self.do_action(&id, &mut actions),
                 }
             }

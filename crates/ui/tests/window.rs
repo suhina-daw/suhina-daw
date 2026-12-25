@@ -42,6 +42,7 @@ mod detail;
 mod elements;
 mod export;
 mod mixer;
+mod overviews;
 mod session;
 mod settings;
 mod snapshots;

@@ -20,10 +20,10 @@ and for Main, so a project is mixed while it is arranged.
 
 - **View › Show mixer** (`view.mixer`, Shift+M) shows it, and **Hide mixer** in its place hides it. It is
   hidden until it is first shown.
-- The **Mixer** button in the window's bottom right corner, at the right end of the status bar, does
-  the same and is lit while the mixer is on.
-- In the Launcher view the menu item is grayed and the button is not there: that view's mixer is part
-  of it and always there.
+- The mixer's button in the window's bottom right corner does the same and is lit while the mixer is
+  on; the arrow beside it opens a menu of what the strips show ([status bar](status-bar.md)).
+- In the Launcher view the menu item, the key and the button are that view's own mixer's. The
+  command `view.mixer` sets the Arrangement view's from either view.
 - Its top edge is dragged to size it, and a double-click on the edge gives the default height back,
   as in the Launcher view.
 - Whether it shows and its height are settings (`arrangement_mixer`, `arrangement_mixer_height`), the

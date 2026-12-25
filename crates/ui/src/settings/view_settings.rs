@@ -263,6 +263,11 @@ pub struct ViewSettings {
     pub volume_default: i16,
     /// The metronome's level, as it was left, in tenths of a dB.
     pub metronome_level: i16,
+    /// The Launcher view shows its mixer under the slots.
+    pub launcher_mixer: bool,
+    /// Both views' strips show their Inserts and their Sends, where they are tall enough.
+    pub mixer_inserts: bool,
+    pub mixer_sends: bool,
     /// The mixer strips show their I/O sections (the I/O button over Main's strip).
     pub mixer_io: bool,
     /// The mixer's height from before the I/O button grew it, to go back to when the I/O
@@ -427,6 +432,9 @@ impl Default for ViewSettings {
             strip_fader: 0,
             volume_default: 0,
             metronome_level: -60,
+            launcher_mixer: true,
+            mixer_inserts: true,
+            mixer_sends: true,
             mixer_io: false,
             mixer_io_restore: 0,
             arrangement_mixer: false,
@@ -545,6 +553,9 @@ track_header_color_strength = {}
 arrangement_sends = {}
 default_volume = {:.1}
 metronome_level = {:.1}
+launcher_mixer = {}
+mixer_inserts = {}
+mixer_sends = {}
 ",
                 self.waveform.mode.name(),
                 if self.audio_editor_theme_waveform { "theme" } else { "track" },
@@ -555,6 +566,9 @@ metronome_level = {:.1}
                 if self.send_panel { "panel" } else { "inline" },
                 f64::from(self.volume_default) / 10.0,
                 f64::from(self.metronome_level) / 10.0,
+                if self.launcher_mixer { "shown" } else { "hidden" },
+                if self.mixer_inserts { "on" } else { "off" },
+                if self.mixer_sends { "on" } else { "off" },
             )
             + &format!(
                 "automation_color = {}
@@ -695,6 +709,9 @@ selection_custom_color = {}
                 Ok(height) => self.mixer_height = height.clamp(MIXER_HEIGHTS.0, MIXER_HEIGHTS.2),
                 Err(_) => return false,
             },
+            ("launcher_mixer", "shown" | "hidden") => self.launcher_mixer = value == "shown",
+            ("mixer_inserts", "on" | "off") => self.mixer_inserts = value == "on",
+            ("mixer_sends", "on" | "off") => self.mixer_sends = value == "on",
             ("metronome_level", db) => match db.parse::<f64>() {
                 Ok(db) if db.is_finite() => self.metronome_level = tenths(db.clamp(-160.0, 6.0)),
                 _ => return false,

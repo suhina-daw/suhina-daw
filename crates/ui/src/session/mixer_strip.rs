@@ -208,6 +208,10 @@ pub struct Shared {
     pub fader: f32,
     /// The I/O button over Main's strip shows the strips' I/O sections ([`crate::session::mixer_io`]).
     pub io: bool,
+    /// The Inserts and the Sends are left out (the mixer's menu in the status bar): the fader has
+    /// their room.
+    pub no_inserts: bool,
+    pub no_sends: bool,
     /// A header over the strip names it (the Arrangement view's mixer): the strip has no name row,
     /// and its other parts have that room.
     pub named_above: bool,
@@ -314,7 +318,8 @@ pub fn layout_in(
     let output_height = if rack { TALL_OUTPUT } else { OUTPUT };
     // A tall strip never loses its Inserts heading, which says how many devices there are.
     let least_list = if rack { SECTION + TALL_DEVICE_ROW } else { DEVICE_ROW };
-    let footer = height >= SENDS_AT && !rack;
+    let footer = height >= SENDS_AT && !rack && !shared.no_sends;
+    let send_rack = rack && !shared.no_sends;
     let pan_extra = if rack { TALL_PAN - theme::KNOB } else { 0.0 };
     // The meter, the scale and the fader spread over a tall strip, where they fit.
     let spread = rack && inner.width() >= 70.0;
@@ -338,13 +343,13 @@ pub fn layout_in(
         + if output { output_height + UNDER_OUTPUT } else { 0.0 }
         + if io { crate::session::mixer_io::HEIGHT + UNDER_IO } else { 0.0 };
     let fixed = pan_extra
-        + if rack { SEND_RACK + SEND_GAP } else { 0.0 }
+        + if send_rack { SEND_RACK + SEND_GAP } else { 0.0 }
         + readout_height
         + UNDER_READOUT
         + if pan { KNOB_ROW } else { 0.0 };
     let rest = (bottom - top - fixed).max(0.0);
     // Devices, pan and fader align across tracks, returns and Main, including the send footer.
-    let (devices, fader) = if !compact && height >= DEVICES_AT {
+    let (devices, fader) = if !compact && height >= DEVICES_AT && !shared.no_inserts {
         let fader = if shared.fader > 0.0 {
             // The divider's height, as long as one device row still shows over it.
             shared.fader.clamp(LEAST_FADER, (rest - least_list - UNDER_DEVICES).max(LEAST_FADER))
@@ -388,9 +393,11 @@ pub fn layout_in(
     } else {
         if let Some(list) = devices {
             add(part("device-list", "mixer-devices").height(list).in_group(body), Slot::Devices);
-            if rack {
-                add(part("group", "mixer-sends").height(SEND_RACK).in_group(body), Slot::Sends);
-            }
+        }
+        if send_rack && (devices.is_some() || shared.no_inserts) {
+            add(part("group", "mixer-sends").height(SEND_RACK).in_group(body), Slot::Sends);
+        }
+        if devices.is_some() {
             add(part("divider", "mixer-divider").height(UNDER_DEVICES + 2.0).in_group(body), Slot::Divider);
         }
         if rack && output {
@@ -2233,7 +2240,7 @@ fn send_knobs(
                     pre_fader: send.pre_fader,
                     color: egui::Color32::from_rgb(send.color.0, send.color.1, send.color.2),
                 };
-                crate::kit::mixer_controls::send_row(&painter, rect, &row, widgets::hover(ui, &response));
+                crate::kit::mixer_controls::send_row(&painter, rect, &el, &row);
                 continue;
             }
             let state = crate::kit::skin::State::response(&response, false);

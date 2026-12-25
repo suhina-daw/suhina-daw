@@ -358,13 +358,13 @@ pub struct SendRow<'a> {
 /// A send as a line of its own in `rect`, under others: a box as a strip's device rows are, filled
 /// from its left up to the level as a pan's field is, in the other track's color, with a line in the
 /// full color where it ends; the name at its left, the level at its right. The one look of a
-/// send in a tall mixer strip and in the list under a track.
-pub fn send_row(painter: &egui::Painter, rect: Rect, row: &SendRow<'_>, hover: f32) {
+/// send in a tall mixer strip and in the list under a track. `el` is the `send`, whose background
+/// (its `:hover` too) a theme sets.
+pub fn send_row(painter: &egui::Painter, rect: Rect, el: &super::element::Entered, row: &SendRow<'_>) {
     const RADIUS: f32 = 3.0;
-    let look = super::element::DEVICE_ROW.look();
-    let fill = motion::mix(look.background(), look.color(), 0.06 * hover);
+    let fill = el.background();
     let ink = theme::text_on(fill);
-    painter.rect_filled(rect, RADIUS, fill);
+    el.paint_with(painter, rect, super::element::Native { radius: RADIUS, fill });
     if row.position > 0.0 {
         let to = rect.left() + rect.width() * row.position.min(1.0);
         let level = painter.with_clip_rect(painter.clip_rect().intersect(rect.with_max_x(to)));

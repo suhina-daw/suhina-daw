@@ -793,8 +793,8 @@ impl App {
     }
 
     /// The status bar's items in `ui`'s rect, its whole box: `style_class` is the bar's element,
-    /// which the window entered and painted. The message, the counts and, in the Arrangement view,
-    /// the mixer's button are laid out in a row.
+    /// which the window entered and painted. The message, the counts, the pictures of the clip and
+    /// of the devices and the mixer's button are laid out in a row.
     pub(super) fn status_bar(
         &mut self,
         ui: &mut Ui,
@@ -829,13 +829,11 @@ impl App {
         if let Some(counts) = &counts {
             items.push(Item::named("bar-item", "status-counts").width(widgets::text_width(ui, counts, font.clone())));
         }
-        // The button of the Arrangement view's mixer, in the window's corner; the Launcher view's
-        // mixer is always there.
-        let mixer = (grid.is_some() && self.shown == View::Arrangement).then_some(items.len());
-        if mixer.is_some() {
-            let width = widgets::text_width(ui, MIXER_BUTTON, font.clone()) + 12.0;
-            items.push(Item::named("bar-item", "status-mixer").width(width));
-        }
+        // The clip's and the devices' pictures and the mixer's button, in the window's corner.
+        let first = items.len();
+        let overviews = if grid.is_some() { self.overview_items(bar.width()) } else { Vec::new() };
+        let (parts, places): (Vec<_>, Vec<_>) = overviews.into_iter().unzip();
+        items.extend(places);
         let Some(laid) = row::row(&Bar::of(style_class, bar.size()), &items) else { return };
         // The message's color says what it is (an error is red) unless a rule colors the item
         // itself; the bar's own `color` does not.
@@ -851,36 +849,13 @@ impl App {
             let ink = item.color();
             widgets::text_in(&painter, content, Align2::RIGHT_CENTER, &counts, font, ink);
         }
-        if let Some(rect) = mixer.and_then(|index| laid.at(index, bar.min)) {
-            let item = crate::kit::element::BAR_ITEM.id("status-mixer").attribute("kind", "status-mixer").enter();
-            let content = item.paint(&painter, rect).content;
-            self.mixer_button(ui, &painter, content.shrink2(Vec2::new(0.0, 2.0)));
-        }
-    }
-
-    /// The status bar's button that shows or hides the Arrangement view's mixer
-    /// (`#control-mixer-toggle`), lit while it is on.
-    fn mixer_button(&mut self, ui: &Ui, painter: &egui::Painter, rect: Rect) {
-        let on = self.settings.view.arrangement_mixer;
-        let label = if on { "Hide mixer" } else { "Show mixer" };
-        let response = widgets::button_area(ui, rect, Id::unique("mixer-toggle"), label);
-        let response = match self.keymap.binding_text("view.mixer") {
-            Some(keys) => response.on_hover_text(format!("{label} ({keys})")),
-            None => response.on_hover_text(label),
-        };
-        let builder = crate::kit::element::BUTTON.id("mixer-toggle");
-        let lit = widgets::lit_toggle(ui, &response, builder, &[crate::kit::element::Checked], on);
-        let (fill, ink) = lit.colors();
-        widgets::toggle_surface(painter, rect, &lit.el, &response, fill, lit.toggle.image(lit.lit), 2.0);
-        widgets::text_in(painter, rect, Align2::CENTER_CENTER, MIXER_BUTTON, theme::ui_font(theme::TEXT_SMALL), ink);
-        if response.clicked() {
-            self.show_mixer(None);
+        for (index, part) in parts.into_iter().enumerate() {
+            if let Some(rect) = laid.at(first + index, bar.min) {
+                self.overview(ui, &painter, part, rect);
+            }
         }
     }
 }
-
-/// The word on the status bar's button of the Arrangement view's mixer.
-const MIXER_BUTTON: &str = "Mixer";
 
 /// The control bar's value box, as screen readers and tests name it.
 pub(super) const QUANTIZATION_LABEL: &str = "Launch quantisation";

@@ -366,6 +366,7 @@ pub fn show(
     // The ruler: its loop handles and markers, and dragging it to zoom and scroll time.
     let shape = ruler_view::interact(ui, ruler, grid_rect.left(), clip, state, inputs.alt, seeks, actions);
     state.view_width = grid_rect.width();
+    state.clip_length = clip.length as f32;
     let rows_height = rows.len() as f32 * state.key_height;
     // Notes a key moved or sized stay in view.
     layout::reveal_selection(state, clip, &rows, grid_rect);
