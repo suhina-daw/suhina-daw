@@ -392,6 +392,7 @@ pub fn show(
         key_height: state.key_height,
         rows,
         bent: options.bent_notes,
+        straight_bands: state.expression.is_some(),
         bent_width: f32::from(options.bent_width.clamp(10, 100)) / 100.0,
     };
     if let Some(row) = clip_row {

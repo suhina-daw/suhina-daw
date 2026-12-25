@@ -1598,9 +1598,10 @@ same either way: the two are two ways of working on it.
   no more than 8 points at Medium (Thin and Full row in proportion), so a bend and its LFO stay
   readable on rows zoomed tall, in the
   note's own fill (selected, muted and faded as a note is), with its name at its start. The
-  row it starts in stays faint behind it, so the pitch the bend starts from is seen. A note
-  without a bend is a straight band of the same thickness along the middle of its row, its row
-  faint behind it, so every note is drawn alike while bends are drawn as bent notes. Zoomed so far
+  row it starts in stays faint behind it, so the pitch the bend starts from is seen. While
+  MPE is on, a note without a bend is a straight band of the same thickness along the middle of its
+  row, its row faint behind it, so the notes being shaped are drawn alike; with MPE off it fills its
+  row, as notes do. Zoomed so far
   out that a cycle of a kept LFO's wave would be narrower than 24 points (and than four bands),
   the wave is drawn that wide: as deep, with its fade in and out and its delay, only slower, so
   it reads as the wave it is seen as zoomed in (lanes too). Its speed is the LFO's own when it
