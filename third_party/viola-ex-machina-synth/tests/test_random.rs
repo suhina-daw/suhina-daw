@@ -17,11 +17,11 @@ use synth::random::Random;
 
 #[test]
 fn test_unique_seeds() {
-    // Every random generator should have a different seed and produce different values.
+    // Different explicit seeds should produce different streams.
 
-    let mut rand1 = Random::new();
-    let mut rand2 = Random::new();
-    let mut rand3 = Random::new();
+    let mut rand1 = Random::seeded(1);
+    let mut rand2 = Random::seeded(2);
+    let mut rand3 = Random::seeded(3);
     for _ in 0..10 {
         let v1 = rand1.get_int();
         let v2 = rand2.get_int();
@@ -36,7 +36,7 @@ fn test_unique_seeds() {
 fn test_bit_distributions() {
     // Every output bit should be set half the time.
 
-    let mut rand = Random::new();
+    let mut rand = Random::seeded(0x1234_5678);
     let mut count = [0; 32];
     for _ in 0..10000 {
         let v = rand.get_int();
@@ -51,7 +51,7 @@ fn test_bit_distributions() {
 
 #[test]
 fn test_uniform_distribution() {
-    let mut rand = Random::new();
+    let mut rand = Random::seeded(0x1234_5678);
     let mut count = [0; 10];
     for _ in 0..10000 {
         let v = rand.get_uniform();
@@ -64,10 +64,19 @@ fn test_uniform_distribution() {
 }
 
 #[test]
+fn uniform_stays_below_one_for_rounding_edge_seed() {
+    let mut rand = Random::seeded(0xb5a9_ad65);
+    for _ in 0..10_000 {
+        let value = rand.get_uniform();
+        assert!((0.0..1.0).contains(&value), "get_uniform returned {value}");
+    }
+}
+
+#[test]
 fn test_normal_distribution() {
     // Compute the first four moments of the distribution.
 
-    let mut rand = Random::new();
+    let mut rand = Random::seeded(0x1234_5678);
     let mut moments = [0.0; 4];
     for _ in 0..10000 {
         let v = rand.get_normal();

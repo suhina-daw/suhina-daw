@@ -254,6 +254,10 @@ jobs:
       # out tests/fixtures, which the model_runtime and top-level wavenet tests read.
       - name: Vendored nam-rs (fast tanh, state copy, block kernel)
         run: cargo test --manifest-path third_party/nam-rs/Cargo.toml --lib -- fast_math wavenet::gating wavenet::layer wavenet::conv wavenet::array wavenet::head wavenet::film lstm
+      # third_party/viola-ex-machina-synth is outside the workspace too; these cover Suhina's
+      # changes to it (deterministic streams, safe conversions, reset, filter, reverb, resampler).
+      - name: Vendored FFT bowed-string engine
+        run: cargo test --manifest-path third_party/viola-ex-machina-synth/Cargo.toml
       - name: ASIO driver initialization and lifecycle contracts
         if: runner.os == 'Windows'
         env:

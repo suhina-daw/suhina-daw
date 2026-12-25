@@ -241,9 +241,31 @@ fn polyphony_is_always_on() {
         }
         render(&mut device, 2_048)
     };
-    let four = render(&[24, 31, 38, 45]);
+    let keys = [24, 31, 38, 45];
+    let four = render(&keys);
     assert!(four.iter().any(|sample| sample.abs() > 1e-5), "four-note chord was silent");
     assert_eq!(four, render(&[24, 31, 38, 45, 52]), "a fifth held note must not change four sounding voices");
+    for omitted in 0..keys.len() {
+        let subset: Vec<u8> = keys.iter().enumerate().filter(|(i, _)| *i != omitted).map(|(_, key)| *key).collect();
+        assert_ne!(four, render(&subset), "omitted note {} must still contribute", keys[omitted]);
+    }
+}
+
+#[test]
+fn bow_lift_change_before_note_off_governs_release() {
+    let high = 31;
+    let tail = |change_before_off: bool| {
+        let mut device = DoubleBass::new();
+        set(&mut device, "release", 0.02);
+        Device::event(&mut device, NoteEvent::On { key: high, velocity: 0.8 });
+        let _ = render(&mut device, 1_024);
+        if change_before_off {
+            set(&mut device, "release", 0.23);
+        }
+        Device::event(&mut device, NoteEvent::Off { key: high, velocity: 0.0 });
+        render(&mut device, 4_096)
+    };
+    assert_ne!(tail(false), tail(true), "Bow Lift set before note-off must govern the release tail");
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

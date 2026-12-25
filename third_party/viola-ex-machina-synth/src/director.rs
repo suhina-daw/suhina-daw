@@ -12,6 +12,7 @@
 //
 // You should have received a copy of the GNU Lesser General Public License along with Viola Ex Machina.
 // If not, see <https://www.gnu.org/licenses/>.
+// Modified by Suhina contributors on 2026-12-25; see ../VENDORED.md for the change list.
 
 use crate::filter::{Filter, LowpassFilter, ResonantFilter};
 use crate::instrument::{max_output_size, Instrument};
@@ -223,20 +224,22 @@ impl Director {
     }
 
     /// Immediately clears every sounding string, tail and polyphonic division without allocating.
-    /// Global controls other than pitch bend are left for the caller to reapply if needed.
+    /// Global controls are preserved.
     pub fn reset(&mut self) {
+        let bend = self.bend;
         self.configure_profile();
+        self.bend = bend;
         self.left_mute_filter.reset();
         self.right_mute_filter.reset();
         for reverb in &mut self.reverb {
             reverb.reset();
         }
+        self.step = 0;
+        self.steps_until_off = 0;
         for division in self.divisions.borrow_mut().iter_mut() {
             division.reset(self);
         }
         self.random.reset(DIRECTOR_SEED);
-        self.step = 0;
-        self.steps_until_off = 0;
     }
 
     /// Starts a note on an idle or releasing polyphonic division.
@@ -789,28 +792,33 @@ impl Division {
         for i in 0..self.instruments.len() {
             let mut vol = actual_volume * self.envelope[i];
             if let Articulation::Tremolo {} = &director.articulation {
-                // When playing tremolo, the volume needs to change continuously.
+                // When playing tremolo, the volume needs to change continuously. Before a
+                // Tremolo note initializes its window, leave the unmodulated volume untouched.
 
-                if director.step > self.tremolo_end[i] {
-                    vol = 0.0;
-                    self.tremolo_volume[i] = 0.5 * (self.tremolo_volume[i] + 1.0 + 0.5 * self.random.get_uniform());
-                    if !self.tremolo_down_bow[i] {
-                        self.tremolo_start[i] = director.step + (0.8 * director.tremolo_space as f32) as i64;
+                if self.tremolo_end[i] > self.tremolo_start[i] {
+                    if director.step > self.tremolo_end[i] {
+                        vol = 0.0;
+                        self.tremolo_volume[i] = 0.5 * (self.tremolo_volume[i] + 1.0 + 0.5 * self.random.get_uniform());
+                        if !self.tremolo_down_bow[i] {
+                            self.tremolo_start[i] = director.step + (0.8 * director.tremolo_space as f32) as i64;
+                        } else {
+                            self.tremolo_start[i] = director.step + director.tremolo_space;
+                        }
+                        self.tremolo_end[i] = self.tremolo_start[i]
+                            + director.tremolo_length
+                            + (800.0 * director.volume) as i64
+                            + self.random.get_int() as i64 % 500;
+                        self.tremolo_down_bow[i] = !self.tremolo_down_bow[i];
+                    } else if director.step < self.tremolo_start[i] {
+                        vol = 0.0;
                     } else {
-                        self.tremolo_start[i] = director.step + director.tremolo_space;
+                        let x = (director.step - self.tremolo_start[i]) as f32
+                            / (self.tremolo_end[i] - self.tremolo_start[i]) as f32;
+                        vol *= self.tremolo_volume[i]
+                            * 3.0
+                            * (x - x * x)
+                            * (if self.tremolo_down_bow[i] { 1.0 } else { 0.8 });
                     }
-                    self.tremolo_end[i] = self.tremolo_start[i]
-                        + director.tremolo_length
-                        + (800.0 * director.volume) as i64
-                        + self.random.get_int() as i64 % 500;
-                    self.tremolo_down_bow[i] = !self.tremolo_down_bow[i];
-                } else if director.step < self.tremolo_start[i] {
-                    vol = 0.0;
-                } else {
-                    let x = (director.step - self.tremolo_start[i]) as f32
-                        / (self.tremolo_end[i] - self.tremolo_start[i]) as f32;
-                    vol *=
-                        self.tremolo_volume[i] * 3.0 * (x - x * x) * (if self.tremolo_down_bow[i] { 1.0 } else { 0.8 });
                 }
             }
             self.instruments[i].set_volume(vol);
@@ -825,15 +833,17 @@ impl Division {
             if let Articulation::Tremolo {} = &director.articulation {
                 // When playing tremolo, the frequency needs to change continuously.
 
-                let freq_delta = 0.014 * freq * director.volume;
-                let low_freq = freq - 0.5 * freq_delta;
-                if director.step < self.tremolo_start[i] {
-                    let x = (self.tremolo_start[i] - director.step) as f32 / director.tremolo_space as f32;
-                    freq = low_freq + x * freq_delta;
-                } else {
-                    let x = (director.step - self.tremolo_start[i]) as f32
-                        / (self.tremolo_end[i] - self.tremolo_start[i]) as f32;
-                    freq = low_freq + x * freq_delta;
+                if self.tremolo_end[i] > self.tremolo_start[i] {
+                    let freq_delta = 0.014 * freq * director.volume;
+                    let low_freq = freq - 0.5 * freq_delta;
+                    if director.step < self.tremolo_start[i] {
+                        let x = (self.tremolo_start[i] - director.step) as f32 / director.tremolo_space as f32;
+                        freq = low_freq + x * freq_delta;
+                    } else {
+                        let x = (director.step - self.tremolo_start[i]) as f32
+                            / (self.tremolo_end[i] - self.tremolo_start[i]) as f32;
+                        freq = low_freq + x * freq_delta;
+                    }
                 }
             }
             self.instruments[i].set_frequency(freq);
@@ -847,7 +857,10 @@ impl Division {
             if let Articulation::Tremolo {} = &director.articulation {
                 // When playing tremolo, the bow position needs to change continuously.
 
-                if director.step > self.tremolo_start[i] && self.tremolo_down_bow[i] {
+                if self.tremolo_end[i] > self.tremolo_start[i]
+                    && director.step > self.tremolo_start[i]
+                    && self.tremolo_down_bow[i]
+                {
                     let x = (director.step - self.tremolo_start[i]) as f32
                         / (self.tremolo_end[i] - self.tremolo_start[i]) as f32;
                     pos *= x;
@@ -859,7 +872,7 @@ impl Division {
     /// Update the vibrato of all Instruments.  This is called whenever the Director's vibrato is changed.
     fn update_vibrato(&mut self, director: &Director) {
         for i in 0..self.instruments.len() {
-            self.instruments[i].set_vibrato_amplitude(0.01 * director.vibrato * self.envelope[i]);
+            self.instruments[i].set_vibrato_amplitude(0.01 * director.vibrato);
         }
     }
 
@@ -918,5 +931,46 @@ fn parse_flac(file: &[u8]) -> Vec<f32> {
         vec![0.0]
     } else {
         samples
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vibrato_amplitude_does_not_scale_with_the_excitation_envelope() {
+        let mut director = Director::new(InstrumentType::Violin, 1);
+        director.set_articulation(Articulation::Pizzicato);
+        let cents = 10.0f32;
+        let ratio = 2.0f32.powf(cents / 1200.0) - 1.0;
+        director.set_vibrato(ratio / 0.01);
+        director.note_on(69, 1.0);
+        let divisions = director.divisions.borrow();
+        let amplitude = divisions[0].instruments[0].get_vibrato_amplitude();
+        assert!(
+            (amplitude - ratio).abs() < 1e-6,
+            "Pizzicato envelope changed vibrato amplitude: {amplitude} vs {ratio}"
+        );
+    }
+
+    #[test]
+    fn tremolo_reset_matches_a_fresh_engine() {
+        let mut warm = Director::new(InstrumentType::Violin, 1);
+        warm.set_articulation(Articulation::Tremolo);
+        warm.note_on(69, 0.8);
+        for _ in 0..256 {
+            warm.generate();
+        }
+        warm.reset();
+        let mut fresh = Director::new(InstrumentType::Violin, 1);
+        fresh.set_articulation(Articulation::Tremolo);
+        warm.note_on(62, 0.7);
+        fresh.note_on(62, 0.7);
+        for step in 0..2048 {
+            let warmed = warm.generate();
+            let expected = fresh.generate();
+            assert_eq!(warmed, expected, "Tremolo reset diverged at step {step}");
+        }
     }
 }

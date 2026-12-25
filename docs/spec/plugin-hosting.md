@@ -244,12 +244,14 @@ so, since `ldmxcsr` faults on a bit the processor lacks. On aarch64 it is FPCR's
 elsewhere nothing changes. Without it, a plug-in whose filters, delays or reverb tails decay
 below the smallest normal float computes with subnormal numbers, many times slower, and feedback
 can hold it there while its input is silent: its host process keeps a core busy and its blocks
-come back late. Each audio thread sets the mode when it starts and again before each instance's
-part of a block, because a plug-in may change it while it runs. These threads run nothing else,
-so the mode is never put back. The host's main thread keeps the default mode, and so do the
-threads plug-ins start from it. The four bowed-string devices apply the same helper on their
-audio thread before processing; other Suhina devices rely on `crates/dsp` flooring filter state
-at `DENORMAL_FLOOR` and software state floors.
+come back late. Each Suhina host audio thread sets the mode when it starts and again before each
+instance's part of a block, because a plug-in may change it while it runs. These Suhina-owned
+threads run nothing else, so the mode is never put back there. The host's main thread keeps the
+default mode, and so do the threads plug-ins start from it. The four bowed-string devices apply
+the same helper on their audio thread before processing; at the native-device export boundary
+(`crates/plugin-host/src/exports`) the adapter saves the incoming mode and restores it after the
+block, since an exported device runs inside another host's audio thread. Other Suhina devices
+rely on `crates/dsp` flooring filter state at `DENORMAL_FLOOR` and software state floors.
 
 A late reply resets the hang counter when the next request is accepted: missing
 an audio deadline does not mean the host stopped answering. Superseded starts

@@ -33,8 +33,8 @@ Third-party material
   (https://github.com/peastman/ViolaExMachina at commit
   5ddfdaae519b062b5be6d9be662f16e388961e30), Copyright 2025-2026 by Peter Eastman, used under
   the GNU Lesser General Public License version 2.1 or any later version (LICENSE, VENDORED.md).
-  Its Rust sources retain their upstream headers and include Suhina's local real-time and
-  determinism changes recorded in VENDORED.md; its embedded FLAC data is under the same license
+  Its Rust sources retain their upstream headers with dated modification notices and include
+  Suhina's local real-time and determinism changes recorded in VENDORED.md; its embedded FLAC data is under the same license
   and is recorded in VENDORED.md and ATTRIBUTION.md.
 - third_party/asiosdk holds the host part of the Steinberg ASIO SDK 2.3.4, Copyright (c) 2025
   Steinberg Media Technologies GmbH, used under the GNU General Public License version 3

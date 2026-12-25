@@ -581,13 +581,14 @@ impl Solver {
             }
         }
 
-        // LegatoMono is monophonic even for explicit articulations: release every other held
-        // string before starting the fresh articulation attack, rather than letting a free
-        // string leave the previous note sounding.
-        if legato_mode && !raw && separate {
+        // LegatoMono is monophonic for every note start, including an existing double stop or
+        // an explicit articulation: release every other held string rather than leaving one
+        // bowed. When crossing strings, the old lead is released below with its brief lift.
+        if legato_mode && !raw {
+            let release = self.last_release;
+            let crossing_lead = if crossing { lead_index } else { None };
             for index in 0..self.string_count {
-                if index != chosen && busy(&self.strings[index]) {
-                    let release = self.last_release;
+                if index != chosen && Some(index) != crossing_lead && busy(&self.strings[index]) {
                     self.release_string(index, release);
                 }
             }
@@ -929,7 +930,7 @@ impl Solver {
 
     /// Clears the sounding wave state once all notes have finished their release, keeping
     /// note lifetimes and the last release/pizzicato settings for the next note.
-    pub fn clear_idle(&mut self) {
+    pub(crate) fn clear_idle(&mut self) {
         for string in &mut self.strings {
             string.reset(self.sample_rate);
         }

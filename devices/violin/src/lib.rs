@@ -3,7 +3,6 @@
 
 //! Violin: a bowed-string instrument using the Spectral FFT engine (`docs/spec/violin.md`).
 
-mod finish;
 mod panel;
 pub mod params;
 
@@ -14,6 +13,7 @@ mod tests;
 
 use strings_core::articulation::control::{CONTROL_RATE_HZ, OutputControl};
 use strings_core::articulation::performance::{Articulation, ExpressionSource, HarmonicMode};
+use strings_core::finish::FinishStage;
 use strings_core::profile::CharacterProfile;
 use strings_fft::{FftArticulation, FftInstrument, FftStringsEngine};
 use suhina_device_api::{
@@ -21,7 +21,6 @@ use suhina_device_api::{
     ProcessContext, Role, check_sample_rate, controller,
 };
 
-use crate::finish::FinishStage;
 use crate::params::{COUNT, PARAMS, p};
 
 pub use crate::panel::layout;
@@ -193,10 +192,12 @@ impl Violin {
     }
 
     fn note_off(&mut self, key: u8) {
+        self.sync_spectral_controls();
         self.spectral.note_off(key);
     }
 
     fn all_notes_off(&mut self) {
+        self.sync_spectral_controls();
         self.spectral.all_notes_off();
     }
 

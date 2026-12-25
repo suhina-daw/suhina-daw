@@ -12,10 +12,12 @@
 //
 // You should have received a copy of the GNU Lesser General Public License along with Viola Ex Machina.
 // If not, see <https://www.gnu.org/licenses/>.
+// Modified by Suhina contributors on 2026-12-25; see ../VENDORED.md for the change list.
 
 use getrandom::getrandom;
 
-const UNIFORM_SCALE: f32 = 1.0 / (0x100000000i64 as f32);
+/// Uniform random values in `[0, 1)`, using the top 24 bits so f32 rounding cannot reach 1.0.
+const UNIFORM_SCALE: f32 = 1.0 / ((1u32 << 24) as f32);
 
 /// This is a quick and dirty random number generator.  It is based on the
 /// "even quicker generator" in Numerical Recipes.  Its statistical properties
@@ -61,9 +63,9 @@ impl Random {
         self.i
     }
 
-    /// Get a random value, uniformly distributed between 0.0 and 1.0.
+    /// Get a random value, uniformly distributed between 0.0 (inclusive) and 1.0 (exclusive).
     pub fn get_uniform(&mut self) -> f32 {
-        UNIFORM_SCALE * (self.get_int() as f32)
+        ((self.get_int() >> 8) as f32) * UNIFORM_SCALE
     }
 
     /// Get a random value from a normal distribution.

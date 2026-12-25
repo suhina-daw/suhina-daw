@@ -1,7 +1,8 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Optional post-body finish: near/far mic blend, compact early-reflection room and tone tilt.
+//! Shared optional post-body finish: near/far mic blend, compact early-reflection room and tone
+//! tilt for bowed-string devices.
 //!
 //! All delay storage is allocated in [`FinishStage::prepare`] (off the audio thread); processing
 //! is allocation-free. The stage is skipped entirely while the wrapper's `post_mix` is zero, so
@@ -11,8 +12,8 @@ use std::f64::consts::TAU;
 
 use suhina_dsp::DelayLine;
 
-use strings_core::profile::CharacterProfile;
-use strings_core::solver::fastmath;
+use crate::profile::CharacterProfile;
+use crate::solver::fastmath;
 
 /// Far-mic attenuation relative to the near signal.
 const FAR_GAIN: f64 = 0.72;

@@ -117,7 +117,17 @@ fn shipped_presets_have_bounded_pitch_compensation() {
 fn validation_bounds_derived_open_string_delay_storage() {
     let mut tiny_a4 = crate::profile::presets::violin();
     tiny_a4.tuning.a4_hz = 1.0e-5;
-    assert!(tiny_a4.validate().is_err(), "tiny A4 must be refused before allocating delay buffers");
+    let error = tiny_a4.validate().expect_err("tiny A4 must be refused before allocating delay buffers");
+    assert!(error.0.contains("20 Hz"), "wrong validation error: {error}");
+
+    let mut storage = crate::profile::presets::violin();
+    storage.tuning.a4_hz = 50.0;
+    storage.quality.high.solver_rate_hz = 768_000.0;
+    let error = storage.validate().expect_err("an oversized open-string delay must be rejected");
+    assert!(
+        error.0.contains("open-string delay") && error.0.contains("storage budget"),
+        "wrong validation error: {error}"
+    );
 
     // The existing presets, including the five-string bass, stay inside the storage budget.
     for profile in crate::profile::presets::all() {
@@ -220,18 +230,22 @@ fn tuning_intervals_and_performance_fields_are_validated() {
 
     let mut profile = crate::profile::presets::violin();
     profile.body.modes.truncate(1);
+    profile.quality.low.modes = 1;
+    profile.quality.balanced.modes = 1;
+    profile.quality.high.modes = 1;
     profile.quality.low.solver_rate_hz = 48_000.0;
     profile.quality.balanced.solver_rate_hz = 48_000.0;
     profile.quality.high.solver_rate_hz = 48_000.0;
-    profile.tuning.a4_hz = 20_000.0;
+    profile.tuning.a4_hz = 14_000.0;
     profile.tuning.min_key = 55;
     profile.tuning.max_key = 55;
     profile.strings.truncate(1);
     profile.strings[0].open_note = 55;
     profile.tuning.intervals_semitones.clear();
+    let error = profile.validate().expect_err("open strings above the minimum-delay limit must be rejected");
     assert!(
-        profile.validate().is_err(),
-        "open strings above the waveguide's minimum-delay frequency limit must be rejected"
+        error.0.contains("exceeds the lowest solver rate's minimum waveguide delay"),
+        "wrong validation error: {error}"
     );
 }
 #[test]

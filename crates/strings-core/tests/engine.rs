@@ -196,6 +196,29 @@ fn choking_the_last_note_returns_the_engine_to_idle() -> Result<(), EngineError>
 }
 
 #[test]
+fn note_or_knock_after_begin_block_sounds_in_the_same_run() -> Result<(), EngineError> {
+    let mut engine = StringsEngine::new(presets::violin(), 48_000.0)?;
+    let controls = Controls::DEFAULT;
+    engine.begin_block();
+    engine.note_on(69, 0.85);
+    let mut peak = 0.0f64;
+    for _ in 0..4_800 {
+        peak = peak.max(engine.next_host_sample(&controls).sample.abs());
+    }
+    assert!(peak > 1.0e-4, "note started after begin_block stayed silent: peak {peak}");
+
+    let mut engine = StringsEngine::new(presets::violin(), 48_000.0)?;
+    engine.begin_block();
+    engine.trigger_body_knock(1.0);
+    let mut peak = 0.0f64;
+    for _ in 0..4_800 {
+        peak = peak.max(engine.next_host_sample(&controls).sample.abs());
+    }
+    assert!(peak > 1.0e-6, "knock triggered after begin_block stayed silent: peak {peak}");
+    Ok(())
+}
+
+#[test]
 fn set_performance_profile_updates_the_control_smoothing_scale() -> Result<(), EngineError> {
     let mut profile = StringsEngine::new(presets::violin(), 48_000.0)?;
     profile.set_performance_profile(PerformanceStyle::DryIntimate);

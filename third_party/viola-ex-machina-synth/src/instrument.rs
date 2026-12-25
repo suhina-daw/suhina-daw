@@ -12,6 +12,7 @@
 //
 // You should have received a copy of the GNU Lesser General Public License along with Viola Ex Machina.
 // If not, see <https://www.gnu.org/licenses/>.
+// Modified by Suhina contributors on 2026-12-25; see ../VENDORED.md for the change list.
 
 use crate::filter::{Filter, LowpassFilter};
 use crate::random::Random;
@@ -35,7 +36,7 @@ pub(crate) fn max_output_size(instrument_type: InstrumentType) -> usize {
         InstrumentType::Violin => 640,
         InstrumentType::Viola => 480,
         InstrumentType::Cello => 960,
-        InstrumentType::Bass => 1536,
+        InstrumentType::Bass => 2048,
     }
 }
 
@@ -54,9 +55,7 @@ pub struct Instrument {
     vibrato_high_frequency: f32,
     vibrato_amplitude: f32,
     vibrato_frequency_drift_amplitude: f32,
-    vibrato_amplitude_drift_amplitude: f32,
     vibrato_phase: f32,
-    vibrato_amplitude_drift: f32,
     frequency_drift_amplitude: f32,
     frequency_drift: f32,
     pizzicato_exponent: i32,
@@ -149,9 +148,7 @@ impl Instrument {
             vibrato_high_frequency: vibrato_high_frequency,
             vibrato_amplitude: 0.0,
             vibrato_frequency_drift_amplitude: 0.1,
-            vibrato_amplitude_drift_amplitude: 0.4,
             vibrato_phase: 0.3 * index as f32,
-            vibrato_amplitude_drift: random.get_normal(),
             frequency_drift_amplitude: 0.002,
             frequency_drift: random.get_normal(),
             pizzicato_exponent: pizzicato_exponent,
@@ -186,7 +183,6 @@ impl Instrument {
         self.harmonics = false;
         self.vibrato_amplitude = 0.0;
         self.random.reset(self.seed);
-        self.vibrato_amplitude_drift = self.random.get_normal();
         self.frequency_drift = self.random.get_normal();
         self.vibrato_phase = 0.3 * self.index as f32;
         self.spectrum_buffer.fill(Complex::<f32>::new(0.0, 0.0));
@@ -235,6 +231,11 @@ impl Instrument {
     /// Set the bow position along the string.
     pub fn set_bow_position(&mut self, bow_position: f32) {
         self.bow_position = bow_position;
+    }
+
+    /// Get the amplitude of vibrato.
+    pub fn get_vibrato_amplitude(&self) -> f32 {
+        self.vibrato_amplitude
     }
 
     /// Set the amplitude of vibrato.
@@ -401,9 +402,8 @@ impl Instrument {
                 }
             }
 
-            // Vary the vibrato frequency and amplitude to give a more natural sound.
+            // Vary the vibrato frequency to give a more natural sound.
 
-            self.vibrato_amplitude_drift = 0.99 * self.vibrato_amplitude_drift + 0.1 * self.random.get_normal();
             let x = (self.last_note - self.instrument_type.lowest_note()) as f32
                 / (self.instrument_type.highest_note() - self.instrument_type.lowest_note()) as f32;
             let vibrato_base_freq = self.vibrato_low_frequency
@@ -411,17 +411,11 @@ impl Instrument {
                 + 0.5 * self.vibrato_amplitude;
             let vibrato_freq = vibrato_base_freq
                 * (1.0 + self.vibrato_frequency_drift_amplitude * (0.5 * PI * self.vibrato_phase).cos());
-            let vibrato_amplitude;
-            if self.last_note == self.instrument_type.lowest_note() {
-                // Vibrato is impossible on an instrument's lowest note.
-
-                vibrato_amplitude = 0.0;
-            } else {
-                vibrato_amplitude = self.vibrato_amplitude
-                    * (1.0 + self.vibrato_amplitude_drift_amplitude * self.vibrato_amplitude_drift);
-            }
 
             // Compute the instantaneous frequency.  This depends on the primary frequency of the note, vibrato, and random drift.
+            // The vibrato amplitude is a linear frequency ratio (2^(cents/1200) - 1),
+            // raised to the signed cubic waveform so the pitch deviation is symmetric in
+            // cents and independent of the excitation envelope.
 
             let freq_drift_decay = (-self.period / self.sample_rate).exp();
             let freq_drift_noise = (1.0 - freq_drift_decay * freq_drift_decay).sqrt();
@@ -431,9 +425,10 @@ impl Instrument {
             self.vibrato_phase = (self.vibrato_phase + vibrato_offset) % 4.0;
             let vibrato = (2.0 * PI * self.vibrato_phase).sin();
             let vibrato = vibrato * vibrato * vibrato;
-            let current_frequency = self.frequency
-                * (1.0 + self.frequency_drift_amplitude * self.frequency_drift)
-                * (1.0 + vibrato_amplitude * vibrato);
+            let vibrato_amplitude = self.vibrato_amplitude.max(0.0);
+            let vibrato_ratio = (1.0 + vibrato_amplitude).powf(vibrato);
+            let current_frequency =
+                self.frequency * (1.0 + self.frequency_drift_amplitude * self.frequency_drift) * vibrato_ratio;
             let minimum_frequency = self.sample_rate / (self.max_output_size.saturating_sub(2) as f32).max(1.0);
             let current_frequency = if current_frequency.is_finite() && current_frequency > minimum_frequency {
                 current_frequency
@@ -588,5 +583,59 @@ fn transform_spectrum(
     }
     if fft.process_with_scratch(spectrum_temp, output_buffer, scratch).is_err() {
         output_buffer.fill(0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use realfft::RealFftPlanner;
+
+    #[test]
+    fn vibrato_frequency_is_symmetric_in_cents_and_applies_to_the_lowest_note() {
+        let max = max_output_size(InstrumentType::Violin);
+        let mut highest = Instrument::new(InstrumentType::Violin, 0, 7, max, 4096);
+        let mut lowest = Instrument::new(InstrumentType::Violin, 0, 7, max, 4096);
+        let cents = 10.0f32;
+        let ratio = 2.0f32.powf(cents / 1200.0) - 1.0;
+        for instrument in [&mut highest, &mut lowest] {
+            instrument.reset();
+            instrument.frequency = 440.0 * 2.0f32.powf((55.0 - 69.0) / 12.0);
+            instrument.last_note = 55; // the instrument's lowest, open-string note
+            instrument.vibrato_amplitude = ratio;
+        }
+        highest.vibrato_phase = 0.25;
+        lowest.vibrato_phase = 0.75;
+        let mut planner = RealFftPlanner::<f32>::new();
+        highest.generate_internal(&mut planner);
+        lowest.generate_internal(&mut planner);
+        let highest_frequency = highest.sample_rate / highest.period;
+        let lowest_frequency = lowest.sample_rate / lowest.period;
+        let ratio_observed = (highest_frequency / lowest_frequency).sqrt();
+        assert!(
+            (ratio_observed - (1.0 + ratio)).abs() < 1e-4,
+            "vibrato was not symmetric in cents or was disabled on the lowest note: {highest_frequency} / {lowest_frequency}"
+        );
+    }
+
+    #[test]
+    fn bass_capacity_covers_the_lowest_note_at_full_downward_bend_and_vibrato() {
+        let max = max_output_size(InstrumentType::Bass);
+        let mut instrument = Instrument::new(InstrumentType::Bass, 0, 3, max, 4096);
+        instrument.reset();
+        let open = 440.0f32 * 2.0f32.powf((24.0 - 69.0) / 12.0);
+        instrument.frequency = open * 2.0f32.powf(-2.0 / 12.0);
+        instrument.last_note = 24;
+        let ratio = 2.0f32.powf(130.0 / 1200.0) - 1.0;
+        instrument.vibrato_amplitude = ratio;
+        instrument.vibrato_phase = 0.75; // both bends and vibrato at their lowest point
+        let mut planner = RealFftPlanner::<f32>::new();
+        instrument.generate_internal(&mut planner);
+        let expected = 48_000.0 / (open * 2.0f32.powf(-2.0 / 12.0) * 2.0f32.powf(-130.0 / 1200.0));
+        assert!(
+            (instrument.period - expected).abs() < expected * 0.02,
+            "Bass lowest note was clamped: period {} vs expected {expected}",
+            instrument.period
+        );
     }
 }

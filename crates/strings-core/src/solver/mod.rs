@@ -768,8 +768,9 @@ impl Solver {
             self.sample_rate = rate;
             self.rosin_tables = RosinTables::new(self.profile.rosin, rate);
             for i in 0..self.strings.len() {
-                // Keep the note slot and the sounding physical state so a held note resumes at
-                // its current length/contact after the rate change, not at the open string.
+                // Preserve the note slot, timing, contact and friction state. The delay lines
+                // restart at the new solver rate, so a held note's wave transient restarts while
+                // its bowing continues.
                 let note = self.strings[i].note;
                 let old_awake = self.strings[i].awake;
                 let old_envelope = self.strings[i].envelope;
@@ -1777,6 +1778,8 @@ impl Solver {
         } else {
             modal_output + direct_mix * force_h
         };
+        let trim = if self.profile.body.output_trim.is_finite() { self.profile.body.output_trim } else { 1.0 };
+        let raw_output = raw_output * trim;
         self.body.update(force_h, force_v, body_scale);
         let wake_signal = force_h.abs() + force_v.abs() + vb_h.abs() + vb_v.abs();
 

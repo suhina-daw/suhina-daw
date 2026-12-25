@@ -51,6 +51,21 @@ fn bowed_string_render_events_and_reset_allocate_and_free_nothing() {
                     event: suhina_device_api::NoteInstanceEvent::Off { key: keys[0], velocity: 0.0 },
                 });
                 device.process(&context, &mut buffer);
+                let pizzicato = params.iter().position(|p| p.id == "pizzicato").expect("pizzicato parameter");
+                let articulation = params.iter().position(|p| p.id == "articulation").expect("articulation parameter");
+                device.set_param(pizzicato, 0.0);
+                for choice in 0..=5 {
+                    device.set_param(articulation, f64::from(choice));
+                    for &key in &keys {
+                        device.event(NoteEvent::On { key, velocity: 0.8 });
+                    }
+                    device.process(&context, &mut buffer);
+                    device.process(&context, &mut buffer);
+                    for &key in &keys {
+                        device.event(NoteEvent::Off { key, velocity: 0.0 });
+                    }
+                    device.process(&context, &mut buffer);
+                }
                 device.reset();
                 device.process(&context, &mut buffer);
             });

@@ -180,8 +180,8 @@ impl FftStringsEngine {
         self.director.set_volume(unit(dynamics, 1.0));
     }
 
-    /// Sets peak vibrato depth in cents (0..=130), calibrated against the engine's frequency
-    /// deviation so the requested cent depth is the actual peak pitch offset.
+    /// Sets peak vibrato depth in cents (0..=130), calibrated to the engine's symmetric
+    /// frequency deviation around the note's pitch.
     pub fn set_vibrato_cents(&mut self, cents: f32) {
         let cents = if cents.is_finite() { cents.clamp(0.0, 130.0) } else { 0.0 };
         let ratio = 2.0f32.powf(cents / 1200.0) - 1.0;
@@ -237,7 +237,8 @@ impl FftStringsEngine {
         self.director.set_pitch_bend(semitones);
     }
 
-    /// Immediately clears sounding state, tails and resampler state without allocating.
+    /// Immediately clears sounding state, tails and resampler state without allocating; global
+    /// controls (including pitch bend) are preserved.
     pub fn reset(&mut self) {
         self.resample_left = synth::resampler::Resampler::new(self.sample_rate as f32);
         self.resample_right = synth::resampler::Resampler::new(self.sample_rate as f32);

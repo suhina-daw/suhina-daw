@@ -50,7 +50,8 @@ decision 9.
    built-in to use the SDK; the sampler is the first that does). None of them depends on the
    model, the engine or each other, so a device can be tested alone and later built as a CLAP
    plug-in or moved to its own repository. *Amended 2026-11-02 (#759): the rule was `dsp` and
-   `device-api` only, which the sampler had already left.*
+   `device-api` only, which the sampler had already left.* *Amended 2026-12-25 (PR #1937), see
+   [Amendment: bowed-string engine crates](#amendment-bowed-string-engine-crates-2026-12-25).*
 2. **A device describes itself statically.** `DeviceInfo` gives a stable id (the id stored in the
    model as `DeviceKind::Builtin`), a display name and the parameters in a fixed order. Each
    `ParamInfo` has a stable id, a name, a kind (continuous with a linear or logarithmic scale,
@@ -146,7 +147,7 @@ How 8 to 14 behave in detail (orders, room for events, latency, what a swap keep
 
 ## Amendment: bowed-string engine crates (2026-12-25)
 
-Decision 1 limited device crates to `dsp`, `device-api` and `device-sdk`. The Violin, Viola,
+PR #1937 (part of #1606). Decision 1 limited device crates to `dsp`, `device-api` and `device-sdk`. The Violin, Viola,
 Cello and Double Bass instruments are built on shared real-time-safe helpers in `strings-core`,
 the `strings-fft` adapter around the vendored LGPL-2.1-or-later Spectral engine, and the shared
 `ipc` denormal helper, so:

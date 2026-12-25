@@ -275,7 +275,7 @@ impl OutputControl {
 
     pub fn tick(&mut self, pan: f64, volume_db: f64, mic_blend: f64, room: f64, finish: f64, post_on: bool) {
         follow(&mut self.pan, pan, -1.0, 1.0, self.alpha);
-        follow(&mut self.volume_db, volume_db, -36.0, 12.0, self.alpha);
+        follow(&mut self.volume_db, volume_db, -120.0, 36.0, self.alpha);
         follow(&mut self.mic_blend, mic_blend, 0.0, 1.0, self.alpha);
         follow(&mut self.room, room, 0.0, 1.0, self.alpha);
         follow(&mut self.finish, finish, 0.0, 1.0, self.alpha);
@@ -402,6 +402,19 @@ mod tests {
         }
         assert!((output.pan - 0.5).abs() < 1e-6);
         assert!((output.volume_db - 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snap_and_tick_hold_the_same_extended_volume_range() {
+        for volume in [-60.0, 30.0] {
+            let mut output = OutputControl::new();
+            output.snap(0.0, volume, 0.35, 0.25, 0.5, false);
+            assert_eq!(output.volume_db, volume);
+            for _ in 0..3_000 {
+                output.tick(0.0, volume, 0.35, 0.25, 0.5, false);
+            }
+            assert!((output.volume_db - volume).abs() < 1e-6, "{volume} moved to {}", output.volume_db);
+        }
     }
 
     #[test]

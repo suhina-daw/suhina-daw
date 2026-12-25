@@ -1,15 +1,18 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Shared, real-time-safe physical-modeling core for bowed-string instruments.
+//! Shared, real-time-safe bowed-string DSP library.
 //!
-//! `strings_core` owns validated serializable instrument profiles and the allocation-free DSP
-//! engine shared by violin, viola, cello and double bass. It has no DAW UI or host glue: device
-//! crates map their parameters, MIDI events and note identities onto this crate's types.
+//! `strings_core` retains the validated serializable instrument profiles and the allocation-free
+//! Waveguide solver for future work, plus the shared control, articulation and finish helpers
+//! used by the Violin, Viola, Cello and Double Bass devices. It has no DAW UI or host glue:
+//! device crates map their parameters, MIDI events and note identities onto this crate's types
+//! and synthesize through `suhina-strings-fft`.
 
 pub mod articulation;
 pub mod engine;
 pub mod fingerboard;
+pub mod finish;
 pub mod friction;
 pub mod profile;
 pub mod solver;

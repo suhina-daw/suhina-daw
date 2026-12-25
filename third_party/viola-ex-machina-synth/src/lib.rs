@@ -12,6 +12,7 @@
 //
 // You should have received a copy of the GNU Lesser General Public License along with Viola Ex Machina.
 // If not, see <https://www.gnu.org/licenses/>.
+// Modified by Suhina contributors on 2026-12-25; see ../VENDORED.md for the change list.
 
 pub mod director;
 pub mod filter;

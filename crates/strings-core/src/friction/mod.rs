@@ -1,7 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The bow's thermal stick-slip friction law (`docs/spec/violin.md` › Model).
+//! The bow's thermal stick-slip friction law for the retained Waveguide solver.
 //!
 //! The solver reads precomputed rosin lookup tables (friction curve, slope and curvature,
 //! temperature yield, cooling) built off the audio thread from the active `RosinSpec`, so no

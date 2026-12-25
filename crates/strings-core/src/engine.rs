@@ -275,6 +275,10 @@ impl StringsEngine {
             self.control.tick(target_controls);
             control_ticks = control_ticks.saturating_add(1);
         }
+        if self.idle && !self.solver.is_idle() {
+            // A note or knock can start after begin_block before the run of frames.
+            self.idle = false;
+        }
         let raw = if self.idle {
             0.0
         } else {
@@ -380,10 +384,6 @@ impl StringsEngine {
 
     pub fn is_idle(&self) -> bool {
         self.solver.is_idle()
-    }
-
-    pub fn clear_idle(&mut self) {
-        self.solver.clear_idle();
     }
 
     // --- Note interface ---

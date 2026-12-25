@@ -13,14 +13,26 @@
 //! each audio thread and again before each instance's part of a block, and the bowed-string
 //! devices apply it before their processing starts. Calling [`Flush::apply`] on the audio
 //! thread is real-time safe: it reads a register and writes it only when the mode is not set.
-//! Leaving it set outside an asm block departs from Rust's rule for these bits; `x86::write`
-//! says why that is accepted. Threads that only handle control data keep the default mode.
+//! Exported native devices run inside another host's audio thread, so the export adapter saves
+//! the thread's incoming mode with [`Flush::save`] and restores it after the block with
+//! [`Flush::restore`]. Leaving flush set outside an asm block departs from Rust's rule for these
+//! bits; `x86::write` says why that is accepted. Threads that only handle control data keep the
+//! default mode.
 //!
 //! - x86_64: MXCSR's FTZ bit (15), and DAZ (6) where the processor has it. The first processors
 //!   with SSE had no DAZ, and `ldmxcsr` faults on a bit the processor does not have, so the
 //!   `MXCSR_MASK` that `fxsave` stores says whether DAZ may be set.
 //! - aarch64: FPCR's FZ bit (24), which flushes both inputs and results.
 //! - Elsewhere nothing changes.
+
+/// The calling thread's floating-point mode at [`Flush::save`], for [`Flush::restore`].
+#[derive(Clone, Copy)]
+pub struct ThreadMode {
+    #[cfg(target_arch = "x86_64")]
+    csr: u32,
+    #[cfg(target_arch = "aarch64")]
+    fpcr: u64,
+}
 
 /// The floating-point mode plug-in audio runs in, for this processor. Made once per audio
 /// thread; [`Flush::apply`] puts the calling thread in it.
@@ -36,6 +48,34 @@ impl Flush {
         Self {
             #[cfg(target_arch = "x86_64")]
             bits: x86::flush_bits(x86::mask()),
+        }
+    }
+
+    /// Saves the calling thread's floating-point mode without changing it. Real-time safe.
+    #[inline]
+    pub fn save() -> ThreadMode {
+        ThreadMode {
+            #[cfg(target_arch = "x86_64")]
+            csr: x86::read(),
+            #[cfg(target_arch = "aarch64")]
+            fpcr: arm::read(),
+        }
+    }
+
+    /// Restores a mode returned by [`Flush::save`], writing a register only when it differs.
+    #[inline]
+    pub fn restore(mode: ThreadMode) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if x86::read() != mode.csr {
+                x86::write(mode.csr);
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            if arm::read() != mode.fpcr {
+                arm::write(mode.fpcr);
+            }
         }
     }
 
@@ -202,6 +242,25 @@ mod tests {
         assert_eq!(again.to_bits(), 0, "applied again: {again:e}");
         // The test runner's thread was never touched.
         assert!(halved_smallest() > 0.0);
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[test]
+    fn save_and_restore_round_trip_the_thread_mode() {
+        let seen = std::thread::spawn(|| {
+            clear();
+            let flush = Flush::detect();
+            let saved = Flush::save();
+            flush.apply();
+            let flushed = halved_smallest();
+            Flush::restore(saved);
+            let restored = halved_smallest();
+            (flushed, restored)
+        })
+        .join();
+        let Ok((flushed, restored)) = seen else { panic!("the thread panicked") };
+        assert_eq!(flushed.to_bits(), 0, "flushed: {flushed:e}");
+        assert!(restored > 0.0 && restored < f32::MIN_POSITIVE, "restored mode still flushes: {restored:e}");
     }
 
     #[cfg(target_arch = "x86_64")]

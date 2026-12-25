@@ -189,6 +189,27 @@ fn legato_mono_explicit_articulation_releases_other_strings() {
 }
 
 #[test]
+fn legato_mono_entered_with_a_double_stop_leaves_one_bowed_string() {
+    for next_key in [62u8, 76u8] {
+        let mut model = Solver::new(192_000.0);
+        let controls = default_controls();
+        model.note_on(55, 0.8);
+        model.note_on(62, 0.8);
+        for _ in 0..960 {
+            let _ = model.process_sample(&controls);
+        }
+        assert_eq!(model.bowed_strings().iter().filter(|(_, held)| *held).count(), 2);
+        model.set_play_mode(PlayMode::LegatoMono);
+        model.note_on(next_key, 0.8);
+        assert_eq!(
+            model.bowed_strings().iter().filter(|(_, held)| *held).count(),
+            1,
+            "LegatoMono left another string bowed after key {next_key}"
+        );
+    }
+}
+
+#[test]
 fn legato_mono_crossing_strings_uses_a_bow_crossing_transition() {
     let mut model = Solver::new(192_000.0);
     model.set_play_mode(PlayMode::LegatoMono);
@@ -1004,7 +1025,7 @@ fn cancelling_a_pending_rolled_note_does_not_move_the_legato_boundary() {
 }
 
 #[test]
-fn quality_switch_preserves_a_held_notes_sounding_state_and_time() {
+fn quality_switch_keeps_a_held_notes_bookkeeping_and_time() {
     let mut model = Solver::new(192_000.0);
     model.set_performance_params(0.08, 0.0, 0.55, 0.0);
     let controls = default_controls();
@@ -1038,8 +1059,30 @@ fn quality_switch_preserves_a_held_notes_sounding_state_and_time() {
     assert_eq!(model.strings[1].friction.slip_sign, old_slip_sign);
     assert_eq!(model.strings[1].friction.slip_speed, old_slip_speed);
     assert_eq!(model.strings[1].friction.rng, old_rng);
+    assert!(model.strings[1].note.active, "quality change dropped the held note");
     let sample = model.process_sample(&controls);
     assert!(sample.is_finite());
+}
+
+#[test]
+fn output_trim_scales_the_solver_output() {
+    let mut low = crate::profile::presets::violin();
+    low.body.output_trim = 1.0;
+    let mut high = low.clone();
+    high.body.output_trim = 4.5;
+    let mut low_model = Solver::with_profile(192_000.0, low).expect("low profile");
+    let mut high_model = Solver::with_profile(192_000.0, high).expect("high profile");
+    let controls = default_controls();
+    low_model.note_on(69, 0.8);
+    high_model.note_on(69, 0.8);
+    let mut low_sample = 0.0;
+    let mut high_sample = 0.0;
+    for _ in 0..4_800 {
+        low_sample = low_model.process_sample(&controls);
+        high_sample = high_model.process_sample(&controls);
+    }
+    assert!(low_sample.abs() > 1e-6, "trim test rendered silence: {low_sample}");
+    assert!((high_sample / low_sample - 4.5).abs() < 1e-4, "output trim not applied: {low_sample} vs {high_sample}");
 }
 
 #[test]
