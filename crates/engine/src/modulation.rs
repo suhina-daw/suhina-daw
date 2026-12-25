@@ -546,16 +546,13 @@ impl Modulation {
                     {
                         next_boundary = change.frame;
                     }
-                    if span_context.playing {
-                        for mapping in mappings.iter() {
-                            if mapping.source != source_index {
-                                continue;
-                            }
-                            let (_, next) =
-                                lanes.context_span(mapping.slot, global_start, span_end, context, sample_rate);
-                            if next > global_start && next < next_boundary {
-                                next_boundary = next;
-                            }
+                    for mapping in mappings.iter() {
+                        if mapping.source != source_index {
+                            continue;
+                        }
+                        let (_, next) = lanes.context_span(mapping.slot, global_start, span_end, context, sample_rate);
+                        if next > global_start && next < next_boundary {
+                            next_boundary = next;
                         }
                     }
                     if next_boundary <= global_start {
@@ -572,90 +569,91 @@ impl Modulation {
                         span_beat
                     };
                     source.begin_span(piece_beat, span_context.playing);
-                    if span_context.playing {
-                        for mapping_index in 0..mappings.len() {
-                            let Some(mapping) = mappings.get_mut(mapping_index) else { continue };
-                            if mapping.source != source_index {
-                                continue;
-                            }
-                            let (target_context, _) = lanes.context_span(
-                                mapping.slot,
-                                global_start,
-                                global_start + piece_frames,
-                                context,
-                                sample_rate,
-                            );
-                            let target_tempo = target_context.tempo_or_default();
-                            let target_beat = if target_context.beat.is_finite() { target_context.beat } else { 0.0 };
-                            let frames_per_beat = 60.0 * sample_rate / target_tempo;
-                            let step_beats = MOD_STEP as f64 / frames_per_beat;
-                            let continuous =
-                                mapping.expected_beat.is_some_and(|expected| (expected - target_beat).abs() <= 1e-4);
-                            if mapping.last.is_nan() || !continuous {
-                                let sample = source.lfo.sample(target_tempo, target_beat, true, 0, sample_rate);
-                                let delta = mapping.delta(sample.value);
-                                if delta != mapping.last && emit_delta(mapping, slots, lanes, global_start, delta) {
-                                    mapping.last = delta;
-                                }
-                            }
-                            if step_beats > 0.0 && target_beat.is_finite() {
-                                let ratio = target_beat / step_beats;
-                                let rounded = ratio.round();
-                                let mut k = if (ratio - rounded).abs() < 1e-6 {
-                                    rounded.max(0.0) as i64
-                                } else {
-                                    ratio.ceil().max(0.0) as i64
-                                };
-                                for _ in 0..(MAX_BLOCK / MOD_STEP + 2) {
-                                    let grid_beat = k as f64 * step_beats;
-                                    let offset = (grid_beat - target_beat) * frames_per_beat;
-                                    if !offset.is_finite() || offset >= piece_frames as f64 {
-                                        break;
-                                    }
-                                    if offset < -1.0 {
-                                        k = k.saturating_add(1);
-                                        continue;
-                                    }
-                                    let frame = offset.round().max(0.0) as usize;
-                                    if frame >= piece_frames {
-                                        break;
-                                    }
-                                    let sample = source.lfo.sample(target_tempo, target_beat, true, frame, sample_rate);
-                                    let delta = mapping.delta(sample.value);
-                                    if delta != mapping.last
-                                        && emit_delta(mapping, slots, lanes, global_start + frame, delta)
-                                    {
-                                        mapping.last = delta;
-                                    }
-                                    k = k.saturating_add(1);
-                                }
-                            }
-                            mapping.expected_beat =
-                                Some(target_beat + piece_frames as f64 * target_tempo / (60.0 * sample_rate));
-                        }
-                        source.visual_held = source.lfo.settings().hold.then(|| source.lfo.value());
-                        source.lfo.advance(source_tempo, piece_beat, true, piece_frames, sample_rate);
-                        source.visual_cycles = source.lfo.cycles();
+                    let stopped_settings = source.lfo.settings();
+                    let stopped_output = if stopped_settings.hold {
+                        source.visual_held.unwrap_or_else(|| stopped_settings.output_at(source.visual_cycles, 1.0))
                     } else {
-                        let settings = source.lfo.settings();
-                        let output = if settings.hold {
-                            *source.visual_held.get_or_insert_with(|| settings.output_at(source.visual_cycles, 1.0))
-                        } else {
-                            source.visual_held = None;
-                            settings.output_at(source.visual_cycles, 1.0)
-                        };
-                        for mapping in mappings.iter_mut().filter(|m| m.source == source_index) {
-                            let delta = mapping.delta(output);
+                        stopped_settings.output_at(source.visual_cycles, 1.0)
+                    };
+                    for mapping_index in 0..mappings.len() {
+                        let Some(mapping) = mappings.get_mut(mapping_index) else { continue };
+                        if mapping.source != source_index {
+                            continue;
+                        }
+                        let (target_context, _) = lanes.context_span(
+                            mapping.slot,
+                            global_start,
+                            global_start + piece_frames,
+                            context,
+                            sample_rate,
+                        );
+                        if !target_context.playing {
+                            let delta = mapping.delta(stopped_output);
                             if delta != mapping.last && emit_delta(mapping, slots, lanes, global_start, delta) {
                                 mapping.last = delta;
                             }
                             mapping.expected_beat = None;
+                            continue;
                         }
-                        if !settings.hold {
-                            let rate = if settings.synced {
-                                source_tempo / 60.0 / settings.cycle_beats
+                        let target_tempo = target_context.tempo_or_default();
+                        let target_beat = if target_context.beat.is_finite() { target_context.beat } else { 0.0 };
+                        let frames_per_beat = 60.0 * sample_rate / target_tempo;
+                        let step_beats = MOD_STEP as f64 / frames_per_beat;
+                        let continuous =
+                            mapping.expected_beat.is_some_and(|expected| (expected - target_beat).abs() <= 1e-4);
+                        if mapping.last.is_nan() || !continuous {
+                            let sample = source.lfo.sample(target_tempo, target_beat, true, 0, sample_rate);
+                            let delta = mapping.delta(sample.value);
+                            if delta != mapping.last && emit_delta(mapping, slots, lanes, global_start, delta) {
+                                mapping.last = delta;
+                            }
+                        }
+                        if step_beats > 0.0 && target_beat.is_finite() {
+                            let ratio = target_beat / step_beats;
+                            let rounded = ratio.round();
+                            let mut k = if (ratio - rounded).abs() < 1e-6 {
+                                rounded.max(0.0) as i64
                             } else {
-                                settings.rate_hz
+                                ratio.ceil().max(0.0) as i64
+                            };
+                            for _ in 0..(MAX_BLOCK / MOD_STEP + 2) {
+                                let grid_beat = k as f64 * step_beats;
+                                let offset = (grid_beat - target_beat) * frames_per_beat;
+                                if !offset.is_finite() || offset >= piece_frames as f64 {
+                                    break;
+                                }
+                                if offset < -1.0 {
+                                    k = k.saturating_add(1);
+                                    continue;
+                                }
+                                let frame = offset.round().max(0.0) as usize;
+                                if frame >= piece_frames {
+                                    break;
+                                }
+                                let sample = source.lfo.sample(target_tempo, target_beat, true, frame, sample_rate);
+                                let delta = mapping.delta(sample.value);
+                                if delta != mapping.last
+                                    && emit_delta(mapping, slots, lanes, global_start + frame, delta)
+                                {
+                                    mapping.last = delta;
+                                }
+                                k = k.saturating_add(1);
+                            }
+                        }
+                        mapping.expected_beat =
+                            Some(target_beat + piece_frames as f64 * target_tempo / (60.0 * sample_rate));
+                    }
+                    if span_context.playing {
+                        source.visual_held = source.lfo.settings().hold.then(|| source.lfo.value());
+                        source.lfo.advance(source_tempo, piece_beat, true, piece_frames, sample_rate);
+                        source.visual_cycles = source.lfo.cycles();
+                    } else {
+                        if !stopped_settings.hold {
+                            source.visual_held = None;
+                            let rate = if stopped_settings.synced {
+                                source_tempo / 60.0 / stopped_settings.cycle_beats
+                            } else {
+                                stopped_settings.rate_hz
                             };
                             let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };
                             source.visual_cycles += piece_frames as f64 / sample_rate * rate;

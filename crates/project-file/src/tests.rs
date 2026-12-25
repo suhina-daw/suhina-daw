@@ -353,6 +353,21 @@ fn modulation_mappings_round_trip_and_bad_ones_are_refused() {
         bipolar: true,
     });
     assert_eq!(from_json(&to_json(&project)), Ok(project.clone()));
+    let text = to_json(&project);
+    assert!(!text.contains("\"bipolar\""), "the default bipolar rule is omitted");
+    project.modulations[0].bipolar = false;
+    let text = to_json(&project);
+    assert!(text.contains("\"bipolar\": false"), "unipolar is written explicitly");
+    assert_eq!(from_json(&text), Ok(project.clone()));
+    // A file without the mode reads as bipolar; a non-boolean mode is refused.
+    let mut plain: Value = serde_json::from_str(&text).unwrap();
+    plain["project"]["modulations"][0].as_object_mut().unwrap().remove("bipolar");
+    let mut bipolar = project.clone();
+    bipolar.modulations[0].bipolar = true;
+    assert_eq!(from_json(&plain.to_string()), Ok(bipolar));
+    let mut bad_mode: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    bad_mode["project"]["modulations"][0]["bipolar"] = json!("most");
+    assert!(from_json(&bad_mode.to_string()).unwrap_err().to_string().contains("bipolar"));
 
     let mut bad: Value = serde_json::from_str(&to_json(&project)).unwrap();
     bad["project"]["modulations"][0]["slot"] = json!(9);
@@ -1896,7 +1911,7 @@ fn every_feature() -> Project {
         group.branches[0].devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
     }
     project.channels[0].devices.push(kit);
-    // Version 30: an LFO device and one modulation mapping of its channel's FM Synth.
+    // Version 31: an LFO device and one modulation mapping of its channel's FM Synth.
     project.channels[1].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
@@ -2086,8 +2101,8 @@ fn a_file_of_every_version_reads() {
                 device.knob_params.clear();
             }
         }
-        if version < 30 {
-            // LFO modulation mappings came with version 30 (docs/spec/lfo.md).
+        if version < 31 {
+            // LFO modulation mappings came with version 31 (docs/spec/lfo.md).
             expected.modulations.clear();
             for channel in &mut expected.channels {
                 channel.devices.retain(|d| d.name != "LFO");
@@ -2654,7 +2669,7 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
-    // A drum kit needs version 27 and an LFO with its mappings version 30; version 24 could not
+    // A drum kit needs version 27 and an LFO with its mappings version 31; version 24 could not
     // hold either.
     for channel in &mut project.channels {
         channel.devices.retain(|d| d.name != "Kit" && d.name != "LFO");

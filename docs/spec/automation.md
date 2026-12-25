@@ -182,9 +182,10 @@ transport runs, and the answer says `"automation": "off"`. The value set by hand
 `automation.setEnabled {enabled: true}` turns the lane on again; the lane's points are kept. Undo
 brings the lane back on with the old value.
 
-A parameter driven by an LFO mapping keeps its base value and its automation lane: both edits by
-hand and lane playback continue, and the engine adds the LFO's modulation delta to the base or
-automated value, clamping to the parameter's bounds ([lfo.md](lfo.md)).
+A parameter driven by an LFO mapping keeps its base value and its automation lane: setting the base
+by hand still turns the lane off as above, while otherwise lane playback continues; the engine adds
+the LFO's modulation delta to the base or automated value, clamping to the parameter's bounds
+([lfo.md](lfo.md)).
 
 A move in a hosted plug-in's own editor turns its lane off the same way, as one undo step, and
 the engine stops playing the lane at once (#1205). A value the plug-in reports that the lane sent

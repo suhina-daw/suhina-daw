@@ -4119,6 +4119,94 @@ fn an_xy_control_s_menu_maps_and_unmaps_each_axis() {
     assert_eq!(unmap[0].params["macro"], 3);
 }
 
+/// An X/Y control with both axes mapped to LFOs shows both mappings and offers both unmaps.
+#[test]
+fn an_xy_control_with_both_axes_mapped_offers_both_unmaps() {
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            widget: None,
+            visible_when: None,
+            id: "xy".into(),
+            name: "XY".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 40.0],
+            gesture: UiGesture::Drag,
+            x: Some(UiBinding::new("a")),
+            y: Some(UiBinding::new("b")),
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let parameters = vec![
+        GraphParameter { name: "Cutoff".into(), ..parameter("a", false) },
+        GraphParameter { name: "Resonance".into(), ..parameter("b", false) },
+    ];
+    let modulated = [
+        crate::detail::detail_view::ModulatedParamBox {
+            param: "a".into(),
+            monitor_index: None,
+            source: crate::detail::detail_view::DeviceAt::at(0),
+            source_name: "LFO".into(),
+            slot: 1,
+            bipolar: true,
+            min_bound: 0.0,
+            max_bound: 1.0,
+            effective: Some(0.25),
+            clamped: 0,
+        },
+        crate::detail::detail_view::ModulatedParamBox {
+            param: "b".into(),
+            monitor_index: None,
+            source: crate::detail::detail_view::DeviceAt::at(0),
+            source_name: "LFO".into(),
+            slot: 2,
+            bipolar: true,
+            min_bound: 0.0,
+            max_bound: 1.0,
+            effective: Some(0.75),
+            clamped: 0,
+        },
+    ];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: false,
+    };
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 220.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(60.0, 60.0)),
+                    &canvas,
+                    &state,
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    harness.get_by_label("Cutoff and Resonance mapped by LFO").click();
+    harness.run();
+    assert!(harness.query_by_label("Unmap Cutoff from LFO slot 1").is_some());
+    assert!(harness.query_by_label("Unmap Resonance from LFO slot 2").is_some());
+}
+
 /// The cycling envelope's scope (the Subtractive's `env2_tilt`/`env2_hold`) with only its hold
 /// mapped to a macro (`macro_map`): a drag and a double-click send the tilt alone, and its menu
 /// maps the tilt and unmaps the hold.

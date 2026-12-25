@@ -76,7 +76,10 @@ fn mapping_json(session: &mut Session, track: suhina_model::TrackId, mapping: &M
     };
     let param_name = plugin_param
         .and_then(|(key, id)| {
-            session.plugins.params(key).ok().and_then(|list| list.iter().find(|p| p.id == id).map(|p| p.name.clone()))
+            session
+                .plugin_params_for(key)
+                .ok()
+                .and_then(|list| list.iter().find(|p| p.id == id).map(|p| p.name.clone()))
         })
         .unwrap_or(fallback_name);
     json!({
@@ -189,7 +192,7 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
     let mut plugin_base = None;
     if let Some((key, id, name)) = plugin_target {
         param = id.to_string();
-        let list = session.plugins.params(key)?;
+        let list = session.plugin_params_for(key)?;
         let spec = list
             .iter()
             .find(|p| p.id == id)
@@ -211,17 +214,24 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
     if !target_id.is_some() {
         return Err("the target device has no device id yet".into());
     }
-    let slot = match requested_slot {
-        Some(slot) => parse_slot(slot)?,
-        None => (1..=MAX_LFO_MAPPINGS as u8)
-            .find(|slot| !session.project.modulations.iter().any(|m| m.source == source_id && m.slot == *slot))
-            .ok_or("all eight LFO mapping slots are in use")?,
-    };
     // One source per parameter: mapping the parameter again moves it here. One target per slot.
     let same_param = |m: &ModulationMapping| {
         m.target == target_id
             && (m.param == param
                 || (plugin_base.is_some() && plugin_param_id(&m.param).ok() == plugin_param_id(&param).ok()))
+    };
+    // Leaving the slot out keeps a parameter already on this LFO in its slot; otherwise it takes
+    // the first free one, so remapping never needs a ninth slot to stay where it is.
+    let slot = match requested_slot {
+        Some(slot) => parse_slot(slot)?,
+        None => {
+            match session.project.modulations.iter().find(|m| m.source == source_id && same_param(m)).map(|m| m.slot) {
+                Some(slot) => slot,
+                None => (1..=MAX_LFO_MAPPINGS as u8)
+                    .find(|slot| !session.project.modulations.iter().any(|m| m.source == source_id && m.slot == *slot))
+                    .ok_or("all eight LFO mapping slots are in use")?,
+            }
+        }
     };
     let already_mapped = session.project.modulations.iter().any(same_param);
     let replaces =
@@ -276,6 +286,10 @@ fn find_slot(session: &Session, params: &Value) -> Result<(Vec<usize>, DeviceId,
 pub(crate) fn unmap(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let track = track_or_main_id(&session.project, params)?;
     let (path, _source, slot, position) = find_slot(session, params)?;
+    let removed_mapping = session.project.modulations.get(position).cloned();
+    if let Some(mapping) = &removed_mapping {
+        crate::devices::remember_mapping_echo(session, track, mapping);
+    }
     let removed = session.project.modulations.remove(position);
     Ok(json!({
         "track": track.0,

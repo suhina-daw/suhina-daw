@@ -246,7 +246,7 @@ mod tests {
         assert!(!super::validate_modulations(&project).is_empty());
 
         // An imported placeholder cannot be a target, and stale mappings to it are dropped.
-        let mut foreign = Device::new("M4L", DeviceKind::Foreign { format: "amxd".into(), id: "x".into() });
+        let mut foreign = Device::new("Placeholder", DeviceKind::Foreign { format: "amxd".into(), id: "x".into() });
         foreign.id = DeviceId(3);
         assert!(!modulation_target(&foreign));
         project.modulations.clear();

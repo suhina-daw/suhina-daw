@@ -3188,11 +3188,16 @@ pub(crate) fn show(
             .or(control.y.as_ref())
             .map(|binding| binding.parameter.as_str())
             .and_then(|id| parameters.iter().find(|p| p.id == id && !p.id.starts_with('#')));
-        let mapping_target = [control.x.as_ref(), control.y.as_ref()].into_iter().flatten().find_map(|binding| {
-            let mapped = state.modulated.iter().find(|m| m.param == binding.parameter)?;
-            let parameter = parameters.iter().find(|p| p.id == mapped.param && !p.id.starts_with('#'))?;
-            Some((parameter, mapped))
-        });
+        let mut mapped_targets: Vec<(&GraphParameter, &crate::detail::detail_view::ModulatedParamBox)> = Vec::new();
+        for binding in [control.x.as_ref(), control.y.as_ref()].into_iter().flatten() {
+            let Some(mapped) = state.modulated.iter().find(|m| m.param == binding.parameter) else { continue };
+            let Some(parameter) = parameters.iter().find(|p| p.id == mapped.param && !p.id.starts_with('#')) else {
+                continue;
+            };
+            if !mapped_targets.iter().any(|(known, _)| known.id == parameter.id) {
+                mapped_targets.push((parameter, mapped));
+            }
+        }
         let target_armed = bound_parameter.and_then(|parameter| {
             super::lfo_modulation::target_mode(
                 ui.ctx(),
@@ -3203,7 +3208,7 @@ pub(crate) fn show(
                 super::lfo_modulation::canvas_control_mappable(control),
             )
         });
-        if let Some(armed) = target_armed.as_ref().filter(|_| mapping_target.is_none()) {
+        if let Some(armed) = target_armed.as_ref().filter(|_| mapped_targets.is_empty()) {
             let accent = colors().accent;
             let field = painter.with_clip_rect(bounds.intersect(painter.clip_rect()));
             super::lfo_modulation::paint_target_fill(&field, bounds, accent);
@@ -3733,14 +3738,20 @@ pub(crate) fn show(
             );
             continue;
         }
-        let tooltip = if let Some((parameter, mapping)) = mapping_target {
-            let live = parameter.modulation.map_or_else(String::new, |m| {
-                super::lfo_modulation::live_suffix(Some(m.effective), m.clamped, &parameter.unit)
-            });
-            format!(
-                "{} base {:.2}{live} is driven by {} (LFO slot {}) — drag to move its base; click for the mapping menu",
-                parameter.name, parameter.value, mapping.source_name, mapping.slot
-            )
+        let tooltip = if !mapped_targets.is_empty() {
+            mapped_targets
+                .iter()
+                .map(|(parameter, mapping)| {
+                    let live = parameter.modulation.map_or_else(String::new, |m| {
+                        super::lfo_modulation::live_suffix(Some(m.effective), m.clamped, &parameter.unit)
+                    });
+                    format!(
+                        "{} base {:.2}{live} is driven by {} (LFO slot {}) — drag to move its base; click for the mapping menu",
+                        parameter.name, parameter.value, mapping.source_name, mapping.slot
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         } else if sample_panel && control.y.as_ref().is_some_and(|b| b.parameter == "source_bpm") {
             let source = parameters.iter().find(|p| p.id == "source_bpm").map_or(0., |p| p.value);
             let enabled = parameters.iter().find(|p| p.id == "warp").is_some_and(|p| p.value > 0.);
@@ -3773,7 +3784,7 @@ pub(crate) fn show(
             let mut value = p.value;
             let suffix = if *format == suhina_device_sdk::ui::TextFormat::Frequency { " Hz" } else { suffix.as_str() };
             let fine = ui.input(|i| if i.modifiers.shift { 0.1 } else { 1.0 });
-            let mapped = mapping_target.is_some_and(|(parameter, _)| parameter.id == p.id);
+            let mapped = mapped_targets.iter().any(|(parameter, _)| parameter.id == p.id);
             let response = ui
                 .push_id(("sd-number", track.0, &at.0, &control.id), |ui| {
                     ui.put(
@@ -3802,7 +3813,9 @@ pub(crate) fn show(
                 let name = if mapped { format!("{} mapped by LFO", p.name) } else { control.name.clone() };
                 egui::WidgetInfo::labeled(egui::Role::SpinButton, true, name)
             });
-            if let Some((parameter, mapping)) = mapping_target.filter(|(parameter, _)| parameter.id == p.id) {
+            if let Some((parameter, mapping)) =
+                mapped_targets.iter().find(|(parameter, _)| parameter.id == p.id).copied()
+            {
                 let palette = colors();
                 let preview = super::lfo_modulation::modulation_at_base(
                     parameter.shape(),
@@ -3880,7 +3893,7 @@ pub(crate) fn show(
             canvas.accent_on,
         );
         let mapped_click =
-            mapping_target.is_some() && response.clicked() && !response.dragged() && !response.double_clicked();
+            !mapped_targets.is_empty() && response.clicked() && !response.dragged() && !response.double_clicked();
         if (response.is_pointer_button_down_on() || response.clicked() || response.drag_started()) && !mapped_click {
             response.request_focus();
         }
@@ -3934,7 +3947,7 @@ pub(crate) fn show(
         });
         let mut control_actions = Vec::new();
         let mut descriptions = Vec::new();
-        let mut mapped_value: Option<f64> = None;
+        let mut mapped_values: Vec<(&str, f64)> = Vec::new();
         let mut mapped_click_only = false;
         for (axis, binding) in [control.x.as_ref(), control.y.as_ref()].into_iter().enumerate() {
             let Some(binding) = binding else { continue };
@@ -4086,7 +4099,7 @@ pub(crate) fn show(
                     ui.data_mut(|data| data.insert_temp(back_id, back));
                     crate::kit::widgets::value_drag_returns_to(ui.ctx(), back);
                 }
-                UiGesture::Position if response.clicked() && mapping_target.is_none() => {
+                UiGesture::Position if response.clicked() && mapped_targets.is_empty() => {
                     if let Some(pos) = response.interact_pointer_pos() {
                         next = if axis == 0 {
                             (pos.x - bounds.left()) as f64 / w as f64
@@ -4116,7 +4129,7 @@ pub(crate) fn show(
                 }
                 UiGesture::Toggle if response.clicked() => next = if old >= 0.5 { 0.0 } else { 1.0 },
                 UiGesture::Set(value) | UiGesture::Tab(value)
-                    if (response.clicked() || button) && mapping_target.is_none() =>
+                    if (response.clicked() || button) && mapped_targets.is_empty() =>
                 {
                     let value = if matches!(control.gesture, UiGesture::Tab(_)) && p.value == f64::from(value) {
                         0.
@@ -4145,7 +4158,7 @@ pub(crate) fn show(
             };
             let step_click = if matches!(control.widget, Some(Widget::Stepper { .. }))
                 && response.clicked()
-                && mapping_target.is_none()
+                && mapped_targets.is_empty()
             {
                 response
                     .interact_pointer_pos()
@@ -4188,8 +4201,8 @@ pub(crate) fn show(
             if let Some(typed) = typed_here {
                 value = typed_in_shown_unit(typed, shown, p.value).clamp(p.min, p.max);
             }
-            if mapping_target.is_some_and(|(parameter, _)| parameter.id == p.id) {
-                mapped_value = Some(value);
+            if mapped_targets.iter().any(|(parameter, _)| parameter.id == p.id) {
+                mapped_values.push((p.id.as_str(), value));
             }
             // Reuse the SDK's discrete/range rules through the shared command.
             let changed = next != old || response.double_clicked() || step_click != 0 || typed_here.is_some();
@@ -4199,14 +4212,14 @@ pub(crate) fn show(
                 || dx != 0
                 || dy != 0
                 || (control.gesture == UiGesture::Momentary && (held || was_held));
-            if mapping_target.is_some_and(|(parameter, _)| parameter.id == p.id)
+            if mapped_targets.iter().any(|(parameter, _)| parameter.id == p.id)
                 && response.clicked()
                 && !response.dragged()
                 && !response.double_clicked()
             {
                 mapped_click_only = true;
             }
-            if (mapping_target.is_none() || !mapped_click_only)
+            if (mapped_targets.is_empty() || !mapped_click_only)
                 && ((interacting && changed) || response.drag_stopped() || (was_held && !held))
             {
                 control_actions.push(Action::new(
@@ -4224,9 +4237,10 @@ pub(crate) fn show(
         follow_macros(ui, &painter, bounds, &bound, (track, at), Some(&response), &mut control_actions, 0);
         // Both axes are one undo gesture, including a single click or a keyboard step.
         actions.extend(control_actions);
-        if let Some((parameter, mapping)) = mapping_target {
+        for &(parameter, mapping) in &mapped_targets {
             let palette = colors();
-            let base = mapped_value.unwrap_or(parameter.value);
+            let base =
+                mapped_values.iter().find(|(id, _)| *id == parameter.id).map_or(parameter.value, |&(_, value)| value);
             let preview = super::lfo_modulation::modulation_at_base(
                 parameter.shape(),
                 parameter.modulation,
@@ -4262,9 +4276,16 @@ pub(crate) fn show(
                     crate::kit::style_class::surface_or(palette.panel_background),
                 );
             }
-            super::lfo_modulation::mapped_popup(&response, mapping, &parameter.name, track, actions);
         }
-        let mapped_label = mapping_target.map(|(parameter, _)| format!("{} mapped by LFO", parameter.name));
+        if !mapped_targets.is_empty() {
+            let popup_mappings: Vec<(&crate::detail::detail_view::ModulatedParamBox, &str)> =
+                mapped_targets.iter().map(|(parameter, mapping)| (*mapping, parameter.name.as_str())).collect();
+            super::lfo_modulation::mapped_popups(&response, &popup_mappings, track, actions);
+        }
+        let mapped_label = (!mapped_targets.is_empty()).then(|| {
+            let names: Vec<&str> = mapped_targets.iter().map(|(parameter, _)| parameter.name.as_str()).collect();
+            format!("{} mapped by LFO", names.join(" and "))
+        });
         response.widget_info(|| {
             let kind = if matches!(
                 control.gesture,

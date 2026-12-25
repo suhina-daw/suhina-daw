@@ -300,6 +300,9 @@ const LIST_EVERY: Duration = Duration::from_secs(2);
 /// meanwhile, so it must not wait for as long as the start-up timeout does: a host that stops
 /// answering would keep restarts and health checks away for minutes.
 const LIST_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a frozen track's host may take to start just to list its parameters for an explicit
+/// mapping edit when no cached listing exists after reopening the project.
+const LIST_START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A plug-in's own texts for values of its parameters (#1205): by parameter id and the value's
 /// bits, the text it gave (empty where it gave none, so it is not asked again). Shared with the
@@ -1320,7 +1323,11 @@ impl Rack {
     pub fn stop_all(&mut self) {
         let instances: Vec<(u64, Instance)> = self.instances.drain().collect();
         for (key, instance) in instances {
-            self.remember_listing(key, &instance);
+            if self.resting.contains(&key) {
+                self.remember_listing(key, &instance);
+            } else {
+                self.resting_listings.remove(&key);
+            }
             if let Some(control) = instance.control {
                 self.stop(key, control);
             }
@@ -1361,7 +1368,11 @@ impl Rack {
     /// editor opens again with it.
     fn restart_with_state(&mut self, key: u64) {
         let Some(instance) = self.instances.remove(&key) else { return };
-        self.remember_listing(key, &instance);
+        if self.resting.contains(&key) {
+            self.remember_listing(key, &instance);
+        } else {
+            self.resting_listings.remove(&key);
+        }
         // A save before the stop worker returns must not fall back to an older project state.
         if let Some(state) = instance.control.as_ref().and_then(Plugin::last_state).or(instance.last_state.as_ref()) {
             self.kept.insert(key, state.clone());
@@ -1803,6 +1814,7 @@ impl Rack {
         player: &mut Player,
         notices: &mut Vec<String>,
     ) -> bool {
+        self.resting_listings.retain(|key, _| devices.iter().any(|d| d.key == *key));
         self.refresh_imported(project, devices);
         let mut changed = false;
         let steps = self.step_map();
@@ -1880,6 +1892,7 @@ impl Rack {
             self.sample_rate = sample_rate;
         }
         let mut devices = plugin_devices(project);
+        self.resting_listings.retain(|key, _| devices.iter().any(|d| d.key == *key));
         let mut changed = self.rest_plugins(&mut devices, player);
         for device in &devices {
             let Some(instance) = self.instances.get_mut(&device.key) else { continue };
@@ -1924,6 +1937,7 @@ impl Rack {
                 continue;
             };
             changed = true;
+            self.resting_listings.remove(&found.key);
             let (spec, instrument, group, shown, parameter_identity, imported) = match &device.kind {
                 // A Faust device has no catalog entry: its source is the spec, and every instance
                 // of one source shares a host process.
@@ -2756,6 +2770,59 @@ impl Rack {
             instance.keep_list(list.clone(), Instant::now());
         }
         Ok(list)
+    }
+
+    /// A plain parameter listing for the frozen track's plug-in `key`, queried by starting the
+    /// host briefly when no cached listing exists yet (for example after reopening a project).
+    /// Returns `None` when the device is not a frozen track's plug-in.
+    fn probe_resting_listing(&self, project: &Project, key: u64) -> Result<Option<CachedListing>, CommandError> {
+        let devices = plugin_devices(project);
+        let Some(found) = devices.iter().find(|d| d.key == key) else { return Ok(None) };
+        if !found.track.is_some_and(|t| project.track(t).is_some_and(|t| t.frozen)) {
+            return Ok(None);
+        }
+        let Some(env) = self.env.as_ref() else { return Ok(None) };
+        let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return Ok(None) };
+        let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return Ok(None) };
+        let Some((matched, _)) = find(&env.catalog, device) else { return Ok(None) };
+        let spec = matched.plugin.spec();
+        let launch = Launch {
+            host: env.host.clone(),
+            plugin: spec,
+            channels: 4,
+            max_frames: MAX_BLOCK_FRAMES as u32,
+            sample_rate: f64::from(if self.sample_rate > 0 { self.sample_rate } else { 48_000 }),
+            timeout: LIST_START_TIMEOUT,
+            group: env.launch_group(&matched),
+            ara: None,
+        };
+        let (mut plugin, audio, _refused) = start(launch, saved_state(device), false, false).map_err(|e| {
+            CommandError::new(format!("the target plug-in could not start to list its parameters: {e}"))
+        })?;
+        let list = plugin
+            .params_within(LIST_TIMEOUT)
+            .map_err(|e| CommandError::new(format!("the target plug-in could not list its parameters: {e}")))?;
+        drop(audio);
+        drop(plugin);
+        let listed: Arc<[suhina_plugins::ParamInfo]> = list.into();
+        let param_info = param_info(&listed);
+        Ok(Some(CachedListing { listed, param_info }))
+    }
+
+    /// Like [`Rack::params`], but for a frozen track's plug-in after a project reopen with no
+    /// cached listing yet, starts/querying the host for this explicit mapping/list request.
+    pub(crate) fn params_for_project(
+        &mut self,
+        project: &Project,
+        key: u64,
+    ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+        if !self.instances.contains_key(&key)
+            && !self.resting_listings.contains_key(&key)
+            && let Some(cached) = self.probe_resting_listing(project, key)?
+        {
+            self.resting_listings.insert(key, cached);
+        }
+        self.params(key)
     }
 
     /// Starts only the plug-in device `key` from now on, none of the project's others (`None`:

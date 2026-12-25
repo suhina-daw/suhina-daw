@@ -547,6 +547,26 @@ fn a_mapped_plugin_echo_of_the_effective_value_is_ignored() {
     );
 }
 
+/// A report matching a remembered effective value stays an echo after unmapping even without
+/// live monitor feedback, while a different value remains a manual edit.
+#[test]
+fn a_remembered_modulation_value_is_still_an_echo_after_unmapping() {
+    let project = project();
+    let devices = suhina_engine::plugin_devices(&project);
+    let key = devices[0].key;
+    let remembered = [SentModulation { key, id: 0, values: vec![0.75], idle: 0 }];
+    assert_eq!(
+        super::plugin_modulation_echo(&project, &devices, None, &remembered, (key, 0, 0.75), None),
+        Some(true),
+        "the remembered effective value is an echo even with no live feedback"
+    );
+    assert_eq!(
+        super::plugin_modulation_echo(&project, &devices, None, &remembered, (key, 0, 0.25), None),
+        Some(false),
+        "a different value is a manual edit"
+    );
+}
+
 struct SilentPlugin;
 
 impl suhina_engine::PluginProcessor for SilentPlugin {

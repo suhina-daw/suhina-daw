@@ -248,6 +248,39 @@ fn hold_freezes_output_and_retrigger_jumps_to_phase() {
     assert!((jumped.value - 1.0).abs() < 1e-9);
 }
 
+/// A Phase change or Retrigger while synced Hold is active survives the release instead of
+/// being cancelled by the old frozen cycle position.
+#[test]
+fn synced_hold_release_keeps_phase_changes_and_retrigger() {
+    let base = LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(base);
+    lfo.begin_block(0.25, true);
+    lfo.advance(120.0, 0.25, true, 480, 48_000.0);
+    let frozen = lfo.cycles();
+    lfo.set_settings(LfoSettings { hold: true, ..base });
+    lfo.begin_block(0.5, true);
+    lfo.advance(120.0, 0.5, true, 480, 48_000.0);
+    lfo.set_settings(LfoSettings { hold: true, phase: 0.75, ..base });
+    assert!((lfo.cycles() - (frozen + 0.75)).abs() < 1e-9, "phase shift moves the frozen cycle");
+    lfo.set_settings(LfoSettings { phase: 0.75, ..base });
+    lfo.begin_block(0.75, true);
+    let resumed = lfo.sample(120.0, 0.75, true, 0, 48_000.0);
+    assert!((resumed.cycles - (frozen + 0.75)).abs() < 1e-9, "release keeps the phase edit: {resumed:?}");
+
+    // A retrigger while Hold is still active jumps to the Phase setting and survives release.
+    lfo.set_settings(LfoSettings { hold: true, phase: 0.75, ..base });
+    lfo.begin_block(1.0, true);
+    lfo.advance(120.0, 1.0, true, 480, 48_000.0);
+    lfo.retrigger(1.0);
+    lfo.begin_block(1.0, true);
+    lfo.advance(120.0, 1.0, true, 480, 48_000.0);
+    lfo.set_settings(LfoSettings { phase: 0.75, ..base });
+    lfo.begin_block(2.0, true);
+    let jumped = lfo.sample(120.0, 2.0, true, 0, 48_000.0);
+    assert!((jumped.cycles - 0.75).abs() < 1e-9, "retrigger during Hold survives release: {jumped:?}");
+    assert!((jumped.phase - 0.75).abs() < 1e-9, "{jumped:?}");
+}
+
 #[test]
 fn smooth_and_jitter_shape_the_wave_without_changing_depth_rules() {
     let base = LfoSettings { wave: LfoWave::Square, synced: false, rate_hz: 1.0, ..LfoSettings::default() };

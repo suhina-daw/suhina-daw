@@ -19,11 +19,15 @@ const TARGET: Param = param(
 pub(super) static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "lfo.map",
-        label: "Map one slot of an LFO device to a parameter of another built-in, .sd or hosted plug-in device on the same track; the mapping adds modulation on top of the base or automated value, bipolar around it by default or unipolar over its min..max span; mapping a mapped parameter again moves it here",
+        label: "Map one slot of an LFO device to a parameter of another built-in, .sd or hosted plug-in device on the same track; the mapping adds modulation on top of the base or automated value, bipolar around it by default or unipolar over its min..max span; mapping a mapped parameter again moves it here (leaving slot out keeps its slot on this LFO)",
         params: &[
             DEVICE_TRACK,
             DEVICE,
-            optional("slot", ParamType::Integer, "the mapping slot, from 1 to 8 (default: the first empty slot)"),
+            optional(
+                "slot",
+                ParamType::Integer,
+                "the mapping slot, from 1 to 8 (default: the existing slot when this LFO already maps the parameter, else the first empty slot)",
+            ),
             TARGET,
             param("param", ParamType::Text, "the target parameter's id, from device.list"),
             optional("min", ParamType::Number, "where on the parameter's 0..1 travel the LFO's 0 sits (default 0)"),

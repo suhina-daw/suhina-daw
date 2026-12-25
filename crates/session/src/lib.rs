@@ -458,6 +458,9 @@ pub struct Session {
     /// Plug-in editor reports held back while the modulation feedback table was mid-write, for
     /// [`crate::devices::keep_plugin_params_in_step`] to classify on a later frame.
     pub(crate) deferred_plugin_edits: Vec<(u64, u32, f64)>,
+    /// Recent modulation effective values sent to hosted plug-in parameters, kept briefly after
+    /// a mapping is unmapped so delayed host echoes are not mistaken for manual edits.
+    pub(crate) modulation_sent: Vec<crate::devices::SentModulation>,
     /// The plug-in parameters a macro maps whose editor moves were sent back, while the plug-in
     /// keeps reporting them: the value each reported and the macro's (`devices::macro_restores`).
     pub(crate) macro_restored: Vec<(u64, u32, f64, f64)>,
@@ -562,6 +565,7 @@ impl Session {
             sync: player_sync::PlayerSync::default(),
             touched: Vec::new(),
             deferred_plugin_edits: Vec::new(),
+            modulation_sent: Vec::new(),
             macro_restored: Vec::new(),
             backup: backup::SessionBackups::default(),
             live: live_input::LiveInput::default(),
@@ -1710,6 +1714,12 @@ impl Session {
         }
     }
 
+    /// The parameters of the hosted plug-in device `key`, allowing a frozen track's plug-in to
+    /// be queried from its host when no listing survives a project reopen yet.
+    pub(crate) fn plugin_params_for(&mut self, key: u64) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+        self.plugins.params_for_project(&self.project, key)
+    }
+
     /// What is known about the plug-in device at `device` among `track`'s channel's devices;
     /// `None` for devices that are not plug-ins or while the project does not play.
     pub fn plugin_report(&mut self, track: suhina_model::TrackId, device: usize) -> Option<PluginReport> {
@@ -1738,6 +1748,9 @@ impl Session {
     /// Reports a mapped plug-in parameter at its stable base value while its live listed value is
     /// the modulated effective value, when the project stores no base of its own.
     fn adjust_modulated_report(&self, key: u64, report: &mut PluginReport) {
+        if self.project.modulations.is_empty() {
+            return;
+        }
         let Some(found) = suhina_engine::plugin_devices(&self.project).into_iter().find(|d| d.key == key) else {
             return;
         };

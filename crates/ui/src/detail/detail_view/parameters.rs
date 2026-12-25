@@ -158,9 +158,8 @@ pub(super) fn parameter_cell(
                 if value != previous {
                     response.mark_changed();
                 }
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::SpinButton, !macro_mapped, &parameter.name)
-                });
+                response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, !macro_mapped, &parameter.name));
                 if macro_mapped {
                     // A disabled control takes no clicks: this one takes the right-click that
                     // unmaps it.

@@ -395,9 +395,17 @@ impl Lfo {
         lfo
     }
 
-    /// Replaces the settings, keeping the running position and held output.
+    /// Replaces the settings, keeping the running position and held output. A Phase change
+    /// shifts the frozen absolute cycle position too, so releasing Hold resumes at the shifted
+    /// phase and the displayed cycle stays in step with the new setting.
     pub fn set_settings(&mut self, settings: LfoSettings) {
-        self.settings = settings.sanitized();
+        let settings = settings.sanitized();
+        let shift = settings.phase - self.settings.phase;
+        if shift.is_finite() && shift != 0.0 {
+            self.cycles += shift;
+            self.phase = self.cycles.rem_euclid(1.0);
+        }
+        self.settings = settings;
     }
 
     pub fn settings(&self) -> LfoSettings {
@@ -451,6 +459,8 @@ impl Lfo {
     pub fn retrigger(&mut self, beat: f64) {
         self.free_cycles = 0.0;
         self.sync_offset = if beat.is_finite() { -beat } else { 0.0 };
+        self.cycles = self.settings.phase;
+        self.phase = self.cycles.rem_euclid(1.0);
         self.held = false;
     }
 

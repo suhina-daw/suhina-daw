@@ -1398,7 +1398,7 @@ fn annotate_lfo(
         // Configure can hide a listed parameter from the generated panel; a mapping still
         // targets it and needs its name, range and monitor key from the full plugin listing.
         // Resolve only the mapped ids the panel did not already carry, so an unmapped or huge
-        // catalogue costs nothing per frame.
+        // catalog costs nothing per frame.
         if let Some(listed) = b.plugin.as_ref().and_then(|p| p.listed.as_deref()) {
             let missing: Vec<u32> = needed
                 .iter()

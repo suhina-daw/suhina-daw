@@ -50,7 +50,9 @@ const RECENT_PARAMS: usize = 256;
 /// LFO mapping range messages that can wait for the audio thread.
 const MAPPING_QUEUE: usize = 1024;
 /// Mapping messages the audio thread remembers, to apply again to a graph built before them.
-const RECENT_MAPPINGS: usize = 256;
+/// Matches [`suhina_model::MAX_MODULATIONS`], so every mapping a project permits keeps its latest
+/// range across a pending graph swap.
+const RECENT_MAPPINGS: usize = suhina_model::MAX_MODULATIONS;
 /// Plug-in processors that can wait in either direction, and wait for their slot.
 const PLUGIN_QUEUE: usize = 64;
 
@@ -1450,6 +1452,16 @@ mod after_loop_tests {
         assert_eq!(repeatedly.len(), 1);
         assert_eq!(repeatedly[0].seq, RECENT_MAPPINGS as u64 * 2);
         assert_eq!(repeatedly[0].max, (RECENT_MAPPINGS * 2) as f64);
+        // A full project's worth of distinct mappings (MAX_MODULATIONS = RECENT_MAPPINGS) keeps
+        // the first mapping's latest message instead of evicting it after a smaller fixed cap.
+        let mut full = Vec::with_capacity(RECENT_MAPPINGS);
+        for i in 1..=RECENT_MAPPINGS as u32 {
+            remember_mapping(&mut full, change(u64::from(i), i, 1, 0.5));
+        }
+        assert_eq!(full.len(), RECENT_MAPPINGS);
+        remember_mapping(&mut full, change(RECENT_MAPPINGS as u64 + 1, 1, 1, 0.75));
+        assert_eq!(full.len(), RECENT_MAPPINGS);
+        assert!(full.iter().any(|c| c.source == DeviceId(1) && c.max == 0.75));
         // More distinct mappings than the table holds: the original mapping's latest message
         // remains until a newer one replaces it, never its stale first message.
         for i in 2..=(RECENT_MAPPINGS as u32 + 1) {

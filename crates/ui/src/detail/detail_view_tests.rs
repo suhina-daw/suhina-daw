@@ -3654,7 +3654,7 @@ fn macro_harness(project: Project) -> egui_kittest::Harness<'static, Vec<Action>
     harness
 }
 
-/// Drags the control labelled `label` up by 40 points.
+/// Drags the control labeled `label` up by 40 points.
 fn drag_up(harness: &mut egui_kittest::Harness<'static, Vec<Action>>, label: &str) {
     use egui_kittest::kittest::Queryable;
     let at = harness.get_by_label(label).rect().center();
@@ -4193,13 +4193,13 @@ fn the_subtractive_panel_draws_live_modulation_beside_the_base_value() {
     let second_live = live(&second_texts);
     assert!(
         first_live.iter().any(|text| text.starts_with("live ")),
-        "the mapped knob shows a labelled live readout: {first_live:?}"
+        "the mapped knob shows a labeled live readout: {first_live:?}"
     );
     assert_ne!(first_live, second_live, "the live readouts move with the engine");
     let slot = |texts: &[String]| texts.iter().find(|text| text.starts_with("Subtractive · Shape")).cloned();
     assert!(
         slot(&first_texts).is_some_and(|text| text.contains(" · live ")),
-        "the mapping row shows a labelled live value"
+        "the mapping row shows a labeled live value"
     );
     assert_ne!(slot(&first_texts), slot(&second_texts), "the mapping row's live value moves");
     assert_ne!(first_marks, second_marks, "the secondary modulation indicator moves with the LFO");
@@ -4208,7 +4208,7 @@ fn the_subtractive_panel_draws_live_modulation_beside_the_base_value() {
     assert_eq!(shape.value, shape.default, "base Shape value stays at its default");
 }
 
-/// A mapped parameter in a generated list keeps its base readout and shows a labelled live
+/// A mapped parameter in a generated list keeps its base readout and shows a labeled live
 /// effective value beside it.
 #[test]
 fn a_mapped_generated_parameter_shows_a_live_readout_beside_its_base() {

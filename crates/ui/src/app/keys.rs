@@ -87,6 +87,8 @@ impl App {
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
             || self.unfreeze.is_some()
+            || self.folder_drop.is_some()
+            || self.name_clash.is_some()
             || self.missing.open
             || self.audio_reset_shown
             || self.about_open
@@ -94,6 +96,11 @@ impl App {
             || self.source_editor.is_some()
             || !self.agent_asks.is_empty()
             || self.updates.open
+            || self.recovery_open.is_some()
+            || !self.recovery.is_empty()
+            || (!self.audio_preparation_hidden && self.session().is_some_and(Session::audio_preparing))
+            || (!self.plugin_dialog_hidden
+                && self.session().is_some_and(|session| !session.rack().progress().loading.is_empty()))
     }
 
     /// Runs the actions whose keys were pressed (the keymap), unless a text field has the

@@ -154,7 +154,7 @@ maximum for all target kinds.
 
 | Id | Kind | Parameters | What it does |
 |---|---|---|---|
-| `lfo.map` | edit | `track`, `device` (the LFO), optional `slot` (1 to 8; default the first free), `target` (device path on the track's own chain: built-in, `.sd` or hosted plug-in), `param`, optional `min`, optional `max`, optional `bipolar` (default true) | Maps the slot to the target parameter additively; mapping a mapped parameter moves it |
+| `lfo.map` | edit | `track`, `device` (the LFO), optional `slot` (1 to 8; default: the existing slot when the parameter is already mapped on this LFO, else the first free), `target` (device path on the track's own chain: built-in, `.sd` or hosted plug-in), `param`, optional `min`, optional `max`, optional `bipolar` (default true) | Maps the slot to the target parameter additively; mapping a mapped parameter moves it |
 | `lfo.unmap` | edit | `track`, `device` (the LFO), `slot` | Removes the mapping in the slot |
 | `lfo.setRange` | edit | `track`, `device`, `slot`, `min`, `max`, optional `bipolar`, optional `gesture` | Changes the mapped range and polarity |
 | `lfo.list` | read | `track`, `device` | Lists the LFO's mappings with target names, parameter names, ranges and polarity |
@@ -274,13 +274,13 @@ the host-drawn mapping list (`Widget::LfoMappings`) of eight slots. The compact 
 (logarithmic, as its parameter is), Depth, Offset, Phase, Hold and Retrigger; it shows the mapping
 slots in two columns of four rows, 552 points wide, so the device and its mapping rows take less
 horizontal space. The expanded panel adds the fade-in Delay and Attack dials and the shape Smooth and Jitter
-dials (all visible while Sync is on), and shows the mappings in one column with the percent range
+dials (always visible in the expanded panel), and shows the mappings in one column with the percent range
 fields and a Bi/Uni polarity toggle of each mapped target. Each slot has a Map button (click it
 again or press Escape to cancel arming) and, when mapped, an Unmap button and its live effective
 value with a clamp mark.
 
 Every mapped parameter control on any device panel (custom canvas or generated list, compact or
-expanded) keeps its real control and shows a theme-accent dot, a labelled `live <value>` readout,
+expanded) keeps its real control and shows a theme-accent dot, a labeled `live <value>` readout,
 and when the engine publishes live feedback, a secondary accent arc/ring plus delta bar/marker
 sweeping from the base marker to the effective value, with a cap at the bound when clamped. The
 arc follows the control's drawn knob or dial circle, so tall dials such as Subtractive's Filter
@@ -300,7 +300,7 @@ already mapped to the active LFO gets a prominent accent ring badge over its dot
 mapped to another LFO gets a hollow muted ring, so the active LFO's mappings stay distinguishable.
 Mapped controls are not duplicate mapping targets: clicking one in Map mode opens its inspection
 and unmap menu instead of emitting another `lfo.map`, and leaving Map mode clears the Map-mode
-badges (the ordinary accent mapping dot remains). The mapping list shows the same labelled live
+badges (the ordinary accent mapping dot remains). The mapping list shows the same labeled live
 effective suffix, clamp mark and delta bar for each slot and its Bi/Uni polarity toggle in the
 expanded panel, and its `min`/`max` range fields stay bound to the same mapping values the base drag
 leaves untouched. The panel requests new frames while a mapped value or the LFO graph moves during
@@ -313,7 +313,7 @@ handle edits its stored base value.
 
 ## Project file
 
-Version 30 writes `project.modulations` when non-empty:
+Version 31 writes `project.modulations` when non-empty:
 `[{ "source": id, "target": id, "slot": 1, "param": "gain", "min": 0.0, "max": 1.0 }]` (a plug-in
 target's `param` is its numeric plug-in id in decimal); a unipolar
 mapping adds `"bipolar": false` (the field is omitted for the default bipolar rule, and files
@@ -325,8 +325,8 @@ validation checks slots, ranges, device pairs and duplicates.
 
 - `devices/lfo/src/tests.rs` and `crates/dsp/src/lfo.rs` tests: waveforms, pass-through, synced and free
   transport, delay/attack, depth/shape, smooth/jitter, hold, retrigger and scope sample batches.
-- `crates/engine/src/modulation_tests.rs`, `plugin_params_tests.rs`, `scope_tests.rs`, `meters_tests.rs`
-  and `chain_tests.rs`: mapped sound, block-size independence with two mappings on one device,
+- `crates/engine/src/modulation_tests.rs`, `plugin_params_tests.rs`, `scope_tests.rs` and inline
+  `meters.rs` tests: mapped sound, block-size independence with two mappings on one device,
   additive automation with untouched base/lane, source-LFO parameter automation, bipolar and
   unipolar rules, clamping and clamp state, hold flatline and retrigger step, scope history without
   retroactive morphing, scope capture, disabled LFO restoring the stored value, running free-LFO
@@ -343,9 +343,9 @@ validation checks slots, ranges, device pairs and duplicates.
   reconfigure keeping plug-in parameter metadata. `devices_tests.rs` covers ignoring a mapped
   plug-in's echo of its live effective value.
 - `crates/ui/src/detail/detail_view_tests.rs`, `device_canvas_tests.rs`, `crates/ui/tests/detail_devices.rs`
-  and `lfo_modulation.rs` tests: map click action, slot display, plugin target arming and live
+  and `crates/ui/src/app_tests.rs`: map click action, slot display, plugin target arming and live
   effective feedback, scrolling ring scope, baseline offset, high-rate decimation, live effective
   indicator without base mutation, clamp display, dot, map-mode badges for active and other LFO
   mappings clearing on exit, mapped-control inspection/unmap without remapping, dragging mapped
   canvas and generated-list knobs into base edits, mapping list and unmap popup.
-- `crates/project-file/src/tests.rs`: version 30 round trip, bipolar default and malformed mappings.
+- `crates/project-file/src/tests.rs`: version 31 round trip, bipolar default, unipolar serialization and malformed mappings.

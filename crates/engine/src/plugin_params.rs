@@ -606,24 +606,58 @@ impl SlotParams {
                         let lane = lanes.iter().find(|lane| lane.id == m.id).map(|lane| &lane.envelope);
                         let base_constant = base_value(base, m.fallback, m.id);
                         let base_at_parked = lane.map_or(base_constant, |envelope| envelope.value_at(parked));
+                        let span_end = span.offset.saturating_add(span.frames);
                         let mut delta = m.start_delta;
-                        for &(frame, value) in &m.changes {
+                        let mut change_index = 0usize;
+                        while let Some(&(frame, value)) = m.changes.get(change_index) {
                             if frame <= span.offset {
                                 delta = value;
+                                change_index += 1;
+                            } else {
+                                break;
                             }
                         }
-                        let (effective, clamped) = modulated_value(m.shape, base_at_parked, delta);
+                        let (mut effective, mut clamped) = modulated_value(m.shape, base_at_parked, delta);
                         m.live = effective;
                         m.clamped = clamped;
-                        let changed =
-                            m.changes.iter().any(|&(frame, _)| frame >= span.offset && frame < span.offset + frames);
                         let send_start = starts || fresh;
-                        if fresh || starts || boundary_end.is_some() || changed {
-                            if send_start || changed {
+                        let mut next_change =
+                            m.changes.get(change_index).copied().filter(|&(frame, _)| frame < span_end);
+                        let has_change = next_change.is_some();
+                        if fresh || starts || boundary_end.is_some() || has_change {
+                            let mut last_emitted = f64::NAN;
+                            let start_needed = send_start || next_change.is_some_and(|(frame, _)| frame == span.offset);
+                            if start_needed {
                                 let kind = if starts { Slot::Start } else { Slot::Extra };
                                 push(ParamEvent { frame: span.offset, id: m.id, value: effective }, kind);
+                                last_emitted = effective;
                             }
-                            if let Some(frame) = boundary_end.filter(|&frame| frame > 0 || !send_start) {
+                            let mut boundary_emitted = false;
+                            while let Some((frame, value)) = next_change {
+                                if frame <= span.offset {
+                                    change_index += 1;
+                                    next_change = m.changes.get(change_index).copied().filter(|&(f, _)| f < span_end);
+                                    continue;
+                                }
+                                delta = value;
+                                let (value_effective, value_clamped) = modulated_value(m.shape, base_at_parked, delta);
+                                effective = value_effective;
+                                clamped = value_clamped;
+                                m.live = effective;
+                                m.clamped = clamped;
+                                let boundary = Some(frame - span.offset) == boundary_end;
+                                if effective != last_emitted || boundary {
+                                    let kind = if boundary { Slot::Boundary } else { Slot::Extra };
+                                    push(ParamEvent { frame, id: m.id, value: effective }, kind);
+                                    last_emitted = effective;
+                                    boundary_emitted |= boundary;
+                                }
+                                change_index += 1;
+                                next_change = m.changes.get(change_index).copied().filter(|&(f, _)| f < span_end);
+                            }
+                            if let Some(frame) = boundary_end.filter(|&frame| frame > 0 || !send_start)
+                                && !boundary_emitted
+                            {
                                 push(
                                     ParamEvent { frame: span.offset + frame, id: m.id, value: effective },
                                     Slot::Boundary,

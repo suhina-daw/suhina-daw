@@ -36,7 +36,7 @@ fn project_id() -> Id {
     Id::unique("lfo-map-project")
 }
 
-/// Publishes the active project's identity so an armed mapping is cancelled when it changes.
+/// Publishes the active project's identity so an armed mapping is canceled when it changes.
 pub(crate) fn set_project(ctx: &egui::Context, project: Option<u32>) {
     ctx.data_mut(|d| match project {
         Some(project) => {
@@ -253,7 +253,42 @@ pub(crate) fn target_click(
 }
 
 /// The menu a click on a mapped parameter opens: who drives it, and a Delete button that
-/// unmaps it.
+/// unmaps it. A control moving several mapped parameters offers one entry for each.
+pub(crate) fn mapped_popups(
+    response: &egui::Response,
+    mappings: &[(&crate::detail::detail_view::ModulatedParamBox, &str)],
+    track: suhina_engine::model::TrackId,
+    actions: &mut Vec<Action>,
+) {
+    if mappings.is_empty() {
+        return;
+    }
+    egui::Popup::menu(response).gap(4.0).show(|ui| {
+        ui.set_min_width(190.0);
+        for (index, (mapping, param_name)) in mappings.iter().enumerate() {
+            if index > 0 {
+                crate::kit::menu::separator(ui);
+            }
+            crate::kit::menu::heading(ui, &format!("{} · LFO slot {}", mapping.source_name, mapping.slot));
+            crate::kit::menu::hint(ui, &format!("{param_name} is driven by the LFO"));
+            crate::kit::menu::separator(ui);
+            let label = format!("Unmap {param_name} from LFO slot {}", mapping.slot);
+            if crate::kit::menu::Entry::new("Delete").named(&label).show(ui).clicked() {
+                actions.push(Action::new(
+                    "lfo.unmap",
+                    json!({
+                        "track": track.0,
+                        "device": mapping.source.value(),
+                        "slot": mapping.slot,
+                    }),
+                ));
+                ui.close();
+            }
+        }
+    });
+}
+
+/// The menu for one mapped parameter ([`mapped_popups`]).
 pub(crate) fn mapped_popup(
     response: &egui::Response,
     mapping: &crate::detail::detail_view::ModulatedParamBox,
@@ -261,24 +296,7 @@ pub(crate) fn mapped_popup(
     track: suhina_engine::model::TrackId,
     actions: &mut Vec<Action>,
 ) {
-    egui::Popup::menu(response).gap(4.0).show(|ui| {
-        ui.set_min_width(190.0);
-        crate::kit::menu::heading(ui, &format!("{} · LFO slot {}", mapping.source_name, mapping.slot));
-        crate::kit::menu::hint(ui, &format!("{param_name} is driven by the LFO"));
-        crate::kit::menu::separator(ui);
-        let label = format!("Unmap {param_name} from LFO slot {}", mapping.slot);
-        if crate::kit::menu::Entry::new("Delete").named(&label).show(ui).clicked() {
-            actions.push(Action::new(
-                "lfo.unmap",
-                json!({
-                    "track": track.0,
-                    "device": mapping.source.value(),
-                    "slot": mapping.slot,
-                }),
-            ));
-            ui.close();
-        }
-    });
+    mapped_popups(response, &[(mapping, param_name)], track, actions);
 }
 
 /// The theme-accent dot at a mapped parameter's control.
@@ -638,7 +656,7 @@ pub(crate) fn paint_live_readout(
     widgets::text_in(&clipped, rect, Align2::CENTER_CENTER, &text, font, accent);
 }
 
-/// A labelled live-effective readout ("live 0.75" with a clamp mark), or empty when no finite
+/// A labeled live-effective readout ("live 0.75" with a clamp mark), or empty when no finite
 /// effective value is available.
 pub(crate) fn live_readout_text(effective: Option<f64>, clamped: u8, unit: &str) -> String {
     let Some(effective) = effective.filter(|v| v.is_finite()) else { return String::new() };

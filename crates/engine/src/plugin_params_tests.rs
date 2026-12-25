@@ -339,6 +339,31 @@ fn a_modulated_plugin_parameter_closes_a_non_advancing_preroll_span_at_its_bound
     assert!((start - boundary).abs() < 1e-9, "the held value closes the pre-roll span: {events:?}");
 }
 
+/// A stopped plug-in span emits modulation deltas at their frames instead of dropping changes
+/// after frame 0 and advancing the monitor ahead of the plug-in.
+#[test]
+fn a_stopped_modulated_plugin_parameter_sends_changes_after_frame_zero() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    assert!(params.push_modulation(7, 0, 0.2));
+    assert!(params.push_modulation(7, 72, 0.4));
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(crate::SongPosition::default(), 512);
+    params.plan_delayed(&songs, 0, 512);
+    let events: Vec<(usize, f64)> =
+        params.block().iter().filter(|event| event.id == 7).map(|event| (event.frame, event.value)).collect();
+    assert_eq!(events, [(0, 0.7), (72, 0.9)], "a stopped span emits every modulation change at its frame");
+}
+
 /// A full modulation change list does not advance the parameter's current delta, so the next
 /// block retries the dropped change instead of losing it.
 #[test]

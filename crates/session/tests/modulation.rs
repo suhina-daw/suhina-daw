@@ -124,6 +124,9 @@ fn one_source_per_parameter_and_one_mapping_per_slot() {
         .map(|m| m.slot)
         .collect();
     assert_eq!(slots, vec![1, 2]);
+    // Remapping a mapped parameter on the same LFO without a slot keeps its slot.
+    let kept = run(&mut session, "lfo.map", json!({ "track": 1, "device": 0, "target": 1, "param": "width" })).unwrap();
+    assert_eq!(kept["slot"], 1, "an omitted slot keeps the parameter's existing slot");
 }
 
 #[test]

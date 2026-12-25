@@ -4546,10 +4546,13 @@ impl App {
             crate::detail::eq_curve::publish_externals(ui.ctx(), self.session().map(|s| s.project()), externals_key);
             let detail_rect = layout.rect(Region::Detail);
             // The audio editor's reset dialog holds the actions only while it is drawn; the
-            // detail area says so again as it draws it.
+            // detail area says so again as it draws it. Its state from the previous frame still
+            // owns Escape and actions until this frame's detail area draws or closes it.
+            let audio_reset_was_shown = self.audio_reset_shown;
             self.audio_reset_shown = false;
             crate::detail::lfo_modulation::set_project(ui.ctx(), self.projects.active().map(|project| project.0));
             let modal_open = self.dialog_holds_actions()
+                || audio_reset_was_shown
                 || self.settings_open
                 || self.sample_map.view.large
                 || detail_view::configured(ui.ctx()).is_some();

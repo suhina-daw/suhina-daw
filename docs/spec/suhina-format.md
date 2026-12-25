@@ -11,7 +11,7 @@ covers:
 
 # The .suhina project file
 
-Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 30 (the last
+Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 31 (the last
 row of *Versions* below; `VERSION` in `crates/project-file/src/lib.rs`). It is
 UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ([ADR 0001](../decisions/0001-daw-neutral-model.md)); this lists them and what a reader accepts.
@@ -19,7 +19,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ```json
 {
   "format": "suhina",
-  "version": 30,
+  "version": 31,
   "project": {
     "transport": { "tempo_bpm": 120.0, "time_signature": [4, 4] },
     "tracks": [ … ], "channels": [ … ], "contents": [ … ],
@@ -33,7 +33,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ## Rules
 
 - `format` is `"suhina"` and `version` a whole number from 1 to the newest the reader knows (the
-  last row of *Versions*, 30 as written here); anything else is refused, and the message names the format the file gave or the newest version
+  last row of *Versions*, 31 as written here); anything else is refused, and the message names the format the file gave or the newest version
   the reader knows. A writer always writes the newest version (*Versions* below). Files saved
   before 2026-10-13 named another format and are not read
   ([ADR 0010](../decisions/0010-project-files.md) decision 12).
@@ -115,7 +115,8 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 27 | A device group's `drum_kit`: 128 pads in eight banks, each a branch with `key_low`, `key_high`, `velocity_low`, `velocity_high`, `choke`, optional `out_note` and `sends`, left out at their defaults; the kit's shared effect `returns` ([drum kit](drum-kit.md)); an earlier file's groups are not kits and play every key and velocity with pass-through notes and no sends | #392, #1894, #1896, #1898 |
 | 28 | A clip's `ara` names the clip host it plays through by its device `id` (ADR 0033 › Amendment: several ARA plug-ins on a track); an earlier file's `true` plays through its channel's first clip host and is written back as `true` | #1723 |
 | 29 | A plug-in device's `hidden_params` and `knob_params`: the parameter ids its generated panel leaves out, and those it draws as knobs instead of sliders, each written only when it has some ([plug-in hosting](plugin-hosting.md) › Choosing the parameters a panel shows); a file without them hides none and draws every continuous parameter as a slider | #1802 |
-| 30 | The project's `modulations`: LFO modulation mappings, each naming the LFO device id, the target device id on the same channel (built-in, `.sd` graph or hosted plug-in), the slot (1 to 8), the parameter id (a plug-in parameter id in decimal for hosted plug-ins), its 0..1 range, and optionally `"bipolar": false` for a unipolar mapping (omitted for the default bipolar rule) ([LFO](lfo.md)); an earlier file has no LFO mappings | — |
+| 30 | No field is added by this branch; its fixture matches version 29's shape so the number stays free for the mixer-buses change | — |
+| 31 | The project's `modulations`: LFO modulation mappings, each naming the LFO device id, the target device id on the same channel (built-in, `.sd` graph or hosted plug-in), the slot (1 to 8), the parameter id (a plug-in parameter id in decimal for hosted plug-ins), its 0..1 range, and optionally `"bipolar": false` for a unipolar mapping (omitted for the default bipolar rule) ([LFO](lfo.md)); an earlier file has no LFO mappings | — |
 
 ## Parts
 
@@ -143,6 +144,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | collapsed devices | the project's `collapsed_devices` (from version 18), left out when empty: the ids of the devices folded to a strip in their chain, whole numbers in order, each once (at most 65 536). An id whose device is gone is kept, unused. Anything but a whole number refuses the file, naming its place |
 | lane layout | in the project's `lane_layouts` (from version 11), left out when empty: per channel `{ channel, lanes, groups }`. `lanes` lists the lanes mounted under the track's top lane, top to bottom, each `{ device?, param }`: `device` is the device's id (left out for the channel's own `volume`, `pan` or `mute`) and `param` the parameter's id as its automation lane names it. `groups` lists groups of those lanes, each `{ name, lanes, folded?, device? }`: its lanes are in `lanes` and in no other group, `folded` (default false) and `device`, the device a group was made for. At most 1024 lanes and 256 groups a channel, a name of 1 to 128 characters, no lane twice. A lane whose device or channel is gone is kept. A layout that does not read refuses the file |
 | launch mapping | before version 9, in the launcher's `mappings`: `source`, `target` (`slot`, `scene` or `stop`), `track` (slot, stop) and `scene` (slot, scene; from 0 from version 8, from 1 before). Read into `controller_mappings` (`slot` → `clip.launch`, `scene` → `scene.launch`, `stop` → `track.stop`) and never written; a version 9 file's launcher `mappings` is not read |
+| modulations | in the project's `modulations` (from version 31), left out when empty: `source` (an LFO device id), `target` (the device id on the same channel), `slot` 1 to 8, `param` (the target's parameter id, plug-in ids in decimal), `min` and `max` 0 to 1, and `bipolar` (default true; `false` is written for unipolar mappings). `source` and `target` must be nonzero top-level devices on one channel, the source an LFO and the target a built-in, `.sd` or hosted plug-in; one mapping per source slot and target parameter, at most 1024 mappings. A malformed mapping refuses the file; see [LFO](lfo.md) |
 
 ## Audio paths
 

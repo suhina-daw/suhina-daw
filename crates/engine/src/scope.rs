@@ -89,6 +89,26 @@ impl Watch {
 struct Ring {
     written: AtomicUsize,
     samples: Box<[AtomicU32]>,
+    /// Serializes an owner reset on the UI thread against one block's append on a worker. Audio
+    /// appends only try this lock and drop the block's scope samples if it is busy; the UI waits
+    /// for the short fixed-size append to finish before resetting the new owner's ring.
+    writing: AtomicBool,
+}
+
+impl Ring {
+    fn try_lock(&self) -> bool {
+        self.writing.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok()
+    }
+
+    fn lock(&self) {
+        while !self.try_lock() {
+            std::hint::spin_loop();
+        }
+    }
+
+    fn unlock(&self) {
+        self.writing.store(false, Ordering::Release);
+    }
 }
 
 /// One block's watched rows, taken before its devices run.
@@ -132,6 +152,7 @@ impl ScopeMonitor {
             .map(|_| Ring {
                 written: AtomicUsize::new(0),
                 samples: (0..RING).map(|_| AtomicU32::new(0.0f32.to_bits())).collect(),
+                writing: AtomicBool::new(false),
             })
             .collect();
         Self { watches, rings, uses: AtomicU64::new(0) }
@@ -181,6 +202,10 @@ impl ScopeMonitor {
                 .map_or(0, |(row, _)| row)
         });
         let Some(watch) = self.watches.get(row) else { return (0, 0) };
+        let ring = self.rings.get(row);
+        if let Some(ring) = ring {
+            ring.lock();
+        }
         let sequence = watch.begin_write();
         watch.claimed.store(false, Ordering::Relaxed);
         watch.track.store(track.0, Ordering::Relaxed);
@@ -189,11 +214,14 @@ impl ScopeMonitor {
         let generation = watch.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         watch.frame.store(frame, Ordering::Relaxed);
         watch.use_seq.store(self.uses.fetch_add(1, Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
-        if let Some(ring) = self.rings.get(row) {
+        if let Some(ring) = ring {
             ring.written.store(0, Ordering::Release);
         }
         watch.claimed.store(true, Ordering::Relaxed);
         watch.end_write(sequence);
+        if let Some(ring) = ring {
+            ring.unlock();
+        }
         (row, generation)
     }
 
@@ -236,6 +264,13 @@ impl ScopeMonitor {
         if values.is_empty() || watch.generation.load(Ordering::Acquire) != generation {
             return;
         }
+        if !ring.try_lock() {
+            return;
+        }
+        if watch.generation.load(Ordering::Acquire) != generation {
+            ring.unlock();
+            return;
+        }
         let cursor = ring.written.load(Ordering::Relaxed);
         for (index, &value) in values.iter().enumerate() {
             let value = if value.is_finite() { value } else { 0.0 };
@@ -244,9 +279,7 @@ impl ScopeMonitor {
             }
         }
         ring.written.store(cursor.saturating_add(values.len()), Ordering::Release);
-        if watch.generation.load(Ordering::Acquire) != generation {
-            ring.written.store(0, Ordering::Release);
-        }
+        ring.unlock();
     }
 
     /// Pushes control-tick `values` for the watched device at `(track, device)` without needing

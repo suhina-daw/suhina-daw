@@ -4795,6 +4795,44 @@ fn escape_closes_an_open_dialog_before_cancelling_map_mode() {
     assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some(), "Map mode stays armed");
 }
 
+/// A dialog drawn later in the frame (a folder-drop prompt) owns Escape before Map mode is
+/// disarmed, just like the unfreeze dialog.
+#[test]
+fn escape_closes_folder_drop_dialog_before_cancelling_map_mode() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let bass = app.session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    app.run(&Action::new("device.add", json!({ "track": bass.0, "id": "lfo" })));
+    let (index, lfo_id) = {
+        let project = app.session().unwrap().project();
+        let channel = project.channel_of_track(bass).unwrap();
+        let (index, device) = channel
+            .devices
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, d)| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo"))
+            .expect("the added LFO");
+        (index, device.id)
+    };
+    app.select_tracks(vec![bass]);
+    app.detail_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &detail_view::DeviceAt::at(index), lfo_id, 1);
+    harness.state_mut().folder_drop = Some((vec![PathBuf::from("drop.wav")], PathBuf::from("/tmp/folder")));
+    harness.run();
+    assert!(harness.state().folder_drop.is_some(), "the folder-drop dialog is drawn");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().folder_drop.is_none(), "Escape closes the dialog");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some(), "Map mode stays armed");
+}
+
 /// With Map mode armed over an expanded panel, Escape cancels Map mode first and keeps the
 /// panel open; a second Escape then closes it.
 #[test]
