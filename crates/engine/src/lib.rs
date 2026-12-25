@@ -211,10 +211,15 @@ pub const MIXER_CROSSFADE: usize = usize::MAX - 4;
 /// parameter; the value is the parameter's. The playing graph takes it without a new graph (an
 /// EQ's Audition, which no project holds, reaches a grouped EQ this way).
 pub const MIXER_NESTED: usize = usize::MAX - 5;
+/// The device index of a parameter message to a plug-in device by its key
+/// ([`Controller::set_plugin_param`]): the parameter is the plug-in's own parameter id, which
+/// may be past the 16 bits a [`MIXER_NESTED`] message holds; the value is in the plug-in's range.
+/// The playing graph takes it without a new graph, at the top of a chain or inside a group.
+pub const MIXER_PLUGIN: usize = usize::MAX - 6;
 /// The device index of a parameter message that moves a drum kit pad's post-fader send
 /// ([`Controller::set_device_param`]): the parameter is [`pad_send_param`], the value the send's
 /// new linear level (0 to 1); the playing graph takes it without a new graph.
-pub const MIXER_PAD_SEND: usize = usize::MAX - 6;
+pub const MIXER_PAD_SEND: usize = usize::MAX - 7;
 
 /// The crossfader's equal-power gain for a track on `assign` at `value` (0 at A, 1 at B). An
 /// assign of off, or no assign, is heard at unity.
@@ -1064,8 +1069,9 @@ impl Renderer {
         Plugins { info, steps: std::mem::take(&mut self.plugin_steps), processors, carried: true }
     }
 
-    /// The delay latency compensation adds to everything, in frames: the most any track's
-    /// devices add.
+    /// How late everything comes out, in frames: the most any track's devices add, which latency
+    /// compensation brings every track to, and then what the main channel's devices add. A node
+    /// render ([`RenderOptions::source`]) stops below the main channel, so its devices add nothing.
     pub fn latency(&self) -> u32 {
         self.graph.latency
     }

@@ -524,7 +524,9 @@ fn zone(start: u32, end: u32, root: u32, extra: &str) -> String {
 fn sampler_from(xml: &str) -> (Option<SamplerImport>, Vec<String>) {
     let doc = roxmltree::Document::parse(xml).unwrap_or_else(|e| panic!("{e}"));
     let mut warnings = Vec::new();
-    let import = sampler(doc.root_element(), false, &mut |w| warnings.push(w));
+    let import = sampler(doc.root_element(), SamplerMoves { filter: false, lfo: false, lfo_heard: false }, &mut |w| {
+        warnings.push(w)
+    });
     (import, warnings)
 }
 
@@ -704,4 +706,44 @@ fn multiband_dynamics_holds_ratios_in_range() {
     let (_, params, _) = mapped("MultibandDynamics", &xml);
     assert_eq!(param(&params, "midAboveSlope"), 0.0);
     assert_eq!(param(&params, "midBelowSlope"), 0.0);
+}
+
+/// More than the interaction limit holds every automated target back without probing pairs.
+#[test]
+fn automated_parameters_above_the_limit_are_all_held_back() {
+    let parameters: String = (0..=MAX_INTERACTING_PARAMETERS)
+        .map(|index| format!(r#"<Parameter{index}><Manual Value="false"/></Parameter{index}>"#))
+        .collect();
+    let xml = format!("<OriginalSimpler>{parameters}</OriginalSimpler>");
+    let document = roxmltree::Document::parse(&xml).expect("valid test XML");
+    let device = document.root_element();
+    let automated: Vec<_> = device
+        .descendants()
+        .filter(|node| node.has_tag_name("Manual"))
+        .map(|manual| (manual, Stored::Flag(false)))
+        .collect();
+
+    let held_back = interacting(device, &automated);
+    assert_eq!(automated.len(), MAX_INTERACTING_PARAMETERS + 1);
+    assert_eq!(held_back.len(), automated.len());
+    assert!(automated.iter().all(|(manual, _)| held_back.contains(&manual.id())));
+}
+
+/// Exactly as many automated parameters as the limit do not trigger the safety cutoff.
+#[test]
+fn automated_parameters_at_the_limit_do_not_trigger_the_interaction_cutoff() {
+    let parameters: String = (0..MAX_INTERACTING_PARAMETERS)
+        .map(|index| format!(r#"<Parameter{index}><Manual Value="false"/></Parameter{index}>"#))
+        .collect();
+    let xml = format!("<OriginalSimpler>{parameters}</OriginalSimpler>");
+    let document = roxmltree::Document::parse(&xml).expect("valid test XML");
+    let device = document.root_element();
+    let automated: Vec<_> = device
+        .descendants()
+        .filter(|node| node.has_tag_name("Manual"))
+        .map(|manual| (manual, Stored::Flag(false)))
+        .collect();
+
+    assert_eq!(automated.len(), MAX_INTERACTING_PARAMETERS);
+    assert!(interacting(device, &automated).is_empty());
 }

@@ -30,16 +30,16 @@ rustfft = "6.4"  # MIT OR Apache-2.0, pure Rust; the EQ panel's analyser bands
 serde_json.workspace = true
 base64.workspace = true
 memory-stats.workspace = true
-egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }  # MIT OR Apache-2.0; 0.37 moved the fonts egui bundled in 0.36 (default and emoji ones) behind this feature, the theme keeps them behind ours
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }  # MIT OR Apache-2.0; 0.37 moved the fonts egui bundled in 0.36 (default and emoji ones) behind this feature, the theme keeps them behind ours
 # The logo, drawn from its SVG paths.
 suhina-brand.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] } # MIT OR Apache-2.0; bounded user background decoding (PNG, JPEG, WebP)
-resvg = { version = "0.50", default-features = false, features = ["text"] } # MPL-2.0; static SVG skins with the bundled fonts, no system fonts or external resources
+resvg = { version = "0.51", default-features = false, features = ["fontdb"] } # MPL-2.0; static SVG skins with the bundled fonts, no system fonts or external resources
 
 
 [dev-dependencies]
 suhina-test-support.workspace = true
-egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }  # MIT OR Apache-2.0
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }  # MIT OR Apache-2.0
 hound.workspace = true
 suhina-output.workspace = true  # tests that preview through a real audio device
 suhina-library.workspace = true

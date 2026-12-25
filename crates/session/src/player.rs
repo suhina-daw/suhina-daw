@@ -328,9 +328,25 @@ impl Player {
     /// Sets one parameter of a device on a track from the next audio block, without building a
     /// new graph (ADR 0005, amendment).
     pub fn set_device_param(&mut self, change: ParamEdit) -> Result<(), CommandError> {
+        if change.device == suhina_engine::MIXER_PLUGIN {
+            let id = u32::try_from(change.param).map_err(|_| "the parameter id is too large")?;
+            return self.set_plugin_param(change.track, change.key, id, change.value);
+        }
         self.controller
             .set_device_param(change.track, change.device, change.param, change.value)
             .map_err(CommandError::from)
+    }
+
+    /// Sets parameter `id` of the plug-in device `key` on `track`'s chain, inside a device group
+    /// too and whatever the id, from the next audio block, without building a new graph.
+    pub fn set_plugin_param(
+        &mut self,
+        track: suhina_model::TrackId,
+        key: u64,
+        id: u32,
+        value: f64,
+    ) -> Result<(), CommandError> {
+        self.controller.set_plugin_param(track, key, id, value).map_err(CommandError::from)
     }
 
     /// Puts a clip's gain envelope, the clip at `index` on arrangement lane `lane`, in place on

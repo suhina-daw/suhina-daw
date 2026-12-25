@@ -3,7 +3,7 @@ description: The plug-in host protocol - the control messages, the shared-memory
 read_when: plug-in protocol, protocol version, hello, load, unload, get_params, set_param, get_param_texts, param_texts, param_changed, open_editor, place_editor, latency_changed, ara_update, reconfigure, shared memory, region version, memfd, OpenFileMappingW, sweep, catalog format
 type: spec
 status: current
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 covers:
   - crates/plugins/src/protocol.rs
   - crates/ipc/**
@@ -58,7 +58,8 @@ separate from the request sequence. Sending a block or cancelling a host wait ad
 before ringing the doorbell. The waiter observes that counter before checking the request
 and stop flag, so a cancellation between checking and sleeping cannot be lost. Cancellation
 never changes a request or acknowledges a block. **ARA audio source**
-(`ipc::source`): 1. **Plug-in catalog** (`plugin-catalog.json`): 5 clears ambiguous ARA marks
+(`ipc::source`): 1. **Plug-in catalog** (`plugin-catalog.json`): 6 reads the `incompatible`
+VST3 entries of an older catalog again, for the Linux bundle folder; 5 clears ambiguous ARA marks
 from version 4 and has those VST3 files read again; 4 a VST3 plug-in says whether it supports
 ARA; 3 keeps when each file was last read; a catalog in format 2 is read as it is.
 

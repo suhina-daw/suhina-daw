@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use suhina_engine::{RenderInputs, RenderOptions};
 
 use serde_json::{Value, json};
@@ -25,6 +26,144 @@ const BLOCK_FRAMES: usize = 512;
 /// Both a range and the whole arrangement are capped at what the engine itself takes for one
 /// render, an hour of audio, checked before the first block against the render's own seconds.
 const MAX_RANGE_SECONDS: f64 = suhina_engine::MAX_RENDER_SECONDS;
+/// The error a cancelled export returns, and what a worker's cancellation says. The writer's
+/// cancelled error is the same text so the app can tell a real cancellation from other failures.
+pub const EXPORT_CANCELLED: &str = suhina_media::write::WRITE_CANCELLED;
+
+/// Where an export is between reading the plug-ins' state and putting the finished file in place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportStage {
+    /// Reading the running plug-ins' state, building the render, or checking the destination.
+    #[default]
+    Preparing,
+    /// Rendering the mix's frames.
+    Rendering,
+    /// Encoding and writing the rendered frames to the file.
+    Encoding,
+    /// The file is in place.
+    Finished,
+}
+
+impl ExportStage {
+    fn from_byte(value: u8) -> Self {
+        match value {
+            1 => Self::Rendering,
+            2 => Self::Encoding,
+            3 => Self::Finished,
+            _ => Self::Preparing,
+        }
+    }
+
+    fn byte(self) -> u8 {
+        match self {
+            Self::Preparing => 0,
+            Self::Rendering => 1,
+            Self::Encoding => 2,
+            Self::Finished => 3,
+        }
+    }
+}
+
+/// One reading of an export's progress, safe to draw while the worker runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExportProgressSnapshot {
+    /// What the export is doing.
+    pub stage: ExportStage,
+    /// Frames done of the stage's work (rendered, or encoded).
+    pub done: u64,
+    /// Frames the stage has to do; zero before the render knows its length.
+    pub total: u64,
+}
+
+impl ExportProgressSnapshot {
+    /// How far the stage is, from 0.0 to 1.0; a finished export is 1.0 and an unknown total is 0.
+    pub fn fraction(&self) -> f32 {
+        if self.stage == ExportStage::Finished {
+            return 1.0;
+        }
+        if self.total == 0 {
+            return 0.0;
+        }
+        (self.done as f64 / self.total as f64).clamp(0.0, 1.0) as f32
+    }
+
+    /// How far the stage is as a whole percent, from 0 to 100.
+    pub fn percent(&self) -> u32 {
+        (self.fraction() * 100.0).floor() as u32
+    }
+}
+
+/// Shared by an export's worker and the window: the worker records how far the render and the
+/// encode got, and the window reads snapshots and may ask the worker to cancel. Atomics only, so
+/// the worker never waits on the window and painting never waits on the worker.
+#[derive(Debug, Default)]
+pub struct ExportProgress {
+    stage: AtomicU8,
+    done: AtomicU64,
+    total: AtomicU64,
+    cancelled: AtomicBool,
+}
+
+impl ExportProgress {
+    /// The progress as it stands now, with the stage and counters from one state: a stage change
+    /// resets the counters, so a reader rereads them when the stage moved between loads.
+    pub fn snapshot(&self) -> ExportProgressSnapshot {
+        loop {
+            let stage = self.stage.load(Ordering::Acquire);
+            let done = self.done.load(Ordering::Relaxed);
+            let total = self.total.load(Ordering::Relaxed);
+            if self.stage.load(Ordering::Acquire) == stage {
+                return ExportProgressSnapshot { stage: ExportStage::from_byte(stage), done, total };
+            }
+        }
+    }
+
+    /// Asks the export to stop at its next block or frame; the staged file is removed and the
+    /// destination is left as it was.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    /// Whether [`ExportProgress::cancel`] was asked.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// The render knows its length: frames remaining are reported against `total`.
+    fn begin_rendering(&self, total: u64) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+        self.stage.store(ExportStage::Rendering.byte(), Ordering::Release);
+    }
+
+    /// `done` frames of the render have been processed.
+    fn rendered(&self, done: u64) {
+        let total = self.total.load(Ordering::Relaxed);
+        self.done.store(done.min(total), Ordering::Relaxed);
+    }
+
+    /// The render is done and the file's encode begins, over `total` frames.
+    fn begin_encoding(&self, total: u64) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+        self.stage.store(ExportStage::Encoding.byte(), Ordering::Release);
+    }
+
+    /// The writer has encoded `fraction` of the frames.
+    fn encoded(&self, fraction: f32) {
+        let fraction = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+        let total = self.total.load(Ordering::Relaxed);
+        let done = (f64::from(fraction) * total as f64).round() as u64;
+        self.done.store(done.min(total), Ordering::Relaxed);
+    }
+
+    /// The file is in place.
+    fn finish(&self) {
+        let total = self.total.load(Ordering::Relaxed);
+        self.done.store(total, Ordering::Relaxed);
+        self.stage.store(ExportStage::Finished.byte(), Ordering::Release);
+    }
+}
 
 /// Renders the project's arrangement — or the sum at the node `source` names — and writes it
 /// to the file `path` (or `output`, the same thing) says. Returns the summary scripts read:
@@ -61,6 +200,19 @@ pub struct ExportData {
 /// thread calls, so the app's window keeps living while the render runs. The command
 /// ([`export`]) and this are the same render; the errors are the command's texts.
 pub fn export_from(data: &ExportData, params: &Value) -> Result<Value, CommandError> {
+    export_from_with_progress(data, params, &ExportProgress::default())
+}
+
+/// [`export_from`] while recording how far the work got and hearing a cancellation request in
+/// `progress`; a cancelled export returns [`EXPORT_CANCELLED`] and leaves no file behind.
+pub fn export_from_with_progress(
+    data: &ExportData,
+    params: &Value,
+    progress: &ExportProgress,
+) -> Result<Value, CommandError> {
+    if progress.cancelled() {
+        return Err(EXPORT_CANCELLED.into());
+    }
     // Worker callers bypass Session::execute, but keep the command's parameter contract.
     let spec =
         crate::commands().iter().find(|spec| spec.id == "project.export").ok_or("export command is unavailable")?;
@@ -237,9 +389,20 @@ pub fn export_from(data: &ExportData, params: &Value) -> Result<Value, CommandEr
     // project's (an imported song's 277 ms of plug-in latency was silence at the start and missing
     // at the end).
     let latency = renderer.latency() as usize;
-    let mut out = vec![0.0f32; total.saturating_add(latency) * 2];
+    if progress.cancelled() {
+        return Err(EXPORT_CANCELLED.into());
+    }
+    let render_frames = total.saturating_add(latency);
+    let mut out = vec![0.0f32; render_frames * 2];
+    progress.begin_rendering(render_frames as u64);
+    let mut rendered = 0u64;
     for block in out.chunks_mut(BLOCK_FRAMES * 2) {
+        if progress.cancelled() {
+            return Err(EXPORT_CANCELLED.into());
+        }
         renderer.process(block);
+        rendered = rendered.saturating_add((block.len() / 2) as u64);
+        progress.rendered(rendered);
     }
 
     // The job's share of the render: the whole of it, or the samples from its start beat,
@@ -263,7 +426,14 @@ pub fn export_from(data: &ExportData, params: &Value) -> Result<Value, CommandEr
         peak = 10f32.powf(-0.3 / 20.0);
     }
 
-    write::write_audio_file(
+    if progress.cancelled() {
+        return Err(EXPORT_CANCELLED.into());
+    }
+    let encoding_frames = (written.len() / 2) as u64;
+    progress.begin_encoding(encoding_frames);
+    let mut on_written = |fraction: f32| progress.encoded(fraction);
+    let cancelled = || progress.cancelled();
+    write::write_audio_file_with_progress(
         &path,
         &written,
         &AudioFileSpec {
@@ -276,7 +446,10 @@ pub fn export_from(data: &ExportData, params: &Value) -> Result<Value, CommandEr
             title: data.title.clone(),
         },
         write::WriteMode::Export { overwrite },
+        &mut on_written,
+        &cancelled,
     )?;
+    progress.finish();
 
     // What the user should hear about: the plug-ins that did not start or take their state,
     // the returns a node render leaves out, and the files the clips name that cannot be found.

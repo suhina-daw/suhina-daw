@@ -256,6 +256,42 @@ fn a_parameter_is_mapped_by_one_macro_only() {
 }
 
 #[test]
+fn a_plugin_parameter_written_two_ways_is_one_parameter() {
+    // Parameter "7" and "07", from two macros: one plug-in parameter mapped twice, but two
+    // parameters of a `.sd` device, which compares its ids as text.
+    let mapped = |device: Device| {
+        let mut rack = group(vec![branch(vec![device])]);
+        if let Some(g) = rack.as_group_mut() {
+            for (m, param) in [(0, "7"), (1, "07")] {
+                g.macros[m].mappings.push(MacroMapping {
+                    device: MappedDevice::Nth(0),
+                    param: param.into(),
+                    min: 0.0,
+                    max: 1.0,
+                });
+            }
+        }
+        errors(vec![rack])
+    };
+    let mut plugin = builtin("utility");
+    plugin.kind = DeviceKind::Clap { id: "test:clap-delay".into() };
+    let twice = || vec![ValidationError::MappedTwice { channel: ChannelId(1), device: vec![0] }];
+    assert_eq!(mapped(plugin.clone()), twice());
+    for kind in [
+        DeviceKind::Au { id: "aufx/lpas/appl".into() },
+        DeviceKind::Au3 { id: "au3:aufx/lpas/appl".into() },
+        DeviceKind::Faust { path: "gain.dsp".into() },
+    ] {
+        let mut hosted = plugin.clone();
+        hosted.kind = kind;
+        assert_eq!(mapped(hosted), twice());
+    }
+    let mut sd = builtin("utility");
+    sd.kind = DeviceKind::Sd;
+    assert_eq!(mapped(sd), vec![]);
+}
+
+#[test]
 fn a_return_device_is_inner_and_its_mapping_follows_a_copy_and_removal() {
     let mut kit =
         Device::drum_kit("Kit", (0..MAX_DRUM_PADS).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect());

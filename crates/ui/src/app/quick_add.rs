@@ -73,24 +73,46 @@ pub(super) struct Filter {
 }
 
 impl Filter {
+    /// The kinds explicitly chosen that this palette can list: the device kinds in a
+    /// device-only palette, every kind otherwise.
+    fn kinds_on(&self, devices_only: bool) -> impl Iterator<Item = Kind> + '_ {
+        Kind::ALL
+            .into_iter()
+            .filter(move |k| !devices_only || *k != Kind::Samples)
+            .filter(move |k| self.kinds.contains(k))
+    }
+
+    /// The kinds to list: those chosen, or every kind this palette can list when none is chosen
+    /// (or a device-only palette would otherwise have only samples chosen).
+    fn kinds(&self, devices_only: bool) -> Vec<Kind> {
+        let chosen: Vec<Kind> = self.kinds_on(devices_only).collect();
+        if chosen.is_empty() {
+            Kind::ALL.into_iter().filter(|k| !devices_only || *k != Kind::Samples).collect()
+        } else {
+            chosen
+        }
+    }
+
     /// The categories to search, in the order their results are listed.
-    fn categories(&self) -> Vec<Category> {
-        if self.kinds.is_empty() {
+    fn categories(&self, devices_only: bool) -> Vec<Category> {
+        if !devices_only && self.kinds.is_empty() {
             return vec![Category::All];
         }
-        Kind::ALL.iter().filter(|k| self.kinds.contains(k)).flat_map(|k| k.categories().iter().copied()).collect()
+        self.kinds(devices_only).into_iter().flat_map(|k| k.categories().iter().copied()).collect()
     }
 
     /// Whether the format buttons show: with instruments or effects chosen.
-    pub(super) fn shows_formats(&self) -> bool {
-        self.kinds.iter().any(|k| k.has_plugins())
+    pub(super) fn shows_formats(&self, devices_only: bool) -> bool {
+        self.kinds_on(devices_only).any(|k| k.has_plugins())
     }
 
     /// Whether `found` passes the format buttons: a plug-in of a chosen format, or anything that
     /// is not a plug-in. While the format buttons are hidden, every format passes.
-    pub(super) fn keeps(&self, found: &Found) -> bool {
+    pub(super) fn keeps(&self, found: &Found, devices_only: bool) -> bool {
         match found.format {
-            Some(format) if self.shows_formats() && !self.formats.is_empty() => self.formats.contains(&format),
+            Some(format) if self.shows_formats(devices_only) && !self.formats.is_empty() => {
+                self.formats.contains(&format)
+            }
             _ => true,
         }
     }
@@ -112,11 +134,17 @@ pub(super) struct QuickAdd {
     text: String,
     /// The lit row.
     picked: usize,
+    /// The project the target track and its commands belong to; switching project closes the
+    /// palette instead of resolving the same track id in the project switched to.
+    project: ProjectId,
     /// The track a device goes on, and after which a new track goes; `None` for new tracks at
     /// the end.
     track: Option<TrackId>,
     /// Where a sample or MIDI file starts, in beats.
     beat: f64,
+    /// Only what adds a device (instruments, effects and presets) is listed: the palette the
+    /// chain's + opens.
+    devices_only: bool,
     /// What the search found, only what can be added here; it stays while the next search
     /// looks, so the list does not jump.
     found: Vec<Found>,
@@ -145,6 +173,17 @@ pub(super) fn offered(kind: &str, notes: Option<bool>) -> bool {
         // Projects, device graphs and Stems files are added from the browser.
         _ => false,
     }
+}
+
+/// Whether an item of `kind` adds a device (not a clip).
+fn adds_device(kind: &str) -> bool {
+    matches!(kind, "instrument" | "effect" | "midi_effect" | "preset")
+}
+
+/// What the search field's placeholder and screen-reader hint say: a device-only palette lists
+/// no samples.
+fn search_hint(devices_only: bool) -> &'static str {
+    if devices_only { "Search devices, plug-ins and presets" } else { "Search devices, plug-ins, samples and presets" }
 }
 
 /// What a row says an item is.
@@ -251,12 +290,26 @@ impl App {
         self.quick_add.as_ref().map(|p| (p.track, p.beat))
     }
 
+    /// Whether the open palette lists only what adds a device.
+    #[cfg(test)]
+    pub(super) fn quick_add_devices_only(&self) -> bool {
+        self.quick_add.as_ref().is_some_and(|p| p.devices_only)
+    }
+
     /// Opens the palette for the track worked on and the place: the beat under the pointer over
     /// the Arrangement, the play start marker elsewhere. The track worked on is the one copied
     /// devices are pasted on (`App::paste_track`): the clip's or slot's clicked last, so a clip
     /// shown in the piano roll takes what is added, else the selected header's (#1356).
     pub(super) fn open_quick_add(&mut self) {
-        let track = self.paste_track();
+        self.open_quick_add_for(None, false);
+    }
+
+    /// Opens the palette for `track` (or the track worked on when `None`) and the place. With
+    /// `devices_only` it lists only what adds a device (the chain's + opens it that way), not
+    /// samples or MIDI files.
+    pub(super) fn open_quick_add_for(&mut self, track: Option<TrackId>, devices_only: bool) {
+        let track = track.or_else(|| self.paste_track());
+        let Some(project_id) = self.projects.active() else { return };
         let Some(session) = self.session() else { return };
         let project = session.project();
         // Main takes effects as any track does (#1356's feedback): it plays no notes.
@@ -267,8 +320,10 @@ impl App {
             // What was typed before it was closed without adding (to select a track, say).
             text: self.quick_add_kept.clone(),
             picked: 0,
+            project: project_id,
             track,
             beat,
+            devices_only,
             found: Vec::new(),
             searched: None,
             job: None,
@@ -299,6 +354,7 @@ impl App {
             library.revision()
         };
         let Some(palette) = self.quick_add.as_mut() else { return };
+        let devices_only = palette.devices_only;
         let wanted = (palette.text.clone(), self.quick_add_filter.kinds.clone(), revision);
         if palette.searched.as_ref() != Some(&wanted) {
             palette.searched = Some(wanted);
@@ -307,7 +363,7 @@ impl App {
             }
             let text = palette.text.clone();
             let mut searches = Vec::new();
-            for category in self.quick_add_filter.categories() {
+            for category in self.quick_add_filter.categories(devices_only) {
                 match suhina_session::prepare_search(&mut self.projects, &text, category, None, &[], LIMIT) {
                     Ok(search) => searches.push(search),
                     Err(e) => self.status = Status::Error(e.message().to_owned()),
@@ -354,8 +410,12 @@ impl App {
     /// Lists what can be added to the palette's track, the lit row back at the top.
     fn quick_add_results(&mut self, found: Vec<Found>) {
         let notes = self.quick_add.as_ref().and_then(|p| self.quick_add_notes(p.track));
+        let devices_only = self.quick_add.as_ref().is_some_and(|p| p.devices_only);
         if let Some(palette) = self.quick_add.as_mut() {
-            palette.found = found.into_iter().filter(|f| offered(f.kind, notes)).collect();
+            palette.found = found
+                .into_iter()
+                .filter(|f| offered(f.kind, notes) && (!devices_only || adds_device(f.kind)))
+                .collect();
             palette.picked = 0;
         }
     }
@@ -369,6 +429,11 @@ impl App {
         }
         if self.session().is_none() {
             self.quick_add = None;
+            return;
+        }
+        let on_project = self.quick_add.as_ref().is_some_and(|p| self.projects.active() == Some(p.project));
+        if !on_project {
+            self.close_quick_add();
             return;
         }
         if take_key(ctx, Key::Escape) {
@@ -385,17 +450,23 @@ impl App {
                 Some(track) => format!("Track: {}", self.track_name(track)),
                 None => "New track".to_string(),
             };
-            let place = place_label(palette.beat, self.bar_beats());
-            if palette.track.is_none() {
-                format!("{target} · {place} · select a track for effects")
+            if palette.devices_only {
+                format!("{target} · Add a device")
             } else {
-                format!("{target} · {place}")
+                let place = place_label(palette.beat, self.bar_beats());
+                if palette.track.is_none() {
+                    format!("{target} · {place} · select a track for effects")
+                } else {
+                    format!("{target} · {place}")
+                }
             }
         };
         let mut filter = self.quick_add_filter.clone();
         let Some(palette) = self.quick_add.as_mut() else { return };
+        let devices_only = palette.devices_only;
         // Only what the format buttons keep; the lit row counts among those.
-        let listed: Vec<usize> = (0..palette.found.len()).filter(|&i| filter.keeps(&palette.found[i])).collect();
+        let listed: Vec<usize> =
+            (0..palette.found.len()).filter(|&i| filter.keeps(&palette.found[i], devices_only)).collect();
         let armed_gone = match palette.delete_confirm.as_deref() {
             Some(key) => !listed.iter().any(|&i| palette.found.get(i).is_some_and(|found| found.item.key() == key)),
             None => false,
@@ -425,9 +496,10 @@ impl App {
             ctx.memory_mut(|m| m.request_focus(field_id));
             palette.focus = false;
         }
+        let shows_formats = filter.shows_formats(devices_only);
+        let search_hint = search_hint(devices_only);
         let text = &mut palette.text;
         let formats = &mut filter.formats;
-        let shows_formats = filter.kinds.iter().any(|k| k.has_plugins());
         let hint = crate::kit::element::hint_ink();
         let heading = |ui: &mut Ui| {
             // "Searching…" sits at the header's right end, so nothing below it moves.
@@ -438,13 +510,9 @@ impl App {
                     ui.label(egui::RichText::new(note).color(hint).size(theme::TEXT_SMALL));
                 });
             });
-            let field = egui::TextEdit::singleline(text)
-                .id(field_id)
-                .hint_text("Search devices, plug-ins, samples and presets")
-                .desired_width(f32::INFINITY);
-            ui.add(field).widget_info(|| {
-                egui::WidgetInfo::text_edit(true, "", "Quick add", "Search devices, plug-ins, samples and presets")
-            });
+            let field =
+                egui::TextEdit::singleline(text).id(field_id).hint_text(search_hint).desired_width(f32::INFINITY);
+            ui.add(field).widget_info(|| egui::WidgetInfo::text_edit(true, "", "Quick add", search_hint));
             if shows_formats {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Formats").color(hint).size(theme::TEXT_SMALL));
@@ -461,6 +529,9 @@ impl App {
             ui.separator();
             ui.horizontal(|ui| {
                 for kind in Kind::ALL {
+                    if devices_only && kind == Kind::Samples {
+                        continue;
+                    }
                     if toggle_button(ui, kinds.contains(&kind), kind.title()) {
                         toggle(kinds, kind);
                     }

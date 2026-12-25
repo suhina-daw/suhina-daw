@@ -444,6 +444,12 @@ impl Liquid {
                     }
                     None => false,
                 },
+                // egui's own clear of a rectangle leaves transparent pixels, as the window's do:
+                // for an image that keeps the window's alpha only.
+                egui::epaint::Primitive::Clear(rect) => {
+                    *rect = rect.translate(offset);
+                    see_through
+                }
             });
         }
         // Registrations own GPU views as well as the source handles in `shared`. A new

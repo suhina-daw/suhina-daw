@@ -25,7 +25,7 @@ fn short_meter_raster_tracks_physical_extent_with_bounded_supersampling() {
             .set
             .iter()
             .filter(|(id, _)| **id != egui::TextureId::default())
-            .flat_map(|(_, deltas)| deltas.iter().map(|delta| delta.image.size()))
+            .flat_map(|(_, deltas)| deltas.iter().map(|delta| delta.image.resolution()))
             .collect();
         assert_eq!(sizes.len(), 1);
         assert!(sizes.iter().all(|size| size[0] * size[1] < 4096));

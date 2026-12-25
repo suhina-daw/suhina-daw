@@ -1172,6 +1172,14 @@ pub(crate) static ROWS: &[Entry] = &[
     row(
         Page::Appearance,
         "Window",
+        "View switch",
+        "Show Launcher and Arrangement as text or compact icons in the control bar",
+        &["view_switch"],
+        |cx, r| cx.choose(r, &[("Text", false), ("Icons", true)], |s| &mut s.view.view_icons),
+    ),
+    row(
+        Page::Appearance,
+        "Window",
         "Menu bar in window",
         "The menus show at the top of the window, and on macOS in the screen's menu bar too",
         &["menu_bar"],

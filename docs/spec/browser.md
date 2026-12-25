@@ -3,7 +3,7 @@ description: How the browser behaves: places, categories, search, the tree, prev
 read_when: browser, quick add, quick-add palette, Ctrl+P, add by name, library, samples, drag from the browser, drop files, preview, audition, search, folders, pinned, recent, color tags, tag folders, tag ids, collapsible sections, section order, track.add, clip.addFiles, library commands, preview.play, MIDI file import, .mid, presets, .syx, .sd, new track, empty area
 type: spec
 status: draft
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 covers:
   - crates/library/**
   - crates/media/src/midi.rs
@@ -482,6 +482,11 @@ where things go, `Track: Audio 1 · Bar 17`, or `New track · Bar 17` with no tr
 The target track is the one worked on, the same one copied devices are pasted on: the track of the clip
 or slot clicked last (so the clip shown in the piano roll takes what is added), else the
 selected track header's.
+
+The **+** after a device chain opens the palette for that chain's track with devices only: its
+header reads `Track: Audio 1 · Add a device`, its row lists built-in and plug-in instruments and
+effects, and presets (never samples or MIDI files), and its kind buttons leave Samples out. The
+choice goes on that track's chain as any device added from the palette does.
 
 - **The list:** the built-in instruments, effects and MIDI effects, the installed plug-ins, the
   samples and MIDI files in the browser's folders, and presets, best matches first, at most 200

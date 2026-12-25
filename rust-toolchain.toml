@@ -1,0 +1,8 @@
+# The Rust this repository is built and checked with, on every machine and in CI
+# (.github/actions/rust reads it here). A new Rust brings new clippy lints, which fail CI in every
+# open pull request at once, so the version changes only in a pull request that also fixes what the
+# new one complains about (CONTRIBUTING.md › Dependencies).
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
