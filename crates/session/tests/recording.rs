@@ -656,6 +656,47 @@ fn sampler_recording_replaces_source_without_creating_a_clip() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A Sampler in a device group with one of the parameters a sample load writes mapped to a
+/// macro: the recording is refused before it starts, so no take records audio it cannot keep. A
+/// mapping made while the take runs still refuses the load at its end, and the notice names the
+/// kept file.
+#[test]
+fn a_sampler_with_a_mapped_load_parameter_refuses_to_start_a_recording() {
+    let dir = std::env::temp_dir().join(format!("suhina-sampler-recording-mapped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = project();
+    p.tracks[0].audio_input.channels = InputChannels::Mono(1);
+    let mut rig = rig(p);
+    rig.session.save(&dir.join("song.suhina"), false).unwrap();
+    rig.run("device.add", json!({"track":1,"id":"sampler"})).unwrap();
+    rig.run("device.group", json!({"track":1,"device":0})).unwrap();
+    let id = suhina_model::device_at(&rig.session.project().channels[0].devices, &[0, 0, 0]).unwrap().id;
+    let map = json!({"track":1,"device":0,"macro":1,"target":"0/0","param":"warp_beats","min":0.5,"max":0.5});
+    rig.run("macro.map", map.clone()).unwrap();
+    rig.run("track.setArm", json!({"track":1,"armed":true})).unwrap();
+    rig.run("transport.play", json!({})).unwrap();
+    rig.render_to(BEAT, 0.25);
+    let refused = rig.run("device.recordSample", json!({"track":1,"device":"0/0/0","on":true})).unwrap_err();
+    assert!(refused.contains("warp_beats") && refused.contains("macro 1"), "{refused}");
+    assert!(!rig.session.recording_sampler(TrackId(1), id), "no take started");
+    let state = rig.run("record.state", json!({})).unwrap();
+    assert!(state["takes"].as_array().is_none_or(Vec::is_empty), "{state}");
+    // Mapped while the take runs: the load at its end is refused, and the notice names the file.
+    let unmap = json!({"track":1,"device":0,"macro":1,"target":"0/0","param":"warp_beats"});
+    rig.run("macro.unmap", unmap).unwrap();
+    rig.run("device.recordSample", json!({"track":1,"device":"0/0/0","on":true})).unwrap();
+    rig.render_to(BEAT * 3, 0.25);
+    rig.run("macro.map", map).unwrap();
+    rig.run("device.recordSample", json!({"track":1,"device":"0/0/0","on":false})).unwrap();
+    rig.render_to(BEAT * 3 + BLOCK * 4, 0.25);
+    let notices = rig.settle();
+    let kept = notices.iter().find(|n| n.contains("the recording is kept at")).expect("a notice naming the file");
+    let file = kept.rsplit("the recording is kept at ").next().unwrap();
+    assert!(std::path::Path::new(file).is_file(), "{kept}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn lane_clips(session: &Session, track: u32) -> Vec<Clip> {
     let p = session.project();
     p.arrangement.lanes.iter().find(|l| l.track == Some(TrackId(track))).map(|l| l.clips.clone()).unwrap_or_default()

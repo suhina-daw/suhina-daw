@@ -125,6 +125,55 @@ fn a_midi_effect_shows_before_the_instrument_in_the_chain() {
     assert!(x("FM Synth").is_finite(), "the instrument is shown");
 }
 
+/// The + after a chain's last device is a button: it opens quick add for that track, listing
+/// only devices (instruments, effects and presets, not samples), and adds what is chosen to the
+/// chain in its place.
+#[test]
+fn the_chain_plus_opens_device_only_quick_add_for_its_track() {
+    let mut harness = window();
+    harness.get_by_label("Track Drums").click();
+    harness.run();
+    assert!(shows_device(&harness, "Utility"));
+    harness.get_by_label("Add a device to Drums").click();
+    harness.run();
+    assert!(harness.state().quick_add_open(), "the + opens quick add");
+    assert_eq!(harness.state().quick_add_target().and_then(|(track, _)| track), Some(TrackId(1)));
+    assert!(harness.query_by_label("Track: Drums · Add a device").is_some(), "the header names the track");
+    for kind in ["Instruments", "Effects", "Presets"] {
+        assert!(harness.query_by_label(&format!("Quick add: {kind}")).is_some(), "{kind} is offered");
+    }
+    assert!(harness.query_by_label("Quick add: Samples").is_none(), "samples are not devices");
+    let chain = |harness: &Harness<'static, App>| -> Vec<String> {
+        project_now(harness).channels[0].devices.iter().map(|d| d.name.clone()).collect()
+    };
+    // An effect goes last on the chain.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.input_mut().events.push(egui::Event::Text("reverb".into()));
+    harness.run();
+    assert!(harness.query_by_label("Add Reverb").is_some());
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(!harness.state().quick_add_open(), "Enter adds and closes");
+    assert_eq!(chain(&harness), ["Utility", "Reverb"]);
+    // One undo takes the added effect back out, and the + is back for another device.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(chain(&harness), ["Utility"]);
+    harness.get_by_label("Add a device to Drums").click();
+    harness.run();
+    assert_eq!(harness.state().quick_add_target().and_then(|(track, _)| track), Some(TrackId(1)));
+    // An instrument goes before the effects.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.input_mut().events.push(egui::Event::Text("fm synth".into()));
+    harness.run();
+    assert!(harness.query_by_label("Add FM Synth").is_some());
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(chain(&harness), ["FM Synth", "Utility"]);
+}
+
 #[test]
 fn the_switch_goes_from_the_clip_to_its_tracks_devices_and_back() {
     let mut harness = arrangement();

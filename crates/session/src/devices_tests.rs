@@ -426,3 +426,279 @@ fn a_failed_source_save_leaves_the_old_text() {
     assert_eq!(std::fs::read_to_string(&source).unwrap(), old, "the old source is kept");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// [`project`] with its plug-in inside a device group, parameter 0 mapped by the group's macro 1
+/// and held at 0.25 by it.
+fn mapped_project() -> Project {
+    use suhina_model::{Branch, DeviceGroup, MacroMapping, MappedDevice};
+    let mut project = project();
+    let mut plugin = project.channels[0].devices.remove(0);
+    plugin.params.push(DeviceParam::new("0", 0.25));
+    plugin.params.push(DeviceParam::new("1", 0.25));
+    let mut group = DeviceGroup::with_branches(vec![Branch { devices: vec![plugin], ..Branch::new("A") }]);
+    group.macros[0].mappings.push(MacroMapping { device: MappedDevice::Nth(0), param: "0".into(), min: 0.0, max: 1.0 });
+    project.channels[0].devices.push(Device::group("Rack", group));
+    project
+}
+
+#[test]
+fn an_editor_move_of_a_mapped_parameter_keeps_the_macro_s_value() {
+    let mut project = mapped_project();
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let stored = |project: &Project, id: &str| {
+        suhina_model::device_at(&project.channels[0].devices, &[0, 0, 0])
+            .and_then(|d| d.params.iter().rev().find(|p| p.id == id).map(|p| p.value))
+    };
+    // The mapped parameter keeps the macro's value; the free one takes the move.
+    assert_eq!(take_in_param_edits(&mut project, &[(key, 0, 0.9), (key, 1, 0.9)], None, &[]), (true, false));
+    assert_eq!(stored(&project, "0"), Some(0.25));
+    assert_eq!(stored(&project, "1"), Some(0.9));
+    // The plug-in gets the macro's value back, once: a value it reports again right after is
+    // its own, not sent back every frame.
+    let restores = macro_restores(&project, &[(key, 0, 0.9), (key, 1, 0.9)], &[], &[]);
+    assert_eq!(restores.len(), 1, "only the mapped parameter");
+    assert_eq!((restores[0].key, restores[0].id, restores[0].reported, restores[0].stored), (key, 0, 0.9, 0.25));
+    assert!(restores[0].send);
+    assert_eq!(restores[0].track, TrackId(1));
+    // The same value reported on every later poll is not sent again while it lasts: the record
+    // stays, so the third poll does not send it either.
+    let mut restored = vec![(key, 0, 0.9, 0.25)];
+    for _ in 0..2 {
+        let again = macro_restores(&project, &[(key, 0, 0.9)], &[], &restored);
+        assert_eq!(again.iter().map(|r| r.send).collect::<Vec<_>>(), vec![false]);
+        restored = again.iter().map(|r| (r.key, r.id, r.reported, r.stored)).collect();
+    }
+    // A moved macro, or another reported value, is sent back again.
+    assert!(macro_restores(&project, &[(key, 0, 0.9)], &[], &[(key, 0, 0.9, 0.5)])[0].send);
+    assert!(macro_restores(&project, &[(key, 0, 0.8)], &[], &restored)[0].send);
+    // The macro's own value echoed back is not a move.
+    assert!(macro_restores(&project, &[(key, 0, 0.25)], &[], &[]).is_empty());
+    // A stepped knob's stored value is already rounded to its step: a reported neighbour step
+    // is a move and goes back, while the stored value with floating-point noise is not.
+    let mut stepped = mapped_project();
+    if let Some(plugin) = suhina_model::device_at_mut(&mut stepped.channels[0].devices, &[0, 0, 0]) {
+        plugin.params.iter_mut().find(|p| p.id == "0").unwrap().value = 0.3;
+    }
+    let step = [(key, 0, Echo::Step(0.1))];
+    let moved = macro_restores(&stepped, &[(key, 0, 0.2)], &step, &[]);
+    assert_eq!(moved.len(), 1, "a neighbouring step is a move");
+    assert!(moved[0].send);
+    assert!(macro_restores(&stepped, &[(key, 0, 0.3 + 1e-9)], &step, &[]).is_empty());
+}
+
+/// What a plug-in device's processor was handed as parameter events, for the tests that check
+/// what reaches a running plug-in.
+struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<(u32, f64)>>>);
+
+impl suhina_engine::PluginProcessor for Recorder {
+    fn process(
+        &mut self,
+        _buffer: &mut [f32],
+        _events: &[(usize, suhina_engine::DeviceEvent)],
+        _timeout: std::time::Duration,
+    ) -> bool {
+        true
+    }
+
+    fn automate(&mut self, params: &[suhina_engine::ParamEvent]) {
+        if let Ok(mut seen) = self.0.lock() {
+            seen.extend(params.iter().map(|e| (e.id, e.value)));
+        }
+    }
+}
+
+#[test]
+fn a_mapped_plugin_parameter_past_16_bits_reaches_the_running_plug_in() {
+    let mut project = mapped_project();
+    if let Some(group) = project.channels[0].devices[0].as_group_mut() {
+        group.macros[0].mappings[0].param = "70000".into();
+    }
+    if let Some(plugin) = suhina_model::device_at_mut(&mut project.channels[0].devices, &[0, 0, 0]) {
+        plugin.params.push(DeviceParam::new("70000", 0.25));
+    }
+    let mut session = Session::new(project);
+    let project = session.project().clone();
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut plugins = suhina_engine::Plugins::new();
+    plugins.insert(
+        key,
+        suhina_engine::PluginSlotInfo { instrument: true, note_instances: false, latency: 0 },
+        Box::new(Recorder(std::sync::Arc::clone(&seen))),
+    );
+    let mut renderer = suhina_engine::Renderer::build(
+        &project,
+        suhina_engine::RenderInputs::new(crate::devices()).with_plugins(plugins),
+        48_000,
+        suhina_engine::RenderOptions::STOPPED,
+    )
+    .unwrap();
+    session.attach_player(crate::Player::new(renderer.controller(), None));
+    let mut out = vec![0.0f32; 256 * 2];
+    // The running plug-in has taken the project's values.
+    renderer.process(&mut out);
+    assert!(seen.lock().unwrap().contains(&(70_000, 0.25)));
+    seen.lock().unwrap().clear();
+
+    // Moved in its editor, the mapped parameter gets the macro's value back, inside the group
+    // and past 16 bits, with no new graph.
+    send_macro_restores(&mut session, &[(key, 70_000, 0.9)], &[]);
+    renderer.process(&mut out);
+    assert_eq!(*seen.lock().unwrap(), vec![(70_000, 0.25)]);
+    assert_eq!(session.macro_restored, vec![(key, 70_000, 0.9, 0.25)]);
+    // The same report again is the plug-in's own value: not sent every frame.
+    seen.lock().unwrap().clear();
+    send_macro_restores(&mut session, &[(key, 70_000, 0.9)], &[]);
+    renderer.process(&mut out);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// A macro dragging a grouped plug-in's parameter past 16 bits (`70000`, more than a
+/// `MIXER_NESTED` message holds) plays from the next block by the plug-in's key (`MIXER_PLUGIN`),
+/// with no new graph on any frame of the drag.
+#[test]
+fn a_macro_drag_of_a_grouped_plugin_parameter_past_16_bits_needs_no_new_graph() {
+    let mut project = mapped_project();
+    if let Some(group) = project.channels[0].devices[0].as_group_mut() {
+        group.macros[0].mappings[0].param = "70000".into();
+    }
+    if let Some(plugin) = suhina_model::device_at_mut(&mut project.channels[0].devices, &[0, 0, 0]) {
+        plugin.params.push(DeviceParam::new("70000", 0.25));
+    }
+    let mut session = Session::new(project);
+    let project = session.project().clone();
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    session.plugins.set_ranges_for_test(key, vec![(70_000, 0.0, 1.0)]);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut plugins = suhina_engine::Plugins::new();
+    plugins.insert(
+        key,
+        suhina_engine::PluginSlotInfo { instrument: true, note_instances: false, latency: 0 },
+        Box::new(Recorder(std::sync::Arc::clone(&seen))),
+    );
+    let mut renderer = suhina_engine::Renderer::build(
+        &project,
+        suhina_engine::RenderInputs::new(crate::devices()).with_plugins(plugins),
+        48_000,
+        suhina_engine::RenderOptions::STOPPED,
+    )
+    .unwrap();
+    session.attach_player(crate::Player::new(renderer.controller(), None));
+    let mut out = vec![0.0f32; 256 * 2];
+    renderer.process(&mut out);
+    seen.lock().unwrap().clear();
+    for (frame, value) in [0.25, 0.5, 0.75].into_iter().enumerate() {
+        // What a frame of the drag sends: a keyed message, not `None` (a new graph).
+        let call = json!({ "track": 1, "device": 0 });
+        let messages = crate::macros::apply(&mut session, &call, &[0], 1, value).unwrap();
+        let messages = messages.unwrap_or_else(|| panic!("frame {frame} of the drag needs a new graph"));
+        let stored = suhina_model::device_at(&session.project().channels[0].devices, &[0, 0, 0])
+            .unwrap()
+            .params
+            .iter()
+            .find(|p| p.id == "70000")
+            .unwrap()
+            .value;
+        assert_eq!(
+            messages.iter().map(|m| (m.device, m.param, m.key)).collect::<Vec<_>>(),
+            [(suhina_engine::MIXER_PLUGIN, 70_000, key)],
+            "frame {frame}"
+        );
+        let player = session.sync.player.as_mut().unwrap();
+        for message in messages {
+            player.set_device_param(message).unwrap();
+        }
+        renderer.process(&mut out);
+        let got = seen.lock().unwrap().iter().rev().find(|(id, _)| *id == 70_000).copied();
+        assert_eq!(got, Some((70_000, stored)), "frame {frame}: the running plug-in has the macro's value");
+    }
+}
+
+#[test]
+fn a_poll_of_another_parameter_keeps_the_record_of_a_move_sent_back() {
+    let project = mapped_project();
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let first = [(key, 0, 0.9)];
+    let restores = macro_restores(&project, &first, &[], &[]);
+    let restored = kept_restores(&project, &[], &first, &restores);
+    assert_eq!(restored, vec![(key, 0, 0.9, 0.25)]);
+    // A poll holding only the free parameter's move keeps the mapped one's record.
+    let other = [(key, 1, 0.5)];
+    let none = macro_restores(&project, &other, &[], &restored);
+    assert!(none.is_empty());
+    let restored = kept_restores(&project, &restored, &other, &none);
+    assert_eq!(restored, vec![(key, 0, 0.9, 0.25)]);
+    // So the same report after it is still not sent again.
+    let again = macro_restores(&project, &first, &[], &restored);
+    assert_eq!(again.iter().map(|r| r.send).collect::<Vec<_>>(), vec![false]);
+    // A record of a parameter no longer mapped goes.
+    let mut unmapped = project.clone();
+    if let Some(group) = unmapped.channels[0].devices[0].as_group_mut() {
+        group.macros[0].mappings.clear();
+    }
+    assert!(kept_restores(&unmapped, &restored, &other, &[]).is_empty());
+}
+
+#[test]
+fn unmapping_or_undoing_ends_the_record_of_moves_sent_back() {
+    let mut session = Session::new(mapped_project());
+    let key = suhina_engine::plugin_devices(session.project())[0].key;
+    session.macro_restored = vec![(key, 0, 0.9, 0.25)];
+    let unmap = json!({ "track": 1, "device": 0, "macro": 1, "target": "0/0", "param": "0" });
+    session.execute("macro.unmap", &unmap).unwrap();
+    assert!(session.macro_restored.is_empty());
+    // Mapped again by the undo, the parameter is sent back on the same report as before.
+    session.macro_restored = vec![(key, 0, 0.9, 0.25)];
+    session.execute("edit.undo", &json!({})).unwrap();
+    assert!(session.macro_restored.is_empty());
+    assert!(macro_restores(session.project(), &[(key, 0, 0.9)], &[], &session.macro_restored)[0].send);
+}
+
+/// A macro that moves a grouped sampler's beats while its source tempo is mapped, on the same
+/// macro and on another one: the running sampler clears its tempo itself when its beats change,
+/// so the messages a playing engine gets end with the mapped tempo's own value. A real sampler,
+/// built from the project before the edit (every value in order, as the engine builds it), takes
+/// the messages in order and ends with the project's values.
+#[test]
+fn a_macro_on_a_samplers_beats_keeps_the_running_samplers_mapped_tempo() {
+    let info = suhina_device_registry::info("sampler").unwrap();
+    let (beats, bpm) = (info.param_index("warp_beats").unwrap(), info.param_index("source_bpm").unwrap());
+    for (beats_macro, name) in [(1, "the same macro"), (2, "another macro")] {
+        let mut project = project();
+        project.channels[0].devices.clear();
+        let mut session = Session::new(project);
+        session.execute("device.add", &json!({ "track": "Synth", "id": "sampler" })).unwrap();
+        session.execute("device.group", &json!({ "track": "Synth", "device": 0 })).unwrap();
+        let map = |session: &mut Session, number: usize, param: &str, min: f64, max: f64| {
+            let call = json!({ "track": "Synth", "device": 0, "macro": number, "target": "0/0", "param": param, "min": min, "max": max });
+            session.execute("macro.map", &call).unwrap();
+        };
+        map(&mut session, 1, "source_bpm", 0.5, 0.5);
+        map(&mut session, beats_macro, "warp_beats", 0.0, 1.0);
+        // The sampler as a playing engine runs it now.
+        let stored = |session: &Session| {
+            suhina_model::device_at(&session.project.channels[0].devices, &[0, 0, 0]).unwrap().params.clone()
+        };
+        let mut running = suhina_device_registry::factory().create("sampler", 48_000.0, None).unwrap();
+        let set_all = |device: &mut Box<dyn suhina_device_api::Device>, params: &[DeviceParam]| {
+            for (index, spec) in info.params.iter().enumerate() {
+                let value = params.iter().rev().find(|p| p.id == spec.id).map_or(spec.default, |p| p.value);
+                device.set_param(index, value);
+            }
+        };
+        set_all(&mut running, &stored(&session));
+        session.sync.param_edits.clear();
+        let call = json!({ "track": "Synth", "device": 0, "param": format!("macro.{beats_macro}"), "value": 1.0 });
+        set_param(&mut session, &call).unwrap();
+        let sent = session.sync.param_edits.clone();
+        assert!(!sent.is_empty(), "{name}: the edit is live");
+        for edit in sent.iter().filter(|e| e.device == suhina_engine::MIXER_NESTED) {
+            running.set_param(edit.param & 0xFFFF, edit.value);
+        }
+        let mut expected = suhina_device_registry::factory().create("sampler", 48_000.0, None).unwrap();
+        set_all(&mut expected, &stored(&session));
+        assert_ne!(expected.param(bpm), Some(0.0), "{name}: the mapped tempo has a value");
+        assert_eq!(running.param(beats), expected.param(beats), "{name}: the beats moved");
+        assert_eq!(running.param(bpm), expected.param(bpm), "{name}: the running sampler keeps its mapped tempo");
+    }
+}

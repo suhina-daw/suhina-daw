@@ -545,9 +545,14 @@ time or a chance is planned, as for every value field.
 ## Detail area: device chain
 
 Devices left to right in chain order. Each device has a header (on/off switch, name, fold,
-options) and its controls. Instruments come first on MIDI tracks; effects follow. An empty
-area at the end accepts dropped devices. Plug-ins show their name and an option to open their
-own window. Suhina shows where the plug-in stands (loading, running, missing, crashed) and a
+options) and its controls. Instruments come first on MIDI tracks; effects follow. After the last
+panel, a narrow **+** slot scrolls with the chain at the panels' height: a click opens quick add
+for that track with devices only (instruments, effects, MIDI effects and presets, no samples or
+MIDI files: [browser](browser.md) › Quick add), and a drop on it or anywhere in the empty area
+at the end adds the device to the chain in its usual place: audio effects at the end, instruments
+and MIDI effects among their roles. An empty chain keeps its hint and accepts drops.
+Plug-ins show their name and an option to open their own window. Suhina shows where the plug-in
+stands (loading, running, missing, crashed) and a
 button that opens or closes its editor, or restarts it after a crash, and a **Configure** button
 that opens its parameter manager: which parameters its panel shows, and whether each continuous
 one is a slider or a knob ([components](../design/components.md) › Device panel). With the setting Plug-ins › Editors ›

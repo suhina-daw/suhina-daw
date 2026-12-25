@@ -75,15 +75,15 @@ fn the_format_buttons_keep_plugins_of_the_chosen_formats_while_they_show() {
     let clap = plugin("Diva", "instrument", PluginFormat::Clap);
     let builtin = Found { format: None, plugin: false, ..plugin("EQ", "effect", PluginFormat::Vst3) };
     let mut filter = Filter { kinds: Vec::new(), formats: vec![PluginFormat::Clap] };
-    assert!(filter.keeps(&vst2), "no instruments or effects chosen: the format buttons are hidden and keep all");
+    assert!(filter.keeps(&vst2, false), "no instruments or effects chosen: the format buttons are hidden and keep all");
     filter.kinds = vec![Kind::Instruments];
-    assert!(filter.shows_formats());
-    assert!(!filter.keeps(&vst2) && filter.keeps(&clap), "only CLAP");
-    assert!(filter.keeps(&builtin), "a built-in device has no format and stays");
+    assert!(filter.shows_formats(false));
+    assert!(!filter.keeps(&vst2, false) && filter.keeps(&clap, false), "only CLAP");
+    assert!(filter.keeps(&builtin, false), "a built-in device has no format and stays");
     filter.formats.clear();
-    assert!(filter.keeps(&vst2), "no format chosen: every format");
+    assert!(filter.keeps(&vst2, false), "no format chosen: every format");
     filter.kinds = vec![Kind::Samples];
-    assert!(!filter.shows_formats());
+    assert!(!filter.shows_formats(false));
 }
 
 /// A library refresh that lands after the quick-add search ran must run it again, so a
@@ -107,12 +107,15 @@ fn a_library_refresh_runs_the_quick_add_search_again() {
     let mut app = blank_app();
     app.set_file_library(library);
     app.set_library_base(dir.clone());
+    let project = app.projects.active().unwrap();
     app.quick_add_filter = Filter { kinds: vec![Kind::Presets], formats: Vec::new() };
     app.quick_add = Some(QuickAdd {
         text: "squeeze".into(),
         picked: 0,
+        project,
         track: None,
         beat: 0.0,
+        devices_only: false,
         found: Vec::new(),
         searched: None,
         job: None,
@@ -136,14 +139,108 @@ fn a_library_refresh_runs_the_quick_add_search_again() {
 
 #[test]
 fn the_kind_buttons_choose_what_is_searched() {
-    assert_eq!(Filter::default().categories(), [Category::All], "nothing chosen: everything");
+    assert_eq!(Filter::default().categories(false), [Category::All], "nothing chosen: everything");
     let filter = Filter { kinds: vec![Kind::Presets, Kind::Samples], formats: Vec::new() };
-    assert_eq!(filter.categories(), [Category::Samples, Category::Midi, Category::Presets], "in the buttons' order");
+    assert_eq!(
+        filter.categories(false),
+        [Category::Samples, Category::Midi, Category::Presets],
+        "in the buttons' order"
+    );
     let mut kinds = vec![Kind::Effects];
     toggle(&mut kinds, Kind::Effects);
     toggle(&mut kinds, Kind::Instruments);
     assert_eq!(kinds, [Kind::Instruments]);
     assert!(offered("preset", Some(false)), "a preset says itself whether the track can take it");
+}
+
+#[test]
+fn a_device_only_palette_lists_devices_and_presets_but_not_samples() {
+    let devices = [Category::Instruments, Category::Effects, Category::Presets];
+    assert_eq!(Filter::default().categories(true), devices, "no samples or MIDI files");
+    let samples = Filter { kinds: vec![Kind::Samples], formats: Vec::new() };
+    assert_eq!(samples.categories(true), devices, "only samples chosen: every device still listed");
+    let both = Filter { kinds: vec![Kind::Instruments, Kind::Samples], formats: Vec::new() };
+    assert_eq!(both.categories(true), [Category::Instruments], "only the chosen device kind");
+    for kind in ["instrument", "effect", "midi_effect", "preset"] {
+        assert!(adds_device(kind), "{kind} adds a device");
+    }
+    for kind in ["sample", "midi", "project", ""] {
+        assert!(!adds_device(kind), "{kind} does not add a device");
+    }
+    assert!(Filter { kinds: vec![Kind::Instruments], formats: Vec::new() }.shows_formats(true));
+    assert!(!Filter { kinds: vec![Kind::Presets], formats: Vec::new() }.shows_formats(true));
+}
+
+#[test]
+fn the_search_hint_names_only_what_the_palette_lists() {
+    assert_eq!(search_hint(false), "Search devices, plug-ins, samples and presets");
+    assert_eq!(search_hint(true), "Search devices, plug-ins and presets", "a device-only palette lists no samples");
+}
+
+#[test]
+fn a_device_only_palette_drops_samples_from_the_results() {
+    let mut app = blank_app();
+    let project = app.projects.active().unwrap();
+    app.quick_add = Some(QuickAdd {
+        text: String::new(),
+        picked: 0,
+        project,
+        track: Some(TrackId(1)),
+        beat: 0.0,
+        devices_only: true,
+        found: Vec::new(),
+        searched: None,
+        job: None,
+        focus: false,
+        delete_confirm: None,
+    });
+    let found = |name: &str, kind: &'static str| Found {
+        item: Item::Device("fm-synth".into()),
+        name: name.into(),
+        kind,
+        detail: None,
+        plugin: false,
+        format: None,
+        folder: None,
+    };
+    app.quick_add_results(vec![
+        found("Kick", "sample"),
+        found("Beat", "midi"),
+        found("FM Synth", "instrument"),
+        found("Home Squeeze", "preset"),
+        found("EQ", "effect"),
+    ]);
+    let names: Vec<String> = app.quick_add.as_ref().unwrap().found.iter().map(|f| f.name.clone()).collect();
+    assert_eq!(names, ["FM Synth", "Home Squeeze", "EQ"], "only what adds a device");
+}
+
+#[test]
+fn switching_projects_closes_quick_add_instead_of_retargeting_it() {
+    let mut app = App::new();
+    let first = app.open_project(Session::new(suhina_session::blank_project()), &[], OpenAs::NewTab).unwrap();
+    app.shown = View::Arrangement;
+    app.arrangement.selected_tracks = vec![TrackId(1)];
+    app.arrangement.track_focus = true;
+    app.do_action("view.quickAdd", &mut Vec::new());
+    assert!(app.quick_add_open());
+    assert_eq!(app.quick_add.as_ref().unwrap().project, first);
+
+    let second = app.open_project(Session::new(suhina_session::blank_project()), &[], OpenAs::NewTab).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(app.projects.active(), Some(second), "the new project is active");
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| app.quick_add_ui(ui.ctx()));
+    output.textures_delta.clear();
+
+    assert!(!app.quick_add_open(), "the palette closes when its project is no longer active");
+    for id in [first, second] {
+        let session = app.projects.get(id).unwrap();
+        assert!(
+            session.project().channels.iter().all(|c| c.devices.is_empty()),
+            "nothing was added to project {}",
+            id.0
+        );
+    }
 }
 
 /// The tracks' names and devices, to compare two ways of adding.

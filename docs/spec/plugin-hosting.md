@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
 type: spec
 status: current
-last_verified: 2026-12-22
+last_verified: 2026-12-24
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -428,7 +428,9 @@ state; the host makes the messages and attribute lists they send each other,
 some plug-ins crash as soon as they are connected and others when given a state), `setProcessing` and `process` on the audio thread, the link on the main buses (by the rule above) and
 silent buffers for any other bus. A plug-in is named `vst3:<bundle or file>[#<class id>]`;
 in a bundle, the executable is looked up per system: `Contents/<arch>-win/<name>` on Windows,
-`Contents/x86_64-linux/<stem>.so` on Linux, and on macOS in `Contents/MacOS` (the file named
+`Contents/<arch>-linux/<stem>.so` on Linux (`aarch64-linux` on 64-bit Arm, `x86_64-linux`
+otherwise; `arch::LINUX_BUNDLE_FOLDER`; a bundle with code only in the other processor's
+folder is read there, never loaded, and settled as built for that processor), and on macOS in `Contents/MacOS` (the file named
 after the bundle without the extension, or else the first non-hidden file in the folder, as
 the bundle format lets the executable be named anything). The module's entry is called the
 same way per system, and it is optional: `InitDll`/`ExitDll` on Windows,
@@ -628,9 +630,12 @@ The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it 
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
 and a file settled as `incompatible` before the 32-bit host was there is read again (and one
 read through it, once it is gone).
-The catalog (format 5: VST3 ARA marks, the ambiguous ones from format 4 cleared) keeps when each file was last read; a catalog in format 2 is read
-as it is. A failure's reason is kept to its first line (a loader can list every path it
-tried).
+The catalog (format 6) keeps when each file was last read; a catalog in format 2 is read
+as it is. A catalog from before format 6 reads its `incompatible` VST3 entries again, so a
+Linux bundle cached as built for another processor is settled with the current processor's
+folder; format 5 clears the ambiguous VST3 ARA marks of format 4 and reads those files again;
+one from before format 4 reads its VST3 plug-in files again for ARA support. A failure's
+reason is kept to its first line (a loader can list every path it tried).
 - Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
   Suhina hosts, and any folder, standard or added, can be switched off without removing it; its
   plug-ins leave the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files
@@ -879,7 +884,14 @@ leaves the sound as it was (an effect) or silent (an instrument) and counts the 
 next block goes on. A block that is not sent at all (the host still busy with the one
 before) keeps its releases (note-offs, the sustain pedal, all notes off) for the next block
 that is, so no note is left hanging; stopping releases each held key on its own before the
-all-notes-off, which many plug-ins ignore. Offline (`Renderer::set_offline`, every
+all-notes-off, which many plug-ins ignore. A plug-in switched off, or kept in a switched-off
+group, hears no notes meanwhile; its slot remembers the keys it was handed a note-on for and
+no note-off since, the sustain pedals left down, per MIDI channel, and each identified note it
+was handed a note-on for and no off or choke since. Its first blocks back start by releasing
+what it held, a batch of up to 512 events at a time: the pedal up, a note-off for each held
+key on its own channel, an identified note-off for each held occurrence, and no
+all-notes-off, which many plug-ins ignore or apply to the whole block, silencing the notes
+that start in it. Offline (`Renderer::set_offline`, every
 `render_*` function, the CLI's and MCP's WAV renders) each block waits up to 10 s for a
 host still busy with the block before, and up to 10 s for its own answer, through the same
 round trips as playback, so no block of a render is lost to a slow plug-in.

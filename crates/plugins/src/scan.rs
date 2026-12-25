@@ -161,11 +161,12 @@ const MAX_FILES: usize = 10_000;
 /// Bytes of a scanner's output read, at most.
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 /// The saved catalog's format. A catalog saved in another one is dropped and everything is read
-/// again, except one saved in 2 or 3, which is read (2: plug-ins list what they replace; 3: entries
+/// again, except one saved in 2 to 6, which is read (2: plug-ins list what they replace; 3: entries
 /// keep when they were last read, and a file that holds no plug-ins is kept as such; 4: a VST3
 /// plug-in says whether it supports ARA, so the VST3 files of an older catalog are read again;
-/// 5: ambiguous ARA marks from 4 are cleared and those VST3 files are read again).
-const CATALOG_VERSION: u64 = 5;
+/// 5: ambiguous ARA marks from 4 are cleared and those VST3 files are read again; 6: incompatible
+/// VST3 entries are read again so Linux bundles cached under the old folder lookup are settled anew).
+const CATALOG_VERSION: u64 = 6;
 /// How often a later scan tries again a file that hung: a hang costs its whole timeout each
 /// time, so a plug-in that always hangs slows down one scan a day, not every scan.
 pub const HANG_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -1240,7 +1241,9 @@ impl Catalog {
     /// the next scan reads everything again. One saved in version 2 is read: when its entries
     /// were last read is not known, and its "holds no plug-ins" failures are
     /// [`Scanned::NoPlugins`]. In one saved before version 4 the VST3 files that hold plug-ins
-    /// count as changed, so the next scan reads them again and learns which support ARA.
+    /// count as changed, so the next scan reads them again and learns which support ARA. In one
+    /// saved before version 6 the incompatible VST3 files count as changed, so the next scan
+    /// reads them again and settles them with the current Linux bundle folder.
     pub fn from_json(text: &str) -> Self {
         let Ok(value) = serde_json::from_str::<Value>(text) else { return Self::default() };
         let version = value.get("version").and_then(Value::as_u64);
@@ -1248,6 +1251,7 @@ impl Catalog {
             return Self::default();
         }
         let before_ara = version < Some(4);
+        let before_linux_bundle = version < Some(6);
         let entries = value
             .get("entries")
             .and_then(Value::as_array)
@@ -1281,6 +1285,9 @@ impl Catalog {
                                 }
                                 modified = 0;
                             }
+                        }
+                        if before_linux_bundle && is_vst3(&path) && matches!(scanned, Scanned::Incompatible(_)) {
+                            modified = 0;
                         }
                         Some(Entry { path, bundle, modified, size, scanned, tried })
                     })

@@ -90,11 +90,6 @@ pub(crate) fn start_offline_without(
                 if !started.parameter_identity_matches && !device.automation.is_empty() {
                     offline.notices.push(format!("{}: imported automation is not played because the replacement has a different parameter identity.", device.name));
                 }
-                let info = PluginSlotInfo {
-                    instrument: started.instrument,
-                    note_instances: started.instrument && matches!(&device.kind, DeviceKind::Faust { .. }),
-                    latency: started.control.latency(),
-                };
                 // Its stepped parameters' lanes hold their values, as they do while playing.
                 let mut list = started.control.params().ok();
                 // A stand-in that gave no list is asked once more, as there is no later listing in
@@ -111,6 +106,20 @@ pub(crate) fn start_offline_without(
                 if !unmatched.is_empty() {
                     offline.plugins.set_held(found.key, held_lanes(&unmatched));
                 }
+                // Its latency with its saved settings, which it may report only after taking them:
+                // the render's graph is built once, and does not follow a later change.
+                let latency = started.control.settle_latency().unwrap_or_else(|| {
+                    offline.notices.push(format!(
+                        "{}: its latency could not be confirmed, so the export may start late",
+                        device.name
+                    ));
+                    started.control.latency()
+                });
+                let info = PluginSlotInfo {
+                    instrument: started.instrument,
+                    note_instances: started.instrument && matches!(&device.kind, DeviceKind::Faust { .. }),
+                    latency,
+                };
                 let hosted = Hosted::new(started.audio)
                     .with_parameter_identity(started.parameter_identity_matches)
                     .with_instrument_transport(started.instrument, sample_rate);

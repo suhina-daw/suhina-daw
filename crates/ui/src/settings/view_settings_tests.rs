@@ -72,6 +72,7 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         take_crossfade: 40,
         take_crossfade_custom: 80,
         menu_bar: false,
+        view_icons: true,
         app_name_centered: true,
         bar_project_name: false,
         bar_project_timing: true,
@@ -85,6 +86,17 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
     assert_eq!(read.view, view);
     let (read, _) = Settings::from_text(&Settings::default().to_text());
     assert_eq!(read.view, ViewSettings::default());
+}
+
+#[test]
+fn view_switch_defaults_to_text_and_accepts_both_forms() {
+    assert!(!Settings::default().view.view_icons);
+    for (name, icons) in [("text", false), ("icons", true)] {
+        let (settings, warnings) = Settings::from_text(&format!("view_switch = {name}\n"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings.view.view_icons, icons);
+        assert_eq!(Settings::from_text(&settings.to_text()).0.view.view_icons, icons);
+    }
 }
 
 #[test]
