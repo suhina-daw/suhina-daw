@@ -17,8 +17,57 @@ const EXPANDED_WIDTH: f32 = 1080.0;
 const EXPANDED_HEIGHT: f32 = 330.0;
 
 /// The instrument's layout: the compact panel and the expanded editor.
+const SPECTRAL_UNSUPPORTED: [&str; 30] = [
+    "bow_force",
+    "bow_speed",
+    "rosin",
+    "finger_pressure",
+    "vibrato_rate",
+    "damping",
+    "body",
+    "body_knock",
+    "string_prep",
+    "quality",
+    "play_mode",
+    "legato_time",
+    "vibrato_delay",
+    "attack_sharpness",
+    "humanize",
+    "auto_bow",
+    "expression_min",
+    "expression_max",
+    "bow_reversal",
+    "shift_feathering",
+    "string_crossing_dip",
+    "legato_threshold",
+    "hair_tilt",
+    "stroke_variation",
+    "bow_engagement",
+    "pressure_vibrato",
+    "string_resonance",
+    "body_air",
+    "chord_roll",
+    "performance_profile",
+];
+
 pub fn layout() -> Layout {
-    Layout { ui: Some(compact()), expanded: Some(expanded()), ..Layout::default() }
+    let mut compact = compact();
+    let mut expanded = expanded();
+    for ui in [&mut compact, &mut expanded] {
+        for control in &mut ui.controls {
+            let bound = control
+                .x
+                .as_ref()
+                .into_iter()
+                .chain(control.y.as_ref())
+                .any(|binding| SPECTRAL_UNSUPPORTED.contains(&binding.parameter.as_str()));
+            if bound {
+                control.disabled_when = Some(UiValue::parameter("engine", false).equals(1.0));
+                control.disabled_tooltip = "Spectral engine does not support this".into();
+            }
+        }
+    }
+    Layout { ui: Some(compact), expanded: Some(expanded), ..Layout::default() }
 }
 
 fn hidden_parameters() -> Vec<String> {
@@ -48,6 +97,8 @@ fn push(
         y,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
 }
 
@@ -415,7 +466,7 @@ fn add_controls(ui: &mut DeviceUi, y: f32, dial_height: f32) {
         "engine",
         "Engine",
         [414.0, row2 + 44.0, 160.0, 20.0],
-        "Waveguide: the physical strings-core model; Spectral: the vendored FFT bowed-string model",
+        "Spectral: the vendored FFT bowed-string model (default); Waveguide: the physical strings-core model",
     );
 
     // Control strip: switches and choice menus.
@@ -652,7 +703,7 @@ fn compact() -> DeviceUi {
         "engine",
         "Engine",
         [392.0, controls_y, 88.0, 20.0],
-        "Waveguide: the physical strings-core model; Spectral: the vendored FFT bowed-string model",
+        "Spectral: the vendored FFT bowed-string model (default); Waveguide: the physical strings-core model",
     );
     menu(
         &mut ui,

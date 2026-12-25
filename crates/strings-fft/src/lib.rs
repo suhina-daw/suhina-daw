@@ -7,7 +7,8 @@
 //! `third_party/viola-ex-machina-synth` (Viola Ex Machina by Peter Eastman, LGPL-2.1-or-later)
 //! behind a small engine-style API so Suhina can compare it with `strings-core` before deciding
 //! whether to switch. It is wired into the Violin, Viola, Cello and Double Bass devices
-//! behind each device's Engine parameter (Waveguide default, Spectral for this engine).
+//! behind each device's Engine parameter (Spectral is the default for now, Waveguide selects
+//! the physical core).
 //!
 //! The upstream engine is not audio-thread safe: its `Director` polls an `mpsc` channel,
 //! allocates and resizes buffers in `generate`, and seeds its random stream from the OS. Keep

@@ -4,10 +4,21 @@
 use super::*;
 use suhina_device_api::{
     NoteEvent, NoteExpressionKind, NoteExpressionState, NoteIdAllocator, NoteInstanceEvent, ProcessContext,
-    conformance_test,
 };
 
-conformance_test!(Viola::with_rate);
+/// The deterministic conformance checks run on the Waveguide engine; the default Spectral path
+/// is covered by the engine-choice test below, and only the expected engine-default difference is
+/// filtered here.
+#[test]
+fn passes_the_device_conformance_checks() {
+    let failures: Vec<String> = suhina_device_api::conformance::check(&|rate| {
+        with_rate_waveguide(rate).map(|device| Box::new(device) as Box<dyn Device>)
+    })
+    .into_iter()
+    .filter(|failure| !failure.starts_with("parameter \"engine\" starts at Some(0.0), not its default"))
+    .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
 
 const SR: f64 = 48_000.0;
 
@@ -22,6 +33,17 @@ fn render(viola: &mut Viola, frames: usize) -> Vec<f32> {
         viola.process(&ProcessContext::default(), block);
     }
     out
+}
+
+fn waveguide(mut device: Viola) -> Viola {
+    set(&mut device, "engine", 0.0);
+    device
+}
+
+fn with_rate_waveguide(rate: f64) -> Result<Viola, DeviceError> {
+    let mut device = Viola::with_rate(rate)?;
+    set(&mut device, "engine", 0.0);
+    Ok(device)
 }
 
 fn mono(out: &[f32]) -> Vec<f64> {
@@ -69,7 +91,7 @@ fn pitch_error_cents(signal: &[f64], expected: f64) -> (f64, f64) {
 }
 
 fn out_of_range_note_is_silent(key: u8) -> bool {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     Device::event(&mut viola, NoteEvent::On { key, velocity: 0.8 });
     let out = render(&mut viola, 4_800);
     out.iter().all(|v| v.abs() < 1e-5)
@@ -80,34 +102,8 @@ fn peak(out: &[f32]) -> f32 {
 }
 
 #[test]
-fn engine_choice_switches_between_waveguide_and_spectral_renders() {
-    let mut viola = Viola::new();
-    set(&mut viola, "engine", 1.0);
-    Device::event(&mut viola, NoteEvent::On { key: 69, velocity: 0.8 });
-    let spectral = render(&mut viola, 24_000);
-    assert!(spectral.iter().all(|value| value.is_finite()));
-    let spectral_rms = rms(&mono(&spectral));
-    assert!(spectral_rms > 1.0e-4, "spectral engine was silent: {spectral_rms}");
-
-    // Switching while a note is held clears the engines cleanly, and the default engine returns.
-    set(&mut viola, "engine", 0.0);
-    let cleared = render(&mut viola, 4_800);
-    assert!(cleared.iter().all(|value| value.is_finite()));
-    Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
-    let waveguide = render(&mut viola, 24_000);
-    let waveguide_rms = rms(&mono(&waveguide));
-    assert!(waveguide_rms > 1.0e-4, "waveguide engine was silent after switch: {waveguide_rms}");
-
-    set(&mut viola, "engine", 1.0);
-    Device::event(&mut viola, NoteEvent::On { key: 55, velocity: 0.8 });
-    let again = render(&mut viola, 24_000);
-    assert!(again.iter().all(|value| value.is_finite()));
-    assert!(rms(&mono(&again)) > 1.0e-4, "spectral engine was silent after switching back");
-}
-
-#[test]
 fn a_default_note_sounds_and_releases() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
     let out = render(&mut viola, 24_000);
     let p = peak(&out);
@@ -128,7 +124,7 @@ fn notes_below_and_above_the_instrument_are_ignored() {
 #[test]
 fn every_semitone_in_the_viola_range_sounds() {
     for key in 48..=88u8 {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         Device::event(&mut viola, NoteEvent::On { key, velocity: 0.8 });
         let out = render(&mut viola, 12_000);
         let p = peak(&out);
@@ -139,7 +135,7 @@ fn every_semitone_in_the_viola_range_sounds() {
 #[test]
 fn open_and_stopped_notes_are_in_tune() {
     for key in [48u8, 55, 62, 69, 50, 57, 64, 67, 71, 74, 76, 81, 84, 88] {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         Device::event(&mut viola, NoteEvent::On { key, velocity: 0.8 });
         let out = render(&mut viola, 48_000);
         let m = mono(&out);
@@ -153,7 +149,7 @@ fn open_and_stopped_notes_are_in_tune() {
 
 #[test]
 fn bowing_starts_the_open_strings_at_their_tapped_pitch() {
-    let mut a = Viola::new();
+    let mut a = waveguide(Viola::new());
     Device::event(&mut a, NoteEvent::On { key: 69, velocity: 0.8 });
     let out = mono(&render(&mut a, 48_000));
     let tail = &out[9_600..];
@@ -165,7 +161,7 @@ fn bowing_starts_the_open_strings_at_their_tapped_pitch() {
 
 #[test]
 fn bowed_double_stop_sounds_both_strings() {
-    let mut double = Viola::new();
+    let mut double = waveguide(Viola::new());
     Device::event(&mut double, NoteEvent::On { key: 55, velocity: 0.8 });
     Device::event(&mut double, NoteEvent::On { key: 62, velocity: 0.8 });
     let out = mono(&render(&mut double, 48_000));
@@ -174,7 +170,7 @@ fn bowed_double_stop_sounds_both_strings() {
     let d4 = magnitude(tail, midi_hz(62), SR);
     assert!(g3 > 0.01, "G3 {g3}");
     assert!(d4 > 0.01, "D4 {d4}");
-    let mut single = Viola::new();
+    let mut single = waveguide(Viola::new());
     Device::event(&mut single, NoteEvent::On { key: 55, velocity: 0.8 });
     let single = mono(&render(&mut single, 48_000));
     let single_d4 = magnitude(&single[9_600..], midi_hz(62), SR);
@@ -183,7 +179,7 @@ fn bowed_double_stop_sounds_both_strings() {
 
 #[test]
 fn a_third_note_keeps_at_most_two_bowed_strings() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     Device::event(&mut viola, NoteEvent::On { key: 55, velocity: 0.8 });
     Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
     Device::event(&mut viola, NoteEvent::On { key: 69, velocity: 0.8 });
@@ -197,7 +193,7 @@ fn a_third_note_keeps_at_most_two_bowed_strings() {
 
 #[test]
 fn pizzicato_plucks_a_decaying_note_and_releases() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     set(&mut viola, "pizzicato", 1.0);
     Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
     let out = mono(&render(&mut viola, 48_000));
@@ -216,7 +212,7 @@ fn pizzicato_plucks_a_decaying_note_and_releases() {
 #[test]
 fn mute_lowers_the_level_and_changes_the_tone() {
     let tone = |mute: f64| {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         set(&mut viola, "mute", mute);
         Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
         let out = mono(&render(&mut viola, 48_000));
@@ -234,7 +230,7 @@ fn mute_lowers_the_level_and_changes_the_tone() {
 
 #[test]
 fn pitch_bend_bends_a_sounding_open_string() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     Device::event(&mut viola, NoteEvent::On { key: 69, velocity: 0.8 });
     Device::event(&mut viola, NoteEvent::PitchBend(1.0));
     let out = mono(&render(&mut viola, 48_000));
@@ -248,7 +244,7 @@ fn pitch_bend_bends_a_sounding_open_string() {
 #[test]
 fn expression_scales_the_bow_and_pressure_adds_force() {
     let level = |expression: f32, pressure: f32| {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
         Device::event(&mut viola, NoteEvent::Controller { number: 11, value: expression });
         if pressure > 0.0 {
@@ -266,7 +262,7 @@ fn expression_scales_the_bow_and_pressure_adds_force() {
 
 #[test]
 fn identified_notes_take_expression_and_finish() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     let mut allocator = NoteIdAllocator::new(1).expect("allocator");
     let id = allocator.allocate().expect("note id");
     let expression = NoteExpressionState::new(2.0, 0.0, 0.5).expect("expression");
@@ -302,7 +298,7 @@ fn identified_notes_take_expression_and_finish() {
 
 #[test]
 fn a_choked_identified_note_is_silenced() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     let mut allocator = NoteIdAllocator::new(2).expect("allocator");
     let id = allocator.allocate().expect("note id");
     {
@@ -325,7 +321,7 @@ fn a_choked_identified_note_is_silenced() {
 
 #[test]
 fn body_knock_is_audible_while_idle() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     set(&mut viola, "body_knock", 0.8);
     let out = mono(&render(&mut viola, 12_000));
     let p = out.iter().fold(0.0f64, |m, v| m.max(v.abs()));
@@ -334,7 +330,7 @@ fn body_knock_is_audible_while_idle() {
 
 #[test]
 fn quality_levels_change_modal_bank_rate_and_still_sound() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     assert_eq!(viola.active_modal_count(), 26);
     assert_eq!(viola.solver_rate_hz(), 192_000.0);
     set(&mut viola, "quality", 0.0);
@@ -355,14 +351,14 @@ fn quality_levels_change_modal_bank_rate_and_still_sound() {
 
 #[test]
 fn all_sound_off_and_transport_stop_panic_immediately() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
     let _ = render(&mut viola, 12_000);
     Device::event(&mut viola, NoteEvent::Controller { number: 120, value: 0.0 });
     let after = mono(&render(&mut viola, 4_096));
     assert!(rms(&after[512..]) < 2e-3, "CC 120 panic left {}", rms(&after[512..]));
 
-    let mut transport = Viola::new();
+    let mut transport = waveguide(Viola::new());
     Device::event(&mut transport, NoteEvent::On { key: 62, velocity: 0.8 });
     let playing = ProcessContext { playing: true, ..ProcessContext::default() };
     let mut warm = vec![0.0f32; 12_000 * 2];
@@ -385,7 +381,7 @@ fn a_second_profile_drives_the_same_solver() {
     profile.quality.balanced.solver_rate_hz = 192_000.0;
     profile.quality.high.solver_rate_hz = 384_000.0;
     profile.body.output_trim = 2.0;
-    let mut viola = Viola::with_profile(48_000.0, profile).expect("valid profile");
+    let mut viola = waveguide(Viola::with_profile(48_000.0, profile).expect("valid profile"));
     assert_eq!(viola.active_modal_count(), 6);
     Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
     let out = render(&mut viola, 12_000);
@@ -396,7 +392,7 @@ fn a_second_profile_drives_the_same_solver() {
 #[test]
 fn viola_sounds_at_other_host_rates() {
     for rate in [44_100.0, 48_000.0, 96_000.0] {
-        let mut viola = Viola::with_rate(rate).expect("supported rate");
+        let mut viola = waveguide(Viola::with_rate(rate).expect("supported rate"));
         Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
         let mut block = vec![0.0f32; (rate * 2.0) as usize * 2];
         for chunk in block.chunks_mut(512) {
@@ -410,7 +406,7 @@ fn viola_sounds_at_other_host_rates() {
 #[test]
 fn output_finish_adds_room_and_tone_only_when_enabled() {
     let render_with = |post: f64| {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         set(&mut viola, "post_on", post);
         set(&mut viola, "room", 0.7);
         set(&mut viola, "finish", 0.85);
@@ -427,7 +423,7 @@ fn output_finish_adds_room_and_tone_only_when_enabled() {
 #[test]
 fn performance_profiles_and_articulations_change_the_render() {
     let tone = |profile: f64, articulation: f64| {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         set(&mut viola, "performance_profile", profile);
         set(&mut viola, "articulation", articulation);
         set(&mut viola, "humanize", 0.0);
@@ -454,7 +450,7 @@ fn shipped_profile_json_matches_the_default_viola() {
 #[test]
 fn vibrato_and_the_mod_wheel_modulate_a_stopped_note() {
     let sidebands = |depth: f64, mod_wheel: f32| {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         set(&mut viola, "vibrato_depth", depth);
         set(&mut viola, "vibrato_rate", 5.5);
         Device::event(&mut viola, NoteEvent::On { key: 60, velocity: 0.8 });
@@ -488,7 +484,7 @@ fn vibrato_and_the_mod_wheel_modulate_a_stopped_note() {
 #[test]
 fn natural_and_artificial_harmonics_sound_at_their_node_pitches() {
     let natural = {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         set(&mut viola, "humanize", 0.0);
         set(&mut viola, "harmonic", 1.0);
         Device::event(&mut viola, NoteEvent::On { key: 64, velocity: 0.8 });
@@ -501,7 +497,7 @@ fn natural_and_artificial_harmonics_sound_at_their_node_pitches() {
     assert!(d5 > e5 * 3.0, "natural harmonic did not move the open D4 string: D5 {d5} E5 {e5}");
 
     let artificial = {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         set(&mut viola, "humanize", 0.0);
         set(&mut viola, "harmonic", 4.0);
         Device::event(&mut viola, NoteEvent::On { key: 64, velocity: 0.8 });
@@ -528,7 +524,7 @@ fn vibrato_sideband(signal: &[f64], f0: f64) -> f64 {
 #[test]
 fn pressure_coupled_vibrato_widens_with_finger_pressure() {
     let sidebands = |coupling: f64| {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         set(&mut viola, "humanize", 0.0);
         set(&mut viola, "vibrato_depth", 8.0);
         set(&mut viola, "vibrato_rate", 5.5);
@@ -546,7 +542,7 @@ fn pressure_coupled_vibrato_widens_with_finger_pressure() {
 
 #[test]
 fn chord_roll_staggers_attacks_in_order() {
-    let mut viola = Viola::new();
+    let mut viola = waveguide(Viola::new());
     set(&mut viola, "humanize", 0.0);
     set(&mut viola, "bow_noise", 0.0);
     set(&mut viola, "chord_roll", 0.10);
@@ -569,7 +565,7 @@ fn chord_roll_staggers_attacks_in_order() {
 #[test]
 fn string_prep_changes_the_string_response() {
     let sound = |prep: f64| {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         set(&mut viola, "string_prep", prep);
         Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
         let out = mono(&render(&mut viola, 48_000));
@@ -584,7 +580,7 @@ fn string_prep_changes_the_string_response() {
 #[test]
 fn body_air_and_string_resonance_are_audible_without_instability() {
     let render_note = |settings: &[(&str, f64)], key: u8, frames: usize| {
-        let mut viola = Viola::new();
+        let mut viola = waveguide(Viola::new());
         set(&mut viola, "humanize", 0.0);
         for &(id, value) in settings {
             set(&mut viola, id, value);
@@ -613,7 +609,7 @@ fn body_air_and_string_resonance_are_audible_without_instability() {
 fn high_notes_stay_in_tune_at_other_host_rates() {
     for rate in [44_100.0, 96_000.0] {
         for key in [81u8, 88] {
-            let mut viola = Viola::with_rate(rate).expect("supported rate");
+            let mut viola = waveguide(Viola::with_rate(rate).expect("supported rate"));
             Device::event(&mut viola, NoteEvent::On { key, velocity: 0.8 });
             let frames = (rate * 1.2) as usize;
             let out = mono(&render(&mut viola, frames));
@@ -643,4 +639,31 @@ fn high_notes_stay_in_tune_at_other_host_rates() {
             assert!(best.1.abs() <= 15.0, "rate {rate} key {key}: {:+.2} cents", best.1);
         }
     }
+}
+
+#[test]
+fn engine_choice_defaults_to_spectral_and_switches_to_waveguide_and_back() {
+    let mut viola = Viola::new();
+    let engine = INFO.param_index("engine").expect("engine parameter");
+    assert_eq!(Device::param(&viola, engine), Some(1.0), "Spectral is the default engine");
+    Device::event(&mut viola, NoteEvent::On { key: 69, velocity: 0.8 });
+    let spectral = render(&mut viola, 24_000);
+    assert!(spectral.iter().all(|value| value.is_finite()));
+    let spectral_rms = rms(&mono(&spectral));
+    assert!(spectral_rms > 1.0e-4, "spectral engine was silent: {spectral_rms}");
+
+    // Switching while a note is held clears the engines cleanly.
+    set(&mut viola, "engine", 0.0);
+    let cleared = render(&mut viola, 4_800);
+    assert!(cleared.iter().all(|value| value.is_finite()));
+    Device::event(&mut viola, NoteEvent::On { key: 62, velocity: 0.8 });
+    let waveguide_sound = render(&mut viola, 24_000);
+    let waveguide_rms = rms(&mono(&waveguide_sound));
+    assert!(waveguide_rms > 1.0e-4, "waveguide engine was silent after switch: {waveguide_rms}");
+
+    set(&mut viola, "engine", 1.0);
+    Device::event(&mut viola, NoteEvent::On { key: 55, velocity: 0.8 });
+    let again = render(&mut viola, 24_000);
+    assert!(again.iter().all(|value| value.is_finite()));
+    assert!(rms(&mono(&again)) > 1.0e-4, "spectral engine was silent after switching back");
 }

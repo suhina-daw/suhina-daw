@@ -104,6 +104,8 @@ impl CustomControl {
             bounds,
             tooltip: String::new(),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             gesture: UiGesture::Drag,
             x: None,
             y: None,
@@ -201,6 +203,16 @@ impl CustomControl {
     }
     pub fn visible_when(mut self, condition: UiValue) -> Self {
         self.visible_when = Some(condition);
+        self
+    }
+    /// Fades the control and ignores input while `condition` is above zero.
+    pub fn disabled_when(mut self, condition: UiValue) -> Self {
+        self.disabled_when = Some(condition);
+        self
+    }
+    /// Hover text shown instead of the normal tooltip while disabled.
+    pub fn disabled_tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.disabled_tooltip = tooltip.into();
         self
     }
 

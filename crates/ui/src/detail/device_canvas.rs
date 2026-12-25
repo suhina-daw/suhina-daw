@@ -3018,6 +3018,27 @@ pub(crate) fn show(
         {
             continue;
         }
+        if control.disabled_when.as_ref().is_some_and(|v| v.evaluate(&|id, norm, log| values.read(id, norm, log)) > 0.0)
+        {
+            let tooltip = if control.disabled_tooltip.is_empty() {
+                control.tooltip.as_str()
+            } else {
+                control.disabled_tooltip.as_str()
+            };
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("sd-disabled", track.0, &at.0, &control.id)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(tooltip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, &control.name));
+            let mut dim = painter.with_clip_rect(bounds.intersect(painter.clip_rect()));
+            dim.multiply_opacity(0.38);
+            let effects = dim.clone();
+            paint_control(&dim, &effects, control, drawings, bounds, &values, &loaded, &tokens, None, canvas.accent_on);
+            continue;
+        }
         if let Some(mapping) = &state.mapping
             && let Some(parameter) = control.x.as_ref().or(control.y.as_ref()).map(|binding| binding.parameter.as_str())
             && mapping.candidates.iter().any(|id| id == parameter)

@@ -151,7 +151,7 @@ const SPECS: [ParamSpec; COUNT] = [
         0,
     )
     .in_group("Performance"),
-    ParamSpec::choice("engine", "Engine", &["Waveguide", "Spectral"], 0).in_group("Performance"),
+    ParamSpec::choice("engine", "Engine", &["Waveguide", "Spectral"], 1).in_group("Performance"),
 ];
 
 /// The instrument's parameters, in [`p`] order.

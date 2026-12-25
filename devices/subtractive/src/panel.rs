@@ -59,6 +59,8 @@ fn push(
         y,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
 }
 

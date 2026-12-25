@@ -565,6 +565,12 @@ pub struct CustomControl {
     pub widget: Option<Widget>,
     #[serde(default)]
     pub visible_when: Option<UiValue>,
+    /// The control is shown faded and ignores input while this expression is above zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_when: Option<UiValue>,
+    /// Hover text while disabled; the normal tooltip is used when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub disabled_tooltip: String,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -974,6 +980,7 @@ impl DeviceUi {
                 || c.name.is_empty()
                 || c.name.len() > 128
                 || c.tooltip.len() > 1024
+                || c.disabled_tooltip.len() > 1024
                 || c.bounds.iter().any(|v| !v.is_finite())
                 || x < 0.0
                 || y < 0.0
@@ -984,7 +991,7 @@ impl DeviceUi {
             {
                 return Err(fail(&format!("invalid custom control id/name/bounds: {:.64}", c.id)));
             }
-            if let Some(condition) = &c.visible_when {
+            for condition in [&c.visible_when, &c.disabled_when].into_iter().flatten() {
                 condition.validate(&readouts, 0, &mut expression_budget)?;
             }
             if matches!(c.gesture, UiGesture::Expand(_)) && c.x.is_none() {

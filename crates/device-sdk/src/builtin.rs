@@ -238,6 +238,8 @@ mod tests {
         CustomControl {
             widget: None,
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: id.into(),
             name: id.into(),
             tooltip: String::new(),

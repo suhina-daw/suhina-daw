@@ -115,8 +115,8 @@ let control = CustomControl::number("time_left", [64., 48., 50., 24.])
 ui.controls.push(control);
 ```
 
-Chainable `bounds`, `id`, `name`, `tooltip`, `visible_when` and `logarithmic` setters retain ordinary
-`CustomControl` fields for custom X/Y bindings. Fallible `format`, `decimals`, `prefix` and
+Chainable `bounds`, `id`, `name`, `tooltip`, `visible_when`, `disabled_when`, `disabled_tooltip` and
+`logarithmic` setters retain ordinary `CustomControl` fields for custom X/Y bindings. Fallible `format`, `decimals`, `prefix` and
 `off_label` setters configure supported widgets and return an error on an incompatible widget;
 precision must be within 0..8. For example, `.format(TextFormat::Number)?.decimals(2)?`
 overrides inherited formatting. `UiBinding` also provides `logarithmic`.
@@ -345,8 +345,11 @@ A serialized control referencing a declared continuous `cutoff` parameter:
 ## Conditional controls and text layout
 
 A custom control can set `visible_when` to a numeric expression. Values <=0 hide both the
-drawing and interaction; an omitted condition keeps the control visible. Conditions use the
-same bounded validation as drawing expressions. Control width and height are at least 8 pixels.
+drawing and interaction; an omitted condition keeps the control visible. `disabled_when` is
+another optional numeric expression: values >0 draw the control dimmed, ignore its input and
+keep it out of editing gestures, with `disabled_tooltip` (max 1024 bytes, falling back to
+`tooltip` when empty) shown on hover. Both conditions use the same bounded validation as drawing
+expressions. Control width and height are at least 8 pixels.
 Text supports `align: left|center` (default left) and `format: number|frequency|choice|tempo` (default number).
 Frequency formatting uses two decimal kHz at >=1000 Hz and the declared numeric precision below.
 The Delay example uses these fields for mutually exclusive tempo-step and millisecond controls.

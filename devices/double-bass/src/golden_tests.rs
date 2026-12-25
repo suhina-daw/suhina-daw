@@ -1,7 +1,7 @@
 // Copyright (C) 2026 The Suhina contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Golden render: a fixed MIDI phrase through the default Double Bass at 48 kHz.
+//! Golden render: a fixed MIDI phrase through the Double Bass on the Waveguide engine at 48 kHz.
 
 use std::path::PathBuf;
 
@@ -15,6 +15,8 @@ const TOLERANCE: f32 = 1e-5;
 
 fn render_phrase() -> Vec<f32> {
     let mut device = DoubleBass::with_rate(SR).expect("48 kHz is a supported rate");
+    let engine = INFO.param_index("engine").expect("engine parameter");
+    device.set_param(engine, 0.0);
     let events: [(usize, NoteEvent); 8] = [
         (0, NoteEvent::On { key: 43, velocity: 0.85 }),
         (8_000, NoteEvent::On { key: 38, velocity: 0.75 }),

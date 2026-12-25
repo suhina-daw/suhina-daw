@@ -40,6 +40,8 @@ fn graphics_need_no_binding_and_a_negative_drag_scale_is_allowed() {
         y: None,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
     ui.controls.push(CustomControl {
         id: "ratio".into(),
@@ -52,6 +54,8 @@ fn graphics_need_no_binding_and_a_negative_drag_scale_is_allowed() {
         y: Some(UiBinding { drag_scale: -1.0, ..UiBinding::new("slope") }),
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
     ui.validate(&params).unwrap();
     ui.controls[1].y = Some(UiBinding { drag_scale: -0.001, ..UiBinding::new("slope") });
@@ -72,6 +76,8 @@ fn draw_and_expand_gestures_need_their_bindings() {
         y,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     };
     let button = || Some(Widget::Button { label: "%".into(), off_label: None, indicator: false });
     let with = |c| DeviceUi { size: [200., 60.], controls: vec![c], ..DeviceUi::default() };
@@ -98,6 +104,8 @@ fn local_pages_are_bounded_native_ui_state_and_not_sd_parameters() {
         y: None,
         drawing: vec![],
         visible_when: Some(UiValue::parameter(PAGE_ID, false)),
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
     ui.validate_within(&[], &Limits::BUILT_IN).unwrap();
     assert!(ui.validate(&[]).is_err(), "version 6 graph bindings remain device parameters");
@@ -138,6 +146,8 @@ fn handles_bind_an_axis_or_two_and_presets_name_declared_values() {
         y: None,
         drawing: vec![],
         visible_when: Some(UiValue::parameter(EXPANDED_ID, false)),
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
     ui.validate(&params).unwrap();
     ui.controls[0].y = Some(UiBinding::new("res"));
@@ -220,6 +230,8 @@ fn waveform_preview_round_trips_and_rejects_missing_shape() {
         y: None,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
     ui.validate(&params).unwrap();
     assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
@@ -242,6 +254,8 @@ fn envelope_widgets_round_trip_and_reject_invalid_stage_references() {
         controls: vec![CustomControl {
             widget: Some(widget),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "env".into(),
             name: "Envelope".into(),
             tooltip: String::new(),
@@ -279,6 +293,8 @@ fn drag_scale_defaults_to_one_and_rejects_invalid_values() {
         controls: vec![CustomControl {
             widget: None,
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "amount".into(),
             name: "Amount".into(),
             tooltip: String::new(),
@@ -321,6 +337,8 @@ fn scopes_validate_parameter_references_and_bounds() {
     let control = |widget: Widget| CustomControl {
         widget: Some(widget),
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
         id: "scope".into(),
         name: "Scope".into(),
         tooltip: String::new(),
@@ -375,6 +393,8 @@ fn filter_scope_validates_mode_cutoff_resonance_and_bounds() {
     let control = |widget: Widget| CustomControl {
         widget: Some(widget),
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
         id: "filter_response".into(),
         name: "Filter response".into(),
         tooltip: String::new(),
@@ -443,6 +463,8 @@ fn oscillator_mix_scope_validates_sources_noise_and_bounds() {
     let control = |widget: Widget| CustomControl {
         widget: Some(widget),
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
         id: "mix".into(),
         name: "Mix".into(),
         tooltip: String::new(),
@@ -492,4 +514,23 @@ fn oscillator_mix_scope_validates_sources_noise_and_bounds() {
     let mut tiny = control(good);
     tiny.bounds = [0., 0., 39., 40.];
     assert!(DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate(&params).is_err());
+}
+
+#[test]
+fn disabled_controls_validate_their_condition_and_tooltip() {
+    let params = [Parameter::new("engine", "Engine", (0., 1.), 1.)];
+    let mut ui = DeviceUi {
+        size: [80., 40.],
+        controls: vec![CustomControl::toggle("engine", "Engine", [0., 0., 40., 20.])],
+        ..Default::default()
+    };
+    ui.controls[0].disabled_when = Some(UiValue::parameter("missing", false));
+    assert!(ui.validate(&params).is_err(), "unknown disabled_when parameter");
+    ui.controls[0].disabled_when = Some(UiValue::parameter("engine", false).equals(1.));
+    ui.controls[0].disabled_tooltip = "x".repeat(1025);
+    assert!(ui.validate(&params).is_err(), "disabled tooltip too long");
+    ui.controls[0].disabled_tooltip = "Spectral engine does not support this".into();
+    ui.validate(&params).unwrap();
+    let roundtrip: DeviceUi = serde_json::from_str(&serde_json::to_string(&ui).unwrap()).unwrap();
+    assert_eq!(roundtrip, ui);
 }

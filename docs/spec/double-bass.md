@@ -82,13 +82,13 @@ Double Bass range accepts notes 28..=55; notes outside that range are ignored.
 
 ## Engine selection
 
-**Engine** selects the default **Waveguide** core (`crates/strings-core`) or the experimental
-**Spectral** engine (`crates/strings-fft`, wrapping the vendored FFT bowed-string library in
-`third_party/viola-ex-machina-synth` for the Double Bass instrument, LGPL-2.1-or-later). Switching
-engines resets sounding state and the finish stage; the shared performance controls map onto
-the spectral engine for A/B comparison. The spectral path is an evaluation spike: the upstream
-FFT engine still allocates and uses a channel on its host path, and per-note expression is not
-represented there.
+**Engine** defaults to the experimental **Spectral** engine for now (`crates/strings-fft`,
+wrapping the vendored FFT bowed-string library in `third_party/viola-ex-machina-synth` for the
+Double Bass instrument, LGPL-2.1-or-later); **Waveguide** selects the physical `crates/strings-core`
+engine. Switching engines resets sounding state and the finish stage; the shared performance
+controls map onto the spectral engine for A/B comparison. The spectral path is an evaluation
+spike: the upstream FFT engine still allocates and uses a channel on its host path, and per-note
+expression is not represented there.
 
 ## Playback and controls
 
@@ -138,7 +138,7 @@ The Double Bass's parameter table has the same stable ids and ranges as Violin
 | Articulation | choice | Auto | Auto, Detache, Martele, Spiccato, Tremolo or Retake |
 | Chord Roll | 0 to 120 ms/note | 0 ms | staggered chord attack spacing |
 | Performance Profile | choice | Manual | Manual, Classical Cantabile, Dry / Intimate or Expressive Live |
-| Engine | choice | Waveguide | Waveguide = the physical `strings-core` engine; Spectral = the experimental vendored FFT bowed-string engine (`crates/strings-fft`, LGPL-2.1-or-later, for A/B evaluation) |
+| Engine | choice | Spectral | Spectral = the experimental vendored FFT bowed-string engine (default for now); Waveguide = the physical `strings-core` engine (`crates/strings-fft`, LGPL-2.1-or-later, for A/B evaluation) |
 | Mic Blend | 0 to 100% | 35% | near/far microphone blend in the finish stage |
 | Room | 0 to 100% | 25% | early/late reflection room level |
 | Finish | 0 to 100% | 50% | dark-to-bright tone tilt |
@@ -161,9 +161,10 @@ Double Bass uses the same two-canvas panel layout as Violin, built in Rust by
 canvas places Bow, Fingers, Strings & Body, Output, a live Expression readout and the
 switch/menu row; the expanded 1080 × 330 editor shows every parameter with larger dials and
 labeled readouts. Every control is a typed SDK widget or theme-aware drawing and both canvases
-mark every parameter as drawn so the generated list does not repeat them. The panel loads from
-the registry under the built-in id `double-bass` with display name `Double Bass`, title role
-`Instrument`.
+mark every parameter as drawn so the generated list does not repeat them. With **Spectral**
+selected, controls the FFT engine cannot use are dimmed, ignore input and show `Spectral engine
+does not support this`; selecting **Waveguide** re-enables them. The panel loads from the registry
+under the built-in id `double-bass` with display name `Double Bass`, title role `Instrument`.
 
 ## Tests and reference
 

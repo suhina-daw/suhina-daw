@@ -135,3 +135,34 @@ fn both_canvases_load_and_bind_their_parameters() {
         );
     }
 }
+
+#[test]
+fn spectral_unsupported_controls_are_disabled_with_a_reason() {
+    let loaded = layout().panel(&INFO).expect("layout loads");
+    let compact = loaded.ui.as_ref().expect("compact canvas");
+    let expanded = loaded.expanded.as_ref().expect("expanded canvas");
+    let unsupported =
+        ["bow_force", "bow_speed", "rosin", "quality", "play_mode", "performance_profile", "body", "string_resonance"];
+    let supported = ["bridge_distance", "release", "post_on", "engine", "articulation", "harmonic", "expression_cc"];
+    for canvas in [compact, expanded] {
+        for control in &canvas.controls {
+            let bound: Vec<&str> =
+                control.x.iter().chain(control.y.iter()).map(|binding| binding.parameter.as_str()).collect();
+            if bound.iter().any(|id| unsupported.contains(id)) {
+                assert!(control.disabled_when.is_some(), "{} should dim under Spectral", control.id);
+                assert_eq!(control.disabled_tooltip, "Spectral engine does not support this");
+            }
+            if bound.iter().any(|id| supported.contains(id)) {
+                assert!(control.disabled_when.is_none(), "{} should stay enabled under Spectral", control.id);
+            }
+        }
+    }
+    let control = expanded
+        .controls
+        .iter()
+        .find(|c| c.x.iter().chain(c.y.iter()).any(|binding| binding.parameter == "bow_force"))
+        .expect("bow force control");
+    let condition = control.disabled_when.as_ref().expect("disabled condition");
+    assert!(condition.evaluate(&|_, _, _| 1.0) > 0.0);
+    assert!(condition.evaluate(&|_, _, _| 0.0) <= 0.0);
+}

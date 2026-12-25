@@ -71,6 +71,8 @@ fn a_device_control_is_drawn_and_clicked_where_the_sdk_lays_it_out() {
             bounds: [20.0, 20.0, 40.0, 20.0],
             widget: Some(Widget::Button { label: "On".into(), off_label: None, indicator: false }),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             gesture: UiGesture::Toggle,
             x: None,
             y: Some(UiBinding::new("enabled")),
@@ -106,6 +108,57 @@ fn a_device_control_is_drawn_and_clicked_where_the_sdk_lays_it_out() {
 }
 
 #[test]
+fn a_disabled_control_ignores_input_and_shows_its_disabled_tooltip() {
+    use egui_kittest::kittest::Queryable;
+    let control = |disabled: UiValue| CustomControl {
+        id: "enabled".into(),
+        name: "Enabled".into(),
+        tooltip: "Normal tooltip".into(),
+        bounds: [20.0, 20.0, 40.0, 20.0],
+        widget: Some(Widget::Button { label: "On".into(), off_label: None, indicator: false }),
+        visible_when: None,
+        disabled_when: Some(disabled),
+        disabled_tooltip: "Spectral engine does not support this".into(),
+        gesture: UiGesture::Toggle,
+        x: Some(UiBinding::new("enabled")),
+        y: None,
+        drawing: Vec::new(),
+    };
+    let parameters = [parameter("enabled", false)];
+    let disabled =
+        Arc::new(DeviceUi { size: [240.0, 120.0], controls: vec![control(UiValue::from(1.0))], ..Default::default() });
+    assert!(click(&disabled, &parameters, egui::pos2(40., 30.)).is_empty(), "disabled control sent an action");
+    let enabled =
+        Arc::new(DeviceUi { size: [240.0, 120.0], controls: vec![control(UiValue::from(0.0))], ..Default::default() });
+    assert!(!click(&enabled, &parameters, egui::pos2(40., 30.)).is_empty(), "enabled control sent nothing");
+
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(240., 120.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, egui::vec2(240., 120.)),
+                    &disabled,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &crate::detail::detail_view::DeviceAt(vec![0]),
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run();
+    harness.hover_at(egui::pos2(40., 30.));
+    for _ in 0..30 {
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label("Spectral engine does not support this").is_some());
+    assert!(harness.state().is_empty());
+}
+
+#[test]
 fn sdk_knob_and_button_use_theme_svg_without_changing_parameter_commands() {
     let control = |id: &str, widget: Widget, x: f32, gesture| CustomControl {
         id: id.into(),
@@ -114,6 +167,8 @@ fn sdk_knob_and_button_use_theme_svg_without_changing_parameter_commands() {
         bounds: [x, 0.0, 40.0, 40.0],
         widget: Some(widget),
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
         gesture,
         x: None,
         y: Some(UiBinding::new(id)),
@@ -220,6 +275,8 @@ fn a_dials_pointer_reads_on_the_devices_own_face_whatever_the_themes_text() {
                 readout: None,
             }),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             gesture: UiGesture::Drag,
             x: None,
             y: Some(UiBinding::new("gain")),
@@ -449,6 +506,8 @@ fn the_device_widgets_show_state_and_dispatch_their_commands() {
         y: None,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     };
     let canvas = Arc::new(DeviceUi {
         size: [428., 168.],
@@ -620,6 +679,8 @@ fn a_folder_and_its_file_read_apart_and_the_folder_carries_the_artwork() {
         y: None,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     };
     let canvas = Arc::new(DeviceUi {
         size: [428., 168.],
@@ -2007,6 +2068,8 @@ fn slow_drag_on_an_integer_control_adds_up_across_frames() {
         controls: vec![CustomControl {
             widget: None,
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "feedback".into(),
             name: "Feedback".into(),
             tooltip: String::new(),
@@ -2076,6 +2139,8 @@ fn two_axis_integer_drag_keeps_a_position_per_axis() {
         controls: vec![CustomControl {
             widget: None,
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "xy".into(),
             name: "XY".into(),
             tooltip: String::new(),
@@ -2158,6 +2223,8 @@ fn idle_log_control_does_not_emit_edits_and_xy_click_is_one_gesture() {
         controls: vec![CustomControl {
             widget: None,
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "xy".into(),
             name: "XY".into(),
             tooltip: String::new(),
@@ -2227,6 +2294,8 @@ fn built_in_widget_colors_follow_the_active_theme_and_refresh_the_cache() {
             tooltip: String::new(),
             bounds: [0.0, 0.0, 40.0, 12.0],
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             gesture: UiGesture::Toggle,
             x: Some(UiBinding::new("enabled")),
             y: None,
@@ -2326,6 +2395,8 @@ fn one_control(
         controls: vec![CustomControl {
             widget,
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "control".into(),
             name: "Control".into(),
             tooltip: String::new(),
@@ -2661,6 +2732,8 @@ fn a_position_drag_hides_the_pointer_and_moves_from_where_it_was_pressed() {
         controls: vec![CustomControl {
             widget: None,
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "line".into(),
             name: "Line".into(),
             tooltip: String::new(),
@@ -2760,6 +2833,8 @@ fn the_pack_dropdown_groups_a_collections_captures() {
             y: None,
             drawing: vec![],
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
         }],
         ..Default::default()
     });
@@ -2843,6 +2918,8 @@ fn image_dial_canvas() -> Arc<DeviceUi> {
                 readout: None,
             }),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             gesture: UiGesture::Drag,
             x: None,
             y: Some(UiBinding::new("gain")),
@@ -2897,6 +2974,8 @@ fn a_panel_picks_its_light_or_dark_artwork_by_the_declared_color_scheme() {
         bounds: [0.0, 0.0, 60.0, 52.0],
         widget: Some(Widget::Graphic { drawing: vec![Draw::rect([0.0, 0.0, 60.0, 52.0], color)] }),
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
         gesture: UiGesture::default(),
         x: None,
         y: None,
@@ -2957,6 +3036,8 @@ fn button_drawn_with(style: Option<&str>, on: bool, fill: Color32, colors: &[(&s
             bounds: [0.0, 0.0, 40.0, 20.0],
             widget: Some(Widget::Button { label: "EQ".into(), off_label: None, indicator: false }),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             gesture: UiGesture::Toggle,
             x: Some(UiBinding::new("on")),
             y: None,
@@ -3021,6 +3102,8 @@ fn a_buttons_label_sits_centered_in_the_button() {
                 bounds: [10.0, 16.0, 40.0, 20.0],
                 widget: Some(Widget::Button { label: "EQ".into(), off_label: None, indicator: false }),
                 visible_when: None,
+                disabled_when: None,
+                disabled_tooltip: String::new(),
                 gesture: UiGesture::Toggle,
                 x: Some(UiBinding::new("gain")),
                 y: None,
@@ -3092,6 +3175,8 @@ fn a_panels_font_size_beats_the_themes_for_its_drawn_text() {
                     }],
                 }),
                 visible_when: None,
+                disabled_when: None,
+                disabled_tooltip: String::new(),
                 gesture: UiGesture::default(),
                 x: None,
                 y: None,
@@ -3269,6 +3354,8 @@ fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
                 readout: None,
             }),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             gesture: UiGesture::Drag,
             x: None,
             y: Some(UiBinding::new("pitch")),
@@ -3339,6 +3426,8 @@ fn a_number_typed_into_a_dial_shows_on_its_readout_line() {
         bounds: [0.0, 0.0, 60.0, 80.0],
         widget: Some(widget),
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
         gesture: UiGesture::Drag,
         x: None,
         y: Some(UiBinding::new("pitch")),
@@ -3431,6 +3520,8 @@ fn a_cycling_scope_with_a_128_byte_id_keeps_command_gestures_bounded() {
             bounds: [0., 0., 160., 80.],
             widget: Some(Widget::CyclingScope { tilt: "env2_tilt".into(), hold: "env2_hold".into() }),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             gesture: UiGesture::Position,
             x: None,
             y: None,
@@ -3637,6 +3728,8 @@ fn an_xy_control_s_menu_maps_and_unmaps_each_axis() {
         controls: vec![CustomControl {
             widget: None,
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "xy".into(),
             name: "XY".into(),
             tooltip: String::new(),
@@ -3725,6 +3818,8 @@ fn a_cycling_scope_with_one_axis_mapped_sends_the_other_and_unmaps() {
             bounds: [0., 0., 160., 80.],
             widget: Some(Widget::CyclingScope { tilt: "env2_tilt".into(), hold: "env2_hold".into() }),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             gesture: UiGesture::Position,
             x: None,
             y: None,
@@ -3875,6 +3970,8 @@ fn a_mapped_rate_field_sends_nothing_and_unmaps() {
                 suffix: String::new(),
             }),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "rate".into(),
             name: "Rate".into(),
             tooltip: String::new(),
@@ -3950,6 +4047,8 @@ fn a_nested_envelope_follows_its_macros_and_maps_from_its_points() {
                 release: Some("r".into()),
             }),
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             id: "env".into(),
             name: "Envelope".into(),
             tooltip: String::new(),
@@ -4141,6 +4240,8 @@ fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
             widget: Some(Widget::SampleWaveform),
             gesture: UiGesture::Position,
             visible_when: None,
+            disabled_when: None,
+            disabled_tooltip: String::new(),
             x: None,
             y: None,
             drawing: Vec::new(),

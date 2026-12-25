@@ -52,6 +52,8 @@ fn curve(bounds: [f32; 4]) -> CustomControl {
         y: None,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     }
 }
 
@@ -89,6 +91,8 @@ fn caption(ui: &mut DeviceUi, text: &str, y: f32) {
         y: None,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
 }
 
@@ -105,6 +109,8 @@ fn toggle(ui: &mut DeviceUi, label: &str, y: f32) {
         y: None,
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
 }
 
@@ -129,6 +135,8 @@ fn number(ui: &mut DeviceUi, id: &str, name: &str, format: TextFormat, y: f32) {
         y: Some(UiBinding::new(id)),
         drawing: vec![],
         visible_when: None,
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
 }
 

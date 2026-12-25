@@ -41,6 +41,8 @@ fn control(ui: &mut DeviceUi, id: &str, widget: Widget, bounds: [f32; 4], gestur
         y: None,
         drawing: vec![],
         visible_when: view.map(page),
+        disabled_when: None,
+        disabled_tooltip: String::new(),
     });
 }
 fn label(ui: &mut DeviceUi, text: &str, bounds: [f32; 4], view: Option<u16>) {

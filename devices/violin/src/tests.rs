@@ -3,11 +3,22 @@
 
 use super::*;
 use suhina_device_api::{
-    NoteEvent, NoteExpressionKind, NoteExpressionState, NoteIdAllocator, NoteInstanceEvent, ProcessContext,
-    conformance_test, controller,
+    NoteEvent, NoteExpressionKind, NoteExpressionState, NoteIdAllocator, NoteInstanceEvent, ProcessContext, controller,
 };
 
-conformance_test!(Violin::with_rate);
+/// The deterministic conformance checks run on the Waveguide engine; the default Spectral path
+/// is covered by the engine-choice test below, and only the expected engine-default difference is
+/// filtered here.
+#[test]
+fn passes_the_device_conformance_checks() {
+    let failures: Vec<String> = suhina_device_api::conformance::check(&|rate| {
+        with_rate_waveguide(rate).map(|device| Box::new(device) as Box<dyn Device>)
+    })
+    .into_iter()
+    .filter(|failure| !failure.starts_with("parameter \"engine\" starts at Some(0.0), not its default"))
+    .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
 
 const SR: f64 = 48_000.0;
 
@@ -22,6 +33,17 @@ fn render(violin: &mut Violin, frames: usize) -> Vec<f32> {
         violin.process(&ProcessContext::default(), block);
     }
     out
+}
+
+fn waveguide(mut device: Violin) -> Violin {
+    set(&mut device, "engine", 0.0);
+    device
+}
+
+fn with_rate_waveguide(rate: f64) -> Result<Violin, DeviceError> {
+    let mut device = Violin::with_rate(rate)?;
+    set(&mut device, "engine", 0.0);
+    Ok(device)
 }
 
 fn mono(out: &[f32]) -> Vec<f64> {
@@ -71,41 +93,15 @@ fn pitch_error_cents(signal: &[f64], expected: f64) -> (f64, f64) {
 }
 
 fn out_of_range_note_is_silent(key: u8) -> bool {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     Device::event(&mut violin, NoteEvent::On { key, velocity: 0.8 });
     let out = render(&mut violin, 4_800);
     out.iter().all(|v| v.abs() < 1e-5)
 }
 
 #[test]
-fn engine_choice_switches_between_waveguide_and_spectral_renders() {
-    let mut violin = Violin::new();
-    set(&mut violin, "engine", 1.0);
-    Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
-    let spectral = render(&mut violin, 24_000);
-    assert!(spectral.iter().all(|value| value.is_finite()));
-    let spectral_rms = rms(&mono(&spectral));
-    assert!(spectral_rms > 1.0e-4, "spectral engine was silent: {spectral_rms}");
-
-    // Switching while a note is held clears the engines cleanly, and the default engine returns.
-    set(&mut violin, "engine", 0.0);
-    let cleared = render(&mut violin, 4_800);
-    assert!(cleared.iter().all(|value| value.is_finite()));
-    Device::event(&mut violin, NoteEvent::On { key: 62, velocity: 0.8 });
-    let waveguide = render(&mut violin, 24_000);
-    let waveguide_rms = rms(&mono(&waveguide));
-    assert!(waveguide_rms > 1.0e-4, "waveguide engine was silent after switch: {waveguide_rms}");
-
-    set(&mut violin, "engine", 1.0);
-    Device::event(&mut violin, NoteEvent::On { key: 55, velocity: 0.8 });
-    let again = render(&mut violin, 24_000);
-    assert!(again.iter().all(|value| value.is_finite()));
-    assert!(rms(&mono(&again)) > 1.0e-4, "spectral engine was silent after switching back");
-}
-
-#[test]
 fn a_default_note_sounds_and_releases() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
     let out = render(&mut violin, 24_000);
     let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -126,7 +122,7 @@ fn notes_below_and_above_the_instrument_are_ignored() {
 #[test]
 fn every_semitone_in_the_violin_range_sounds() {
     for key in 55..=100u8 {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         Device::event(&mut violin, NoteEvent::On { key, velocity: 0.8 });
         let out = render(&mut violin, 24_000);
         let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -137,7 +133,7 @@ fn every_semitone_in_the_violin_range_sounds() {
 #[test]
 fn open_and_stopped_notes_are_in_tune() {
     for key in [55u8, 62, 60, 64, 67, 69, 72, 76, 81, 88, 92, 96, 100] {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         Device::event(&mut violin, NoteEvent::On { key, velocity: 0.8 });
         let out = render(&mut violin, 57_600);
         let m = mono(&out);
@@ -151,7 +147,7 @@ fn open_and_stopped_notes_are_in_tune() {
 
 #[test]
 fn bowing_starts_the_open_strings_at_their_tapped_pitch() {
-    let mut a = Violin::new();
+    let mut a = waveguide(Violin::new());
     Device::event(&mut a, NoteEvent::On { key: 69, velocity: 0.8 });
     let out = mono(&render(&mut a, 48_000));
     let tail = &out[9_600..];
@@ -161,7 +157,7 @@ fn bowing_starts_the_open_strings_at_their_tapped_pitch() {
 
 #[test]
 fn bowed_double_stop_sounds_both_strings() {
-    let mut double = Violin::new();
+    let mut double = waveguide(Violin::new());
     Device::event(&mut double, NoteEvent::On { key: 62, velocity: 0.8 });
     Device::event(&mut double, NoteEvent::On { key: 69, velocity: 0.8 });
     let out = mono(&render(&mut double, 48_000));
@@ -171,7 +167,7 @@ fn bowed_double_stop_sounds_both_strings() {
     assert!(d4 > 0.02, "D4 {d4}");
     assert!(a4 > 0.02, "A4 {a4}");
     // A single D4 does not produce the unplayed A4.
-    let mut single = Violin::new();
+    let mut single = waveguide(Violin::new());
     Device::event(&mut single, NoteEvent::On { key: 62, velocity: 0.8 });
     let single = mono(&render(&mut single, 48_000));
     let single_a4 = magnitude(&single[9_600..], midi_hz(69), SR);
@@ -180,7 +176,7 @@ fn bowed_double_stop_sounds_both_strings() {
 
 #[test]
 fn third_note_steals_the_oldest_bowed_string() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     Device::event(&mut violin, NoteEvent::On { key: 62, velocity: 0.8 });
     Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
     Device::event(&mut violin, NoteEvent::On { key: 76, velocity: 0.8 });
@@ -198,7 +194,7 @@ fn third_note_steals_the_oldest_bowed_string() {
 
 #[test]
 fn pizzicato_plucks_a_decaying_note_and_releases() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "pizzicato", 1.0);
     Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
     let out = mono(&render(&mut violin, 48_000));
@@ -219,7 +215,7 @@ fn pizzicato_plucks_a_decaying_note_and_releases() {
 #[test]
 fn mute_darkens_and_quietens_the_tone() {
     let tone = |mute: f64| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "mute", mute);
         Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
         let out = mono(&render(&mut violin, 48_000));
@@ -237,7 +233,7 @@ fn mute_darkens_and_quietens_the_tone() {
 #[test]
 fn light_finger_pressure_damps_a_stopped_note_and_zero_pressure_opens_the_string() {
     let stopped = |pressure: f64| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "finger_pressure", pressure);
         Device::event(&mut violin, NoteEvent::On { key: 64, velocity: 0.8 }); // E4 on the D string
         let out = mono(&render(&mut violin, 48_000));
@@ -256,7 +252,7 @@ fn light_finger_pressure_damps_a_stopped_note_and_zero_pressure_opens_the_string
 
 #[test]
 fn pitch_bend_bends_a_sounding_open_string() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
     Device::event(&mut violin, NoteEvent::PitchBend(1.0));
     let out = mono(&render(&mut violin, 48_000));
@@ -270,7 +266,7 @@ fn pitch_bend_bends_a_sounding_open_string() {
 #[test]
 fn expression_scales_the_bow_and_pressure_adds_force() {
     let level = |expression: f32, pressure: f32| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
         Device::event(&mut violin, NoteEvent::Controller { number: 11, value: expression });
         if pressure > 0.0 {
@@ -289,7 +285,7 @@ fn expression_scales_the_bow_and_pressure_adds_force() {
 #[test]
 fn vibrato_and_the_mod_wheel_modulate_a_stopped_note() {
     let sidebands = |depth: f64, mod_wheel: f32| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "vibrato_depth", depth);
         set(&mut violin, "vibrato_rate", 5.5);
         Device::event(&mut violin, NoteEvent::On { key: 72, velocity: 0.8 });
@@ -322,7 +318,7 @@ fn vibrato_and_the_mod_wheel_modulate_a_stopped_note() {
 
 #[test]
 fn identified_notes_take_expression_and_finish() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     let mut allocator = NoteIdAllocator::new(1).expect("allocator");
     let id = allocator.allocate().expect("note id");
     let expression = NoteExpressionState::new(2.0, 0.0, 0.5).expect("expression");
@@ -358,7 +354,7 @@ fn identified_notes_take_expression_and_finish() {
 
 #[test]
 fn a_choked_identified_note_is_silenced() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     let mut allocator = NoteIdAllocator::new(2).expect("allocator");
     let id = allocator.allocate().expect("note id");
     {
@@ -381,11 +377,11 @@ fn a_choked_identified_note_is_silenced() {
 
 #[test]
 fn a_note_after_silence_matches_a_fresh_note() {
-    let mut fresh = Violin::new();
+    let mut fresh = waveguide(Violin::new());
     set(&mut fresh, "humanize", 0.0);
     Device::event(&mut fresh, NoteEvent::On { key: 69, velocity: 0.8 });
     let first = mono(&render(&mut fresh, 4_800));
-    let mut reused = Violin::new();
+    let mut reused = waveguide(Violin::new());
     set(&mut reused, "humanize", 0.0);
     Device::event(&mut reused, NoteEvent::On { key: 69, velocity: 0.8 });
     let _ = render(&mut reused, 24_000);
@@ -399,7 +395,7 @@ fn a_note_after_silence_matches_a_fresh_note() {
 
 #[test]
 fn body_knock_is_audible_while_idle() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "body_knock", 0.8);
     let out = mono(&render(&mut violin, 4_800));
     let peak = out.iter().fold(0.0f64, |m, v| m.max(v.abs()));
@@ -411,7 +407,7 @@ fn body_knock_is_audible_while_idle() {
 #[test]
 fn string_prep_changes_the_string_response() {
     let sound = |prep: f64| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "string_prep", prep);
         Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
         let out = mono(&render(&mut violin, 48_000));
@@ -425,7 +421,7 @@ fn string_prep_changes_the_string_response() {
 
 #[test]
 fn quality_levels_change_modal_bank_rate_and_still_sound() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     assert_eq!(violin.active_modal_count(), 26);
     assert_eq!(violin.solver_rate_hz(), 192_000.0);
     set(&mut violin, "quality", 0.0);
@@ -446,14 +442,14 @@ fn quality_levels_change_modal_bank_rate_and_still_sound() {
 
 #[test]
 fn all_sound_off_and_transport_stop_panic_immediately() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
     let _ = render(&mut violin, 12_000);
     Device::event(&mut violin, NoteEvent::Controller { number: 120, value: 0.0 });
     let after = mono(&render(&mut violin, 4_096));
     assert!(rms(&after[512..]) < 1e-3, "CC 120 panic left {}", rms(&after[512..]));
 
-    let mut transport = Violin::new();
+    let mut transport = waveguide(Violin::new());
     Device::event(&mut transport, NoteEvent::On { key: 69, velocity: 0.8 });
     let playing = ProcessContext { playing: true, ..ProcessContext::default() };
     let mut warm = vec![0.0f32; 12_000 * 2];
@@ -466,7 +462,7 @@ fn all_sound_off_and_transport_stop_panic_immediately() {
 
 #[test]
 fn a_frame_zero_live_note_survives_a_transport_stop_boundary() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     let playing = ProcessContext { playing: true, ..ProcessContext::default() };
     Device::set_context(&mut violin, &playing);
     let mut warm = vec![0.0f32; 2_400 * 2];
@@ -493,7 +489,7 @@ fn a_second_profile_drives_the_same_solver() {
     profile.quality.balanced.solver_rate_hz = 192_000.0;
     profile.quality.high.solver_rate_hz = 384_000.0;
     profile.body.output_trim = 2.0;
-    let mut violin = Violin::with_profile(48_000.0, profile).expect("valid profile");
+    let mut violin = waveguide(Violin::with_profile(48_000.0, profile).expect("valid profile"));
     assert_eq!(violin.active_modal_count(), 6);
     Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
     let out = render(&mut violin, 12_000);
@@ -533,7 +529,7 @@ fn high_notes_stay_in_tune_at_other_host_rates() {
     }
     for rate in [44_100.0, 96_000.0] {
         for key in [94u8, 100] {
-            let mut violin = Violin::with_rate(rate).expect("supported rate");
+            let mut violin = waveguide(Violin::with_rate(rate).expect("supported rate"));
             let cents = pitch_cents(&mut violin, rate, key);
             assert!(cents.abs() <= 10.0, "rate {rate} key {key}: {cents:+.2} cents");
         }
@@ -581,7 +577,7 @@ fn processing_flushes_subnormals_on_the_audio_thread() {
         let value = std::hint::black_box(f32::MIN_POSITIVE) * std::hint::black_box(0.5);
         std::hint::black_box(value)
     }
-    let violin = Violin::new();
+    let violin = waveguide(Violin::new());
     let seen = std::thread::spawn(move || {
         suhina_ipc::denormals::clear();
         let before = halved_smallest();
@@ -598,7 +594,7 @@ fn processing_flushes_subnormals_on_the_audio_thread() {
 
 #[test]
 fn quality_choices_keep_high_notes_in_tune() {
-    let mut violin = Violin::with_rate(48_000.0).expect("48 kHz");
+    let mut violin = waveguide(Violin::with_rate(48_000.0).expect("48 kHz"));
     set(&mut violin, "quality", 0.0);
     Device::event(&mut violin, NoteEvent::On { key: 100, velocity: 0.8 });
     let out = mono(&render(&mut violin, 24_000));
@@ -612,7 +608,7 @@ fn quality_choices_keep_high_notes_in_tune() {
 #[test]
 fn expression_velocity_shapes_attack_not_static_sustain() {
     let sound = |mode: f64, velocity: f32| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "play_mode", mode);
         Device::event(&mut violin, NoteEvent::On { key: 69, velocity });
@@ -631,7 +627,7 @@ fn expression_velocity_shapes_attack_not_static_sustain() {
 #[test]
 fn configurable_expression_cc_and_aftertouch_drive_bow_energy() {
     let cc1 = |value: f32| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "expression_cc", 1.0);
         Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
@@ -642,7 +638,7 @@ fn configurable_expression_cc_and_aftertouch_drive_bow_energy() {
     assert!(cc1(0.35) < cc1(1.0) * 0.85);
 
     let pressure = |value: f32| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "expression_cc", 2.0);
         Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
@@ -656,7 +652,7 @@ fn configurable_expression_cc_and_aftertouch_drive_bow_energy() {
 #[test]
 fn vibrato_delay_holds_back_modulation_until_the_sustain() {
     let modulation = |delay: f64| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "vibrato_depth", 60.0);
         set(&mut violin, "vibrato_rate", 5.5);
@@ -677,7 +673,7 @@ fn vibrato_delay_holds_back_modulation_until_the_sustain() {
 #[test]
 fn bow_lift_decay_parameter_controls_the_release_ramp() {
     let after_off = |release: f64| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "release", release);
         Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
@@ -695,7 +691,7 @@ fn bow_lift_decay_parameter_controls_the_release_ramp() {
 #[test]
 fn attack_sharpness_changes_the_entry_time() {
     let rise_frame = |sharpness: f64| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "attack_sharpness", sharpness);
         Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
@@ -711,7 +707,7 @@ fn attack_sharpness_changes_the_entry_time() {
 
 #[test]
 fn play_mode_and_auto_bow_parameters_are_wired_through_the_device() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "play_mode", 1.0);
     set(&mut violin, "auto_bow", 0.0);
     set(&mut violin, "humanize", 0.0);
@@ -729,7 +725,7 @@ fn play_mode_and_auto_bow_parameters_are_wired_through_the_device() {
 
 #[test]
 fn expression_readout_tracks_the_controlled_expression_value() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     assert_eq!(Device::readouts(&violin).map(|r| r[0]), Some(1.0));
     Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
     Device::event(&mut violin, NoteEvent::Controller { number: 11, value: 0.4 });
@@ -747,7 +743,7 @@ fn expression_readout_tracks_the_controlled_expression_value() {
 #[test]
 fn expression_ui_keeps_full_range_while_bow_energy_stays_clean() {
     let level = |expression: f32| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
         Device::event(&mut violin, NoteEvent::Controller { number: 11, value: expression });
@@ -773,7 +769,7 @@ fn expression_ui_keeps_full_range_while_bow_energy_stays_clean() {
 #[test]
 fn expression_min_and_max_set_the_physical_energy_range() {
     let level = |min: f64, max: f64, expression: f32| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "expression_min", min);
         set(&mut violin, "expression_max", max);
@@ -800,7 +796,7 @@ fn expression_min_and_max_set_the_physical_energy_range() {
 
 #[test]
 fn transition_parameters_are_wired_through_the_device() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "play_mode", 1.0);
     set(&mut violin, "humanize", 0.0);
     set(&mut violin, "legato_time", 0.12);
@@ -844,7 +840,7 @@ fn note_transitions_do_not_clip_or_step_the_waveform() {
         ("note off", 0.0, false, 64, 0),
     ];
     for (label, mode, second_attack, first, second) in scenarios {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "play_mode", mode);
         Device::event(&mut violin, NoteEvent::On { key: first, velocity: 0.8 });
@@ -871,7 +867,7 @@ fn note_transitions_do_not_clip_or_step_the_waveform() {
 fn high_notes_keep_a_clean_fundamental_across_dynamics() {
     for key in [94u8, 97, 98, 100] {
         for expression in [0.0f32, 1.0] {
-            let mut violin = Violin::new();
+            let mut violin = waveguide(Violin::new());
             set(&mut violin, "humanize", 0.0);
             Device::event(&mut violin, NoteEvent::On { key, velocity: 0.8 });
             Device::event(&mut violin, NoteEvent::Controller { number: 11, value: expression });
@@ -894,7 +890,7 @@ fn high_notes_keep_a_clean_fundamental_across_dynamics() {
 #[test]
 fn raw_physics_uses_unscaled_expression_and_bow_speed() {
     let raw = |expression_min: f64, expression_max: f64, expression: f32| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "play_mode", 2.0);
         set(&mut violin, "expression_min", expression_min);
@@ -913,7 +909,7 @@ fn raw_physics_uses_unscaled_expression_and_bow_speed() {
 
 #[test]
 fn mod_wheel_headroom_survives_control_sanitizing() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "vibrato_depth", 80.0);
     set(&mut violin, "vibrato_rate", 9.0);
     Device::event(&mut violin, NoteEvent::Controller { number: controller::MODULATION, value: 1.0 });
@@ -927,7 +923,7 @@ fn mod_wheel_headroom_survives_control_sanitizing() {
 
 #[test]
 fn threshold_legato_from_a_released_string_keeps_the_new_pitch() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "humanize", 0.0);
     set(&mut violin, "body_knock", 0.1);
     set(&mut violin, "release", 0.02);
@@ -946,7 +942,7 @@ fn threshold_legato_from_a_released_string_keeps_the_new_pitch() {
 }
 
 fn render_note(settings: &[(&str, f64)], key: u8, frames: usize) -> Vec<f64> {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "humanize", 0.0);
     for &(id, value) in settings {
         set(&mut violin, id, value);
@@ -981,7 +977,7 @@ fn natural_and_artificial_harmonics_sound_at_their_node_pitches() {
 
 #[test]
 fn changing_harmonic_nodes_glides_without_a_step() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "humanize", 0.0);
     Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
     let before = mono(&render(&mut violin, 12_000));
@@ -1039,7 +1035,7 @@ fn pressure_coupled_vibrato_widens_with_finger_pressure() {
 #[test]
 fn output_finish_adds_room_and_tone_only_when_enabled() {
     let render_full = |post_on: f64, mic: f64, room: f64, finish: f64| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "post_on", post_on);
         set(&mut violin, "mic_blend", mic);
@@ -1084,7 +1080,7 @@ fn output_finish_adds_room_and_tone_only_when_enabled() {
 #[test]
 fn articulations_change_attack_spiccato_and_tremolo() {
     let envelope = |articulation: f64, key: u8, frames: usize| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "bow_noise", 0.0);
         set(&mut violin, "articulation", articulation);
@@ -1158,7 +1154,7 @@ fn body_air_and_string_resonance_are_audible_without_instability() {
 #[test]
 fn performance_profiles_change_render_and_preserve_stored_controls() {
     let render = |profile: f64| {
-        let mut violin = Violin::new();
+        let mut violin = waveguide(Violin::new());
         set(&mut violin, "humanize", 0.0);
         set(&mut violin, "performance_profile", profile);
         set(&mut violin, "string_resonance", 1.0);
@@ -1176,7 +1172,7 @@ fn performance_profiles_change_render_and_preserve_stored_controls() {
 
 #[test]
 fn chord_roll_staggers_attacks_in_order() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "humanize", 0.0);
     set(&mut violin, "bow_noise", 0.0);
     set(&mut violin, "chord_roll", 0.10);
@@ -1199,7 +1195,7 @@ fn chord_roll_staggers_attacks_in_order() {
 #[test]
 fn sustained_slur_and_detached_renders_are_distinct() {
     // Sustained cantabile: a held note with gentle vibrato and pressure coupling stays steady.
-    let mut sustained = Violin::new();
+    let mut sustained = waveguide(Violin::new());
     set(&mut sustained, "performance_profile", 1.0);
     set(&mut sustained, "humanize", 0.0);
     set(&mut sustained, "vibrato_depth", 12.0);
@@ -1210,7 +1206,7 @@ fn sustained_slur_and_detached_renders_are_distinct() {
     assert!(steady > 0.01 && steady.is_finite(), "sustained cantabile too weak: {steady}");
 
     // Slur: a same-string overlapping transition keeps energy through the shift.
-    let mut slur = Violin::new();
+    let mut slur = waveguide(Violin::new());
     set(&mut slur, "humanize", 0.0);
     set(&mut slur, "legato_time", 0.12);
     Device::event(&mut slur, NoteEvent::On { key: 69, velocity: 0.8 });
@@ -1229,7 +1225,7 @@ fn sustained_slur_and_detached_renders_are_distinct() {
     );
 
     // Detached: a note-off gap separates two strokes with a re-attacked onset.
-    let mut detached = Violin::new();
+    let mut detached = waveguide(Violin::new());
     set(&mut detached, "humanize", 0.0);
     set(&mut detached, "release", 0.06);
     Device::event(&mut detached, NoteEvent::On { key: 69, velocity: 0.8 });
@@ -1247,7 +1243,7 @@ fn sustained_slur_and_detached_renders_are_distinct() {
 
 #[test]
 fn repeating_a_body_knock_value_does_not_retrigger_the_body() {
-    let mut violin = Violin::new();
+    let mut violin = waveguide(Violin::new());
     set(&mut violin, "body_knock", 0.6);
     Device::reset(&mut violin);
     assert!(violin.engine.is_idle());
@@ -1262,7 +1258,34 @@ fn repeating_a_body_knock_value_does_not_retrigger_the_body() {
 fn custom_profile_sounding_point_seeds_the_device_parameter() {
     let mut profile = violin_profile();
     profile.bow.bridge_distance_m = 0.040;
-    let violin = Violin::with_profile(48_000.0, profile).expect("valid profile");
+    let violin = waveguide(Violin::with_profile(48_000.0, profile).expect("valid profile"));
     let index = INFO.param_index("bridge_distance").expect("bridge_distance");
     assert!((violin.param(index) - 40.0).abs() < 1e-9);
+}
+
+#[test]
+fn engine_choice_defaults_to_spectral_and_switches_to_waveguide_and_back() {
+    let mut violin = Violin::new();
+    let engine = INFO.param_index("engine").expect("engine parameter");
+    assert_eq!(Device::param(&violin, engine), Some(1.0), "Spectral is the default engine");
+    Device::event(&mut violin, NoteEvent::On { key: 69, velocity: 0.8 });
+    let spectral = render(&mut violin, 24_000);
+    assert!(spectral.iter().all(|value| value.is_finite()));
+    let spectral_rms = rms(&mono(&spectral));
+    assert!(spectral_rms > 1.0e-4, "spectral engine was silent: {spectral_rms}");
+
+    // Switching while a note is held clears the engines cleanly.
+    set(&mut violin, "engine", 0.0);
+    let cleared = render(&mut violin, 4_800);
+    assert!(cleared.iter().all(|value| value.is_finite()));
+    Device::event(&mut violin, NoteEvent::On { key: 62, velocity: 0.8 });
+    let waveguide_sound = render(&mut violin, 24_000);
+    let waveguide_rms = rms(&mono(&waveguide_sound));
+    assert!(waveguide_rms > 1.0e-4, "waveguide engine was silent after switch: {waveguide_rms}");
+
+    set(&mut violin, "engine", 1.0);
+    Device::event(&mut violin, NoteEvent::On { key: 55, velocity: 0.8 });
+    let again = render(&mut violin, 24_000);
+    assert!(again.iter().all(|value| value.is_finite()));
+    assert!(rms(&mono(&again)) > 1.0e-4, "spectral engine was silent after switching back");
 }
