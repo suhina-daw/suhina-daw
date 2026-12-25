@@ -67,7 +67,7 @@ pub(super) async fn prepare(
 impl SuhinaMcp {
     pub(super) async fn listen(&self, p: ListenParams) -> Result<CallToolResult, String> {
         let Host::App(app) = &self.host else {
-            return Err("audio.listen requires an approved desktop connection".into());
+            return Err("audio_listen requires an approved desktop connection".into());
         };
         let target = p.project;
         let recent = p.recent.unwrap_or(false);

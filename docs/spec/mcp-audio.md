@@ -1,6 +1,6 @@
 ---
 description: Audio previews over MCP, sharing permissions and local measurements
-read_when: implementing audio.listen, audio sharing permissions or the MCP audio test
+read_when: implementing audio_listen, audio sharing permissions or the MCP audio test
 type: spec
 status: draft
 last_verified: 2026-12-15
@@ -15,7 +15,7 @@ covers:
 # MCP audio previews
 
 The local compatibility test opens an in-memory MCP connection to Suhina and calls
-`audio.listen` for a synthetic MIDI phrase. The response carries text followed by a single
+`audio_listen` for a synthetic MIDI phrase. The response carries text followed by a single
 audio content block with MIME type `audio/wav` and the base64-encoded bytes. It omits
 `structuredContent` so clients can consume the audio from `content`.
 
@@ -34,7 +34,7 @@ The MCP client selects the model and controls any onward transfer. The audio set
 applies to responses from Suhina. The user checks the rights to share the material with
 their chosen client or service. Local measurement commands return numeric results.
 
-The attached tool `audio.listen` returns up to four seconds (192,000 frames at most) of stereo PCM16 per
+The attached tool `audio_listen` returns up to four seconds (192,000 frames at most) of stereo PCM16 per
 call. Time is in seconds relative to the selected source. Omit the duration to
 request the next available part. Continue at the returned next start until it is
 null. Compare the returned `start_frame` with the preceding `end_frame` (exclusive)
@@ -53,7 +53,7 @@ and fades, excluding the separate cue bus. Stopping leaves the tail available.
 Changing the active player or revoking permission invalidates the history. The audio
 callback never waits for a reader, allocates memory or encodes WAV.
 
-Use `audio.listen` with `recent: true` for the latest playback. Optional `before`
+Use `audio_listen` with `recent: true` for the latest playback. Optional `before`
 ends the selection that many seconds before the latest captured frame. The usual
 four-second and 192,000-frame limits apply. Return the available part of a short
 history and report capture-relative frame bounds, independent of arrangement seeks

@@ -12,7 +12,7 @@
   sample search and the sample map.
 - An audio clip is cut at its note starts with `clip.splitAtTransients`, in one undo step; `clip.transients`
   lists them and `clip.warpMarkers` reads a clip's warp markers, both without changing anything.
-- An approved agent can request up to four seconds of audio with `audio.listen` when sharing is
+- An approved agent can request up to four seconds of audio with `audio_listen` when sharing is
   enabled. Recent playback comes from the main output without rendering the project again.
   `audio.analyze` measures audio locally even when sharing is off.
 - The read-only MCP tool `agent_knowledge` finds the built-in music guides and draft patterns.

@@ -592,7 +592,7 @@ read no project files and send no audio.
 
 ## Attached to the app
 
-With **Share audio over MCP** enabled, an approved client can request `audio.listen`.
+With **Share audio over MCP** enabled, an approved client can request `audio_listen`.
 For what just played, call it with `{"recent":true,"seconds":4}`. This reads the
 active project's stereo main output from memory without rendering. Sharing keeps up
 to 30 seconds of playback, including monitored inputs routed to main. Stop playback

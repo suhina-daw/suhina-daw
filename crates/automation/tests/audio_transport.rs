@@ -64,24 +64,24 @@ async fn client(server: SuhinaMcp, events: mpsc::Sender<Event>) {
             json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Audio test","version":"1"}}),
         ),
         ("tools/list", json!({})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{}})),
         ("tools/call", json!({"name":"command_run","arguments":{"id":"audio.analyze","params":{"seconds":0.5}}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"seconds":5.0}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"clip":"A4","seconds":0.5}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"sample":"../outside.wav"}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"track":"Synth","seconds":0.1}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"seconds":5.0}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"clip":"A4","seconds":0.5}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"sample":"../outside.wav"}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"track":"Synth","seconds":0.1}})),
         ("tools/call", json!({"name":"command_run","arguments":{"id":"audio.analyze","params":{"seconds":0.5}}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"clip":"A4","seconds":0.5}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"clip":"A4","seconds":0.5}})),
         ("tools/call", json!({"name":"agent_knowledge","arguments":{"query":"HOUSE drums"}})),
         ("tools/call", json!({"name":"command_list","arguments":{"filter":"clip."}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"recent":true}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"recent":true,"seconds":0.1}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"recent":true,"track":"Synth"}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"recent":true,"start":0}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"before":1}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"recent":true,"before":30}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"recent":true,"seconds":5}})),
-        ("tools/call", json!({"name":"audio.listen","arguments":{"recent":true}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"recent":true}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"recent":true,"seconds":0.1}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"recent":true,"track":"Synth"}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"recent":true,"start":0}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"before":1}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"recent":true,"before":30}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"recent":true,"seconds":5}})),
+        ("tools/call", json!({"name":"audio_listen","arguments":{"recent":true}})),
     ];
     for (id, (method, params)) in requests.into_iter().enumerate() {
         if id == 13 {
@@ -106,7 +106,7 @@ async fn client(server: SuhinaMcp, events: mpsc::Sender<Event>) {
         }
         match id {
             0 => write.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n").await.unwrap(),
-            1 => assert!(result["tools"].as_array().unwrap().iter().any(|t| t["name"] == "audio.listen")),
+            1 => assert!(result["tools"].as_array().unwrap().iter().any(|t| t["name"] == "audio_listen")),
             3 | 8 => {
                 let metrics: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
                 assert!(metrics["channels"][0]["peak_dbfs"].is_number(), "{metrics}");

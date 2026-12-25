@@ -362,7 +362,7 @@ impl SuhinaMcp {
     }
 
     #[tool(
-        name = "audio.listen",
+        name = "audio_listen",
         description = "Request a stereo WAV from an approved desktop connection with audio sharing enabled. For what just played, prefer recent=true (active main output, last 30 seconds, optional before in seconds, no start or other source, no render). Offline: choose one clip, track/group, sample or reference file, or omit all for the mix. start and seconds are source-relative seconds. Up to four seconds per call. Continue at next_start until null. For local measurements use command_run audio.analyze."
     )]
     async fn audio_listen(&self, Parameters(p): Parameters<listen::ListenParams>) -> Result<CallToolResult, McpError> {
