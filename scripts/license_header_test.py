@@ -37,6 +37,14 @@ CASES = [
     ("a shell script keeps its #! line", "scripts/a.sh", "#!/usr/bin/env sh\necho\n", "#!/usr/bin/env sh\n" + PY + "echo\n"),
     ("a PowerShell script gets # lines", "scripts/a.ps1", "Write-Host x\n", PY + "Write-Host x\n"),
     ("CRLF line ends are kept", "scripts/d.py", "x = 1\r\n", PY.replace("\n", "\r\n") + "x = 1\r\n"),
+    ("a header with LF above CRLF lines is found", "scripts/e.py", PY + "x = 1\r\ny = 2\r\n", None),
+    (
+        "mixed line ends below a new header stay as they were",
+        "scripts/f.py",
+        "x = 1\r\ny = 2\n",
+        PY.replace("\n", "\r\n") + "x = 1\r\ny = 2\n",
+    ),
+    ("a #! line with no line end gets one", "scripts/b.sh", "#!/usr/bin/env sh", "#!/usr/bin/env sh\n" + PY[:-1]),
     ("an empty file gets the header alone", "crates/x/src/e.rs", "", RS[:-1]),
     (
         "ported code keeps its notice and gets only its own SPDX line",

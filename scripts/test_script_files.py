@@ -78,9 +78,17 @@ class FileScripts(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(old.read_bytes(), b"old")
         self.assertEqual((self.root / "new clip.alc.xml").read_bytes(), b"<clip/>")
-        self.assertFalse(list(self.root.glob("*.xml.*")))
+        self.assertFalse(list(self.root.glob(".als-extract.*")))
         self.assertNotEqual(self.run_script("als-extract.sh", "bad.als", "new clip.alc").returncode, 0)
         self.assertEqual(self.run_script("als-extract.sh", "new clip.alc").returncode, 0)
+
+    @unittest.skipIf(os.name == "nt", "the whole path would pass Windows's path limit")
+    def test_extract_takes_a_name_as_long_as_its_xml_allows(self):
+        name = "x" * 247 + ".als"
+        (self.root / name).write_bytes(gzip.compress(b"<set/>"))
+        result = self.run_script("als-extract.sh", name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / (name + ".xml")).read_bytes(), b"<set/>")
 
     def make_release(self):
         for name in expected_files("nightly"):

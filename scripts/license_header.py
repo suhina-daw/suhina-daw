@@ -121,7 +121,9 @@ def apply(path: str, text: str) -> tuple[str, str]:
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     body = text[len(bom) :]
     newline = "\r\n" if "\r\n" in body else "\n"
-    lines = body.split(newline)
+    # Each line with the line end it has: a file may mix them, and the header is found either way.
+    pieces = re.split(r"(\r\n|\n)", body)
+    lines, ends = pieces[0::2], pieces[1::2]
     n = preamble(lines, Path(path).suffix)
     if lines[n : n + len(header)] == header:
         return text, "ok"
@@ -136,12 +138,15 @@ def apply(path: str, text: str) -> tuple[str, str]:
         return text, "carries another copyright notice; list it in PORTED or add the header by hand"
     if any(COPYRIGHT in line for line in head):
         return text, "has part of the header"
-    rest = lines[n:]
-    if rest == [""] or not rest:
-        new = lines[:n] + header + [""]
-    else:
-        new = lines[:n] + header + [""] + rest
-    return bom + newline.join(new), "added"
+    # The lines above the header and everything below it stay byte for byte.
+    above = "".join(line + end for line, end in zip(lines[:n], ends[:n]))
+    if len(ends) < n:
+        above += lines[n - 1] + newline
+    below = body[len(above) :] if len(ends) >= n else ""
+    new = above + newline.join(header) + newline
+    if below:
+        new += newline + below
+    return bom + new, "added"
 
 
 def tracked() -> list[str]:

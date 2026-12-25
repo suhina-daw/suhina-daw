@@ -16,7 +16,14 @@ for arg in "$@"; do
   find "$arg" -type f \( -name '*.als' -o -name '*.alc' -o -name '*.adg' -o -name '*.adv' \) \
     -not -path '*/Backup/*' -print0 > "$list" || failed=1
   while IFS= read -r -d '' f; do
-    tmp=$(mktemp "$f.xml.XXXXXXXX")
+    # A short name beside the input: the same file system for the rename, and no longer than
+    # the input's own name, which may already be near the limit.
+    if ! tmp=$(mktemp "$(dirname "$f")/.als-extract.XXXXXXXX"); then
+      echo "Could not extract $f" >&2
+      tmp=
+      failed=1
+      continue
+    fi
     if gzip -dc < "$f" > "$tmp" && [[ ! -d "$f.xml" ]] && mv -f "$tmp" "$f.xml"; then
       printf '%s\n' "$f.xml"
     else

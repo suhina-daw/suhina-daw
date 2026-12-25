@@ -49,7 +49,7 @@ class ScriptModes(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stderr)
             for folder in (self.root, self.other):
                 self.assertEqual((folder / "sample.rs").read_bytes(), self.original)
-                self.assertEqual(subprocess.check_output(["git", "show", ":sample.rs"], cwd=folder), self.original)
+                self.assertEqual(subprocess.check_output(["git", "show", ":sample.rs"], cwd=folder, env=workflow_env()), self.original)
 
     def test_workspace_marker_is_required_even_inside_the_correct_checkout(self):
         (self.root / "Cargo.toml").write_text("[workspace]\n")
