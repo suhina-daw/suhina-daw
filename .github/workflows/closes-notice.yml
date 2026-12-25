@@ -42,15 +42,33 @@ jobs:
             // to the end of the body, as GitHub renders it.
             // A number that is the text of a link to another repository is that repository's, as
             // GitHub renders it, and no issue here: a dependency update quotes upstream release
-            // notes, where "#461" links to the upstream's own pull request.
-            const here = `github.com/${context.repo.owner}/${context.repo.repo}/`.toLowerCase();
-            const elsewhere = (url) => /^https?:\/\//i.test(url) && !url.toLowerCase().includes(here);
+            // notes, where "#461" links to the upstream's own pull request. A link to this
+            // repository, whatever follows its name, and a relative one are left as they are.
+            const same = (a, b) => String(a || "").toLowerCase() === String(b).toLowerCase();
+            const elsewhere = (url) => {
+              let target;
+              try {
+                target = new URL(url);
+              } catch {
+                return false;
+              }
+              if (!/^https?:$/.test(target.protocol)) return false;
+              const host = target.hostname.toLowerCase();
+              const [owner, name] = target.pathname.split("/").filter(Boolean);
+              const here = (host === "github.com" || host.endsWith(".github.com")) &&
+                same(owner, context.repo.owner) && same(name, context.repo.repo);
+              return !here;
+            };
+            // What a removed link leaves keeps the words around it apart: "Closes [notes](…)" and
+            // a number on the next line must not read as "Closes #N". A label holds no bracket,
+            // so only the link itself goes from "[#12, [#461](…)]".
+            const GONE = "(link)";
             const body = String(pr.body || "")
               .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
               .replace(/<a\s[^>]*?href\s*=\s*["']([^"']*)["'][^>]*>[\s\S]*?<\/a>/gi, (link, url) =>
-                elsewhere(url) ? "" : link,
+                elsewhere(url) ? GONE : link,
               )
-              .replace(/\[[^\]\n]*\]\(\s*<?([^)\s>]+)[^)\n]*\)/g, (link, url) => (elsewhere(url) ? "" : link));
+              .replace(/\[[^\[\]\n]*\]\(\s*<?([^)\s>]+)[^)\n]*\)/g, (link, url) => (elsewhere(url) ? GONE : link));
             const said = `${pr.title || ""}\n${body}`;
 
             // The numbers a closing keyword covers, as GitHub reads them: from the description

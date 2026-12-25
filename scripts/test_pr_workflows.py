@@ -276,8 +276,10 @@ class ClosesNoticeTests(unittest.TestCase):
             '<li>Fix a menu (<a href="https://redirect.github.com/upstream/a-crate/pull/461">#461</a>)</li>\n'
             "<li>Fix a gap (<a\n  href='https://github.com/upstream/a-crate/issues/1466'><code>#1466</code></a>)</li>\n"
             "- Fix a row ([#1270](https://github.com/upstream/a-crate/issues/1270))\n"
+            "- A repository whose name only starts as this one's: "
+            "[#17](https://github.com/suhina-daw/suhina-daw-status/issues/17)\n"
         )
-        state = self.run_notice(body, open_issues=[461, 1270, 1466])
+        state = self.run_notice(body, open_issues=[17, 461, 1270, 1466])
         self.assertEqual(state["comments"], [])
         self.assertEqual(state["looked_up"], [])
         self.assertEqual(state["warnings"], [])
@@ -295,6 +297,22 @@ class ClosesNoticeTests(unittest.TestCase):
         for number in (12, 13, 14, 15):
             self.assertIn(f"- #{number} Issue {number}", state["comments"][0])
         self.assertNotIn("#16", state["comments"][0].split("\n\nIf this pull request")[0])
+
+    def test_removing_an_upstream_link_keeps_the_numbers_around_it(self):
+        body = (
+            # No closing phrase is made of a keyword and the number after a removed link.
+            "Closes [upstream](https://github.com/upstream/a-crate/issues/461)\n#12\n"
+            'Fixes <a href="https://github.com/upstream/a-crate/issues/463">upstream</a>\n#13\n'
+            # Only the link goes from a bracketed list.
+            "[#14, [#462](https://github.com/upstream/a-crate/pull/462)]\n"
+            # This repository, with nothing or a fragment after its name.
+            "[#15](https://github.com/suhina-daw/suhina-daw#readme) "
+            "[#16](https://redirect.github.com/suhina-daw/suhina-daw)\n"
+        )
+        state = self.run_notice(body, open_issues=[12, 13, 14, 15, 16, 461, 462, 463], title="Fix: a row")
+        self.assertEqual(state["looked_up"], [12, 13, 14, 15, 16])
+        for number in (12, 13, 14, 15, 16):
+            self.assertIn(f"- #{number} Issue {number}", state["comments"][0])
 
 
 if __name__ == "__main__":
