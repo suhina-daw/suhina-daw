@@ -1401,3 +1401,56 @@ fn a_drum_kit_scrolls_to_the_later_banks() {
     assert!(harness.query_by_label("Pad 17 E-1 (Drop a sample)").is_some(), "the next bank shows");
     assert!(harness.query_by_label("Pad 1 C-2 (Drop a sample)").is_none(), "the first bank scrolled away");
 }
+
+/// [`audio_window`] on a saved project with the loop's audio decoded, as reversing needs both:
+/// the reversed copy is written next to the project.
+#[allow(clippy::unwrap_used)]
+fn saved_audio_window(name: &str) -> (Harness<'static, App>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("suhina-ui-reverse-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (project, waveforms) = super::project_with_audio();
+    let mut session = Session::new(project);
+    let mut pool = suhina_engine::AudioPool::new();
+    let samples = (0..16_000).map(|i| i as f32 / 16_000.0).collect();
+    let data = suhina_engine::AudioData { sample_rate: 8000, channels: 1, samples };
+    pool.files.insert("loop.wav".into(), std::sync::Arc::new(data));
+    session.set_audio(pool);
+    session.save(&dir.join("song.suhina"), false).unwrap();
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    app.set_waveforms(waveforms);
+    let mut harness = window_with_step(app, 1.0 / 60.0);
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    (harness, dir)
+}
+
+/// The clip panel's Reverse switch turns the clip round and back.
+#[test]
+fn the_clip_panels_reverse_switch_turns_the_clip_round_and_back() {
+    let (mut harness, dir) = saved_audio_window("panel");
+    let at = harness.get_by_label("Clip Loop on Loop at bar 1").rect().center();
+    double_click_at(&mut harness, at);
+    harness.run();
+    harness.get_by_label("Reverse: Off").click();
+    harness.run();
+    assert!(dir.join("Reversed").join("loop reversed.wav").is_file());
+    harness.get_by_label("Reverse: On").click();
+    harness.run();
+    assert!(harness.query_by_label("Reverse: Off").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An audio clip's menu in the Arrangement reverses it.
+#[test]
+fn an_audio_clips_menu_reverses_it() {
+    let (mut harness, dir) = saved_audio_window("menu");
+    harness.get_by_label("Clip Loop on Loop at bar 1").click_secondary();
+    harness.run();
+    harness.get_by_label("Reverse audio").click();
+    harness.run();
+    assert!(dir.join("Reversed").join("loop reversed.wav").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

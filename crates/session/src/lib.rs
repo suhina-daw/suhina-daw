@@ -88,6 +88,8 @@ mod range;
 mod record_writer;
 mod recording;
 mod relink;
+mod reverse;
+pub use reverse::is_reversed;
 mod sample_audition;
 mod scales;
 mod selection;

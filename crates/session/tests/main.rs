@@ -57,6 +57,7 @@ mod projects;
 mod range;
 mod recording;
 mod relink;
+mod reverse;
 mod routing;
 mod sampler;
 mod save;

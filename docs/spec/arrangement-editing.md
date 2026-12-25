@@ -613,6 +613,23 @@ as they are. A clip's right-click menu has **Consolidate**. Consolidating a sing
 loop, start marker, fades and warping one plain clip. With a time selection, Ctrl+J consolidates
 the selected time on each of its tracks instead ([Time selection](#time-selection)).
 
+## Reverse
+
+**Reverse audio** in an audio clip's menu, and the **Reverse** switch beside **Warp** in the clip
+panel, play a clip backwards (`clip.reverse`); the same again plays it forwards.
+
+- The audio is written backwards to a new 32-bit float WAV in the `Reversed` folder next to the
+  project file (`<name> reversed.wav`), so the project has to be saved first. The source file is
+  never changed, and a clip reversed again goes back to it.
+- What sits on the content's beats turns with the audio: warp markers, the gain envelope, the loop
+  and the start marker. The clip plays the same part, backwards, in the same place with the same
+  length. Fades stay at the clip's edges.
+- An arrangement clip that ran past the end of its file would now start with that silence: it
+  starts where the sound does instead, and is that much shorter.
+- With several clips in the menu, each audio clip turns round; the panel's switch leaves all the
+  picked audio clips the way the shown one is switched to. Linked copies turn together. Either is
+  one undo step.
+- A clip edited by an ARA plug-in is refused; consolidate it first.
 ## Fades
 
 An audio clip on the arrangement has a **fade-in** and a **fade-out**, each a length in beats
