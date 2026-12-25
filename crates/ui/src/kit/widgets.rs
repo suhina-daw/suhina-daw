@@ -508,15 +508,27 @@ impl Toggle {
 }
 
 /// A track's number, `track-number`: its own `color`, `font-size` and `display: none`, and
-/// `[muted]` while the track is off.
-pub fn track_number_text(painter: &Painter, rect: Rect, number: &str, ink: Color32, muted: bool) {
-    let el = super::element::TRACK_NUMBER.attr(super::element::Muted, muted).enter();
+/// `[muted]` while the track is off. `track` is the track's color, its `color` attribute. On a
+/// `fill` the sheet's color does not read on, the number takes `ink`, the button's own.
+pub fn track_number_text(
+    painter: &Painter,
+    rect: Rect,
+    number: &str,
+    (fill, ink): (Color32, Color32),
+    track: Color32,
+    muted: bool,
+) {
+    let el = super::element::TRACK_NUMBER.color(track).attr(super::element::Muted, muted).enter();
     let computed = el.style();
     if computed.as_ref().is_some_and(|c| !c.visible) {
         return;
     }
     let size = computed.as_ref().filter(|c| c.authored.font_size).map_or(theme::TEXT_SMALL, |c| c.font_size);
-    let ink = el.color_or(ink);
+    let own = el.color_or(ink);
+    let reads = |ink| theme::text_contrast(ink, fill);
+    // Only a color given to the number itself: one of the button's is the theme's own pair.
+    let given = computed.as_ref().is_some_and(|c| c.declared(suhina_style::property::Property::Color));
+    let ink = if given && !muted && reads(own) < 3.0 && reads(ink) > reads(own) { ink } else { own };
     text_in(painter, rect, Align2::CENTER_CENTER, number, theme::mono_font(size), ink);
 }
 

@@ -380,3 +380,38 @@ fn send_panel_shares_the_send_with_the_return_and_inline_mode() {
     assert!(inline.query_by_label("Sends on Drums").is_none());
     assert!(inline.get_by_label("Track Drums").rect().contains(inline.get_by_label(send).rect().center()));
 }
+
+/// A send is set the same from the list under a track, from its return's list, and in the header:
+/// the two ways of Settings › Arrangement › Show sends.
+#[test]
+fn a_send_is_dragged_in_the_panel_and_inline() {
+    let level = |harness: &Harness<'static, App>| {
+        let project = harness.state().session().unwrap().project();
+        let sends = project.channels.iter().flat_map(|channel| &channel.sends);
+        sends.map(|send| send.level).fold(f64::NEG_INFINITY, f64::max)
+    };
+    for panel in [true, false] {
+        let mut app = demo_app();
+        let mut settings = app.settings().clone();
+        settings.view.send_panel = panel;
+        app.set_settings(&egui::Context::default(), settings);
+        let mut harness = window(app);
+        harness.get_by_label("Arrangement view").click();
+        harness.run();
+        if panel {
+            harness.get_by_label("Sends on Drums").click();
+            harness.run();
+        }
+        let before = level(&harness);
+        let at = harness.get_by_label("Drums send to A Reverb").rect().center();
+        for step in 0..3 {
+            match step {
+                0 => harness.drag_at(at),
+                1 => harness.hover_at(at - egui::vec2(0.0, 24.0)),
+                _ => harness.drop_at(at - egui::vec2(0.0, 24.0)),
+            }
+            harness.run_steps(4);
+        }
+        assert!(level(&harness) > before, "panel {panel}: {before} to {}", level(&harness));
+    }
+}

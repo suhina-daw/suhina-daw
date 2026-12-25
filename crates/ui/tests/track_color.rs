@@ -101,9 +101,16 @@ fn arrangement_header_surfaces_follow_custom_theme_tokens() {
                 0.07,
             ),
         );
-    let neutral_volumes = ["Drums volume", "Bass volume", "A Reverb volume"]
-        .into_iter()
-        .all(|label| filled_with(&harness, harness.get_by_label(label).rect(), control_selected));
+    // The fills inside each volume, the same ones whatever the track's color is.
+    let fills = |label: &str| -> Vec<Color32> {
+        let area = harness.get_by_label(label).rect().expand(0.5);
+        let inside = filled_rects(&harness).into_iter().filter(|r| area.contains_rect(r.rect) && r.rect.width() > 8.0);
+        inside.map(|r| r.fill).collect()
+    };
+    let drums = fills("Drums volume");
+    let neutral_volumes = !drums.is_empty()
+        && !drums.contains(&color)
+        && ["Bass volume", "A Reverb volume"].iter().all(|label| fills(label) == drums);
     suhina_ui::kit::native_css::set_user_sheet(None);
     assert!(has_surface, "the header must tint the editable theme surface with its track color");
     assert!(neutral_volumes, "volume fills share the neutral theme color regardless of track color");
@@ -200,10 +207,8 @@ fn the_arrangement_header_has_a_band_of_the_track_color_down_its_whole_height() 
             (band.height() - header.height()).abs() < 1.0,
             "the band runs the header's height: {band:?} {header:?}"
         );
-        let edge_gap = match side {
-            suhina_ui::settings::Side::Left => header.right() - band.right(),
-            suhina_ui::settings::Side::Right => band.left() - header.left(),
-        };
+        // The header starts with its color on either side of the timeline.
+        let edge_gap = band.left() - header.left();
         assert!(edge_gap.abs() < 1.0 && band.width() >= 5.0, "{band:?} {header:?}");
         assert!(filled_with(&harness, band, default_drums()), "the band is drawn in Drums' color");
     }

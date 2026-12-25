@@ -1630,7 +1630,8 @@ fn a_built_in_theme_with_a_rule_for_every_button_still_shows_its_lit_buttons() {
         ("suhina-blocks", None, Some(rgb(0xee, 0xe1, 0xc0))),
         ("suhina-sheet", None, Some(rgb(0x28, 0x5c, 0x3d))),
         ("suhina-studio", Some(include_str!("../fixtures/dark-gloss.css")), None),
-        ("suhina-studio", None, None),
+        // On Studio's dark key the number is in the track's own color.
+        ("suhina-studio", None, Some(rgb(0xfd, 0xab, 0x66))),
     ] {
         let mut h = lit_drums();
         let ctx = h.ctx.clone();

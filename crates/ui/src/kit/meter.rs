@@ -132,6 +132,8 @@ fn describe(name: &str, level: &Level) -> String {
 /// when `rect` is taller than wide, lying down (left to right, the light on the right)
 /// otherwise. A click on it turns the clip light off. `source` names whose level it is and the view
 /// that draws it, as the Arrangement view shows a track's meter in its header and in its mixer.
+/// Returns the level's colors, below 0 dB and over it, for a readout beside the meter; `None` where
+/// it drew nothing or a theme's frames.
 pub fn show(
     ui: &Ui,
     painter: &egui::Painter,
@@ -140,9 +142,9 @@ pub fn show(
     (source, view): (Source, &str),
     level: &Level,
     actions: &mut Vec<Action>,
-) {
+) -> Option<[egui::Color32; 2]> {
     if rect.width() <= 0.0 || rect.height() <= 0.0 || !rect.intersects(painter.clip_rect()) {
-        return;
+        return None;
     }
     let id = Id::unique(("meter", source, view));
     let response = ui.interact(rect.intersect(painter.clip_rect()), id, Sense::click());
@@ -185,7 +187,7 @@ pub fn show(
             super::skin::State::Normal
         };
         if super::skin::meter_frame(&ink, bars, state, peak) {
-            return;
+            return None;
         }
     }
     // The level's colors: `meter-level { color }` up to the top's last stretch, and
@@ -286,6 +288,7 @@ pub fn show(
             native_ink.rect_filled(line, 0.0, color);
         }
     }
+    Some([normal, hot])
 }
 
 #[cfg(test)]

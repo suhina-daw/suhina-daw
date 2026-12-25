@@ -7,6 +7,10 @@ use super::*;
 
 const STEP: f32 = 23.0;
 const PAGE: usize = 3;
+/// The width of the mark that opens a list.
+const MARK: f32 = 28.0;
+/// How far in a list's rows start, past the track's color and its meter.
+const INDENT: f32 = 24.0;
 
 #[derive(Debug, Default)]
 pub(super) struct Drawer {
@@ -69,6 +73,73 @@ impl Drawer {
     }
 }
 
+/// The quiet mark at the end of the name's row that opens the list: an arrow out of the track (into
+/// it, on a return) and how many sends are up. It has no box of its own until it is pointed at or
+/// open, so the names stay what is read down the headers. Returns whether it was clicked.
+#[allow(clippy::too_many_arguments)]
+fn mark(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    visible: Rect,
+    id: Id,
+    lane: &Lane,
+    title: &str,
+    count: usize,
+    open: bool,
+    fill: Color32,
+) -> bool {
+    let label = format!("{title} on {}", lane.name);
+    let hint = match (incoming(lane), count) {
+        (true, 0) => "No track sends here. Click for the tracks".to_owned(),
+        (true, 1) => "1 track sends here. Click for its level".to_owned(),
+        (true, n) => format!("{n} tracks send here. Click for their levels"),
+        (false, _) => {
+            let up: Vec<String> = lane
+                .sends
+                .iter()
+                .filter(|s| active(s))
+                .map(|s| format!("{} {}", s.name, widgets::format_db(s.level_db)))
+                .collect();
+            if up.is_empty() { "No sends up. Click for the sends".to_owned() } else { up.join("\n") }
+        }
+    };
+    let response = widgets::button_area(ui, rect.intersect(visible), id, label).on_hover_text(hint);
+    let el = crate::kit::element::BUTTON
+        .attribute("kind", "sends")
+        .response(&response)
+        .attr(crate::kit::element::Checked, open)
+        .enter();
+    let ink = theme::text_on(fill);
+    let hover = widgets::hover(ui, &response);
+    let accent = crate::kit::element::DEVICE_LIST.look().accent();
+    let face = if open { 0.16 } else { 0.12 * hover };
+    if face > 0.0 {
+        painter.rect_filled(rect, 3.0, motion::mix(fill, if open { accent } else { ink }, face));
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect, 3.0, theme::hairline(el.accent()), egui::StrokeKind::Inside);
+    }
+    let quiet = if count == 0 { 0.35 } else { 0.62 };
+    let ink = if open { accent } else { motion::mix(fill, ink, quiet + (1.0 - quiet) * hover) };
+    // The arrow: up and out of the track, or down and into a return.
+    let center = Pos2::new(rect.left() + 9.0, rect.center().y);
+    let (from, to) = (center + Vec2::new(-3.0, 3.0), center + Vec2::new(3.0, -3.0));
+    let (tail, tip) = if incoming(lane) { (to, from) } else { (from, to) };
+    let back = (tail - tip) / 6.0 * 4.5;
+    let stroke = egui::Stroke::new(1.2, ink);
+    painter.line_segment([tail, tip], stroke);
+    painter.line_segment([tip, tip + Vec2::new(back.x, 0.0)], stroke);
+    painter.line_segment([tip, tip + Vec2::new(0.0, back.y)], stroke);
+    if count > 0 {
+        let text =
+            Rect::from_min_max(Pos2::new(center.x + 6.0, rect.top()), Pos2::new(rect.right() - 3.0, rect.bottom()));
+        let font = theme::mono_font(theme::TEXT_SMALL);
+        widgets::text_in(painter, text, Align2::RIGHT_CENTER, &count.to_string(), font, ink);
+    }
+    response.clicked()
+}
+
 fn button(
     ui: &Ui,
     painter: &egui::Painter,
@@ -129,14 +200,9 @@ pub(super) fn show(
     let type_icon = lane.kind == ColumnKind::Track && (lane.plays_notes || lane.plays_audio);
     let room = name.width() - 48.0 - 19.0 * (usize::from(type_icon) + usize::from(lane.frozen.is_some())) as f32;
     if room >= 24.0 || (open && name.width() >= 46.0) {
-        let mut at = *name;
-        let wide = room >= 71.0;
-        at.min.x = at.right() - if wide { 68.0 } else { 21.0 };
+        let at = Rect::from_min_max(Pos2::new(name.right() - MARK, name.top()), name.max);
         name.max.x = at.left() - 3.0;
-        let caption = if wide { format!("{title} {count}") } else { count.to_string() };
-        if at.intersects(visible)
-            && button(ui, painter, at.intersect(visible), id, &caption, format!("{title} on {}", lane.name), Some(open))
-        {
+        if at.intersects(visible) && mark(ui, painter, at, visible, id, lane, title, count, open, fill) {
             state.send_drawer.requested = (!open).then_some(track);
             state.send_drawer.offset = 0;
             ui.ctx().request_repaint();
@@ -153,7 +219,11 @@ pub(super) fn show(
         return;
     }
     let painter = &painter.with_clip_rect(clip);
+    // A shade darker than the header it belongs to, with the track's color down its edge.
+    let fill = motion::mix(fill, Color32::BLACK, 0.18);
+    let ink = theme::text_on(fill);
     painter.rect_filled(panel, 0.0, fill);
+    painter.rect_filled(panel.with_max_x(panel.left() + COLOR_BAND), 0.0, rgb(lane.color));
     let offset = state.send_drawer.offset;
     let len = state.send_drawer.routes.len();
     let paged = len > PAGE;
@@ -201,14 +271,18 @@ pub(super) fn show(
         if !at.intersects(clip) {
             continue;
         }
-        let mut field = at;
-        field.min.x = at.center().x;
-        let mut label = at;
-        label.max.x = field.left() - 4.0;
+        // The other end's letter in its own color and its name, then the level.
+        let other = if from { source.track } else { send.target };
+        let color = timeline.lanes.iter().find(|l| l.track == other).map_or(ink, |l| rgb(l.color));
         let text = if from { &source.name } else { &send.name };
-        widgets::text_in(painter, label, Align2::LEFT_CENTER, text, theme::ui_font(11.0), theme::text_on(fill));
+        let mut field = at;
+        field.min.x = at.left() + at.width() * 0.42;
+        let dot = Pos2::new(at.left() + INDENT, at.center().y);
+        painter.circle_filled(dot, 3.0, color);
+        let label = Rect::from_min_max(Pos2::new(dot.x + 8.0, at.top()), Pos2::new(field.left() - 6.0, at.bottom()));
+        widgets::text_in(painter, label, Align2::LEFT_CENTER, text, theme::ui_font(11.0), ink);
         ui.interact(label.intersect(clip), id.with(("label", i)), Sense::hover()).on_hover_text(text);
-        send_knob(ui, painter, field, clip, source, send, id.with(source.track.0), state, fill, actions);
+        send_knob(ui, painter, field, clip, source, send, Some(ink), id.with(source.track.0), state, fill, actions);
     }
 }
 

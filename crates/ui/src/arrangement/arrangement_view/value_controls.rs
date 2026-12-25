@@ -7,7 +7,8 @@ use super::*;
 
 /// A header's send knob to one return: dragged up or down for the level (`track.setSend`, sent
 /// when let go), double-click for none, right-click for before or after the fader
-/// (`track.setSendMode`), as the Launcher view's strip's.
+/// (`track.setSendMode`), as the Launcher view's strip's. `row`, the ink of a line of the open send
+/// list, draws it as a thin slider with its value after it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn send_knob(
     ui: &Ui,
@@ -16,6 +17,7 @@ pub(super) fn send_knob(
     clip: Rect,
     lane: &Lane,
     send: &crate::interaction::grid::SendKnob,
+    row: Option<Color32>,
     id: Id,
     state: &mut ArrangementViewState,
     background: Color32,
@@ -80,6 +82,24 @@ pub(super) fn send_knob(
     let surface = motion::mix(background, hot, amount);
     el.paint(painter, rect);
     let pointer = el.color_or(theme::text_on(surface));
+    if let Some(ink) = row {
+        let value = Rect::from_min_max(Pos2::new(rect.right() - 38.0, rect.top()), rect.max);
+        let rail = Rect::from_min_max(
+            Pos2::new(rect.left() + 2.0, rect.center().y - 1.5),
+            Pos2::new((value.left() - 6.0).max(rect.left() + 2.0), rect.center().y + 1.5),
+        );
+        let at = rail.left() + rail.width() * position.clamp(0.0, 1.0);
+        painter.rect_filled(rail, 1.5, motion::mix(background, ink, 0.18));
+        painter.rect_filled(rail.with_max_x(at), 1.5, motion::mix(background, ink, 0.45 + 0.2 * amount));
+        let handle = Rect::from_center_size(Pos2::new(at, rail.center().y), Vec2::new(2.0, 10.0));
+        painter.rect_filled(handle, 1.0, ink);
+        if send.pre_fader {
+            painter.circle_filled(Pos2::new(value.left(), rail.center().y), 1.5, ink);
+        }
+        let font = theme::mono_font(theme::TEXT_SMALL);
+        widgets::text_in(painter, value, Align2::RIGHT_CENTER, &widgets::format_db(shown), font, ink);
+        return;
+    }
     if amount > 0.0 || response.has_focus() {
         let fill = hot.gamma_multiply(amount.max(0.3));
         let button = crate::kit::element::BUTTON.response(&response).enter();

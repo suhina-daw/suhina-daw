@@ -160,6 +160,8 @@ pub struct SessionViewState {
     pub(crate) reserve_input: bool,
     /// How far each strip's device list is scrolled.
     pub(crate) device_scroll: std::collections::BTreeMap<TrackId, f32>,
+    /// The devices each strip's Inserts switch turned off, which it turns back on.
+    pub(crate) inserts_off: std::collections::BTreeMap<TrackId, Vec<usize>>,
     /// Independent horizontal scroll for each strip’s send row.
     pub(crate) send_scroll: std::collections::BTreeMap<TrackId, f32>,
     /// The device row clicked last in a strip (track, device index): it stays lit.
@@ -871,6 +873,7 @@ pub(super) fn main_strip(
     let shared = state.strips_shared();
     let parts =
         mixer_strip::layout_in(mixer_strip::Host::In(host), rect, false, false, shared, mixer_strip::Strip::Main);
+    mixer_strip::section_lines(painter, rect, &parts);
     if let Some(section) = parts.io {
         mixer_strip::io_scroll_area(&mut state.scroll_areas, section);
         let whole = mixer_strip::io_scroll(ui, section, Id::unique("main-io"), &mut state.io_scroll);
@@ -878,7 +881,7 @@ pub(super) fn main_strip(
         crate::session::mixer_io::show_main(&painter.with_clip_rect(clip), whole, &grid.output_device);
     }
     if let Some(list) = parts.devices {
-        mixer_strip::main_devices(ui, painter, list, &grid.main_devices, state, actions);
+        mixer_strip::main_devices(ui, painter, list, parts.tall, &grid.main_devices, state, actions);
     }
     if let Some(fader) = parts.fader {
         mixer_strip::main_fader(
@@ -897,7 +900,9 @@ pub(super) fn main_strip(
     // while the mixer is too low for a fader.
     if let Some(at) = parts.meter {
         let level = state.meters.main;
-        meter::show(ui, painter, at, "Main", (meter::Source::Main, "mixer"), &level, actions);
+        if let Some(inks) = meter::show(ui, painter, at, "Main", (meter::Source::Main, "mixer"), &level, actions) {
+            mixer_strip::peak_value(painter, parts.readout, level.peak, inks);
+        }
     }
     // The metronome in the main strip's toggle row, as the main channel's click control.
     if let Some(click) = parts.metronome {
@@ -1463,7 +1468,7 @@ pub(super) fn column_header(
         }
         text.min.x = (text.min.x + FOLD_ARROW).min(text.max.x);
     }
-    if column.kind == ColumnKind::Track && (column.plays_notes || column.plays_audio) {
+    if !state.named_above && column.kind == ColumnKind::Track && (column.plays_notes || column.plays_audio) {
         let type_rect = Rect::from_min_size(text.min, Vec2::new(16.0, text.height()));
         crate::kit::mixer_controls::track_type(
             ui,
@@ -1484,7 +1489,10 @@ pub(super) fn column_header(
     }
     let name_key = Id::unique((crate::app::NAME_RECT_TRACK, u64::from(column.track.0)));
     if !crate::app::renaming(ui.ctx(), name_key) {
-        widgets::text_in(painter, text, Align2::LEFT_CENTER, &column.name, theme::ui_font(theme::TEXT), color);
+        // Under a strip the name stands in the middle, where nothing is before it.
+        let centered = state.named_above && column.kind != ColumnKind::Group && column.frozen.is_none();
+        let align = if centered { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };
+        widgets::text_in(painter, text, align, &column.name, theme::ui_font(theme::TEXT), color);
     }
     // The name's place, for a rename in place (Ctrl+R, #696).
     let pass = ui.ctx().cumulative_pass_nr();

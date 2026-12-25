@@ -411,16 +411,14 @@ pub(super) fn track_header(
     work_trace.mark("background");
     // The groups' bands down the indent, at the scale the layout gave them.
     if let Some(indent) = parts.indent {
-        let mut edge = if state.headers_left { indent.right() } else { indent.left() };
+        let mut edge = indent.left();
         for (level, color) in ancestors.iter().rev().enumerate() {
             let width = super::header_layout::nesting_band_width(level) * parts.indent_scale;
-            let band_left = if state.headers_left { edge - width } else { edge };
-            let strip = Rect::from_min_size(Pos2::new(band_left, indent.top()), Vec2::new(width, indent.height()));
+            let strip = Rect::from_min_size(Pos2::new(edge, indent.top()), Vec2::new(width, indent.height()));
             if strip.intersects(clip) {
                 painter.rect_filled(strip.intersect(clip), 0.0, rgb(*color));
             }
-            let step = width + 2.0 * parts.indent_scale;
-            edge += if state.headers_left { -step } else { step };
+            edge += width + 2.0 * parts.indent_scale;
         }
     }
     // The track's own band follows its ancestors and opens its color palette.
@@ -582,16 +580,6 @@ pub(super) fn track_header(
             crate::kit::skin::State::response(&body, selected),
             name_style.own_color_or(header_fill),
         );
-        // Keep the type icon and editable name on one inset surface.
-        let ink = theme::text_on(header_fill);
-        let face = motion::mix(header_fill, ink, if selected { 0.17 } else { 0.09 });
-        painter.rect_filled(name.intersect(clip), 3.0, face);
-        painter.rect_stroke(
-            name.intersect(clip),
-            3.0,
-            theme::hairline(motion::mix(header_fill, ink, 0.22)),
-            egui::StrokeKind::Inside,
-        );
         // The sheet's own background for the name (`arrangement track-name`).
         name_style.paint(painter, name.intersect(clip));
     }
@@ -683,7 +671,7 @@ pub(super) fn track_header(
             // As in the mixer: a soloed track is heard whatever its own mute.
             let silent = lane.mute && !lane.solo;
             let room = if silent { widgets::mute_mark(painter, toggle) } else { toggle };
-            widgets::track_number_text(painter, room, &number, text, lane.mute);
+            widgets::track_number_text(painter, room, &number, (fill, text), rgb(lane.color), lane.mute);
         }
     }
 
@@ -808,7 +796,7 @@ pub(super) fn track_header(
         ui.ctx().data_mut(|d| d.insert_temp(offset_id, offset));
         for (index, send) in lane.sends.iter().skip(offset).take(shown_sends).enumerate() {
             if let Some(knob) = parts.sends.get(index).copied().flatten() {
-                send_knob(ui, painter, knob, clip, lane, send, id, state, header_fill, actions);
+                send_knob(ui, painter, knob, clip, lane, send, None, id, state, header_fill, actions);
             }
         }
     }

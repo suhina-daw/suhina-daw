@@ -291,7 +291,7 @@ fn parts_never_overlap_and_the_fader_is_never_shorter_than_its_least() {
             let meter = parts.meter.unwrap_or(Rect::NOTHING);
             assert_eq!(meter.y_range(), fader.y_range());
             assert!(meter.right() + 4.0 <= fader.left());
-            assert_eq!(meter.width(), METER_WIDTH);
+            assert_eq!(meter.width(), if height >= RACK_AT { 18.0 } else { METER_WIDTH });
         }
         if let Some(list) = parts.devices {
             assert!(list.height() >= LEAST_DEVICES * DEVICE_ROW, "{height}: {list:?}");
@@ -312,7 +312,7 @@ fn wide_meters_fit_track_return_and_main_strips() {
                 assert!(fader.width() >= CAP.x);
                 assert!(meter.right() + 4.0 <= fader.left());
                 assert!(meter.left() >= rect.left() + PAD && fader.right() <= rect.right() - PAD);
-                assert_eq!(meter.width(), METER_WIDTH);
+                assert!(meter.width() >= METER_WIDTH);
                 // Center the entire level group.
                 assert!(((meter.left() + fader.right()) / 2.0 - rect.center().x).abs() < 0.01, "{width}: {fader:?}");
             }
@@ -322,9 +322,9 @@ fn wide_meters_fit_track_return_and_main_strips() {
 
 #[test]
 fn the_fader_grows_until_the_device_list_shows_then_the_list_takes_the_rest() {
-    let tall = strip(600.0);
+    let tall = strip(640.0);
     assert_eq!(tall.fader.map(|f| f.height()), Some(TALLEST_FADER_WITH_DEVICES));
-    let taller = strip(700.0);
+    let taller = strip(740.0);
     assert_eq!(taller.fader.map(|f| f.height()), Some(TALLEST_FADER_WITH_DEVICES));
     assert!(taller.devices.map(|d| d.height()) > tall.devices.map(|d| d.height()));
     // Without sends the footer stays reserved so faders remain aligned.
@@ -419,7 +419,7 @@ fn a_strip_without_an_input_keeps_its_room() {
 #[test]
 fn a_fader_cap_stands_for_the_volume_where_it_is_drawn() {
     let fader = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(20.0, 200.0));
-    let (bottom, top) = (fader.bottom() - cap_size().y / 2.0, fader.top() + cap_size().y / 2.0);
+    let (bottom, top) = (fader.bottom() - cap_on(fader).y / 2.0, fader.top() + cap_on(fader).y / 2.0);
     for db in [-40.0, -24.0, -6.0, 0.0, 6.0] {
         let y = bottom + (top - bottom) * widgets::volume_position(db);
         assert!((fader_db_at(y, fader) - db).abs() < 0.01, "{db}");

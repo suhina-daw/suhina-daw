@@ -1145,7 +1145,7 @@ changes that declaration in it, or adds it at the end when the sheet has none.
 
 ### The strips' parts
 
-A mixer strip (`mixer`; `mixer[narrow]` at 96 points or less, Main's `mixer[kind="main"]`) is a
+A mixer strip (`mixer`; `mixer[narrow]` at 96 points or less, `mixer[tall]` once it has its Inserts and Sends sections, Main's `mixer[kind="main"]`) is a
 row of `track-color` and `group#mixer-body`, a column from the bottom up: `track-name`,
 `group#mixer-output`, `device-list`, `divider#mixer-divider`, `pan#mixer-pan`,
 `value#mixer-volume-readout`, `group#mixer-level` (`fader#mixer-volume`, `fader-scale`, `meter`),

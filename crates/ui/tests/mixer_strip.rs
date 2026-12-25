@@ -1035,3 +1035,52 @@ fn the_io_section_routes_a_midi_track_to_another() {
     harness.run();
     assert!(harness.query_by_label_contains("Drums MIDI to:").is_none());
 }
+
+/// The Inserts switch turns off the devices that are on, and back on only those; one left off by
+/// hand stays off. Each is one command, so one undo step.
+#[test]
+fn the_inserts_switch_brings_back_only_the_devices_it_turned_off() {
+    let mut harness = window_at(640.0);
+    let add = serde_json::json!({ "track": "Drums", "id": "eq" });
+    harness.state_mut().projects_mut().execute("device.add", &add).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run();
+    let on = |harness: &Harness<'static, App>| -> Vec<bool> {
+        harness.state().session().unwrap().project().channels[0].devices.iter().map(|d| d.enabled).collect()
+    };
+    let all = on(&harness).len();
+    harness.get_by_label("Bypass Utility on Drums").click();
+    harness.run();
+    let before = on(&harness);
+    assert!(before.contains(&true) && before.contains(&false), "{before:?}");
+    harness.get_by_label("Bypass every device on Drums").click();
+    harness.run();
+    assert_eq!(on(&harness), vec![false; all]);
+    harness.get_by_label("Turn the devices on Drums back on").click();
+    harness.run();
+    assert_eq!(on(&harness), before, "Utility was off already and stays off");
+}
+
+/// A tall strip's sections have controls that work: a device row's menu removes the device, the
+/// plus of Sends adds a return, and a return's Sends has no control, as it sends nowhere.
+#[test]
+fn a_tall_strips_sections_have_menus_and_add_a_return() {
+    let mut harness = window_at(640.0);
+    assert!(harness.query_by_label("Add a return track for A Reverb").is_none());
+    let returns = |harness: &Harness<'static, App>| {
+        let project = harness.state().session().unwrap().project();
+        project.tracks.iter().filter(|t| t.name.ends_with("Return") || t.name.ends_with("Reverb")).count()
+    };
+    let had = returns(&harness);
+    harness.get_by_label("Add a return track for Drums").click();
+    harness.run();
+    assert_eq!(returns(&harness), had + 1);
+    let devices =
+        |harness: &Harness<'static, App>| harness.state().session().unwrap().project().channels[0].devices.len();
+    let had = devices(&harness);
+    harness.get_by_label("Menu of Utility on Drums").click();
+    harness.run();
+    harness.get_by_label("Remove device").click();
+    harness.run();
+    assert_eq!(devices(&harness), had - 1);
+}

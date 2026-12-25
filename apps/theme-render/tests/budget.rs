@@ -138,42 +138,47 @@ use suhina_theme_render::{Subject, scenes};
 /// the styles worked out after a theme or color change by the same: the new module and its field
 /// each read once a frame (489 and 468; 504 and 483 on Windows, where the same was added but was
 /// not measured).
+///
+/// #1929 (the mixer's strips as a console) raised them by 12 nodes and 12 identities in each
+/// scene: Suhina Studio draws a strip's pan as a knob, whose body and pointer are elements a theme
+/// styles, two more than the field's for each of its six strips. The other themes keep the field
+/// and their counts; the peak beside a strip's volume takes the colors its meter has read already.
 #[cfg(not(windows))]
 const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 489,
-            identities: 468,
+            nodes: 501,
+            identities: 480,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 468,
+            theme_change_fresh: 480,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 469,
+            color_change_fresh: 481,
         },
     ),
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 749,
-            identities: 728,
+            nodes: 761,
+            identities: 740,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 728,
+            theme_change_fresh: 740,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 729,
+            color_change_fresh: 741,
         },
     ),
 ];
@@ -185,37 +190,37 @@ const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 504,
-            identities: 483,
+            nodes: 516,
+            identities: 495,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 483,
+            theme_change_fresh: 495,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 484,
+            color_change_fresh: 496,
         },
     ),
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 764,
-            identities: 743,
+            nodes: 776,
+            identities: 755,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 743,
+            theme_change_fresh: 755,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 744,
+            color_change_fresh: 756,
         },
     ),
 ];

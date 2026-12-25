@@ -248,6 +248,8 @@ group[kind="mixer-level"] > fader-scale,
 group[kind="mixer-level"] > meter { flex-shrink: 0; }
 meter[kind="mixer-meter"] { order: -1; margin-right: 4px; }
 group[kind="mixer-level"] { justify-content: center; }
+/* A tall strip spreads them: the meter at its left edge, the fader at its right. */
+mixer[tall] group[kind="mixer-level"] { justify-content: space-between; }
 fader-scale[kind="mixer-volume-scale"] { order: 0; margin: 0 2px; }
 /* Main's meter at the top of a strip too low for its fader. */
 group[kind="mixer-body"] > meter[kind="mixer-meter"] { order: 0; margin: 0 0 auto; align-self: flex-start; }
@@ -350,7 +352,11 @@ track-header[disclosure] group[kind="header-body"] { margin-left: 2px; }
 track-header[disclosure][layout="stacked"] group[kind="header-second"],
 track-header[disclosure][layout="side"][name-first] group[kind="header-second"] { padding-left: 0; }
 track-header[disclosure][layout="side"] group[kind="header-second"] { padding-left: 32px; }
+/* On the left the header still starts with its colors: the groups' bands, its own, then its meter. */
 track-header[header-side="left"] { flex-direction: row-reverse; }
+track-header[header-side="left"] > meter { order: 1; }
+track-header[header-side="left"] > track-color { order: 2; }
+track-header[header-side="left"] > group[kind="header-indent"] { order: 3; }
 track-header[disclosure="right"] group[kind="header-disclosure"] { margin-left: 0; margin-right: 6px; }
 track-header[disclosure="right"] group[kind="header-body"] { margin-left: 6px; margin-right: 2px; }
 track-header[header-side="left"] > meter { margin-left: 6px; margin-right: 0; }

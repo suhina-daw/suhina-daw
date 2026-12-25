@@ -103,6 +103,7 @@ pub const ATTRIBUTES: &[(&str, &str)] = &[
     ("header-side", "the Arrangement header column's side of the timeline: left or right"),
     ("disclosure", "a container's reserved full-height disclosure gutter: left or right"),
     ("narrow", "a mixer strip 96 points wide or less"),
+    ("tall", "a mixer strip tall enough for its Inserts and Sends sections"),
     ("name", "which dialog a dialog is: export, color-picker, unsaved and the others its element lists"),
 ];
 
@@ -379,7 +380,7 @@ pub const ELEMENTS: &[Element] = &[
         own("track.name.mixer"),
         own("track.name.arrangement"),
     ]),
-    element("track-number", Part, "A track's number in its Arrangement header.").attributes(&["muted"]),
+    element("track-number", Part, "A track's number in its Arrangement header and mixer strip; its `color` attribute is the track's.").attributes(&["color", "muted"]),
     element("track-color", Part, "The band of a track's color in its header or mixer strip; a click on it opens the color picker."),
     element("fold", Control, "The triangle that folds a track or a group.")
         .attributes(&["checked"])
@@ -437,9 +438,9 @@ pub const ELEMENTS: &[Element] = &[
         .attributes(&["checked"]),
     element("playhead", Drawn, "The play position line, in the arrangement, the piano roll and the browser's preview strip; where a jump waits for its beat is `playhead[kind=\"pending\"]`; the piano roll's is `playhead[kind=\"piano\"]` and the preview strip's `playhead[kind=\"preview\"]`.")
         .attributes(&["kind"]),
-    element("mixer", Region, "The mixer, and a mixer strip in any view: `[narrow]` at 96 points or less, Main's `mixer[kind=\"main\"]`.")
+    element("mixer", Region, "The mixer, and a mixer strip in any view: `[narrow]` at 96 points or less, `[tall]` once it has its Inserts and Sends sections, Main's `mixer[kind=\"main\"]`.")
         .parts(&["fader", "pan", "send", "meter", "device-list", "track-color", "mixer-toggles", "group"])
-        .attributes(&["color", "selected", "muted", "narrow", "kind"]),
+        .attributes(&["color", "selected", "muted", "narrow", "tall", "kind"]),
     element("device-list", Container, "A mixer strip's list of its track's devices.").parts(&["device-row", "label"]),
     element("mixer-toggles", Container, "A mixer strip's solo, cue and arm, beside its track-on switch.").parts(&["button"]),
     element("device-row", Control, "A device in a mixer strip's list: `[selected]` while it is picked, `[muted]` while it is off; a device group's branch in its panel, `device-row[kind=\"branch\"]`, `[selected]` while its devices show, `[muted]` while it is muted.")
