@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import unittest
 
+from workflow_test_env import workflow_env
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -68,7 +70,7 @@ const github = {rest:{issues:{
 
 class TrustedRequests(unittest.TestCase):
     def run_script(self, source, **kwargs):
-        proc = subprocess.run(['node', '-e', HARNESS], input=json.dumps({'script': source, **kwargs}),
+        proc = subprocess.run(['node', '-e', HARNESS], env=workflow_env(), input=json.dumps({'script': source, **kwargs}),
                               text=True, capture_output=True, check=True)
         return json.loads(proc.stdout)
 
@@ -127,7 +129,7 @@ class TrustedRequests(unittest.TestCase):
                                        ('New-Boss-extra', 'New-Boss', 1), ('', 'juhamikael', 1)]:
             result = subprocess.run([bash, '--noprofile', '--norc', '-o', 'pipefail', '-c',
                                      function + '\nis_maintainer "$CHECK_LOGIN"'],
-                                    env=dict(os.environ, MAINTAINERS=names, CHECK_LOGIN=login),
+                                    env=workflow_env(MAINTAINERS=names, CHECK_LOGIN=login),
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, expected, result.stderr)
 

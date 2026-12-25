@@ -78,17 +78,24 @@ def main():
     devices = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     device = next(d for d in devices if d["id"] == "fm-synth")
     folder = Path("presets/fm-synth")
-    folder.mkdir(parents=True, exist_ok=True)
+    outputs = {}
+    declared = {p["id"] for p in device["params"]}
     for slug, (name, tags, values) in PRESETS.items():
-        declared = [p["id"] for p in device["params"]]
         unknown = [pid for pid in values if pid not in declared]
-        assert not unknown, (slug, unknown[:8])
+        if unknown:
+            raise ValueError(f"{slug} has unknown parameters {unknown[:8]}")
         params = {p["id"]: values.get(p["id"], p["default"]) for p in device["params"]}
         preset = {"format": "suhina-preset", "version": 1, "device": "fm-synth", "role": "instrument", "name": name, "author": "suhina", "tags": tags, "params": params}
         out = folder / f"{name}.fm-synth.preset.suhina"
-        out.write_text(json.dumps(preset, indent=0) + "\n", encoding="utf-8")
-        assert out.stat().st_size < 64 * 1024, (slug, out.stat().st_size)
-        print(f"wrote {out}: {out.stat().st_size} bytes, {len(params)} parameters")
+        data = (json.dumps(preset, indent=0) + "\n").encode("utf-8")
+        if len(data) >= 64 * 1024:
+            raise ValueError(f"{slug} exceeds the preset size limit ({len(data)} bytes)")
+        outputs[out] = data
+    # Validate the entire set before replacing any preset.
+    folder.mkdir(parents=True, exist_ok=True)
+    for out, data in outputs.items():
+        out.write_bytes(data)
+        print(f"wrote {out}: {len(data)} bytes, {len(declared)} parameters")
 
 
 if __name__ == "__main__":

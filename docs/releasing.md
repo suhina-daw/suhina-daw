@@ -96,11 +96,12 @@ becomes the latest.
 
 Running the workflow by hand (Actions › Release › Run workflow) builds the same packages as
 workflow artifacts without creating a release, to test the pipeline. Every run's artifacts are
-kept for 7 days; a nightly or a release keeps its packages on its release page. A release is
-published only with all three platforms' packages, a nightly with Linux's and Windows's at least
-([A nightly without macOS](#a-nightly-without-macos)); `scripts/release_packages_check.sh` checks
-it. When one build failed, re-run the whole workflow, since a build re-run after the others'
-artifacts expired brings only its own.
+kept for 7 days; a nightly or a release keeps its packages on its release page. A release needs
+all eight packages and installers and their eight SHA-256 files, a nightly those of Linux and
+Windows at least ([A nightly without macOS](#a-nightly-without-macos)).
+`scripts/release_packages_check.sh` checks each downloaded file against its checksum and
+recorded name, rejects extra files and lists exactly what to upload. This runs before
+the previous nightly is removed. Re-run the whole workflow if any artifacts have expired.
 
 On Windows the three executables carry version information, which the file's Properties ›
 Details and Task Manager show: the product name Suhina, what each program is (Suhina, Suhina
@@ -204,9 +205,13 @@ to this repository, also once Markdown's backslash escapes are undone. It then r
 is the same build) and adds `<!-- notes: composed -->`, and posts the notes to Discord's releases
 channel (see [Discord](#discord)) as one embed whose title links to the dated release, so the link
 still leads to the build it announced after the next night. The paragraph saying why macOS is
-missing, when there is one, stays above the notes and begins the post. Only after Discord took the post is
-`<!-- discord: posted -->` added, so a failed post is tried again by the next run and a nightly is
-never posted twice. A maintainer can run the workflow by hand with the same inputs.
+missing, when there is one, stays above the notes and begins the post. Before sending, the dated release gets a
+`<!-- discord: pending -->` marker. After Discord returns a message ID, the script reads the release
+again, so a macOS build added meanwhile stays, and replaces the marker with `<!-- discord: posted -->`.
+A definite refusal clears the pending marker for a retry. If delivery or confirmation is uncertain,
+the next run stops. A maintainer checks the releases channel for that dated release and replaces
+the pending marker with the posted marker if the message is there. If it was never delivered,
+remove the pending marker and run the workflow again.
 
 The notes job and the release workflow's nightly job write the same releases, so they share the
 concurrency group `nightly` and run one at a time: notes published while a macOS build is being
@@ -521,6 +526,10 @@ with its archives' checksums in [`scripts/install_nextest.sh`](../scripts/instal
 locally `cargo test --workspace` runs the same tests, and so does `cargo nextest run --workspace`
 once nextest is installed (`cargo install cargo-nextest --locked`).
 
+Workflow tests run Bash and JavaScript from the checkout. Their subprocesses get a short list
+of tool paths, locale and temporary directory settings plus explicit test inputs. Run changes
+from untrusted sources in an isolated environment without personal credentials.
+
 **The theme layouts.** Each layout-changing built-in theme and the see-through test theme has
 its own test under `scenes::layouts` in `apps/theme-render/tests/scenes.rs`, so nextest can
 distribute them across partitions. `see_through` drives every scene, while each built-in layout
@@ -673,7 +682,8 @@ thread; that is logged.
 missing, reaches Discord only by hand: Actions › Test build links › Run workflow (a maintainer
 only), with pull request numbers (`302 303`) or empty for every open pull request.
 [`scripts/discord_test_build_backfill.py`](../scripts/discord_test_build_backfill.py) reads each
-pull request's test build comment into the same data and posts it the same way, opening the thread
+pull request's test build comment, including the base branch recorded at build time. It handles
+both `next` and older `main` comments and posts the same data, opening the thread
 or posting in it. It skips a pull request with no comment, a build whose artifacts have expired,
 and a thread whose latest 100 messages already name the commit, so running it twice posts nothing
 twice. The run's summary lists what happened to each pull request.
@@ -745,12 +755,14 @@ the runner there too, so the four stay side by side.
 
 On macOS the desktop app is an app bundle, `Suhina.app`, which Finder opens with a double-click
 and which can be dragged to Applications. [`scripts/macos_app.sh`](../scripts/macos_app.sh), run by
-both `release.yml` and `test-build.yml`, moves the four binaries into `Suhina.app/Contents/MacOS`,
+both `release.yml` and `test-build.yml`, requires a fresh package folder. It stages copies of the
+four binaries in `Suhina.app/Contents/MacOS`,
 puts the Faust libraries in `Suhina.app/Contents/Resources/faust`,
 writes its `Info.plist` (the bundle id `io.github.suhina-daw.suhina`, the version without its
 suffix, macOS 11, the copyright and licence line, and the text macOS shows when Suhina first asks
 for the microphone, for the tracks' audio inputs) and `Credits.html`, which puts the whole version
-and the licence into Suhina › About Suhina, macOS's own panel ([spec](spec/about.md#on-macos)), signs the bundle ad hoc, and puts a `suhina-cli` link in the package
+and the licence into Suhina › About Suhina, macOS's own panel ([spec](spec/about.md#on-macos)), signs and verifies the
+staged bundle before removing the loose binaries, and puts a `suhina-cli` link in the package
 folder, so `./suhina-cli` still works from it. The app's icon, `Suhina.icns`, is made from
 [`assets/brand/suhina-icon.png`](../assets/brand/suhina-icon.png) with `sips` and `iconutil`. While
 the app runs, eframe would put its own icon in the Dock over it, so on macOS the desktop app tells

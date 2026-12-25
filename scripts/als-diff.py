@@ -22,11 +22,16 @@ def key(elem, index):
 
 def children(elem):
     counts = {}
+    occurrences = {}
     result = {}
     for child in elem:
         n = counts.get(child.tag, 0)
         counts[child.tag] = n + 1
-        result[key(child, n)] = child
+        name = key(child, n)
+        # Match repeated IDs by occurrence rather than discarding earlier siblings.
+        occurrence = occurrences.get(name, 0) + 1
+        occurrences[name] = occurrence
+        result[name if occurrence == 1 else f"{name}[{occurrence}]"] = child
     return result
 
 

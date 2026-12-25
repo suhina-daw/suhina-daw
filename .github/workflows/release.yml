@@ -515,14 +515,15 @@ jobs:
       - name: Check that every platform's package is here
         env:
           NAME: ${{ needs.version.outputs.name }}
-        run: scripts/release_packages_check.sh dist "$NAME"
+        run: scripts/release_packages_check.sh dist "$NAME" > "$RUNNER_TEMP/release-files"
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
-          ls -l dist
+          mapfile -t assets < "$RUNNER_TEMP/release-files"
+          (( ${#assets[@]} == 16 )) || exit 1
           # The release the notes count from: for a candidate the tag before it, for a release the
           # previous release (its candidates' changes belong to it). None for the first.
           previous=$(git tag --merged "$GITHUB_SHA^" --list 'v*' --sort=-v:refname \
@@ -541,7 +542,7 @@ jobs:
           flags=()
           # A pre-release never becomes the "latest" release on the repository page.
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease --latest=false); fi
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
             "${flags[@]}" \
@@ -601,7 +602,7 @@ jobs:
           MACOS: ${{ steps.macos.outputs.state }}
         run: |
           if [ "$MACOS" = built ]; then without=(); else without=(--without-macos); fi
-          scripts/release_packages_check.sh dist "$NAME" "${without[@]}"
+          scripts/release_packages_check.sh dist "$NAME" "${without[@]}" > "$RUNNER_TEMP/release-files"
       # The commit of the nightly being replaced; the changes are counted from it.
       - name: Note the previous nightly
         id: previous
@@ -619,7 +620,10 @@ jobs:
           MACOS: ${{ steps.macos.outputs.state }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          ls -l dist
+          mapfile -t assets < "$RUNNER_TEMP/release-files"
+          # Eight packages and installers with their checksums, or six without macOS.
+          if [ "$MACOS" = built ]; then verified=16; else verified=12; fi
+          (( ${#assets[@]} == verified )) || exit 1
           # Why macOS is missing, as a paragraph of its own; empty when it is not.
           macos_note=$(python3 scripts/nightly_macos.py note "$MACOS")
           if [ -n "$macos_note" ]; then macos_note+=$'\n\n'; fi
@@ -682,7 +686,7 @@ jobs:
           if [ "$releases" = "0" ]; then flags=(--latest); else flags=(--prerelease --latest=false); fi
           echo "Releases of Suhina's own: $releases; nightly published with ${flags[*]}"
           gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
-          gh release create nightly dist/* \
+          gh release create nightly "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             "${flags[@]}" \
@@ -696,7 +700,7 @@ jobs:
           else
             echo "Publishing $dated"
           fi
-          gh release create "$dated" dist/* \
+          gh release create "$dated" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \

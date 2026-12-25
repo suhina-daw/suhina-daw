@@ -3,6 +3,7 @@
 
 """Tests for nightly_macos.py: python3 -m unittest discover -s scripts -p 'test_*.py'"""
 
+import hashlib
 import json
 import re
 import subprocess
@@ -314,7 +315,7 @@ class Discord(unittest.TestCase):
     def test_the_post_begins_with_why_macos_is_missing(self):
         sent = []
         gh = FakeGitHub([release("nightly-20261225", 2, body=body(nm.NO_MACHINE)), release("nightly", 1)])
-        nn.publish("nightly-20261225", NOTES, REPO, "https://discord.test/hook", gh, lambda *a: sent.append(a[3]) or {})
+        nn.publish("nightly-20261225", NOTES, REPO, "https://discord.test/hook", gh, lambda *a: sent.append(a[3]) or {"id": "9001"})
         text = sent[0]["embeds"][0]["description"]
         self.assertTrue(text.startswith("**No macOS build in this nightly.** GitHub had no free Mac"), text)
         self.assertIn("- Export: a fix", text)
@@ -327,7 +328,7 @@ class Discord(unittest.TestCase):
 
         def send(*_):
             dated["body"] = nn.MACOS_NOTE.sub("", dated["body"])
-            return {}
+            return {"id": "9001"}
 
         nn.publish("nightly-20261225", NOTES, REPO, "https://discord.test/hook", gh, send)
         self.assertEqual(dated["body"], nn.mark_posted(nn.compose(body(nm.BUILT), NOTES)))
@@ -337,7 +338,7 @@ class Discord(unittest.TestCase):
 
         def send(*_):
             gh.unread.add("nightly-20261225")
-            return {}
+            return {"id": "9001"}
 
         done = nn.publish("nightly-20261225", NOTES, REPO, "https://discord.test/hook", gh, send)
         self.assertEqual(
@@ -394,9 +395,12 @@ class Workflow(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             for name in names:
                 if "macos" not in name:
-                    (Path(folder) / name).write_text("x", encoding="utf-8")
-                    (Path(folder) / f"{name}.sha256").write_text("x", encoding="utf-8")
-            self.assertEqual(check(folder, "--without-macos").returncode, 0)
+                    (Path(folder) / name).write_bytes(b"x")
+                    record = f"{hashlib.sha256(b'x').hexdigest()}  {name}\n"
+                    (Path(folder) / f"{name}.sha256").write_bytes(record.encode())
+            partial = check(folder, "--without-macos")
+            self.assertEqual(partial.returncode, 0, partial.stderr)
+            self.assertEqual(len(partial.stdout.splitlines()), 12)
             strict = check(folder)
             self.assertEqual(strict.returncode, 1)
             self.assertIn("macos-universal", strict.stderr)
