@@ -3816,3 +3816,41 @@ fn tall_tracks_scroll_on_to_the_empty_space_under_them() {
     let screen = harness.ctx.content_rect();
     assert!(button.bottom() <= screen.bottom() && button.top() >= screen.top(), "{button:?} in {screen:?}");
 }
+
+#[test]
+fn double_clicking_the_brace_disables_the_loop_and_keeps_the_range() {
+    let mut h = window_with_step(demo_app(), 1.0 / 60.0);
+    h.get_by_label("Arrangement view").click();
+    h.run();
+    h.state_mut().run(&Action::new("transport.setLoop", json!({ "start": 4.0, "end": 12.0, "enabled": true })));
+    h.run();
+    let row = h.get_by_label("Loop brace").rect();
+    let at = egui::pos2(row.left() + 64.0, row.center().y);
+    double_click_at(&mut h, at);
+    h.run();
+    let transport = &h.state().session().unwrap().project().transport;
+    assert!(!transport.loop_enabled);
+    assert_eq!(transport.loop_range.map(|r| (r.start, r.end)), Some((4.0, 12.0)));
+}
+
+#[test]
+fn double_click_and_ruler_menu_fit_the_same_song() {
+    let mut h = window_with_step(demo_app(), 1.0 / 60.0);
+    h.get_by_label("Arrangement view").click();
+    h.run();
+    let ruler = h.get_by_label("Ruler").rect();
+    let label = "Clip Beat A on Drums at bar 1";
+    let initial = h.get_by_label(label).rect();
+    let at = ruler.center();
+    double_click_at(&mut h, at);
+    h.run();
+    let fitted = h.get_by_label(label).rect();
+    assert_ne!(initial.width(), fitted.width());
+    let mut h = arrangement_app();
+    assert_eq!(h.get_by_label(label).rect().x_range(), initial.x_range());
+    h.get_by_label("Ruler").click_secondary();
+    h.run();
+    h.get_by_label("Show all clips").click();
+    h.run();
+    assert_eq!(h.get_by_label(label).rect().x_range(), fitted.x_range());
+}

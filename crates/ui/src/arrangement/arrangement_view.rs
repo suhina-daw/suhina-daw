@@ -950,12 +950,38 @@ fn show_lanes(
     ruler_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ruler"));
     // The ruler is the deliberate seek: while playing, the jump waits for the next boundary of the
     // global launch quantisation, and shows where it goes until then (#657).
-    if ruler_response.clicked()
+    let mut fit_song = ruler_response.double_clicked();
+    let now = ui.input(|i| i.time);
+    if fit_song {
+        if !timeline.running
+            && let Some(start) = state.ruler_previous_start.take()
+        {
+            actions.push(Action::new("transport.setStart", json!({ "beats": start })));
+        }
+        state.ruler_jump = None;
+    } else if ruler_response.clicked()
         && let Some(pointer) = ruler_response.interact_pointer_pos()
     {
         let free = ui.input(|i| i.modifiers.alt);
         let raw = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
-        actions.push(Action::new("transport.jump", json!({ "beats": ruler_beat(raw, grid, free) })));
+        let beat = ruler_beat(raw, grid, free);
+        state.ruler_previous_start = (!timeline.running).then_some(timeline.start_beat);
+        if timeline.running {
+            let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+            state.ruler_jump = Some((now + delay, beat));
+        } else {
+            actions.push(Action::new("transport.jump", json!({ "beats": beat })));
+        }
+    }
+    if let Some((deadline, beat)) = state.ruler_jump {
+        if !timeline.running {
+            state.ruler_jump = None;
+        } else if now >= deadline {
+            state.ruler_jump = None;
+            actions.push(Action::new("transport.jump", json!({ "beats": beat })));
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((deadline - now).min(1.0)));
+        }
     }
     if let Some(pending) = timeline.pending_jump {
         let x = time.left() + pending as f32 * state.beat_width - state.scroll.x;
@@ -1055,6 +1081,10 @@ fn show_lanes(
             state.signature_menu_beat = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
         }
         response.context_menu(|ui| {
+            if response.id == ruler_response.id && menu::entry(ui, "Show all clips", None, true).clicked() {
+                fit_song = true;
+                ui.close();
+            }
             if menu::entry(ui, "Add marker here", None, true).clicked() {
                 actions.push(Action::new("marker.add", json!({ "beat": state.marker_menu_beat })));
                 ui.close();
@@ -1119,6 +1149,12 @@ fn show_lanes(
         ));
     }
 
+    if fit_song {
+        state.beat_width = zoomed(state.fit_beat_width, 1.0, state.fit_beat_width);
+        state.scroll.x = 0.0;
+        state.zoom_reach = 0.0;
+        ui.ctx().request_repaint();
+    }
     // Header column top, beside the ruler: right-click moves the headers to the other side.
     let corner = Rect::from_x_y_ranges(headers, egui::Rangef::new(ruler.top(), marker_row.bottom()));
     painter.rect_filled(corner, 0.0, panel_surface());
