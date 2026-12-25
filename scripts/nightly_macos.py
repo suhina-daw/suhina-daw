@@ -10,8 +10,9 @@ without macOS). For .github/workflows/release.yml and release-macos-retry.yml:
                                          `failed`
     nightly_macos.py note STATE          the paragraph for the release page saying why macOS is
                                          missing; nothing when it was built
-    nightly_macos.py has TAG             whether the release has the macOS package: `yes`, `no`, or
-                                         `none` when there is no such release
+    nightly_macos.py lacks TAG           whether that nightly is out without macOS: `yes`, also when
+                                         adding it stopped halfway, or `no`, also when there is no
+                                         such release
     nightly_macos.py settle TAG DIST STATE
                                          on a nightly published without macOS: adds the package from
                                          DIST and takes the paragraph out, or, still without one,
@@ -107,35 +108,36 @@ def current_note(gh: Gh, repo: str, run_id: str, what: str) -> str:
     return note(what, repo, run_id, latest_with_macos(releases))
 
 
-def has(gh: Gh, repo: str, tag: str) -> str:
+def lacks(gh: Gh, repo: str, tag: str) -> str:
+    """The paragraph counts as well as the package: `settle` takes it out last, so while it is there
+    the macOS files may not all be."""
     try:
         found = nn.release(gh, repo, tag)
     except RuntimeError as error:
         if "HTTP 404" in str(error):
-            return "none"
+            return "no"
         raise
-    return "yes" if has_package(found) else "no"
+    return "yes" if nn.macos_note(found.get("body") or "") or not has_package(found) else "no"
 
 
 def settle(gh: Gh, repo: str, run_id: str, tag: str, dist: Path, what: str) -> list[str]:
     """Brings the dated nightly `tag`, and the rolling one while it is the same build, up to date
     with what became of the macOS build. Everything else on them stays: the other packages, the
-    notes and the markers, so nothing is posted to Discord again."""
+    notes and the markers, so nothing is posted to Discord again. The dated one's paragraph changes
+    last, so a run that stops halfway is finished by starting it again (`lacks`)."""
     files = sorted(str(f) for f in dist.glob("*-macos-universal.*")) if what == BUILT else []
     if what == BUILT and not any(Path(f).name == PACKAGE for f in files):
         raise ValueError(f"{PACKAGE} is not in {dist}")
     paragraph = current_note(gh, repo, run_id, what)
-    dated = nn.release(gh, repo, tag)
-    releases = [(tag, dated)]
-    rolling = nn.release(gh, repo, "nightly")
-    line = nn.range_line(dated.get("body") or "")
-    if line and nn.range_line(rolling.get("body") or "") == line:
-        releases.append(("nightly", rolling))
+    line = nn.range_line(nn.release(gh, repo, tag).get("body") or "")
+    same = bool(line) and nn.range_line(nn.release(gh, repo, "nightly").get("body") or "") == line
     done = []
-    for name, release in releases:
+    for name in ("nightly", tag) if same else (tag,):
         if files:
             gh(["release", "upload", name, *files, "--repo", repo, "--clobber"], None)
             done.append(f"macOS added to {name}")
+        # Read after the upload, which takes a while: the notes may have been published meanwhile.
+        release = nn.release(gh, repo, name)
         body = release.get("body") or ""
         new = nn.MACOS_NOTE.sub(lambda _: f"{paragraph}\n\n" if paragraph else "", body)
         if new != body:
@@ -211,8 +213,8 @@ def main(argv: list[str]) -> int:
                 print(state(run_jobs(gh, repo, run_id)))
             case ["note", what] if what in STATES:
                 print(current_note(gh, repo, run_id, what))
-            case ["has", tag]:
-                print(has(gh, repo, tag))
+            case ["lacks", tag]:
+                print(lacks(gh, repo, tag))
             case ["settle", tag, dist, what] if what in STATES:
                 print("\n".join(settle(gh, repo, run_id, tag, Path(dist), what)))
             case ["retry"]:

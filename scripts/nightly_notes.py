@@ -198,7 +198,8 @@ def publish(tag: str, notes: str, repo: str, webhook: str, gh: Gh = run_gh, send
             "color": EMBED_COLOR,
         }
         send("POST", webhook, "the releases webhook", {"embeds": [embed], "allowed_mentions": {"parse": []}})
-        set_body(gh, repo, dated["id"], mark_posted(body))
+        # Read again: the macOS build may have been added to the release meanwhile.
+        set_body(gh, repo, dated["id"], mark_posted(release(gh, repo, tag).get("body") or body))
         done.append("posted to Discord")
     return done
 

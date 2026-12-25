@@ -650,9 +650,14 @@ jobs:
           replaced=$(grep " $GITHUB_SHA\$" <<<"$tags" | head -n 1 | cut -d' ' -f1 || true)
           # This build is out already, without macOS, and the macOS build was started again: its
           # package is added, or the reason it is missing brought up to date. The rest stays.
-          if [ -n "$replaced" ] && [ "$(python3 scripts/nightly_macos.py has "$replaced")" = no ]; then
-            python3 scripts/nightly_macos.py settle "$replaced" dist "$MACOS"
-            exit 0
+          # Asked in an assignment, so a question GitHub did not answer fails the job here, with
+          # everything as it was.
+          if [ -n "$replaced" ]; then
+            lacks=$(python3 scripts/nightly_macos.py lacks "$replaced")
+            if [ "$lacks" = yes ]; then
+              python3 scripts/nightly_macos.py settle "$replaced" dist "$MACOS"
+              exit 0
+            fi
           fi
           dated=$replaced
           if [ -z "$dated" ]; then

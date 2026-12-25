@@ -115,17 +115,26 @@ class FakeGitHub:
         self.uploads = []
         self.rerun = []
         self.failures = 0
+        # The PATCH requests, by release id, that GitHub refuses.
+        self.refused = set()
+        # Called at each upload, for what others do meanwhile.
+        self.meanwhile = lambda: None
 
     def __call__(self, args, stdin=None):
         if args[:2] == ["release", "upload"]:
             files = args[3 : args.index("--repo")]
-            self.uploads.append((args[2], [Path(f).name for f in files]))
+            names = [Path(f).name for f in files]
+            self.uploads.append((args[2], names))
+            self.releases[args[2]]["assets"] += [{"name": n} for n in names]
+            self.meanwhile()
             return ""
         path = next(a for a in args if a.startswith("repos/"))
         if path.endswith("/rerun"):
             self.rerun.append(int(path.split("/")[-2]))
             self.attempt += 1
             return "{}"
+        if "PATCH" in args and int(path.rsplit("/", 1)[1]) in self.refused:
+            raise RuntimeError("gh api -X: HTTP 502")
         if "PATCH" in args:
             for item in self.releases.values():
                 if item["id"] == int(path.rsplit("/", 1)[1]):
@@ -190,7 +199,7 @@ class Settle(unittest.TestCase):
         gh = self.github()
         nm.settle(gh, REPO, RUN, self.TAG, self.dist, nm.BUILT)
         files = [nm.PACKAGE, f"{nm.PACKAGE}.sha256"]
-        self.assertEqual(gh.uploads, [(self.TAG, files), ("nightly", files)])
+        self.assertEqual(gh.uploads, [("nightly", files), (self.TAG, files)])
         self.assertEqual(gh.releases["nightly"]["body"], body(nm.BUILT))
         # The notes and their markers stay, so nothing is posted to Discord a second time.
         dated = gh.releases[self.TAG]["body"]
@@ -222,10 +231,39 @@ class Settle(unittest.TestCase):
             nm.settle(gh, REPO, RUN, self.TAG, self.dist, nm.BUILT)
         self.assertEqual(gh.uploads, [])
 
-    def test_has_tells_a_release_with_macos_from_one_without_and_from_none(self):
+    def test_lacks_is_for_a_nightly_that_is_out_without_macos(self):
         gh = self.github()
-        for tag, expected in ((self.TAG, "no"), ("nightly-20261223", "yes"), ("nightly-20261224", "none")):
-            self.assertEqual(nm.has(gh, REPO, tag), expected)
+        for tag, expected in ((self.TAG, "yes"), ("nightly-20261223", "no"), ("nightly-20261224", "no")):
+            self.assertEqual(nm.lacks(gh, REPO, tag), expected)
+
+    def test_a_question_github_did_not_answer_is_not_a_no(self):
+        def broken(args, stdin=None):
+            raise RuntimeError("gh api repos: HTTP 502")
+
+        with self.assertRaises(RuntimeError):
+            nm.lacks(broken, REPO, self.TAG)
+
+    def test_stopping_halfway_is_finished_by_starting_again(self):
+        for release_id in (1, 2):
+            with self.subTest(release_id=release_id):
+                gh = self.github()
+                gh.refused = {release_id}
+                with self.assertRaises(RuntimeError):
+                    nm.settle(gh, REPO, RUN, self.TAG, self.dist, nm.BUILT)
+                self.assertEqual(nm.lacks(gh, REPO, self.TAG), "yes")
+                gh.refused = set()
+                nm.settle(gh, REPO, RUN, self.TAG, self.dist, nm.BUILT)
+                self.assertEqual(nm.lacks(gh, REPO, self.TAG), "no")
+                self.assertEqual(gh.releases["nightly"]["body"], body(nm.BUILT))
+                self.assertIn(nn.POSTED, gh.releases[self.TAG]["body"])
+
+    def test_notes_published_during_the_upload_stay(self):
+        gh = self.github()
+        dated = gh.releases[self.TAG]
+        dated["body"] = body(nm.NO_MACHINE)
+        gh.meanwhile = lambda: dated.update(body=nn.mark_posted(nn.compose(dated["body"], NOTES)))
+        nm.settle(gh, REPO, RUN, self.TAG, self.dist, nm.BUILT)
+        self.assertEqual(dated["body"], nn.mark_posted(nn.compose(body(nm.BUILT), NOTES)))
 
 
 class Retry(unittest.TestCase):
@@ -278,6 +316,17 @@ class Discord(unittest.TestCase):
         self.assertIn("- Export: a fix", text)
         self.assertNotIn("<!--", text)
         self.assertIn(nn.MACOS_START, gh.releases["nightly-20261225"]["body"])
+
+    def test_macos_added_during_the_post_stays_added(self):
+        gh = FakeGitHub([release("nightly-20261225", 2, body=body(nm.NO_MACHINE)), release("nightly", 1)])
+        dated = gh.releases["nightly-20261225"]
+
+        def send(*_):
+            dated["body"] = nn.MACOS_NOTE.sub("", dated["body"])
+            return {}
+
+        nn.publish("nightly-20261225", NOTES, REPO, "https://discord.test/hook", gh, send)
+        self.assertEqual(dated["body"], nn.mark_posted(nn.compose(body(nm.BUILT), NOTES)))
 
     def test_long_notes_make_room_for_it(self):
         first = nn.macos_note(body(nm.NO_MACHINE))
