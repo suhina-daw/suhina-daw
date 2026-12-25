@@ -229,5 +229,73 @@ class OverlapTests(unittest.TestCase):
         self.assertIn("#1 Work", state["comments"][0])
 
 
+CLOSES_HARNESS = r"""
+const fs = require("node:fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+const run = new AsyncFunction("github", "context", "core", input.script);
+const state = { comments: [], warnings: [], looked_up: [] };
+const context = {
+  repo: { owner: "suhina-daw", repo: "suhina-daw" },
+  payload: { pull_request: { number: 999, title: input.title, body: input.body } },
+};
+const github = {
+  rest: { issues: {
+    listComments: "comments",
+    get: async args => {
+      state.looked_up.push(args.issue_number);
+      if (!input.open.includes(args.issue_number)) throw Object.assign(new Error("Not Found"), { status: 404 });
+      return { data: { state: "open", title: `Issue ${args.issue_number}` } };
+    },
+    updateComment: async args => state.comments.push(args.body),
+    createComment: async args => state.comments.push(args.body),
+  } },
+  graphql: async () => ({ repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } } }),
+  paginate: async () => [],
+};
+run(github, context, { warning: message => state.warnings.push(message) })
+  .then(() => console.log(JSON.stringify(state)))
+  .catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+class ClosesNoticeTests(unittest.TestCase):
+    def run_notice(self, body, open_issues, title="Deps: Bump a crate"):
+        script = job_script((WORKFLOWS / "closes-notice.yml").read_text(encoding="utf-8"))
+        result = subprocess.run(
+            ["node", "-e", CLOSES_HARNESS],
+            input=json.dumps(dict(script=script, title=title, body=body, open=open_issues)),
+            capture_output=True, text=True, check=True,
+        )
+        return json.loads(result.stdout)
+
+    def test_upstream_numbers_in_release_notes_are_not_issues_here(self):
+        # The shapes a dependency update's description quotes upstream release notes in.
+        body = (
+            "Bumps [a-crate](https://github.com/upstream/a-crate) from 1.0.0 to 1.1.0.\n"
+            '<li>Fix a menu (<a href="https://redirect.github.com/upstream/a-crate/pull/461">#461</a>)</li>\n'
+            "<li>Fix a gap (<a\n  href='https://github.com/upstream/a-crate/issues/1466'><code>#1466</code></a>)</li>\n"
+            "- Fix a row ([#1270](https://github.com/upstream/a-crate/issues/1270))\n"
+        )
+        state = self.run_notice(body, open_issues=[461, 1270, 1466])
+        self.assertEqual(state["comments"], [])
+        self.assertEqual(state["looked_up"], [])
+        self.assertEqual(state["warnings"], [])
+
+    def test_plain_numbers_and_links_to_this_repository_are_still_listed(self):
+        body = (
+            "Follows the change in #12.\n"
+            "See [#13](https://github.com/suhina-daw/suhina-daw/issues/13) and "
+            '<a href="https://github.com/Suhina-DAW/suhina-daw/issues/14">#14</a>, '
+            "and [the notes](docs/notes.md) for #15.\n"
+            "Closes #16\n"
+        )
+        state = self.run_notice(body, open_issues=[12, 13, 14, 15, 16], title="Fix: a row")
+        self.assertEqual(state["looked_up"], [12, 13, 14, 15])
+        for number in (12, 13, 14, 15):
+            self.assertIn(f"- #{number} Issue {number}", state["comments"][0])
+        self.assertNotIn("#16", state["comments"][0].split("\n\nIf this pull request")[0])
+
+
 if __name__ == "__main__":
     unittest.main()

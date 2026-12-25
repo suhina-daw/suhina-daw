@@ -9,7 +9,8 @@ name: Closes notice
 #
 # A number is not listed when a closing keyword covers it, when it is written as a relation
 # (`Part of #N` for an epic, `Depends on #N`, `Alternative to #N`, `Follow-up: #N`), when it is
-# closed already, or when it is a pull request.
+# closed already, when it is a pull request, or when it is the text of a link to another
+# repository (the upstream numbers in a dependency update's release notes).
 #
 # pull_request_target runs this file as it is on main, so pull requests from forks get the comment
 # too; it never checks out or runs the pull request's code, it only reads the description and the
@@ -39,7 +40,17 @@ jobs:
             const MARKER = "<!-- closes-notice -->";
             // The template's examples sit in HTML comments and do not count; one left open runs
             // to the end of the body, as GitHub renders it.
-            const body = String(pr.body || "").replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+            // A number that is the text of a link to another repository is that repository's, as
+            // GitHub renders it, and no issue here: a dependency update quotes upstream release
+            // notes, where "#461" links to the upstream's own pull request.
+            const here = `github.com/${context.repo.owner}/${context.repo.repo}/`.toLowerCase();
+            const elsewhere = (url) => /^https?:\/\//i.test(url) && !url.toLowerCase().includes(here);
+            const body = String(pr.body || "")
+              .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+              .replace(/<a\s[^>]*?href\s*=\s*["']([^"']*)["'][^>]*>[\s\S]*?<\/a>/gi, (link, url) =>
+                elsewhere(url) ? "" : link,
+              )
+              .replace(/\[[^\]\n]*\]\(\s*<?([^)\s>]+)[^)\n]*\)/g, (link, url) => (elsewhere(url) ? "" : link));
             const said = `${pr.title || ""}\n${body}`;
 
             // The numbers a closing keyword covers, as GitHub reads them: from the description

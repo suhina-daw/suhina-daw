@@ -289,7 +289,9 @@ closed the same way, with a follow-up for what is left, never left waiting.
 The *Closes* notice ([`closes-notice.yml`](../.github/workflows/closes-notice.yml)) comments on a
 pull request whose title or description names an open issue with no closing keyword or relation
 phrase (`Part of`, `Depends on`, `Alternative to`, `Follow-up:`) for it, and keeps the comment up
-to date with each push; like the *Overlap* notice, it never fails.
+to date with each push; like the *Overlap* notice, it never fails. A number that is the text of a
+link to another repository, such as the upstream numbers in the release notes a dependency update
+quotes, is that repository's and is not listed.
 
 ### How to check it
 
