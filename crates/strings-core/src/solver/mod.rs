@@ -24,8 +24,8 @@ use crate::fingerboard::scatter_pad_inv;
 use crate::friction::{FrictionContact, RosinTables, StrokeKind};
 use crate::profile::hooks::{ContactFault, InstrumentHooks, PrepState};
 use crate::profile::{
-    InstrumentProfile, MAX_OPEN_STRING_DELAY_FRAMES, MAX_STRINGS, ProfileError, QualityLevel, StringSpec,
-    bowed_pitch_sharp_cents, frequency_for_key,
+    InstrumentProfile, MAX_OPEN_STRING_DELAY_FRAMES, MAX_STRING_FREQUENCY_RATE, MAX_STRINGS, ProfileError,
+    QualityLevel, StringSpec, bowed_pitch_sharp_cents, frequency_for_key,
 };
 use crate::solver::body::Body;
 use crate::voice::{NoteExpressionKind, NoteLifetimes, NoteState, PendingNote};
@@ -781,6 +781,7 @@ impl Solver {
                 let sound_len_now = self.strings[i].sound_len_now * ratio;
                 let full_len_now = self.strings[i].full_len_now * ratio;
                 let pluck = self.strings[i].pluck;
+                let friction = self.strings[i].friction;
                 self.strings[i].reset(rate);
                 self.strings[i].note = note;
                 self.strings[i].pad_pressure = pad_pressure;
@@ -794,6 +795,7 @@ impl Solver {
                 self.strings[i].sound_len_now = sound_len_now;
                 self.strings[i].full_len_now = full_len_now;
                 self.strings[i].pluck = pluck;
+                self.strings[i].friction = friction;
                 if note.active || old_awake {
                     self.strings[i].awake = true;
                     self.strings[i].envelope = old_envelope;
@@ -1237,10 +1239,11 @@ impl Solver {
                 let vibrato_cents = vibrato_depth * onset;
                 semitones += vibrato_sin * vibrato_cents / 100.0;
             }
-            let target_freq = (base_freq * fastmath::exp2(semitones / 12.0)).clamp(20.0, 0.23 * sr);
+            let target_freq =
+                (base_freq * fastmath::exp2(semitones / 12.0)).clamp(20.0, MAX_STRING_FREQUENCY_RATE * sr);
             let tuned_freq = if active_note && !string.note.pizzicato {
                 (target_freq * fastmath::exp2(-bowed_pitch_sharp_cents(profile, target_freq) / 1200.0))
-                    .clamp(20.0, 0.23 * sr)
+                    .clamp(20.0, MAX_STRING_FREQUENCY_RATE * sr)
             } else {
                 target_freq
             };
@@ -1251,7 +1254,7 @@ impl Solver {
             let sounding_stopped = active_note && (note.key > string.open_key || harmonic_here) && target_pad_r > 1.0;
             let open_tuned_freq = (string.open_freq
                 * fastmath::exp2(-bowed_pitch_sharp_cents(profile, string.open_freq) / 1200.0))
-            .clamp(20.0, 0.23 * sr);
+            .clamp(20.0, MAX_STRING_FREQUENCY_RATE * sr);
             let f_sound = if active_note && (is_open_note || sounding_stopped) { tuned_freq } else { string.open_freq };
             let register_damping = if register.low_hz > 0.0 && f_sound < register.low_hz {
                 register.low_damping_scale

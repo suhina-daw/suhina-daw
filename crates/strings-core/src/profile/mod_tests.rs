@@ -203,6 +203,15 @@ fn validation_rejects_unplayable_ranges_modes_and_reserved_contacts() {
     assert!(profile.validate().is_err(), "body modes above solver Nyquist must fail");
 
     let mut profile = crate::profile::presets::violin();
+    profile.quality.low.solver_rate_hz = 32_000.0;
+    profile.quality.balanced.solver_rate_hz = 32_000.0;
+    profile.quality.high.solver_rate_hz = 32_000.0;
+    profile.tuning.max_key = 127;
+    assert!(profile.validate().is_err(), "top notes above the string frequency clamp must fail");
+    profile.tuning.max_key = 115;
+    assert!(profile.validate().is_ok(), "top notes below the string frequency clamp should pass");
+
+    let mut profile = crate::profile::presets::violin();
     profile.strings[0].sympathetic_coupling = 1.5;
     assert!(profile.validate().is_err(), "sympathetic coupling above one must fail");
 

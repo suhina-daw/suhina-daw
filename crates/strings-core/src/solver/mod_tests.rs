@@ -951,6 +951,27 @@ fn threshold_legato_uses_the_last_released_string() {
 }
 
 #[test]
+fn all_notes_off_uses_the_most_recent_held_string_for_threshold_legato() {
+    let mut model = Solver::new(192_000.0);
+    model.set_performance_params(0.08, 0.0, 0.55, 0.0);
+    model.set_transition_params(0.02, 0.35, 0.35, 30.0);
+    let controls = default_controls();
+    model.note_on(76, 0.8);
+    let _ = model.process_sample(&controls);
+    model.note_on(69, 0.8);
+    let _ = model.process_sample(&controls);
+    assert!(model.strings[2].note.active && model.strings[3].note.active);
+    model.all_notes_off();
+    assert_eq!(model.last_string, Some(2));
+    assert_eq!(model.last_key, 69);
+    model.note_on(71, 0.8);
+    let note = model.strings[2].note;
+    assert!(note.active && note.key == 71);
+    assert!(note.legato, "new note should legato from the most recent held string");
+    assert!(!note.crossing, "new note should not cross from the older E string");
+}
+
+#[test]
 fn cancelling_a_pending_rolled_note_does_not_move_the_legato_boundary() {
     let mut model = Solver::new(192_000.0);
     model.set_chord_roll_ms(120.0);
@@ -977,12 +998,27 @@ fn quality_switch_preserves_a_held_notes_sounding_state_and_time() {
     let old_pad = model.strings[1].pad_pressure;
     let old_bow = model.strings[1].bow_contact;
     let old_time = model.time;
+    model.strings[1].friction.temperature = 17.5;
+    model.strings[1].friction.sliding = true;
+    model.strings[1].friction.slip_sign = 1.0;
+    model.strings[1].friction.slip_speed = 0.4;
+    model.strings[1].friction.rng = 0x1234_5678;
+    let old_temperature = model.strings[1].friction.temperature;
+    let old_sliding = model.strings[1].friction.sliding;
+    let old_slip_sign = model.strings[1].friction.slip_sign;
+    let old_slip_speed = model.strings[1].friction.slip_speed;
+    let old_rng = model.strings[1].friction.rng;
     assert!(model.set_quality(QualityLevel::High));
     assert_eq!(model.time, old_time, "quality change reset the time base");
     assert!((model.strings[1].sound_len_now - old_sound_len * 2.0).abs() < 1e-6);
     assert!((model.strings[1].full_len_now - old_full_len * 2.0).abs() < 1e-6);
     assert!(model.strings[1].pad_pressure > old_pad * 0.9);
     assert!(model.strings[1].bow_contact > old_bow * 0.9);
+    assert_eq!(model.strings[1].friction.temperature, old_temperature);
+    assert_eq!(model.strings[1].friction.sliding, old_sliding);
+    assert_eq!(model.strings[1].friction.slip_sign, old_slip_sign);
+    assert_eq!(model.strings[1].friction.slip_speed, old_slip_speed);
+    assert_eq!(model.strings[1].friction.rng, old_rng);
     let sample = model.process_sample(&controls);
     assert!(sample.is_finite());
 }

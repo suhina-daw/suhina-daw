@@ -889,11 +889,14 @@ impl Solver {
                 *pending = PendingNote::IDLE;
             }
         }
+        if let Some(index) = (0..self.string_count)
+            .filter(|&index| self.strings[index].note.active && self.strings[index].note.down)
+            .max_by_key(|&index| (self.strings[index].note.seq, index))
+        {
+            self.last_string = Some(index);
+            self.last_key = self.strings[index].note.key;
+        }
         for index in 0..self.string_count {
-            if self.strings[index].note.active && self.strings[index].note.down {
-                self.last_string = Some(index);
-                self.last_key = self.strings[index].note.key;
-            }
             self.release_string(index, release);
         }
         self.last_note_off_time = self.time;

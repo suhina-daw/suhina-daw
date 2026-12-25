@@ -24,6 +24,8 @@ pub const MAX_PITCH_POINTS: usize = 128;
 pub const MAX_OPEN_STRING_DELAY_FRAMES: usize = 16_384;
 /// Highest host sample rate the engine supports; validation budgets include it.
 const MAX_HOST_SAMPLE_RATE_HZ: f64 = 384_000.0;
+/// Highest string frequency the solver accepts, as a fraction of its sample rate.
+pub(crate) const MAX_STRING_FREQUENCY_RATE: f64 = 0.23;
 
 /// A validation error for an [`InstrumentProfile`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -796,8 +798,13 @@ impl InstrumentProfile {
             ));
         }
         let highest_frequency = frequency_for_key(self.tuning.a4_hz, f64::from(self.tuning.max_key));
-        if !highest_frequency.is_finite() || highest_frequency <= 0.0 || highest_frequency >= 0.45 * lowest_rate {
-            return fail("tuning.max_key at tuning.a4_hz must stay below the lowest solver Nyquist".into());
+        if !highest_frequency.is_finite()
+            || highest_frequency <= 0.0
+            || highest_frequency >= MAX_STRING_FREQUENCY_RATE * lowest_rate
+        {
+            return fail(
+                "tuning.max_key at tuning.a4_hz must stay below the lowest solver string frequency limit".into(),
+            );
         }
         let storage_rate = self.quality.max_solver_rate_hz().max(MAX_HOST_SAMPLE_RATE_HZ);
         for (index, string) in self.strings.iter().enumerate() {
