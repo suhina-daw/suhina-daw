@@ -6,7 +6,8 @@
 //! This crate is the A/B evaluation spike: it wraps the `synth` library in
 //! `third_party/viola-ex-machina-synth` (Viola Ex Machina by Peter Eastman, LGPL-2.1-or-later)
 //! behind a small engine-style API so Suhina can compare it with `strings-core` before deciding
-//! whether to switch. It is not wired into any device yet.
+//! whether to switch. It is wired into the Violin, Viola, Cello and Double Bass devices
+//! behind each device's Engine parameter (Waveguide default, Spectral for this engine).
 //!
 //! The upstream engine is not audio-thread safe: its `Director` polls an `mpsc` channel,
 //! allocates and resizes buffers in `generate`, and seeds its random stream from the OS. Keep

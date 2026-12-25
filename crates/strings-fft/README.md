@@ -6,8 +6,9 @@ LGPL-2.1-or-later at `third_party/viola-ex-machina-synth` (see its `VENDORED.md`
 `NOTICE` and `ATTRIBUTION.md`).
 
 This crate exists to compare the FFT engine with `suhina-strings-core` before deciding whether to
-replace anything. It is wired into `devices/violin` through the Engine parameter
-(`Waveguide` default, `Spectral` for this engine), with an engine switch resetting sounding state.
+replace anything. It is wired into `devices/violin`, `devices/viola`, `devices/cello` and `devices/double-bass`
+through each device's Engine parameter (`Waveguide` default, `Spectral` for this engine), with an
+engine switch resetting sounding state.
 The upstream engine still allocates, uses an `mpsc` queue and seeds from the OS, so it is not
 audio-thread safe yet.
 

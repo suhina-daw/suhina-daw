@@ -86,6 +86,19 @@ fn assert_profile_close(left: &InstrumentProfile, right: &InstrumentProfile) {
 }
 
 #[test]
+fn the_shipped_string_profiles_match_the_presets() {
+    for (text, built) in [
+        (include_str!("../../profiles/viola.json"), crate::profile::presets::viola()),
+        (include_str!("../../profiles/cello.json"), crate::profile::presets::cello()),
+        (include_str!("../../profiles/double-bass.json"), crate::profile::presets::double_bass()),
+    ] {
+        let shipped = InstrumentProfile::from_json(text).expect("shipped profile JSON");
+        let round_tripped = InstrumentProfile::from_json(&built.to_json().expect("serialize")).expect("parse");
+        assert_eq!(shipped, round_tripped);
+    }
+}
+
+#[test]
 fn validation_bounds_derived_open_string_delay_storage() {
     let mut tiny_a4 = crate::profile::presets::violin();
     tiny_a4.tuning.a4_hz = 1.0e-5;

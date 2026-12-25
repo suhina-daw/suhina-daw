@@ -60,6 +60,9 @@ suhina-device-sampler = { path = "devices/sampler" }
 suhina-device-instrument = { path = "devices/instrument" }
 suhina-device-subtractive = { path = "devices/subtractive" }
 suhina-device-violin = { path = "devices/violin" }
+suhina-device-cello = { path = "devices/cello" }
+suhina-device-viola = { path = "devices/viola" }
+suhina-device-double-bass = { path = "devices/double-bass" }
 suhina-device-registry = { path = "crates/device-registry" }
 suhina-stretch = { path = "crates/stretch" }
 suhina-output = { path = "crates/output" }

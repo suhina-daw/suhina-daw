@@ -5,7 +5,7 @@
   "tuning": {
     "a4_hz": 440.0,
     "min_key": 36,
-    "max_key": 96,
+    "max_key": 84,
     "intervals_semitones": [
       7.0,
       7.0,
@@ -288,12 +288,12 @@
     ]
   },
   "bow": {
-    "bridge_distance_m": 0.027,
-    "contact_tau_s": 0.004,
-    "speed_attack_tau_s": 0.012,
-    "speed_release_tau_s": 0.018,
-    "position_tau_s": 0.0012,
-    "pluck_seconds": 0.0032,
+    "bridge_distance_m": 0.045,
+    "contact_tau_s": 0.0045,
+    "speed_attack_tau_s": 0.016,
+    "speed_release_tau_s": 0.024,
+    "position_tau_s": 0.0015,
+    "pluck_seconds": 0.0045,
     "pluck_force_scale": 5.0,
     "hair_mass_kg": 0.0,
     "hair_stiffness": 0.0,
@@ -301,11 +301,11 @@
     "ribbon_width_m": 0.0
   },
   "fingerboard": {
-    "pad_width_m": 0.008,
-    "string_spacing_m": 0.011,
+    "pad_width_m": 0.01,
+    "string_spacing_m": 0.016,
     "pad_impedance_max": 1500.0,
     "pressure_exponent": 4.0,
-    "pad_smooth_tau_s": 0.004
+    "pad_smooth_tau_s": 0.0045
   },
   "rosin": {
     "jump_gain": 0.5,
@@ -336,14 +336,14 @@
     "pressure_vibrato_rate_release_s": 0.26,
     "harmonic_node_pressure_scale": 0.6,
     "harmonic_force_scale": 0.55,
-    "air_corner_hz": 1800.0,
+    "air_corner_hz": 1400.0,
     "air_gain": 0.085,
     "air_modal_cut": 0.22,
-    "spiccato_seconds": 0.11,
-    "spiccato_release_s": 0.055,
-    "spiccato_lift_s": 0.04,
-    "tremolo_hz": 9.5,
-    "tremolo_smooth_s": 0.004,
+    "spiccato_seconds": 0.13,
+    "spiccato_release_s": 0.065,
+    "spiccato_lift_s": 0.05,
+    "tremolo_hz": 8.5,
+    "tremolo_smooth_s": 0.0045,
     "finish_mic_far_corner_hz": 2200.0,
     "finish_tone_corner_hz": 1100.0,
     "finish_tilt_octaves": 0.35,
@@ -387,7 +387,204 @@
       "retake_lift_seconds": 0.04
     }
   },
-  "pitch_compensation": [],
+  "pitch_compensation": [
+    {
+      "note": 36.0,
+      "sharp_cents": -0.25
+    },
+    {
+      "note": 37.0,
+      "sharp_cents": -5.75
+    },
+    {
+      "note": 38.0,
+      "sharp_cents": -8.0
+    },
+    {
+      "note": 39.0,
+      "sharp_cents": -8.5
+    },
+    {
+      "note": 40.0,
+      "sharp_cents": -2.5
+    },
+    {
+      "note": 41.0,
+      "sharp_cents": 0.75
+    },
+    {
+      "note": 42.0,
+      "sharp_cents": -2.25
+    },
+    {
+      "note": 43.0,
+      "sharp_cents": 7.0
+    },
+    {
+      "note": 44.0,
+      "sharp_cents": -3.5
+    },
+    {
+      "note": 45.0,
+      "sharp_cents": -6.25
+    },
+    {
+      "note": 46.0,
+      "sharp_cents": 0.25
+    },
+    {
+      "note": 47.0,
+      "sharp_cents": -8.25
+    },
+    {
+      "note": 48.0,
+      "sharp_cents": -7.0
+    },
+    {
+      "note": 49.0,
+      "sharp_cents": -6.5
+    },
+    {
+      "note": 50.0,
+      "sharp_cents": -4.0
+    },
+    {
+      "note": 51.0,
+      "sharp_cents": -6.25
+    },
+    {
+      "note": 52.0,
+      "sharp_cents": -4.25
+    },
+    {
+      "note": 53.0,
+      "sharp_cents": -3.25
+    },
+    {
+      "note": 54.0,
+      "sharp_cents": -5.5
+    },
+    {
+      "note": 55.0,
+      "sharp_cents": -5.25
+    },
+    {
+      "note": 56.0,
+      "sharp_cents": -3.75
+    },
+    {
+      "note": 57.0,
+      "sharp_cents": -3.75
+    },
+    {
+      "note": 58.0,
+      "sharp_cents": -2.0
+    },
+    {
+      "note": 59.0,
+      "sharp_cents": -2.0
+    },
+    {
+      "note": 60.0,
+      "sharp_cents": -2.25
+    },
+    {
+      "note": 61.0,
+      "sharp_cents": -3.0
+    },
+    {
+      "note": 62.0,
+      "sharp_cents": -3.25
+    },
+    {
+      "note": 63.0,
+      "sharp_cents": -0.75
+    },
+    {
+      "note": 64.0,
+      "sharp_cents": -1.5
+    },
+    {
+      "note": 65.0,
+      "sharp_cents": -1.5
+    },
+    {
+      "note": 66.0,
+      "sharp_cents": -1.25
+    },
+    {
+      "note": 67.0,
+      "sharp_cents": -2.0
+    },
+    {
+      "note": 68.0,
+      "sharp_cents": -1.75
+    },
+    {
+      "note": 69.0,
+      "sharp_cents": -1.25
+    },
+    {
+      "note": 70.0,
+      "sharp_cents": -0.75
+    },
+    {
+      "note": 71.0,
+      "sharp_cents": -1.25
+    },
+    {
+      "note": 72.0,
+      "sharp_cents": -0.25
+    },
+    {
+      "note": 73.0,
+      "sharp_cents": -1.5
+    },
+    {
+      "note": 74.0,
+      "sharp_cents": -2.5
+    },
+    {
+      "note": 75.0,
+      "sharp_cents": -0.5
+    },
+    {
+      "note": 76.0,
+      "sharp_cents": 0.25
+    },
+    {
+      "note": 77.0,
+      "sharp_cents": -1.5
+    },
+    {
+      "note": 78.0,
+      "sharp_cents": -2.25
+    },
+    {
+      "note": 79.0,
+      "sharp_cents": -2.5
+    },
+    {
+      "note": 80.0,
+      "sharp_cents": -4.25
+    },
+    {
+      "note": 81.0,
+      "sharp_cents": -7.75
+    },
+    {
+      "note": 82.0,
+      "sharp_cents": -9.75
+    },
+    {
+      "note": 83.0,
+      "sharp_cents": -10.25
+    },
+    {
+      "note": 84.0,
+      "sharp_cents": -9.5
+    }
+  ],
   "quality": {
     "low": {
       "modes": 10,
