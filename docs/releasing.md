@@ -1,6 +1,6 @@
 ---
 description: How versions are numbered, how release builds, the nightly and test builds of pull requests are made, and how pull requests are merged (squash, no merge queue)
-read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
+read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, nightly without macOS, macOS runner, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
 type: howto
 status: current
 last_verified: 2026-12-24
@@ -9,6 +9,7 @@ covers:
   - .config/nextest.toml
   - scripts/install_nextest.sh
   - .github/workflows/release.yml
+  - .github/workflows/release-macos-retry.yml
   - .github/workflows/nightly-notes.yml
   - .github/workflows/discord.yml
   - .github/workflows/test-build.yml
@@ -38,6 +39,8 @@ covers:
   - scripts/discord_api.py
   - scripts/nightly_notes.py
   - scripts/test_nightly_notes.py
+  - scripts/nightly_macos.py
+  - scripts/test_nightly_macos.py
   - apps/suhina/build.rs
   - apps/suhina-cli/build.rs
   - crates/plugin-host/build.rs
@@ -93,10 +96,11 @@ becomes the latest.
 
 Running the workflow by hand (Actions › Release › Run workflow) builds the same packages as
 workflow artifacts without creating a release, to test the pipeline. Every run's artifacts are
-kept for 7 days; a nightly or a release keeps its packages on its release page. A release or a
-nightly is published only with all three platforms' packages
-(`scripts/release_packages_check.sh`): when one build failed, re-run the whole workflow, since a
-build re-run after the others' artifacts expired brings only its own.
+kept for 7 days; a nightly or a release keeps its packages on its release page. A release is
+published only with all three platforms' packages, a nightly with Linux's and Windows's at least
+([A nightly without macOS](#a-nightly-without-macos)); `scripts/release_packages_check.sh` checks
+it. When one build failed, re-run the whole workflow, since a build re-run after the others'
+artifacts expired brings only its own.
 
 On Windows the three executables carry version information, which the file's Properties ›
 Details and Task Manager show: the product name Suhina, what each program is (Suhina, Suhina
@@ -113,7 +117,7 @@ requests merge, not a release. Running the workflow from `next` with **nightly**
 `next` and publishes it as the release **`nightly`**, replacing the previous one: its release and tag are deleted and made
 again on the new commit, published at once without a draft. The workflow has no schedule of its
 own: a scheduled agent starts it twice a day (`gh workflow run release.yml -f nightly=true`) when
-`next` has moved since the last nightly, or a maintainer does by hand; once every package is
+`next` has moved since the last nightly, or a maintainer does by hand; once the nightly is
 published, `main` follows ([The next branch](#the-next-branch)). A second agent then rewrites
 its notes and posts it to Discord (see [Nightly notes](#nightly-notes)).
 
@@ -144,6 +148,36 @@ published, so a rerun replaces only a dated release matching its version date an
 another build's. Without a match, it creates a new dated release. The nightly job deletes the dated nightlies older than `NIGHTLY_KEEP_DAYS` (30) with
 their tags; it touches no other release, and a failure there leaves the new nightly published.
 
+### A nightly without macOS
+
+A nightly needs Linux and Windows. When the macOS build does not succeed it is published without
+macOS, and a paragraph on its page, above the notes, says why and links the latest dated nightly
+that has it. [`scripts/nightly_macos.py`](../scripts/nightly_macos.py) reads the reason from the
+run's jobs:
+
+- **GitHub had no machine.** GitHub gives up on a job that no runner took in about 15 minutes, and
+  cancels it before its first step. `main` still moves to the nightly's commit: nothing says the
+  code is at fault.
+- **The build failed.** The paragraph links the run, and `main` stays where it is until a nightly's
+  macOS build succeeds or gets no machine.
+
+When only the machine was missing,
+[`release-macos-retry.yml`](../.github/workflows/release-macos-retry.yml) starts the macOS job
+again, 15 minutes after each attempt ends and at most six times, which takes three to four hours.
+It stops when a newer Release run has started. The jobs that wait for the macOS job run again with
+it, and the nightly job finds the nightly it already published without macOS: it adds the package
+and the disk image to the dated release, and to `nightly` while that is the same build, and takes
+the paragraph out. The other packages, the notes and the Discord marker stay, so nothing is posted
+twice. A maintainer can do the same by hand for 7 days, while the packages are kept: open the
+Release run and re-run its job *build (macos-universal)*, not all jobs; `main`, which has moved
+on by then, stays where it is. A tagged release's macOS
+job is started again the same way, but its draft is made only with all three.
+
+The run itself stays red in Actions while macOS is missing. The link to the latest macOS package,
+`releases/download/nightly/suhina-nightly-macos-universal.tar.gz`, finds nothing until a nightly
+has it again, and the app says that the nightly has no build for its system yet
+([Updates](spec/updates.md#when-a-build-is-newer)).
+
 ### Nightly notes
 
 The workflow publishes the nightly with the list from
@@ -169,7 +203,8 @@ start with `### New since the previous nightly`, carry no HTML, images, `@`, cha
 to this repository, also once Markdown's backslash escapes are undone. It then replaces the notes section of that dated release (and of `nightly` when it
 is the same build) and adds `<!-- notes: composed -->`, and posts the notes to Discord's releases
 channel (see [Discord](#discord)) as one embed whose title links to the dated release, so the link
-still leads to the build it announced after the next night. Only after Discord took the post is
+still leads to the build it announced after the next night. The paragraph saying why macOS is
+missing, when there is one, stays above the notes and begins the post. Only after Discord took the post is
 `<!-- discord: posted -->` added, so a failed post is tried again by the next run and a nightly is
 never posted twice. A maintainer can run the workflow by hand with the same inputs.
 
@@ -181,8 +216,8 @@ latest. A release is never made from it: it is made from a version tag as above.
 ## The next branch
 
 In use since 2026-11-18. Pull requests merge into an integration branch, `next`, and `main` holds
-only code that built and packaged on Linux, Windows and macOS, so that every nightly is green and a
-pull request need not wait for a test build of its own.
+only code that built and packaged on Linux and Windows, and on macOS unless GitHub had no machine
+for it, so that a pull request need not wait for a test build of its own.
 
 1. Pull requests target `next`, the repository's default branch, and are squashed into it once
    `ci` is green. New branches start from `next`. A maintainer's own pull request is built for
@@ -190,8 +225,9 @@ pull request need not wait for a test build of its own.
    `/test-build` builds all three, for anyone's pull request.
 2. The scheduled agent starts the nightly from `next` (`--ref next`) when `next` has moved since the
    last nightly.
-3. When every system's package is published, the release workflow's job `promote` moves `main`
-   to the commit the nightly was built from. It is a fast-forward only: if `main` is not an
+3. When the nightly is published, the release workflow's job `promote` moves `main` to the commit
+   it was built from, unless its macOS build failed
+   ([A nightly without macOS](#a-nightly-without-macos)). It is a fast-forward only: if `main` is not an
    ancestor of that commit, GitHub refuses and `main` stays. A failed build or publish never
    reaches the job, and `main` waits for the next night; the fix merges into `next` like any other.
    Nothing is cherry-picked and no commit is made: `main` gets the very commits of `next`, one
