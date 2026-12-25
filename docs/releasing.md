@@ -1,6 +1,6 @@
 ---
 description: How versions are numbered, how release builds, the nightly and test builds of pull requests are made, and how pull requests are merged (squash, no merge queue)
-read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, nightly without macOS, macOS runner, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
+read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, nightly without macOS, macOS runner, macOS package by hand, build on a Mac, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
 type: howto
 status: current
 last_verified: 2026-12-24
@@ -762,6 +762,63 @@ offering to do so is [#607](https://github.com/suhina-daw/suhina-daw/issues/607)
 packaged CLI; the desktop app needs a window, so only its libraries are checked. Each archive also holds
 `LICENSE`, `NOTICE`, `README.md`, `ATTRIBUTION.md` and the licences of the ported code,
 `LICENSE-APACHE` (the FM synth) and `LICENSE-signalsmith.txt` (the time stretcher).
+
+### The macOS package by hand
+
+A developer with a Mac can make the same package without the workflow: to find out why the macOS
+build of a nightly or a test build broke, or to try the app bundle or the disk image without
+waiting for GitHub to have a Mac. Such a package is for trying only. A release's and a nightly's
+packages come from the workflow's own macOS job, also when macOS is added to a nightly afterwards
+([A nightly without macOS](#a-nightly-without-macos)); one built on a developer's computer is never
+uploaded to a release, since the updater installs what a release holds
+([Updates](spec/updates.md#where-builds-come-from)).
+
+It needs the Xcode command line tools (`lipo`, `codesign`, `sips`, `iconutil`, `hdiutil`), `rustup`,
+which installs the Rust version `rust-toolchain.toml` names, and `jq`. The steps are the ones
+`release.yml` runs, from the repository's root:
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=11.0
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+for target in aarch64-apple-darwin x86_64-apple-darwin; do
+  cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host -p suhina-lua-runner --target "$target"
+done
+
+VERSION=$(cargo metadata --no-deps --format-version 1 --locked \
+  | jq -r '.packages[] | select(.name == "suhina-cli") | .version')
+PACKAGE="suhina-$VERSION-macos-universal"
+mkdir -p "dist/$PACKAGE"
+# Both architectures joined into one universal binary.
+for bin in suhina-cli suhina suhina-plugin-host suhina-lua-runner; do
+  lipo -create -output "dist/$PACKAGE/$bin" \
+    "target/aarch64-apple-darwin/release/$bin" "target/x86_64-apple-darwin/release/$bin"
+done
+# Suhina.app, signed ad hoc, and the suhina-cli link beside it.
+scripts/macos_app.sh "dist/$PACKAGE" "$VERSION"
+cp LICENSE NOTICE README.md ATTRIBUTION.md \
+  devices/fm-synth/LICENSE-APACHE crates/stretch/LICENSE-signalsmith.txt "dist/$PACKAGE/"
+# The disk image, from the package folder.
+scripts/macos_dmg.sh "dist/$PACKAGE" "dist/Suhina-$VERSION-macos-universal.dmg"
+```
+
+The workflow's smoke test checks the result the same way: the packaged command-line tool says its
+version and runs the VST3 test plug-in built into the plug-in host.
+
+```sh
+"dist/$PACKAGE/suhina-cli" --version
+"dist/$PACKAGE/suhina-cli" plugin run test:vst3 - smoke.wav --seconds 0.1 --tail 0
+```
+
+- **The version is the workspace's**, `0.0.1` and not `0.0.1-nightly.20261013+a15ad35`: the
+  workflow writes a nightly's or a test build's version into `Cargo.toml` before it builds. Two
+  packages made by hand from different commits say the same version.
+- **One architecture is enough to try the app on the Mac it was built on.** Build that target only
+  and copy its four binaries into `dist/$PACKAGE` in place of the `lipo` step; the package's name
+  then says more than it holds.
+- **A test build's speed.** With `CARGO_PROFILE_RELEASE_LTO=false` and
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` set before the build, as `test-build.yml` sets them, it
+  compiles faster and runs a little slower ([Test builds](#test-builds)).
+- **`dist/` is not ignored by git.** Delete it afterwards, or it shows up as untracked.
 
 ## Installers
 
