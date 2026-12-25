@@ -634,12 +634,22 @@ impl App {
             }
             session.map_or_else(String::new, |s| s.project().shown_track_name(track))
         };
-        let device = session
-            .and_then(|s| {
-                let p = s.project();
-                p.channel_of_track(from)?.devices.get(index).map(|d| d.name.clone())
-            })
-            .unwrap_or_default();
+        // Several picked, and one of them taken hold of: they all go.
+        let picks: Vec<detail_view::DeviceAt> = self.device_picks().into_iter().map(|(_, at)| at).collect();
+        let many = picks.len() > 1
+            && self.selected_device.as_ref().is_some_and(|(track, _)| *track == from)
+            && picks.contains(&detail_view::DeviceAt::at(index));
+        let listed: Vec<serde_json::Value> = picks.iter().map(detail_view::DeviceAt::value).collect();
+        let device = if many {
+            format!("{} devices", picks.len())
+        } else {
+            session
+                .and_then(|s| {
+                    let p = s.project();
+                    p.channel_of_track(from)?.devices.get(index).map(|d| d.name.clone())
+                })
+                .unwrap_or_default()
+        };
         // Over its own chain: the place under the pointer along it.
         let along = pointer
             .and_then(|p| drop::device_slots_under(ui.ctx(), from, p).and_then(|list| list.at_from(p, index)))
@@ -661,6 +671,16 @@ impl App {
         self.view.drop = None;
         self.arrangement.drop = None;
         if let Some(to) = along.filter(|_| to.is_none()) {
+            if many && picks.iter().all(detail_view::DeviceAt::top) {
+                let params = json!({ "track": from.0, "devices": listed, "to": to });
+                self.run(&Action::new("device.moveMany", params));
+                // Together where they went, still picked.
+                let first = to - picks.iter().filter(|at| at.index().is_some_and(|at| at < to)).count();
+                let moved = (first..first + picks.len()).map(|at| (from, detail_view::DeviceAt::at(at)));
+                self.device_picks = moved.collect();
+                self.selected_device = self.device_picks.last().cloned();
+                return;
+            }
             self.run(&Action::new("device.move", json!({ "track": from.0, "device": index, "to": to })));
             return;
         }
@@ -669,10 +689,13 @@ impl App {
                 self.selected_device = None;
                 self.device_picks.clear();
             }
-            self.run(&Action::new(
-                "device.moveToTrack",
-                json!({ "track": from.0, "device": index, "toTrack": to.0, "copy": copy }),
-            ));
+            self.run(&if many {
+                let params = json!({ "track": from.0, "devices": listed, "toTrack": to.0, "copy": copy });
+                Action::new("device.moveMany", params)
+            } else {
+                let params = json!({ "track": from.0, "device": index, "toTrack": to.0, "copy": copy });
+                Action::new("device.moveToTrack", params)
+            });
             // The track it went to is selected and its chain shown, so the editor opened next is
             // the moved or copied device's, not the one left on the track it came from.
             self.selected_device = None;
