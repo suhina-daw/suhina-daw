@@ -362,8 +362,8 @@ pub struct Lfo {
     phase: f64,
     gate: f64,
     cycles: f64,
-    /// The song beat at which hold began, while held and playing.
-    hold_beat: Option<f64>,
+    /// Whether hold was active while playing, so leaving it restores the frozen synced phase.
+    held: bool,
 }
 
 impl Lfo {
@@ -380,9 +380,14 @@ impl Lfo {
             phase: settings.phase.rem_euclid(1.0),
             gate: 0.0,
             cycles: settings.phase,
-            hold_beat: None,
+            held: false,
         };
+        // Hold freezes an LFO that is already running, but a new LFO still starts at its real
+        // first sample instead of the center placeholder.
+        let hold = lfo.settings.hold;
+        lfo.settings.hold = false;
         let first = lfo.sample(120.0, 0.0, true, 0, 48_000.0);
+        lfo.settings.hold = hold;
         lfo.output = first.value;
         lfo.phase = first.phase;
         lfo.gate = first.gate;
@@ -424,21 +429,20 @@ impl Lfo {
         self.elapsed
     }
 
-    /// Notes the block's song position before sampling it: entering hold records where the phase
-    /// stopped, and leaving it shifts synced phase so playback resumes where it froze. Calling it
-    /// more than once for the same block is harmless. Never allocates.
+    /// Notes the block's song position before sampling it: entering hold records that the phase
+    /// stopped, and leaving it shifts synced phase so playback resumes at the frozen absolute
+    /// cycle position, whatever beat the frozen phase came from. Calling it more than once for
+    /// the same block is harmless. Never allocates.
     pub fn begin_block(&mut self, beat: f64, playing: bool) {
         if !playing || !beat.is_finite() {
             return;
         }
         if self.settings.hold {
-            if self.hold_beat.is_none() {
-                self.hold_beat = Some(beat);
-            }
-        } else if let Some(held) = self.hold_beat.take()
-            && self.settings.synced
-        {
-            self.sync_offset += held - beat;
+            self.held = true;
+        } else if std::mem::take(&mut self.held) && self.settings.synced {
+            // Put this beat's cycle at the frozen absolute position: cycles = (beat +
+            // sync_offset) / cycle_beats + phase.
+            self.sync_offset = (self.cycles - self.settings.phase) * self.settings.cycle_beats - beat;
         }
     }
 
@@ -447,7 +451,7 @@ impl Lfo {
     pub fn retrigger(&mut self, beat: f64) {
         self.free_cycles = 0.0;
         self.sync_offset = if beat.is_finite() { -beat } else { 0.0 };
-        self.hold_beat = None;
+        self.held = false;
     }
 
     /// The sample at `frame` of the block starting at (`tempo`, `beat`), before [`Self::advance`]
@@ -481,6 +485,9 @@ impl Lfo {
             self.was_playing = false;
             return;
         }
+        if frames == 0 {
+            return;
+        }
         self.begin_block(beat, playing);
         if self.settings.hold {
             if !self.was_playing {
@@ -492,18 +499,11 @@ impl Lfo {
         let started = !self.was_playing;
         let elapsed0 = if started { 0.0 } else { self.elapsed };
         let sample_rate = usable_sample_rate(sample_rate);
-        if frames > 0 {
-            let last = self.sample(tempo, beat, true, frames - 1, sample_rate);
-            self.output = last.value;
-            self.phase = last.phase;
-            self.gate = last.gate;
-            self.cycles = last.cycles;
-        } else {
-            self.output = lfo_center(self.settings);
-            self.phase = self.settings.phase.rem_euclid(1.0);
-            self.gate = 0.0;
-            self.cycles = self.settings.phase;
-        }
+        let last = self.sample(tempo, beat, true, frames - 1, sample_rate);
+        self.output = last.value;
+        self.phase = last.phase;
+        self.gate = last.gate;
+        self.cycles = last.cycles;
         self.elapsed = (elapsed0 + frames as f64 / sample_rate).min(1.0e9);
         if !self.settings.synced {
             let cycles = self.free_cycles + self.settings.rate_hz / sample_rate * frames as f64;

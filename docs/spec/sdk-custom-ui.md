@@ -569,4 +569,6 @@ parameters must be the LFO device's `wave`, `depth` and `offset`; it uses a Posi
 the host's accent and panel colors. `LfoMappings {}` draws the LFO device's eight mapping slots,
 each with Map and Unmap buttons, live target names/effective values and clamp marks; in an
 expanded panel it adds the min/max range fields and a Bi/Uni polarity toggle. Both require the
-built-in LFO parameter set and are handled by the host ([lfo.md](lfo.md)).
+built-in LFO parameter set and are handled by the host ([lfo.md](lfo.md)). The host-drawn EQ,
+Compressor and LFO widgets are accepted only in their built-in devices' layouts; a `.sd` graph
+that declares the same parameter ids is refused.

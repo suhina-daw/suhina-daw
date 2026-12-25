@@ -319,3 +319,55 @@ fn restarting_under_hold_resets_the_fade_clock() {
     let resumed = lfo.sample(120.0, 3.0, true, 0, 48_000.0);
     assert_eq!(resumed.gate, 0.0, "the restarted playback waits through its delay again");
 }
+
+/// A synced LFO created under Hold at its real beat-0 phase resumes from that frozen phase when
+/// released, even when playback starts at a nonzero beat.
+#[test]
+fn releasing_hold_after_starting_at_a_nonzero_beat_resumes_at_the_frozen_phase() {
+    let settings = LfoSettings {
+        wave: LfoWave::Sine,
+        synced: true,
+        cycle_beats: 1.0,
+        phase: 0.25,
+        hold: true,
+        ..LfoSettings::default()
+    };
+    let mut lfo = Lfo::new(settings);
+    lfo.begin_block(0.5, true);
+    lfo.advance(120.0, 0.5, true, 480, 48_000.0);
+    assert!((lfo.cycles() - 0.25).abs() < 1e-9, "hold keeps the beat-0 frozen cycle: {}", lfo.cycles());
+    lfo.set_settings(LfoSettings { hold: false, ..settings });
+    lfo.begin_block(0.75, true);
+    let resumed = lfo.sample(120.0, 0.75, true, 0, 48_000.0);
+    assert!((resumed.cycles - 0.25).abs() < 1e-9, "release resumes at the frozen position: {resumed:?}");
+    assert!((resumed.phase - 0.25).abs() < 1e-9, "{resumed:?}");
+    assert!((resumed.value - 1.0).abs() < 1e-9, "{resumed:?}");
+}
+
+/// A saved LFO created with Hold already on holds its real first wave value, not the center
+/// placeholder, and a gated start holds the gate-0 value.
+#[test]
+fn hold_at_start_holds_the_real_first_sample() {
+    let settings = LfoSettings { wave: LfoWave::Sine, synced: true, phase: 0.25, hold: true, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(settings);
+    assert!((lfo.value() - 1.0).abs() < 1e-9, "{}", lfo.value());
+    assert_eq!(lfo.gate(), 1.0);
+    let before = lfo.value();
+    lfo.advance(120.0, 0.5, true, 480, 48_000.0);
+    assert_eq!(lfo.value(), before, "Hold keeps the first value frozen while playing");
+    let delayed = LfoSettings { delay: 1.0, attack: 0.5, ..settings };
+    let lfo = Lfo::new(delayed);
+    assert!((lfo.value() - 0.5).abs() < 1e-9, "before the delay the gated output is center");
+    assert_eq!(lfo.gate(), 0.0);
+}
+
+/// A zero-frame playing block does not reset the LFO's held sample.
+#[test]
+fn a_zero_frame_block_keeps_the_lfo_state() {
+    let settings = LfoSettings { synced: true, phase: 0.25, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(settings);
+    lfo.advance(120.0, 0.0, true, 480, 48_000.0);
+    let before = (lfo.value(), lfo.phase(), lfo.gate(), lfo.cycles(), lfo.elapsed());
+    lfo.advance(120.0, 0.5, true, 0, 48_000.0);
+    assert_eq!((lfo.value(), lfo.phase(), lfo.gate(), lfo.cycles(), lfo.elapsed()), before);
+}

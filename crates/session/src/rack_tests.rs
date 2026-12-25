@@ -822,6 +822,66 @@ fn mapping_a_plugin_parameter_uses_the_stable_base_not_a_live_automated_value() 
     assert_eq!(mapped["param"], "7");
     let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
     assert_eq!(stored, Some(0.25), "the stable listed base was recorded, not the live 0.9");
+
+    // An older project can hold the mapping without storing the parameter's base; mapping the
+    // already-mapped parameter again records the base instead of skipping it.
+    session.project.channels[0].devices[0].params.clear();
+    session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 2, "target": 0, "param": "7" }))
+        .expect("remap plug-in parameter");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.25), "remapping records the missing stable base");
+}
+
+/// A mapping edit is allowed on a frozen track even when recording the plug-in's missing base
+/// value adds a parameter to the locked device; the edit makes the freeze stale.
+#[test]
+fn mapping_a_plugin_parameter_on_a_frozen_track_records_its_base() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listing = true;
+    instance.listed = Some((Arc::from([listed]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+    session.execute("track.freeze", &json!({ "track": 1 })).expect("freeze track");
+    // A track playing from its frozen file has rested its plug-in: its host is stopped and gone
+    // from the rack, and only the kept listing remains for mapping metadata.
+    let rested = session.plugins.instances.remove(&key).expect("running instance");
+    session.plugins.remember_listing(key, &rested);
+    let changes = session.history.changes;
+    session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect("a mapping edit is allowed on a frozen track");
+    assert!(session.project().track(suhina_model::TrackId(1)).is_some_and(|t| t.frozen));
+    assert_eq!(session.project().modulations.len(), 1);
+    assert_eq!(session.history.changes, changes.wrapping_add(1), "the mapping edit makes the freeze stale");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.25), "the stable listed base was recorded");
 }
 
 /// A parameter map sent to the engine stays pending when the graph update fails, and is kept as

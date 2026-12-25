@@ -1322,6 +1322,62 @@ fn graph_swap_keeps_modulation_source_phase_and_fade_state() {
     );
 }
 
+/// A stopped graph swap keeps an automated native target's held base instead of resetting it to
+/// the automation lane's frame-0 value.
+#[test]
+fn stopped_graph_swap_keeps_an_automated_targets_held_base() {
+    let mut project = project(
+        vec![note(0.0, 4.0, 60)],
+        4.0,
+        vec![
+            lfo(&[("wave", 0.0), ("sync", 0.0), ("rate", 0.01), ("depth", 1.0), ("phase", 0.25), ("hold", 1.0)]),
+            device("subtractive", &[("osc1_shape", 0.5)]),
+        ],
+    );
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    let index = suhina_device_registry::info("subtractive").unwrap().param_index("osc1_shape").unwrap();
+    project.channels[0].devices[1].automation.push(AutomationLane {
+        param: "osc1_shape".into(),
+        points: vec![AutomationPoint::new(0.0, 0.25), AutomationPoint::new(4.0, 0.75)].into(),
+        enabled: true,
+    });
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "osc1_shape".into(),
+        min: 0.0,
+        max: 0.2,
+        bipolar: true,
+    });
+    let mut renderer = Renderer::build(
+        &project,
+        crate::RenderInputs::new(suhina_device_registry::factory()),
+        SR,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let monitor = renderer.meter_monitor().clone();
+    let mut block = vec![0.0f32; 480 * 2];
+    // Play two beats: the lane moves its base from 0.25 to 0.5 and the LFO adds 0.1.
+    for _ in 0..100 {
+        renderer.process(&mut block);
+    }
+    renderer.handle(crate::LaunchCommand::Stop);
+    renderer.process(&mut block);
+    let before = monitor.modulation_value(TrackId(1), target, index).expect("live value while stopped");
+    assert!((before - 0.6).abs() < 0.02, "the held automated base plus delta: {before}");
+    let mut edited = project.clone();
+    edited.channels[0].devices.push(device("utility", &[]));
+    controller.update(&edited).unwrap();
+    renderer.process(&mut block);
+    let after = monitor.modulation_value(TrackId(1), target, index).expect("live value after swap");
+    assert!((after - before).abs() < 0.02, "a stopped graph swap keeps the held base: before {before}, after {after}");
+}
+
 /// Whole-number targets cut the modulation fraction toward zero instead of rounding it.
 #[test]
 fn integer_target_modulation_truncates_toward_zero() {

@@ -111,9 +111,18 @@ pub(crate) fn validate_armed(ctx: &egui::Context, project: Option<&suhina_engine
     }
 }
 
-/// Escape cancels an armed mapping mode.
+/// Escape cancels an armed mapping mode, unless a popup, value edit or text field owns the key;
+/// the press is consumed so it does not also close a panel or run another Escape action. A
+/// focused button or canvas control does not own Escape by itself.
 pub(crate) fn handle_escape(ctx: &egui::Context) {
-    if armed(ctx).is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if armed(ctx).is_none()
+        || crate::kit::widgets::text_edit_owns_keyboard(ctx)
+        || egui::Popup::is_any_open(ctx)
+        || crate::kit::widgets::value_active(ctx)
+    {
+        return;
+    }
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         disarm(ctx);
     }
 }
@@ -396,7 +405,7 @@ pub(crate) fn show_scope(
     let ring = monitor.and_then(|monitor| {
         let scope = monitor.scope();
         let key = suhina_engine::spectrum::device_key(&at.0);
-        scope.watch(track, device_id, key);
+        scope.watch_at(track, device_id, key, ui.ctx().cumulative_frame_nr());
         scope.samples(track, key).map(|(samples, count)| (samples, count, key))
     });
     let mut newest = None;

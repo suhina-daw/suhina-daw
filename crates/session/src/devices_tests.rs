@@ -512,8 +512,28 @@ fn a_mapped_plugin_echo_of_the_effective_value_is_ignored() {
         "a half-step rounding at large parameter values is still an echo"
     );
     assert!(
+        !super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            999_999.0,
+            Some(999_999.6),
+            Some(super::Echo::Step(1.0))
+        ),
+        "the stepped tolerance stays within half a step even where f32 spacing is wide"
+    );
+    assert!(
         !super::plugin_value_is_modulation_echo(&project, &devices, key, 0, 0.25, Some(0.75), None),
         "a different value is a manual edit"
+    );
+    assert!(
+        super::plugin_value_is_modulation_echo_any(&project, &devices, key, 0, 0.70, &[0.75, 0.70], None),
+        "a deferred echo still matches the value published before the current one"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo_any(&project, &devices, key, 0, 0.50, &[0.75, 0.70], None),
+        "a manual value matching neither recent effective value is kept"
     );
     assert!(
         !super::plugin_value_is_modulation_echo(&project, &devices, key, 1, 0.75, Some(0.75), None),
@@ -525,4 +545,72 @@ fn a_mapped_plugin_echo_of_the_effective_value_is_ignored() {
         !super::plugin_value_is_modulation_echo(&project, &devices, key, 0, 0.75, Some(0.75), None),
         "an AUv3 editor move is never discarded as a modulation echo"
     );
+}
+
+struct SilentPlugin;
+
+impl suhina_engine::PluginProcessor for SilentPlugin {
+    fn process(
+        &mut self,
+        _buffer: &mut [f32],
+        _events: &[(usize, suhina_device_api::NoteEvent)],
+        _timeout: std::time::Duration,
+    ) -> bool {
+        true
+    }
+}
+
+/// A manual move in a mapped hosted plug-in's own editor becomes the project base and reaches
+/// the running slot's base, without a new graph, so the LFO's effective value follows it.
+#[test]
+fn a_manual_editor_edit_of_a_mapped_plugin_parameter_updates_the_running_base() {
+    use std::sync::Arc;
+    use suhina_engine::{PluginParamInfo, PluginSlotInfo, Plugins, RenderInputs, RenderOptions, Renderer};
+
+    let mut project = project();
+    project.channels[0].devices[0].params.push(DeviceParam::new("7", 0.25));
+    project.channels[0].devices.push(Device {
+        params: vec![DeviceParam::new("depth", 0.0)],
+        ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+    });
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(suhina_model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.4,
+        bipolar: false,
+    });
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let mut plugins = Plugins::new();
+    plugins.set_param_info(key, Arc::from([PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.0, value: 0.0 }]));
+    plugins.insert(key, PluginSlotInfo::default(), Box::new(SilentPlugin));
+    let mut renderer = Box::new(
+        Renderer::build(
+            &project,
+            RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+            48_000,
+            RenderOptions::PLAYING,
+        )
+        .unwrap(),
+    );
+    let monitor = renderer.meter_monitor().clone();
+    let mut session = Session::new(project);
+    session.attach_player(crate::Player::new(renderer.controller(), None));
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let before = monitor.modulation_value(TrackId(1), target, 7).expect("live effective value");
+    assert!((before - 0.45).abs() < 1e-4, "base 0.25 plus delta 0.2: {before}");
+    // A move reported by the plug-in's editor, distinct from the LFO's effective value.
+    session.deferred_plugin_edits.push((key, 7, 0.5));
+    session.sync_plugins();
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.5), "the editor move becomes the project base");
+    renderer.process(&mut block);
+    let after = monitor.modulation_value(TrackId(1), target, 7).expect("live effective value");
+    assert!((after - 0.7).abs() < 1e-4, "the running slot's base follows the editor move: expected 0.7, got {after}");
 }

@@ -526,9 +526,6 @@ impl App {
     /// rectangle, the area's and whether it follows. Its own rules (a track's devices at one height,
     /// the piano roll pulled to the top) set the size the grid gives it next (`detail_shown`).
     pub(super) fn detail_area(&mut self, ui: &mut Ui, actions: &mut Vec<Action>, geometry: (Rect, Rect, bool)) -> Rect {
-        crate::detail::lfo_modulation::set_project(ui.ctx(), self.projects.active().map(|project| project.0));
-        crate::detail::lfo_modulation::handle_escape(ui.ctx());
-        crate::detail::lfo_modulation::validate_armed(ui.ctx(), self.session().map(|session| session.project()));
         let (main, laid, follows) = geometry;
         // The room the view and the detail area share.
         let area = main.union(laid);

@@ -3982,6 +3982,7 @@ impl App {
             session.set_arrangement_zoom(self.arrangement.beat_width, vertical_zoom);
         }
         crate::kit::widgets::hide_pointer_during_value_drag(ui.ctx());
+        crate::kit::widgets::note_text_edit_focus(ui.ctx());
     }
 
     fn ui_content(&mut self, ui: &mut Ui) {
@@ -4525,6 +4526,10 @@ impl App {
             // panel of the next session must not read the previous session's spectrum as its
             // own.
             let monitor = self.session().and_then(|s| s.player()).map(|p| p.meter_monitor_arc());
+            if let Some(monitor) = &monitor {
+                // A row last watched in frame f is released at f + 2, after two frames without it.
+                monitor.scope().expire(ui.ctx().cumulative_frame_nr().saturating_sub(1));
+            }
             ui.ctx().data_mut(|d| match monitor {
                 Some(monitor) => {
                     d.insert_temp(egui::Id::unique("lfo-scope-monitor"), std::sync::Arc::clone(&monitor));
@@ -4543,6 +4548,15 @@ impl App {
             // The audio editor's reset dialog holds the actions only while it is drawn; the
             // detail area says so again as it draws it.
             self.audio_reset_shown = false;
+            crate::detail::lfo_modulation::set_project(ui.ctx(), self.projects.active().map(|project| project.0));
+            let modal_open = self.dialog_holds_actions()
+                || self.settings_open
+                || self.sample_map.view.large
+                || detail_view::configured(ui.ctx()).is_some();
+            if !modal_open {
+                crate::detail::lfo_modulation::handle_escape(ui.ctx());
+            }
+            crate::detail::lfo_modulation::validate_armed(ui.ctx(), self.session().map(|session| session.project()));
             let inner = match detail_rect.filter(|_| grid.is_some()) {
                 Some(detail) if self.detail_open => {
                     let geometry = (main, detail, layout.detail_follows);

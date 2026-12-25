@@ -395,7 +395,8 @@ fn lfo_widgets_require_the_lfo_parameter_set_and_scope_bounds() {
     let scope = Widget::LfoScope { wave: "wave".into(), amount: "depth".into(), offset: "offset".into() };
     for widget in [scope.clone(), Widget::LfoMappings] {
         let ui = DeviceUi { controls: vec![control(widget.clone())], ..DeviceUi::default() };
-        ui.validate(&params).unwrap_or_else(|e| panic!("{widget:?}: {e}"));
+        ui.validate_within(&params, &Limits::BUILT_IN).unwrap_or_else(|e| panic!("{widget:?}: {e}"));
+        assert!(ui.validate(&params).is_err(), "a .sd graph cannot claim the host-only {widget:?}");
         assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
     }
     for bad in [
@@ -403,17 +404,21 @@ fn lfo_widgets_require_the_lfo_parameter_set_and_scope_bounds() {
         Widget::LfoScope { wave: "wave".into(), amount: "offset".into(), offset: "offset".into() },
     ] {
         let ui = DeviceUi { controls: vec![control(bad.clone())], ..DeviceUi::default() };
-        assert!(ui.validate(&params).is_err(), "{bad:?} should be refused");
+        assert!(ui.validate_within(&params, &Limits::BUILT_IN).is_err(), "{bad:?} should be refused");
     }
     let missing: Vec<_> = params.iter().filter(|p| p.id != "attack").cloned().collect();
     let mappings = DeviceUi { controls: vec![control(Widget::LfoMappings)], ..DeviceUi::default() };
-    assert!(mappings.validate(&missing).is_err(), "the LFO's parameter set is required");
+    assert!(mappings.validate_within(&missing, &Limits::BUILT_IN).is_err(), "the LFO's parameter set is required");
     let mut drag = control(scope);
     drag.gesture = UiGesture::Drag;
-    assert!(DeviceUi { controls: vec![drag], ..DeviceUi::default() }.validate(&params).is_err());
+    assert!(
+        DeviceUi { controls: vec![drag], ..DeviceUi::default() }.validate_within(&params, &Limits::BUILT_IN).is_err()
+    );
     let mut tiny = control(Widget::LfoMappings);
     tiny.bounds = [0., 0., 40., 20.];
-    assert!(DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate(&params).is_ok());
+    assert!(
+        DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate_within(&params, &Limits::BUILT_IN).is_ok()
+    );
 }
 
 #[test]

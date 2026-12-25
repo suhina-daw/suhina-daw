@@ -233,3 +233,19 @@ fn stopped_scope_follows_phase_and_retrigger_changes() {
     assert!(n > 0);
     assert!(out[0] > 0.95, "retrigger jumps stopped scope back to phase: {}", out[0]);
 }
+
+#[test]
+fn saved_hold_and_zero_length_blocks_keep_the_first_value() {
+    let stopped = ProcessContext { tempo: 120.0, beat: 0.0, playing: false };
+    let mut held = device(&[(param::SYNC, 1.0), (param::PHASE, 0.25), (param::DEPTH, 1.0), (param::HOLD, 1.0)]);
+    let values = held.readouts().expect("readouts");
+    assert!((values[READOUT_VALUE] - 1.0).abs() < 1e-5, "{}", values[READOUT_VALUE]);
+    assert!((values[READOUT_GATE] - 1.0).abs() < 1e-5, "{}", values[READOUT_GATE]);
+    let mut out = [0.0f32; MAX_SCOPE_BATCH];
+    held.process(&stopped, &mut vec![0.0; 480 * 2]);
+    let n = held.take_scope(&mut out);
+    assert!(n > 0 && out[..n].iter().all(|&v| (v - 1.0).abs() < 1e-4), "stopped Hold holds: {:?}", &out[..n]);
+    held.process(&playing(0.5), &mut []);
+    let after = held.readouts().expect("readouts");
+    assert!((after[READOUT_VALUE] - 1.0).abs() < 1e-5, "a zero-length block keeps the output");
+}

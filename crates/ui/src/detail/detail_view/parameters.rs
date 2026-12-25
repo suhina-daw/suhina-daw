@@ -162,6 +162,14 @@ pub(super) fn parameter_cell(
     let click_only = response.as_ref().is_some_and(|r| r.clicked() && !r.dragged() && !r.double_clicked());
     if modulated.is_some() && click_only {
         value = parameter.value;
+        if let Some(response) = &response {
+            // A DragValue number keeps its focus so click-to-type still works; every other value
+            // control lets the key ownership go so arrows and Escape reach the mapping menu.
+            if parameter.control != ParameterControl::Number {
+                widgets::release_value_keys(ui.ctx(), response.id);
+                response.surrender_focus();
+            }
+        }
     }
     let preview_modulation = crate::detail::lfo_modulation::modulation_at_base(
         parameter.shape(),

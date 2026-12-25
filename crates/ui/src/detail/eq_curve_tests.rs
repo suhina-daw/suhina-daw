@@ -85,6 +85,21 @@ fn a_slot_not_in_use_shapes_no_curve() {
 }
 
 #[test]
+fn live_bands_use_the_effective_modulated_values_for_the_display() {
+    let mut parameters = panel_parameters();
+    set(&mut parameters, "a3Gain", 0.0);
+    let gain = parameters.iter_mut().find(|p| p.id == "a3Gain").unwrap();
+    gain.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 9.0,
+        delta: 9.0,
+        normalized_delta: 0.4,
+        clamped: 0,
+    });
+    assert_eq!(bands(&parameters)[2].gain, 0.0, "editing stays on the stored base");
+    assert_eq!(live_bands(&parameters)[2].gain, 9.0, "the display draws the live gain");
+}
+
+#[test]
 fn the_bands_read_their_slots() {
     let parameters = panel_parameters();
     let bands = bands(&parameters);

@@ -8,7 +8,7 @@
 //! monitor is built; past samples never change when a live parameter changes, only the samples
 //! appended after it.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 
 use suhina_device_api::{Device, MAX_SCOPE_BATCH};
 use suhina_model::{DeviceId, TrackId};
@@ -30,6 +30,59 @@ struct Watch {
     device_id: AtomicU32,
     device: AtomicU32,
     generation: AtomicU32,
+    /// Seqlock state around an owner change or release.
+    sequence: AtomicU32,
+    /// The UI frame that last watched the row, for reclaiming rows of hidden panels.
+    frame: AtomicU64,
+    /// Monotonic watch order, breaking ties in one frame.
+    use_seq: AtomicU64,
+}
+
+/// One coherent snapshot of a watch row's owner.
+#[derive(Clone, Copy)]
+struct Owner {
+    claimed: bool,
+    track: u32,
+    device_id: u32,
+    device: u32,
+    generation: u32,
+}
+
+impl Watch {
+    fn owner(&self) -> Option<Owner> {
+        for _ in 0..64 {
+            let sequence = self.sequence.load(Ordering::Acquire);
+            if sequence & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let owner = Owner {
+                claimed: self.claimed.load(Ordering::Relaxed),
+                track: self.track.load(Ordering::Relaxed),
+                device_id: self.device_id.load(Ordering::Relaxed),
+                device: self.device.load(Ordering::Relaxed),
+                generation: self.generation.load(Ordering::Relaxed),
+            };
+            fence(Ordering::SeqCst);
+            if self.sequence.load(Ordering::Acquire) == sequence {
+                return Some(owner);
+            }
+            std::hint::spin_loop();
+        }
+        None
+    }
+
+    fn begin_write(&self) -> u32 {
+        let sequence = self.sequence.load(Ordering::Relaxed);
+        self.sequence.store(sequence.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        sequence
+    }
+
+    fn end_write(&self, sequence: u32) {
+        fence(Ordering::SeqCst);
+        self.sequence.store(sequence.wrapping_add(2), Ordering::Release);
+    }
 }
 
 #[derive(Debug)]
@@ -52,6 +105,7 @@ pub(crate) struct Watched {
 pub struct ScopeMonitor {
     watches: Box<[Watch]>,
     rings: Box<[Ring]>,
+    uses: AtomicU64,
 }
 
 impl Default for ScopeMonitor {
@@ -69,6 +123,9 @@ impl ScopeMonitor {
                 device_id: AtomicU32::new(0),
                 device: AtomicU32::new(0),
                 generation: AtomicU32::new(0),
+                sequence: AtomicU32::new(0),
+                frame: AtomicU64::new(0),
+                use_seq: AtomicU64::new(0),
             })
             .collect();
         let rings = (0..ROWS)
@@ -77,7 +134,7 @@ impl ScopeMonitor {
                 samples: (0..RING).map(|_| AtomicU32::new(0.0f32.to_bits())).collect(),
             })
             .collect();
-        Self { watches, rings }
+        Self { watches, rings, uses: AtomicU64::new(0) }
     }
 
     /// Claims a ring row for the device `device_id` at `device` (its
@@ -87,55 +144,83 @@ impl ScopeMonitor {
     /// that generation. The caller passes no row, so two distinct devices whose keys collide
     /// modulo [`ROWS`] still get distinct rows while fewer than [`ROWS`] are active.
     pub fn watch(&self, track: TrackId, device_id: DeviceId, device: usize) -> (usize, u32) {
+        self.watch_at(track, device_id, device, 0)
+    }
+
+    /// Claims a row for the device while its panel is drawn in UI frame `frame`. A row that
+    /// has not been watched for two frames is released by `expire(frame + 1)` on the second
+    /// frame after its last watch.
+    pub fn watch_at(&self, track: TrackId, device_id: DeviceId, device: usize, frame: u64) -> (usize, u32) {
         let Ok(device) = u32::try_from(device) else { return (0, 0) };
         let matches = |watch: &Watch, id: DeviceId| {
-            watch.claimed.load(Ordering::Acquire)
-                && watch.track.load(Ordering::Relaxed) == track.0
-                && watch.device_id.load(Ordering::Relaxed) == id.0
-                && watch.device.load(Ordering::Relaxed) == device
+            watch.owner().is_some_and(|owner| {
+                owner.claimed && owner.track == track.0 && owner.device_id == id.0 && owner.device == device
+            })
         };
         if let Some((row, watch)) = self.watches.iter().enumerate().find(|(_, watch)| matches(watch, device_id)) {
-            return (row, watch.generation.load(Ordering::Relaxed));
+            let use_seq = self.uses.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            watch.frame.store(frame, Ordering::Relaxed);
+            watch.use_seq.store(use_seq, Ordering::Relaxed);
+            return (row, watch.owner().map_or(0, |owner| owner.generation));
         }
         // A replacement device at the same path takes over the old row and starts it empty;
         // history belongs to the device identity, not the path alone.
         let stale = self.watches.iter().position(|watch| {
-            watch.claimed.load(Ordering::Acquire)
-                && watch.track.load(Ordering::Relaxed) == track.0
-                && watch.device.load(Ordering::Relaxed) == device
+            watch.owner().is_some_and(|owner| owner.claimed && owner.track == track.0 && owner.device == device)
         });
-        let free = self.watches.iter().position(|watch| !watch.claimed.load(Ordering::Acquire));
+        let free = self.watches.iter().position(|watch| watch.owner().is_some_and(|owner| !owner.claimed));
         let row = stale.or(free).unwrap_or_else(|| {
             self.watches
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, watch)| watch.generation.load(Ordering::Relaxed))
+                .min_by_key(|(_, watch)| {
+                    watch.owner().map_or((u64::MAX, u64::MAX), |_| {
+                        (watch.frame.load(Ordering::Relaxed), watch.use_seq.load(Ordering::Relaxed))
+                    })
+                })
                 .map_or(0, |(row, _)| row)
         });
         let Some(watch) = self.watches.get(row) else { return (0, 0) };
-        // Hide the row while its owner changes, so the audio thread never snapshots a mix of
-        // the old and new owner fields.
-        watch.claimed.store(false, Ordering::Release);
+        let sequence = watch.begin_write();
+        watch.claimed.store(false, Ordering::Relaxed);
         watch.track.store(track.0, Ordering::Relaxed);
         watch.device_id.store(device_id.0, Ordering::Relaxed);
         watch.device.store(device, Ordering::Relaxed);
         let generation = watch.generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        watch.frame.store(frame, Ordering::Relaxed);
+        watch.use_seq.store(self.uses.fetch_add(1, Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
         if let Some(ring) = self.rings.get(row) {
             ring.written.store(0, Ordering::Release);
         }
-        watch.claimed.store(true, Ordering::Release);
+        watch.claimed.store(true, Ordering::Relaxed);
+        watch.end_write(sequence);
         (row, generation)
+    }
+
+    /// Releases rows whose last watch is before `before_frame`, so hidden panels do not pin rings.
+    pub fn expire(&self, before_frame: u64) {
+        for watch in self.watches.iter() {
+            if watch.owner().is_some_and(|owner| owner.claimed && watch.frame.load(Ordering::Relaxed) < before_frame) {
+                let sequence = watch.begin_write();
+                watch.claimed.store(false, Ordering::Relaxed);
+                watch.generation.fetch_add(1, Ordering::Relaxed);
+                watch.end_write(sequence);
+            }
+        }
     }
 
     /// The rows watching devices of `track`, as the audio thread's snapshot for one block.
     pub(crate) fn watched(&self, track: TrackId) -> [Option<Watched>; ROWS] {
         let mut rows = [None; ROWS];
         for (row, watch) in rows.iter_mut().zip(self.watches.iter()) {
-            if watch.claimed.load(Ordering::Acquire) && watch.track.load(Ordering::Relaxed) == track.0 {
-                *row = usize::try_from(watch.device.load(Ordering::Relaxed)).ok().map(|device| Watched {
-                    device_id: DeviceId(watch.device_id.load(Ordering::Relaxed)),
+            if let Some(owner) = watch.owner()
+                && owner.claimed
+                && owner.track == track.0
+            {
+                *row = usize::try_from(owner.device).ok().map(|device| Watched {
+                    device_id: DeviceId(owner.device_id),
                     device,
-                    generation: watch.generation.load(Ordering::Relaxed),
+                    generation: owner.generation,
                 });
             }
         }
@@ -148,7 +233,7 @@ impl ScopeMonitor {
     pub(crate) fn append(&self, row: usize, generation: u32, values: &[f32]) {
         let Some(ring) = self.rings.get(row % ROWS) else { return };
         let Some(watch) = self.watches.get(row % ROWS) else { return };
-        if values.is_empty() || watch.generation.load(Ordering::Relaxed) != generation {
+        if values.is_empty() || watch.generation.load(Ordering::Acquire) != generation {
             return;
         }
         let cursor = ring.written.load(Ordering::Relaxed);
@@ -159,7 +244,7 @@ impl ScopeMonitor {
             }
         }
         ring.written.store(cursor.saturating_add(values.len()), Ordering::Release);
-        if watch.generation.load(Ordering::Relaxed) != generation {
+        if watch.generation.load(Ordering::Acquire) != generation {
             ring.written.store(0, Ordering::Release);
         }
     }
@@ -170,17 +255,18 @@ impl ScopeMonitor {
         let Ok(key) = u32::try_from(device) else { return false };
         let Some(row) = self.row_of(track, key) else { return false };
         let Some(watch) = self.watches.get(row) else { return false };
-        let generation = watch.generation.load(Ordering::Relaxed);
-        self.append(row, generation, values);
+        let Some(owner) = watch.owner() else { return false };
+        if !owner.claimed || owner.track != track.0 || owner.device != key {
+            return false;
+        }
+        self.append(row, owner.generation, values);
         true
     }
 
     /// The row watching `(track, device)`, if any.
     fn row_of(&self, track: TrackId, device: u32) -> Option<usize> {
         self.watches.iter().position(|watch| {
-            watch.claimed.load(Ordering::Acquire)
-                && watch.track.load(Ordering::Relaxed) == track.0
-                && watch.device.load(Ordering::Relaxed) == device
+            watch.owner().is_some_and(|owner| owner.claimed && owner.track == track.0 && owner.device == device)
         })
     }
 

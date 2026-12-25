@@ -354,6 +354,22 @@ fn reserve_capacity<T>(list: &mut Vec<T>, wanted: usize) {
     }
 }
 
+fn device_at(slot: Option<&crate::chain::DeviceSlot>) -> Option<&dyn Device> {
+    match slot? {
+        crate::chain::DeviceSlot::Device(device) | crate::chain::DeviceSlot::MidiDevice(device) => {
+            Some(device.as_ref())
+        }
+        _ => None,
+    }
+}
+
+fn device_at_mut(slot: Option<&mut crate::chain::DeviceSlot>) -> Option<&mut Box<dyn Device>> {
+    match slot? {
+        crate::chain::DeviceSlot::Device(device) | crate::chain::DeviceSlot::MidiDevice(device) => Some(device),
+        _ => None,
+    }
+}
+
 /// Native parameter lanes and audio-effect contexts at each device's input time.
 pub(crate) struct DeviceLanes {
     lanes: Vec<DeviceLane>,
@@ -554,6 +570,50 @@ impl DeviceLanes {
             }
         }
         self.resolved_ready = true;
+    }
+
+    /// Carries the modulated bases of surviving native targets across a graph swap and restores
+    /// the base of a parameter whose LFO mapping was removed while its lane kept covering it.
+    /// Never allocates.
+    pub(crate) fn adopt_modulation(
+        &mut self,
+        old: &Self,
+        slots: &mut [crate::chain::DeviceSlot],
+        device_ids: &[DeviceId],
+    ) {
+        let lanes = &self.lanes;
+        for target in &mut self.modulated {
+            // A parameter with a lane is left untouched by `Chain::settle`, so its running base is
+            // the pre-edit held value rather than the project's stored or arrangement-start value.
+            if !lanes.iter().any(|lane| lane.slot == target.slot && lane.param == target.param) {
+                continue;
+            }
+            if let Some(previous) =
+                old.modulated.iter().find(|m| m.device_id == target.device_id && m.param == target.param)
+            {
+                target.base = previous.base;
+            } else if let Some(device) = device_at(slots.get(target.slot))
+                && let Some(value) = device.param(target.param)
+            {
+                target.base = value;
+            }
+            target.live = target.shape.played(target.base.clamp(target.shape.min, target.shape.max));
+        }
+        for previous in &old.modulated {
+            if self.modulated.iter().any(|m| m.device_id == previous.device_id && m.param == previous.param) {
+                continue;
+            }
+            let Some(slot) = device_ids.iter().position(|id| *id == previous.device_id) else { continue };
+            if !lanes.iter().any(|lane| lane.slot == slot && lane.param == previous.param) {
+                continue;
+            }
+            if let Some(device) = device_at_mut(slots.get_mut(slot)) {
+                device.set_param(
+                    previous.param,
+                    previous.shape.played(previous.base.clamp(previous.shape.min, previous.shape.max)),
+                );
+            }
+        }
     }
 
     /// Calls `visit` with each modulated target's device id, parameter index, live effective

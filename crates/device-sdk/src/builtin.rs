@@ -127,7 +127,7 @@ impl Layout {
             // A canvas is at least 24 px high; the header's strip is checked as one that tall.
             let mut checked = header.clone();
             checked.size[1] = 24.;
-            checked.validate(&parameters).map_err(fail)?;
+            checked.validate_within(&parameters, &crate::ui::Limits::BUILT_IN).map_err(fail)?;
         }
         Ok(Panel {
             parameters,

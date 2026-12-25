@@ -4521,3 +4521,97 @@ fn removing_the_armed_lfo_cancels_map_mode_even_when_another_takes_its_address()
     validate_armed(&context, Some(&project));
     assert_eq!(armed(&context).map(|a| a.source_id), Some(replacement));
 }
+
+/// Clicking a mapped generated-list value control opens its mapping menu and releases kit
+/// value-key ownership, so ArrowUp does not edit the base behind the menu.
+#[test]
+fn clicking_a_mapped_generated_parameter_releases_value_keys_so_arrows_do_not_edit() {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(true);
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = panel_harness_tall(detail, 300.0);
+    harness.run();
+    harness.get_by_label("Gain mapped by LFO").click();
+    harness.run();
+    assert!(harness.query_by_label("Unmap Gain from LFO slot 1").is_some(), "the menu is open");
+    assert!(!crate::kit::widgets::value_active(&harness.ctx), "the mapped click released value keys");
+    harness.state_mut().clear();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    assert!(
+        !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "gain"),
+        "ArrowUp must not edit behind the menu: {:?}",
+        harness.state()
+    );
+}
+
+/// Escape cancels an armed Map mode even when a non-text control holds egui focus.
+#[test]
+fn escape_cancels_map_mode_even_when_a_non_text_control_has_focus() {
+    let ctx = egui::Context::default();
+    let source = suhina_engine::model::DeviceId(1);
+    crate::detail::lfo_modulation::arm(&ctx, TrackId(1), &DeviceAt::at(0), source, 1);
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        },
+        |ui| {
+            let response = ui.interact(
+                Rect::from_min_size(Pos2::ZERO, Vec2::splat(40.0)),
+                egui::Id::unique("non-text-focused"),
+                egui::Sense::click(),
+            );
+            response.request_focus();
+            assert!(ui.ctx().egui_wants_keyboard_input());
+            crate::detail::lfo_modulation::handle_escape(ui.ctx());
+        },
+    );
+    output.textures_delta.clear();
+    assert!(crate::detail::lfo_modulation::armed(&ctx).is_none(), "a focused button does not own Escape");
+}
+
+/// Escape belongs to a focused text field on the frame egui has already dropped that focus, so
+/// Map mode stays armed and the press is left for the field.
+#[test]
+fn escape_is_left_to_a_text_edit_on_the_frame_it_loses_focus() {
+    let ctx = egui::Context::default();
+    let source = suhina_engine::model::DeviceId(1);
+    crate::detail::lfo_modulation::arm(&ctx, TrackId(1), &DeviceAt::at(0), source, 1);
+    let mut text = String::from("name");
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let field = ui.add(egui::TextEdit::singleline(&mut text));
+        field.request_focus();
+        crate::kit::widgets::note_text_edit_focus(ui.ctx());
+    });
+    output.textures_delta.clear();
+    assert!(ctx.text_edit_focused());
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        },
+        |ui| {
+            assert!(!ui.ctx().text_edit_focused(), "egui dropped the focus before widgets see Escape");
+            crate::detail::lfo_modulation::handle_escape(ui.ctx());
+            assert!(ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)), "Escape is left to the field");
+        },
+    );
+    output.textures_delta.clear();
+    assert!(
+        crate::detail::lfo_modulation::armed(&ctx).is_some(),
+        "Map mode stays armed while a text field owns Escape"
+    );
+}

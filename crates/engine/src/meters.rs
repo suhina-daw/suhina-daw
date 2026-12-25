@@ -89,15 +89,55 @@ struct DeviceReadouts {
     values: Readouts,
 }
 
+/// Recent effective values kept per modulated parameter so a deferred plug-in echo can be
+/// recognized after the LFO has moved on.
+const MODULATION_HISTORY: usize = 8;
+/// Current effective value plus the recent history returned by one coherent read.
+pub const MODULATION_RECENT: usize = MODULATION_HISTORY + 1;
+
 /// One LFO-modulated parameter's live feedback: its key (device id and parameter index), its
 /// effective value, and whether that value is clamped at the parameter's minimum or maximum.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ModulationEntry {
     key: AtomicU64,
     value: AtomicU32,
     /// The normalized modulation delta the engine applied.
     delta: AtomicU32,
     clamped: AtomicU32,
+    history_keys: [AtomicU64; MODULATION_HISTORY],
+    history_values: [AtomicU32; MODULATION_HISTORY],
+    history_next: AtomicU32,
+}
+
+impl Default for ModulationEntry {
+    fn default() -> Self {
+        Self {
+            key: AtomicU64::new(0),
+            value: AtomicU32::new(0.0f32.to_bits()),
+            delta: AtomicU32::new(0.0f32.to_bits()),
+            clamped: AtomicU32::new(0),
+            history_keys: std::array::from_fn(|_| AtomicU64::new(0)),
+            history_values: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            history_next: AtomicU32::new(0),
+        }
+    }
+}
+
+impl ModulationEntry {
+    fn publish(&self, key: u64, value: f32, delta: f32, clamped: u8) {
+        let previous_key = self.key.load(Ordering::Relaxed);
+        if previous_key != 0 {
+            let previous_value = self.value.load(Ordering::Relaxed);
+            let at = self.history_next.load(Ordering::Relaxed) as usize % MODULATION_HISTORY;
+            self.history_keys[at].store(previous_key, Ordering::Relaxed);
+            self.history_values[at].store(previous_value, Ordering::Relaxed);
+            self.history_next.store(u32::try_from((at + 1) % MODULATION_HISTORY).unwrap_or(0), Ordering::Relaxed);
+        }
+        self.value.store(value.to_bits(), Ordering::Relaxed);
+        self.delta.store(delta.to_bits(), Ordering::Relaxed);
+        self.clamped.store(u32::from(clamped.min(2)), Ordering::Relaxed);
+        self.key.store(key, Ordering::Relaxed);
+    }
 }
 
 /// The LFO-modulated values one track (or the main channel) publishes.
@@ -108,6 +148,9 @@ struct ModulationEntries {
     published: AtomicU32,
     /// Seqlock state: odd while `publish_modulations`/`clear` writes, even when stable.
     sequence: AtomicU32,
+    /// Set while a graph swap has cleared the table and the new graph has not published yet, so
+    /// callers keep a report for a later frame instead of reading it as an unmodulated value.
+    settling: AtomicBool,
 }
 
 impl Default for ModulationEntries {
@@ -116,6 +159,7 @@ impl Default for ModulationEntries {
             entries: std::array::from_fn(|_| ModulationEntry::default()),
             published: AtomicU32::new(0),
             sequence: AtomicU32::new(0),
+            settling: AtomicBool::new(false),
         }
     }
 }
@@ -260,6 +304,19 @@ impl MeterMonitor {
         table.state(key)
     }
 
+    /// The live effective value and a few values published before it for parameter `param` of
+    /// `device` on `track`, for recognizing an echo delayed across several moving blocks.
+    pub fn modulation_recent_values(
+        &self,
+        track: TrackId,
+        device: DeviceId,
+        param: usize,
+    ) -> Option<([f32; MODULATION_RECENT], usize)> {
+        let key = modulation_key(device, param)?;
+        let table = if track == TrackId::MAIN { &self.main_modulations } else { &self.row(track)?.modulations };
+        table.recent(key)
+    }
+
     /// The main output's level.
     pub fn main(&self) -> Level {
         self.main.level()
@@ -348,6 +405,7 @@ impl ModulationEntries {
                 continue;
             }
             let published = self.published.load(Ordering::Relaxed) as usize;
+            let settling = self.settling.load(Ordering::Relaxed);
             let entries = self.entries.get(..published.min(MAX_MODULATION_VALUES)).unwrap_or_default();
             let found = entries.iter().find(|entry| entry.key.load(Ordering::Relaxed) == key).map(|entry| {
                 let value = f32::from_bits(entry.value.load(Ordering::Relaxed));
@@ -357,6 +415,9 @@ impl ModulationEntries {
             });
             fence(Ordering::SeqCst);
             if self.sequence.load(Ordering::Acquire) == before {
+                if settling {
+                    return ModulationFeedback::Busy;
+                }
                 return match found {
                     Some((value, delta, clamped)) => ModulationFeedback::Value { value, delta, clamped },
                     None => ModulationFeedback::Absent,
@@ -367,9 +428,41 @@ impl ModulationEntries {
         ModulationFeedback::Busy
     }
 
+    fn recent(&self, key: u64) -> Option<([f32; MODULATION_RECENT], usize)> {
+        for _ in 0..64 {
+            let before = self.sequence.load(Ordering::Acquire);
+            if before & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let published = self.published.load(Ordering::Relaxed) as usize;
+            let settling = self.settling.load(Ordering::Relaxed);
+            let entries = self.entries.get(..published.min(MAX_MODULATION_VALUES)).unwrap_or_default();
+            let mut values = [0.0f32; MODULATION_RECENT];
+            let mut count = 0usize;
+            if !settling && let Some(entry) = entries.iter().find(|entry| entry.key.load(Ordering::Relaxed) == key) {
+                values[0] = f32::from_bits(entry.value.load(Ordering::Relaxed));
+                count = 1;
+                for at in 0..MODULATION_HISTORY {
+                    if entry.history_keys[at].load(Ordering::Relaxed) == key && count < MODULATION_RECENT {
+                        values[count] = f32::from_bits(entry.history_values[at].load(Ordering::Relaxed));
+                        count += 1;
+                    }
+                }
+            }
+            fence(Ordering::SeqCst);
+            if self.sequence.load(Ordering::Acquire) == before {
+                return (count > 0).then_some((values, count));
+            }
+            std::hint::spin_loop();
+        }
+        None
+    }
+
     fn clear(&self) {
         let sequence = self.begin_write();
         self.published.store(0, Ordering::Relaxed);
+        self.settling.store(true, Ordering::Relaxed);
         self.end_write(sequence);
     }
 }
@@ -382,13 +475,11 @@ fn publish_modulations(entries: &ModulationEntries, chain: &Chain) {
     chain.modulation_values(&mut |device, param, value, delta, clamped| {
         let Some(key) = modulation_key(device, param) else { return };
         let Some(entry) = entries.entries.get(index) else { return };
-        entry.value.store(value.to_bits(), Ordering::Relaxed);
-        entry.delta.store(delta.to_bits(), Ordering::Relaxed);
-        entry.clamped.store(u32::from(clamped.min(2)), Ordering::Relaxed);
-        entry.key.store(key, Ordering::Relaxed);
+        entry.publish(key, value, delta, clamped);
         index += 1;
     });
     entries.published.store(u32::try_from(index).unwrap_or(u32::MAX), Ordering::Relaxed);
+    entries.settling.store(false, Ordering::Relaxed);
     entries.end_write(sequence);
 }
 
@@ -772,19 +863,27 @@ mod sample_position_tests {
         row.modulations.entries[0].value.store(1.5f32.to_bits(), Ordering::Relaxed);
         row.modulations.entries[0].key.store(key, Ordering::Release);
         row.modulations.published.store(1, Ordering::Release);
+        row.modulations.settling.store(false, Ordering::Relaxed);
         assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 2), Some(1.5));
         assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 3), None);
         assert_eq!(writer.monitor.modulation_value(TrackId(8), DeviceId(4), 2), None);
         writer.assign(&[TrackId(7)]);
         assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 2), None);
+        assert_eq!(
+            writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), 2),
+            ModulationFeedback::Busy,
+            "a swap reports busy until the new graph publishes"
+        );
         // The main channel has its own table.
         let main_key = modulation_key(DeviceId(9), 1).unwrap();
         writer.monitor.main_modulations.entries[0].value.store(0.25f32.to_bits(), Ordering::Relaxed);
         writer.monitor.main_modulations.entries[0].key.store(main_key, Ordering::Release);
         writer.monitor.main_modulations.published.store(1, Ordering::Release);
+        writer.monitor.main_modulations.settling.store(false, Ordering::Relaxed);
         assert_eq!(writer.monitor.modulation_value(TrackId::MAIN, DeviceId(9), 1), Some(0.25));
         writer.assign(&[TrackId(7)]);
         assert_eq!(writer.monitor.modulation_value(TrackId::MAIN, DeviceId(9), 1), None);
+        assert_eq!(writer.monitor.modulation_feedback_state(TrackId::MAIN, DeviceId(9), 1), ModulationFeedback::Busy);
     }
 
     #[test]
@@ -801,6 +900,7 @@ mod sample_position_tests {
         row.modulations.entries[0].value.store(1.5f32.to_bits(), Ordering::Relaxed);
         row.modulations.entries[0].key.store(key, Ordering::Relaxed);
         row.modulations.published.store(1, Ordering::Relaxed);
+        row.modulations.settling.store(false, Ordering::Relaxed);
         assert_eq!(
             writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), (1usize << 31) | 7),
             ModulationFeedback::Value { value: 1.5, delta: 0.0, clamped: 0 }
@@ -813,6 +913,26 @@ mod sample_position_tests {
             ModulationFeedback::Busy
         );
         row.modulations.sequence.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn recent_modulation_values_keep_a_few_published_before_the_current() {
+        let mut writer = MeterWriter::new(48000);
+        writer.assign(&[TrackId(7)]);
+        let row = writer.monitor.row(TrackId(7)).unwrap();
+        let key = modulation_key(DeviceId(4), 2).unwrap();
+        for value in [0.25f32, 0.5, 0.75] {
+            let sequence = row.modulations.begin_write();
+            row.modulations.entries[0].publish(key, value, 0.1, 1);
+            row.modulations.published.store(1, Ordering::Relaxed);
+            row.modulations.end_write(sequence);
+        }
+        row.modulations.settling.store(false, Ordering::Relaxed);
+        let (values, count) =
+            writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 2).expect("recent values");
+        assert_eq!(values[0], 0.75, "the current effective value comes first");
+        assert!(count >= 3 && values[..count].contains(&0.5) && values[..count].contains(&0.25));
+        assert_eq!(writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 3), None);
     }
 
     #[test]

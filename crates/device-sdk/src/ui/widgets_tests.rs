@@ -21,13 +21,17 @@ fn the_compressor_display_takes_no_binding_and_needs_the_compressors_parameters(
         .map(|id| Parameter::new(*id, *id, (0., 1.), 0.))
         .collect();
     let ui = DeviceUi { controls: vec![control(None)], ..DeviceUi::default() };
-    assert!(ui.validate(&parameters).is_ok());
+    assert!(ui.validate_within(&parameters, &crate::ui::Limits::BUILT_IN).is_ok());
+    assert!(ui.validate(&parameters).is_err(), "a .sd graph cannot claim the host-drawn display");
     assert!(ui.controls[0].drawings().is_empty(), "the host draws it");
     let ui = DeviceUi { controls: vec![control(Some(UiBinding::new("threshold")))], ..DeviceUi::default() };
-    assert!(ui.validate(&parameters).is_err(), "it edits the parameters by id, not through a binding");
+    assert!(
+        ui.validate_within(&parameters, &crate::ui::Limits::BUILT_IN).is_err(),
+        "it edits the parameters by id, not through a binding"
+    );
     let ui = DeviceUi { controls: vec![control(None)], ..DeviceUi::default() };
     assert!(
-        ui.validate(&parameters[..4]).is_err(),
+        ui.validate_within(&parameters[..4], &crate::ui::Limits::BUILT_IN).is_err(),
         "without the compressor's parameters it is no compressor's display"
     );
 }
@@ -55,16 +59,26 @@ fn the_eq_curves_display_takes_no_binding_and_draws_nothing_of_its_own() {
         })
         .collect();
     let ui = DeviceUi { controls: vec![control(None, None)], ..DeviceUi::default() };
-    assert!(ui.validate(&bands).is_ok(), "the display finds its bands among the EQ's parameters");
+    assert!(
+        ui.validate_within(&bands, &crate::ui::Limits::BUILT_IN).is_ok(),
+        "the display finds its bands among the EQ's parameters"
+    );
+    assert!(ui.validate(&bands).is_err(), "a .sd graph cannot claim the host-drawn display");
     assert!(ui.controls[0].drawings().is_empty(), "the host draws it");
     let ui = DeviceUi { controls: vec![control(Some(UiBinding::new("x")), None)], ..DeviceUi::default() };
-    assert!(ui.validate(&bands).is_err(), "a binding would name one parameter where the bands are forty");
+    assert!(
+        ui.validate_within(&bands, &crate::ui::Limits::BUILT_IN).is_err(),
+        "a binding would name one parameter where the bands are forty"
+    );
     // A canvas naming fewer than the twenty-four bands is not the EQ's panel to draw.
     let ui = DeviceUi { controls: vec![control(None, None)], ..DeviceUi::default() };
-    assert!(ui.validate(&[]).is_err(), "no bands, no curve");
+    assert!(ui.validate_within(&[], &crate::ui::Limits::BUILT_IN).is_err(), "no bands, no curve");
     let short: Vec<Parameter> = bands.iter().take(bands.len() - 1).cloned().collect();
     let ui = DeviceUi { controls: vec![control(None, None)], ..DeviceUi::default() };
-    assert!(ui.validate(&short).is_err(), "one band short is still not the EQ's panel");
+    assert!(
+        ui.validate_within(&short, &crate::ui::Limits::BUILT_IN).is_err(),
+        "one band short is still not the EQ's panel"
+    );
 }
 
 #[test]

@@ -231,7 +231,6 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
     }
     if let Some((id, value)) = plugin_base
         && value.is_finite()
-        && !already_mapped
         && let Some(channel) = session.project.channel_of_track_mut(track)
         && let Some(device) = device_at_mut(&mut channel.devices, &target_path)
         && !device.params.iter().any(|p| plugin_param_id(&p.id).ok() == Some(id))

@@ -133,6 +133,41 @@ fn main_channel_scope_rows_are_claimed_and_distinct() {
     assert_eq!(scope.samples(TrackId::MAIN, 1).map(|(s, n)| (s[0], n)), Some((0.75, 1)));
 }
 
+/// Hidden panels' rows are released after a couple of frames, and a new owner reuses one.
+#[test]
+fn expired_rows_are_released_and_watch_at_reuses_them() {
+    let scope = ScopeMonitor::new();
+    let track = TrackId(3);
+    let (row, generation) = scope.watch_at(track, DeviceId(1), 0, 10);
+    assert!(scope.push(track, 0, &[0.25]));
+    // Two frames later (UI frame 12 calls expire(11)) the row is released, not one frame late.
+    scope.expire(10);
+    assert!(scope.push(track, 0, &[0.25]), "the first frame without a watch keeps the row");
+    scope.expire(11);
+    assert!(!scope.push(track, 0, &[0.5]), "the expired row no longer watches the device");
+    let (new_row, new_generation) = scope.watch_at(track, DeviceId(2), 0, 12);
+    assert_eq!(new_row, row);
+    assert_ne!(new_generation, generation);
+    assert!(scope.samples(track, 0).is_none(), "the replacement owner starts empty");
+}
+
+/// Fallback eviction takes the least recently watched row, keeping an active panel's history.
+#[test]
+fn fallback_eviction_takes_the_least_recently_watched_row() {
+    let scope = ScopeMonitor::new();
+    let track = TrackId(3);
+    let mut rows = [0usize; ROWS];
+    for (index, row) in rows.iter_mut().enumerate() {
+        *row = scope.watch_at(track, DeviceId(1 + index as u32), index, 1).0;
+    }
+    assert!(scope.push(track, 0, &[0.25]));
+    scope.watch_at(track, DeviceId(1), 0, 2);
+    let (new_row, _) = scope.watch_at(track, DeviceId(99), 99, 2);
+    assert_eq!(new_row, rows[1], "the least recently watched row gives way");
+    assert_ne!(new_row, rows[0], "the active panel row keeps its history");
+    assert_eq!(scope.samples(track, 0).map(|(samples, count)| (samples[0], count)), Some((0.25, 1)));
+}
+
 /// A chain built before ids were assigned reports `DeviceId::NONE`; it still appends into the
 /// row the UI watched with the assigned id at that path.
 #[test]

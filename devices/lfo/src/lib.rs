@@ -109,6 +109,7 @@ impl LfoDevice {
         let params = ParamBank::new(&PARAMS);
         let lfo = Lfo::new(settings(&params));
         let scope_cycles = lfo.cycles();
+        let scope_held = lfo.settings().hold.then(|| lfo.value());
         let mut device = Self {
             sample_rate,
             lfo,
@@ -120,7 +121,7 @@ impl LfoDevice {
             scope_len: 0,
             scope_clock: 0.0,
             scope_cycles,
-            scope_held: None,
+            scope_held,
             retrigger_pending: false,
         };
         device.write_readouts();
@@ -179,7 +180,7 @@ impl Device for LfoDevice {
         self.scope_len = 0;
         self.scope_clock = 0.0;
         self.scope_cycles = self.lfo.cycles();
-        self.scope_held = None;
+        self.scope_held = self.lfo.settings().hold.then(|| self.lfo.value());
         self.retrigger_pending = false;
         self.write_readouts();
     }

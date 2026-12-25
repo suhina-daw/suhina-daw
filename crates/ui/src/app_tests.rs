@@ -4750,3 +4750,88 @@ fn switching_or_closing_a_project_cancels_its_ara_render() {
     assert!(app.rendering_ara.is_none());
     assert!(app.projects.get(first).is_none());
 }
+
+/// A dialog open over the window owns Escape: the press closes the dialog and leaves Map mode
+/// armed for later.
+#[test]
+fn escape_closes_an_open_dialog_before_cancelling_map_mode() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let bass = app.session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    app.run(&Action::new("device.add", json!({ "track": bass.0, "id": "lfo" })));
+    let (index, lfo_id) = {
+        let project = app.session().unwrap().project();
+        let channel = project.channel_of_track(bass).unwrap();
+        let (index, device) = channel
+            .devices
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, d)| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo"))
+            .expect("the added LFO");
+        (index, device.id)
+    };
+    app.select_tracks(vec![bass]);
+    app.detail_open = true;
+    let project_id = app.projects.active().unwrap();
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &detail_view::DeviceAt::at(index), lfo_id, 1);
+    harness.state_mut().unfreeze = Some((
+        project_id,
+        Action::new("device.setParam", json!({ "track": bass.0, "device": 0, "param": "gain", "value": 0.0 })),
+        bass,
+        "Bass".into(),
+    ));
+    harness.run();
+    assert!(harness.state().unfreeze.is_some(), "the dialog is drawn");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().unfreeze.is_none(), "Escape closes the dialog");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some(), "Map mode stays armed");
+}
+
+/// With Map mode armed over an expanded panel, Escape cancels Map mode first and keeps the
+/// panel open; a second Escape then closes it.
+#[test]
+fn escape_cancels_map_mode_before_closing_the_expanded_panel() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let bass = app.session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    app.run(&Action::new("device.add", json!({ "track": bass.0, "id": "lfo" })));
+    let (index, lfo_id) = {
+        let project = app.session().unwrap().project();
+        let channel = project.channel_of_track(bass).unwrap();
+        let (index, device) = channel
+            .devices
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, d)| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo"))
+            .expect("the added LFO");
+        (index, device.id)
+    };
+    app.select_tracks(vec![bass]);
+    app.detail_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let at = detail_view::DeviceAt::at(index);
+    detail_view::open_expanded(&harness.ctx, bass, at.clone());
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &at, lfo_id, 1);
+    harness.run();
+    assert!(detail_view::expanded(&harness.ctx).is_some(), "the LFO's expanded panel is open");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_none(), "the first Escape cancels Map mode");
+    assert!(detail_view::expanded(&harness.ctx).is_some(), "the expanded panel stays open");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(detail_view::expanded(&harness.ctx).is_none(), "the next Escape closes the panel");
+}

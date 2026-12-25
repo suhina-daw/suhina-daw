@@ -2168,6 +2168,7 @@ impl Chain {
         // To a frozen track's file, from it, or on in it: no devices carry over, and the sound
         // in the delays after them does. The modulation sources keep their running state too.
         if self.frozen.is_some() || old.frozen.is_some() {
+            self.device_lanes.adopt_modulation(&old.device_lanes, &mut self.slots, &self.device_ids);
             self.modulation.adopt(&mut old.modulation);
             if let (Some(frozen), Some(old)) = (&mut self.frozen, &old.frozen) {
                 frozen.adopt(old);
@@ -2192,6 +2193,7 @@ impl Chain {
         } else if !self.take_by_id(old) {
             return false;
         }
+        self.device_lanes.adopt_modulation(&old.device_lanes, &mut self.slots, &self.device_ids);
         self.modulation.adopt(&mut old.modulation);
         self.held = old.held;
         // The notes other tracks hold here sound on in the devices taken over: a route that

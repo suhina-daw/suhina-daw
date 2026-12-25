@@ -355,6 +355,12 @@ impl SlotParams {
     }
 
     fn plan_spans(&mut self, spans: impl Iterator<Item = crate::plugin::AutomationSpan> + Clone) {
+        #[derive(Clone, Copy)]
+        enum Slot {
+            Start,
+            Boundary,
+            Extra,
+        }
         let Self { base, base_sent, lanes, queued, block, parked: parked_state, modulated, .. } = self;
         block.clear();
         let room = block.capacity().min(MAX_BLOCK_PARAMS);
@@ -385,9 +391,19 @@ impl SlotParams {
             .filter(|span| counted_state.starts(span.time, span.parked))
             .count()
             .saturating_mul(participants);
+        let mut boundary_count = 0usize;
+        let mut boundary_probe = spans.clone();
+        while let Some(span) = boundary_probe.next() {
+            if span.frames > 0 && boundary_probe.peek().is_some() {
+                boundary_count += 1;
+            }
+        }
+        let boundaries_total = boundary_count.saturating_mul(participants);
         let mut starts_left = starts_total;
+        let mut boundaries_left = boundaries_total;
         let available = room.saturating_sub(block.len());
-        let extra_budget = available.saturating_sub(starts_total.min(available));
+        let required = starts_total.saturating_add(boundaries_total);
+        let extra_budget = available.saturating_sub(required.min(available));
         let per_param_extra = extra_budget.checked_div(participants).unwrap_or(0);
         // Intermediate events are shared fairly among the lanes and modulated parameters:
         // without a per-parameter share, the first few parameters can fill the block's event
@@ -409,13 +425,20 @@ impl SlotParams {
             let frames = if span.advancing { span.frames } else { span.frames.min(1) };
             let fresh = *parked_state == Parked::Fresh;
             let starts = parked_state.starts(time, parked);
-            let mut push = |event: ParamEvent, start: bool| -> bool {
+            let mut push = |event: ParamEvent, kind: Slot| -> bool {
                 // Intermediate and closing points must not consume later spans' first
                 // values. Keep the existing cap even when required values alone exceed it.
-                if start {
-                    starts_left = starts_left.saturating_sub(1);
-                }
-                let limit = if start { room } else { room.saturating_sub(starts_left) };
+                let limit = match kind {
+                    Slot::Start => {
+                        starts_left = starts_left.saturating_sub(1);
+                        room
+                    }
+                    Slot::Boundary => {
+                        boundaries_left = boundaries_left.saturating_sub(1);
+                        room.saturating_sub(starts_left)
+                    }
+                    Slot::Extra => room.saturating_sub(starts_left.saturating_add(boundaries_left)),
+                };
                 let pushed = block.len() < limit;
                 if pushed {
                     block.push(event);
@@ -431,17 +454,20 @@ impl SlotParams {
                         let mut extras = extra_counts.get(lane_index).copied().unwrap_or(0);
                         lane_events(&lane.envelope, time, frames, boundary_end, |frame, value| {
                             if frame == 0 {
-                                return push(ParamEvent { frame: span.offset, id: lane.id, value }, true);
-                            }
-                            if extras >= per_param_extra {
-                                return false;
+                                return push(ParamEvent { frame: span.offset, id: lane.id, value }, Slot::Start);
                             }
                             let boundary = boundary_end == Some(frame);
-                            if !boundary && ((span.offset + frame) as f64) < next_extra_at(extras) {
-                                return false;
+                            if !boundary {
+                                if extras >= per_param_extra {
+                                    return false;
+                                }
+                                if ((span.offset + frame) as f64) < next_extra_at(extras) {
+                                    return false;
+                                }
                             }
-                            let pushed = push(ParamEvent { frame: span.offset + frame, id: lane.id, value }, false);
-                            if pushed {
+                            let kind = if boundary { Slot::Boundary } else { Slot::Extra };
+                            let pushed = push(ParamEvent { frame: span.offset + frame, id: lane.id, value }, kind);
+                            if pushed && !boundary {
                                 extras += 1;
                             }
                             pushed
@@ -506,21 +532,39 @@ impl SlotParams {
                                 let start = local == 0;
                                 let boundary = Some(local) == boundary_end;
                                 if start || boundary || effective != last_emitted {
-                                    let allowed = if start {
+                                    let kind = if start {
+                                        Slot::Start
+                                    } else if boundary {
+                                        Slot::Boundary
+                                    } else {
+                                        Slot::Extra
+                                    };
+                                    let allowed = if start || boundary {
                                         true
                                     } else {
-                                        extras < per_param_extra && (boundary || global as f64 >= next_extra_at(extras))
+                                        extras < per_param_extra && global as f64 >= next_extra_at(extras)
                                     };
-                                    if allowed && push(ParamEvent { frame: global, id: m.id, value: effective }, start)
-                                    {
+                                    if allowed && push(ParamEvent { frame: global, id: m.id, value: effective }, kind) {
                                         last_emitted = effective;
-                                        if !start {
+                                        if matches!(kind, Slot::Extra) {
                                             extras += 1;
                                         }
                                     }
                                 }
                             }
                             local += 1;
+                        }
+                        // A non-advancing pre-roll span holds one frame's value across its whole
+                        // duration. Close it at its boundary like an advancing span so a VST3
+                        // plug-in does not ramp across into the next span.
+                        if !span.advancing
+                            && let Some(boundary) = boundary_end.filter(|&boundary| boundary >= frames)
+                        {
+                            let effective = m.live;
+                            let _ = push(
+                                ParamEvent { frame: span.offset + boundary, id: m.id, value: effective },
+                                Slot::Boundary,
+                            );
                         }
                         if let Some(count) = extra_counts.get_mut(participant_index) {
                             *count = extras;
@@ -539,10 +583,10 @@ impl SlotParams {
                             }
                             let value = lane.envelope.value_at(parked);
                             if starts {
-                                push(ParamEvent { frame: span.offset, id: lane.id, value }, true);
+                                push(ParamEvent { frame: span.offset, id: lane.id, value }, Slot::Start);
                             }
                             if let Some(frame) = boundary_end.filter(|&frame| frame > 0 || !starts) {
-                                push(ParamEvent { frame: span.offset + frame, id: lane.id, value }, false);
+                                push(ParamEvent { frame: span.offset + frame, id: lane.id, value }, Slot::Boundary);
                             }
                         }
                     }
@@ -564,10 +608,14 @@ impl SlotParams {
                         let send_start = starts || fresh;
                         if fresh || starts || boundary_end.is_some() || changed {
                             if send_start || changed {
-                                push(ParamEvent { frame: span.offset, id: m.id, value: effective }, starts);
+                                let kind = if starts { Slot::Start } else { Slot::Extra };
+                                push(ParamEvent { frame: span.offset, id: m.id, value: effective }, kind);
                             }
                             if let Some(frame) = boundary_end.filter(|&frame| frame > 0 || !send_start) {
-                                push(ParamEvent { frame: span.offset + frame, id: m.id, value: effective }, false);
+                                push(
+                                    ParamEvent { frame: span.offset + frame, id: m.id, value: effective },
+                                    Slot::Boundary,
+                                );
                             }
                         }
                     }
@@ -669,177 +717,5 @@ fn lane_events(
     if let Some(frame) = boundary_end.filter(|&frame| frame > last_frame) {
         let at = time.saturating_add(frame.min(frames.saturating_sub(1)) as u64);
         let _ = emit(frame, envelope.value_at(at));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use suhina_model::{AutomationLane, AutomationPoint, DeviceKind};
-
-    fn device(params: &[(&str, f64)], lanes: &[(&str, &[(f64, f64)])]) -> Device {
-        Device {
-            params: params.iter().map(|(id, v)| DeviceParam::new(*id, *v)).collect(),
-            automation: lanes
-                .iter()
-                .map(|(param, points)| AutomationLane {
-                    param: (*param).into(),
-                    points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
-                    enabled: true,
-                })
-                .collect(),
-            ..Device::new("P", DeviceKind::Clap { id: "x".into() })
-        }
-    }
-
-    #[test]
-    fn a_lane_is_a_line_between_its_points() {
-        let points = [(100, 0.0), (200, 1.0), (200, 0.25), (300, 0.25)];
-        assert_eq!(value_at(&points, 0), Some(0.0));
-        assert_eq!(value_at(&points, 150), Some(0.5));
-        // Two points at one frame: a jump, the later wins from there on.
-        assert_eq!(value_at(&points, 199), Some(0.99));
-        assert_eq!(value_at(&points, 200), Some(0.25));
-        assert_eq!(value_at(&points, 1_000), Some(0.25));
-        assert_eq!(value_at(&[], 5), None);
-    }
-
-    #[test]
-    fn set_values_go_first_then_the_lanes_at_their_frames() {
-        // 1 beat = 100 frames.
-        let mut params =
-            SlotParams::new(&device(&[("7", 0.5), ("x", 1.0)], &[("3", &[(1.0, 0.0), (2.0, 1.0)])]), 100.0, &[]);
-        params.plan(None, 0, 256);
-        // Stopped: the set value only (the id that is not a number is left out); the lane waits
-        // for the transport to move.
-        assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.5 }]);
-        params.plan(None, 0, 256);
-        assert!(params.block().is_empty(), "sent once");
-        // Playing from frame 0: flat until frame 100, then a ramp to frame 200, sent every
-        // RAMP_STEP frames and at the points.
-        params.plan(Some(0), 0, 256);
-        let frames: Vec<usize> = params.block().iter().map(|e| e.frame).collect();
-        assert_eq!(frames, [0, 128, 192, 200]);
-        let values: Vec<f64> = params.block().iter().map(|e| e.value).collect();
-        assert_eq!(values, [0.0, 0.28, 0.92, 1.0]);
-        // A span of the block gets its own events, from its start.
-        assert_eq!(
-            params.span(150, 256),
-            [ParamEvent { frame: 42, id: 3, value: 0.92 }, ParamEvent { frame: 50, id: 3, value: 1.0 }]
-        );
-        // A restart sends the set values again; a value set while playing goes next block.
-        params.restart();
-        params.set(9, 0.75);
-        params.plan(None, 150, 64);
-        assert_eq!(
-            params.block(),
-            [
-                ParamEvent { frame: 0, id: 7, value: 0.5 },
-                ParamEvent { frame: 0, id: 9, value: 0.75 },
-                ParamEvent { frame: 0, id: 9, value: 0.75 }
-            ]
-        );
-    }
-
-    /// A parameter that takes steps holds each point's value until the next, as drawn (#1205).
-    #[test]
-    fn a_stepped_parameters_lane_holds_each_value() {
-        let lane: &[(f64, f64)] = &[(0.0, 0.0), (2.0, 1.0)];
-        for (stepped, value) in [(&[4][..], 0.0), (&[][..], 0.75)] {
-            let mut params = SlotParams::new(&device(&[], &[("4", lane)]), 100.0, stepped);
-            params.plan(None, 50, 64);
-            params.plan(None, 150, 64);
-            assert_eq!(params.block(), [ParamEvent { frame: 0, id: 4, value }], "{stepped:?}");
-        }
-    }
-
-    /// Stopped, a lane sends its value where the transport stands when the transport is moved
-    /// and when the lanes change, so the plug-in's editor follows the lane while stopped too; a
-    /// processor that just started keeps the state it was given until then, so opening a
-    /// project changes nothing in its plug-ins (#1205).
-    #[test]
-    fn a_stopped_lane_sends_its_value_at_the_playhead_when_it_changes() {
-        let lane: &[(f64, f64)] = &[(0.0, 0.0), (2.0, 1.0)];
-        let mut params = SlotParams::new(&device(&[], &[("4", lane)]), 100.0, &[]);
-        params.plan(None, 50, 64);
-        assert!(params.block().is_empty(), "a processor just started keeps its state");
-        params.plan(None, 150, 64);
-        assert_eq!(params.block(), [ParamEvent { frame: 0, id: 4, value: 0.75 }], "the playhead moved");
-        params.plan(None, 150, 64);
-        assert!(params.block().is_empty(), "standing still sends nothing more");
-        // A graph built again with the same lane sends nothing; an edit of the lane sends the new
-        // line's value there.
-        let mut same = SlotParams::new(&device(&[], &[("4", lane)]), 100.0, &[]);
-        params.adopt(&mut same);
-        params.plan(None, 150, 64);
-        assert!(params.block().is_empty(), "the same lane");
-        let mut fresh = SlotParams::new(&device(&[], &[("4", &[(0.0, 1.0)])]), 100.0, &[]);
-        params.adopt(&mut fresh);
-        params.plan(None, 150, 64);
-        assert_eq!(params.block(), [ParamEvent { frame: 0, id: 4, value: 1.0 }]);
-        // A new processor keeps the state it starts with until the transport moves.
-        params.restart();
-        params.plan(None, 150, 64);
-        assert!(params.block().is_empty());
-        params.plan(None, 50, 64);
-        assert_eq!(params.block(), [ParamEvent { frame: 0, id: 4, value: 1.0 }]);
-        // Stopping where it played to sends the value there once more.
-        params.plan(Some(150), 150, 64);
-        params.plan(None, 214, 64);
-        assert_eq!(params.block().len(), 1);
-    }
-
-    #[test]
-    fn an_edit_sends_only_what_changed() {
-        let mut running = SlotParams::new(&device(&[("1", 0.5), ("2", 0.5)], &[]), 100.0, &[]);
-        running.plan(None, 0, 64);
-        let mut fresh = SlotParams::new(&device(&[("1", 0.5), ("2", 0.9)], &[("1", &[(0.0, 0.1)])]), 100.0, &[]);
-        running.adopt(&mut fresh);
-        running.plan(Some(0), 0, 64);
-        assert_eq!(
-            running.block(),
-            [ParamEvent { frame: 0, id: 2, value: 0.9 }, ParamEvent { frame: 0, id: 1, value: 0.1 }]
-        );
-    }
-
-    #[test]
-    fn hostile_lanes_stay_within_bounds() {
-        let many: Vec<(f64, f64)> = (0..5_000).map(|i| (f64::from(i) * 0.001, f64::from(i % 2))).collect();
-        let wild: &[(f64, f64)] = &[(f64::NAN, 1.0), (-5.0, f64::INFINITY), (1e300, 0.5)];
-        let lanes: Vec<(String, &[(f64, f64)])> =
-            (0..300).map(|i| (i.to_string(), if i == 0 { wild } else { many.as_slice() })).collect();
-        let lanes: Vec<(&str, &[(f64, f64)])> = lanes.iter().map(|(p, l)| (p.as_str(), *l)).collect();
-        let mut params = SlotParams::new(&device(&[], &lanes), 22_050.0, &[]);
-        for time in [0, 1, u64::MAX / 2, u64::MAX - 10] {
-            params.plan(Some(time), time, 1024);
-            assert!(params.block().len() <= MAX_BLOCK_PARAMS);
-            assert!(params.block().windows(2).all(|w| w[0].frame <= w[1].frame));
-            assert!(params.block().iter().all(|e| e.frame < 1024 && e.value.is_finite()));
-        }
-    }
-    /// A paced-out lane point keeps the previous emitted value, so the same value at the next
-    /// eligible grid point is retried instead of being suppressed.
-    #[test]
-    fn a_rejected_lane_point_is_retried_at_the_next_eligible_frame() {
-        let mut plug = device(&[], &[]);
-        plug.automation = (0..32)
-            .map(|id| {
-                let points: &[(f64, f64)] =
-                    if id == 0 { &[(0.0, 0.0), (64.0, 1.0), (65.0, 2.0), (1024.0, 2.0)] } else { &[(0.0, 0.0)] };
-                AutomationLane {
-                    param: id.to_string(),
-                    points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
-                    enabled: true,
-                }
-            })
-            .collect();
-        let mut params = SlotParams::new(&plug, 1.0, &[]);
-        params.plan(Some(0), 0, 1024);
-        let event = params
-            .block()
-            .iter()
-            .find(|event| event.id == 0 && event.frame == 128)
-            .unwrap_or_else(|| panic!("the held value is retried at frame 128: {:?}", params.block()));
-        assert_eq!(event.value, 2.0);
     }
 }

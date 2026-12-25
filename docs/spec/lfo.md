@@ -193,8 +193,10 @@ each surviving modulation source's LFO phase, free-running cycle count, delay/at
 state and retrigger edge, so free LFOs and fade-ins continue across graph swaps. Adopting a running
 plug-in slot swaps its modulation target list, queues the stored base value for a parameter that is
 no longer modulated, and sends the effective value of a newly modulated or range-changed target
-while stopped, so removing a mapping restores the base. A sample-rate reconfigure carries the
-controller's `PluginSteps` and `PluginParams` maps onto the retained renderer's plug-in slots.
+while stopped, so removing a mapping restores the base. Any output reopen or sample-rate
+reconfigure that carries plug-ins onto a replacement renderer also carries the controller's latest
+`PluginSteps` and `PluginParams` maps onto its plug-in slots, so hosted modulations and stepped
+lanes survive the switch.
 
 A live base edit (`device.setParam` from a mapped knob drag) updates the target's base in the
 modulation plan rather than writing the bare base to the device: native targets queue a frame-0
@@ -220,7 +222,9 @@ the parameter's normalized travel (linear, logarithmic, Gain or whole-number tru
 normalized delta rather than raw value units. The modulation tables use a sequence counter so a
 feedback read that races a publish returns `ModulationFeedback::Busy` instead of a mixed entry;
 the session defers classifying a plug-in editor report in that case rather than treating it as a
-manual edit. M4L import placeholders carry no runnable parameters yet (see Mappings).
+manual edit, and a deferred report is matched against the current effective value and the recent
+values published before it so a moving LFO does not turn its echo into a manual edit. M4L import
+placeholders carry no runnable parameters yet (see Mappings).
 
 ### Thread and buffer ownership
 
@@ -234,7 +238,9 @@ manual edit. M4L import placeholders carry no runnable parameters yet (see Mappi
   each) and the modulation tables (64 entries per track). Rows are allocated by active
   `(track, device id, path)` ownership: views of one device share a row, a replacement device at
   the same path resets the old owner's ring, and distinct devices get distinct rows even when their
-  path keys collide. The UI claims a watch row and reads samples with atomic loads; the audio
+  path keys collide. A row is released two frames after its panel stops watching it, and a full
+  table evicts the least recently watched row rather than an active panel's. The UI claims a watch
+  row and reads samples with atomic loads; the audio
   thread appends samples with atomic stores under the current device id and generation (a chain
   built before ids were assigned, whose device id is `NONE`, matches the watched path), and resets
   a row's count when its owner changes. Past ring samples are immutable; shaping changes affect

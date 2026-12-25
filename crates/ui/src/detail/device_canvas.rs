@@ -1321,7 +1321,7 @@ fn scope_surface(
 /// The value a live graph or scope should draw for `parameter`: the effective modulated value
 /// when the engine publishes one, else its base or automated value. Editable controls keep using
 /// `GraphParameter::value`, so their base markers and readouts stay anchored while graphs move.
-fn live_value(parameter: &GraphParameter) -> f64 {
+pub(super) fn live_value(parameter: &GraphParameter) -> f64 {
     parameter.modulation.filter(|m| m.effective.is_finite()).map_or(parameter.value, |m| m.effective)
 }
 
@@ -1606,6 +1606,29 @@ fn cycling_values(tilt: &GraphParameter, hold: &GraphParameter, bounds: Rect, po
     (tilt.min + nx * (tilt.max - tilt.min), hold.min + ny * (hold.max - hold.min))
 }
 
+/// The Tilt and Hold values for a pointer drag from `press` over a cycling-envelope scope,
+/// starting from the `start` base values: a modulated axis moves by the pointer's travel from its
+/// base share, so pressing the live curve never snaps the base to the effective value. An
+/// unmodulated axis follows the pointer position as before.
+fn cycling_values_anchored(
+    tilt: &GraphParameter,
+    hold: &GraphParameter,
+    bounds: Rect,
+    pointer: Pos2,
+    press: Pos2,
+    start: (f64, f64),
+) -> (f64, f64) {
+    let (absolute_tilt, absolute_hold) = cycling_values(tilt, hold, bounds, pointer);
+    let dx = f64::from((pointer.x - press.x) / bounds.width().max(1.0));
+    let dy = -f64::from((pointer.y - press.y) / bounds.height().max(1.0));
+    let modulated = |p: &GraphParameter| p.modulation.is_some_and(|m| m.effective.is_finite());
+    let tilt_value =
+        if modulated(tilt) { (start.0 + dx * (tilt.max - tilt.min)).clamp(tilt.min, tilt.max) } else { absolute_tilt };
+    let hold_value =
+        if modulated(hold) { (start.1 + dy * (hold.max - hold.min)).clamp(hold.min, hold.max) } else { absolute_hold };
+    (tilt_value, hold_value)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cycling_scope(
     ui: &mut egui::Ui,
@@ -1665,17 +1688,29 @@ fn cycling_scope(
             }),
         ));
     };
+    let start_id = response.id.with("cycling-start");
+    if response.drag_started() {
+        ui.data_mut(|data| data.insert_temp(start_id, (tilt.value, hold.value)));
+    }
+    let start = ui.data(|data| data.get_temp::<(f64, f64)>(start_id)).unwrap_or((tilt.value, hold.value));
+    let modulated = tilt.modulation.is_some_and(|m| m.effective.is_finite())
+        || hold.modulation.is_some_and(|m| m.effective.is_finite());
     if response.double_clicked() {
         send(tilt, tilt.default);
         send(hold, hold.default);
     } else if (response.clicked() || response.dragged())
         && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
     {
-        let (tilt_value, hold_value) = cycling_values(tilt, hold, bounds, pointer);
-        if (tilt_value - tilt.value).abs() > 1e-12 || response.clicked() {
+        let (tilt_value, hold_value) = if modulated {
+            let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+            cycling_values_anchored(tilt, hold, bounds, pointer, press, start)
+        } else {
+            cycling_values(tilt, hold, bounds, pointer)
+        };
+        if (tilt_value - tilt.value).abs() > 1e-12 || (response.clicked() && !modulated) {
             send(tilt, tilt_value);
         }
-        if (hold_value - hold.value).abs() > 1e-12 || response.clicked() {
+        if (hold_value - hold.value).abs() > 1e-12 || (response.clicked() && !modulated) {
             send(hold, hold_value);
         }
     }
@@ -2564,7 +2599,10 @@ fn paint_control(
     } else {
         drawings
     };
-    let live = matches!(control.widget, Some(Widget::Graphic { .. }));
+    let live = matches!(
+        control.widget,
+        Some(Widget::Graphic { .. } | Widget::FilterBand { .. } | Widget::WaveformPreview { .. })
+    );
     let value = |v: &UiValue| v.evaluate(&|id, norm, log| values.read(id, norm, log));
     let knob = matches!(control.widget, Some(Widget::Knob { .. } | Widget::Dial { .. }));
     let (origin, scale) = control_frame(control, bounds);
@@ -3031,7 +3069,7 @@ pub(crate) fn show(
     if canvas.animate_when.as_ref().is_some_and(|v| v.evaluate(&|id, norm, log| values.read(id, norm, log)) > 0.0) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
-    paint_scaled(&painter, &panel, &canvas.layers, rect.min, &values, &loaded, &tokens, stretch, None, false);
+    paint_scaled(&painter, &panel, &canvas.layers, rect.min, &values, &loaded, &tokens, stretch, None, true);
     let sample_panel = canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::SampleWaveform)));
     let reduction = canvas.size[1] - fitted_size(canvas, rect.height()).y;
     let stroke_id = ui.scope_id().with(("sd-draw", track.0, device));
@@ -3645,6 +3683,8 @@ pub(crate) fn show(
             let click_only = mapped && response.clicked() && !response.dragged() && !response.double_clicked();
             if mapped && click_only {
                 value = p.value;
+                // Keep DragValue's focus so a click still enters click-to-type; Escape ownership
+                // tracks the text edit it opens.
             }
             response.widget_info(|| {
                 let name = if mapped { format!("{} mapped by LFO", p.name) } else { control.name.clone() };
@@ -3724,8 +3764,13 @@ pub(crate) fn show(
             Some(&response),
             canvas.accent_on,
         );
-        if response.is_pointer_button_down_on() || response.clicked() || response.drag_started() {
+        let mapped_click =
+            mapping_target.is_some() && response.clicked() && !response.dragged() && !response.double_clicked();
+        if (response.is_pointer_button_down_on() || response.clicked() || response.drag_started()) && !mapped_click {
             response.request_focus();
+        }
+        if mapped_click {
+            response.surrender_focus();
         }
         let focused = response.has_focus();
         remember_keyboard_owner(&response);
@@ -3742,6 +3787,11 @@ pub(crate) fn show(
         let typed_at = readout_line(control, drawings, bounds, &values).unwrap_or(response.rect);
         let (held_steps, held_shift, typed) =
             if takes_values { crate::kit::widgets::value_keys_at(ui, &response, typed_at) } else { (0, false, None) };
+        if mapped_click {
+            // A plain click opens the mapping menu, not a keyboard edit: let the value keys go so
+            // arrows and Escape reach the menu and Map mode instead of editing behind it.
+            crate::kit::widgets::release_value_keys(ui.ctx(), response.id);
+        }
         let typed_value = typed.and_then(|t| t.trim().replace(',', ".").parse::<f64>().ok());
         // A typed number is in the unit the value is shown in (50 on a percentage is 50 %).
         let shown = shown_format(control, drawings);
@@ -3888,11 +3938,18 @@ pub(crate) fn show(
                     let back_id = response.id.with("position-back");
                     let held = ui.data(|data| data.get_temp::<f64>(held_id)).filter(|_| !response.drag_started());
                     let from = held.unwrap_or_else(|| {
-                        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(bounds.center());
-                        if axis == 0 {
-                            (press.x - bounds.left()) as f64 / w as f64
+                        // A modulated axis starts from its base share and moves by the pointer's
+                        // travel, so pressing the live point never snaps the base to the effective
+                        // value. An unmodulated one starts where it was pressed.
+                        if p.modulation.is_some_and(|m| m.effective.is_finite()) {
+                            normalized(p, binding.logarithmic)
                         } else {
-                            (bounds.bottom() - press.y) as f64 / h as f64
+                            let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(bounds.center());
+                            if axis == 0 {
+                                (press.x - bounds.left()) as f64 / w as f64
+                            } else {
+                                (bounds.bottom() - press.y) as f64 / h as f64
+                            }
                         }
                     });
                     let delta = crate::kit::widgets::value_drag_delta(ui, &response);

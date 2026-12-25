@@ -582,16 +582,16 @@ impl Instance {
 
     /// A listing for the panel ended at `now` with `list`, or with nothing when the plug-in did
     /// not answer in time; the old list stays then.
-    fn list_done(&mut self, list: Option<Vec<suhina_plugins::ParamInfo>>, now: Instant) {
+    fn list_done(&mut self, list: Option<Vec<suhina_plugins::ParamInfo>>, now: Instant) -> bool {
         self.listing = false;
         self.list_tried = Some(now);
-        if let Some(list) = list {
-            self.ranges = Some(ranges(&list));
-            self.param_info = Some(merged_param_info(self.param_info.as_deref(), &list));
-            self.steps = Some(steps(&list));
-            self.step_sizes = Some(step_sizes(&list));
-            self.listed = Some((list.into(), now));
-        }
+        let Some(list) = list else { return false };
+        self.ranges = Some(ranges(&list));
+        self.param_info = Some(merged_param_info(self.param_info.as_deref(), &list));
+        self.steps = Some(steps(&list));
+        self.step_sizes = Some(step_sizes(&list));
+        self.listed = Some((list.into(), now));
+        true
     }
 
     /// A request for texts of `values` of parameter `id` ended with `texts`, or with nothing when
@@ -774,6 +774,14 @@ impl Instance {
     }
 }
 
+/// The last parameter metadata a stopped plug-in (a resting frozen track's) listed, so mapping
+/// edits and parameter lists still know its parameters without starting its host.
+#[derive(Clone)]
+struct CachedListing {
+    listed: Arc<[suhina_plugins::ParamInfo]>,
+    param_info: Arc<[suhina_engine::PluginParamInfo]>,
+}
+
 /// The plug-ins one project runs, while it plays.
 pub struct Rack {
     env: Option<std::sync::Arc<PluginEnv>>,
@@ -839,6 +847,9 @@ pub struct Rack {
     ara_notes: HashMap<suhina_model::ClipId, crate::ara::ClipNotes>,
     /// Of those, the clips whose plug-in is bypassed: kept, not shown (ADR 0033).
     ara_notes_hidden: std::collections::HashSet<suhina_model::ClipId>,
+    /// The last listing of plug-ins whose host is not running (a resting frozen track's), by
+    /// device key, for parameter metadata while the plug-in is unloaded.
+    resting_listings: HashMap<u64, CachedListing>,
     /// Clips' edits on their way to another track's plug-in ([`Rack::carry`]).
     carries: Vec<Carry>,
     next_carry: u64,
@@ -846,6 +857,10 @@ pub struct Rack {
     steps_sent: suhina_engine::PluginSteps,
     /// The parameter shapes the player was last told of.
     param_info_sent: suhina_engine::PluginParams,
+    /// Whether the step map may differ from the one the player was last told of.
+    steps_dirty: bool,
+    /// Whether the parameter map may differ from the one the player was last told of.
+    param_info_dirty: bool,
     /// The one plug-in device this rack starts, when it is limited to one ([`Rack::only`]).
     only: Option<u64>,
 }
@@ -880,6 +895,7 @@ impl Default for Rack {
             ara_selection: HashMap::new(),
             ara_notes: HashMap::new(),
             ara_notes_hidden: std::collections::HashSet::new(),
+            resting_listings: HashMap::new(),
             ara_document: next_ara_document(),
             ara_plugins: std::collections::HashSet::new(),
             ara_awaited: std::collections::HashSet::new(),
@@ -889,6 +905,8 @@ impl Default for Rack {
             next_carry: 0,
             steps_sent: Default::default(),
             param_info_sent: Default::default(),
+            steps_dirty: true,
+            param_info_dirty: true,
             only: None,
         }
     }
@@ -1251,10 +1269,21 @@ impl Rack {
     pub fn stop_all(&mut self) {
         let instances: Vec<(u64, Instance)> = self.instances.drain().collect();
         for (key, instance) in instances {
+            self.remember_listing(key, &instance);
             if let Some(control) = instance.control {
                 self.stop(key, control);
             }
         }
+        self.param_info_dirty = true;
+        self.steps_dirty = true;
+    }
+
+    /// Keeps an instance's last parameter listing when its host stops, so a resting frozen
+    /// track's plug-in parameters stay available to `lfo.map`, `lfo.list` and the parameter list.
+    fn remember_listing(&mut self, key: u64, instance: &Instance) {
+        let Some((listed, _)) = &instance.listed else { return };
+        let param_info = instance.param_info.clone().unwrap_or_else(|| param_info(listed));
+        self.resting_listings.insert(key, CachedListing { listed: Arc::clone(listed), param_info });
     }
 
     /// The output has acknowledged reconfiguration of the retained audio processors.
@@ -1283,6 +1312,9 @@ impl Rack {
     /// editor opens again with it.
     fn restart_with_state(&mut self, key: u64) {
         let Some(instance) = self.instances.remove(&key) else { return };
+        self.remember_listing(key, &instance);
+        self.param_info_dirty = true;
+        self.steps_dirty = true;
         // A save before the stop worker returns must not fall back to an older project state.
         if let Some(state) = instance.control.as_ref().and_then(Plugin::last_state).or(instance.last_state.as_ref()) {
             self.kept.insert(key, state.clone());
@@ -1365,6 +1397,7 @@ impl Rack {
             let Some(control) = control else { continue };
             let mut reopen = false;
             let mut fall_back = false;
+            let mut listed = false;
             match self.instances.get_mut(&key).filter(|i| i.generation == generation && i.control.is_none()) {
                 Some(instance) => {
                     let name = instance.plugin.as_ref().map_or_else(String::new, |p| p.0.clone());
@@ -1399,7 +1432,7 @@ impl Rack {
                             ));
                             instance.ara_failed = true;
                         }
-                        Done::Listed(list) => instance.list_done(list, Instant::now()),
+                        Done::Listed(list) => listed = instance.list_done(list, Instant::now()),
                         Done::Texts(id, values, texts) => instance.texts_done(id, &values, texts),
                         Done::Saved(Some(state)) => {
                             self.edits.read(key, &state);
@@ -1411,6 +1444,10 @@ impl Rack {
                 }
                 // The device went while its plug-in was out: stop it like the others.
                 None => self.stop(key, control),
+            }
+            if listed {
+                self.param_info_dirty = true;
+                self.steps_dirty = true;
             }
             if (reopen || fall_back)
                 && let Err(e) = self.open_editor(key)
@@ -1644,9 +1681,15 @@ impl Rack {
             .collect()
     }
 
-    /// The stable base/listed value of parameter `id` of plug-in device `key`, once listed.
+    /// The stable base/listed value of parameter `id` of plug-in device `key`, once listed,
+    /// including a resting plug-in's last listing.
     pub(crate) fn param_base(&self, key: u64, id: u32) -> Option<f64> {
-        self.instances.get(&key)?.param_info.as_ref()?.iter().find(|p| p.id == id).map(|p| p.value)
+        let info = self
+            .instances
+            .get(&key)
+            .and_then(|instance| instance.param_info.as_deref())
+            .or_else(|| self.resting_listings.get(&key).map(|cached| &cached.param_info[..]))?;
+        info.iter().find(|p| p.id == id).map(|p| p.value)
     }
 
     /// How parameter `id` of the plug-in device `key` plays its lane, as its plug-in listed it,
@@ -1729,7 +1772,10 @@ impl Rack {
                     self.stop(key, control);
                 }
                 changed = true;
+                self.param_info_dirty = true;
+                self.steps_dirty = true;
             }
+            self.resting_listings.remove(&key);
         }
         changed |= self.follow_clips(project, audio, &devices);
         self.move_carries(&devices, &mut notices);
@@ -1752,6 +1798,8 @@ impl Rack {
                 continue;
             };
             changed = true;
+            self.param_info_dirty = true;
+            self.steps_dirty = true;
             let (spec, instrument, group, shown, parameter_identity, imported) = match &device.kind {
                 // A Faust device has no catalog entry: its source is the spec, and every instance
                 // of one source shares a host process.
@@ -1855,25 +1903,42 @@ impl Rack {
         self.send_placements();
         changed |= self.watch(&mut notices);
         // The parameters that take steps, from the lists the plug-ins gave as they started
-        // (#1205): the engine holds their lanes' values.
-        let steps = self.step_map();
-        let steps_changed = steps != self.steps_sent;
-        if steps_changed {
-            player.set_plugin_steps(steps.clone());
-            changed = true;
+        // (#1205): the engine holds their lanes' values. Only rebuild and compare the maps when
+        // an instance's listing or set changed.
+        let steps = self.steps_dirty.then(|| self.step_map());
+        let mut steps_sending = None;
+        if let Some(steps) = steps {
+            if steps != self.steps_sent {
+                player.set_plugin_steps(steps.clone());
+                changed = true;
+                steps_sending = Some(steps);
+            } else {
+                self.steps_dirty = false;
+            }
         }
-        let params = self.param_info_map();
-        let params_changed = params != self.param_info_sent;
-        if params_changed {
-            player.set_plugin_params(params.clone());
-            changed = true;
+        let params = self.param_info_dirty.then(|| self.param_info_map());
+        let mut params_sending = None;
+        if let Some(params) = params {
+            if params != self.param_info_sent {
+                player.set_plugin_params(params.clone());
+                changed = true;
+                params_sending = Some(params);
+            } else {
+                self.param_info_dirty = false;
+            }
         }
         if changed {
             player.set_plugin_info(self.slot_info());
             let result = player.update(project);
-            if let Err(e) =
-                self.settle_plugin_maps(result, steps_changed.then_some(steps), params_changed.then_some(params))
-            {
+            if result.is_ok() {
+                if steps_sending.is_some() {
+                    self.steps_dirty = false;
+                }
+                if params_sending.is_some() {
+                    self.param_info_dirty = false;
+                }
+            }
+            if let Err(e) = self.settle_plugin_maps(result, steps_sending, params_sending) {
                 notices.push(format!("plug-ins: {}", e.message));
             }
         }
@@ -2152,11 +2217,18 @@ impl Rack {
         let stopped: Vec<u64> =
             self.instances.iter().filter(|(_, i)| i.leaving && let_go(i) && here(i)).map(|(key, _)| *key).collect();
         for key in &stopped {
-            if let Some(control) = self.instances.remove(key).and_then(|i| i.control) {
-                // It starts again only once its state is back.
-                self.rebinding.insert(*key);
-                self.stop(*key, control);
+            if let Some(instance) = self.instances.remove(key) {
+                self.remember_listing(*key, &instance);
+                if let Some(control) = instance.control {
+                    // It starts again only once its state is back.
+                    self.rebinding.insert(*key);
+                    self.stop(*key, control);
+                }
             }
+        }
+        if !stopped.is_empty() {
+            self.param_info_dirty = true;
+            self.steps_dirty = true;
         }
         // What still leaves is not to be stopped as a device that is gone.
         devices.retain(|d| !self.resting.contains(&d.key) || self.instances.contains_key(&d.key));
@@ -2167,6 +2239,7 @@ impl Rack {
     /// whether what the graphs need to know changed (a latency).
     fn receive(&mut self, player: &mut Player, notices: &mut Vec<String>) -> bool {
         let mut changed = false;
+        let mut maps_changed = false;
         let mut reopen = Vec::new();
         while let Ok(started) = self.receiver.try_recv() {
             let Some(instance) = self.instances.get_mut(&started.key) else {
@@ -2183,7 +2256,7 @@ impl Rack {
             }
             let unmatched = unmatched_parameters(instance.imported.clone(), started.listed.as_deref());
             if let Some(list) = started.listed {
-                instance.list_done(Some(list), Instant::now());
+                maps_changed |= instance.list_done(Some(list), Instant::now());
             }
             let name = instance.plugin.as_ref().map_or_else(String::new, |p| p.0.clone());
             match started.result {
@@ -2238,6 +2311,10 @@ impl Rack {
                     self.ara_awaited.remove(&instance.spec);
                 }
             }
+        }
+        if maps_changed {
+            self.param_info_dirty = true;
+            self.steps_dirty = true;
         }
         self.send_waiting(player);
         for key in reopen {
@@ -2460,6 +2537,10 @@ impl Rack {
     pub fn forget_spec(&mut self, spec: &str) {
         let keys: Vec<u64> =
             self.instances.iter().filter(|(_, instance)| instance.spec == spec).map(|(key, _)| *key).collect();
+        if !keys.is_empty() {
+            self.param_info_dirty = true;
+            self.steps_dirty = true;
+        }
         for key in keys {
             if let Some(instance) = self.instances.remove(&key)
                 && let Some(control) = instance.control
@@ -2481,6 +2562,8 @@ impl Rack {
                 // It never started: start it again from scratch, as when the project opened.
                 PluginStatus::Failed(_) | PluginStatus::Crashed(_) => {
                     self.instances.remove(&key);
+                    self.param_info_dirty = true;
+                    self.steps_dirty = true;
                     Ok(())
                 }
                 PluginStatus::Loading => Err("the plug-in is still starting".into()),
@@ -2560,7 +2643,8 @@ impl Rack {
     }
 
     /// The parameters of the plug-in device `key` as its plug-in lists them now (it waits for
-    /// the host's answer), remembered so values set later can be kept in range.
+    /// the host's answer), remembered so values set later can be kept in range. A resting
+    /// frozen track's plug-in that is not running answers from its last kept listing.
     pub fn params(&mut self, key: u64) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
         // Out for its panel's listing: the list it gave last is as good, and nothing waits.
         if let Some(instance) = self.instances.get(&key)
@@ -2569,6 +2653,11 @@ impl Rack {
         {
             return Ok(list.to_vec());
         }
+        if !self.instances.contains_key(&key)
+            && let Some(cached) = self.resting_listings.get(&key)
+        {
+            return Ok(cached.listed.to_vec());
+        }
         let previous = self.instances.get(&key).and_then(|instance| instance.param_info.clone());
         let list = self.running(key)?.params().map_err(|e| CommandError::new(e.to_string()))?;
         if let Some(instance) = self.instances.get_mut(&key) {
@@ -2576,6 +2665,8 @@ impl Rack {
             instance.param_info = Some(merged_param_info(previous.as_deref(), &list));
             instance.steps = Some(steps(&list));
             instance.step_sizes = Some(step_sizes(&list));
+            self.param_info_dirty = true;
+            self.steps_dirty = true;
         }
         Ok(list)
     }
@@ -2639,8 +2730,14 @@ impl Rack {
     /// The range of parameter `id` of the plug-in device `key`: `None` when its parameters
     /// have not been listed, `Some(None)` when they have and it has no such parameter.
     pub fn param_range(&self, key: u64, id: u32) -> Option<Option<(f64, f64)>> {
-        let ranges = self.instances.get(&key)?.ranges.as_ref()?;
-        Some(ranges.iter().find(|(i, _, _)| *i == id).map(|&(_, min, max)| (min, max)))
+        if let Some(instance) = self.instances.get(&key) {
+            if let Some(ranges) = instance.ranges.as_ref() {
+                return Some(ranges.iter().find(|(i, _, _)| *i == id).map(|&(_, min, max)| (min, max)));
+            }
+            return None;
+        }
+        let cached = self.resting_listings.get(&key)?;
+        Some(cached.listed.iter().find(|p| p.id == id).map(|p| (p.min, p.max)))
     }
 
     /// Opens the editor of the plug-in device `key`; returns the size of its inside. Over an

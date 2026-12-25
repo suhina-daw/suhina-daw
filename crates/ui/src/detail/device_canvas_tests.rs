@@ -4862,3 +4862,304 @@ fn graph_handles_are_not_mappable_but_dials_are() {
     let dial = lfo.ui.as_ref().unwrap().controls.iter().find(|c| c.id == "depth").expect("depth dial");
     assert!(crate::detail::lfo_modulation::canvas_control_mappable(dial), "a numeric dial stays mappable");
 }
+
+/// A plain click on a mapped bordered number opens the mapping menu and still enters the
+/// DragValue's click-to-type editing, so a number typed over it sets the base.
+#[test]
+fn a_mapped_bordered_number_click_enters_typing_mode() {
+    let canvas = Arc::new(DeviceUi {
+        size: [140.0, 60.0],
+        controls: vec![CustomControl {
+            id: "rate".into(),
+            name: "Rate".into(),
+            tooltip: String::new(),
+            bounds: [10.0, 10.0, 120.0, 24.0],
+            widget: Some(Widget::Number {
+                decimals: 2,
+                format: suhina_device_sdk::ui::TextFormat::Frequency,
+                color: [255; 4],
+                center: false,
+                bordered: true,
+                prefix: String::new(),
+                suffix: String::new(),
+            }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("rate")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let spec = suhina_device_sdk::Parameter::new("rate", "Rate", (1.0, 20.0), 1.0);
+    let mut parameters = [GraphParameter::new(&spec, 1.0)];
+    parameters[0].modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 5.0,
+        delta: 4.0,
+        normalized_delta: 0.2,
+        clamped: 0,
+    });
+    let modulated = [crate::detail::detail_view::ModulatedParamBox {
+        param: "rate".into(),
+        monitor_index: None,
+        source: crate::detail::detail_view::DeviceAt::at(0),
+        source_name: "LFO".into(),
+        slot: 1,
+        bipolar: true,
+        min_bound: 1.0,
+        max_bound: 20.0,
+        effective: Some(5.0),
+        clamped: 0,
+    }];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: false,
+    };
+    let at = crate::detail::detail_view::DeviceAt::at(1);
+    let ctx = egui::Context::default();
+    let mut actions = Vec::new();
+    let mut frame = |events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 80.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(140.0, 60.0)),
+                    &canvas,
+                    &state,
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    &mut actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let center = Pos2::new(70.0, 22.0);
+    frame(vec![egui::Event::PointerMoved(center)]);
+    frame(vec![
+        egui::Event::PointerMoved(center),
+        egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
+    frame(vec![egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+    frame(Vec::new());
+    let focused = ctx.memory(|m| m.focused()).expect("the mapped DragValue keeps focus to type");
+    assert!(
+        egui::text_edit::TextEditState::load(&ctx, focused).is_some(),
+        "clicking the mapped number opens its editable text field"
+    );
+    frame(vec![egui::Event::Text("2.5".into())]);
+    let typed = actions
+        .iter()
+        .filter(|a| a.id == "device.setParam" && a.params["param"] == "rate")
+        .filter_map(|a| a.params["value"].as_f64())
+        .next_back();
+    assert_eq!(typed, Some(2.5), "typing sets the base: {actions:?}");
+}
+
+/// A plain click on a mapped custom control opens its mapping menu without keeping egui focus,
+/// editor keyboard ownership or kit value-key ownership, so ArrowUp cannot edit behind the menu.
+#[test]
+fn a_mapped_custom_control_plain_click_releases_focus_and_value_keys() {
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 80.0],
+        controls: vec![CustomControl {
+            id: "gain".into(),
+            name: "Gain".into(),
+            tooltip: String::new(),
+            bounds: [10.0, 10.0, 40.0, 40.0],
+            widget: Some(Widget::Knob { label: "Gain".into() }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("gain")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let mut parameter = parameter("gain", false);
+    parameter.value = 0.3;
+    parameter.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 0.8,
+        delta: 0.5,
+        normalized_delta: 0.5,
+        clamped: 0,
+    });
+    let parameters = [parameter];
+    let modulated = [crate::detail::detail_view::ModulatedParamBox {
+        param: "gain".into(),
+        monitor_index: None,
+        source: crate::detail::detail_view::DeviceAt::at(0),
+        source_name: "LFO".into(),
+        slot: 1,
+        bipolar: true,
+        min_bound: 0.0,
+        max_bound: 1.0,
+        effective: Some(0.8),
+        clamped: 0,
+    }];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: true,
+    };
+    let target = crate::detail::detail_view::DeviceAt::at(1);
+    let ctx = egui::Context::default();
+    crate::detail::detail_view::open_expanded(&ctx, TrackId(1), target.clone());
+    let mut actions = Vec::new();
+    let frame = |events: Vec<egui::Event>, actions: &mut Vec<Action>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(96.0, 96.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                collect_editor_keyboard(ui.ctx(), true);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, 80.0)),
+                    &canvas,
+                    &state,
+                    &parameters,
+                    TrackId(1),
+                    &target,
+                    actions,
+                );
+                collect_editor_keyboard(ui.ctx(), false);
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let center = Pos2::new(30.0, 30.0);
+    frame(vec![egui::Event::PointerMoved(center)], &mut actions);
+    frame(
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+        &mut actions,
+    );
+    frame(
+        vec![egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+        &mut actions,
+    );
+    frame(Vec::new(), &mut actions);
+    assert!(egui::Popup::is_any_open(&ctx), "the plain click opens the mapping menu");
+    assert!(ctx.memory(|m| m.focused()).is_none(), "the mapped click gives up egui focus");
+    assert!(!owns_keyboard(&ctx), "the expanded editor does not keep the keyboard after a mapped click");
+    assert!(!crate::kit::widgets::value_active(&ctx), "the mapped click releases value-key ownership");
+    actions.clear();
+    frame(
+        vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        &mut actions,
+    );
+    assert!(actions.iter().all(|a| a.id != "device.setParam"), "ArrowUp must not edit behind the menu: {actions:?}");
+}
+
+/// A mapped cycling-envelope drag starts from the stored base anchor and moves by pointer travel
+/// rather than snapping the base to the live effective point that was pressed.
+#[test]
+fn dragging_a_modulated_cycling_scope_edits_from_the_base_anchor() {
+    let mut tilt = GraphParameter::new(&suhina_device_sdk::Parameter::new("tilt", "Tilt", (0., 1.), 0.5), 0.5);
+    let mut hold = GraphParameter::new(&suhina_device_sdk::Parameter::new("hold", "Hold", (0., 1.), 0.2), 0.2);
+    tilt.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 0.9,
+        delta: 0.4,
+        normalized_delta: 0.4,
+        clamped: 0,
+    });
+    hold.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 0.7,
+        delta: 0.5,
+        normalized_delta: 0.5,
+        clamped: 0,
+    });
+    let bounds = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(140.0, 58.0));
+    let (press, pointer) = (Pos2::new(100.0, 30.0), Pos2::new(120.0, 40.0));
+    let (t, h) = cycling_values_anchored(&tilt, &hold, bounds, pointer, press, (0.5, 0.2));
+    let expected_tilt = 0.5 + 20.0 / 140.0;
+    let expected_hold = 0.2 - 10.0 / 58.0;
+    assert!((t - expected_tilt).abs() < 1e-6, "tilt anchored to base: {t} vs {expected_tilt}");
+    assert!((h - expected_hold).abs() < 1e-6, "hold anchored to base: {h} vs {expected_hold}");
+
+    let canvas = Arc::new(DeviceUi {
+        size: [160.0, 80.0],
+        controls: vec![CustomControl {
+            id: "cycling".into(),
+            name: "Cycling Envelope shape".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 160.0, 80.0],
+            widget: Some(Widget::CyclingScope { tilt: "tilt".into(), hold: "hold".into() }),
+            visible_when: None,
+            gesture: UiGesture::Position,
+            x: None,
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let parameters = [tilt, hold];
+    let actions = pointer_gesture(&canvas, &parameters, Pos2::new(80.0, 40.0), Some(Pos2::new(100.0, 50.0)));
+    let edited = |id: &str| {
+        actions
+            .iter()
+            .filter(|a| a.id == "device.setParam" && a.params["param"] == id)
+            .filter_map(|a| a.params["value"].as_f64())
+            .next_back()
+    };
+    let tilt_base = edited("tilt").expect("tilt edit");
+    let hold_base = edited("hold").expect("hold edit");
+    assert!((tilt_base - (0.5 + 20.0 / 160.0)).abs() < 1e-6, "tilt base anchor: {tilt_base}");
+    assert!((hold_base - (0.2 - 10.0 / 80.0)).abs() < 1e-6, "hold base anchor: {hold_base}");
+}

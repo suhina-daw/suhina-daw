@@ -94,6 +94,7 @@ impl Source {
         let settings = source.settings();
         source.lfo = Lfo::new(settings);
         source.visual_cycles = source.lfo.cycles();
+        source.visual_held = settings.hold.then(|| source.lfo.value());
         source.last_retrigger = source.values[PARAM_RETRIGGER] >= 0.5;
         source
     }

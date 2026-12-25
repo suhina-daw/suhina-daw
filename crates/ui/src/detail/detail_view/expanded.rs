@@ -252,10 +252,11 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 }
                 // Escape closes a menu open in the strip or anywhere else (a band's menu in another
                 // EQ of the chain, closed by this Escape before the strip is drawn), or cancels
-                // what is typed into one of its values, before it closes the strip.
-                let escape = (!ui.ctx().egui_wants_keyboard_input()
-                    || crate::detail::device_canvas::owns_keyboard(ui.ctx()))
-                    && !ui.ctx().text_edit_focused()
+                // what is typed into one of its values, before it closes the strip. A focused
+                // button or canvas control does not keep Escape from closing the panel; a modal
+                // dialog over the panel keeps it instead.
+                let escape = crate::detail::detail_view::configured(ui.ctx()).is_none()
+                    && !widgets::text_edit_owns_keyboard(ui.ctx())
                     && !popup_open(ui.ctx())
                     && !widgets::value_active(ui.ctx())
                     && ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -293,6 +294,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                         );
                     });
                     crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
+                    widgets::note_text_edit_focus(ui.ctx());
                     return;
                 }
                 // The canvas stretched to the strip on each axis.
@@ -307,6 +309,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                     actions,
                 );
                 crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
+                widgets::note_text_edit_focus(ui.ctx());
             });
     // A press on the panel, where nothing drawn over it (a menu) took it.
     let layer = shown.response.layer_id;

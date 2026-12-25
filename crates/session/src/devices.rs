@@ -3218,11 +3218,14 @@ fn set_plugin_param(
 /// hand"), as a change in the parameter list does (#1205): that is an undo step, and the engine
 /// follows at once. A value the lane itself sent, which some plug-ins report back, does not.
 pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
-    let mut pending = std::mem::take(&mut session.deferred_plugin_edits);
-    pending.extend(session.plugins.take_param_edits());
-    if pending.is_empty() {
+    let deferred_old = std::mem::take(&mut session.deferred_plugin_edits);
+    let fresh = session.plugins.take_param_edits();
+    if deferred_old.is_empty() && fresh.is_empty() {
         return false;
     }
+    let mut pending: Vec<(u64, u32, f64, bool)> = Vec::with_capacity(deferred_old.len() + fresh.len());
+    pending.extend(deferred_old.into_iter().map(|(key, id, value)| (key, id, value, true)));
+    pending.extend(fresh.into_iter().map(|(key, id, value)| (key, id, value, false)));
     let at = session.player().map(|p| {
         let monitor = p.monitor();
         (monitor.running(), monitor.beat())
@@ -3230,7 +3233,7 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     // How each parameter plays its lane: a switch or a list of choices holds each value, and so
     // do the echoes of it; a knob listed with steps echoes the step the plug-in rounded to.
     let stepped: Vec<(u64, u32, Echo)> =
-        pending.iter().filter_map(|(key, id, _)| Some((*key, *id, session.plugins.echo(*key, *id)?))).collect();
+        pending.iter().filter_map(|(key, id, _, _)| Some((*key, *id, session.plugins.echo(*key, *id)?))).collect();
     // The same host feedback loop can echo an LFO's effective value. Ignore reports that match
     // the monitor's live effective value for a mapped parameter, so a mapped knob's base value is
     // not overwritten by the modulation the engine itself sent while the user drags it. A report
@@ -3242,16 +3245,21 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
         let monitor = session.player().map(|p| p.meter_monitor());
         let mut ready = Vec::with_capacity(pending.len());
         let mut deferred: Vec<(u64, u32, f64)> = Vec::new();
-        for edit @ (key, id, value) in pending {
+        for (key, id, value, was_deferred) in pending {
             let status = match monitor {
-                Some(monitor) => {
-                    plugin_modulation_echo(project, &devices, monitor, key, id, value, echo_of(&stepped, key, id))
-                }
+                Some(monitor) => plugin_modulation_echo(
+                    project,
+                    &devices,
+                    monitor,
+                    (key, id, value),
+                    echo_of(&stepped, key, id),
+                    was_deferred,
+                ),
                 None => Some(false),
             };
             match status {
                 Some(true) => {}
-                Some(false) => ready.push(edit),
+                Some(false) => ready.push((key, id, value)),
                 None => {
                     if let Some(existing) = deferred.iter_mut().find(|(k, i, _)| *k == key && *i == id) {
                         existing.2 = value;
@@ -3259,7 +3267,7 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
                         if deferred.len() >= MAX_DEFERRED_PLUGIN_EDITS {
                             deferred.remove(0);
                         }
-                        deferred.push(edit);
+                        deferred.push((key, id, value));
                     }
                 }
             }
@@ -3281,14 +3289,52 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     if changed || off {
         session.history.changes = session.history.changes.wrapping_add(1);
     }
+    // A mapped hosted parameter's base lives in the running slot as well as the project: an
+    // editor move must reach the slot's base even when no lane went off and no graph is rebuilt.
+    let mapped_edits = mapped_plugin_base_edits(&session.project, &edits);
+    let mut mapped_sent = mapped_edits.is_empty();
+    if !mapped_edits.is_empty()
+        && let Some(player) = session.sync.player.as_mut()
+    {
+        mapped_sent = mapped_edits.iter().all(|&edit| player.set_device_param(edit).is_ok());
+    }
     if off {
         if let Some(before) = before {
             session.push_undo(before);
         }
         // The lane is off in the project; the engine stops playing it now, not at the next edit.
         let _ = session.update_player(None);
+    } else if !mapped_sent {
+        // The message did not fit the engine's queue: a new graph from the updated project
+        // carries the same base.
+        let _ = session.update_player(None);
     }
     changed || off
+}
+
+/// Parameter messages carrying the new base of each edited parameter that is LFO-mapped on a
+/// hosted plug-in, so a running `SlotParams` does not keep the old base beside the new project
+/// value. Parameters on built-ins or unmapped plug-in parameters already go through their own
+/// edit paths or graphs; mapping targets are top-level devices on a track.
+fn mapped_plugin_base_edits(project: &Project, edits: &[(u64, u32, f64)]) -> Vec<ParamEdit> {
+    let devices = suhina_engine::plugin_devices(project);
+    let mut messages = Vec::new();
+    for &(key, id, value) in edits {
+        let Some(found) = devices.iter().find(|d| d.key == key) else { continue };
+        let Some(track) = found.track else { continue };
+        let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { continue };
+        let Some(device) = device_at(&channel.devices, &found.path) else { continue };
+        if !project.modulations.iter().any(|m| m.target == device.id && param_id(&m.param) == Some(id)) {
+            continue;
+        }
+        let Ok(param) = usize::try_from(id) else { continue };
+        if let Some(edit) =
+            LiveDevice::of(&channel.devices, &found.path).and_then(|live| live.edit(track, param, value))
+        {
+            messages.push(edit);
+        }
+    }
+    messages
 }
 
 /// Most parameters moved in plug-ins' editors kept for the window between two frames.
@@ -3401,10 +3447,9 @@ fn plugin_modulation_echo(
     project: &Project,
     devices: &[suhina_engine::PluginDevice],
     monitor: &suhina_engine::MeterMonitor,
-    key: u64,
-    id: u32,
-    value: f64,
+    (key, id, value): (u64, u32, f64),
     echo: Option<Echo>,
+    was_deferred: bool,
 ) -> Option<bool> {
     let Some(found) = devices.iter().find(|d| d.key == key) else { return Some(false) };
     let Some(track) = found.track else { return Some(false) };
@@ -3418,7 +3463,11 @@ fn plugin_modulation_echo(
     let Ok(param) = usize::try_from(id) else { return Some(false) };
     match monitor.modulation_feedback_state(track, device.id, param) {
         suhina_engine::ModulationFeedback::Value { value: effective, .. } => {
-            Some(plugin_value_is_modulation_echo(project, devices, key, id, value, Some(effective), echo))
+            if !was_deferred {
+                return Some(plugin_value_is_modulation_echo(project, devices, key, id, value, Some(effective), echo));
+            }
+            let (values, count) = monitor.modulation_recent_values(track, device.id, param)?;
+            Some(plugin_value_is_modulation_echo_any(project, devices, key, id, value, &values[..count], echo))
         }
         suhina_engine::ModulationFeedback::Absent => Some(false),
         suhina_engine::ModulationFeedback::Busy => None,
@@ -3428,6 +3477,20 @@ fn plugin_modulation_echo(
 /// Whether `value` reported for plug-in parameter `id` of `key` matches the live modulated
 /// `effective` feedback (`monitor` already mapped to the parameter's own unit) within the
 /// parameter's rounding step.
+fn plugin_value_is_modulation_echo_any(
+    project: &Project,
+    devices: &[suhina_engine::PluginDevice],
+    key: u64,
+    id: u32,
+    value: f64,
+    effectives: &[f32],
+    echo: Option<Echo>,
+) -> bool {
+    effectives
+        .iter()
+        .any(|&effective| plugin_value_is_modulation_echo(project, devices, key, id, value, Some(effective), echo))
+}
+
 fn plugin_value_is_modulation_echo(
     project: &Project,
     devices: &[suhina_engine::PluginDevice],
@@ -3454,9 +3517,8 @@ fn plugin_value_is_modulation_echo(
     let scale = effective.abs().max(value.abs());
     let numeric = 1e-6f64.max(scale * f64::from(f32::EPSILON) * 4.0);
     // A host that rounds a stepped value to its nearest step differs from the effective value
-    // by at most half a step; a full step is the adjacent value a user can move to by hand.
-    // Keep the stepped tolerance below a whole step even for large values or tiny steps.
-    let tolerance = if step > 0.0 { (step * 0.5 + numeric).min(step * 0.75) } else { numeric.max(scale * 1e-4) + 1e-9 };
+    // by at most half a step; a larger tolerance can swallow the adjacent manual value.
+    let tolerance = if step > 0.0 { step * 0.5 } else { numeric.max(scale * 1e-4) + 1e-9 };
     (effective - value).abs() <= tolerance
 }
 
