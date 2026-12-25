@@ -70,6 +70,11 @@ fn dragging_the_frame_scrolls_the_device_chain_and_a_click_goes_to_a_device() {
     harness.get_by_label("Device chain overview").click();
     harness.run_steps(10);
     let picture = harness.get_by_label("Device chain overview").rect();
+    // The devices themselves, made small, and nothing left where they were drawn for it.
+    let seen = |shape: &egui::epaint::ClippedShape| shape.shape.visual_bounding_rect().intersect(shape.clip_rect);
+    let inside = harness.output().shapes.iter().map(seen).filter(|at| at.is_positive() && picture.contains_rect(*at));
+    assert!(inside.count() > 100, "the panels' knobs, curves and words");
+    assert!(harness.output().shapes.iter().all(|shape| !(seen(shape).is_positive() && seen(shape).top() < -1000.0)));
     let at = |part: f32| egui::pos2(picture.left() + picture.width() * part, picture.center().y);
     drag(&mut harness, at(0.05), at(0.9));
     let far = chain_scroll(&harness, track);

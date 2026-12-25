@@ -7,21 +7,23 @@
 
 use super::*;
 use crate::detail::audio_editor;
-use crate::detail::detail_view::{ChainPanel, ChainShown, DeviceAt, Showing};
-use crate::kit::element::{BAR_ITEM, BUTTON, Checked, DEVICE_ROW, Entered};
+use crate::detail::detail_view::{ChainPicture, ChainShown, Showing};
+use crate::kit::element::{BAR_ITEM, BUTTON, Checked, Entered};
 use crate::kit::native_css::row::Item;
 use crate::kit::waveform;
 
 /// How wide the parts are, in points.
 const ARROW: f32 = 18.0;
 const CLIP: f32 = 150.0;
-const CHAIN: f32 = 130.0;
+const CHAIN: f32 = 190.0;
 const NAME: f32 = 84.0;
 const MIXER: f32 = 24.0;
 const OPTIONS: f32 = 14.0;
 const GAP: f32 = 4.0;
 /// The bar shows the pictures from this width up: the messages need the rest.
-const PICTURES_AT: f32 = 860.0;
+const PICTURES_AT: f32 = 920.0;
+/// The devices are drawn again at most this often, in seconds.
+const REDRAW: f64 = 0.25;
 
 /// What the clip's picture is drawn from, kept until the project or the clip changes.
 struct ClipPicture {
@@ -36,10 +38,25 @@ enum Kind {
     Audio(Box<audio_editor::AudioClip>),
 }
 
+/// What the picture of the devices is of: the project and its state, the track, and the look of the
+/// sheets ([`crate::kit::native_css::look`]).
+type ChainOf = (Option<ProjectId>, u64, TrackId, u64);
+
+/// The picture of a track's devices, drawn anew when any of what it is `of` changes.
+struct DevicesPicture {
+    of: ChainOf,
+    at: f64,
+    /// `None` for a track without devices.
+    chain: Option<ChainPicture>,
+    /// Its shapes where the bar paints them, and the box they were put in.
+    placed: Option<(Rect, Vec<egui::epaint::ClippedShape>)>,
+}
+
 /// What the status bar's pictures keep between frames.
 #[derive(Default)]
 pub(super) struct Overviews {
     clip: Option<ClipPicture>,
+    devices: Option<DevicesPicture>,
     /// How far from its left edge the frame in a picture was taken, as a part of the picture.
     grab: f32,
 }
@@ -215,6 +232,38 @@ impl App {
         })
     }
 
+    /// Draws the devices of the track on show for their picture, out of sight, when the project, the
+    /// track or the theme changed: not while a button is held, as a drag changes the project every
+    /// frame. Called with the window's own box open, outside the bar, whose box would cut it.
+    pub(super) fn draw_chain_picture(&mut self, ui: &mut Ui) {
+        if !self.status_bar_rect.is_some_and(|bar| bar.width() >= PICTURES_AT) {
+            return;
+        }
+        let Some(track) = self.overview_track() else { return };
+        let of = (self.projects.active(), self.revision, track, crate::kit::native_css::look());
+        let now = ui.input(|i| i.time);
+        if let Some(devices) = &self.overviews.devices {
+            if devices.of == of {
+                return;
+            }
+            // Another track or look shows at once; an edit waits.
+            if (devices.of.0, devices.of.2, devices.of.3) == (of.0, of.2, of.3) {
+                if ui.input(|i| i.pointer.any_down()) {
+                    return;
+                }
+                if now - devices.at < REDRAW {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(REDRAW));
+                    return;
+                }
+            }
+        }
+        let nam = self.nam_lists();
+        let Some(session) = self.session() else { return };
+        let chain = detail_view::chain_picture(ui, session.project(), track, nam);
+        self.overviews.devices = Some(DevicesPicture { of, at: now, chain, placed: None });
+        ui.ctx().request_repaint();
+    }
+
     fn chain_overview(&mut self, ui: &Ui, painter: &egui::Painter, rect: Rect, ink: egui::Color32) {
         let (arrow, rest) = rect.split_left_right_at_x(rect.left() + ARROW - GAP / 2.0);
         self.overview_arrow(ui, painter, arrow, Showing::Devices);
@@ -229,83 +278,93 @@ impl App {
         let font = theme::ui_font(theme::TEXT_SMALL);
         let name = name.shrink2(Vec2::new(GAP, 0.0));
         widgets::text_in(painter, name, Align2::LEFT_CENTER, &words, font, ink);
-        // The chain as it is drawn in the detail area, else its devices all as wide.
-        let pass = ui.ctx().cumulative_pass_nr();
-        let drawn = ui
-            .data(|d| d.get_temp::<ChainShown>(detail_view::chain_shown_id()))
-            .filter(|chain| Some(chain.track) == track && pass.saturating_sub(chain.pass) <= 1);
-        let on_show = drawn.is_some();
-        let chain = drawn.or_else(|| {
-            let track = track?;
-            let devices = &session?.project().channel_of_track(track)?.devices;
-            let devices = devices.iter().enumerate().filter(|(_, device)| !device.clip_host);
-            let panels: Vec<ChainPanel> = devices
-                .enumerate()
-                .map(|(place, (index, device))| ChainPanel {
-                    at: DeviceAt::at(index),
-                    name: device.name.clone(),
-                    on: device.enabled,
-                    left: place as f32,
-                    width: 0.92,
-                })
-                .collect();
-            // Few devices keep a device's look instead of filling the picture.
-            let total = panels.len().max(4) as f32;
-            Some(ChainShown { pass, track, offset: 0.0, view: total, total, panels })
-        });
         let response = ui.interact(picture, Id::unique("chain-overview"), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Device chain overview"));
         let well = picture_box(painter, picture);
-        let Some(chain) = chain else { return };
-        let inside = picture.shrink(2.0);
-        let painter = painter.with_clip_rect(inside.intersect(painter.clip_rect()));
-        // A chain narrower than the area leaves the same room at its end.
-        let total = chain.total.max(chain.view).max(1.0);
-        let row = DEVICE_ROW.look();
-        let place = |panel: &ChainPanel| {
-            let x = |at: f32| inside.left() + inside.width() * at / total;
-            let right = (x(panel.left + panel.width) - 1.0).max(x(panel.left) + 1.0);
-            Rect::from_x_y_ranges(x(panel.left)..=right, inside.y_range())
+        // The part in view, while the detail area draws this chain side by side.
+        let pass = ui.ctx().cumulative_pass_nr();
+        let on_show = ui
+            .data(|d| d.get_temp::<ChainShown>(detail_view::chain_shown_id()))
+            .filter(|chain| Some(chain.track) == track && pass.saturating_sub(chain.pass) <= 1);
+        let devices = self.overviews.devices.as_mut().filter(|devices| Some(devices.of.2) == track);
+        let drawn = devices.and_then(|devices| Some((devices.of.2, devices.chain.as_ref()?, &mut devices.placed)));
+        let Some((track, chain, placed)) = drawn else {
+            // No devices to go to: the area says so.
+            if response.clicked() {
+                self.overview_shows(Showing::Devices, false);
+            }
+            return;
         };
-        let pointer = response.hover_pos();
-        let hovered = pointer.and_then(|at| chain.panels.iter().find(|panel| place(panel).x_range().contains(at.x)));
-        for panel in &chain.panels {
-            let rect = place(panel);
-            let lit = hovered.is_some_and(|over| over.at == panel.at);
-            let strength = if panel.on { 0.45 } else { 0.15 } + if lit { 0.2 } else { 0.0 };
-            painter.rect_filled(rect, 1.0, motion::mix(well, row.color(), strength));
-            // Its title bar, so it reads as a device's panel.
-            let title = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0));
-            painter.rect_filled(title, 0.0, motion::mix(well, row.color(), (strength + 0.3).min(1.0)));
+        let room = picture.shrink(2.0);
+        let scale = (room.width() / chain.size.x.max(1.0)).min(room.height() / chain.size.y.max(1.0));
+        let inside = Align2::LEFT_CENTER.align_size_within_rect(chain.size * scale, room);
+        if placed.as_ref().is_none_or(|(at, _)| *at != inside) {
+            let place = egui::emath::TSTransform::new(inside.min.to_vec2(), scale);
+            let shapes = chain.shapes.iter().cloned().map(|mut entry| {
+                entry.transform(place);
+                // A line made as thin as the scale has it would hardly be seen.
+                match &mut entry.shape {
+                    egui::Shape::LineSegment { stroke, .. } if stroke.width > 0.0 => {
+                        stroke.width = stroke.width.max(0.5);
+                    }
+                    egui::Shape::Path(path) if path.stroke.width > 0.0 => {
+                        path.stroke.width = path.stroke.width.max(0.5);
+                    }
+                    _ => {}
+                }
+                entry
+            });
+            *placed = Some((inside, shapes.collect()));
         }
-        let part = (on_show && chain.total > chain.view)
-            .then_some((chain.offset / total, (chain.offset + chain.view) / total));
+        let painter = painter.with_clip_rect(inside.intersect(painter.clip_rect()));
+        for entry in placed.iter().flat_map(|(_, shapes)| shapes) {
+            painter.with_clip_rect(entry.clip_rect.intersect(painter.clip_rect())).add(entry.shape.clone());
+        }
+        let hovered = response.hover_pos().and_then(|at| {
+            let x = (at.x - inside.left()) / scale;
+            chain.panels.iter().find(|panel| (panel.left..=panel.left + panel.width).contains(&x))
+        });
+        if let Some(panel) = hovered {
+            let x = |at: f32| inside.left() + at * scale;
+            let rect = Rect::from_x_y_ranges(x(panel.left)..=x(panel.left + panel.width), inside.y_range());
+            painter.rect_filled(rect, 1.0, theme::text_on(well).gamma_multiply(0.15));
+        }
+        let part = on_show.as_ref().filter(|chain| chain.total > chain.view).map(|chain| {
+            let total = chain.total.max(1.0);
+            (chain.offset / total, (chain.offset + chain.view) / total)
+        });
         let clicked = response.clicked().then(|| hovered.map(|panel| panel.at.clone()));
         let hint = hovered.map(|panel| panel.name.clone());
+        let names: Vec<_> = if response.secondary_clicked() || response.context_menu_opened() {
+            chain.panels.iter().map(|panel| (panel.at.clone(), panel.name.clone())).collect()
+        } else {
+            Vec::new()
+        };
         if let Some(from) = frame_moved(&response, inside, part, &mut self.overviews.grab) {
-            ui.data_mut(|d| d.insert_temp(detail_view::chain_scroll_id(chain.track), from * total));
+            let total = on_show.map_or(0.0, |chain| chain.total);
+            ui.data_mut(|d| d.insert_temp(detail_view::chain_scroll_id(track), from * total));
             self.detail_redraw = true;
         }
         paint_frame(&painter, inside, part, theme::text_on(well));
         if let Some(at) = clicked {
             self.overview_shows(Showing::Devices, false);
             if let Some(at) = at {
-                self.pick_device(chain.track, at, false, false);
+                self.pick_device(track, at, false, false);
             }
         }
         // Every device by name, to go to one.
         let mut picked = None;
         response.context_menu(|ui| {
-            for panel in &chain.panels {
-                if crate::kit::menu::entry(ui, &panel.name, None, true).clicked() {
-                    picked = Some(panel.at.clone());
+            for (at, name) in &names {
+                if crate::kit::menu::entry(ui, name, None, true).clicked() {
+                    picked = Some(at.clone());
                     ui.close();
                 }
             }
         });
         if let Some(at) = picked {
             self.overview_shows(Showing::Devices, false);
-            self.pick_device(chain.track, at, false, false);
+            self.pick_device(track, at, false, false);
         }
         if let Some(name) = hint {
             response.on_hover_text(name);

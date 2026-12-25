@@ -10,9 +10,9 @@ covers:
 
 # The status bar
 
-Own design. A 24 px bar along the window's bottom. From the left: the last message, how many tracks
+Own design. A 28 px bar along the window's bottom. From the left: the last message, how many tracks
 and scenes there are and when the project was backed up, then the parts below. In a window narrower
-than 860 px the two pictures are left out, so the messages keep their room.
+than 920 px the two pictures are left out, so the messages keep their room.
 
 ## The clip and its picture
 
@@ -27,10 +27,13 @@ than 860 px the two pictures are left out, so the messages keep their room.
 ## The devices and their picture
 
 - An arrow button does the same for the selected track's devices, whose track is named beside it.
-- The picture is the track's device chain: a box a device, as wide as its panel, paler while the
-  device is off. The pointer over a box names it.
-- A click on a box shows the devices, picks that one and brings it into view. A right-click lists
-  every device by name.
+- The picture is the track's device chain as the detail area draws it, made small: every panel with
+  its knobs, curves and displays in the theme's own look, the whole chain in the picture however
+  long it is. It is there with the detail area closed too. It is drawn again when the project, the
+  track or the theme changes, once the button of a drag is let go, and at most four times a second;
+  meters and other displays of what plays stand still in it.
+- The pointer over a device lights and names it. A click on it shows the devices, picks that one and
+  brings it into view. A right-click lists every device by name.
 - While the devices are on show and wider than the area, a frame marks the part in view, and a drag
   of it scrolls the chain. With the devices stacked in a column there is no frame.
 

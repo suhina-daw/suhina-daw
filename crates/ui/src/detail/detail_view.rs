@@ -226,7 +226,6 @@ fn chain_panels(
 pub(crate) struct ChainPanel {
     pub at: DeviceAt,
     pub name: String,
-    pub on: bool,
     pub left: f32,
     pub width: f32,
 }
@@ -242,6 +241,100 @@ pub(crate) struct ChainShown {
     pub view: f32,
     pub total: f32,
     pub panels: Vec<ChainPanel>,
+}
+
+/// A track's devices as the detail area draws them, to be painted small in the status bar.
+pub(crate) struct ChainPicture {
+    pub panels: Vec<ChainPanel>,
+    /// How large what `shapes` paint is, from its top left corner at 0, 0.
+    pub size: Vec2,
+    pub shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+/// Draws `track`'s devices out of sight and takes what was painted. They are drawn by the same
+/// code as the detail area's, as a track with an id of its own, so nothing of theirs meets the
+/// panels on show; what they do reaches nothing. `None` for a track without devices.
+pub(crate) fn chain_picture(
+    ui: &mut Ui,
+    project: &suhina_engine::model::Project,
+    track: TrackId,
+    nam: crate::detail::device_widgets::Lists,
+) -> Option<ChainPicture> {
+    /// Far above the window: nothing there is seen or takes the pointer.
+    const AWAY: f32 = -20_000.0;
+    /// Room for the longest chain.
+    const WIDE: f32 = 40_000.0;
+    let mut chain = model::chain(project, track, &mut |_, _| None, nam, None);
+    if chain.devices.is_empty() {
+        return None;
+    }
+    chain.track = TrackId(track.0 ^ 0x4000_0000);
+    let ctx = ui.ctx().clone();
+    // What the panels on show told the window stays theirs.
+    let heights = [shown_device_extra_id(), shown_panel_height_id()];
+    let kept = heights.map(|id| ctx.data(|d| d.get_temp::<f32>(id)));
+    let on_show = ctx.data(|d| d.get_temp::<ChainShown>(chain_shown_id()));
+    let layer = ui.layer_id();
+    let painted = |ctx: &egui::Context| ctx.graphics(|g| g.get(layer).map_or(0, |list| list.all_entries().len()));
+    let first = painted(&ctx);
+    let area = Rect::from_min_size(
+        Pos2::new(0.0, AWAY),
+        Vec2::new(WIDE, device_row_height() + vertical(crate::kit::element::DEVICE.enter().insets())),
+    );
+    {
+        let mut away = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        away.set_clip_rect(area);
+        let el = crate::kit::element::DETAIL.enter();
+        let mut styled = el.ui(&mut away);
+        let painter = styled.painter_at(area);
+        chain_panels_in(&mut styled, &painter, area, &chain, &[], &mut Vec::new(), &mut Vec::new(), false, true);
+    }
+    let end = painted(&ctx);
+    let drawn = ctx.data(|d| d.get_temp::<ChainShown>(chain_shown_id()));
+    ctx.data_mut(|d| {
+        for (id, value) in heights.into_iter().zip(kept) {
+            match value {
+                Some(value) => {
+                    d.insert_temp(id, value);
+                }
+                None => d.remove::<f32>(id),
+            }
+        }
+        match on_show {
+            Some(shown) => {
+                d.insert_temp(chain_shown_id(), shown);
+            }
+            None => d.remove::<ChainShown>(chain_shown_id()),
+        }
+    });
+    let drawn = drawn?;
+    let size = Vec2::new(drawn.total, area.height());
+    let whole = Rect::from_min_size(area.min, size);
+    let home = egui::emath::TSTransform::from_translation(-area.min.to_vec2());
+    let shapes = ctx.graphics_mut(|g| {
+        let list = g.entry(layer);
+        let shapes: Vec<_> = list
+            .all_entries()
+            .skip(first)
+            .filter(|entry| entry.clip_rect.intersect(entry.shape.visual_bounding_rect()).intersects(whole))
+            .cloned()
+            .collect();
+        for index in first..end {
+            list.reset_shape(egui::layers::ShapeIdx(index));
+        }
+        shapes
+    });
+    let shapes = shapes
+        .into_iter()
+        // A callback paints where the window says, not where a transform does.
+        .filter(|entry| !matches!(entry.shape, egui::Shape::Callback(_)))
+        .map(|mut entry| {
+            entry.clip_rect = entry.clip_rect.intersect(whole);
+            entry.transform(home);
+            entry
+        })
+        .collect();
+    Some(ChainPicture { panels: drawn.panels, size, shapes })
 }
 
 /// Where the chain on show ([`ChainShown`]) is kept for the status bar.
@@ -416,13 +509,7 @@ fn chain_panels_in(
         let mut left = 0.0;
         let panels = entries.iter().zip(&boxes).map(|(device, (width, ..))| {
             left += width + 1.0;
-            ChainPanel {
-                at: device.at.clone(),
-                name: device.name.clone(),
-                on: device.enabled,
-                left: left - width - 1.0,
-                width: *width,
-            }
+            ChainPanel { at: device.at.clone(), name: device.name.clone(), left: left - width - 1.0, width: *width }
         });
         let shown = ChainShown {
             pass: ui.ctx().cumulative_pass_nr(),

@@ -106,7 +106,7 @@ From top to bottom:
 5. **Info view** in the bottom left corner: help text for whatever is under the pointer.
 6. **Status bar:** messages, the selected track's name and a mini overview.
 
-Suhina keeps one 24 px [status bar](status-bar.md) and has no separate info view; where
+Suhina keeps one 28 px [status bar](status-bar.md) and has no separate info view; where
 this list and `docs/design/components.md` differ, components.md describes Suhina.
 
 ## Launcher view

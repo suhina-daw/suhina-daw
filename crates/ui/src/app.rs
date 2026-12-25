@@ -4589,6 +4589,7 @@ impl App {
                     main
                 }
             };
+            self.draw_chain_picture(ui);
             self.frame_trace.mark("detail");
             // What a drop over the views lands on: the view and the detail area under it.
             // The room beside the browser only, as a detail area across the full width also lies
