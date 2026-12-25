@@ -65,6 +65,8 @@ impl Flush {
     /// Restores a mode returned by [`Flush::save`], writing a register only when it differs.
     #[inline]
     pub fn restore(mode: ThreadMode) {
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let _ = mode;
         #[cfg(target_arch = "x86_64")]
         {
             if x86::read() != mode.csr {
