@@ -39,6 +39,7 @@ mod launch_settings;
 mod launcher;
 mod launcher_order;
 mod library;
+mod macros;
 mod main_channel;
 mod meters;
 mod metronome_sounds;

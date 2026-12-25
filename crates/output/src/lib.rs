@@ -1547,15 +1547,12 @@ impl LiveOutput for Live {
 /// plug-in parameter and step maps onto them.
 fn close_previous(player: Player) -> Option<(u32, Plugins)> {
     let (controller, keep) = player.into_parts();
-    let steps = controller.plugin_steps().clone();
-    let param_info = controller.plugin_params().clone();
     let mut back = keep.and_then(|owner| owner.close());
-    // The renderer's own copy is from its build; the controller heard the plug-ins' latest
-    // listings and steps since then. Carry those into the replacement renderer.
-    if let Some((_, plugins)) = back.as_mut() {
-        plugins.set_param_maps(steps, param_info);
+    // The closed renderer knows what it was built with, its controller what came since: the
+    // lanes held back, the parameter shapes and the stepped parameters (#1810).
+    if let Some((_, plugins)) = &mut back {
+        controller.carry_over(plugins);
     }
-    drop(controller);
     back
 }
 

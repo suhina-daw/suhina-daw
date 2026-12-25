@@ -569,3 +569,35 @@ fn a_cell_takes_no_room_and_grays_its_control() {
     assert_eq!(after, 0.0);
     assert!(!enabled);
 }
+
+#[test]
+fn a_value_control_disabled_while_it_holds_the_keys_lets_them_go() {
+    let ctx = egui::Context::default();
+    let id = Id::unique("mapped-knob");
+    let input = || egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let frame = |enabled: bool| {
+        let mut keys = (0, false, None);
+        let mut output = ctx.run_ui(input(), |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(24.0));
+                let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+                keys = value_keys(ui, &response);
+            });
+        });
+        output.textures_delta.clear();
+        keys
+    };
+    hold_value_keys(&ctx, id, false);
+    assert_eq!(frame(true).0, 1, "an enabled control steps with the arrow");
+    assert_eq!(frame(false), (0, false, None), "a disabled one takes no keys");
+    assert!(!holds_value_keys(&ctx, id), "and lets them go");
+}

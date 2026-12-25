@@ -42,9 +42,9 @@ jobs:
   # Changes that touch only documentation, scripts/, .github/ or deny.toml skip the build jobs
   # entirely: no Rust build or test reads these files, and the docs job below, which always runs,
   # tests the scripts. The deny job runs for code, deny.toml and deny.yml alike, so a licence
-  # exception alone runs the licence check and not the builds. A change to this file still runs
-  # every job. main requires only the `ci` job at the end, which passes when the others passed or
-  # were skipped.
+  # exception alone runs the licence check and not the builds. A change to this file or to the
+  # action that installs Rust (.github/actions/rust) still runs every job. main requires only the
+  # `ci` job at the end, which passes when the others passed or were skipped.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -78,7 +78,7 @@ jobs:
           changed=$(git diff --no-renames --name-only "$BASE" HEAD)
           code=$(printf '%s\n' "$changed" \
             | grep -Ev '^docs/|\.md$|^LICENSE$|^NOTICE$|^scripts/|^\.github/|^deny\.toml$' || true)
-          if printf '%s\n' "$changed" | grep -qx '\.github/workflows/ci\.yml'; then
+          if printf '%s\n' "$changed" | grep -Eqx '\.github/workflows/ci\.yml|\.github/actions/rust/action\.yml'; then
             code=true
           fi
           if [ -n "$code" ]; then echo "code=true"; else echo "code=false"; fi >> "$GITHUB_OUTPUT"
@@ -90,8 +90,10 @@ jobs:
           fi >> "$GITHUB_OUTPUT"
           # The shipped pack's data audits (.config/nextest.toml › ci-pr) read the pack, the
           # presets and the two NAM devices with what they are built from; a pull request runs them
-          # only when one of these changes. The merge queue and main always run them.
-          if printf '%s\n' "$changed" | grep -Eq '^(packs/|presets/|devices/nam-amp-modeler/|devices/nam-cab-loader/|crates/(dsp|device-api|fs|device-registry)/|third_party/nam-rs/|Cargo\.(toml|lock)$|\.config/nextest\.toml$|\.github/workflows/ci\.yml$)'; then
+          # only when one of these changes. The merge queue and main always run them. A new Rust
+          # (rust-toolchain.toml) runs them too, as a new dependency does: all of it is compiled
+          # anew.
+          if printf '%s\n' "$changed" | grep -Eq '^(packs/|presets/|devices/nam-amp-modeler/|devices/nam-cab-loader/|crates/(dsp|device-api|fs|device-registry)/|third_party/nam-rs/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.config/nextest\.toml$|\.github/workflows/ci\.yml$)'; then
             echo "pack=true"
           else
             echo "pack=false"
@@ -206,9 +208,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          components: rustfmt
+      - uses: ./.github/actions/rust
       - run: cargo fmt --all --check
 
   # clippy, the documentation and the vendored code's own tests; the workspace's tests run in the
@@ -227,9 +227,7 @@ jobs:
       - name: Install ALSA headers (cpal)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          components: clippy
+      - uses: ./.github/actions/rust
       # Only main saves; pull requests and the merge queue restore main's cache. The repository's
       # caches share 10 GB, and a save from every pull request push (about 0.8 GB per system)
       # evicted main's, so about half the runs compiled every dependency again (7 to 8 minutes
@@ -307,7 +305,7 @@ jobs:
       - name: Install ALSA headers (cpal) and an X server for plug-in editors (Xvfb)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev xvfb
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
       # The partitions build the same thing, so they share one cache, which the first saves on
       # main (the other two would only race it to the same key).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -489,9 +487,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          components: clippy
+      - uses: ./.github/actions/rust
       # Only main saves, as in the jobs above.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -549,7 +545,7 @@ jobs:
       - name: Install ALSA headers (cpal)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false

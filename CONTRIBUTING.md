@@ -88,15 +88,22 @@ update that changes an API needs the code changed in the same pull request. One 
 fixed there goes in the `cargo-major` group's `exclude-patterns` in `.github/dependabot.yml`, so it
 comes in a pull request of its own and the rest of the group can merge.
 
-**GitHub Actions are pinned to a commit.** Every `uses:` line in `.github/workflows/` names the
-action's full commit SHA, with the version it is in a comment beside it
+**GitHub Actions are pinned to a commit.** Every `uses:` line in `.github/workflows/` and
+`.github/actions/` names the action's full commit SHA, with the version it is in a comment beside it
 (`actions/checkout@3d3c42e5… # v7.0.1`), never a tag or a branch: a tag such as `v7` or a branch
 such as `stable` can be moved to other code by whoever gets into the action's repository, and
 that code then runs with the job's secrets, or builds the nightly. Dependabot updates the SHA
 and the comment together. A new action is added the same way: the SHA of the release's commit
 from the action's own repository, not a fork (`git ls-remote https://github.com/<owner>/<repo>
-refs/tags/<tag>^{}`). Workflows of this repository (`uses: ./.github/workflows/…`) are not
-actions and need no SHA.
+refs/tags/<tag>^{}`). Workflows and actions of this repository
+(`uses: ./.github/…`) need no SHA.
+
+**The Rust version is pinned** in [`rust-toolchain.toml`](rust-toolchain.toml), for your machine
+(rustup installs it the first time you run `cargo` here) and for CI, which reads it there through
+`.github/actions/rust`. It does not move by itself: a new Rust often has new clippy lints, and they
+would fail every open pull request on the day it comes out. To take a new one, change `channel` in a
+pull request of its own and fix there what clippy newly reports. The `rust-version` in `Cargo.toml`
+is another thing, the oldest Rust that Suhina is said to build with.
 
 When it rejects a licence, prefer another crate. Add an exception only for a licence that is
 GPLv3-compatible, for the crate that needs it, with a comment saying what the crate is for and

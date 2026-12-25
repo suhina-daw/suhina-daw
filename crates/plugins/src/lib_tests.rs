@@ -55,6 +55,23 @@ fn a_lock_waited_for_until_a_deadline_gives_up_after_it() {
     });
 }
 
+#[test]
+fn lock_while_gives_up_when_cancelled_and_takes_the_mutex_once_it_is_free() {
+    let mutex = Mutex::new(1);
+    let held = lock(&mutex);
+    let mut calls = 0;
+    assert!(
+        lock_while(&mutex, || {
+            calls += 1;
+            calls >= 2
+        })
+        .is_none()
+    );
+    assert!(calls >= 2, "the wait was not polled while the mutex was held");
+    drop(held);
+    assert!(lock_while(&mutex, || false).is_some());
+}
+
 /// Space in a plug-in's window: the host's unasked `transport_key` line is counted and wakes
 /// the window, in that order, so the frame it wakes plays at once (#714). It is not left in
 /// the replies for a request to find.

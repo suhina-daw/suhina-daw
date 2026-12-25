@@ -24,7 +24,8 @@
 //! A plug-in is named `clap:<file>` (the first plug-in in the file) or `clap:<file>#<id>`, or
 //! `test:clap` for the gain plug-in built into the host for tests ([`crate::test_clap`]), or
 //! `test:clap-mix` for the same gain mixing its first two channels into the first, or
-//! `test:clap-delay` for the delay whose latency is a parameter ([`crate::test_clap_delay`]), or
+//! `test:clap-delay` for the delay whose latency is a parameter ([`crate::test_clap_delay`],
+//! and `test:clap-delay-tone` for its constant-output variant), or
 //! `test:clap-ports` for the one with a rack's port layout ([`crate::test_clap_ports`]).
 
 use std::ffi::CString;
@@ -351,6 +352,11 @@ fn entry(spec: &str) -> Result<(PluginEntry, Option<String>), String> {
     }
     if spec == "test:clap-delay" {
         let entry = PluginEntry::load_from_clack::<crate::test_clap_delay::Entry>(c"suhina-test-clap-delay")
+            .map_err(|e| format!("test plug-in: {e}"))?;
+        return Ok((entry, None));
+    }
+    if spec == "test:clap-delay-tone" {
+        let entry = PluginEntry::load_from_clack::<crate::test_clap_delay::ToneEntry>(c"suhina-test-clap-delay-tone")
             .map_err(|e| format!("test plug-in: {e}"))?;
         return Ok((entry, None));
     }

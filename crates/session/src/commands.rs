@@ -27,6 +27,7 @@ mod effect_returns;
 mod history;
 mod launcher;
 mod lfo;
+mod macros;
 mod mapping;
 mod marker;
 mod mixer;
@@ -739,6 +740,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     lfo::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
+    macros::COMMANDS,
     pad::COMMANDS,
     automation::COMMANDS,
     returns::COMMANDS,

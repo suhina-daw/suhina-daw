@@ -137,7 +137,14 @@ impl SlotParams {
     /// The values and lanes of `device`, its lanes in frames at `frames_per_beat`; the lanes of
     /// the parameters in `stepped` hold each value until the next point. Allocates: call it off
     /// the audio thread.
+    #[cfg(test)]
     pub(crate) fn new(device: &Device, frames_per_beat: f64, stepped: &[u32]) -> Self {
+        Self::holding(device, frames_per_beat, stepped, &[])
+    }
+
+    /// The slot's parameters, leaving out the lanes in `held`: imported lanes that wait for their
+    /// plug-in ([`crate::PluginHeld`]). Allocates: call it off the audio thread.
+    pub(crate) fn holding(device: &Device, frames_per_beat: f64, stepped: &[u32], held: &[crate::HeldLane]) -> Self {
         let mut base: Vec<(u32, f64)> = Vec::new();
         for DeviceParam { id, value } in &device.params {
             let (Some(id), true) = (param_id(id), value.is_finite()) else { continue };
@@ -148,9 +155,14 @@ impl SlotParams {
             }
         }
         let mut lanes: Vec<Lane> = Vec::new();
+        let held = crate::HeldBack::new(held);
         for lane in &device.automation {
             let Some(id) = param_id(&lane.param) else { continue };
             if lanes.len() >= MAX_LANES || lanes.iter().any(|l| l.id == id) {
+                continue;
+            }
+            // Its set value plays in its place, as for a lane that is off.
+            if held.contains(lane) {
                 continue;
             }
             // A lane that is off (#395) or has no points is left out.
@@ -719,3 +731,7 @@ fn lane_events(
         let _ = emit(frame, envelope.value_at(at));
     }
 }
+
+#[cfg(test)]
+#[path = "slot_params_tests.rs"]
+mod tests;

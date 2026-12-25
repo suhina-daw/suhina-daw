@@ -246,7 +246,7 @@ pub(crate) fn insert_time(session: &mut Session, params: &Value) -> Result<Value
             marker.beat += length;
         }
     }
-    let shift = |lanes: &mut Vec<suhina_model::AutomationLane>| {
+    let mut shift = |lanes: &mut Vec<suhina_model::AutomationLane>| {
         for point in lanes.iter_mut().flat_map(|l| &mut l.points) {
             if after(point.beat) {
                 point.beat += length;
@@ -259,7 +259,7 @@ pub(crate) fn insert_time(session: &mut Session, params: &Value) -> Result<Value
             suhina_model::walk_devices(&channel.devices).into_iter().map(|(path, _)| path).collect();
         for path in paths {
             if let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) {
-                shift(&mut device.automation);
+                crate::rack::renew_marks_after_shift(device, &mut shift);
             }
         }
     }
