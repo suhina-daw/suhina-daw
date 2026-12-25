@@ -1133,8 +1133,8 @@ impl Projects {
     }
 
     /// The extensions store's root: `root` itself, unless `SUHINA_EXTENSIONS` named a root, in
-    /// which case that one wins (ADR 0015). The app and the MCP server give Suhina's settings
-    /// folder at start-up; the CLI relies on [`Projects::new`]'s default.
+    /// which case that one wins (ADR 0015). The app gives its data folder's at start-up; the
+    /// CLI and the standalone MCP server rely on [`Projects::new`]'s default.
     pub fn set_extensions_root(&mut self, root: &Path) {
         self.extensions.set_root(root);
     }
