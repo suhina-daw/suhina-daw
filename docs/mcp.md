@@ -723,7 +723,9 @@ uses the same read-root confinement and undo path as the built-in sampler.
 read-root confinement. `project.collect` writes below the write root: its `folder` (made if it
 is new, inside an existing folder of the root) or, without one, the folder of the project's own
 file; a blank `folder` is refused, and so is a `Samples` or `Samples/Collected` in it that leads
-outside. Which parameters are places on disk is their type (`ParamType::Path`, with what the command
+outside. `clip.reverse` writes its audio into `Reversed` beside the project's file, so that folder
+is below the write root, as is a `Reversed` that is already there; a project with no file is
+refused. Which parameters are places on disk is their type (`ParamType::Path`, with what the command
 does with it: reads a file, files or a folder, writes one, a library item or place), and
 `confine()` checks every one by that type; the files commands write have each their own rule. A
 test gives every `Path` parameter a path outside the roots and fails when `confine()` lets it

@@ -457,6 +457,29 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
         policy: Policy::DEFAULT,
     },
     CommandSpec {
+        id: "clip.reverse",
+        label: "Play audio clips backwards, or forwards again when they are reversed: the audio is written reversed to a new file next to the project (the source file is left as it is), and the warp markers, gain envelope, loop and start marker turn with it. Linked copies turn together",
+        params: &[
+            optional(
+                "clips",
+                ParamType::Clips,
+                "the clips to reverse, each { \"clip\": id }; without it, the one clip the other parameters name",
+            ),
+            CLIP_TRACK,
+            CLIP,
+            CLIP_INDEX,
+            CLIP_SCENE,
+            optional(
+                "reversed",
+                ParamType::Bool,
+                "true leaves every named clip reversed, false forwards; without it, each turns round",
+            ),
+        ],
+        kind: CommandKind::EDIT,
+        run: crate::reverse::reverse,
+        policy: Policy::DEFAULT,
+    },
+    CommandSpec {
         id: "clip.move",
         label: "Move an arrangement clip to a new start position, and to another track if asked; it replaces what it covers unless stacked",
         params: &[

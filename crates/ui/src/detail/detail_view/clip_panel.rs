@@ -1181,8 +1181,25 @@ fn audio_part(
     let clip = panel.clip;
     let row = |y: f32, height: f32| Rect::from_min_size(Pos2::new(part.left(), y), Vec2::new(part.width(), height));
     let mut y = part.top();
-    if toggle(ui, painter, row(y, TOGGLE), "Warp", "Warp", info.warped) {
+    // Warp and Reverse side by side.
+    let half = (part.width() - 4.0) / 2.0;
+    let warp = Rect::from_min_size(Pos2::new(part.left(), y), Vec2::new(half, TOGGLE));
+    let reverse = Rect::from_min_size(Pos2::new(part.left() + half + 4.0, y), Vec2::new(half, TOGGLE));
+    if toggle(ui, painter, warp, "Warp", "Warp", info.warped) {
         actions.push(Action::new("clip.setAudio", on_clip(at, json!({ "warp": !info.warped }))));
+    }
+    if toggle(ui, painter, reverse, "Reverse", "Reverse", info.reversed) {
+        // Several audio clips picked: all of them end up the same way, in one undo step.
+        let turned = json!({ "reversed": !info.reversed });
+        let params = match at {
+            ClipRef::Arrangement(_, id) if !info.audio_others.is_empty() => {
+                let ids = std::iter::once(id.0).chain(info.audio_others.iter().copied());
+                let clips: Vec<_> = ids.map(|id| json!({ "clip": id })).collect();
+                json!({ "clips": clips, "reversed": !info.reversed })
+            }
+            _ => on_clip(at, turned),
+        };
+        actions.push(Action::new("clip.reverse", params));
     }
     y += TOGGLE + GAP;
     // The warp mode: a list of the six under the field.

@@ -54,7 +54,8 @@ beside it, and controls are 6 points apart, so no two touch.
 | | **Loop**: a switch the width of the part, lit while on | `clip.setLoop` |
 | | **Position** and **Length** of the loop side by side, each with **Set**; faint while the loop is off, a change turns it on | `clip.setLoop` (`start`, `end`) |
 | | **Scale**: a switch (a little keyboard, lit while the clip has a scale), the root (C, C# … B, or C, Db … B with the setting *Note names* at flats) and the mode (Major, Minor … Blues), each a list. Off, the root and the mode show the scale the switch turns on: the clip's own from before it was switched off, or Settings' *Default scale*; a pick turns the scale on with it | `clip.setScale` |
-| **Audio** (112 points) | **Warp**: a switch the width of the part | `clip.setAudio` (`warp`) |
+| **Audio** (112 points) | **Warp**: a switch at the left | `clip.setAudio` (`warp`) |
+| | **Reverse**: a switch beside Warp, each half the part's width, lit while the clip plays backwards ([arrangement editing](arrangement-editing.md) › Reverse) | `clip.reverse` (`reversed`) |
 | | **Mode**: a list of Re-pitch, Rhythmic, Tonal, Texture, Smooth, High quality | `clip.setAudio` (`mode`) |
 | | **Tempo** with **Find** at the right of its name; under the field **÷2** and **×2**, and what the tempo came from | `clip.setTempo`, `clip.findTempo` |
 | | **Edit gain envelope**: a switch that opens the gain envelope on the waveform for editing (every audio clip's, or the clip's own, by Settings › *Envelope editing*), as Alt+E and the button by the clip's name do | `clip.setEnvelope` |
