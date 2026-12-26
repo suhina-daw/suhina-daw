@@ -3937,22 +3937,16 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     harness.run();
     assert!(harness.query_by_label("Pad mixer").is_some());
     assert!(harness.query_by_label("Mix pad 1 Pad 1").is_none(), "the mixer is collapsed by default");
-    // Returns list their effect; mute and remove are commands.
-    assert!(harness.query_by_label("Mute return Room").is_some());
-    harness.get_by_label("Mute return Room").scroll_to_me();
+    assert!(harness.query_by_label("Mute return Room").is_none(), "and the returns with it");
+    harness.get_by_label("Pad mixer").click();
     harness.run();
+    // Returns list their effect; mute and remove are commands.
     harness.get_by_label("Mute return Room").click();
     harness.run();
     assert!(harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().returns[0].mute);
-    harness.get_by_label("Unmute return Room").scroll_to_me();
-    harness.run();
     harness.get_by_label("Unmute return Room").click();
     harness.run();
-    // Opening the mixer lists populated pads only (selected pad included), with send rows.
-    harness.get_by_label("Pad mixer").scroll_to_me();
-    harness.run();
-    harness.get_by_label("Pad mixer").click();
-    harness.run();
+    // The mixer lists populated pads only (selected pad included), with send rows.
     assert!(harness.query_by_label("Mix pad 1 Pad 1").is_some());
     assert!(harness.query_by_label("Mix pad 81 Pad 81").is_some());
     assert!(harness.query_by_label("Mix pad 2 Pad 2").is_none(), "empty/untouched pads are hidden by default");
@@ -4023,7 +4017,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     harness.run_steps(2);
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some(), "scrolling reaches pad 128");
     let mixer_before = mixer_start(&harness.ctx);
-    assert_eq!(mixer_before, Some(120), "the wheel scrolled to the last eight strips");
+    assert_eq!(mixer_before, Some(124), "the wheel scrolled to the last four strips");
     // Editing a control on the empty slot selects its pad and reveals its bank.
     let send_rect = harness.get_by_label("S1 25%").rect();
     let start = send_rect.center();
@@ -4068,7 +4062,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     assert_eq!(mixer_start(&harness.ctx), Some(0), "an unchanged selection does not pull the mixer back");
     harness.get_by_label("Pad 128 G8 (Drop a sample)").click();
     harness.run();
-    assert_eq!(mixer_start(&harness.ctx), Some(120), "selecting a top pad reveals its mixer strip");
+    assert_eq!(mixer_start(&harness.ctx), Some(124), "selecting a top pad reveals its mixer strip");
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some());
     // Selecting a different pad in another bank moves the mixer to that strip instead.
     harness.get_by_label("Show bank 1").click();

@@ -3749,3 +3749,69 @@ fn ara_stage_announces_the_destination_before_its_tab_exists() {
         harness.get_by_label(&format!("Opening Melodyne · {phase}"));
     }
 }
+
+/// A drum kit on a track with pads 1 (an FM Synth) and 2 (a Sampler with no sample) filled and
+/// the others empty, and one return.
+fn kit_project() -> Project {
+    use suhina_engine::model::{Branch, Channel, ChannelId, Track};
+    let mut project = Project::default();
+    project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+    let mut channel = Channel::new(ChannelId(1), "T");
+    let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    pads[0].velocity_high = 90;
+    pads[0].devices.push(Device::new("FM Synth", DeviceKind::Builtin("fm-synth".into())));
+    pads[1].devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
+    channel.devices = vec![Device::drum_kit("Kit", pads)];
+    project.channels.push(channel);
+    assert!(project.assign_ids().is_ok());
+    project
+}
+
+/// A pad's play button sounds the pad and leaves the selection where it was; a pad with nothing
+/// to sound has none to press, and a click in its place picks the pad.
+#[test]
+fn a_pads_play_button_sounds_it_without_picking_it() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let Detail::Devices(chain) = build(&kit_project(), Some(TrackId(1)), None) else { panic!("the track's devices") };
+    let at = chain.devices[0].at.clone();
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 300.0)).build_ui_state(
+        move |ui, actions: &mut Vec<Action>| {
+            let _frame = crate::kit::native_css::frame(ui);
+            let _window = crate::kit::element::WINDOW.enter();
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run_steps(3);
+    let picked = |harness: &Harness<'_, Vec<Action>>| {
+        harness.ctx.data(|d| d.get_temp::<usize>(Id::unique(("group-branch", 1u64, &at))))
+    };
+    let pad = |harness: &Harness<'_, Vec<Action>>, name: &str| harness.get_by_label_contains(name).rect();
+    // Pick pad 3, so that a play button that picked its own pad would show.
+    harness.get_by_label_contains("Pad 3 ").click();
+    harness.run();
+    let selected = picked(&harness);
+    assert_eq!(selected, Some(2));
+    harness.state_mut().clear();
+    let play = harness.get_by_label("Play pad 1").rect();
+    assert!(pad(&harness, "Pad 1 ").contains_rect(play), "the button is on its pad");
+    harness.get_by_label("Play pad 1").click();
+    harness.run();
+    let played: Vec<_> = harness.state().iter().map(|a| (a.id, a.params["key"].as_u64())).collect();
+    assert_eq!(played, [("preview.noteOn", Some(0))]);
+    assert_eq!(harness.state()[0].params["velocity"], 90, "inside the pad's own velocity range");
+    assert_eq!(picked(&harness), selected, "the selection stays");
+    // Pad 2's Sampler has no sample and pad 3 is empty.
+    assert!(harness.query_by_label("Play pad 2").is_none());
+    assert!(harness.query_by_label("Play pad 3").is_none());
+    let there = pad(&harness, "Pad 2 ").min + (play.center() - pad(&harness, "Pad 1 ").min);
+    harness.hover_at(there);
+    harness.run();
+    harness.drag_at(there);
+    harness.run();
+    harness.drop_at(there);
+    harness.run();
+    assert_eq!(picked(&harness), Some(1), "a click there picks the pad");
+}

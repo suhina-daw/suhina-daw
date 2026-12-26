@@ -179,6 +179,11 @@ then had a code owner, got `ready to merge` from a maintainer who is not the own
 approval and auto-merge, and stayed blocked until the owner approved, although the app is
 a bypass actor of the main ruleset.
 
+**The device row's height needs the owner's review.** Every device opens the detail area at one
+height, and the same approval applies to the tests that hold it,
+`crates/ui/tests/window/detail_height.rs`: a change that fails them changes the device's panel, not
+the tests.
+
 **The updater needs the owner's review too.** Suhina installs and runs what its updater downloads,
 so the same approval applies to `crates/update/`, and a check fails a pull request that changes
 where the updater downloads from
