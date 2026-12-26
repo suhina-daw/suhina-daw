@@ -183,8 +183,7 @@ pub(super) fn sync_root_visuals(ctx: &egui::Context) {
     let built = super::style_class::root_visuals(fallback);
     let margin = [super::element::POPUP, super::element::MENU]
         .into_iter()
-        .filter_map(|element| element.style())
-        .find_map(|style| super::style_class::popup_margin(&style, built.window_stroke.width))
+        .find_map(|element| super::style_class::popup_margin(element.probe().style()?, built.window_stroke.width))
         .unwrap_or_else(|| egui::style::Spacing::default().menu_margin);
     if ctx.global_style().visuals != built || ctx.global_style().spacing.menu_margin != margin {
         ctx.all_styles_mut(|style| {
