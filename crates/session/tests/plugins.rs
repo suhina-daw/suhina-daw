@@ -572,3 +572,65 @@ fn disabling_one_shell_editor_keeps_its_insert_and_the_other_editor() {
     s.rack_mut().set_env(p.plugin_env());
     assert!(s.ara_plugins().is_empty(), "the Melodyne fallback also respects the switch");
 }
+
+/// `plugin.setPresetPlugin` chooses among the plug-ins that open a type of preset, `plugin.list`
+/// says which one does, and a preset file added to a track follows it.
+#[test]
+fn the_plug_in_a_preset_opens_in_is_chosen_and_a_vst3_is_the_default() {
+    use suhina_plugins::scan::{Catalog, PluginInfo};
+    let (_, dir) = projects("preset-plugin");
+    let file = if cfg!(target_os = "macos") {
+        "/p/Synth.vst"
+    } else if cfg!(windows) {
+        "/p/Synth.dll"
+    } else {
+        "/p/Synth.so"
+    };
+    let info = |path: &str, id: &str| PluginInfo {
+        path: PathBuf::from(path),
+        id: id.into(),
+        name: "Synth".into(),
+        vendor: "Maker".into(),
+        version: "1".into(),
+        features: vec!["instrument".into()],
+        replaces: Vec::new(),
+        ara: false,
+    };
+    // The VST3's class id is derived from the VST2 plug-in's id, `syl1`.
+    let (vst2, vst3) = (info(file, "73796C31"), info("/p/Synth.vst3", "56535473796C3173796E746800000000"));
+    let mut catalog = Catalog::new();
+    for plugin in [&vst2, &vst3] {
+        catalog.insert(plugin.path.clone(), vec![plugin.clone()]);
+    }
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("plugin-catalog.json"), catalog.to_json()).unwrap();
+    let mut p = Projects::with_library(Library::new(Some(settings), dir.join("no-such-host")));
+
+    let opens_in = |p: &mut Projects| {
+        let listed = run(p, "plugin.list", json!({})).unwrap();
+        let rows: Vec<Value> = listed["plugins"].as_array().unwrap().iter().map(|p| p["presets"][0].clone()).collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], rows[1], "both plug-ins show the same choice");
+        assert_eq!(rows[0]["choices"], json!([vst3.spec(), vst2.spec()]));
+        assert_eq!(rows[0]["type"], "vst2:73796C31");
+        rows[0]["plugin"].clone()
+    };
+    assert_eq!(opens_in(&mut p), json!(vst3.spec()), "the VST3 by default");
+    let choose = |p: &mut Projects, params: Value| run(p, "plugin.setPresetPlugin", params);
+    choose(&mut p, json!({ "type": "vst2:73796C31", "plugin": vst2.spec() })).unwrap();
+    assert_eq!(opens_in(&mut p), json!(vst2.spec()));
+    choose(&mut p, json!({ "type": "vst2:73796C31" })).unwrap();
+    assert_eq!(opens_in(&mut p), json!(vst3.spec()), "without a plug-in the default again");
+    for wrong in [
+        json!({}),
+        json!({ "type": 5 }),
+        json!({ "type": "wav" }),
+        json!({ "type": "vst2:73796C31", "plugin": "Other" }),
+        json!({ "type": "vst2:00000001", "plugin": "Synth" }),
+        json!({ "type": "vst2:73796C31", "plugin": "" }),
+    ] {
+        assert!(choose(&mut p, wrong.clone()).is_err(), "{wrong}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

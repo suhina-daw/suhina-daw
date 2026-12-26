@@ -320,10 +320,10 @@ impl State {
     }
 }
 
-/// The settings folder's `extensions/`, by the system's settings folder — the store the CLI
-/// and the MCP server read, which never name a root of their own.
+/// The `extensions/` of Suhina's data folder, the store the app keeps: what the CLI and the
+/// standalone MCP server read, which never name a root of their own (#1813).
 fn default_root() -> Option<PathBuf> {
-    suhina_plugins::library::settings_folder().map(|settings| settings.join("extensions"))
+    suhina_plugins::library::data_folder().map(|data| data.join("extensions"))
 }
 
 /// A surface program the scan would start now, with what its first process hears at its
@@ -338,8 +338,8 @@ struct Candidate {
 }
 
 /// The extensions Suhina knows: the folders of the store, each read once, plus the programs
-/// running. The root is `SUHINA_EXTENSIONS` when it names one; otherwise the caller's settings
-/// folder's `extensions/` ([`Self::set_root`]), and until then the system's settings folder's.
+/// running. The root is `SUHINA_EXTENSIONS` when it names one; otherwise the one the caller
+/// gave ([`Self::set_root`]), and until then the `extensions/` of Suhina's data folder.
 pub struct Extensions {
     /// The root `SUHINA_EXTENSIONS` named, which wins over every caller's folder.
     env_root: Option<PathBuf>,
@@ -396,10 +396,11 @@ impl Extensions {
         extensions
     }
 
-    /// Points the store at `root` — the caller's settings folder's `extensions/` — unless
-    /// `SUHINA_EXTENSIONS` named a root, which wins over every caller. The desktop app and the
-    /// MCP server give their settings folder at start-up; the CLI relies on [`Self::new`]'s
-    /// default. See [`Self::force_root`] for the tests' say-so-over-everything root.
+    /// Points the store at `root` — the `extensions/` of the caller's data folder — unless
+    /// `SUHINA_EXTENSIONS` named a root, which wins over every caller. The desktop app gives its
+    /// data folder's at start-up and when the folder is moved; the CLI and the standalone MCP
+    /// server rely on [`Self::new`]'s default. See [`Self::force_root`] for the tests'
+    /// say-so-over-everything root.
     pub fn set_root(&mut self, root: &Path) {
         if self.env_root.is_some() {
             return;
@@ -945,7 +946,7 @@ fn list(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
 /// manifest's id, and answers the licence and the permissions. Not an undo step.
 fn add(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
     let Some(root) = projects.extensions.root.clone() else {
-        return Err("there is no extensions folder: no settings folder is set, and SUHINA_EXTENSIONS is not".into());
+        return Err("there is no extensions folder: no data folder was found, and SUHINA_EXTENSIONS is not".into());
     };
     let folder = Args::new(params).text("folder")?;
     let source = Path::new(folder);

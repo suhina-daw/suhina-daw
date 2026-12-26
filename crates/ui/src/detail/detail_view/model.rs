@@ -438,6 +438,8 @@ pub struct ClipInfo {
     pub gain_db: Option<f64>,
     /// An audio clip's warp switch, warp mode and transpose in semitones (`clip.setAudio`).
     pub warped: bool,
+    /// The clip plays a reversed copy of its file (`clip.reverse`).
+    pub reversed: bool,
     pub stretch: StretchMode,
     pub transpose: f64,
     /// The settings of the warp modes that have them (`clip.setAudio`'s slice, tail, envelope,
@@ -957,6 +959,7 @@ pub fn build_with_configured(
                 audio: audio.is_some(),
                 gain_db: audio.map(|_| gain_to_db(placed.audio.gain)),
                 warped: audio.is_some() && placed.audio.warped,
+                reversed: suhina_session::is_reversed(project, placed.content),
                 stretch: if audio.is_some() { placed.audio.stretch } else { Default::default() },
                 transpose: if audio.is_some() { placed.audio.transpose } else { 0.0 },
                 warp: placed.audio.warp,

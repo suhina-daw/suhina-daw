@@ -103,6 +103,30 @@ fn audio_session(dir: &Path, files: &[&Path], start: f64) -> Session {
 }
 
 #[test]
+fn offline_audio_clip_uses_its_own_origin_and_group_uses_song_time() {
+    let dir = temp_dir("measure-audio");
+    let tone = sine(&dir, "tone.wav", 2.0, 440.0);
+    let mut session = audio_session(&dir, &[&tone], 4.0);
+    let id = lane_clips(&session, 3)[0].id.0;
+    run(&mut session, "track.group", json!({"tracks":[3],"name":"Band"})).unwrap();
+    let early = run(&mut session, "audio.analyze", json!({"track":"Band","seconds":0.5})).unwrap();
+    assert!(early["channels"][0]["peak_dbfs"].is_null());
+    let later = run(&mut session, "audio.analyze", json!({"track":"Band","start":2.5,"seconds":0.5})).unwrap();
+    assert!(later["channels"][0]["peak_dbfs"].is_number());
+    let params = json!({"clip":id,"seconds":0.5});
+    let clip = run(&mut session, "audio.analyze", params.clone()).unwrap();
+    assert!(clip["channels"][0]["peak_dbfs"].is_number());
+    let (mut unloaded, _) = suhina_session::Projects::new()
+        .open_path(&dir.join("song.suhina"), suhina_session::OpenOptions { audio: false })
+        .unwrap();
+    assert!(unloaded.audio().files.is_empty());
+    let restored = run(&mut unloaded, "audio.analyze", params).unwrap();
+    assert_eq!(restored["channels"], clip["channels"]);
+    assert!(unloaded.audio().files.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_split_midi_clip_plays_as_it_did() {
     // A looped clip with its start marker inside the loop; no note crosses the cut.
     let notes = vec![note(0.0, 0.5, 60), note(1.0, 0.5, 64), note(2.0, 0.5, 67), note(3.0, 0.5, 72)];

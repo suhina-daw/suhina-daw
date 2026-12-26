@@ -129,6 +129,10 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
     Ok(project)
 }
 
+/// The format and key of a content's extension that names the file its audio is the reverse of
+/// (`clip.reverse`): JSON with `file` and `absoluteFile`, which [`rebase_audio`] moves.
+pub const REVERSED_FROM: (&str, &str) = ("suhina", "reversedFrom");
+
 /// Where a project's audio file was read from, for [`rebase_audio`]: given the path a clip or
 /// device names (relative to the folder it is moved from) and its absolute path, the file that
 /// was decoded for it, or `None` when none was.
@@ -175,6 +179,23 @@ pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundA
         }
     }
     for content in &mut project.contents {
+        // The file a reversed clip came from is moved as a clip's file is, so that an opened
+        // project still finds it under the name its audio is decoded by.
+        for extension in &mut content.extensions.0 {
+            if (extension.format.as_str(), extension.key.as_str()) != REVERSED_FROM {
+                continue;
+            }
+            let Ok(mut value) = serde_json::from_slice::<Value>(&extension.data) else { continue };
+            let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+            let Some(source) = text("file").filter(|f| !f.is_empty()) else { continue };
+            let (file, absolute) = place(&source, text("absoluteFile").as_deref());
+            let Some(object) = value.as_object_mut() else { continue };
+            if let Some(relative) = relative_to(&file, &to) {
+                object.insert("file".into(), slashes(&relative).into());
+            }
+            object.insert("absoluteFile".into(), absolute.unwrap_or_else(|| file.display().to_string()).into());
+            extension.data = value.to_string().into_bytes();
+        }
         for lane in &mut content.lanes {
             let LaneData::Audio(region) = &mut lane.data else { continue };
             // An empty audio clip has no file yet: nothing to move.

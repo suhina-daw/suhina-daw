@@ -10,6 +10,8 @@ suhina-ipc.workspace = true
 interprocess = "2.4"  # 0BSD OR Apache-2.0
 serde_json.workspace = true
 json5 = "1.3"  # MIT
+md-5 = "0.10.6"  # MIT OR Apache-2.0, preset file checksums
+ruzstd = "0.9.1"  # MIT, Zstandard frames in plug-in presets
 
 [lints]
 workspace = true

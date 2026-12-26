@@ -15,7 +15,7 @@ use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Ui, Vec2};
 
 use crate::kit::theme::{self, PAD};
 use crate::kit::{motion, widgets};
-use crate::settings::settings_view::{PluginRequest, PluginsView};
+use crate::settings::settings_view::{PluginRequest, PluginsView, PresetRow};
 
 /// The manager's colors, every one from the style sheet: words by how much they stand out
 /// (`label` and its kinds), the fills the app paints for itself (`app-fill`), a row's when picked
@@ -1809,6 +1809,43 @@ fn many_selected(
     });
 }
 
+/// The drop-down of the plug-ins `row`'s presets can open in, named `label` with the one they do.
+/// The plug-in picked, if one was: `None` inside for the first, which is the default.
+fn preset_choice(
+    ui: &mut Ui,
+    rect: Rect,
+    plugins: &PluginsView,
+    row: &PresetRow,
+    label: &str,
+) -> Option<Option<String>> {
+    let name = |spec: &str| {
+        plugins
+            .found
+            .iter()
+            .find(|p| p.spec == spec)
+            .map_or_else(|| spec.to_string(), |p| format!("{} ({})", p.name, p.format.to_ascii_uppercase()))
+    };
+    let now = name(&row.plugin);
+    let mut picked = None;
+    let combo = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        widgets::combo_box(
+            ui,
+            egui::ComboBox::from_id_salt(("plugin-manager-presets", &row.key)).selected_text(&now).width(rect.width()),
+            |ui| {
+                for (index, spec) in row.choices.iter().enumerate() {
+                    if crate::kit::menu::item(ui, &name(spec), *spec == row.plugin).clicked() {
+                        picked = Some((index > 0).then(|| spec.clone()));
+                        ui.close();
+                    }
+                }
+            },
+        )
+    });
+    let label = format!("{label}: {now}");
+    combo.inner.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+    picked
+}
+
 /// The panel on the right: the row picked last.
 fn selected(
     ui: &mut Ui,
@@ -1892,6 +1929,15 @@ fn selected(
             );
             widgets::text_in(painter, words, Align2::LEFT_CENTER, "ARA clip editing", small.clone(), ink().primary);
             y = toggle.bottom() + 12.0;
+        }
+        for row in &plugin.presets {
+            let words = format!("{} presets open in", row.files);
+            widgets::text_in(painter, line_at(y, 20.0), Align2::LEFT_CENTER, &words, small.clone(), ink().secondary);
+            y += 22.0;
+            if let Some(spec) = preset_choice(ui, line_at(y, 24.0), plugins, row, &words) {
+                out.request = Some(PluginRequest::SetPresetPlugin(row.key.clone(), spec));
+            }
+            y += 34.0;
         }
         rule(y);
         y += 10.0;
