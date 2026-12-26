@@ -377,6 +377,7 @@ jobs:
             cp -R third_party/faust-libraries "dist/$PACKAGE/faust"
           fi
           cp LICENSE NOTICE README.md ATTRIBUTION.md "dist/$PACKAGE/"
+          cp third_party/viola-ex-machina-synth/LICENSE "dist/$PACKAGE/LICENSE-viola-ex-machina-synth.txt"
           cp devices/fm-synth/LICENSE-APACHE crates/stretch/LICENSE-signalsmith.txt "dist/$PACKAGE/"
           exe="dist/$PACKAGE/suhina-cli"
           runner="dist/$PACKAGE/suhina-lua-runner"

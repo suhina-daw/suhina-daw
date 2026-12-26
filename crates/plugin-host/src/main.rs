@@ -41,8 +41,9 @@
 //! controller the host builds from it (`ara`, over bindings generated from the vendored ARA
 //! headers, `ara_sys`), reads the sources' shared memory and keeps the plug-in's edits in its
 //! state. Every plug-in block runs with subnormal numbers flushed to zero (`denormals`). The second
-//! crate allowed `unsafe`: opening plug-in files, the VST3 COM calls and the audio threads'
-//! floating-point mode, each block documented.
+//! crate allowed `unsafe`: opening plug-in files, the host format bindings (VST3 COM, Audio Units
+//! and event loops), and OLE setup on the main thread, each block documented. The audio threads'
+//! floating-point mode lives in `suhina-ipc` (`ipc`).
 
 // ARA's bindings are generated for 64-bit processors; the 32-bit host (the bridge for 32-bit
 // Windows plug-ins) builds without ARA.

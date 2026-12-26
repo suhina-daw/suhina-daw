@@ -30,7 +30,7 @@ mkdir -p "$stage"
 ditto "$package/Suhina.app" "$stage/Suhina.app"
 codesign --verify --strict --verbose=2 "$stage/Suhina.app"
 ln -s /Applications "$stage/Applications"
-for file in LICENSE NOTICE README.md ATTRIBUTION.md LICENSE-APACHE LICENSE-signalsmith.txt; do
+for file in LICENSE NOTICE README.md ATTRIBUTION.md LICENSE-viola-ex-machina-synth.txt LICENSE-APACHE LICENSE-signalsmith.txt; do
   if [ -f "$package/$file" ]; then
     cp "$package/$file" "$stage/"
   fi

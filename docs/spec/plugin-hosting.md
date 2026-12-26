@@ -7,6 +7,7 @@ last_verified: 2026-12-24
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
+  - crates/ipc/src/denormals.rs
   - crates/realtime/**
   - crates/engine/src/plugin.rs
   - crates/engine/src/plugin_params.rs

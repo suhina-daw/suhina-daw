@@ -16,15 +16,16 @@ Suhina's GPL-3.0-or-later under LGPL-2.1 § 3 and AGENTS.md rule 10.
 
 ## Local changes (2026-12-25)
 
-Upstream formatting was normalized to rustfmt, and the following behavioral changes were made
-for Suhina's real-time device path (all in `src/`). Each modified source file carries a dated
+Upstream formatting was normalized to rustfmt, and the following local changes were made for
+Suhina's real-time device path and test suite. Each modified source or test file carries a dated
 modification notice in its header; the full list is here:
 
 - `random.rs`: added `Random::seeded(u32)` and `Random::reset(u32)`; the runtime constructs
   every director, division and instrument with deterministic seeds instead of OS entropy.
-  `Random::new()` keeps its upstream fresh-OS-seed behavior for the vendored tests. Mapped
+  `Random::new()` keeps its upstream fresh-OS-seed behavior for callers that use it; mapped
   `get_uniform()` from the top 24 bits so the result stays strictly below 1.0, and guarded
-  `get_indices()` against an empty range or zero count.
+  `get_indices()` against an empty range or zero count. `tests/test_random.rs` uses explicit
+  seeds and adds a bound test.
 - `director.rs`: removed the `mpsc` message queue and `Message` type; control methods are direct
   calls. `Director::new(instrument_type, instrument_count)` preplans every inverse FFT size the
   instrument can reach, parses the embedded FLAC once, and preallocates all division storage.
@@ -44,8 +45,12 @@ modification notice in its header; the full list is here:
 - `filter.rs`: upstream formatting normalized to rustfmt; no behavior change.
 - `Cargo.toml`: added `license = "LGPL-2.1-or-later"` for Cargo's metadata and `cargo-deny`; the
   upstream manifest has no `license` field.
+- `tests/`: formatting normalized to rustfmt; `test_random.rs` uses deterministic seeds and adds
+  a bound test, and `test_reverb.rs` uses fixed seed input so its result is repeatable. Every
+  modified test file carries the dated modification notice.
 
-`Random::new()` still uses `getrandom` for the upstream tests; no runtime path calls it.
+`Random::new()` still uses `getrandom` for callers that request OS entropy; no runtime path
+calls it, and the vendored tests use deterministic seeds.
 
 ## Intended use and bounds
 

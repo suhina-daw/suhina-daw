@@ -237,8 +237,9 @@ impl StringsEngine {
         changed
     }
 
-    /// Updates control-smoothing scale (e.g. from a performance profile).
+    /// Updates control and physical-solver smoothing scale (e.g. from a performance profile).
     pub fn set_smoothing_scale(&mut self, scale: f64) {
+        self.solver.set_smoothing_scale(scale);
         self.control.set_smoothing_scale(scale);
     }
 

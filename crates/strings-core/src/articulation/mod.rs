@@ -96,10 +96,17 @@ impl Solver {
         }
         self.performance_profile = profile;
         let tuning = profile.tuning();
-        self.smoothing_scale = tuning.smoothing_scale.clamp(0.25, 4.0);
+        self.set_smoothing_scale(tuning.smoothing_scale);
         self.vibrato_coupling_scale = tuning.vibrato_coupling_scale.clamp(0.0, 4.0);
         self.bow_noise_floor = tuning.bow_noise_floor.clamp(0.0, 1.0);
         self.resonance_balance = tuning.resonance_balance.clamp(0.0, 4.0);
+        self.refresh_rate_constants();
+        self.coefficients_dirty = true;
+    }
+
+    /// Scales the physical solver's time constants (0.25..=4.0).
+    pub fn set_smoothing_scale(&mut self, scale: f64) {
+        self.smoothing_scale = if scale.is_finite() { scale.clamp(0.25, 4.0) } else { 1.0 };
         self.refresh_rate_constants();
         self.coefficients_dirty = true;
     }

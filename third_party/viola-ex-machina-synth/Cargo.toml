@@ -1,4 +1,4 @@
-# Modified by Suhina contributors on 2026-12-25: added license metadata.
+# Modified by Suhina contributors on 2026-12-25: added license metadata and this notice.
 [package]
 name = "synth"
 version = "1.0.0"

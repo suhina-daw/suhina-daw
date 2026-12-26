@@ -6458,7 +6458,6 @@ version = "0.0.1"
 dependencies = [
  "suhina-device-api",
  "suhina-device-sdk",
- "suhina-dsp",
  "suhina-ipc",
  "suhina-strings-core",
  "suhina-strings-fft",
@@ -6496,7 +6495,6 @@ version = "0.0.1"
 dependencies = [
  "suhina-device-api",
  "suhina-device-sdk",
- "suhina-dsp",
  "suhina-ipc",
  "suhina-strings-core",
  "suhina-strings-fft",
@@ -6688,7 +6686,6 @@ version = "0.0.1"
 dependencies = [
  "suhina-device-api",
  "suhina-device-sdk",
- "suhina-dsp",
  "suhina-ipc",
  "suhina-strings-core",
  "suhina-strings-fft",
@@ -6700,7 +6697,6 @@ version = "0.0.1"
 dependencies = [
  "suhina-device-api",
  "suhina-device-sdk",
- "suhina-dsp",
  "suhina-ipc",
  "suhina-strings-core",
  "suhina-strings-fft",

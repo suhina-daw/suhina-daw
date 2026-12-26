@@ -119,7 +119,9 @@ pub struct BodyModelSpec {
     pub direct_bridge_mix: f64,
     pub output_trim: f64,
     pub knock_gain: f64,
-    /// Reference bridge admittance points (modal sum / measurement), for profile validation.
+    /// Reference bridge admittance points carried with the profile and serialized in shipped JSON;
+    /// validation only requires finite values and a positive frequency. The solver does not read
+    /// this field.
     pub admittance: Vec<AdmittancePoint>,
 }
 

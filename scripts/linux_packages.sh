@@ -68,7 +68,7 @@ for size in 16 24 32 48 64 128 256 512; do
 done
 docs=$root/usr/share/doc/suhina
 mkdir -p "$docs"
-for file in LICENSE NOTICE README.md ATTRIBUTION.md LICENSE-APACHE LICENSE-signalsmith.txt; do
+for file in LICENSE NOTICE README.md ATTRIBUTION.md LICENSE-viola-ex-machina-synth.txt LICENSE-APACHE LICENSE-signalsmith.txt; do
   install -m 644 "$package/$file" "$docs/$file"
 done
 
@@ -87,7 +87,8 @@ Files: *
 Copyright: 2026 The Suhina contributors
 License: GPL-3.0-or-later
  The whole text is in /usr/share/doc/suhina/LICENSE, and the notices of the code ported from other
- projects are in NOTICE and ATTRIBUTION.md beside it.
+ projects are in NOTICE and ATTRIBUTION.md beside it; the vendored FFT synth's LGPL-2.1-or-later
+ text is in /usr/share/doc/suhina/LICENSE-viola-ex-machina-synth.txt.
 EOF
 mkdir -p "$deb/DEBIAN"
 cat > "$deb/DEBIAN/control" <<EOF

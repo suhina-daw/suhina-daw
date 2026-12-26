@@ -107,6 +107,7 @@ class WindowsInstaller(unittest.TestCase):
         # Every file a Windows package holds, and the copies the updater moves aside.
         names = windows_package_files()
         self.assertIn("suhina.exe", names)
+        self.assertIn("LICENSE-viola-ex-machina-synth.txt", names)
         self.assertIn("LICENSE-signalsmith.txt", names)
         for name in names:
             self.assertTrue(removed(name), name)
@@ -158,7 +159,21 @@ def windows_package_files():
     common = step.split("esac", 1)[1]
     for sources in re.findall(r'(?m)^\s*cp ((?:\S+ )+)"dist/\$PACKAGE/"$', common):
         files |= {source.rsplit("/", 1)[-1] for source in sources.split()}
+    for destination in re.findall(r'(?m)^\s*cp \S+ "dist/\$PACKAGE/([^"]+)"$', common):
+        files.add(destination)
     return sorted(files)
+
+
+class PackagingLicenses(unittest.TestCase):
+    def test_packages_and_installers_carry_the_vendored_fft_license(self):
+        for path in (
+            ".github/workflows/test-build.yml",
+            ".github/workflows/release.yml",
+            "scripts/macos_dmg.sh",
+            "scripts/linux_packages.sh",
+            "docs/releasing.md",
+        ):
+            self.assertIn("LICENSE-viola-ex-machina-synth.txt", read(path), path)
 
 
 class SystemPackages(unittest.TestCase):

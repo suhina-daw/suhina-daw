@@ -232,7 +232,7 @@ fn compact() -> DeviceUi {
         ],
     );
     let row = 86.0;
-    toggle(&mut ui, "mute", "Mute", [8.0, row, 72.0, 20.0], "Practice mute: darkens and damps the string and body");
+    toggle(&mut ui, "mute", "Mute", [8.0, row, 72.0, 20.0], "Practice mute: darkens and lowers the body resonance");
     toggle(
         &mut ui,
         "pizzicato",
@@ -329,7 +329,7 @@ fn expanded() -> DeviceUi {
         ],
     );
     let row = 140.0;
-    toggle(&mut ui, "mute", "Mute", [8.0, row, 72.0, 24.0], "Practice mute: darkens and damps the string and body");
+    toggle(&mut ui, "mute", "Mute", [8.0, row, 72.0, 24.0], "Practice mute: darkens and lowers the body resonance");
     toggle(
         &mut ui,
         "pizzicato",

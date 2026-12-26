@@ -347,9 +347,11 @@ impl Director {
     }
 
     pub fn set_mute(&mut self, mute: bool) {
-        self.mute = mute;
-        self.left_mute_filter.reset();
-        self.right_mute_filter.reset();
+        if self.mute != mute {
+            self.mute = mute;
+            self.left_mute_filter.reset();
+            self.right_mute_filter.reset();
+        }
     }
 
     pub fn set_polyphonic(&mut self, polyphonic: bool) {
@@ -952,6 +954,23 @@ mod tests {
             (amplitude - ratio).abs() < 1e-6,
             "Pizzicato envelope changed vibrato amplitude: {amplitude} vs {ratio}"
         );
+    }
+
+    #[test]
+    fn reapplying_mute_does_not_reset_the_mute_filters() {
+        let mut changed = Director::new(InstrumentType::Violin, 1);
+        let mut steady = Director::new(InstrumentType::Violin, 1);
+        for director in [&mut changed, &mut steady] {
+            director.set_mute(true);
+            director.note_on(69, 0.8);
+            for _ in 0..512 {
+                director.generate();
+            }
+        }
+        changed.set_mute(true);
+        for step in 0..128 {
+            assert_eq!(changed.generate(), steady.generate(), "mute state reset at step {step}");
+        }
     }
 
     #[test]

@@ -6,6 +6,8 @@ status: current
 last_verified: 2026-12-24
 covers:
   - devices/viola/**
+  - crates/strings-fft/**
+  - crates/strings-core/src/finish.rs
 ---
 
 # Viola

@@ -12,6 +12,7 @@
 //
 // You should have received a copy of the GNU Lesser General Public License along with Viola Ex Machina.
 // If not, see <https://www.gnu.org/licenses/>.
+// Modified by Suhina contributors on 2026-12-26; see ../VENDORED.md for the change list.
 
 use realfft::RealFftPlanner;
 use synth::random::Random;
@@ -21,7 +22,7 @@ use synth::reverb::Reverb;
 fn test_reverb() {
     // Create a random input sequence and IR.
 
-    let mut random = Random::new();
+    let mut random = Random::seeded(0x5eed_1937);
     let mut input = vec![];
     for _ in 0..200 {
         input.push(random.get_normal());

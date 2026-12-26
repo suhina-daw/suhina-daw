@@ -506,6 +506,10 @@ jobs:
       - run: cargo nextest run --workspace --profile "$PROFILE"
         env:
           PROFILE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.pack != 'true' && 'ci-pr' || 'ci' }}
+      # third_party/viola-ex-machina-synth is outside the workspace too; these cover Suhina's
+      # changes to it (deterministic streams, safe conversions, reset, filter, reverb, resampler).
+      - name: Vendored FFT bowed-string engine
+        run: cargo test --manifest-path third_party/viola-ex-machina-synth/Cargo.toml
       - run: cargo test --workspace --doc
       - run: cargo clippy -p suhina-plugin-host --lib --tests --features device-exports -- -D warnings
       - run: cargo test -p suhina-plugin-host --lib --features device-exports

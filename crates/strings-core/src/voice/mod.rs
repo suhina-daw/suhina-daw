@@ -137,6 +137,16 @@ impl<const N: usize> NoteLifetimes<N> {
         self.slots.iter().flatten().any(|(existing, finished)| *existing == id && !finished)
     }
 
+    /// Removes an admission slot that never started an occurrence.
+    fn cancel(&mut self, id: NoteId) {
+        for slot in &mut self.slots {
+            if matches!(*slot, Some((existing, _)) if existing == id) {
+                *slot = None;
+                return;
+            }
+        }
+    }
+
     pub fn finish(&mut self, id: NoteId) {
         if let Some((_, finished)) = self.slots.iter_mut().flatten().find(|(existing, _)| *existing == id) {
             *finished = true;
@@ -338,12 +348,19 @@ impl Solver {
             self.lifetimes.finish(id);
             return Ok(());
         }
+        let saved_group_time = self.roll_group_time;
+        let saved_roll_index = self.roll_index;
         match self.queue_rolled_note(key, velocity.clamp(0.0, 1.0), Some((id, expression))) {
             RollOutcome::Start => {
                 self.start_note(key, velocity.clamp(0.0, 1.0), Some((id, expression)));
             }
             RollOutcome::Queued => {}
-            RollOutcome::Dropped => self.lifetimes.finish(id),
+            RollOutcome::Dropped => {
+                self.roll_group_time = saved_group_time;
+                self.roll_index = saved_roll_index;
+                self.lifetimes.cancel(id);
+                return Err(NoteEventError::Capacity);
+            }
         }
         Ok(())
     }

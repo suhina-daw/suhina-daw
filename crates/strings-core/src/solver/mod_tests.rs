@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use crate::voice::{NoteExpressionState, NoteId};
+use crate::voice::{NoteEventError, NoteExpressionState, NoteId};
 
 #[test]
 fn midi_frequencies_match_equal_temperament() {
@@ -1235,6 +1235,18 @@ fn idle_state_waits_for_ringing_strings_and_body_modes() {
 }
 
 #[test]
+fn manual_smoothing_scale_matches_the_performance_profile_solver_state() {
+    let mut profile = Solver::new(192_000.0);
+    profile.set_performance_profile(PerformanceStyle::DryIntimate);
+    let mut manual = Solver::new(192_000.0);
+    manual.set_smoothing_scale(PerformanceStyle::DryIntimate.tuning().smoothing_scale);
+    assert_eq!(profile.smoothing_scale, manual.smoothing_scale);
+    assert_eq!(profile.pos_alpha, manual.pos_alpha);
+    assert_eq!(profile.pad_alpha, manual.pad_alpha);
+    assert_eq!(profile.force_alpha, manual.force_alpha);
+}
+
+#[test]
 fn reset_preserves_recorded_release_and_pizzicato_settings() {
     let mut model = Solver::new(192_000.0);
     model.set_release(0.5);
@@ -1263,5 +1275,23 @@ fn chord_roll_overflow_drops_instead_of_playing_out_of_order() {
         model.strings.iter().all(|string| !string.note.active || string.note.key != 77),
         "overflowing rolled note started ahead of the pending notes"
     );
+    assert_eq!(model.pending.iter().filter(|pending| pending.active).count(), 8);
+}
+
+#[test]
+fn identified_chord_roll_overflow_is_rejected_without_a_retirement() {
+    let mut model = Solver::new(192_000.0);
+    model.set_chord_roll_ms(100.0);
+    for serial in 1..=9u64 {
+        let id = NoteId::from_parts(11, serial).expect("note id");
+        model
+            .note_on_instance(id, 55, 0.8, NoteExpressionState::NEUTRAL)
+            .expect("the first nine notes fit: one starts and eight wait");
+    }
+    let rejected = NoteId::from_parts(11, 10).expect("note id");
+    assert_eq!(model.note_on_instance(rejected, 57, 0.8, NoteExpressionState::NEUTRAL), Err(NoteEventError::Capacity));
+    assert!(!model.lifetimes.contains(rejected), "rejected note stayed active");
+    let mut drained = [None; 16];
+    assert_eq!(model.drain_finished(&mut drained), 0, "rejected note was reported finished");
     assert_eq!(model.pending.iter().filter(|pending| pending.active).count(), 8);
 }

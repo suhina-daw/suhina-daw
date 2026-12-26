@@ -6,6 +6,8 @@ status: current
 last_verified: 2026-12-24
 covers:
   - devices/double-bass/**
+  - crates/strings-fft/**
+  - crates/strings-core/src/finish.rs
 ---
 
 # Double Bass

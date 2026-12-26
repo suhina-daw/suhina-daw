@@ -70,7 +70,13 @@ impl FinishStage {
     pub fn prepare(&mut self, sample_rate: f64, character: CharacterProfile) {
         let sr = if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 48_000.0 };
         self.character = character;
-        let max_frames = ((character.finish_max_room_s * sr).ceil() as usize).max(64);
+        let max_seconds = character
+            .finish_max_room_s
+            .max(character.finish_early_l_s)
+            .max(character.finish_early_r_s)
+            .max(character.finish_late_l_s)
+            .max(character.finish_late_r_s);
+        let max_frames = ((max_seconds * sr).ceil() as usize).max(64);
         self.line_l = DelayLine::new(max_frames);
         self.line_r = DelayLine::new(max_frames);
         let capacity = self.line_l.capacity();
@@ -184,6 +190,28 @@ mod tests {
             let (l, r) = stage.process(x, -x * 0.5, 0.35, 0.25, 0.8, 0.0);
             assert_eq!((l, r), (x, -x * 0.5));
         }
+    }
+
+    #[test]
+    fn tap_times_beyond_the_room_reservation_still_fit_the_delay_lines() {
+        let character = CharacterProfile {
+            finish_max_room_s: 0.02,
+            finish_early_l_s: 0.08,
+            finish_late_r_s: 0.08,
+            ..CharacterProfile::default()
+        };
+        let stage = FinishStage::new(48_000.0, character);
+        assert!(
+            stage.line_l.capacity() >= 48_000.0 * 0.08 - 1.0,
+            "early tap was clamped to {} frames",
+            stage.tap_early_l
+        );
+        assert!(
+            stage.tap_early_l >= 3_840 && stage.tap_late_r >= 3_840,
+            "80 ms taps became {} and {} frames",
+            stage.tap_early_l,
+            stage.tap_late_r
+        );
     }
 
     #[test]
