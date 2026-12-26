@@ -21,13 +21,15 @@ development tool.
 
 ## The boundary
 
-Faust is not a dependency. Never add it to `Cargo.toml`, `build.rs`, `deny.toml`, CI, a `#[test]`
-or the app. The only committed artefacts are the `.dsp`, the scenario in the render script, the
-`.f32` fixture and the test that reads it. Generated C++ and binaries go to `target/faust/`,
-which is ignored.
+These reference renders use an installed C++ Faust compiler that no Cargo build, test or CI job
+runs. They add nothing to `Cargo.toml`, `build.rs`, `deny.toml`, CI or the app. The only committed
+artefacts are the `.dsp`, the scenario in the render script, the `.f32` fixture and the test that
+reads it. Generated C++ and binaries go to `target/faust/`, which is ignored.
 
-The C++ Faust compiler is the oracle. faust-rs is experimental and is not needed for this; do
-not switch the scaffold to it without a decision of its own.
+The C++ Faust compiler is the oracle for these renders. The faust-rs pinned in
+`crates/plugin-host` for Faust devices is a separate use with its own decision,
+[ADR 0043](../../../docs/decisions/0043-faust-devices.md); it does not move these references onto
+faust-rs.
 
 ## Adding a reference
 
@@ -74,7 +76,8 @@ topology-preserving Rust SVF.
 
 ## Comparing fairly
 
-- Match precision. Render with `-double` and cast once at the boundary; do not compare an `f64`
+- Match precision. Render with `-double` and `-DFAUSTFLOAT=double` (the compile command in
+  `scripts/faust_render.py` sets both) and cast once at the boundary; do not compare an `f64`
   filter with an `f32` one.
 - Disable or match parameter smoothing. Fix the parameters for the whole render, or test the
   smoother separately.
@@ -91,8 +94,8 @@ topology-preserving Rust SVF.
 - Make `cargo test` invoke Faust.
 - Bless a Faust fixture, or regenerate one from the Rust side.
 - Copy the Rust code into the `.dsp` line by line.
-- Add Faust to the dependency list or `deny.toml`. If a generated artefact ever ships, that is a
-  separate decision with its own licence record.
+- Add the C++ Faust compiler or a reference render to the dependency list, `deny.toml` or CI. If
+  a generated artefact ever ships, that is a separate decision with its own licence record.
 
 ## Before finishing
 

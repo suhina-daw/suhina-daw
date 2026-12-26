@@ -6,7 +6,7 @@
 // not part of the Suhina build, and nothing here ships.
 //
 //   faust -lang cpp -double -a render.cpp -cn suhina_render svf.dsp -o svf.cpp
-//   c++ -std=c++17 -O2 -I"$(brew --prefix faust)/include" svf.cpp -o svf
+//   c++ -std=c++17 -O2 -DFAUSTFLOAT=double -I"$(brew --prefix faust)/include" svf.cpp -o svf
 //   ./svf --sr 48000 --frames 4096 --input impulse --set /cutoff=1000 > impulse.f32
 //
 // Write your own architecture rather than editing one Faust ships: the architecture section of
@@ -20,6 +20,11 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #include "faust/dsp/dsp.h"
 #include "faust/gui/MapUI.h"
@@ -106,6 +111,10 @@ double noise(std::uint32_t& state) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+
     Options options;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];

@@ -6574,6 +6574,7 @@ dependencies = [
  "ebur128",
  "fft-convolver",
  "rustfft",
+ "suhina-test-support",
 ]
 
 [[package]]

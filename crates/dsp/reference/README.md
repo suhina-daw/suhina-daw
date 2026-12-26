@@ -7,7 +7,8 @@ block, and `scripts/faust_render.py` turns it into the golden files under
 The point is a correctness check with an independent realization. `svf.dsp`, for example, is the
 direct-form biquad that the same bilinear transform gives, while `crates/dsp/src/svf.rs` runs the
 topology-preserving state-space form. The two have the same transfer function, so their impulse
-responses must agree sample for sample within the f32 rounding.
+responses must agree sample for sample within the output f32 rounding; the render itself keeps
+parameters, input and filter state in `f64`.
 
 ## Files
 
@@ -42,10 +43,12 @@ what moved.
 
 - **Never bless these fixtures.** `SUHINA_BLESS` would write the Rust render over the Faust
   reference, and the test would then compare the implementation with itself. The tests read the
-  files directly and do not use the golden helpers.
-- **Do not add Faust to Cargo, `build.rs`, `deny.toml` or a required CI job.** If a CI check is
-  ever wanted, it belongs in a separate optional workflow that installs Faust, and the main
-  build must still pass without it.
+  files directly, without `golden_f32`, `assert_golden_f32` or `SUHINA_BLESS`.
+- **Keep these reference renders out of Cargo, `build.rs`, `deny.toml` and required CI.** No
+  build, test or CI job runs the installed C++ Faust compiler. If a CI check is ever wanted, it
+  belongs in a separate optional workflow that installs Faust, and the main build must still pass
+  without it. The faust-rs pinned in `crates/plugin-host` for Faust devices is a separate
+  decision: [ADR 0043](../../../docs/decisions/0043-faust-devices.md).
 - **Pin the compiler when a fixture changes.** Record the version in the commit or pull request
   that regenerates it; a different Faust may change the last bits.
 - **Keep the `.dsp` independent.** Write the algorithm from the same design, not by pasting the

@@ -31,16 +31,23 @@ pub fn assert_golden_f32(path: &Path, render: &[f32], tolerance: f32) {
     let Some(golden) = golden_f32(path, render) else { return };
     let name = path.display();
     assert_eq!(golden.len(), render.len(), "{name}: {} samples, the golden file has {}", render.len(), golden.len());
-    let (at, worst) = render
+    let (at, worst) = worst_f32_error(render, &golden);
+    assert!(worst < tolerance, "{name}: differs from the golden file by {worst} at sample {at}");
+}
+
+/// The index and size of the largest absolute difference between two equally long `f32` renders.
+/// A NaN difference counts as [`f32::INFINITY`], so a NaN render never passes as a small error.
+pub fn worst_f32_error(render: &[f32], expected: &[f32]) -> (usize, f32) {
+    assert_eq!(render.len(), expected.len(), "{} samples, the reference has {}", render.len(), expected.len());
+    render
         .iter()
-        .zip(&golden)
+        .zip(expected)
         .map(|(a, b)| {
             let d = (a - b).abs();
             if d.is_nan() { f32::INFINITY } else { d }
         })
         .enumerate()
-        .fold((0, 0.0f32), |m, d| if d.1 > m.1 { d } else { m });
-    assert!(worst < tolerance, "{name}: differs from the golden file by {worst} at sample {at}");
+        .fold((0, 0.0f32), |m, d| if d.1 > m.1 { d } else { m })
 }
 
 /// Compares `actual` with the text in `path`, line endings aside. With [`BLESS`] set, writes the
@@ -61,4 +68,17 @@ fn write(path: &Path, bytes: Vec<u8>) {
         std::fs::create_dir_all(parent).unwrap();
     }
     std::fs::write(path, bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worst_f32_error_counts_nan_as_infinite() {
+        assert_eq!(worst_f32_error(&[0.0, f32::NAN], &[0.0, 0.0]), (1, f32::INFINITY));
+        assert_eq!(worst_f32_error(&[f32::NAN, 0.0], &[0.0, 0.0]), (0, f32::INFINITY));
+        assert_eq!(worst_f32_error(&[0.0, 2.0], &[1.0, 0.0]), (1, 2.0));
+        assert_eq!(worst_f32_error(&[], &[]), (0, 0.0));
+    }
 }

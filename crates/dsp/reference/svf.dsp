@@ -6,7 +6,7 @@
 // this is the same transfer function in a different realization, so its impulse response is an
 // independent check of the coefficient math and the state update.
 //
-//   python3 scripts/faust-render.py svf-lowpass-impulse
+//   python3 scripts/faust_render.py svf-lowpass-impulse
 
 import("stdfaust.lib");
 

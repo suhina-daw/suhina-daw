@@ -27,10 +27,7 @@ fn the_lowpass_impulse_matches_the_faust_reference() {
         })
         .collect();
     assert_eq!(expected.len(), render.len(), "the fixture holds {} samples", expected.len());
-    let (at, worst) = render.iter().zip(&expected).enumerate().fold((0usize, 0.0f32), |worst, (frame, (got, want))| {
-        let error = (got - want).abs();
-        if error > worst.1 { (frame, error) } else { worst }
-    });
+    let (at, worst) = suhina_test_support::worst_f32_error(&render, &expected);
     assert!(worst < 1e-7, "differs from the Faust reference by {worst} at sample {at}");
 }
 

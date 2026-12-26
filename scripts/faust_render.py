@@ -9,9 +9,9 @@ need Faust. See `crates/dsp/reference/README.md` for why the fixtures are not bl
 Rust side.
 
 Usage:
-  python3 scripts/faust-render.py                 # every scenario
-  python3 scripts/faust-render.py svf-lowpass-impulse
-  FAUST=/path/to/faust CXX=/path/to/c++ python3 scripts/faust-render.py
+  python3 scripts/faust_render.py                 # every scenario
+  python3 scripts/faust_render.py svf-lowpass-impulse
+  FAUST=/path/to/faust CXX=/path/to/c++ python3 scripts/faust_render.py
 
 The scenarios below are the only record of what each fixture is: keep them in step with
 `crates/dsp/reference/README.md` and with the test that reads the file.
@@ -100,7 +100,18 @@ def render(name: str, scenario: dict) -> None:
             str(cpp),
         ]
     )
-    run([tool("CXX", "c++"), "-std=c++17", "-O2", f"-I{faust_prefix() / 'include'}", str(cpp), "-o", str(executable)])
+    run(
+        [
+            tool("CXX", "c++"),
+            "-std=c++17",
+            "-O2",
+            "-DFAUSTFLOAT=double",
+            f"-I{faust_prefix() / 'include'}",
+            str(cpp),
+            "-o",
+            str(executable),
+        ]
+    )
 
     command = [
         str(executable),
@@ -119,7 +130,9 @@ def render(name: str, scenario: dict) -> None:
         command += ["--set", f"{path}={number(value)}"]
 
     print("+", " ".join(command), ">", GOLDEN / f"{name}.f32")
-    result = subprocess.run(command, check=True, capture_output=True)
+    result = subprocess.run(command, stdout=subprocess.PIPE)
+    if result.returncode != 0:
+        sys.exit(f"faust-render: {name}: renderer exited with status {result.returncode}")
     if not result.stdout or len(result.stdout) % 4 != 0:
         sys.exit(f"faust-render: {name}: {len(result.stdout)} bytes is not whole f32 samples")
     GOLDEN.mkdir(parents=True, exist_ok=True)
