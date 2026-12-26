@@ -27,6 +27,9 @@ use crate::extensions::programs;
 use crate::extensions::{Claim, port_matches};
 use crate::{Agents, CommandError, Policy, Projects};
 
+mod launch_notes;
+pub use launch_notes::{MappedNote, MappedWaker};
+
 /// Writes bytes to one open MIDI output port; made by the MIDI layer, which is the only code
 /// that opens a MIDI device.
 pub trait MidiOut: Send {
@@ -323,6 +326,8 @@ struct Routing {
     pad_held: Vec<(LiveSource, u8, u8)>,
     /// Recent live events for the window's pad follow (#1902).
     observed: std::collections::VecDeque<ObservedMidi>,
+    /// The notes the project's controller mappings take instead of playing them.
+    taken: launch_notes::Taken,
 }
 
 impl LiveInput {
@@ -346,6 +351,11 @@ impl LiveInput {
         // One lock for both destinations, held until the note is written: a project handoff
         // waits for it, so a late callback cannot capture into one project and play in another.
         let mut routing = self.lock();
+        // A mapped note is the mapping's: it neither plays nor is captured, and the visible
+        // pad bank does not see it (docs/spec/midi-mapping.md › Conflicts).
+        if routing.taken.take(source, &event) {
+            return true;
+        }
         let (sent_event, mapped) = map_pad_controller(&mut routing, source, event);
         if let Some(capture) = routing.capture.as_ref() {
             capture.record(source, sent_event, time);
@@ -390,6 +400,36 @@ impl LiveInput {
     /// The mapped controller keys sent to the engine and not yet released (diagnostics, tests).
     pub fn held_pad_notes(&self) -> Vec<u8> {
         self.lock().pad_held.iter().map(|&(_, _, mapped)| mapped).collect()
+    }
+
+    /// Sets the MIDI notes the active project's controller mappings take, as (channel 1 to 16,
+    /// note), and with `every` all notes from the input ports (the mapping mode, which learns
+    /// the next one). A taken note does not play or reach the capture buffer; its press and
+    /// release wait in [`Self::drain_mapped`]. Notes held now stay taken until they are let go.
+    pub fn set_mapped_notes(&self, notes: BTreeSet<(u8, u8)>, every: bool) {
+        self.lock().taken.set(notes, every);
+    }
+
+    /// Sets what is called, on the MIDI driver's thread, when a press or release is queued.
+    pub fn set_mapped_waker(&self, waker: Option<MappedWaker>) {
+        self.lock().taken.set_waker(waker);
+    }
+
+    /// Takes the presses and releases of taken notes since the last call, oldest first.
+    pub fn drain_mapped(&self) -> Vec<MappedNote> {
+        self.lock().taken.drain()
+    }
+
+    /// How many taken notes are held now (diagnostics, tests).
+    pub fn held_mapped_notes(&self) -> usize {
+        self.lock().taken.held_count()
+    }
+
+    /// Lets go of every taken note, forgets the notes to take and returns the presses and
+    /// releases not run yet: the active project is about to change, and they belong to the
+    /// one that is leaving.
+    pub(crate) fn hand_off_mapped(&self) -> Vec<MappedNote> {
+        self.lock().taken.hand_off()
     }
 
     /// Takes what the MIDI inputs played since the last call, oldest first, for pad follow
