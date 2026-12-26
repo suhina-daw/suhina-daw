@@ -153,6 +153,30 @@ fn the_envelope_button_shows_and_hides_a_tracks_lanes() {
     assert!(harness.query_by_label("Volume automation on Drums").is_none());
 }
 
+/// The key that shows every track's lanes shows Main's too, and hides them with the rest (#1798).
+#[test]
+fn the_automation_key_shows_and_hides_mains_lanes_with_the_tracks() {
+    let mut harness = arrangement(demo_project());
+    let press = |harness: &mut Harness<'static, App>| {
+        harness.key_press(Key::A);
+        harness.run();
+    };
+    press(&mut harness);
+    assert!(harness.query_by_label("Hide automation of Main").is_some(), "Main's lanes open");
+    assert!(harness.query_by_label("Hide automation of Drums").is_some(), "and a track's");
+    press(&mut harness);
+    assert!(harness.query_by_label("Show automation of Main").is_some(), "Main's lanes close");
+    assert!(harness.query_by_label("Show automation of Drums").is_some(), "and a track's");
+    // Main's opened by hand: the key opens the tracks' and leaves Main's open, then closes all.
+    harness.get_by_label("Show automation of Main").click();
+    harness.run();
+    press(&mut harness);
+    assert!(harness.query_by_label("Hide automation of Main").is_some(), "Main's lanes stay open");
+    assert!(harness.query_by_label("Hide automation of Drums").is_some(), "a track's open");
+    press(&mut harness);
+    assert!(harness.query_by_label("Show automation of Main").is_some(), "all close");
+}
+
 /// A click on a lane adds a point on the grid at the pointer's height, and undo removes it.
 #[test]
 fn a_click_on_a_lane_adds_a_point_on_the_grid_and_undo_removes_it() {

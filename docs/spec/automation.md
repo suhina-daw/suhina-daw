@@ -349,7 +349,8 @@ clip came from, whose devices they name. All of it is part of the clip's command
 Each track header has an envelope button at the end of its first row ("Show automation of
 Drums"); a click shows the track's automation lanes under it, and another hides them. Whether a
 track's lanes are open is the view's own state. Return tracks have no lanes yet; Main's are under
-its row ([arrangement editing](arrangement-editing.md), #687).
+its row ([arrangement editing](arrangement-editing.md), #687). **A** (`view.automation`) opens the
+lanes of every track and of Main, or closes them all when all of them are open (#1798).
 
 The lanes are the **top lane** and the **mounted lanes** under it (#1322):
 
