@@ -1869,3 +1869,39 @@ fn fixed_automation_colors_keep_a_lane_off_and_a_picked_point_apart() {
     harness.run();
     assert_eq!(circles_filled(&harness, point), 1, "the picked point is drawn apart");
 }
+
+#[test]
+fn automation_menu_values_accept_typed_numbers_and_note_lengths() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = with_lanes();
+    let rect = lane(&h);
+    let y = rect.top() + rect.height() * 0.4;
+    drag(&mut h, Pos2::new(rect.left() + 256.0, y), vec2(256.0, 0.0));
+    right_click_at(&mut h, Pos2::new(rect.left() + 384.0, y));
+    for (name, text, expected) in [
+        ("Depth", "41.7", 42.0),
+        ("Depth", "101", 42.0),
+        ("Depth", "bad", 42.0),
+        ("Rate", "1/16", 9.0),
+        ("Rate", "1/8T", 8.0),
+        ("Rate", "3", 3.0),
+        ("Scale", "130", 130.0),
+        ("Smooth", "25", 25.0),
+        ("Simplify", "20", 20.0),
+    ] {
+        let field = format!("{name} value");
+        h.get_by_label(&field).click();
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run();
+        h.get_by_label(&field).type_text(text);
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert_eq!(
+            h.get_by_role_and_label(egui::accesskit::Role::Slider, name).accesskit_node().numeric_value(),
+            Some(expected),
+            "{name} {text}"
+        );
+    }
+}

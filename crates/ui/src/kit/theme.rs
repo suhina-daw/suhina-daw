@@ -181,8 +181,16 @@ pub(super) fn sync_root_visuals(ctx: &egui::Context) {
     let Some((fallback, light, clear)) = sheet_visuals() else { return };
     SCHEME.with(|scheme| scheme.set((light, clear)));
     let built = super::style_class::root_visuals(fallback);
-    if ctx.global_style().visuals != built {
-        ctx.all_styles_mut(|style| style.visuals = built.clone());
+    let margin = [super::element::POPUP, super::element::MENU]
+        .into_iter()
+        .filter_map(|element| element.style())
+        .find_map(|style| super::style_class::popup_margin(&style, built.window_stroke.width))
+        .unwrap_or_else(|| egui::style::Spacing::default().menu_margin);
+    if ctx.global_style().visuals != built || ctx.global_style().spacing.menu_margin != margin {
+        ctx.all_styles_mut(|style| {
+            style.visuals = built.clone();
+            style.spacing.menu_margin = margin;
+        });
     }
     let scheme = if light { egui::Theme::Light } else { egui::Theme::Dark };
     if ctx.theme() != scheme {
@@ -194,7 +202,10 @@ pub(super) fn sync_root_visuals(ctx: &egui::Context) {
 /// was made: a `Ui` keeps the style it was created with.
 pub fn follow_root_visuals(ui: &mut egui::Ui) {
     let global = ui.ctx().global_style();
-    if !std::sync::Arc::ptr_eq(ui.style(), &global) && ui.style().visuals != global.visuals {
+    if !std::sync::Arc::ptr_eq(ui.style(), &global)
+        && (ui.style().visuals != global.visuals || ui.spacing().menu_margin != global.spacing.menu_margin)
+    {
+        ui.spacing_mut().menu_margin = global.spacing.menu_margin;
         ui.style_mut().visuals = global.visuals.clone();
     }
 }

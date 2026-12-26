@@ -1281,18 +1281,30 @@ struct Simplified {
 
 /// The shapes' Rate: how long one cycle lasts, as a label and in beats (bars from the meter's
 /// bar). 1/4 is a quarter note, one beat in 4/4.
-const RATES: [(&str, Rate); 8] = [
+const RATES: [(&str, Rate); 12] = [
     ("4 bars", Rate::Bars(4.0)),
     ("2 bars", Rate::Bars(2.0)),
     ("1 bar", Rate::Bars(1.0)),
     ("1/2", Rate::Beats(2.0)),
+    ("1/2T", Rate::Beats(2.0 * 2.0 / 3.0)),
     ("1/4", Rate::Beats(1.0)),
+    ("1/4T", Rate::Beats(1.0 * 2.0 / 3.0)),
     ("1/8", Rate::Beats(0.5)),
+    ("1/8T", Rate::Beats(0.5 * 2.0 / 3.0)),
     ("1/16", Rate::Beats(0.25)),
+    ("1/16T", Rate::Beats(0.25 * 2.0 / 3.0)),
     ("1/32", Rate::Beats(0.125)),
 ];
 /// The Rate a shape takes until another is chosen: 1/4.
-const DEFAULT_RATE: usize = 4;
+const DEFAULT_RATE: usize = 5;
+
+fn parse_rate(text: &str) -> Option<f32> {
+    RATES
+        .iter()
+        .position(|(label, _)| label.eq_ignore_ascii_case(text))
+        .map(|index| index as f32)
+        .or_else(|| text.parse().ok())
+}
 
 /// One cycle's length: in bars of the meter, or in beats (quarter notes).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2566,6 +2578,7 @@ fn group_heading(
             state.picked_groups.clear();
             ui.close();
         }
+        grid_menu(ui, state, actions);
     });
     let fold = widgets::button_area(
         ui,
@@ -3715,11 +3728,12 @@ fn range_menu(
     }
     let mut rate = state.shape_rate.unwrap_or(DEFAULT_RATE).min(RATES.len() - 1) as f32;
     let rate_name = |v: f32| RATES.get(v.round() as usize).map_or_else(String::new, |(l, _)| (*l).to_owned());
-    let rate_slider = menu::slider(ui, "Rate", &mut rate, 0.0..=(RATES.len() - 1) as f32, 1.0, rate_name)
-        .on_hover_text(
-            "How long one cycle of a repeating shape lasts: 1 bar is once a bar, 1/4 once a quarter note \
+    let rate_slider =
+        menu::slider_with_parser(ui, "Rate", &mut rate, 0.0..=(RATES.len() - 1) as f32, 1.0, rate_name, parse_rate)
+            .on_hover_text(
+                "How long one cycle of a repeating shape lasts: 1 bar is once a bar, 1/4 once a quarter note \
              (a beat in 4/4), 1/16 four times a beat. Changing it puts the shape in again.",
-        );
+            );
     if rate_slider.changed() {
         state.shape_rate = Some(rate.round() as usize);
     }
@@ -4359,6 +4373,7 @@ fn lane_header(
             ui.close();
         }
         if top {
+            grid_menu(ui, state, actions);
             return;
         }
         menu::separator(ui);
@@ -4380,6 +4395,7 @@ fn lane_header(
             actions.push(changed.action(track));
             ui.close();
         }
+        grid_menu(ui, state, actions);
     });
     let inner = rect.shrink2(Vec2::new(PAD, 5.0));
     let row = Rect::from_min_size(inner.min, Vec2::new(inner.width(), HEADER_ROW));

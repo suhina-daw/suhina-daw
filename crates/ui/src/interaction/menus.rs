@@ -997,7 +997,7 @@ pub struct SceneMenu<'a> {
 pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) {
     let scene = menu.number;
     // Bound the text edits even if the popup is offered the width of the window.
-    ui.set_width(232.0);
+    ui.set_width(200.0);
     let tempo = menu.tempo_bpm.map(|bpm| format!("{bpm}")).unwrap_or_default();
     let signature = menu.time_signature.map(|ts| format!("{}/{}", ts.numerator, ts.denominator)).unwrap_or_default();
     let fields = [
@@ -1012,7 +1012,7 @@ pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) 
             .horizontal(|ui| {
                 let start = ui.cursor().left();
                 let caption = crate::kit::controls::text(ui, label);
-                ui.add_space((start + 100.0 - ui.cursor().left()).max(0.0));
+                ui.add_space((start + 94.0 - ui.cursor().left()).max(0.0));
                 let edit =
                     egui::TextEdit::singleline(&mut text).id(id).hint_text(hint).desired_width(ui.available_width());
                 let response = crate::kit::widgets::text_input(ui, edit).labelled_by(caption.id);
@@ -1236,9 +1236,10 @@ pub fn device_menu(
     // Its name: edited in place, applied with Enter (`device.rename`), as a track's is.
     let id = Id::unique(("device-rename", track, device.to_string()));
     let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| name.to_string());
+    menu::heading(ui, "Device name");
     let response = crate::kit::widgets::text_input(
         ui,
-        egui::TextEdit::singleline(&mut text).hint_text("Name").desired_width(140.0),
+        egui::TextEdit::singleline(&mut text).id(id).hint_text("Device name").desired_width(140.0),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Rename {name}")));
     if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1262,13 +1263,17 @@ pub fn device_menu(
     // 5): the menu stays open while the name is typed, as a rename's field does.
     if is_builtin {
         let id = Id::unique(("save-preset", track, device.clone()));
-        let mut draft: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_else(|| name.to_string());
-        let field = crate::kit::widgets::text_input(ui, egui::TextEdit::singleline(&mut draft).desired_width(140.0));
+        menu::heading(ui, "Preset name");
+        let mut draft: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+        let field = crate::kit::widgets::text_input(
+            ui,
+            egui::TextEdit::singleline(&mut draft).id(id).hint_text("New preset").desired_width(140.0),
+        );
         ui.ctx().data_mut(|d| d.insert_temp(id, draft.clone()));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Preset name for {name}")));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         // Drawn every frame, Enter or not, so the rows under it keep their place.
-        let clicked = menu::entry(ui, "Save as preset…", None, true).clicked();
+        let clicked = menu::entry(ui, "Save as preset…", None, !draft.trim().is_empty()).clicked();
         if (enter || clicked) && !draft.trim().is_empty() {
             actions.push(Action::new(
                 "device.savePreset",

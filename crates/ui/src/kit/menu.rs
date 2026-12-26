@@ -289,9 +289,26 @@ pub fn slider(
     step: f32,
     shown: impl Fn(f32) -> String,
 ) -> Response {
+    slider_with_parser(ui, name, value, range, step, shown, |text| {
+        text.strip_suffix('%').unwrap_or(text).trim().parse().ok()
+    })
+}
+
+/// A menu slider with its own notation for typed values, such as a note length.
+pub(crate) fn slider_with_parser(
+    ui: &mut Ui,
+    name: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    shown: impl Fn(f32) -> String,
+    parse: fn(&str) -> Option<f32>,
+) -> Response {
     let width = across(ui, SLIDER);
-    ui.allocate_ui(Vec2::new(width, theme::ROW), |ui| controls::stepped_slider(ui, name, value, range, step, shown))
-        .inner
+    ui.allocate_ui(Vec2::new(width, theme::ROW), |ui| {
+        controls::stepped_slider(ui, name, value, range, step, shown, parse)
+    })
+    .inner
 }
 
 /// The ink of the chosen entry's words, on its chosen fill: for what a caller draws on a chosen

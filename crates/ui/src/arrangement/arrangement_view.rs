@@ -1087,6 +1087,7 @@ fn show_lanes(
                     .push(Action::new("range.insertTime", json!({ "start": selection.start, "end": selection.end })));
                 ui.close();
             }
+            lane_menu::grid_section(ui, state);
         });
     }
     loop_brace(ui, timeline, state, actions, loop_row, &x_of);
@@ -1131,6 +1132,7 @@ fn show_lanes(
             state.headers_left = !state.headers_left;
             ui.close();
         }
+        lane_menu::grid_section(ui, state);
     });
     // A named, shared resize control beside returns and waveform zoom.
     let resize_x =

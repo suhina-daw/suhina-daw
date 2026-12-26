@@ -270,7 +270,7 @@ fn a_slider_in_a_menu_moves_and_keeps_the_menu_narrow() {
     // Every row spans the menu, so an entry's width is the menu's.
     let menu = harness.get_by_label("Loop selection").rect().width();
     assert!(menu < 320.0, "the window offers 640: {menu}");
-    harness.get_by_label_contains("Depth").click();
+    harness.get_by_role_and_label(egui::accesskit::Role::Slider, "Depth").click();
     harness.run();
     harness.key_press(egui::Key::ArrowRight);
     harness.run();
@@ -285,7 +285,7 @@ fn a_slider_in_a_menu_lands_on_whole_steps() {
     harness.run();
     harness.run();
     // The rail's handle runs 4 points in from each end; a click 37.3 % along it.
-    let rail = harness.get_by_label_contains("Depth").rect();
+    let rail = harness.get_by_role_and_label(egui::accesskit::Role::Slider, "Depth").rect();
     let at = egui::pos2(rail.left() + 4.0 + 0.373 * (rail.width() - 8.0), rail.center().y);
     harness.event(egui::Event::PointerMoved(at));
     for pressed in [true, false] {
@@ -306,7 +306,7 @@ fn click_rail(harness: &mut Harness<'static, f32>, along: f32) {
     harness.get_by_label("Open").click_secondary();
     harness.run();
     harness.run();
-    let rail = harness.get_by_label_contains("Depth").rect();
+    let rail = harness.get_by_role_and_label(egui::accesskit::Role::Slider, "Depth").rect();
     let at = egui::pos2(rail.left() + 4.0 + along * (rail.width() - 8.0), rail.center().y);
     harness.event(egui::Event::PointerMoved(at));
     for pressed in [true, false] {
@@ -337,7 +337,7 @@ fn a_slider_in_a_menu_registers_the_step_it_draws() {
     let mut harness = slider_over(10.0, 3.0);
     click_rail(&mut harness, 0.4);
     assert_eq!(*harness.state(), 3.0);
-    let node = harness.get_by_label_contains("Depth");
+    let node = harness.get_by_role_and_label(egui::accesskit::Role::Slider, "Depth");
     assert_eq!(node.accesskit_node().numeric_value(), Some(3.0), "the registered value is the set one");
 }
 

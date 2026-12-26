@@ -131,8 +131,8 @@ scroll on 120 points past the last track however tall the tracks are, so that sp
 box, which only sets when launched clips start ([clip launching](clip-launching.md) › Launch
 quantisation). It works as the piano roll's grid does ([clip editor](ui-clip-editor.md) › Grid
 and snapping) and is chosen from the same menu, at the right end of the Arrangement's toolbar,
-under **Grid** in the right-click menu of an empty spot of a lane and at the end of an automation
-lane's menus, all in the menu itself (no submenu): **Snap to grid**, an **adaptive** grid (Widest, Wide, Medium, Narrow, Narrowest:
+and at the end of the right-click menus for clips, lanes, takes, automation, the ruler,
+markers, the loop brace, track headers, their send controls and the header corner, all in the menu itself (no submenu): **Snap to grid**, an **adaptive** grid (Widest, Wide, Medium, Narrow, Narrowest:
 its lines follow the zoom) or a **fixed** value (`8 bars` … `1 bar`, `1/2` … `1/32`), **Narrow
 grid**, **Widen grid** and **Triplet grid**. Picking here never changes the **Quantize** box, and the box never changes this grid. While the Arrangement has the keyboard (it was
 clicked last), Ctrl+1 makes the grid finer, Ctrl+2 coarser, Ctrl+3 turns triplets on or off and

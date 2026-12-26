@@ -80,7 +80,7 @@ fn a_header_click_alone_gives_delete_to_the_track() {
 }
 
 /// Save as preset… on the device's menu (`device.savePreset`, docs/decisions/
-/// 0036-library-and-shipped-content.md › 5): the field comes with the device's name, a typed
+/// 0036-library-and-shipped-content.md › 5): the preset field starts empty, a typed
 /// name saves the device's values into the library, and the status bar says where.
 #[test]
 fn a_devices_menu_saves_a_preset_under_the_typed_name() {
@@ -95,6 +95,8 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     harness.run();
     harness.get_by_label("Device Utility").click_secondary();
     harness.run();
+    assert!(harness.query_by_label("Device name").is_some());
+    assert!(harness.query_by_label("Preset name").is_some());
     harness.get_by_label("Preset name for Utility").click();
     harness.run();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -1351,6 +1353,7 @@ fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
     }
     harness.run();
     assert!(harness.query_by_label("Preset name for Drum Kit").is_some());
+    assert!(harness.query_by_label("Rename Drum Kit").is_some());
     assert!(harness.query_by_label("Save as preset…").is_some());
     assert!(harness.query_by_label("Add branch").is_none(), "a kit's pads are fixed");
     // Clicking the name's field leaves the menu open, so the name can be typed there.
@@ -1458,4 +1461,26 @@ fn an_audio_clips_menu_reverses_it() {
     harness.run();
     harness.get_by_label("Reverse: On");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renaming_through_the_device_menu_keeps_the_preset_name_separate() {
+    use egui_kittest::kittest::NodeT;
+    let mut app = App::new();
+    app.set_session(Session::new(project_with_a_device()), &[]);
+    let mut h = window(app);
+    h.get_by_label("Track Drums").click();
+    h.run();
+    h.get_by_label("Device Utility").click_secondary();
+    h.run();
+    assert!(h.get_by_label("Save as preset…").accesskit_node().is_disabled());
+    h.get_by_label("Rename Utility").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.get_by_label("Rename Utility").type_text("Trim");
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.query_by_label("Device Trim").is_some());
 }

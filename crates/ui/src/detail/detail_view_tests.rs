@@ -3750,3 +3750,36 @@ fn ara_stage_announces_the_destination_before_its_tab_exists() {
         harness.get_by_label(&format!("Opening Melodyne · {phase}"));
     }
 }
+
+#[test]
+fn embedded_editor_yields_to_open_popups_and_returns_on_close() {
+    for kind in [egui::PopupKind::Menu, egui::PopupKind::Popup, egui::PopupKind::Tooltip] {
+        let ctx = egui::Context::default();
+        let original =
+            Placement { x: 0, y: 0, clip_x: 0, clip_y: 0, clip_width: 800, clip_height: 600, menus: [[0; 4]; 4] };
+        let mut place = EditorPlace { track: TrackId(1), device: 0, placement: original, fit: None };
+        for open in [true, true, true, false] {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                if open {
+                    egui::Popup::new(
+                        egui::Id::unique("over-editor"),
+                        ui.ctx().clone(),
+                        egui::pos2(100.0, 100.0),
+                        ui.layer_id(),
+                    )
+                    .kind(kind)
+                    .open(true)
+                    .show(|ui| ui.set_min_size(egui::vec2(100.0, 100.0)));
+                }
+                place.placement = original;
+                make_room_for_menus(ui.ctx(), std::slice::from_mut(&mut place));
+            });
+            output.textures_delta.clear();
+            if !open {
+                assert_eq!(place.placement, original);
+            } else if ctx.cumulative_frame_nr() >= 3 {
+                assert_ne!(place.placement, original, "{kind:?}");
+            }
+        }
+    }
+}

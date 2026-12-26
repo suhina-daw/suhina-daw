@@ -148,7 +148,12 @@ fn bar_menu<R>(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui) -> R) -> 
     let height = ui.spacing().interact_size.y.max(ui.available_height());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let response = widgets::button_area(ui, rect, egui::Id::unique(("menu-bar", title)), title);
-    let popup = egui::Popup::menu(&response);
+    let mut popup = egui::Popup::menu(&response);
+    if let Some(style) = crate::kit::element::MENU.style()
+        && let Some(margin) = crate::kit::style_class::popup_margin(&style, ui.visuals().window_stroke.width)
+    {
+        popup = popup.frame(egui::Frame::menu(ui.style()).inner_margin(margin));
+    }
     let id = popup.get_id();
     // Not on a click: the popup would take the click's pending toggle and close again.
     if response.hovered()

@@ -115,6 +115,7 @@ pub(super) fn marker_flags(
                 actions.push(Action::new("marker.delete", json!({ "index": index })));
                 ui.close();
             }
+            super::lane_menu::grid_section(ui, state);
         });
     }
 }
@@ -280,6 +281,7 @@ pub(super) fn loop_brace(
             actions.push(Action::new("transport.setLoopEnabled", json!({ "enabled": !on })));
             ui.close();
         }
+        super::lane_menu::grid_section(ui, state);
     });
 
     let shown = dragged.or_else(|| timeline.loop_brace.map(|b| (b.start, b.end)));

@@ -305,7 +305,8 @@ pub(super) fn clip_box<'a>(
     let selects_at = |y: f32| {
         if bar_moves { !on_bar(y) } else { clip_grab_area(visible).is_some_and(|grab| y < grab.top()) }
     };
-    let in_body = |y: f32| !state.time_select_ctrl && selects_at(y);
+    let time_select_ctrl = state.time_select_ctrl;
+    let in_body = |y: f32| !time_select_ctrl && selects_at(y);
     if state.gesture.clip().copied().is_some_and(|d| mine(&d) && (d.copy || copy_key)) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
     } else if response.hover_pos().is_some_and(|p| in_body(p.y)) {
@@ -373,6 +374,7 @@ pub(super) fn clip_box<'a>(
                 actions,
             );
         }
+        super::lane_menu::grid_section(ui, state);
     });
     let (shift, command) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
     let tool = state.tool;
@@ -1025,6 +1027,7 @@ pub(super) fn clip_box<'a>(
                     actions.push(Action::new("clip.setFades", params));
                     ui.close();
                 }
+                super::lane_menu::grid_section(ui, state);
             });
             handles.push((edge, widgets::hover(ui, &response)));
 
@@ -3060,7 +3063,6 @@ fn take_menu(
         actions.push(Action::new("take.delete", json!({ "track": params["track"], "take": params["take"] })));
         ui.close();
     }
-    menu::separator(ui);
     super::lane_menu::grid_section(ui, state);
 }
 

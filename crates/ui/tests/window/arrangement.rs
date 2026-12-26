@@ -3813,3 +3813,15 @@ fn tall_tracks_scroll_on_to_the_empty_space_under_them() {
     let screen = harness.ctx.content_rect();
     assert!(button.bottom() <= screen.bottom() && button.top() >= screen.top(), "{button:?} in {screen:?}");
 }
+
+#[test]
+fn arrangement_menus_change_the_same_grid() {
+    for label in ["Clip Beat B on Drums at bar 17", "Ruler", "Track Drums"] {
+        let mut h = arrangement_app();
+        h.get_by_label(label).click_secondary();
+        h.run();
+        h.get_by_label("1/8").click_accesskit();
+        h.run();
+        assert_eq!(h.state().arrangement().grid.label(), "1/8", "{label}");
+    }
+}

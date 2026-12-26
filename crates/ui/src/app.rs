@@ -602,6 +602,8 @@ pub struct App {
     /// The window's context in the frame being drawn, for actions that ask a panel drawn later
     /// in the frame (an EQ's Delete of its selected band).
     frame_ctx: Option<egui::Context>,
+    // Wait until every view has drawn its popups before placing native child windows.
+    editor_places: Option<Vec<detail_view::EditorPlace>>,
     value_tracks: Vec<Option<TrackId>>,
     /// The Arrangement view's data, the revision it was built from and the folds it was built
     /// with: folding a group changes what the lanes are, without changing the project.
@@ -1021,6 +1023,7 @@ impl App {
             revision: 0,
             value_bumps: 0,
             frame_ctx: None,
+            editor_places: None,
             value_tracks: Vec::new(),
             timeline: None,
             lane_preview: None,
@@ -3991,6 +3994,10 @@ impl App {
             self.arrangement.headers_left = headers_left(None);
         }
         self.ui_content(ui);
+        if let Some(mut places) = self.editor_places.take() {
+            detail_view::make_room_for_menus(ui.ctx(), &mut places);
+            self.place_editors(&places);
+        }
         // The surface programs read this from `project.info`: the Arrangement keeps the
         // transport's Play/Stop even while the pads show the sequencer.
         // The row as it is drawn: Main and returns have heights of their own, which

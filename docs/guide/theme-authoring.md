@@ -1124,7 +1124,8 @@ default for every element but a region, lets them pass. Regions (the bars, the p
 views, dialogs) are `hidden`. The cut is square: a panel with a `border-radius` does not round
 its children's corners, so pad it and round the children too. It cuts painting only: a control
 cut off still takes the pointer. Menus, tooltips and dragged items are drawn above the views,
-and no region cuts them; a menu's or popup's own `padding` is not used yet. A toolbar control's
+and no region cuts them. With `popup { padding: 8px; border-width: 2px; }`, the first row
+starts 10 points inside the frame. Use `menu` for a different inset on the menu bar's lists. A toolbar control's
 glow passes the edge of its section (`toolbar-module`) and stops at the toolbar's. A list
 scrolled so that a control is partly out of view cuts its glow and outline at the list's edge
 too: they never cover what is beyond the scrolled list.

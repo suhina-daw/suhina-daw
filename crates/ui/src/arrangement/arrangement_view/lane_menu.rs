@@ -8,6 +8,7 @@ use crate::kit::menu;
 
 /// The Arrangement's grid, in a menu itself, as its toolbar offers it.
 pub(super) fn grid_section(ui: &mut Ui, state: &mut ArrangementViewState) {
+    menu::separator(ui);
     let keys = state.grid_keys.clone();
     if let Some(picked) = crate::interaction::grid_menu::grid_entries(ui, state.grid, &keys, &|_| true) {
         state.grid = picked;
@@ -49,8 +50,6 @@ pub(super) fn empty_lane_menu(
         ui.close();
     }
     menu::separator(ui);
-    grid_section(ui, state);
-    menu::separator(ui);
     let beat = state.menu_beat.unwrap_or(0.0);
     if menu::Entry::new("Insert empty MIDI clip").icon(menu::icons::MIDI).enabled(notes).show(ui).clicked() {
         let stack = state.stack_midi;
@@ -83,4 +82,5 @@ pub(super) fn empty_lane_menu(
         actions.push(Action::new("clip.consolidate", json!({ "track": track.0, "start": s.start, "end": s.end })));
         ui.close();
     }
+    grid_section(ui, state);
 }

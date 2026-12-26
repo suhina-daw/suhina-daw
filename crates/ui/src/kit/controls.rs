@@ -216,7 +216,7 @@ pub fn slider(
     step: f32,
     shown: impl Fn(f32) -> String,
 ) -> Response {
-    let (response, track, share) = slide(ui, name, value, range, step, shown, None, false);
+    let (response, track, share) = slide(ui, name, value, range, step, shown, None, None);
     widgets::slider_face(ui, ui.painter(), track, &response, share, false);
     response
 }
@@ -224,15 +224,16 @@ pub fn slider(
 /// A slider as [`slider`] that moves in whole `step`s from the range's start, so the value it
 /// draws and registers is the value it sets (a held drag between two steps changes nothing).
 /// The range's end stays reachable when the span is not a whole number of steps.
-pub fn stepped_slider(
+pub(super) fn stepped_slider(
     ui: &mut Ui,
     name: &str,
     value: &mut f32,
     range: RangeInclusive<f32>,
     step: f32,
     shown: impl Fn(f32) -> String,
+    parse: fn(&str) -> Option<f32>,
 ) -> Response {
-    let (response, track, share) = slide(ui, name, value, range, step, shown, None, true);
+    let (response, track, share) = slide(ui, name, value, range, step, shown, None, Some(parse));
     widgets::slider_face(ui, ui.painter(), track, &response, share, false);
     response
 }
@@ -250,7 +251,7 @@ pub fn band(
     stops: &[Color32],
     fill: Color32,
 ) -> Response {
-    let (response, track, share) = slide(ui, name, value, range, step, shown, None, false);
+    let (response, track, share) = slide(ui, name, value, range, step, shown, None, None);
     widgets::band_face(ui, ui.painter(), track, &response, share, stops, fill);
     response
 }
@@ -270,7 +271,7 @@ pub fn stepped_band(
     let count = colors.len().max(1);
     let mut value = (*index).min(count - 1) as f32;
     let (mut response, track, share) =
-        slide(ui, name, &mut value, 0.0..=(count - 1) as f32, 1.0, |v| shown(v as usize), Some(count), false);
+        slide(ui, name, &mut value, 0.0..=(count - 1) as f32, 1.0, |v| shown(v as usize), Some(count), None);
     let next = value as usize;
     if next != *index {
         *index = next;
@@ -284,7 +285,7 @@ pub fn stepped_band(
 /// words drawn: the response, the track the face is drawn in and the handle's share of it. With
 /// `cells`, the track is that many equal blocks for the whole numbers of `range` (from 0): the
 /// pointer takes the block it is over, and the handle's share is the middle of its block. With
-/// `snap`, a change lands on a whole `step` from the range's start (the end stays reachable).
+/// `parse`, the value field accepts typed input and a change lands on a whole `step` from the range's start (the end stays reachable).
 #[allow(clippy::too_many_arguments)]
 fn slide(
     ui: &mut Ui,
@@ -294,7 +295,7 @@ fn slide(
     step: f32,
     shown: impl Fn(f32) -> String,
     cells: Option<usize>,
-    snap: bool,
+    parse: Option<fn(&str) -> Option<f32>>,
 ) -> (Response, Rect, f32) {
     let (low, high) = (*range.start(), *range.end());
     let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), HEIGHT));
@@ -334,8 +335,28 @@ fn slide(
         // Every press of a frame counts (a slow frame holds several).
         next += (right as f32 - left as f32) * step;
     }
+    if let Some(parse) = parse {
+        // Keep the draft separate from the model. A rejected edit never reaches the drag clamp.
+        let id = response.id.with("typed-value");
+        let mut draft = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| shown(*value));
+        let field = widgets::text_input_at(ui, values, egui::TextEdit::singleline(&mut draft).id(id));
+        field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, format!("{name} value")));
+        if field.has_focus() {
+            ui.data_mut(|data| data.insert_temp(id, draft));
+        } else {
+            ui.data_mut(|data| data.remove::<String>(id));
+            if field.lost_focus()
+                && ui.input(|input| input.key_pressed(Key::Enter))
+                && let Some(number) = parse(draft.trim())
+                && number.is_finite()
+                && range.contains(&number)
+            {
+                next = number;
+            }
+        }
+    }
     let next = if low <= high { next.clamp(low, high) } else { *value };
-    let next = if snap && next != *value && step > 0.0 && low <= high && next.is_finite() {
+    let next = if parse.is_some() && next != *value && step > 0.0 && low <= high && next.is_finite() {
         let near = (low + ((next - low) / step).round() * step).clamp(low, high);
         if high - next < (near - next).abs() { high } else { near }
     } else {
@@ -353,7 +374,9 @@ fn slide(
     response.widget_info(|| WidgetInfo::slider(ui.is_enabled(), f64::from(*value), name));
     let caption = LABEL.attribute("kind", "caption").look().color();
     widgets::text_in(ui.painter(), names, Align2::LEFT_CENTER, name, font(), caption);
-    widgets::text_in(ui.painter(), values, Align2::RIGHT_CENTER, &shown(*value), font(), LABEL.look().color());
+    if parse.is_none() {
+        widgets::text_in(ui.painter(), values, Align2::RIGHT_CENTER, &shown(*value), font(), LABEL.look().color());
+    }
     (response, track, share)
 }
 

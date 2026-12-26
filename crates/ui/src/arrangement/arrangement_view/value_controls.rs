@@ -68,6 +68,7 @@ pub(super) fn send_knob(
             }
         }
         crate::interaction::outputs::remove_send_entry(ui, track, send.target, actions);
+        super::lane_menu::grid_section(ui, state);
     });
     let shown = match state.gesture.send().copied() {
         Some((t, r, v)) if t == track && r == send.target => v,

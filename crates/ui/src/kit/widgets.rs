@@ -990,6 +990,9 @@ pub fn combo_box<R>(
     let combo = match own_popup.clone() {
         Some(popup) => combo.popup_style(egui::style::StyleModifier::new(move |style| {
             super::style_class::apply_menu(&popup, &mut style.visuals);
+            if let Some(margin) = super::style_class::popup_margin(&popup, style.visuals.window_stroke.width) {
+                style.spacing.menu_margin = margin;
+            }
         })),
         None => combo,
     };

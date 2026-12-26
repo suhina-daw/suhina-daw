@@ -888,6 +888,12 @@ test VST3 through the engine's commands; real ones by hand, among them Xfer's Se
 2.1.5 once its module's `bundleEntry` was handed the bundle's `CFBundle`, which its
 editor's view creation otherwise kept and dereferenced as null, #1223); Wayland comes later.
 
+**Popups over an embedded editor.** The device chain and clip view place native editors
+after drawing the window. Open menus, dropdown lists and tooltips reserve their frame in
+physical pixels. Windows cuts up to four holes in the visible region, hiding the editor for
+deeper overlaps. Other hosts keep the largest unobstructed strip at each cut. The next frame
+starts from the original placement, so closing the popup restores the view without a resize.
+
 **Keys in an editor's window.** A key pressed in an editor's window (floating or embedded)
 goes to the host's process, never to Suhina's window, so the host passes Suhina's keys on and
 keeps them from the plug-in, unless one of the plug-in's text fields has the keyboard (a field

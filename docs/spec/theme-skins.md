@@ -662,8 +662,7 @@ rectangular: a rounded region does not round its children's corners (pad the reg
 children their own `border-radius`). It clips painting only: a child cut off still takes the
 pointer where it is, so a view keeps its children inside its content box. Menus, popups,
 tooltips and dragged items are drawn above the window's views, as CSS's top layer, and no region
-clips them; egui lays a menu's and a popup's contents out in its own margins, so their `padding`
-is not used yet. The outer shadows and the outline of an element pass the painter's own clip (a
+clips them. Menus and popups reserve their border and padding during layout. The outer shadows and the outline of an element pass the painter's own clip (a
 toolbar section's edge) as far as they reach and up to the nearest element around them that hides
 its overflow, so a toolbar control's glow passes its section's edge and stops at the toolbar's;
 only on a side where the element is whole inside that clip, though: a side that cuts the element
@@ -694,8 +693,9 @@ reads `backdrop-filter` too (#1487 F4), from any rule for `settings`; with none 
   and `outline` (from a rule on the element alone) replace the frame egui draws, egui's own fill,
   border, corners and shadow standing where the sheet sets none; the outline is drawn over the
   contents, the rest under them, and the blur (and, in a see-through window, the cut under it)
-  takes the frame's corners. Their `padding` is not used yet: the contents keep
-  egui's margins. `menu` paints its own background, as before.
+  takes the frame's corners. A root `popup` rule sets the default menu insets. A menu bar's
+  `menu` rule or a dropdown's scoped `popup` rule can override them. Without a padding or
+  border width declaration the frame keeps egui's margins. Tooltips keep their own layout.
 - **Captures.** The window's own layers are captured once a frame however many surfaces float
   over them, and not at all when none does. A menu or tooltip over a dialog or Settings (a
   dropdown in Export audio, Settings › Themes › More) has that dialog behind it, so while one is

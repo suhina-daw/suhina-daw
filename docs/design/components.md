@@ -366,6 +366,12 @@ The strips of [Mixer strip](#mixer-strip-session) in a panel between the timelin
 
 ### Value field (slider)
 
+In a menu, click the value beside a slider, type and press Enter. The field accepts numbers
+within the slider's range, rounds to the same step as dragging and keeps the previous value
+on invalid input. The menu stays open. Scale, Depth, Smooth and Simplify accept percentages.
+Rate accepts a slider position or a note length such as `1/16` or `1/8T`. The field's accessible
+name is the slider name followed by “value”.
+
 A number field that is its own slider: drag vertically to change (Shift for fine steps),
 double-click to reset (typing a value is planned). A track's volume and pan are heard while
 dragging, and a drag is one undo step.

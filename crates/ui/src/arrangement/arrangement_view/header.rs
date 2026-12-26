@@ -335,6 +335,7 @@ pub(super) fn track_header(
             freeze_with: &freeze_with,
         };
         menus::track_menu(ui, &menu, actions);
+        super::lane_menu::grid_section(ui, state);
     });
     work_trace.mark("interaction");
     let selected = state.selected_tracks.contains(&lane.track) || state.focus == Some(lane.track);
