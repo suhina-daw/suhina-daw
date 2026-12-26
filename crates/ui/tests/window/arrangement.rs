@@ -233,6 +233,47 @@ fn markers_are_added_jumped_to_and_deleted_from_the_marker_row() {
     assert_eq!(markers(&harness)[0], (24.0, "Marker 1".to_string()));
 }
 
+/// A marker's right-click menu renames it: the name field takes a click and typing, and Enter
+/// applies the new name.
+#[test]
+fn a_marker_context_menu_renames_it() {
+    let mut harness = arrangement_app();
+    harness.state_mut().run(&Action::new("marker.add", json!({ "beat": 16.0, "name": "Verse" })));
+    harness.run();
+    assert!(harness.query_by_label("Marker Verse").is_some());
+    harness.get_by_label("Marker Verse").click_secondary();
+    harness.run();
+    harness.get_by_label("Rename marker Verse").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.get_by_label("Rename marker Verse").type_text("Chorus");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Marker Chorus").is_some(), "the marker was renamed");
+    assert!(harness.query_by_label("Marker Verse").is_none(), "the old name is gone");
+}
+
+/// "Rename" in a marker's menu puts the caret in the name field with the old name picked, so
+/// typing replaces it and Enter applies it.
+#[test]
+fn the_rename_item_puts_the_caret_in_the_marker_name() {
+    let mut harness = arrangement_app();
+    harness.state_mut().run(&Action::new("marker.add", json!({ "beat": 16.0, "name": "Verse" })));
+    harness.run();
+    harness.get_by_label("Marker Verse").click_secondary();
+    harness.run();
+    harness.get_by_label("Rename").click();
+    harness.run();
+    harness.get_by_label("Rename marker Verse").type_text("Chorus");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Marker Chorus").is_some(), "the marker was renamed");
+    assert!(harness.query_by_label("Marker Verse").is_none(), "the old name is gone");
+}
+
 /// The demo project in the Arrangement with a loop from beat 4 to beat 12, and a click on its
 /// brace at beat 8 (8 points a beat by default).
 fn arrangement_with_a_clicked_loop_brace() -> Harness<'static, App> {

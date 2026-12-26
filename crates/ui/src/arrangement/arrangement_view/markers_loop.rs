@@ -86,33 +86,51 @@ pub(super) fn marker_flags(
                 actions.push(Action::new("marker.move", json!({ "index": marker.index, "beat": to })));
             }
         }
-        if response.secondary_clicked() {
-            state.marker_name = Some((marker.index, marker.name.clone()));
+        let draft_id = Id::unique(("marker-rename", marker.index));
+        // The menu stays open on a click inside: the rename's field and button live here. When it
+        // is not open, its draft dies: a reopen starts from the name as it is now (#563).
+        if !response.context_menu_opened() {
+            ui.ctx().data_mut(|d| d.remove::<String>(draft_id));
         }
-        response.context_menu(|ui| {
-            let Some((index, name)) = state.marker_name.as_mut().filter(|(i, _)| *i == marker.index) else {
-                ui.close();
-                return;
-            };
-            let index = *index;
+        egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            let mut draft: String = ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| marker.name.clone());
             let field = crate::kit::widgets::text_input(
                 ui,
-                egui::TextEdit::singleline(name).hint_text("Marker name").desired_width(140.0),
+                egui::TextEdit::singleline(&mut draft).id(draft_id).hint_text("Marker name").desired_width(140.0),
             );
+            field.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Rename marker {}", marker.name))
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if crate::kit::menu::entry(ui, "Rename", None, true).clicked() || entered {
-                let name = name.trim().to_string();
+            let rename = crate::kit::menu::entry(ui, "Rename", None, true).clicked();
+            let name = draft.trim().to_string();
+            if entered || rename {
                 if !name.is_empty() && name != marker.name {
-                    actions.push(Action::new("marker.rename", json!({ "index": index, "name": name })));
+                    actions.push(Action::new("marker.rename", json!({ "index": marker.index, "name": name })));
+                    ui.close();
+                } else if rename {
+                    // Rename names the field as the thing to edit: the click puts the caret in it
+                    // with the whole old name picked, so typing replaces it.
+                    field.request_focus();
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), draft_id) {
+                        let all = egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(draft.chars().count()),
+                        );
+                        state.cursor.set_char_range(Some(all));
+                        state.store(ui.ctx(), draft_id);
+                    }
+                } else {
+                    ui.close();
                 }
-                ui.close();
             }
             if crate::kit::menu::entry(ui, "Jump to marker", None, true).clicked() {
-                actions.push(Action::new("marker.jump", json!({ "index": index })));
+                actions.push(Action::new("marker.jump", json!({ "index": marker.index })));
                 ui.close();
             }
             if crate::kit::menu::entry(ui, "Delete marker", None, true).clicked() {
-                actions.push(Action::new("marker.delete", json!({ "index": index })));
+                actions.push(Action::new("marker.delete", json!({ "index": marker.index })));
                 ui.close();
             }
         });
