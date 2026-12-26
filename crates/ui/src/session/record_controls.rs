@@ -262,7 +262,7 @@ pub fn count_in_menu(ui: &mut Ui, rect: Rect, bars: u8, actions: &mut Vec<Action
     let mono = theme::mono_font(theme::TEXT);
     let mut chosen = bars;
     let shown = COUNT_INS.iter().find(|(b, _)| *b == bars).map_or("Off", |(_, name)| name);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+    ui.scope_builder(crate::kit::widgets::centered_row(rect), |ui| {
         let response = crate::kit::widgets::combo_box(
             ui,
             egui::ComboBox::from_id_salt("count-in")

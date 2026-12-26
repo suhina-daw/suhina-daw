@@ -188,6 +188,51 @@ pub enum Widget {
     Stepper {
         decimals: usize,
     },
+    /// Host-drawn live preview of one oscillator's waveform and its Shape. `wave` names a
+    /// choice parameter whose option labels name oscillator waves (Sine, Triangle, Shark Tooth,
+    /// Saturated, Saw, Pulse, Rectangle), and `shape` optionally names its 0..1 Shape parameter;
+    /// without one the drawn shape is zero.
+    OscillatorScope {
+        wave: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shape: Option<String>,
+    },
+    /// Host-drawn response graph of a state-variable filter. `mode` names the choice parameter
+    /// whose four options are low-pass, high-pass, band-pass and notch (in that order); `cutoff`
+    /// names its positive frequency parameter and `resonance` optionally names its 0..1.3
+    /// resonance parameter. The host draws the selected mode's slope over 20 Hz to 20 kHz.
+    FilterScope {
+        mode: String,
+        cutoff: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resonance: Option<String>,
+    },
+    /// Host-drawn live preview of a summed oscillator mix. Each source's wave, shape, level and
+    /// optional enabled, octave and detune follow existing parameters; the host draws two cycles
+    /// of the first source and clamps the sum to the scope's amplitude.
+    OscillatorMixScope {
+        sources: Vec<OscillatorMixSource>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        noise: Option<NoiseMixSource>,
+    },
+    /// Host-drawn live preview of a modulation waveform. `shape` names a choice parameter using
+    /// the shared modulation shapes (eight or nine choices), `amount` optionally names a 0..1
+    /// amount parameter that scales the drawn amplitude, and `enabled` optionally names a 0..1
+    /// toggle that flattens the plot when off.
+    ModulationScope {
+        shape: String,
+        #[serde(default)]
+        amount: Option<String>,
+        #[serde(default)]
+        enabled: Option<String>,
+    },
+    /// Host-drawn, draggable preview of the cycling envelope's Tilt and Hold. `tilt` and `hold`
+    /// name 0..1 parameters; horizontal pointer position sets Tilt and vertical position sets
+    /// Hold in one undo gesture.
+    CyclingScope {
+        tilt: String,
+        hold: String,
+    },
     /// Non-interactive, theme-aware section caption.
     Label {
         label: String,
@@ -274,6 +319,39 @@ pub enum Widget {
     /// the parameters by their ids (`threshold`, `ratio`, `knee`, `output`, `mix`;
     /// docs/spec/compressor.md › The panel) and reads the device's readouts.
     CompressorDisplay,
+}
+
+/// One oscillator in a [`Widget::OscillatorMixScope`] preview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OscillatorMixSource {
+    /// Choice parameter whose option labels name oscillator waves.
+    pub wave: String,
+    /// Optional 0..1 Shape parameter; without one the drawn shape is zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// Level parameter in decibels.
+    pub gain: String,
+    /// Optional 0..1 toggle that mutes the source when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<String>,
+    /// Optional integer octave parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub octave: Option<String>,
+    /// Optional detune parameter in semitones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detune: Option<String>,
+}
+
+/// The white-noise source in a [`Widget::OscillatorMixScope`] preview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseMixSource {
+    /// Level parameter in decibels.
+    pub gain: String,
+    /// Optional 0..1 toggle that mutes the noise when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<String>,
 }
 
 /// What a [`Widget::DeviceFiles`] control places: the pack row's or file row's dropdown on
@@ -568,6 +646,11 @@ impl Widget {
             Self::SampleWaveform
             | Self::SampleRecording
             | Self::Envelope { .. }
+            | Self::OscillatorScope { .. }
+            | Self::OscillatorMixScope { .. }
+            | Self::ModulationScope { .. }
+            | Self::CyclingScope { .. }
+            | Self::FilterScope { .. }
             | Self::EqCurve
             | Self::CompressorDisplay => {}
             // Host-rendered: the host draws them from its own state.

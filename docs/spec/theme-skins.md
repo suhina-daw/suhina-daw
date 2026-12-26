@@ -3,7 +3,7 @@ description: Portable theme skins with SVG controls, level meter styles and mova
 read_when: theme skin, SVG controls, theme package, movable toolbar, meter style
 type: spec
 status: draft
-last_verified: 2026-12-02
+last_verified: 2026-12-21
 covers:
   - crates/ui/src/kit/platform.rs
   - crates/ui/src/kit/session_geometry.rs
@@ -494,7 +494,9 @@ page's (ADR 0031, amendment of 2026-11-15).
   `drop-target[kind="area"]`) and the slot after a chain's last device (`drop-target[kind="append"]`,
   a + on a control's fill); the browser's icons by kind (`--browser-icon-midi`,
   `--browser-icon-sample`, `--browser-icon-instrument`, `--browser-icon-effect`); the sample
-  map's kinds; the grey of a muted Arrangement clip and track header (#1393),
+  map's kinds; the control surface outlines by place (`control-surface[kind="1"]` to
+  `control-surface[kind="6"]`, `--control-surface-1` to `--control-surface-6`, red, yellow, blue,
+  green, pink and orange); the grey of a muted Arrangement clip and track header (#1393),
   `arrangement clip[muted] { background-color: var(--clip-mutedBackground); }` (`#A9A6A0`, and
   `--clip-mutedSelectedBackground`, `#BDBAB4`, with `[selected]`) and `arrangement
   track-header[muted]` (`--track-headerMutedBackground`, `#A9A6A0`, and
@@ -1188,7 +1190,7 @@ grid's tracks).
 
 | Bar | Its element | Its items |
 |---|---|---|
-| Toolbar | `toolbar` | `group#toolbar-start` and `group#toolbar-end` around `toolbar-module#transport` and `#position`; the modules by id (`#browser`, `#tempo`, `#signature`, `#keys`, `#grid`, `#count-in`, `#metronome`, `#mapping`, `#performance`, `#views`, `#agents`) |
+| Toolbar | `toolbar` | `group#toolbar-start` and `group#toolbar-end` around `toolbar-module#transport` and `#position`; the modules by id (`#browser`, `#tempo`, `#signature`, `#scale`, `#keys`, `#grid`, `#count-in`, `#metronome`, `#mapping`, `#performance`, `#views`, `#agents`) |
 | Status bar | `status-bar` | `bar-item#status-message`, `bar-item#status-counts` |
 | Project tabs | `project-tabs` | a `project-tab` per open project, `[selected]` on the one shown; its close button is inside it |
 | Application bar | `application-bar` | `group#app-bar-start`, `#app-bar-center`, `#app-bar-end`; `bar-item#app-name`, `#project-name`, `#project-timing` |
@@ -1219,7 +1221,7 @@ those items to `#app-bar-center`. `piano-roll-toolbar[size]` is `normal`, `large
 **Giving way.** A bar too narrow for its items takes a sparser set of them, in the app's order,
 until one fits: an item fits when it has the width the app measured and lies inside its group or
 the bar's content box; a `width` the sheet gives an item is its own, not a lack of room. The
-toolbar takes away the captions of Quantize and Count-in, then the
+toolbar takes away the captions of Launch and Count-in, then the
 count-in and the metronome, then the agents, the mapping button, the RAM and the CPU; its start
 may run under the middle once it has left out all it can. The piano roll's toolbar gives way as
 `docs/spec/ui-clip-editor.md` › Layout says. When nothing fits, the sparsest set is drawn and
@@ -1325,7 +1327,7 @@ the theme's `id` and `name`, and under `files` every other entry's path and SHA-
 a fixed set of scenes of the demo project: the Launcher and Arrangement views, the piano roll,
 the browser (its places, a search, the plug-ins and the sample map), a MIDI clip's and an audio
 clip's panels, a device group's panel, every device in a row and each expanded panel, a menu,
-the toolbar's Quantize, Count-in, time signature and grid menus, the CPU read-out (held at 25%,
+the toolbar's Launch, Count-in, time signature and grid menus, the CPU read-out (held at 25%,
 since the renderer plays no audio), a track's devices beside the view (the device layout set to
 Stack), Settings and the New theme dialog over it, a tooltip, and hover and selected states.
 With `--scene`, `--hover <label>` rests the pointer on the first control with that label once the

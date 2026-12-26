@@ -24,8 +24,17 @@ impl Smoother {
 
     /// Ramp length for `seconds` at `sample_rate`, in samples (at least one).
     pub fn ramp_frames(seconds: f64, sample_rate: f64) -> u32 {
+        if !seconds.is_finite() || !sample_rate.is_finite() || seconds <= 0.0 || sample_rate <= 0.0 {
+            return 1;
+        }
         let frames = seconds * sample_rate;
-        if frames.is_finite() && frames >= 1.0 { frames.min(f64::from(u32::MAX)) as u32 } else { 1 }
+        if frames >= f64::from(u32::MAX) {
+            u32::MAX
+        } else if frames >= 1.0 {
+            frames as u32
+        } else {
+            1
+        }
     }
 
     /// Changes the ramp length used by later targets.
@@ -40,7 +49,15 @@ impl Smoother {
         }
         self.target = target;
         self.remaining = self.ramp;
-        self.step = (target - self.current) / self.ramp as f32;
+        let difference = target - self.current;
+        self.step = if difference.is_finite() {
+            difference / self.ramp as f32
+        } else {
+            // Opposite f32 extremes overflow the difference; work it out in f64 and keep the
+            // step within f32 so no intermediate ramps through infinity.
+            let wide = (f64::from(target) - f64::from(self.current)) / f64::from(self.ramp);
+            wide.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
+        };
     }
 
     /// Jumps to `value` without a ramp (after a reset, or before the first block).
@@ -86,10 +103,20 @@ pub struct OnePole {
 
 /// The coefficient of a one-pole filter with time constant `seconds` at `sample_rate`:
 /// `exp(-1 / (seconds · sample_rate))`, what each step keeps of the distance to its target.
-/// 0.0 (no smoothing) when the time constant is not a positive finite number of frames.
+/// 0.0 (no smoothing) when the time constant is not a positive finite number of seconds at a
+/// positive finite rate. A very long time constant is held just below 1 so the filter keeps
+/// moving instead of freezing at exactly 1.
 pub fn time_constant(seconds: f64, sample_rate: f64) -> f64 {
+    if !seconds.is_finite() || !sample_rate.is_finite() || seconds <= 0.0 || sample_rate <= 0.0 {
+        return 0.0;
+    }
     let frames = seconds * sample_rate;
-    if frames.is_finite() && frames > 0.0 { (-1.0 / frames).exp() } else { 0.0 }
+    if frames <= 0.0 {
+        return 0.0;
+    }
+    // The largest f64 below 1.0: `(-1 / frames).exp()` rounds to 1.0 for huge frames.
+    const JUST_BELOW_ONE: f64 = f64::from_bits(1.0_f64.to_bits() - 1);
+    (-1.0 / frames).exp().min(JUST_BELOW_ONE)
 }
 
 impl OnePole {
@@ -162,8 +189,8 @@ impl Glide {
             return self.target;
         }
         let k = self.coefficient;
-        self.first = self.target + (self.first - self.target) * k;
-        self.second = self.first + (self.second - self.first) * k;
+        self.first = crate::follower::approach(self.first, self.target, k);
+        self.second = crate::follower::approach(self.second, self.first, k);
         if (self.first - self.target).abs() < 1e-6 && (self.second - self.target).abs() < 1e-6 {
             (self.first, self.second) = (self.target, self.target);
         }
@@ -247,6 +274,32 @@ mod tests {
         assert_eq!(Smoother::ramp_frames(f64::NAN, 48_000.0), 1);
         assert_eq!(Smoother::ramp_frames(0.02, 48_000.0), 960);
         assert_eq!(Smoother::ramp_frames(1e300, 48_000.0), u32::MAX);
+        assert_eq!(Smoother::ramp_frames(f64::MAX, 48_000.0), u32::MAX);
+        assert_eq!(Smoother::ramp_frames(0.02, f64::INFINITY), 1);
+    }
+
+    #[test]
+    fn ramps_and_glides_between_finite_extremes_stay_finite() {
+        let mut s = Smoother::new(-f32::MAX, 4);
+        s.set_target(f32::MAX);
+        let values: Vec<f32> = (0..4).map(|_| s.next_value()).collect();
+        assert!(values.iter().all(|v| v.is_finite()), "{values:?}");
+        assert_eq!(values[3], f32::MAX);
+        assert!(values.windows(2).all(|w| w[1] >= w[0]), "{values:?}");
+
+        let mut g = Glide::new(-f64::MAX, 0.001, 48_000.0);
+        g.set_target(f64::MAX);
+        let first = g.next_value();
+        assert!(first.is_finite(), "{first}");
+        let second = g.next_value();
+        assert!(second.is_finite() && second > first, "{first} then {second}");
+
+        let slow = time_constant(1e12, 48_000.0);
+        assert!(slow > 0.0 && slow < 1.0, "{slow}");
+        let mut p = OnePole::new(1e12, 48_000.0);
+        assert!(p.process(1.0) > 0.0);
+        let overflow = time_constant(1e305, 48_000.0);
+        assert!(overflow > 0.0 && overflow < 1.0, "{overflow}");
     }
 
     #[test]

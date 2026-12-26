@@ -128,10 +128,13 @@ pub struct PluginsView {
     pub found: Vec<PluginRow>,
     /// Files that failed to load, and why.
     pub failed: Vec<(String, String)>,
-    /// Files built for another processor, and why they do not load here.
-    pub incompatible: Vec<(String, String)>,
+    /// Files built for another processor, why they do not load here, and the bundle that
+    /// installs an Audio Unit when the registry names one.
+    pub incompatible: Vec<(String, String, Option<String>)>,
     /// A scan is running in the background.
     pub scanning: bool,
+    pub scan_progress: suhina_plugins::scan::ScanSnapshot,
+    pub scan_elapsed: u64,
     /// The folder typed into the add field, and the format chosen for it.
     pub new_folder: String,
     pub new_format: suhina_plugins::scan::FolderFormat,
@@ -143,7 +146,7 @@ pub struct PluginsView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderRow {
     pub path: String,
-    /// `any`, `vst3`, `clap` or `vst2`.
+    /// `any`, `vst3`, `clap`, `vst2` or `au`.
     pub format: String,
     pub enabled: bool,
     /// One of the system's: it can be switched off, not removed.
@@ -170,6 +173,22 @@ pub struct PluginRow {
     pub hosting: String,
     /// It edits clips over ARA: its instances share their document's process, never one each.
     pub ara: bool,
+    pub ara_disabled: bool,
+    /// The types of preset it opens that another installed plug-in opens too.
+    pub presets: Vec<PresetRow>,
+}
+
+/// A type of preset more than one installed plug-in opens (`plugin.setPresetPlugin`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PresetRow {
+    /// What the command calls it.
+    pub key: String,
+    /// The files it is, such as `.fxp and .fxb`.
+    pub files: String,
+    /// The plug-in (by spec) it opens in now.
+    pub plugin: String,
+    /// The plug-ins (by spec) to choose from, the default first.
+    pub choices: Vec<String>,
 }
 
 /// What the page or the plug-in manager asks the app to do with the plug-in library.
@@ -179,6 +198,8 @@ pub enum PluginRequest {
     Scan {
         all: bool,
     },
+    /// Stop the running scan, keeping what it read so far (**Stop scan**).
+    StopScan,
     AddFolder(String, suhina_plugins::scan::FolderFormat),
     /// The add row with nothing typed: the app shows the system's folder picker.
     PickFolder,
@@ -187,6 +208,7 @@ pub enum PluginRequest {
     SetFolderEnabled(String, bool),
     /// Switch a plug-in (by spec) on or off.
     SetEnabled(String, bool),
+    SetAraEnabled(String, bool),
     /// Switch several plug-ins (by spec) on or off together (#725).
     SetEnabledMany(Vec<String>, bool),
     /// Mark several plug-ins (by spec) as owned, or take the mark away.
@@ -194,6 +216,9 @@ pub enum PluginRequest {
     /// How several plug-ins' (by spec) instances share host processes, from their next start:
     /// `binary`, `vendor` or `instance` (`plugin.setHosting`).
     SetHostingMany(Vec<String>, String),
+    /// The plug-in (by spec) a type of preset opens in, or the default again
+    /// (`plugin.setPresetPlugin`).
+    SetPresetPlugin(String, Option<String>),
     /// Read these files again now, one after another.
     ScanFiles(Vec<String>),
     /// Show a file in the system's file manager (Explorer, Finder), picked in its folder.
@@ -838,6 +863,32 @@ impl Cx<'_> {
         }
     }
 
+    /// The custom room for the files of frozen tracks, in GB. A number being typed is not a value
+    /// yet: "5" on the way to "50" would delete files.
+    pub fn freeze_space_custom(&mut self, row: Rect) {
+        let mut value = self.settings.freeze_space_custom;
+        let (least, most) = crate::settings::FREEZE_SPACE_CUSTOM;
+        let rect = Rect::from_min_size(Pos2::new(row.right() - 190.0, row.top()), Vec2::new(190.0, SEGMENT));
+        let number = egui::DragValue::new(&mut value).range(least..=most).speed(1).suffix(" GB");
+        let response = crate::kit::widgets::number_input_at(self.ui, rect, number.update_while_editing(false));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, self.name));
+        self.outcome.adjusting |= response.dragged() || response.is_pointer_button_down_on();
+        if response.changed() {
+            self.settings.freeze_space_custom = value;
+            self.outcome.changed = true;
+        }
+    }
+
+    pub fn audio_sharing(&mut self, row: Rect) {
+        self.on_off(row, |s| &mut s.mcp_audio);
+        let start = Pos2::new(control_x(row) + SWITCH_WIDTH + 10.0, row.top());
+        let rect = Rect::from_min_size(start, Vec2::new(90.0, SEGMENT));
+        self.ui.put(
+            rect,
+            egui::Hyperlink::from_label_and_url("Learn more", "https://suhina.org/settings/?category=Agents"),
+        );
+    }
+
     /// A switch for the yes/no setting `field` gives.
     pub fn on_off(&mut self, row: Rect, field: impl FnOnce(&mut Settings) -> &mut bool) {
         let value = field(self.settings);
@@ -1376,7 +1427,8 @@ fn page_body(
                 draw(&mut cx, r);
                 let status = cx.note.take();
                 let name_rect = cx.label.take().unwrap_or(r);
-                let how = cx.settings.setting_descriptions;
+                let how =
+                    if entry.keys == ["mcp_audio"] { Descriptions::Shown } else { cx.settings.setting_descriptions };
                 // Shown under the name, the description is the row's second line, with what the
                 // setting reports now (the last backup) after it.
                 let second = match (how, status) {
@@ -2592,6 +2644,7 @@ pub(crate) fn plugin_folders(
         "vst3" => "VST3",
         "clap" => "CLAP",
         "vst2" => "VST2",
+        "au" => "AU",
         "any" if mac => "CLAP, VST3 and VST2",
         _ => "CLAP and VST3",
     };
@@ -2638,8 +2691,13 @@ pub(crate) fn plugin_folders(
     *y += 4.0;
     let r = line(y, 20.0);
     let add = Rect::from_min_max(Pos2::new(r.right() - 64.0, r.top()), r.max);
+    let addable: Vec<FolderFormat> = FolderFormat::ADDABLE.into_iter().filter(|format| format.supported()).collect();
+    if !plugins.new_format.supported() {
+        plugins.new_format = FolderFormat::Any;
+    }
+    let count = addable.len() as f32;
     let formats = Rect::from_min_max(
-        Pos2::new(add.left() - 4.0 - 4.0 * 52.0, r.top() + 2.0),
+        Pos2::new(add.left() - 4.0 - count * 52.0, r.top() + 2.0),
         Pos2::new(add.left() - 4.0, r.bottom() - 2.0),
     );
     let field = Rect::from_min_max(r.min, Pos2::new(formats.left() - 4.0, r.bottom()));
@@ -2652,16 +2710,15 @@ pub(crate) fn plugin_folders(
     );
     edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Plug-in folder to add"));
     widgets::input_line(ui, &edit);
-    let width = formats.width() / 4.0;
-    for (index, (format, title)) in [
-        (FolderFormat::Any, "All"),
-        (FolderFormat::Vst3, "VST3"),
-        (FolderFormat::Clap, "CLAP"),
-        (FolderFormat::Vst2, "VST2"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let width = formats.width() / count;
+    for (index, format) in addable.into_iter().enumerate() {
+        let title = match format {
+            FolderFormat::Any => "All",
+            FolderFormat::Vst3 => "VST3",
+            FolderFormat::Clap => "CLAP",
+            FolderFormat::Vst2 => "VST2",
+            FolderFormat::Au => "AU",
+        };
         let cell = Rect::from_min_size(
             Pos2::new(formats.left() + index as f32 * width, formats.top()),
             Vec2::new(width - 1.0, formats.height()),
@@ -2714,7 +2771,7 @@ fn plugin_actions(
     // Scanning.
     let r = line(y, SETTING_ROW);
     let summary = if plugins.scanning {
-        "Scanning: each file is loaded in a separate process, so a plug-in that crashes is only reported".to_string()
+        crate::settings::plugin_manager::scan_detail(&plugins.scan_progress, plugins.scan_elapsed)
     } else {
         let off = plugins.found.iter().filter(|p| !p.enabled).count();
         let mut summary = format!("{} plug-ins found", plugins.found.len());
@@ -2729,18 +2786,25 @@ fn plugin_actions(
     };
     label(painter, r, "Scan", &summary);
     let buttons = control_rect(r, 2);
-    let half = (buttons.width() - 1.0) / 2.0;
-    for (index, (text, all)) in [("Scan", false), ("Rescan all", true)].into_iter().enumerate() {
-        let cell = Rect::from_min_size(
-            Pos2::new(buttons.left() + index as f32 * (half + 1.0), buttons.top()),
-            Vec2::new(half, buttons.height()),
-        );
-        // Push buttons, `:disabled` while a scan runs.
-        let area = widgets::cell(ui, cell, !plugins.scanning);
-        let response = widgets::button_area(&area, cell, Id::unique(("scan", index)), text);
-        widgets::push_face(&area, painter, cell, &response, (text, widgets::Push::Plain), None);
-        if response.clicked() && !plugins.scanning {
-            request = Some(PluginRequest::Scan { all });
+    // While a scan runs, **Stop scan** takes the place of both scan buttons.
+    if plugins.scanning {
+        let response = widgets::button_area(ui, buttons, Id::unique("stop-scan"), "Stop scan");
+        widgets::push_face(ui, painter, buttons, &response, ("Stop scan", widgets::Push::Plain), None);
+        if response.clicked() {
+            request = Some(PluginRequest::StopScan);
+        }
+    } else {
+        let half = (buttons.width() - 1.0) / 2.0;
+        for (index, (text, all)) in [("Scan", false), ("Rescan all", true)].into_iter().enumerate() {
+            let cell = Rect::from_min_size(
+                Pos2::new(buttons.left() + index as f32 * (half + 1.0), buttons.top()),
+                Vec2::new(half, buttons.height()),
+            );
+            let response = widgets::button_area(ui, cell, Id::unique(("scan", index)), text);
+            widgets::push_face(ui, painter, cell, &response, (text, widgets::Push::Plain), None);
+            if response.clicked() {
+                request = Some(PluginRequest::Scan { all });
+            }
         }
     }
 

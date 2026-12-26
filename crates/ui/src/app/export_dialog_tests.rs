@@ -168,6 +168,70 @@ fn a_file_named_mp3_is_an_mp3_from_the_file_name() {
 }
 
 #[test]
+fn a_running_export_dialog_shows_its_progress_bar_and_continues_in_the_background() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+
+    struct Probe {
+        dialog: ExportDialog,
+        choice: Option<ExportChoice>,
+    }
+
+    let mut dialog = ExportDialog::new(PathBuf::from("/mixes/Song.wav"));
+    dialog.busy = true;
+    dialog.progress = ExportProgressSnapshot { stage: ExportStage::Rendering, done: 250, total: 1000 };
+    let probe = Probe { dialog, choice: None };
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(800.0, 500.0)).build_ui_state(
+        |ui, probe: &mut Probe| {
+            if probe.choice.is_none() {
+                probe.choice = show_export(ui, ui.max_rect(), &mut probe.dialog);
+            }
+        },
+        probe,
+    );
+    harness.run();
+    let bar = harness.get_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Export progress");
+    assert_eq!(bar.accesskit_node().numeric_value(), Some(25.0), "the bar shows frames rendered against total");
+    harness.get_by_label("Exporting… rendering 25%");
+    assert!(harness.query_by_label("Export the mix to the file").is_none(), "no second export while one runs");
+    assert!(harness.get_by_label("File to export to").accesskit_node().is_disabled(), "the file waits while busy");
+    assert!(
+        harness.get_by_label("Format From the file name").accesskit_node().is_disabled(),
+        "the format waits while busy"
+    );
+    assert!(
+        harness.get_by_label("Browse for the file to export to").accesskit_node().is_disabled(),
+        "Browse waits while busy"
+    );
+    assert!(harness.get_by_label("Normalize").accesskit_node().is_disabled(), "options wait while busy");
+    harness.get_by_label("Continue in background").click();
+    harness.run();
+    assert!(matches!(harness.state().choice, Some(ExportChoice::Background)));
+
+    // Cancelling the running export and closing it are distinct choices; a gathering export's
+    // close still cancels the gather.
+    let mut dialog = ExportDialog::new(PathBuf::from("/mixes/Song.wav"));
+    dialog.busy = true;
+    dialog.progress = ExportProgressSnapshot { stage: ExportStage::Encoding, done: 1, total: 2 };
+    let probe = Probe { dialog, choice: None };
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(800.0, 500.0)).build_ui_state(
+        |ui, probe: &mut Probe| {
+            if probe.choice.is_none() {
+                probe.choice = show_export(ui, ui.max_rect(), &mut probe.dialog);
+            }
+        },
+        probe,
+    );
+    harness.run();
+    let bar = harness.get_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Export progress");
+    assert_eq!(bar.accesskit_node().numeric_value(), Some(50.0));
+    harness.get_by_label("Exporting… encoding 50%");
+    harness.get_by_label("Cancel exporting").click();
+    harness.run();
+    assert!(matches!(harness.state().choice, Some(ExportChoice::Cancel)));
+}
+
+#[test]
 fn flac_warns_at_the_float_depth_and_24_is_its_default() {
     let mut state = ExportDialog::new("/mixes/Song.wav".into());
     assert_eq!(state.refusal(), None, "wav at 32f is fine");

@@ -72,6 +72,10 @@ impl Document {
         match *self {}
     }
 
+    pub(crate) fn take_changed(&self) -> bool {
+        false
+    }
+
     pub(crate) fn take_analysis(&self) -> Option<Option<f32>> {
         match *self {}
     }

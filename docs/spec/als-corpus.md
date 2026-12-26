@@ -3,7 +3,7 @@ description: How to author the Live Sets used to learn the .als format and test 
 read_when: making test sets, locators, corpus, new series, what to save in Live, test files, device corpus, bounce, device parameters, test signal, automation, envelopes, velocity range
 type: howto
 status: current
-last_verified: 2026-12-04
+last_verified: 2026-12-09
 covers:
   - crates/als/tests/corpus.rs
   - scripts/test-signal.py
@@ -385,11 +385,11 @@ points on the bar (the value before, then after), so the step falls exactly ther
 series 6 base, build `300-base.als` with series 6's setup steps and Collect All and Save once, so
 every file of the series points at the same copied sample.
 
-Bounce the arrangement files (`301`–`314`) as in series 6 (Master, `1.1.1`, `4.0.0`, WAV 48 kHz
+Bounce the arrangement files (`301`–`315`) as in series 6 (Master, `1.1.1`, `4.0.0`, WAV 48 kHz
 24-bit, no normalise, no dither) into `corpus/automation/bounces/` under the set's name. For
 `311` (tempo) render 6 bars instead of 4, so the whole signal fits at the faster tempo.
 
-### Arrangement automation (300–314)
+### Arrangement automation (300–315)
 
 | # | File name | Edit from the previous file |
 |---|---|---|
@@ -408,6 +408,7 @@ Bounce the arrangement files (`301`–`314`) as in series 6 (Master, `1.1.1`, `4
 | 312 | `312-overridden.als` | Remove the tempo envelope again (select it, Delete), then drag the audio track's volume fader by hand, so its automation is overridden (the Re-Enable Automation button lights up). |
 | 313 | `313-re-enabled.als` | Click Re-Enable Automation. |
 | 314 | `314-volume-cleared.als` | Right-click the volume lane › Clear Envelope (or select all its points and Delete). |
+| 315 | `315-eq-type.als` | From `300-base.als`, not from 314: add EQ Eight to the track, band 1 a Bell at 1 kHz and `-12` dB. Its 1 Filter Type: Bell at bar 1, Low Shelf from bar 2, Low Cut ×4 (48 dB/octave) from bar 3, Low Cut (12) from bar 4. |
 
 ### Clip envelopes (320–323)
 
@@ -419,6 +420,30 @@ No bounces: Export renders the arrangement, not session clips.
 | 321 | `321-clip-volume-envelope.als` | Clip View › Envelopes, Mixer › Track Volume: a ramp from `0` dB at the clip's start to `-12` dB at its end. |
 | 322 | `322-clip-device-envelope.als` | In the same clip, Utility › Gain: `0` dB at the start, `-12` dB halfway. |
 | 323 | `323-clip-envelope-unlinked.als` | Unlink the clip's envelope (the Link switch in the envelope panel) and give it a loop of 1 bar. Log how. |
+
+### Plug-in and sampler automation (330–339)
+
+Unlike `301`–`314`, **each pair starts again from `300-base.als`**: the first file adds a device
+and changes nothing in it, the second automates one of its parameters (bar 1 at the value it
+has, bar 3 lower). Use free plug-ins, so anyone can load the same ones. Bounce the effect files
+as above; bounce the instrument files with Rendered Track set to the MIDI track, so only the
+instrument is in the bounce.
+
+| # | File name | Edit |
+|---|---|---|
+| 330 | `330-vst3-effect.als` | A VST3 effect with a plain gain control (first run: kHs Gain) onto the audio track. |
+| 331 | `331-vst3-effect-gain.als` | Its gain: bar 1 `0` dB, bar 3 `-12` dB. |
+| 332 | `332-vst2-effect.als` | From `300`: a VST2 effect with a gain control (first run: MUtility). Live lists VST2 plug-ins only from its VST2 folder (Preferences › Plug-Ins). |
+| 333 | `333-vst2-effect-gain.als` | Its gain (MUtility: Gain (Basic), id `1`): bar 1 as it is, stored `0.5`; bar 3 stored `0.1000000015`. The corpus test expects these. |
+| 334 | `334-vst3-instrument.als` | From `300`: Create › Insert MIDI Track, a VST3 instrument on it with its default sound (first run: Vital), and a clip from bar 1 to bar 5 with one note, C3, held for its whole length. |
+| 335 | `335-vst3-instrument-volume.als` | A level control of the instrument (first run: Vital's Oscillator 1 Level, id `50797`): bar 1 as it is, stored `0.7071067691`; bar 3 stored `0.5`. The corpus test expects these. |
+| 336 | `336-simpler.als` | From `300`: a MIDI track with Simpler holding `test-signal.wav`, and the clip of `334`. Dropping the sample on the empty track area makes an audio track in Live 12.1, so add Simpler first and drop the sample into it. |
+| 337 | `337-simpler-volume.als` | Simpler › Volume: bar 1 `-12` dB, bar 3 `-24` dB. |
+| 338 | `338-sampler.als` | As `336`, with Sampler. |
+| 339 | `339-sampler-volume.als` | Sampler › Volume: bar 1 as it is, 12 dB lower later (the first run put it at bar 5). |
+
+Log the text Live shows on each point (hover over it): for a plug-in it is the plug-in's own
+text, which need not be the stored number.
 
 ### Log
 

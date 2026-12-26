@@ -3,7 +3,7 @@
 
 """Renames Loopwerk to Suhina in the working tree: text in every tracked file, then paths.
 
-    python scripts/rename_suhina.py           # rename (Cargo.lock is rewritten like any other file)
+    python scripts/rename_suhina.py --apply   # rename (Cargo.lock is rewritten like any other file)
     python scripts/rename_suhina.py --check   # list what still says loopwerk, change nothing
 
 `Loopwerk` becomes `Suhina`, `loopwerk` `suhina` and `LOOPWERK` `SUHINA`, so crate names
@@ -19,7 +19,7 @@ A branch made before the rename catches up like this, so that only its own confl
 
     git merge PRE                                   # main before the rename; old names
     git checkout RENAME -- scripts/rename_suhina.py
-    python scripts/rename_suhina.py                 # renames the branch, main's part included
+    python scripts/rename_suhina.py --apply         # renames the branch, main's part included
     git add -A && git commit -m "Rename Loopwerk to Suhina in this branch"
     git merge -s ours RENAME                        # the rename is already in the branch
     git merge origin/main                           # what main got after the rename
@@ -29,16 +29,13 @@ A branch that already ran the script on its own starts with `git revert <its ren
 
 from __future__ import annotations
 
+import argparse
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-# The checkout it runs in, so a branch can run a copy taken from main (`git show
-# origin/main:scripts/rename_suhina.py > ...`) before main is merged in.
-ROOT = Path(
-    subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, check=True, text=True).stdout.strip()
-)
+ROOT = Path(__file__).resolve().parents[1]
 KEEP_MARK = "rename_suhina: keep"
 # Kept as written: each match is swapped for a placeholder before renaming and put back after.
 PROTECTED = [
@@ -74,10 +71,27 @@ def rename_text(text: str) -> str:
     return "".join(rename_line(line) for line in text.splitlines(keepends=True))
 
 
-def main() -> int:
-    check = "--check" in sys.argv[1:]
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true", help="report changes without writing")
+    mode.add_argument("--apply", action="store_true", help="update tracked files in this checkout")
+    check = parser.parse_args(argv).check
+    git = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if git.returncode or Path(git.stdout.strip()).resolve() != ROOT:
+        parser.error("run this script inside its own Git checkout")
+    manifest = ROOT / "Cargo.toml"
+    if not manifest.is_file() or not any(
+        line.startswith(("suhina-engine =", "loopwerk-engine =")) for line in manifest.read_text(encoding="utf-8").splitlines()
+    ):
+        parser.error("not a Suhina workspace")
     left = 0
-    for path in tracked():
+    paths = tracked()
+    if not check:
+        for path in paths:
+            if path.resolve() != path:
+                parser.error(f"refusing to write through a link: {path}")
+    for path in paths:
         if path.resolve() == SELF or not path.is_file():
             continue
         try:
@@ -127,4 +141,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

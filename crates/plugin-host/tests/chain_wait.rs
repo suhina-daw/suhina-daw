@@ -56,6 +56,8 @@ fn plugin_device() -> Device {
         enabled: true,
         state: None,
         params: Vec::new(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         clip_host: false,
         extensions: Extensions::default(),
@@ -82,6 +84,7 @@ fn project(chains: &[usize]) -> Project {
                         channel: 0,
                         muted: false,
                         velocity_range: 0,
+                        expression: None,
                     }]
                     .into(),
                 ),
@@ -97,6 +100,7 @@ fn project(chains: &[usize]) -> Project {
         p.tracks.push(Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(id),
             name: format!("T{id}"),
             color: None,
@@ -104,6 +108,7 @@ fn project(chains: &[usize]) -> Project {
             channel: Some(ChannelId(id)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });
@@ -141,7 +146,7 @@ fn project(chains: &[usize]) -> Project {
                 follow_action: Default::default(),
                 launch: Default::default(),
                 color: None,
-                ara: false,
+                ara: None,
                 audio: Default::default(),
                 swing: Default::default(),
                 extensions: Extensions::default(),

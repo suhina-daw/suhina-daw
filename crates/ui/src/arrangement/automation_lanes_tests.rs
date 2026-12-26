@@ -140,6 +140,8 @@ fn a_built_in_devices_parameters_can_be_shown_with_its_lanes() {
         enabled: true,
         state: None,
         params: Vec::new(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: vec![lane],
         clip_host: false,
         extensions: Default::default(),
@@ -190,6 +192,8 @@ fn sd_parameters_are_listed_and_use_their_control_scale() {
         enabled: true,
         state: graph.to_sd().ok().map(String::into_bytes).map(Into::into),
         params: Vec::new(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: vec![lane],
         clip_host: false,
         extensions: Default::default(),
@@ -569,6 +573,29 @@ fn a_plug_in_s_parameters_are_listed_like_a_device_s() {
     let mut again = params.clone();
     again.take_plugins(&project, lists);
     assert_eq!(again, params);
+}
+
+/// A Faust device's parameters, the ones its host lists, are automation lanes as a plug-in's are
+/// (finding: the Arrangement offered none for a Faust parameter).
+#[test]
+fn a_faust_device_s_parameters_are_listed_like_a_plug_in_s() {
+    let (mut project, track) = plugin_project();
+    let channel = project.tracks[0].channel.unwrap();
+    project.channel_mut(channel).unwrap().devices[0].kind =
+        suhina_engine::model::DeviceKind::Faust { path: "/tmp/gain.dsp".into() };
+    let mut lists = PluginLists::default();
+    lists.lists.insert((track, 0), plugin_list());
+    let params = Params::build_with(&project, lists);
+    let rows: Vec<(String, Option<&str>)> =
+        params.of(track).iter().filter(|p| p.key.device == Some(0)).map(|p| (p.label(), p.group.as_deref())).collect();
+    assert_eq!(
+        rows,
+        [
+            ("Synth: Gain".to_string(), None),
+            ("Synth: Osc Shape".to_string(), Some("Osc")),
+            ("Synth: Parameter 9 (not available)".to_string(), None),
+        ]
+    );
 }
 
 /// A plug-in lane's scale: evenly over the plug-in's range, on its steps for a stepped one, and
@@ -956,6 +983,8 @@ fn following_a_devices_values_matches_a_new_build() {
         enabled: true,
         state: None,
         params: Vec::new(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: vec![lane],
         clip_host: false,
         extensions: Default::default(),

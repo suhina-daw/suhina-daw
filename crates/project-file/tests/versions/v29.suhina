@@ -1,0 +1,2528 @@
+{
+  "format": "suhina",
+  "project": {
+    "arrangement": {
+      "lanes": [
+        {
+          "clips": [
+            {
+              "content": 1,
+              "enabled": true,
+              "fade_in": 0.25,
+              "fade_in_curve": -0.5,
+              "fade_in_shape": "s_curve",
+              "fade_out": 1.0,
+              "fade_out_curve": 0.25,
+              "fade_out_shape": "cosine",
+              "id": 2,
+              "launch": {
+                "legato": true,
+                "mode": "gate",
+                "quantization": "1/8T"
+              },
+              "length": 4.0,
+              "loop": [
+                0.0,
+                2.0
+              ],
+              "offset": 0.5,
+              "start": 0.0,
+              "swing": {
+                "amount": 0.6,
+                "own": true
+              }
+            },
+            {
+              "content": 1,
+              "enabled": true,
+              "fade_in": 0.25,
+              "fade_in_curve": -0.5,
+              "fade_in_shape": "s_curve",
+              "fade_out": 1.0,
+              "fade_out_curve": 0.75,
+              "fade_out_shape": "equal_power",
+              "id": 3,
+              "launch": {
+                "legato": true,
+                "mode": "gate",
+                "quantization": "1/8T"
+              },
+              "length": 4.0,
+              "loop": [
+                0.0,
+                2.0
+              ],
+              "offset": 0.5,
+              "start": 8.0
+            }
+          ],
+          "id": 1,
+          "name": "Keys",
+          "track": 2
+        },
+        {
+          "clips": [
+            {
+              "audio": {
+                "gain": 0.8,
+                "gain_envelope": [
+                  {
+                    "beat": 0.0,
+                    "curve": [
+                      0.125,
+                      0.625,
+                      0.375,
+                      0.875
+                    ],
+                    "db": 0.0
+                  },
+                  {
+                    "beat": 4.0,
+                    "db": -12.5
+                  },
+                  {
+                    "beat": 4.0,
+                    "db": 3.0
+                  }
+                ],
+                "stretch": "high_quality",
+                "tempo_source": "name",
+                "transpose": -1.5,
+                "warp_markers": [
+                  {
+                    "audio_time": 0.0,
+                    "time": 0.0
+                  },
+                  {
+                    "audio_time": 7.5,
+                    "time": 16.0
+                  }
+                ],
+                "warp_settings": {
+                  "envelope": 40.0,
+                  "grain": 120.0,
+                  "scatter": 60.0,
+                  "slice": "1/16",
+                  "tail": "back-and-forth"
+                },
+                "warped": true
+              },
+              "content": 2,
+              "enabled": false,
+              "fade_in": 0.25,
+              "fade_in_curve": -0.5,
+              "fade_in_shape": "s_curve",
+              "fade_out": 1.0,
+              "fade_out_curve": 0.75,
+              "fade_out_shape": "equal_power",
+              "id": 5,
+              "launch": {
+                "legato": true,
+                "mode": "gate",
+                "quantization": "1/8T"
+              },
+              "length": 4.0,
+              "loop": null,
+              "offset": 0.5,
+              "start": 4.0
+            }
+          ],
+          "id": 4,
+          "name": "Free",
+          "track": null
+        }
+      ],
+      "markers": [
+        {
+          "beat": 0.0,
+          "name": "Intro"
+        },
+        {
+          "beat": 16.0,
+          "name": "Verse"
+        },
+        {
+          "beat": 16.0,
+          "name": ""
+        }
+      ],
+      "takes": [
+        {
+          "clips": [
+            {
+              "content": 1,
+              "enabled": true,
+              "fade_in": 0.25,
+              "fade_in_curve": -0.5,
+              "fade_in_shape": "s_curve",
+              "fade_out": 1.0,
+              "fade_out_curve": 0.75,
+              "fade_out_shape": "equal_power",
+              "launch": {
+                "legato": true,
+                "mode": "gate",
+                "quantization": "1/8T"
+              },
+              "length": 4.0,
+              "loop": [
+                0.0,
+                2.0
+              ],
+              "offset": 0.5,
+              "start": 0.0
+            }
+          ],
+          "name": "Take 1",
+          "track": 2
+        }
+      ]
+    },
+    "channels": [
+      {
+        "devices": [
+          {
+            "enabled": true,
+            "extensions": [
+              {
+                "data": "U1NFMQEAAAAzMzMzMzPTPwIBAAAAAAAAAA==",
+                "format": "suhina",
+                "key": "sample_edits"
+              },
+              {
+                "data": "AgIACwBmaWx0ZXJfZnJlcQYAdm9sdW1lAQQATGl2ZQEABABMaXZlAgALAGZpbHRlcl9mcmVxBgB2b2x1bWU=",
+                "format": "suhina",
+                "key": "parameter_map"
+              }
+            ],
+            "id": 9,
+            "inputs": [
+              {
+                "gain": 0.5,
+                "port": "key",
+                "source": {
+                  "channel": 2,
+                  "tap": "postFader"
+                }
+              }
+            ],
+            "kind": {
+              "id": "dj-eq",
+              "type": "builtin"
+            },
+            "name": "EQ",
+            "params": [],
+            "state": null
+          },
+          {
+            "enabled": true,
+            "extensions": [
+              {
+                "data": "CQg=",
+                "format": "als",
+                "key": "Rack"
+              }
+            ],
+            "id": 10,
+            "kind": {
+              "branches": [
+                {
+                  "devices": [],
+                  "mute": false,
+                  "name": "Dry",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [
+                    {
+                      "enabled": true,
+                      "id": 11,
+                      "kind": {
+                        "id": "compressor",
+                        "type": "builtin"
+                      },
+                      "name": "Compressor",
+                      "params": [],
+                      "state": null
+                    },
+                    {
+                      "enabled": true,
+                      "id": 12,
+                      "kind": {
+                        "branches": [
+                          {
+                            "devices": [
+                              {
+                                "enabled": true,
+                                "id": 13,
+                                "kind": {
+                                  "id": "com.example.synth",
+                                  "type": "clap"
+                                },
+                                "name": "Synth",
+                                "params": [],
+                                "state": "AQID"
+                              }
+                            ],
+                            "mute": false,
+                            "name": "Branch 1",
+                            "pan": 0.0,
+                            "solo": false,
+                            "volume": 1.0
+                          }
+                        ],
+                        "macros": [
+                          {
+                            "mappings": [],
+                            "name": "Macro 1"
+                          },
+                          {
+                            "mappings": [],
+                            "name": "Macro 2"
+                          },
+                          {
+                            "mappings": [],
+                            "name": "Macro 3"
+                          },
+                          {
+                            "mappings": [],
+                            "name": "Macro 4"
+                          },
+                          {
+                            "mappings": [],
+                            "name": "Macro 5"
+                          },
+                          {
+                            "mappings": [],
+                            "name": "Macro 6"
+                          },
+                          {
+                            "mappings": [],
+                            "name": "Macro 7"
+                          },
+                          {
+                            "mappings": [],
+                            "name": "Macro 8"
+                          }
+                        ],
+                        "type": "group"
+                      },
+                      "name": "Inner",
+                      "params": [],
+                      "state": null
+                    }
+                  ],
+                  "extensions": [
+                    {
+                      "data": "CQg=",
+                      "format": "als",
+                      "key": "Rack"
+                    }
+                  ],
+                  "mute": true,
+                  "name": "Crushed",
+                  "pan": -0.25,
+                  "solo": true,
+                  "volume": 0.5
+                }
+              ],
+              "macros": [
+                {
+                  "mappings": [
+                    {
+                      "device": 11,
+                      "max": 0.2,
+                      "min": 0.8,
+                      "param": "threshold"
+                    }
+                  ],
+                  "name": "Crush"
+                },
+                {
+                  "mappings": [
+                    {
+                      "device": 12,
+                      "max": 1.0,
+                      "min": 0.0,
+                      "param": "macro.1"
+                    }
+                  ],
+                  "name": "Macro 2"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 3"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 4"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 5"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 6"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 7"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 8"
+                }
+              ],
+              "type": "group"
+            },
+            "name": "Parallel crush",
+            "params": [
+              {
+                "id": "mix",
+                "value": 0.75
+              },
+              {
+                "id": "macro.1",
+                "value": 0.4
+              }
+            ],
+            "state": null
+          },
+          {
+            "enabled": true,
+            "id": 14,
+            "instrument": true,
+            "kind": {
+              "format": "flp",
+              "id": "Lost synth",
+              "type": "foreign"
+            },
+            "name": "Lost synth",
+            "params": [],
+            "state": null
+          },
+          {
+            "automation": [
+              {
+                "param": "a1Type",
+                "points": [
+                  {
+                    "beat": 0.0,
+                    "value": 0.0
+                  },
+                  {
+                    "beat": 8.0,
+                    "value": 2.0
+                  }
+                ]
+              }
+            ],
+            "enabled": true,
+            "id": 15,
+            "kind": {
+              "id": "eq",
+              "type": "builtin"
+            },
+            "name": "Cut EQ",
+            "params": [
+              {
+                "id": "a1Type",
+                "value": 0.0
+              },
+              {
+                "id": "a1Slope",
+                "value": 8.0
+              }
+            ],
+            "state": null
+          },
+          {
+            "enabled": true,
+            "id": 16,
+            "kind": {
+              "branches": [
+                {
+                  "devices": [
+                    {
+                      "enabled": true,
+                      "id": 17,
+                      "kind": {
+                        "id": "sampler",
+                        "type": "builtin"
+                      },
+                      "name": "Sampler",
+                      "params": [],
+                      "state": null
+                    }
+                  ],
+                  "key_high": 0,
+                  "mute": false,
+                  "name": "Pad 1",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 1,
+                  "key_low": 1,
+                  "mute": false,
+                  "name": "Pad 2",
+                  "pan": 0.0,
+                  "solo": false,
+                  "velocity_high": 100,
+                  "velocity_low": 20,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 4,
+                  "key_low": 2,
+                  "mute": false,
+                  "name": "Pad 3",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 3,
+                  "key_low": 3,
+                  "mute": false,
+                  "name": "Pad 4",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 4,
+                  "key_low": 4,
+                  "mute": false,
+                  "name": "Pad 5",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 5,
+                  "key_low": 5,
+                  "mute": false,
+                  "name": "Pad 6",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 6,
+                  "key_low": 6,
+                  "mute": false,
+                  "name": "Pad 7",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 7,
+                  "key_low": 7,
+                  "mute": false,
+                  "name": "Pad 8",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 8,
+                  "key_low": 8,
+                  "mute": false,
+                  "name": "Pad 9",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 9,
+                  "key_low": 9,
+                  "mute": false,
+                  "name": "Pad 10",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 10,
+                  "key_low": 10,
+                  "mute": false,
+                  "name": "Pad 11",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 11,
+                  "key_low": 11,
+                  "mute": false,
+                  "name": "Pad 12",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 12,
+                  "key_low": 12,
+                  "mute": false,
+                  "name": "Pad 13",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 13,
+                  "key_low": 13,
+                  "mute": false,
+                  "name": "Pad 14",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 14,
+                  "key_low": 14,
+                  "mute": false,
+                  "name": "Pad 15",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 15,
+                  "key_low": 15,
+                  "mute": false,
+                  "name": "Pad 16",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 16,
+                  "key_low": 16,
+                  "mute": false,
+                  "name": "Pad 17",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 17,
+                  "key_low": 17,
+                  "mute": false,
+                  "name": "Pad 18",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 18,
+                  "key_low": 18,
+                  "mute": false,
+                  "name": "Pad 19",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 19,
+                  "key_low": 19,
+                  "mute": false,
+                  "name": "Pad 20",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 20,
+                  "key_low": 20,
+                  "mute": false,
+                  "name": "Pad 21",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 21,
+                  "key_low": 21,
+                  "mute": false,
+                  "name": "Pad 22",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 22,
+                  "key_low": 22,
+                  "mute": false,
+                  "name": "Pad 23",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 23,
+                  "key_low": 23,
+                  "mute": false,
+                  "name": "Pad 24",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 24,
+                  "key_low": 24,
+                  "mute": false,
+                  "name": "Pad 25",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 25,
+                  "key_low": 25,
+                  "mute": false,
+                  "name": "Pad 26",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 26,
+                  "key_low": 26,
+                  "mute": false,
+                  "name": "Pad 27",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 27,
+                  "key_low": 27,
+                  "mute": false,
+                  "name": "Pad 28",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 28,
+                  "key_low": 28,
+                  "mute": false,
+                  "name": "Pad 29",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 29,
+                  "key_low": 29,
+                  "mute": false,
+                  "name": "Pad 30",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 30,
+                  "key_low": 30,
+                  "mute": false,
+                  "name": "Pad 31",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 31,
+                  "key_low": 31,
+                  "mute": false,
+                  "name": "Pad 32",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 32,
+                  "key_low": 32,
+                  "mute": false,
+                  "name": "Pad 33",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 33,
+                  "key_low": 33,
+                  "mute": false,
+                  "name": "Pad 34",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 34,
+                  "key_low": 34,
+                  "mute": false,
+                  "name": "Pad 35",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 35,
+                  "key_low": 35,
+                  "mute": false,
+                  "name": "Pad 36",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 36,
+                  "key_low": 36,
+                  "mute": false,
+                  "name": "Pad 37",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 37,
+                  "key_low": 37,
+                  "mute": false,
+                  "name": "Pad 38",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 38,
+                  "key_low": 38,
+                  "mute": false,
+                  "name": "Pad 39",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 39,
+                  "key_low": 39,
+                  "mute": false,
+                  "name": "Pad 40",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 40,
+                  "key_low": 40,
+                  "mute": false,
+                  "name": "Pad 41",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 41,
+                  "key_low": 41,
+                  "mute": false,
+                  "name": "Pad 42",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 42,
+                  "key_low": 42,
+                  "mute": false,
+                  "name": "Pad 43",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 43,
+                  "key_low": 43,
+                  "mute": false,
+                  "name": "Pad 44",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 44,
+                  "key_low": 44,
+                  "mute": false,
+                  "name": "Pad 45",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 45,
+                  "key_low": 45,
+                  "mute": false,
+                  "name": "Pad 46",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 46,
+                  "key_low": 46,
+                  "mute": false,
+                  "name": "Pad 47",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 47,
+                  "key_low": 47,
+                  "mute": false,
+                  "name": "Pad 48",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 48,
+                  "key_low": 48,
+                  "mute": false,
+                  "name": "Pad 49",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 49,
+                  "key_low": 49,
+                  "mute": false,
+                  "name": "Pad 50",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 50,
+                  "key_low": 50,
+                  "mute": false,
+                  "name": "Pad 51",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 51,
+                  "key_low": 51,
+                  "mute": false,
+                  "name": "Pad 52",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 52,
+                  "key_low": 52,
+                  "mute": false,
+                  "name": "Pad 53",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 53,
+                  "key_low": 53,
+                  "mute": false,
+                  "name": "Pad 54",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 54,
+                  "key_low": 54,
+                  "mute": false,
+                  "name": "Pad 55",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 55,
+                  "key_low": 55,
+                  "mute": false,
+                  "name": "Pad 56",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 56,
+                  "key_low": 56,
+                  "mute": false,
+                  "name": "Pad 57",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 57,
+                  "key_low": 57,
+                  "mute": false,
+                  "name": "Pad 58",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 58,
+                  "key_low": 58,
+                  "mute": false,
+                  "name": "Pad 59",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 59,
+                  "key_low": 59,
+                  "mute": false,
+                  "name": "Pad 60",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 60,
+                  "key_low": 60,
+                  "mute": false,
+                  "name": "Pad 61",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 61,
+                  "key_low": 61,
+                  "mute": false,
+                  "name": "Pad 62",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 62,
+                  "key_low": 62,
+                  "mute": false,
+                  "name": "Pad 63",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 63,
+                  "key_low": 63,
+                  "mute": false,
+                  "name": "Pad 64",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 64,
+                  "key_low": 64,
+                  "mute": false,
+                  "name": "Pad 65",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 65,
+                  "key_low": 65,
+                  "mute": false,
+                  "name": "Pad 66",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 66,
+                  "key_low": 66,
+                  "mute": false,
+                  "name": "Pad 67",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 67,
+                  "key_low": 67,
+                  "mute": false,
+                  "name": "Pad 68",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 68,
+                  "key_low": 68,
+                  "mute": false,
+                  "name": "Pad 69",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 69,
+                  "key_low": 69,
+                  "mute": false,
+                  "name": "Pad 70",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 70,
+                  "key_low": 70,
+                  "mute": false,
+                  "name": "Pad 71",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 71,
+                  "key_low": 71,
+                  "mute": false,
+                  "name": "Pad 72",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 72,
+                  "key_low": 72,
+                  "mute": false,
+                  "name": "Pad 73",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 73,
+                  "key_low": 73,
+                  "mute": false,
+                  "name": "Pad 74",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 74,
+                  "key_low": 74,
+                  "mute": false,
+                  "name": "Pad 75",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 75,
+                  "key_low": 75,
+                  "mute": false,
+                  "name": "Pad 76",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 76,
+                  "key_low": 76,
+                  "mute": false,
+                  "name": "Pad 77",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 77,
+                  "key_low": 77,
+                  "mute": false,
+                  "name": "Pad 78",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 78,
+                  "key_low": 78,
+                  "mute": false,
+                  "name": "Pad 79",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 79,
+                  "key_low": 79,
+                  "mute": false,
+                  "name": "Pad 80",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 80,
+                  "key_low": 80,
+                  "mute": false,
+                  "name": "Pad 81",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 81,
+                  "key_low": 81,
+                  "mute": false,
+                  "name": "Pad 82",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 82,
+                  "key_low": 82,
+                  "mute": false,
+                  "name": "Pad 83",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 83,
+                  "key_low": 83,
+                  "mute": false,
+                  "name": "Pad 84",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 84,
+                  "key_low": 84,
+                  "mute": false,
+                  "name": "Pad 85",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 85,
+                  "key_low": 85,
+                  "mute": false,
+                  "name": "Pad 86",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 86,
+                  "key_low": 86,
+                  "mute": false,
+                  "name": "Pad 87",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 87,
+                  "key_low": 87,
+                  "mute": false,
+                  "name": "Pad 88",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 88,
+                  "key_low": 88,
+                  "mute": false,
+                  "name": "Pad 89",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 89,
+                  "key_low": 89,
+                  "mute": false,
+                  "name": "Pad 90",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 90,
+                  "key_low": 90,
+                  "mute": false,
+                  "name": "Pad 91",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 91,
+                  "key_low": 91,
+                  "mute": false,
+                  "name": "Pad 92",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 92,
+                  "key_low": 92,
+                  "mute": false,
+                  "name": "Pad 93",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 93,
+                  "key_low": 93,
+                  "mute": false,
+                  "name": "Pad 94",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 94,
+                  "key_low": 94,
+                  "mute": false,
+                  "name": "Pad 95",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 95,
+                  "key_low": 95,
+                  "mute": false,
+                  "name": "Pad 96",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 96,
+                  "key_low": 96,
+                  "mute": false,
+                  "name": "Pad 97",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 97,
+                  "key_low": 97,
+                  "mute": false,
+                  "name": "Pad 98",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 98,
+                  "key_low": 98,
+                  "mute": false,
+                  "name": "Pad 99",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 99,
+                  "key_low": 99,
+                  "mute": false,
+                  "name": "Pad 100",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 100,
+                  "key_low": 100,
+                  "mute": false,
+                  "name": "Pad 101",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 101,
+                  "key_low": 101,
+                  "mute": false,
+                  "name": "Pad 102",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 102,
+                  "key_low": 102,
+                  "mute": false,
+                  "name": "Pad 103",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 103,
+                  "key_low": 103,
+                  "mute": false,
+                  "name": "Pad 104",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 104,
+                  "key_low": 104,
+                  "mute": false,
+                  "name": "Pad 105",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 105,
+                  "key_low": 105,
+                  "mute": false,
+                  "name": "Pad 106",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 106,
+                  "key_low": 106,
+                  "mute": false,
+                  "name": "Pad 107",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 107,
+                  "key_low": 107,
+                  "mute": false,
+                  "name": "Pad 108",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 108,
+                  "key_low": 108,
+                  "mute": false,
+                  "name": "Pad 109",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 109,
+                  "key_low": 109,
+                  "mute": false,
+                  "name": "Pad 110",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 110,
+                  "key_low": 110,
+                  "mute": false,
+                  "name": "Pad 111",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 111,
+                  "key_low": 111,
+                  "mute": false,
+                  "name": "Pad 112",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 112,
+                  "key_low": 112,
+                  "mute": false,
+                  "name": "Pad 113",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 113,
+                  "key_low": 113,
+                  "mute": false,
+                  "name": "Pad 114",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 114,
+                  "key_low": 114,
+                  "mute": false,
+                  "name": "Pad 115",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 115,
+                  "key_low": 115,
+                  "mute": false,
+                  "name": "Pad 116",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 116,
+                  "key_low": 116,
+                  "mute": false,
+                  "name": "Pad 117",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 117,
+                  "key_low": 117,
+                  "mute": false,
+                  "name": "Pad 118",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 118,
+                  "key_low": 118,
+                  "mute": false,
+                  "name": "Pad 119",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 119,
+                  "key_low": 119,
+                  "mute": false,
+                  "name": "Pad 120",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 120,
+                  "key_low": 120,
+                  "mute": false,
+                  "name": "Pad 121",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 121,
+                  "key_low": 121,
+                  "mute": false,
+                  "name": "Pad 122",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 122,
+                  "key_low": 122,
+                  "mute": false,
+                  "name": "Pad 123",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 123,
+                  "key_low": 123,
+                  "mute": false,
+                  "name": "Pad 124",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 124,
+                  "key_low": 124,
+                  "mute": false,
+                  "name": "Pad 125",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_high": 125,
+                  "key_low": 125,
+                  "mute": false,
+                  "name": "Pad 126",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "devices": [],
+                  "key_high": 126,
+                  "key_low": 126,
+                  "mute": false,
+                  "name": "Pad 127",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                },
+                {
+                  "choke": 1,
+                  "devices": [],
+                  "key_low": 127,
+                  "mute": false,
+                  "name": "Pad 128",
+                  "pan": 0.0,
+                  "solo": false,
+                  "volume": 1.0
+                }
+              ],
+              "drum_kit": true,
+              "macros": [
+                {
+                  "mappings": [],
+                  "name": "Macro 1"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 2"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 3"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 4"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 5"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 6"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 7"
+                },
+                {
+                  "mappings": [],
+                  "name": "Macro 8"
+                }
+              ],
+              "type": "group"
+            },
+            "name": "Kit",
+            "params": [],
+            "state": null
+          }
+        ],
+        "id": 1,
+        "mute": false,
+        "name": "Channel 1",
+        "output": null,
+        "pan": -0.25,
+        "role": "master",
+        "sends": [],
+        "solo": false,
+        "volume": 0.5
+      },
+      {
+        "automation": [
+          {
+            "param": "volume",
+            "points": [
+              {
+                "beat": 0.0,
+                "curve": [
+                  0.125,
+                  0.625,
+                  0.375,
+                  0.875
+                ],
+                "value": 0.0
+              },
+              {
+                "beat": 8.0,
+                "value": 1.25
+              }
+            ]
+          },
+          {
+            "enabled": false,
+            "param": "mute",
+            "points": [
+              {
+                "beat": 2.0,
+                "value": 1.0
+              }
+            ]
+          }
+        ],
+        "cue": true,
+        "devices": [
+          {
+            "automation": [
+              {
+                "enabled": false,
+                "param": "volume",
+                "points": [
+                  {
+                    "beat": 1.0,
+                    "curve": [
+                      0.8125,
+                      0.0625,
+                      0.9375,
+                      0.1875
+                    ],
+                    "value": -12.0
+                  },
+                  {
+                    "beat": 3.5,
+                    "value": 0.0
+                  }
+                ]
+              }
+            ],
+            "enabled": true,
+            "id": 18,
+            "kind": {
+              "id": "fm-synth",
+              "type": "builtin"
+            },
+            "name": "FM",
+            "params": [
+              {
+                "id": "volume",
+                "value": -6.0
+              }
+            ],
+            "state": null
+          },
+          {
+            "enabled": false,
+            "extensions": [
+              {
+                "data": "AAEC/w==",
+                "format": "als",
+                "key": "Vst3ControllerState"
+              }
+            ],
+            "hidden_params": [
+              2,
+              94
+            ],
+            "id": 19,
+            "kind": {
+              "id": "0123456789ABCDEF0123456789ABCDEF",
+              "type": "vst3"
+            },
+            "knob_params": [
+              3
+            ],
+            "name": "Verb",
+            "params": [],
+            "state": "CQgHAP8="
+          },
+          {
+            "automation": [
+              {
+                "param": "gain",
+                "points": [
+                  {
+                    "beat": 0.0,
+                    "value": 0.5
+                  },
+                  {
+                    "beat": 4.0,
+                    "value": 1.0
+                  }
+                ]
+              }
+            ],
+            "enabled": true,
+            "id": 20,
+            "kind": {
+              "type": "sd"
+            },
+            "name": "Community Gain",
+            "params": [
+              {
+                "id": "gain",
+                "value": 0.5
+              }
+            ],
+            "state": "eyJmb3JtYXQiOiJzdWhpbmEtZGV2aWNlIiwidmVyc2lvbiI6MX0="
+          },
+          {
+            "enabled": true,
+            "id": 21,
+            "kind": {
+              "path": "/home/me/faust/gain.dsp",
+              "type": "faust"
+            },
+            "name": "Faust Gain",
+            "params": [],
+            "state": null
+          },
+          {
+            "enabled": true,
+            "id": 22,
+            "kind": {
+              "id": 1234567,
+              "type": "vst2"
+            },
+            "name": "Old",
+            "params": [],
+            "state": ""
+          },
+          {
+            "enabled": true,
+            "id": 23,
+            "kind": {
+              "id": "aufx/lpas/appl",
+              "type": "au"
+            },
+            "name": "Lower",
+            "params": [],
+            "state": "AQID"
+          },
+          {
+            "enabled": true,
+            "id": 24,
+            "kind": {
+              "id": "au3:aufx/lpas/appl",
+              "type": "au3"
+            },
+            "name": "Upper",
+            "params": [],
+            "state": "BAUG"
+          },
+          {
+            "enabled": true,
+            "id": 25,
+            "kind": {
+              "id": "nam-amp-modeler",
+              "type": "builtin"
+            },
+            "name": "Amp",
+            "params": [
+              {
+                "id": "inputGain",
+                "value": -3.5
+              },
+              {
+                "id": "eqMidFreq",
+                "value": 800.0
+              }
+            ],
+            "state": "L2hvbWUvbWUvU3VoaW5hL05BTSBtb2RlbHMvZWRnZS5uYW0="
+          },
+          {
+            "enabled": true,
+            "id": 26,
+            "kind": {
+              "id": "nam-cab-loader",
+              "type": "builtin"
+            },
+            "name": "Cab",
+            "params": [
+              {
+                "id": "volume",
+                "value": -1.9
+              }
+            ],
+            "state": "L2hvbWUvbWUvU3VoaW5hL0lScy9tYXJzaGFsbC53YXY="
+          },
+          {
+            "automation": [
+              {
+                "param": "3",
+                "points": [
+                  {
+                    "beat": 0.0,
+                    "curve": [
+                      0.1,
+                      0.7,
+                      0.825,
+                      0.525
+                    ],
+                    "value": 0.0
+                  },
+                  {
+                    "beat": 4.0,
+                    "value": 1.0
+                  },
+                  {
+                    "beat": 4.0,
+                    "curve": [
+                      1.1958003506560666,
+                      0.0,
+                      0.5,
+                      -0.2931284138572722
+                    ],
+                    "value": 0.5
+                  }
+                ]
+              }
+            ],
+            "enabled": true,
+            "id": 27,
+            "kind": {
+              "id": "com.example.clap",
+              "type": "clap"
+            },
+            "name": "Clap",
+            "params": [
+              {
+                "id": "3",
+                "value": 0.25
+              }
+            ],
+            "state": null
+          },
+          {
+            "enabled": true,
+            "extensions": [
+              {
+                "data": "AAEC/w==",
+                "format": "als",
+                "key": "GlueCompressor"
+              }
+            ],
+            "id": 28,
+            "kind": {
+              "format": "als",
+              "id": "GlueCompressor",
+              "type": "foreign"
+            },
+            "name": "Glue",
+            "params": [],
+            "state": null
+          }
+        ],
+        "id": 2,
+        "mute": true,
+        "name": "Channel 2",
+        "output": 4,
+        "pan": -0.25,
+        "role": "regular",
+        "sends": [
+          {
+            "level": 0.7,
+            "pre_fader": true,
+            "target": 3
+          }
+        ],
+        "solo": false,
+        "volume": 0.5
+      },
+      {
+        "devices": [],
+        "id": 3,
+        "mute": false,
+        "name": "Channel 3",
+        "output": null,
+        "pan": -0.25,
+        "role": "effect",
+        "sends": [],
+        "solo": false,
+        "volume": 0.5
+      },
+      {
+        "devices": [],
+        "id": 4,
+        "mute": false,
+        "name": "Channel 4",
+        "output": null,
+        "pan": -0.25,
+        "role": "submix",
+        "sends": [],
+        "solo": false,
+        "volume": 0.5
+      },
+      {
+        "devices": [],
+        "id": 5,
+        "mute": false,
+        "name": "Channel 5",
+        "output": 4,
+        "pan": -0.25,
+        "role": "regular",
+        "sends": [],
+        "solo": false,
+        "volume": 0.5
+      }
+    ],
+    "collapsed_devices": [
+      9
+    ],
+    "contents": [
+      {
+        "extensions": [
+          {
+            "data": "AAEC/w==",
+            "format": "als",
+            "key": "MidiClip"
+          }
+        ],
+        "id": 1,
+        "lanes": [
+          {
+            "notes": [
+              {
+                "channel": 0,
+                "duration": 1.0,
+                "expression": {
+                  "pitch": [
+                    [
+                      0.0,
+                      0.0
+                    ],
+                    [
+                      0.5,
+                      2.0
+                    ],
+                    [
+                      1.0,
+                      -1.5
+                    ]
+                  ],
+                  "pressure": [
+                    [
+                      0.0,
+                      0.2
+                    ],
+                    [
+                      1.0,
+                      0.9
+                    ]
+                  ],
+                  "timbre": [
+                    [
+                      0.25,
+                      0.5
+                    ]
+                  ]
+                },
+                "key": 60,
+                "release_velocity": 0.5,
+                "time": 0.0,
+                "velocity": 0.75,
+                "velocity_range": 20
+              },
+              {
+                "channel": 15,
+                "duration": 0.25,
+                "key": 127,
+                "release_velocity": 0.0,
+                "time": 1.5,
+                "velocity": 1.0
+              }
+            ],
+            "target": null
+          }
+        ],
+        "length": 8.0,
+        "linked": true,
+        "name": "Chords"
+      },
+      {
+        "id": 2,
+        "lanes": [
+          {
+            "audio": {
+              "absolute_file": "C:/Music/Samples/loop.wav",
+              "channels": 2,
+              "duration_seconds": 7.5,
+              "file": "Samples/loop.wav",
+              "sample_rate": 44100,
+              "stream": 3
+            },
+            "target": 3
+          }
+        ],
+        "length": 16.0,
+        "name": "Loop"
+      }
+    ],
+    "controller_mappings": [
+      {
+        "source": "key:Q",
+        "target": {
+          "command": "clip.launch",
+          "scene": 1,
+          "track": 2
+        }
+      },
+      {
+        "source": "note:10:36",
+        "target": {
+          "command": "scene.launch",
+          "scene": 0
+        }
+      },
+      {
+        "source": "key:Space",
+        "target": {
+          "command": "track.stop",
+          "track": 99
+        }
+      }
+    ],
+    "crossfader": 0.25,
+    "extensions": [
+      {
+        "data": "AAEC/w==",
+        "format": "als",
+        "key": "LiveSet"
+      }
+    ],
+    "lane_layouts": [
+      {
+        "channel": 1,
+        "groups": [
+          {
+            "device": 5,
+            "folded": true,
+            "lanes": [
+              {
+                "device": 5,
+                "param": "7"
+              }
+            ],
+            "name": "Synth"
+          }
+        ],
+        "lanes": [
+          {
+            "param": "pan"
+          },
+          {
+            "device": 5,
+            "param": "7"
+          }
+        ]
+      }
+    ],
+    "launcher": {
+      "columns": [
+        {
+          "slots": [
+            {
+              "clip": {
+                "content": 1,
+                "enabled": true,
+                "fade_in": 0.25,
+                "fade_in_curve": -0.5,
+                "fade_in_shape": "s_curve",
+                "fade_out": 1.0,
+                "fade_out_curve": 0.75,
+                "fade_out_shape": "equal_power",
+                "follow": {
+                  "a": "jump 2",
+                  "b": "other",
+                  "chance_a": 30,
+                  "chance_b": 70,
+                  "enabled": true,
+                  "linked": false,
+                  "time": 6.0
+                },
+                "id": 8,
+                "launch": {
+                  "legato": true,
+                  "mode": "gate",
+                  "quantization": "1/8T"
+                },
+                "length": 4.0,
+                "loop": [
+                  0.0,
+                  2.0
+                ],
+                "offset": 0.5,
+                "start": 0.0
+              },
+              "has_stop": true
+            },
+            {
+              "clip": null,
+              "has_stop": false
+            }
+          ],
+          "track": 2
+        }
+      ],
+      "scenes": [
+        {
+          "id": 6,
+          "name": "Intro",
+          "tempo_bpm": 100.0,
+          "time_signature": [
+            7,
+            8
+          ]
+        },
+        {
+          "id": 7,
+          "name": "",
+          "tempo_bpm": null
+        }
+      ]
+    },
+    "next_id": 29,
+    "tracks": [
+      {
+        "audio": true,
+        "audio_input": {
+          "channels": [
+            3
+          ],
+          "monitor": "off"
+        },
+        "channel": 4,
+        "color": null,
+        "crossfade_assign": "b",
+        "frozen": true,
+        "id": 1,
+        "midi_output": {
+          "channel": null,
+          "to": {
+            "track": 2
+          }
+        },
+        "name": "Track 1",
+        "notes": false,
+        "parent": null
+      },
+      {
+        "audio": false,
+        "channel": 2,
+        "color": "#D08F6E",
+        "id": 2,
+        "midi_input": {
+          "channel": 16,
+          "monitor": "auto",
+          "port": {
+            "name": "Keys: Port 1, \"A\""
+          }
+        },
+        "midi_output": {
+          "channel": 10,
+          "to": {
+            "port": "Synth MIDI 1"
+          }
+        },
+        "name": "Track 2",
+        "notes": true,
+        "parent": 1
+      },
+      {
+        "audio": true,
+        "audio_input": {
+          "channels": [
+            255,
+            256
+          ],
+          "monitor": "in"
+        },
+        "channel": 5,
+        "color": "#D08F6E",
+        "id": 3,
+        "midi_input": {
+          "channel": null,
+          "monitor": "auto",
+          "port": "none"
+        },
+        "name": "Track 3",
+        "notes": false,
+        "parent": 1
+      },
+      {
+        "audio": true,
+        "channel": 3,
+        "color": "#D08F6E",
+        "extensions": [
+          {
+            "data": "AAEC/w==",
+            "format": "als",
+            "key": "ReturnTrack"
+          }
+        ],
+        "id": 4,
+        "name": "Track 4",
+        "notes": false,
+        "parent": null
+      },
+      {
+        "audio": false,
+        "channel": null,
+        "color": null,
+        "folder": true,
+        "id": 5,
+        "name": "Folder",
+        "notes": false,
+        "parent": null
+      }
+    ],
+    "transport": {
+      "loop": {
+        "enabled": true,
+        "end": 12.5,
+        "start": 4.0
+      },
+      "swing": 0.25,
+      "tempo_bpm": 128.5,
+      "tempo_changes": [
+        {
+          "beat": 14.0,
+          "bpm": 90.0,
+          "ramp": false
+        },
+        {
+          "beat": 30.5,
+          "bpm": 140.25,
+          "ramp": true
+        }
+      ],
+      "time_signature": [
+        7,
+        8
+      ],
+      "time_signature_changes": [
+        {
+          "bar": 4,
+          "time_signature": [
+            3,
+            4
+          ]
+        }
+      ]
+    }
+  },
+  "version": 29
+}

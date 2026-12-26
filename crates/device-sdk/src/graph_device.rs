@@ -26,6 +26,8 @@ pub struct GraphDevice {
     runtime: Runtime,
 }
 
+// One per device, made once when it is built: the size of its variants does not matter.
+#[allow(clippy::large_enum_variant)]
 enum Runtime {
     /// An effect or an instrument.
     Audio {

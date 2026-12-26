@@ -1084,7 +1084,9 @@ names! {
     SCENE_COLUMN = "scene-column";
     SCENE = "scene";
     SLOT = "slot";
+    CONTROL_SURFACE = "control-surface";
     MAPPING_OVERLAY = "mapping-overlay";
+    FROZEN = "frozen";
     SLOT_RECORD = "slot-record";
     SLOT_MARK = "slot-mark";
     DROP_TARGET = "drop-target";
@@ -1142,6 +1144,7 @@ names! {
     PIANO_KEY_BLACK_HOVER = "piano-key-black-hover";
     PIANO_KEY_LINE = "piano-key-line";
     PIANO_SCALE_MARK = "piano-scale-mark";
+    PIANO_PITCH_CENTER = "piano-pitch-center";
     PIANO_SCALE_STRIP = "piano-scale-strip";
     PIANO_RANGE = "piano-range";
     PIANO_CLIP_STRIP = "piano-clip-strip";

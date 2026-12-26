@@ -3,19 +3,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Opens an issue or comments on a pull request the way docs/workflow.md › Tasks asks an agent to: as
-`suhina-bot[bot]` when the person it runs for can start the bot workflows, otherwise as that person.
+`suhina-bot[bot]` when the person it runs for can start the bot workflows, otherwise only with explicit permission.
 
-    agent_post.py issue request.json     # {"title", "body", "type", "labels", "parent"}
-    agent_post.py comment request.json   # {"pr", "body"}
+    agent_post.py issue request.json [--allow-user]     # {"title", "body", "type", "labels", "parent"}
+    agent_post.py comment request.json [--allow-user]   # {"pr", "body"}
 
 The request is the JSON the workflows take (open-issue.yml, comment-pr.yml). First it asks GitHub
 what the authenticated `gh` account may do in the repository (`.permissions`):
 
 - push (write access): starts the workflow with the request on stdin, waits for the run it started
-  and prints the line its log ends with. A dispatch answered with 403 falls through to the next case.
-- no push: posts with the person's own account, `gh issue create` or `gh pr comment`. With triage
-  access the issue gets its labels, its issue type and its parent epic as the workflow would give
-  them; without triage the body says which labels a maintainer should add, and `Part of #N` names
+  and prints the line its log ends with. A confirmed access refusal needs --allow-user to fall back.
+- unknown permissions: stop without posting, even with --allow-user.
+- no push: --allow-user permits posting with the person's own account, using `gh issue create`
+  or `gh pr comment`. With triage access the issue gets its labels, issue type and parent epic.
+  Otherwise the body says which labels a maintainer should add, and `Part of #N` names
   the parent. Before opening an issue, its parent is checked to be an open epic. Issues and
   comments say they were written by an agent. With triage, repository labels are checked before
   creating the issue; missing labels are left out and named in its body for a maintainer.
@@ -140,10 +141,10 @@ def permissions(gh: Runner) -> dict:
 
 
 def via_workflow(gh: Runner, workflow: str, request: dict, marker: str) -> str | None:
-    """Starts the bot workflow and returns its `marker` line, or `None` when the dispatch got 403."""
+    """Starts the bot workflow and returns its `marker` line, or `None` for a confirmed access refusal."""
     started = gh(["workflow", "run", workflow, "--repo", REPO, "--json"], json.dumps(request))
     if started.returncode != 0:
-        if "403" in started.stderr:
+        if "HTTP 403: Must have admin rights to Repository" in started.stderr:
             return None
         raise PostError(f"Starting {workflow} failed: {started.stderr.strip()}")
     # The run this start made, never the latest run, which may be another agent's.
@@ -287,10 +288,12 @@ def as_user_comment(gh: Runner, request: dict) -> str:
     return f"COMMENTED_PR=#{request['pr']} {url}"
 
 
-def post(kind: str, raw: dict, gh: Runner = run_gh) -> str:
+def post(kind: str, raw: dict, gh: Runner = run_gh, *, allow_user: bool = False) -> str:
     request = issue_request(raw) if kind == "issue" else comment_request(raw)
     access = permissions(gh)
-    if access.get("push") is True:
+    if not isinstance(access.get("push"), bool):
+        raise PostError("Could not confirm write access. Nothing was posted.")
+    if access["push"]:
         if kind == "issue":
             workflow_request = {**request, "labels": ", ".join(request["labels"])}
             line = via_workflow(gh, "open-issue.yml", workflow_request, "OPENED_ISSUE")
@@ -299,9 +302,12 @@ def post(kind: str, raw: dict, gh: Runner = run_gh) -> str:
         if line is not None:
             say("Posted as suhina-bot[bot] through the bot workflow (your account has write access).")
             return line
-        say("The bot workflow answered 403, so this is posted from your own account instead.")
+        reason = "The bot workflow refused the dispatch."
     else:
-        say("Your account has no write access, so this is posted from your own account, not as suhina-bot[bot].")
+        reason = "Your account has no write access."
+    if not allow_user:
+        raise PostError(f"{reason} Nothing was posted. Use --allow-user to permit posting from your own account.")
+    say(f"{reason} Posting from your own account.")
     if kind == "issue":
         triage = access.get("triage") is True or access.get("push") is True
         if not triage:
@@ -311,15 +317,16 @@ def post(kind: str, raw: dict, gh: Runner = run_gh) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[1] not in ("issue", "comment"):
-        say("usage: agent_post.py issue|comment request.json")
+    allow_user = len(argv) == 4 and argv[-1] == "--allow-user"
+    if (len(argv) != 3 and not allow_user) or argv[1] not in ("issue", "comment"):
+        say("usage: agent_post.py issue|comment request.json [--allow-user]")
         return 2
     try:
         with open(argv[2], encoding="utf-8") as file:
             raw = json.load(file)
         if not isinstance(raw, dict):
             raise RequestError("The request must be a JSON object.")
-        print(post(argv[1], raw))
+        print(post(argv[1], raw, allow_user=allow_user))
     except (OSError, json.JSONDecodeError, RequestError) as error:
         say(str(error))
         return 2

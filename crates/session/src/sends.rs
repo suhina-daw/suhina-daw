@@ -113,8 +113,13 @@ pub(crate) fn set_send(session: &mut Session, params: &Value) -> Result<Value, C
         && was > 0.0
         && let Some(track) = track
     {
-        session.sync.mixer_edits =
-            vec![crate::ParamEdit { track, device: suhina_engine::MIXER_SEND, param: ret.0 as usize, value: gain }];
+        session.sync.mixer_edits = vec![crate::ParamEdit {
+            track,
+            device: suhina_engine::MIXER_SEND,
+            param: ret.0 as usize,
+            value: gain,
+            key: 0,
+        }];
     }
     let level = (gain > 0.0).then(|| (20.0 * gain.log10() * 100.0).round() / 100.0);
     Ok(json!({ "return": name, "level_db": level }))
@@ -174,6 +179,7 @@ pub(crate) fn add_return(session: &mut Session, params: &Value) -> Result<Value,
     p.tracks.push(Track {
         folder: false,
         crossfade_assign: Default::default(),
+        frozen: false,
         id,
         name: name.clone(),
         color: None,
@@ -181,6 +187,7 @@ pub(crate) fn add_return(session: &mut Session, params: &Value) -> Result<Value,
         channel: Some(channel),
         parent: None,
         extensions: Default::default(),
+        midi_output: Default::default(),
         audio_input: Default::default(),
         midi_input: Default::default(),
     });

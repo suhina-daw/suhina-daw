@@ -222,7 +222,7 @@ fn custom_frames_follow_signal_and_keep_native_clip_reset() {
         if frame < 2 {
             let expected = if frame == 0 { egui::Color32::RED } else { egui::Color32::GREEN };
             let found = output.textures_delta.set.values().flatten().any(|delta| match &delta.image {
-                egui::ImageData::Color(image) => image.pixels.iter().all(|pixel| *pixel == expected),
+                egui::ImageData::Color(image) => image.pixels().iter().all(|pixel| *pixel == expected),
             });
             output.textures_delta.clear();
             assert!(found, "missing signal frame {frame}");

@@ -16,10 +16,12 @@ mod build;
 mod clip_audio;
 mod comping;
 mod eq_slots;
+pub mod expression;
 mod groups;
 mod id_list;
 mod ids;
 mod lane_layout;
+pub mod lfo;
 pub mod names;
 mod tempo;
 
@@ -30,15 +32,20 @@ pub use tempo::{
 
 pub use audio_data::{AudioData, AudioPool};
 pub use clip_audio::{
-    CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, ENVELOPE_RANGE, GAIN_POINT_RANGE, GRAIN_RANGE, GainPoint,
+    AraStage, CLIP_GAIN_MAX_DB, CLIP_TEMPO_RANGE, ClipAudio, ENVELOPE_RANGE, GAIN_POINT_RANGE, GRAIN_RANGE, GainPoint,
     MAX_GAIN_POINTS, SCATTER_RANGE, SliceAt, SliceTail, TRANSPOSE_RANGE, TempoSource, WarpSettings, db_to_gain,
     envelope_db_at, gain_to_db, max_clip_gain,
 };
-pub use groups::{
-    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_MACRO_MAPPINGS, Macro,
-    MacroMapping, MappedDevice, count_devices, device_at, device_at_mut, group_depth as device_group_depth, has_groups,
-    visit_devices_mut, walk_devices,
+pub use expression::{
+    ExpressionError, ExpressionKind, ExpressionPoint, JoinError, MAX_CONTENT_EXPRESSION_POINTS, MAX_CURVE_POINTS,
+    MAX_PITCH_SEMITONES, NoteExpression,
 };
+pub use groups::{
+    Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_CHOKE_GROUP, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_DRUM_PADS,
+    MAX_MACRO_MAPPINGS, MAX_RETURNS, Macro, MacroMapping, MappedDevice, ReturnChain, count_devices, device_at,
+    device_at_mut, group_depth as device_group_depth, has_groups, velocity_step, visit_devices_mut, walk_devices,
+};
+pub use lfo::{Lfo, MAX_NOTE_LFOS, NoteLfo, Wave as LfoWave};
 
 /// The extension of a Suhina project file, without the dot.
 pub const PROJECT_EXTENSION: &str = "suhina";
@@ -209,6 +216,9 @@ pub struct Track {
     pub parent: Option<TrackId>,
     /// Which MIDI controllers the track hears while it is armed (ADR 0017).
     pub midi_input: MidiInput,
+    /// Where the notes the track plays also go: nowhere, a MIDI output port, or another track
+    /// (`docs/spec/midi-output.md`).
+    pub midi_output: MidiOutput,
     /// Which channels of the audio input the track hears, and when (ADR 0017).
     pub audio_input: AudioInput,
     /// A presentation folder: a track without a channel that only gathers the tracks inside it
@@ -217,6 +227,9 @@ pub struct Track {
     /// Which side of the mixer's crossfader this track is on: A, B, or off (heard on both).
     /// A group's assign governs its children until it is off (`docs/spec/crossfader.md`).
     pub crossfade_assign: CrossfadeAssign,
+    /// Frozen: its chain before the fader plays from a render kept outside the project instead of
+    /// running its devices (`docs/spec/track-freeze.md`). The project records only this flag.
+    pub frozen: bool,
     pub extensions: Extensions,
 }
 
@@ -276,6 +289,35 @@ pub enum MidiPort {
     Nothing,
 }
 
+/// Where a track's notes go besides its own instrument (`docs/spec/midi-output.md`): the notes
+/// after its MIDI effects, its clips' and the ones played through it, on one channel.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MidiOutput {
+    pub target: MidiTarget,
+    /// 1 to 16, or `None` for every channel: a port then gets channel 1, and a track takes the
+    /// notes whatever channel its input listens to.
+    pub channel: Option<u8>,
+}
+
+/// The destination of a track's MIDI output.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum MidiTarget {
+    /// The notes go nowhere else.
+    #[default]
+    Nothing,
+    /// A MIDI output port, by the name the system gives it; a port that is not there gets nothing.
+    Port(String),
+    /// Another track's input, as if played on it (its input's channel filter applies).
+    Track(TrackId),
+}
+
+impl MidiOutput {
+    /// The MIDI channel a port gets, 0 to 15: the chosen one, or channel 1 for every channel.
+    pub fn port_channel(&self) -> u8 {
+        self.channel.and_then(|c| c.checked_sub(1)).unwrap_or(0).min(15)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
@@ -298,6 +340,14 @@ impl Project {
         for (place, track) in self.tracks.iter_mut().enumerate() {
             track.color.get_or_insert(LEGACY_TRACK_COLORS[place % LEGACY_TRACK_COLORS.len()]);
         }
+    }
+
+    /// Keeps the Launcher's columns in the project's track order, as the Launcher view shows
+    /// them. Columns for tracks the project does not list stay at the end in their old order.
+    pub fn order_launcher_columns(&mut self) {
+        let places: std::collections::HashMap<TrackId, usize> =
+            self.tracks.iter().enumerate().map(|(index, track)| (track.id, index)).collect();
+        self.launcher.columns.sort_by_key(|column| places.get(&column.track).copied().unwrap_or(usize::MAX));
     }
 }
 
@@ -386,6 +436,11 @@ pub enum DeviceKind {
     Builtin(String),
     /// A data-only effect graph, stored as `.sd` JSON in `Device::state`.
     Sd,
+    /// A user-authored Faust device (`ADR 0043`), run by the plug-in host: the `.dsp` source's
+    /// path as the project stores it.
+    Faust {
+        path: String,
+    },
     Clap {
         id: String,
     },
@@ -396,6 +451,16 @@ pub enum DeviceKind {
     /// `id` is the plug-in's 32-bit unique id.
     Vst2 {
         id: u32,
+    },
+    /// An Audio Unit (AUv2), by its component triple (`aufx/lpas/appl`): the type, subtype and
+    /// manufacturer codes.
+    Au {
+        id: String,
+    },
+    /// An Audio Unit v3 app extension, by its component triple prefixed `au3:`: the type,
+    /// subtype and manufacturer codes.
+    Au3 {
+        id: String,
     },
     /// A device native to another DAW that Suhina cannot run, kept as a placeholder so the
     /// chain keeps its shape. `format` names the source format (`"als"`), `id` the device type.
@@ -427,6 +492,15 @@ pub struct Device {
     /// set over the state it loads with. Parameters that are not listed keep their defaults (a
     /// plug-in's, what its state says).
     pub params: Vec<DeviceParam>,
+    /// The plug-in parameters its generated panel leaves out, by the plug-in's parameter id
+    /// (`device.setPluginParamShown`). A hidden parameter keeps its value and automation; only
+    /// the panel stops showing it. Empty for every device but a plug-in the user configured.
+    /// Kept sorted and without duplicates, as the file and setters write it.
+    pub hidden_params: Vec<u32>,
+    /// The plug-in parameters its generated panel draws as a knob instead of a slider, by the
+    /// plug-in's parameter id (`device.setPluginParamControl`). Empty: every one it draws as a
+    /// slider, a switch staying a switch. Kept sorted and without duplicates.
+    pub knob_params: Vec<u32>,
     /// The device's parameters over the arrangement, one lane per parameter (by the same id as
     /// in `params`), for plug-ins and built-in effects and instruments alike.
     pub automation: Vec<AutomationLane>,
@@ -523,17 +597,218 @@ impl TapPoint {
 /// Maximum persisted manual slice boundaries per source.
 pub const MAX_SAMPLE_SLICES: usize = 4096;
 
+/// How many parameter ids one device may keep out of its generated panel: as many as a plug-in
+/// may list (`MAX_PARAMS` in the plug-in protocol), so the parameter manager can hide every
+/// parameter it lists.
+pub const MAX_HIDDEN_PARAMS: usize = 1 << 16;
+
+/// How many of a device's parameters may be drawn as knobs instead of sliders: the same cap.
+pub const MAX_KNOB_PARAMS: usize = 1 << 16;
+
+/// Maximum parameters in a device's persisted controller-dial map.
+pub const MAX_PARAMETER_MAP: usize = 512;
+/// Maximum named controller-dial configurations stored on one device.
+pub const MAX_PARAMETER_MAP_CONFIGS: usize = 32;
+/// Longest configuration name stored on a device, in bytes.
+pub const MAX_PARAMETER_MAP_NAME_BYTES: usize = 64;
+/// Longest parameter id stored in a controller-dial map, in bytes.
+const MAX_PARAMETER_ID_BYTES: usize = 128;
+
+/// A device's persisted controller-dial mapping: the current enabled parameters in controller
+/// order, the selected saved configuration's name, and every named configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ParameterMapState {
+    pub current: Vec<String>,
+    pub active: Option<String>,
+    pub configs: Vec<(String, Vec<String>)>,
+}
+
+fn validate_parameter_map_ids(ids: &[String]) -> Result<(), &'static str> {
+    if ids.len() > MAX_PARAMETER_MAP {
+        return Err("a parameter map holds at most 512 parameters");
+    }
+    for (index, id) in ids.iter().enumerate() {
+        if id.is_empty() || id.len() > MAX_PARAMETER_ID_BYTES {
+            return Err("mapped parameter ids are 1 to 128 bytes");
+        }
+        if ids[..index].contains(id) {
+            return Err("a parameter appears twice in a map");
+        }
+    }
+    Ok(())
+}
+
+/// Checks a parameter-map configuration name: 1 to 64 trimmed bytes without control characters.
+pub fn validate_parameter_map_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty()
+        || name.len() > MAX_PARAMETER_MAP_NAME_BYTES
+        || name.trim() != name
+        || name.chars().any(char::is_control)
+    {
+        return Err("a parameter map configuration name is 1 to 64 trimmed bytes without control characters");
+    }
+    Ok(())
+}
+
+fn push_map_ids(data: &mut Vec<u8>, ids: &[String]) {
+    data.extend_from_slice(&(ids.len() as u16).to_le_bytes());
+    for id in ids {
+        data.extend_from_slice(&(id.len() as u16).to_le_bytes());
+        data.extend_from_slice(id.as_bytes());
+    }
+}
+
+fn push_map_name(data: &mut Vec<u8>, name: &str) {
+    data.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    data.extend_from_slice(name.as_bytes());
+}
+
+fn decode_map_ids(data: &[u8], at: &mut usize) -> Option<Vec<String>> {
+    let count = usize::from(u16::from_le_bytes([*data.get(*at)?, *data.get(*at + 1)?]));
+    *at += 2;
+    if count > MAX_PARAMETER_MAP {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let len = usize::from(u16::from_le_bytes([*data.get(*at)?, *data.get(*at + 1)?]));
+        *at += 2;
+        if len == 0 || len > MAX_PARAMETER_ID_BYTES {
+            return None;
+        }
+        let end = at.checked_add(len)?;
+        let id = std::str::from_utf8(data.get(*at..end)?).ok()?.to_owned();
+        *at = end;
+        if out.contains(&id) {
+            return None;
+        }
+        out.push(id);
+    }
+    Some(out)
+}
+
+fn decode_map_name(data: &[u8], at: &mut usize) -> Option<String> {
+    let len = usize::from(u16::from_le_bytes([*data.get(*at)?, *data.get(*at + 1)?]));
+    *at += 2;
+    if len == 0 || len > MAX_PARAMETER_MAP_NAME_BYTES {
+        return None;
+    }
+    let end = at.checked_add(len)?;
+    let name = std::str::from_utf8(data.get(*at..end)?).ok()?.to_owned();
+    *at = end;
+    validate_parameter_map_name(&name).ok()?;
+    Some(name)
+}
+
+fn encode_parameter_map_state(state: &ParameterMapState) -> Result<Vec<u8>, &'static str> {
+    validate_parameter_map_ids(&state.current)?;
+    if state.configs.len() > MAX_PARAMETER_MAP_CONFIGS {
+        return Err("a device holds at most 32 parameter map configurations");
+    }
+    for (index, (name, ids)) in state.configs.iter().enumerate() {
+        validate_parameter_map_name(name)?;
+        validate_parameter_map_ids(ids)?;
+        if state.configs[..index].iter().any(|(earlier, _)| earlier == name) {
+            return Err("a parameter map configuration name appears twice");
+        }
+    }
+    if let Some(active) = &state.active
+        && !state.configs.iter().any(|(name, _)| name == active)
+    {
+        return Err("the active parameter map configuration is not saved");
+    }
+    let mut data = vec![2];
+    push_map_ids(&mut data, &state.current);
+    match &state.active {
+        Some(name) => {
+            data.push(1);
+            push_map_name(&mut data, name);
+        }
+        None => data.push(0),
+    }
+    data.extend_from_slice(&(state.configs.len() as u16).to_le_bytes());
+    for (name, ids) in &state.configs {
+        push_map_name(&mut data, name);
+        push_map_ids(&mut data, ids);
+    }
+    Ok(data)
+}
+
+fn decode_parameter_map_state(data: &[u8]) -> Option<ParameterMapState> {
+    let version = *data.first()?;
+    let mut at = 1usize;
+    match version {
+        1 => {
+            let current = decode_map_ids(data, &mut at)?;
+            (at == data.len()).then_some(ParameterMapState { current, ..Default::default() })
+        }
+        2 => {
+            let current = decode_map_ids(data, &mut at)?;
+            let active = match *data.get(at)? {
+                0 => {
+                    at += 1;
+                    None
+                }
+                1 => {
+                    at += 1;
+                    Some(decode_map_name(data, &mut at)?)
+                }
+                _ => return None,
+            };
+            let count = usize::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
+            at += 2;
+            if count > MAX_PARAMETER_MAP_CONFIGS {
+                return None;
+            }
+            let mut configs: Vec<(String, Vec<String>)> = Vec::with_capacity(count);
+            for _ in 0..count {
+                let name = decode_map_name(data, &mut at)?;
+                if configs.iter().any(|(earlier, _)| earlier == &name) {
+                    return None;
+                }
+                let ids = decode_map_ids(data, &mut at)?;
+                configs.push((name, ids));
+            }
+            if at != data.len() {
+                return None;
+            }
+            if let Some(active) = &active
+                && !configs.iter().any(|(name, _)| name == active)
+            {
+                return None;
+            }
+            Some(ParameterMapState { current, active, configs })
+        }
+        _ => None,
+    }
+}
+
 impl Device {
     /// Whether an imported hosted device is known to generate notes' audio, even before
     /// an installed plugin is available. Used to keep missing instruments silent.
     pub fn is_external_instrument(&self) -> bool {
-        matches!(self.kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. })
-            && self.instrument
+        matches!(
+            self.kind,
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
+        ) && self.instrument
     }
 
     /// Retain the source's instrument role independently of the installed plugin catalog.
     pub fn mark_external_instrument(&mut self) {
-        if matches!(self.kind, DeviceKind::Clap { .. } | DeviceKind::Vst2 { .. } | DeviceKind::Vst3 { .. }) {
+        if matches!(
+            self.kind,
+            DeviceKind::Clap { .. }
+                | DeviceKind::Vst2 { .. }
+                | DeviceKind::Vst3 { .. }
+                | DeviceKind::Au { .. }
+                | DeviceKind::Au3 { .. }
+                | DeviceKind::Faust { .. }
+        ) {
             self.instrument = true;
         }
     }
@@ -601,8 +876,182 @@ impl Device {
         });
         Ok(())
     }
+    /// The `suhina` device extension holding a built-in device's controller-dial map: the current
+    /// enabled parameter ids in dial order and its named configurations (version 2, or the older
+    /// version 1 with only the current map).
+    pub const PARAMETER_MAP: &'static str = "parameter_map";
+
+    /// A built-in device's controller-dial map state. `None` when the device has no map or the
+    /// stored extension is malformed. A version 1 map reads as a current map with no named
+    /// configurations.
+    pub fn parameter_map_state(&self) -> Option<ParameterMapState> {
+        let data = &self.extensions.0.iter().find(|e| e.format == "suhina" && e.key == Self::PARAMETER_MAP)?.data;
+        decode_parameter_map_state(data)
+    }
+
+    /// A built-in device's enabled controller-dial parameter ids, in order. `None` when the device
+    /// has no map (the panel's own order applies) or the stored extension is malformed.
+    pub fn parameter_map(&self) -> Option<Vec<String>> {
+        Some(self.parameter_map_state()?.current)
+    }
+
+    fn write_parameter_map_state(&mut self, state: ParameterMapState) -> Result<(), &'static str> {
+        let data = encode_parameter_map_state(&state)?;
+        self.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Self::PARAMETER_MAP));
+        self.extensions.0.push(Extension { format: "suhina".into(), key: Self::PARAMETER_MAP.into(), data });
+        Ok(())
+    }
+
+    /// Stores a controller-dial map of enabled parameter ids in order as the current map. A
+    /// selected named configuration is left as saved until [`Device::save_parameter_map_config`]
+    /// overwrites it. An empty list maps no parameter and stays distinct from having no map.
+    pub fn set_parameter_map(&mut self, ids: &[String]) -> Result<(), &'static str> {
+        validate_parameter_map_ids(ids)?;
+        let mut state = self.parameter_map_state().unwrap_or_default();
+        state.current = ids.to_vec();
+        self.write_parameter_map_state(state)
+    }
+
+    /// Saves `ids` as a named controller-dial configuration, replacing one with the same name,
+    /// and makes it the current active configuration.
+    pub fn save_parameter_map_config(&mut self, name: &str, ids: &[String]) -> Result<(), &'static str> {
+        validate_parameter_map_name(name)?;
+        validate_parameter_map_ids(ids)?;
+        let mut state = self.parameter_map_state().unwrap_or_default();
+        if let Some((_, saved)) = state.configs.iter_mut().find(|(saved, _)| saved == name) {
+            saved.clone_from_slice(ids);
+        } else {
+            if state.configs.len() >= MAX_PARAMETER_MAP_CONFIGS {
+                return Err("a device holds at most 32 parameter map configurations");
+            }
+            state.configs.push((name.to_owned(), ids.to_vec()));
+        }
+        state.current = ids.to_vec();
+        state.active = Some(name.to_owned());
+        self.write_parameter_map_state(state)
+    }
+
+    /// Deletes the named saved controller-dial configuration, releasing the active selection if
+    /// it named it. The current map stays as it is (becoming Custom when the deleted configuration
+    /// was active), and an empty map matching `default` clears the extension.
+    pub fn delete_parameter_map_config(&mut self, name: &str, default: &[String]) -> Result<(), &'static str> {
+        validate_parameter_map_name(name)?;
+        let mut state = self.parameter_map_state().ok_or("no parameter map configuration has that name")?;
+        let index = state
+            .configs
+            .iter()
+            .position(|(saved, _)| saved == name)
+            .ok_or("no parameter map configuration has that name")?;
+        state.configs.remove(index);
+        if state.active.as_deref() == Some(name) {
+            state.active = None;
+        }
+        if state.configs.is_empty() && state.active.is_none() && state.current == default {
+            self.clear_parameter_map();
+            Ok(())
+        } else {
+            self.write_parameter_map_state(state)
+        }
+    }
+
+    /// Replaces the named saved configurations with those loaded from disk, keeping the device's
+    /// current map and active selection when its configuration still exists. With no map yet and
+    /// `configs` empty, does nothing; otherwise `default` becomes the current map.
+    pub fn replace_parameter_map_configs(
+        &mut self,
+        configs: Vec<(String, Vec<String>)>,
+        default: &[String],
+    ) -> Result<(), &'static str> {
+        validate_parameter_map_ids(default)?;
+        if configs.len() > MAX_PARAMETER_MAP_CONFIGS {
+            return Err("a device holds at most 32 parameter map configurations");
+        }
+        for (index, (name, ids)) in configs.iter().enumerate() {
+            validate_parameter_map_name(name)?;
+            validate_parameter_map_ids(ids)?;
+            if configs[..index].iter().any(|(earlier, _)| earlier == name) {
+                return Err("a parameter map configuration name appears twice");
+            }
+        }
+        let Some(mut state) = self.parameter_map_state() else {
+            if configs.is_empty() {
+                return Ok(());
+            }
+            return self.write_parameter_map_state(ParameterMapState {
+                current: default.to_vec(),
+                active: None,
+                configs,
+            });
+        };
+        state.configs = configs;
+        if state.active.as_ref().is_some_and(|active| !state.configs.iter().any(|(name, _)| name == active)) {
+            state.active = None;
+        }
+        if state.configs.is_empty() && state.active.is_none() && state.current == default {
+            self.clear_parameter_map();
+            Ok(())
+        } else {
+            self.write_parameter_map_state(state)
+        }
+    }
+
+    /// Chooses a saved configuration by name, or restores `default` with `name` `None`. Saved
+    /// configurations stay when the default is chosen.
+    pub fn activate_parameter_map_config(
+        &mut self,
+        name: Option<&str>,
+        default: &[String],
+    ) -> Result<(), &'static str> {
+        let Some(mut state) = self.parameter_map_state() else {
+            return match name {
+                Some(_) => Err("no parameter map configuration has that name"),
+                None => Ok(()),
+            };
+        };
+        match name {
+            Some(name) => {
+                let current = state
+                    .configs
+                    .iter()
+                    .find(|(saved, _)| saved == name)
+                    .map(|(_, ids)| ids.clone())
+                    .ok_or("no parameter map configuration has that name")?;
+                state.current = current;
+                state.active = Some(name.to_owned());
+            }
+            None => {
+                validate_parameter_map_ids(default)?;
+                state.current = default.to_vec();
+                state.active = None;
+            }
+        }
+        if name.is_none() && state.configs.is_empty() {
+            self.clear_parameter_map();
+            Ok(())
+        } else {
+            self.write_parameter_map_state(state)
+        }
+    }
+
+    /// Removes a controller-dial map and all its saved configurations, returning to the panel's
+    /// own order.
+    pub fn clear_parameter_map(&mut self) {
+        self.extensions.0.retain(|e| !(e.format == "suhina" && e.key == Self::PARAMETER_MAP));
+    }
+
     /// The extension key (format `"suhina"`) that keeps a renamed plug-in's own name.
     pub const PLUGIN_NAME: &'static str = "pluginName";
+
+    /// The extension key (format `"suhina"`, no data) of a plug-in switched from clip host to
+    /// insert (`device.setAra` off, ADR 0033 › Amendment: several ARA plug-ins on a track): its
+    /// state keeps its ARA edits for when it is switched on again, but they do not bind it.
+    pub const ARA_INSERT: &'static str = "araInsert";
+
+    /// Whether the device was switched from clip host to insert and keeps its ARA edits unbound
+    /// ([`Device::ARA_INSERT`]).
+    pub fn is_ara_insert(&self) -> bool {
+        self.extensions.0.iter().any(|e| e.format == "suhina" && e.key == Self::ARA_INSERT)
+    }
 
     /// The name the plug-in itself has, which finding it among the installed plug-ins goes by:
     /// the name it had before it was first renamed (`device.rename`), else its name.
@@ -613,6 +1062,64 @@ impl Device {
             .find(|e| e.format == "suhina" && e.key == Self::PLUGIN_NAME)
             .and_then(|e| std::str::from_utf8(&e.data).ok())
             .unwrap_or(&self.name)
+    }
+
+    /// Whether the plug-in parameter `id` is left out of this device's generated panel
+    /// (`device.setPluginParamShown`). Its value and automation stay in the project.
+    pub fn hides_plugin_parameter(&self, id: u32) -> bool {
+        self.hidden_params.binary_search(&id).is_ok()
+    }
+
+    /// Leaves the plug-in parameter `id` out of this device's generated panel, or shows it again;
+    /// one undo step either way. A hidden parameter keeps its value and automation.
+    pub fn set_plugin_parameter_hidden(&mut self, id: u32, hidden: bool) -> Result<(), &'static str> {
+        match self.hidden_params.binary_search(&id) {
+            Ok(at) => {
+                if !hidden {
+                    self.hidden_params.remove(at);
+                }
+            }
+            Err(at) => {
+                if hidden {
+                    if self.hidden_params.len() >= MAX_HIDDEN_PARAMS {
+                        return Err("a device may hide at most 65536 parameters");
+                    }
+                    self.hidden_params.insert(at, id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows every parameter of this device's plug-in in its generated panel again.
+    pub fn show_all_plugin_parameters(&mut self) {
+        self.hidden_params.clear();
+    }
+
+    /// Whether the plug-in parameter `id` is drawn as a knob instead of a slider.
+    pub fn draws_plugin_parameter_as_knob(&self, id: u32) -> bool {
+        self.knob_params.binary_search(&id).is_ok()
+    }
+
+    /// Draws the plug-in parameter `id` as a knob, or as a slider again; the panel's look only,
+    /// one undo step. A switch stays a switch.
+    pub fn set_plugin_parameter_knob(&mut self, id: u32, knob: bool) -> Result<(), &'static str> {
+        match self.knob_params.binary_search(&id) {
+            Ok(at) => {
+                if !knob {
+                    self.knob_params.remove(at);
+                }
+            }
+            Err(at) => {
+                if knob {
+                    if self.knob_params.len() >= MAX_KNOB_PARAMS {
+                        return Err("a device may draw at most 65536 parameters as knobs");
+                    }
+                    self.knob_params.insert(at, id);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A sampler's source path, versioned independently of parameter values.
@@ -735,7 +1242,7 @@ pub enum LaneData {
 /// no clash, since a note is always named with its clip.
 pub type Notes = IdList<NoteId, Note>;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Note {
     /// Start in beats from the start of the content.
     pub time: f64,
@@ -757,6 +1264,30 @@ pub struct Note {
     /// 127: rolled each time it starts, the played velocity kept within 1 to 127; 0 plays the
     /// velocity exactly ([ADR 0037](../../docs/decisions/0037-rolled-note-values.md)).
     pub velocity_range: i8,
+    /// The note's own pitch, pressure and timbre curves, if it has any
+    /// ([ADR 0039](../../docs/decisions/0039-per-note-expression.md) › 6). Shared between copies
+    /// of the project until one of them changes it.
+    pub expression: Option<Shared<NoteExpression>>,
+}
+
+impl Note {
+    /// The note's curves, or `None` when it has none.
+    pub fn expression(&self) -> Option<&NoteExpression> {
+        self.expression.as_deref().filter(|expression| !expression.is_empty())
+    }
+
+    /// The note's curves to change, created empty when it has none.
+    pub fn expression_mut(&mut self) -> &mut NoteExpression {
+        self.expression.get_or_insert_with(|| Shared::new(NoteExpression::default()))
+    }
+
+    /// Drops the curves when none is left, so an emptied note compares equal to one that never
+    /// had any.
+    pub fn tidy_expression(&mut self) {
+        if self.expression.as_deref().is_some_and(NoteExpression::is_empty) {
+            self.expression = None;
+        }
+    }
 }
 
 /// An audio file a clip plays: only the source. How it is mapped onto musical time, its gain and
@@ -855,9 +1386,13 @@ pub struct Clip {
     /// The clip's own color; `None` shows its track's, so a new clip takes the track's color
     /// and follows it. A clip moved to another track keeps the color it had.
     pub color: Option<Rgb>,
-    /// The clip plays through its channel's ARA plug-in, the clip host (ADR 0033 › 2, #990): its
-    /// raw audio is edited there, then its gain and fades follow. Arrangement audio clips only.
-    pub ara: bool,
+    /// The ARA plug-in the clip plays through: its channel's clip host with this device id (ADR
+    /// 0033 › 2, #990, amendment: several ARA plug-ins on a track). Its raw audio is edited there,
+    /// then its gain and fades follow. [`DeviceId::NONE`] is a clip saved before clips named their
+    /// plug-in: it plays through the channel's first clip host. `None`, or a device that is no clip
+    /// host of its channel, plays the clip as it is. Arrangement audio clips only
+    /// ([`Project::clip_host_of`]).
+    pub ara: Option<DeviceId>,
     /// What the clip does with the audio it plays: gain, envelope, transpose, warp. Its own, never
     /// shared with another clip of the same content; a clip without audio ignores it.
     pub audio: ClipAudio,
@@ -1346,6 +1881,9 @@ pub enum ValidationError {
     BadMidiInput(TrackId),
     /// The track's audio input names a channel outside 1 … 256.
     BadAudioInput(TrackId),
+    /// The track's MIDI output names an empty port, a channel outside 1 … 16, itself, or a
+    /// track whose MIDI output leads back to it.
+    BadMidiOutput(TrackId),
     /// The channel holds more than [`MAX_DEVICES`] devices, counting every device at every depth.
     TooManyDevices(ChannelId),
     /// The device group at this path on the channel has no branch or more than [`MAX_BRANCHES`].
@@ -1383,6 +1921,29 @@ pub enum ValidationError {
         channel: ChannelId,
         device: Vec<usize>,
     },
+    /// A branch of the device group at this path has a key range that is reversed or outside
+    /// 0 … 127, a velocity range that is reversed or outside 1 … 127, or a choke group over 16.
+    BadBranchRange {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// The drum kit at this path does not have exactly [`MAX_DRUM_PADS`] pads.
+    DrumKitPads {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// The group at this path has an invalid return setup: more than [`MAX_RETURNS`], a
+    /// non-kit with returns, or a return with a negative or non-finite volume.
+    GroupReturns {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
+    /// A pad at this path has a send list longer than the kit's returns, or a send level
+    /// outside 0 to 1 or not finite.
+    BadPadSend {
+        channel: ChannelId,
+        device: Vec<usize>,
+    },
     /// A macro of the device group at this path maps a device that is not in the group, or has a
     /// range outside 0 … 1.
     BadMacroMapping {
@@ -1393,6 +1954,21 @@ pub enum ValidationError {
     MappedTwice {
         channel: ChannelId,
         device: Vec<usize>,
+    },
+    /// The note at this index of this lane of the content has a curve the file refuses: a point
+    /// outside the note or its kind's range, out of order, or more than [`MAX_CURVE_POINTS`]
+    /// points ([ADR 0039](../../docs/decisions/0039-per-note-expression.md) › 6).
+    BadExpression {
+        content: ContentId,
+        lane: usize,
+        note: usize,
+        error: ExpressionError,
+    },
+    /// The content's notes have this many curve points together, more than
+    /// [`MAX_CONTENT_EXPRESSION_POINTS`].
+    TooManyExpressionPoints {
+        content: ContentId,
+        count: usize,
     },
 }
 
@@ -1424,6 +2000,12 @@ impl fmt::Display for ValidationError {
             Self::BadMidiInput(id) => {
                 write!(f, "track {} has a MIDI input with an empty port name or a channel outside 1 to 16", id.0)
             }
+            Self::BadMidiOutput(id) => write!(
+                f,
+                "track {} has a MIDI output with an empty port name, a channel outside 1 to 16, \
+                 or itself, or a track that sends its notes back to it",
+                id.0
+            ),
             Self::BadFades { lane, clip } => {
                 write!(
                     f,
@@ -1474,6 +2056,30 @@ impl fmt::Display for ValidationError {
                 path(device),
                 channel.0
             ),
+            Self::BadBranchRange { channel, device } => write!(
+                f,
+                "device group {} on channel {} has a branch with a reversed or out-of-range key or velocity range, or a choke group over 16",
+                path(device),
+                channel.0
+            ),
+            Self::DrumKitPads { channel, device } => write!(
+                f,
+                "drum kit {} on channel {} does not have exactly {MAX_DRUM_PADS} pads",
+                path(device),
+                channel.0
+            ),
+            Self::GroupReturns { channel, device } => write!(
+                f,
+                "device group {} on channel {} has returns only a drum kit can have, more than {MAX_RETURNS} of them, or a return with a negative volume",
+                path(device),
+                channel.0
+            ),
+            Self::BadPadSend { channel, device } => write!(
+                f,
+                "the pads of drum kit {} on channel {} have a send list longer than its returns or a send outside 0 to 1",
+                path(device),
+                channel.0
+            ),
             Self::BadMacroMapping { channel, device } => write!(
                 f,
                 "device group {} on channel {} maps a device that is not in it, or a range outside 0 to 1",
@@ -1483,6 +2089,14 @@ impl fmt::Display for ValidationError {
             Self::MappedTwice { channel, device } => {
                 write!(f, "device group {} on channel {} maps a parameter twice", path(device), channel.0)
             }
+            Self::BadExpression { content, lane, note, error } => {
+                write!(f, "note {note} of lane {lane} in content {}: {error}", content.0)
+            }
+            Self::TooManyExpressionPoints { content, count } => write!(
+                f,
+                "the notes of content {} have {count} expression points, more than {MAX_CONTENT_EXPRESSION_POINTS}",
+                content.0
+            ),
         }
     }
 }
@@ -1628,6 +2242,15 @@ impl Project {
             if bad_port || track.midi_input.channel.is_some_and(|c| !(1..=16).contains(&c)) {
                 errors.push(ValidationError::BadMidiInput(track.id));
             }
+            let output_ok = match &track.midi_output.target {
+                MidiTarget::Nothing => true,
+                MidiTarget::Port(name) => !name.trim().is_empty(),
+                // A track since deleted plays nothing, like a port that is not there.
+                MidiTarget::Track(to) => !self.midi_route_cycles(track.id, *to),
+            };
+            if !output_ok || track.midi_output.channel.is_some_and(|c| !(1..=16).contains(&c)) {
+                errors.push(ValidationError::BadMidiOutput(track.id));
+            }
             let audio_ok = match track.audio_input.channels {
                 InputChannels::None => true,
                 InputChannels::Mono(c) => (1..=MAX_INPUT_CHANNEL).contains(&c),
@@ -1657,10 +2280,28 @@ impl Project {
             }
         }
         for content in &self.contents {
-            for lane in &content.lanes {
+            // Each note's curves and the content's total of points, as the file reader checks them.
+            let mut points = 0usize;
+            for (lane_index, lane) in content.lanes.iter().enumerate() {
                 if let Some(target) = lane.target {
                     track_ref(target, &mut errors);
                 }
+                let LaneData::Notes(notes) = &lane.data else { continue };
+                for (note_index, note) in notes.iter().enumerate() {
+                    let Some(expression) = note.expression() else { continue };
+                    points = points.saturating_add(expression.point_count());
+                    if let Err(error) = expression.validate(note.duration) {
+                        errors.push(ValidationError::BadExpression {
+                            content: content.id,
+                            lane: lane_index,
+                            note: note_index,
+                            error,
+                        });
+                    }
+                }
+            }
+            if points > MAX_CONTENT_EXPRESSION_POINTS {
+                errors.push(ValidationError::TooManyExpressionPoints { content: content.id, count: points });
             }
         }
         for lane in &self.arrangement.lanes {
@@ -1669,6 +2310,9 @@ impl Project {
             }
             for clip in &lane.clips {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
                 if !clip.fades_valid() {
                     errors.push(ValidationError::BadFades { lane: lane.id, clip: clip.id });
                 }
@@ -1678,6 +2322,9 @@ impl Project {
             track_ref(take.track, &mut errors);
             for clip in &take.clips {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
             }
         }
         for (index, marker) in self.arrangement.markers.iter().enumerate() {
@@ -1692,6 +2339,9 @@ impl Project {
             track_ref(column.track, &mut errors);
             for clip in column.slots.iter().filter_map(|s| s.clip.as_ref()) {
                 content_ref(clip.content, &mut errors);
+                for stage in &clip.audio.ara_stages {
+                    content_ref(stage.input, &mut errors);
+                }
             }
         }
 
@@ -1712,6 +2362,24 @@ impl Project {
             next = self.track(id).and_then(|t| t.parent);
         }
         out
+    }
+
+    /// Whether sending `from`'s MIDI output to track `to` makes a loop: `to` is `from` itself,
+    /// or `to`'s output leads back to `from` through other tracks (A to B to A). A loop that
+    /// does not pass `from` (a malformed project) also counts. Bounded by the track count.
+    pub fn midi_route_cycles(&self, from: TrackId, to: TrackId) -> bool {
+        let mut next = Some(to);
+        for _ in 0..=self.tracks.len() {
+            let Some(id) = next else { return false };
+            if id == from {
+                return true;
+            }
+            next = match self.track(id).map(|t| &t.midi_output.target) {
+                Some(MidiTarget::Track(after)) => Some(*after),
+                _ => None,
+            };
+        }
+        true
     }
 
     /// How many groups `track` is inside (0 at the top level); `None` when its parents lead

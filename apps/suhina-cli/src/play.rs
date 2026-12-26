@@ -158,7 +158,7 @@ pub fn launcher(
                 Ok(result) if id == "project.save" => {
                     // As the window keeps it: the files the saved project plays, a model chosen
                     // here among them, are the person's choice, so it opens with them again.
-                    let mut library = suhina_library::Library::new(suhina_plugins::library::settings_folder());
+                    let mut library = suhina_library::Library::new(suhina_plugins::library::data_folder());
                     suhina_session::keep_saved_trust(&mut library, &session);
                     println!("{id}: {result}");
                 }

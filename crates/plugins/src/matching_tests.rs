@@ -22,6 +22,10 @@ fn catalog() -> Catalog {
             entry("/vst3/Heater.vst3", vst3("22222222222222222222222222222201", "XY OldHeater", "XYaudio.example", &[])),
             entry("/vst3/Heater2.vst3", vst3("22222222222222222222222222222202", "XY OldHeater2", "XYaudio.example", &[])),
             entry("/clap/thing.clap", json!({ "id": "com.example.thing", "name": "Thing", "vendor": "Example" })),
+            entry("au:aufx/lpas/appl", json!({ "id": "aufx/lpas/appl", "name": "AULowpass", "vendor": "Apple",
+                "version": "1.0.0", "features": ["audio-effect"] })),
+            entry("au3:aufx/tsu3/Suhn", json!({ "id": "au3:aufx/tsu3/Suhn", "name": "Test AUv3", "vendor": "Suhina",
+                "version": "1.0.0", "features": ["audio-effect"] })),
             entry("/vst3/Suite 11 Imager.vst3", vst3("5653545375493173756974652050726F", "Suite 11 Imager", "Studio Maker", &[])),
             entry("/vst3/Suite 11.vst3", vst3("56535453754932737569746520313100", "Suite 11", "Studio Maker", &[])),
             entry("/vst3/Orbit.vst3", json!({ "id": "33333333333333333333333333333301", "name": "Orbit", "vendor": "Zeta",
@@ -33,6 +37,25 @@ fn catalog() -> Catalog {
 
 fn found(m: Option<Match<'_>>) -> Option<(&str, How)> {
     m.map(|m| (m.plugin.name.as_str(), m.how))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_audio_unit_matches_by_its_component_triple_or_name() {
+    let catalog = catalog();
+    assert_eq!(found(catalog.match_au("aufx/lpas/appl", "Something else")), Some(("AULowpass", How::Same)));
+    assert_eq!(found(catalog.match_au("aufx/none/appl", "AULowpass")), Some(("AULowpass", How::SameName)));
+    assert!(catalog.match_au("aufx/none/appl", "Missing").is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_au_v3_matches_by_its_prefixed_component_triple_or_name() {
+    let catalog = catalog();
+    assert_eq!(found(catalog.match_au3("au3:aufx/tsu3/Suhn", "Something else")), Some(("Test AUv3", How::Same)));
+    assert_eq!(found(catalog.match_au3("au3:aufx/none/Suhn", "Test AUv3")), Some(("Test AUv3", How::SameName)));
+    assert!(catalog.match_au3("au3:aufx/none/Suhn", "Missing").is_none());
+    assert!(catalog.match_au("au3:aufx/tsu3/Suhn", "Test AUv3").is_none(), "an AUv2 match does not take an AUv3");
 }
 
 /// A catalog with the scanned VST2 plug-in `id` named `name`, and optionally a VST3
@@ -57,6 +80,37 @@ fn vst2_catalog(id: u32, name: &str, stand_in: bool) -> Catalog {
     }
     let text = json!({ "version": 2, "entries": entries }).to_string();
     Catalog::from_json(&text)
+}
+
+/// A preset type opens in a VST3 before the VST2 it stands in for, and one only its plug-in reads
+/// in that plug-in or a later version of it, never an earlier one or another product.
+#[test]
+fn a_preset_type_opens_in_a_vst3_first_and_only_in_plug_ins_that_read_it() {
+    let (id, name) = (0x5368_544A, "Suhina Test Gain");
+    let formats = |catalog: &Catalog, kind| -> Vec<&'static str> {
+        catalog.preset_openers(kind).into_iter().map(PluginInfo::format).collect()
+    };
+    assert_eq!(formats(&vst2_catalog(id, name, true), PresetType::Vst2(id)), ["vst3", "vst2"]);
+    assert_eq!(formats(&vst2_catalog(id, name, false), PresetType::Vst2(id)), ["vst2"]);
+    assert!(formats(&vst2_catalog(id, name, true), PresetType::Vst2(id + 1)).is_empty());
+
+    let own = &preset_file::OWN[0];
+    let entry =
+        |file: &str, plugin: serde_json::Value| json!({ "path": file, "modified": 1, "size": 1, "plugins": [plugin] });
+    let clap =
+        |id: &str, name: &str| json!({ "id": id, "name": name, "vendor": "Maker", "version": "1", "features": [] });
+    let text = json!({ "version": 2, "entries": [
+        entry("/clap/a.clap", clap("a", own.plugin)),
+        entry("/clap/b.clap", clap("b", "Serum")),
+        entry("/clap/c.clap", clap("c", "Serum 2 FX")),
+        entry("/clap/d.clap", clap("d", "Serum 3")),
+        entry("/vst3/e.vst3", vst3(own.vst3, "Renamed", "Maker", &[])),
+    ]});
+    let catalog = Catalog::from_json(&text.to_string());
+    let mut ids: Vec<&str> = catalog.preset_openers(PresetType::Own(own)).into_iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids.first(), Some(&own.vst3), "the plug-in the type belongs to comes first");
+    ids.sort_unstable();
+    assert_eq!(ids, [own.vst3, "a", "d"]);
 }
 
 /// A project's VST2 plug-in that no VST3 or CLAP copy stands in for is hosted itself.

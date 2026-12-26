@@ -4,7 +4,7 @@
 //! Saving a project as a Suhina project (.suhina) and opening it again.
 
 use serde_json::json;
-use suhina_model::{ContentLane, LaneData};
+use suhina_model::{ContentLane, Device, DeviceKind, LaneData};
 use suhina_session::{Projects, Session, blank_project};
 
 fn folder(name: &str) -> std::path::PathBuf {
@@ -69,6 +69,39 @@ fn an_empty_audio_clip_saves_and_opens_with_nothing_to_decode_or_miss() {
     let _clean = std::fs::remove_dir_all(&dir);
 }
 
+/// A plug-in's hidden parameters are saved with the project and its device opens with them.
+#[test]
+fn a_plug_ins_hidden_parameters_open_with_its_device() {
+    let dir = folder("hidden-params");
+    let mut project = blank_project();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    let mut session = Session::new(project);
+    let hide = |session: &mut Session, param: &str| {
+        session
+            .execute(
+                "device.setPluginParamShown",
+                &json!({ "track": "1 MIDI", "device": 0, "param": param, "shown": false }),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+    };
+    hide(&mut session, "4");
+    hide(&mut session, "1");
+    session
+        .execute(
+            "device.setPluginParamControl",
+            &json!({ "track": "1 MIDI", "device": 0, "param": "2", "control": "knob" }),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    session
+        .execute("project.save", &json!({ "path": dir.join("song.suhina").display().to_string() }))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (opened, warnings) = Session::open(&dir.join("song.suhina")).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.is_empty());
+    assert_eq!(opened.project().channels[0].devices[0].hidden_params, [1, 4]);
+    assert_eq!(opened.project().channels[0].devices[0].knob_params, [2]);
+    let _clean = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_copy_leaves_the_project_with_its_own_file() {
     let dir = folder("copy");
@@ -122,7 +155,7 @@ fn what_cannot_be_saved_or_opened_is_an_error() {
     let old = dir.join("good.locr");
     std::fs::copy(dir.join("good.suhina"), &old).unwrap_or_default();
     let error = Session::open(&old).err().map(String::from).unwrap_or_default();
-    assert!(error.contains("Suhina opens a project (.suhina) or imports .als and .flp files"), "{error}");
+    assert!(error.contains("Suhina opens a project (.suhina) or imports .als, .flp and .dawproject files"), "{error}");
     assert!(Session::from_template(&old, None).is_err());
     let _clean = std::fs::remove_dir_all(&dir);
 }

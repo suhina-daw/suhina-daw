@@ -110,7 +110,7 @@ static INITIALISED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// What the plug-in reads one source from.
 struct Source {
-    audio: AudioSource,
+    audio: std::sync::RwLock<AudioSource>,
 }
 
 /// A reader the plug-in made for a source.
@@ -450,7 +450,11 @@ impl Shared {
             if !self.source_ids.contains(&described.id) && !new_sources.iter().any(|(id, _, _)| *id == described.id) {
                 let audio = AudioSource::open(&described.address)
                     .map_err(|e| format!("an audio source could not be opened: {e}"))?;
-                new_sources.push((described.id.clone(), described.name.clone(), Box::new(Source { audio })));
+                new_sources.push((
+                    described.id.clone(),
+                    described.name.clone(),
+                    Box::new(Source { audio: audio.into() }),
+                ));
             }
         }
         Ok(new_sources)
@@ -465,6 +469,52 @@ impl Shared {
         document: &AraDocument,
         new_sources: Vec<(String, String, Box<Source>)>,
     ) -> Result<(), String> {
+        // A newly printed file for the same chain edge keeps its source and modification
+        // identities. Stop sample access before swapping, and never call out with a lock held.
+        for described in document.sources.iter().filter(|s| s.id.starts_with("suhina-ara-render-")) {
+            let Some(index) = self.source_ids.iter().position(|id| id == &described.id) else { continue };
+            let source = self.host.sources.get(index).ok_or("Missing ARA render source")?;
+            let reference = *self.sources.get(index).ok_or("Missing ARA source reference")?;
+            let key = std::ptr::from_ref::<Source>(source) as usize;
+            let replacement = {
+                let old = source.audio.read().map_err(|_| "The ARA source is unavailable")?;
+                if old.address() == described.address {
+                    continue;
+                }
+                let new = AudioSource::open(&described.address).map_err(|e| e.to_string())?;
+                if old.frames() != new.frames()
+                    || old.channels() != new.channels()
+                    || old.sample_rate() != new.sample_rate()
+                {
+                    return Err("The ARA render changed format or duration".into());
+                }
+                new
+            };
+            let enable = dc.interface.enableAudioSourceSamplesAccess.ok_or("Cannot suspend ARA sample access")?;
+            let update = dc.interface.updateAudioSourceContent.ok_or("The editor cannot refresh audio")?;
+            // SAFETY: this live source belongs to the controller being edited on its model thread.
+            unsafe { enable(dc.reference, reference, 0) };
+            *source.audio.write().unwrap_or_else(std::sync::PoisonError::into_inner) = replacement;
+            // SAFETY: unchanged sample layout, with all samples replaced. A null range covers
+            // the entire source.
+            unsafe {
+                update(
+                    dc.reference,
+                    reference,
+                    std::ptr::null(),
+                    kARAContentUpdateEverythingChanged as ARAContentUpdateFlags,
+                )
+            };
+            // SAFETY: the same live source, access suspended above; its readers see the new
+            // mapping when access resumes.
+            unsafe { enable(dc.reference, reference, 1) };
+            // The samples behind this source changed: ask for its analysis again and clear the
+            // progress it had, as for an archive restored over an earlier analysis.
+            self.analysis_asked.borrow_mut().retain(|asked| *asked != reference);
+            if let Ok(mut analysis) = self.host.analysis.lock() {
+                analysis.retain(|(source, _, _)| *source != key);
+            }
+        }
         if self.host.set_context(document)
             && !self.context.is_null()
             && let Some(update) = dc.interface.updateMusicalContextContent
@@ -499,7 +549,7 @@ impl Shared {
         let make = dc.interface.createAudioSource.ok_or("the document controller cannot make an audio source")?;
         let source_ref: *const Source = &**self.host.sources.get(index).ok_or("an audio source is missing")?;
         // SAFETY: the box lives as long as the document and does not move.
-        let audio = unsafe { &(*source_ref).audio };
+        let audio = unsafe { &(*source_ref).audio }.read().map_err(|_| "The ARA source is unavailable")?;
         let properties = ARAAudioSourceProperties {
             structSize: size_of::<ARAAudioSourceProperties>(),
             name: self.text(name),
@@ -892,18 +942,8 @@ impl Document {
         };
         let new_sources = made.shared.borrow().open_new_sources(document)?;
         let dc = made.shared.borrow().controller().ok_or("the plug-in has no document controller")?;
-        let shared = Rc::clone(&made.shared);
-        let built = shared.borrow_mut().edit_with(&dc, |s| {
-            s.take_context_and_sources(&dc, document, new_sources)?;
-            made.make_sequence(s, &dc)?;
-            let regions = made.regions_in(s, document)?;
-            for region in &regions {
-                made.add_region(s, &dc, region)?;
-            }
-            Ok::<(), String>(())
-        })?;
-        built?;
-
+        // Bind before publishing the initial edit. A renderer that listens for the
+        // controller's endEditing must see its regions in that first notification.
         // Every role, through the newer entry point when the plug-in has it.
         let roles =
             (kARAPlaybackRendererRole | kARAEditorRendererRole | kARAEditorViewRole) as ARAPlugInInstanceRoleFlags;
@@ -923,8 +963,26 @@ impl Document {
         made.editor_view = (!extension.editorViewRef.is_null() && !extension.editorViewInterface.is_null())
             .then_some((extension.editorViewRef, extension.editorViewInterface));
         made.extension = extension;
-        let all = Edited { added: made.regions.clone(), removed: Vec::new() };
-        made.renderers(&all);
+        suhina_plugins::trace!(
+            "ara bound: playback {}, editor {}, view {}, analysis types {:?}",
+            !extension.playbackRendererInterface.is_null(),
+            !extension.editorRendererInterface.is_null(),
+            made.editor_view.is_some(),
+            made.shared.borrow().analysable_types()
+        );
+        let shared = Rc::clone(&made.shared);
+        let built = shared.borrow_mut().edit_with(&dc, |s| {
+            s.take_context_and_sources(&dc, document, new_sources)?;
+            made.make_sequence(s, &dc)?;
+            let regions = made.regions_in(s, document)?;
+            for region in &regions {
+                made.add_region(s, &dc, region)?;
+            }
+            made.renderers(&Edited { added: made.regions.clone(), removed: Vec::new() });
+            Ok::<(), String>(())
+        })?;
+        built?;
+
         made.shared.borrow().notify_model_updates();
         Ok(made)
     }
@@ -1085,7 +1143,6 @@ impl Document {
     }
 
     /// Whether the plug-in said its edits changed since this was last asked (ARA 2.3).
-    #[allow(dead_code, reason = "read once the project shows unsaved edits made in the plug-in (#593)")]
     pub(crate) fn take_changed(&self) -> bool {
         self.shared.borrow().host.changed.swap(false, Ordering::AcqRel)
     }
@@ -1587,6 +1644,7 @@ unsafe extern "C" fn create_reader(
     source: ARAAudioSourceHostRef,
     wide: ARABool,
 ) -> ARAAudioReaderHostRef {
+    suhina_plugins::trace!("ara creates an audio reader: wide {}", wide != 0);
     let reader = Box::new(Reader { source: source.cast::<Source>().cast_const(), wide: wide != 0 });
     Box::into_raw(reader).cast()
 }
@@ -1612,7 +1670,8 @@ unsafe extern "C" fn read_samples(
         return 0;
     }
     let mut chunk = [0.0f32; CHUNK];
-    for channel in 0..source.audio.channels() as usize {
+    let Ok(audio) = source.audio.read() else { return 0 };
+    for channel in 0..audio.channels() as usize {
         // SAFETY: the plug-in passes one buffer per channel of the source.
         let buffer = unsafe { buffers.wrapping_add(channel).read() };
         if buffer.is_null() {
@@ -1622,7 +1681,7 @@ unsafe extern "C" fn read_samples(
         while done < count {
             let len = (count - done).min(CHUNK);
             let at = position.saturating_add(done as i64);
-            source.audio.read(channel as u32, at, &mut chunk[..len]);
+            audio.read(channel as u32, at, &mut chunk[..len]);
             if reader.wide {
                 // SAFETY: the plug-in's buffer holds `count` doubles (it asked for 64-bit
                 // samples); this writes `len` of them from `done`.
@@ -1907,6 +1966,11 @@ fn settle_analysis(
     let done: Vec<usize> = listed
         .into_iter()
         .filter(|&(_, source, quiet)| {
+            // Some editors analyse internally but expose no content types. Asking
+            // about notes then returns false even while progress is advancing.
+            if types.is_empty() {
+                return quiet;
+            }
             !incomplete(source, notes_type) && (quiet || types.iter().all(|&kind| !incomplete(source, kind)))
         })
         .map(|(key, _, _)| key)
@@ -1956,6 +2020,11 @@ fn forget_analysis(
 /// Marks the notes to be read again, unless the plug-in says they stayed as they were.
 fn notes_may_have_changed(host: Option<&Host>, flags: ARAContentUpdateFlags) {
     suhina_plugins::trace!("ara content changed flags {flags:#x}");
+    if let Some(host) = host
+        && flags & kARAContentUpdateSignalScopeRemainsUnchanged as ARAContentUpdateFlags == 0
+    {
+        host.changed.store(true, Ordering::Release);
+    }
     if let Some(host) = host
         && flags & kARAContentUpdateNoteScopeRemainsUnchanged as ARAContentUpdateFlags == 0
     {

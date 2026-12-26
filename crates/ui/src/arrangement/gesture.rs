@@ -46,6 +46,12 @@ impl Marquee {
 pub(crate) enum Gesture {
     /// A drag over empty lanes or a clip's time-selecting part.
     Marquee(Marquee),
+    /// Vertical ruler drag, measured from the press so reversing it restores the original view.
+    RulerZoom {
+        origin: Pos2,
+        width: f32,
+        scroll: f32,
+    },
     /// A drag on the ruler selecting time over every track: the beat it began at, and what a drag
     /// with Shift goes on from.
     RulerSelect {

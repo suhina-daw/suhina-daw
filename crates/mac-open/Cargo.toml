@@ -1,0 +1,30 @@
+[package]
+name = "suhina-mac-open"
+description = "The files Finder asks Suhina to open (macOS's open-documents Apple event), behind a safe API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"  # MIT
+objc2 = "0.6"  # MIT
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL"] }  # MIT
+
+# The workspace lints, except that this crate may use `unsafe` (docs/decisions/0042-installers.md
+# › 4). It cannot inherit them with `workspace = true` and change one, so they are repeated here;
+# keep them in step.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

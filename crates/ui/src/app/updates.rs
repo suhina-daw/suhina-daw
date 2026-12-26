@@ -264,6 +264,7 @@ impl Updates {
             Phase::Idle => ("Not checked yet".into(), None),
             Phase::Checking => ("Checking…".into(), None),
             Phase::CheckFailed(reason) => (format!("The check failed: {reason}"), None),
+            Phase::NoPackage { version } => (format!("Nightly {version} has no build for this system yet"), None),
             Phase::Checked { newer: Some(build), .. } => (
                 format!("{}: {}", available(build), build.version),
                 Some(("Download update now", Choice::Install(build.clone()))),
@@ -287,7 +288,7 @@ impl Updates {
             }
             Phase::Installing(build) => (format!("Installing {}…", build.version), None),
             Phase::Installed(build) => {
-                (format!("{} is installed: restart to use it", build.version), Some(("Restart now", Choice::Restart)))
+                (installed_line(&build.version, "restart"), Some(("Restart now", Choice::Restart)))
             }
             Phase::InstallFailed { build, reason } => {
                 (format!("Not installed: {reason}"), Some(("Try again", Choice::Install(build.clone()))))
@@ -470,7 +471,7 @@ fn notice_of(phase: Phase) -> Option<Notice> {
             page: None,
         },
         Phase::Installed(build) => Notice {
-            text: format!("{} is installed: restart Suhina to use it", name(&build)),
+            text: installed_line(&name(&build), "restart Suhina"),
             button: Some("Restart now"),
             progress: None,
             error: false,
@@ -485,6 +486,16 @@ fn notice_of(phase: Phase) -> Option<Notice> {
         },
         _ => return None,
     })
+}
+
+/// What an update that is ready says. An install the setup updates (in a folder Suhina cannot
+/// write to) is only downloaded so far: the setup runs at the restart, and Windows asks first.
+fn installed_line(what: &str, restart: &str) -> String {
+    if suhina_update::setup::waiting() {
+        format!("{what} is downloaded: {restart} to install it (Windows asks for an administrator)")
+    } else {
+        format!("{what} is installed: {restart} to use it")
+    }
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ fn tracks_with_inputs(tracks: &[(u32, InputChannels, Monitor)]) -> Project {
             .map(|&(id, channels, monitor)| Track {
                 content: ContentKinds { notes: false, audio: true },
                 channel: Some(ChannelId(id)),
+                midi_output: Default::default(),
                 audio_input: AudioInput { channels, monitor },
                 ..Track::new(TrackId(id), format!("T{id}"))
             })

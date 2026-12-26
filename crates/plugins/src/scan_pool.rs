@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::scan::{
-    ARA_FACTORY_CLASS, PluginInfo, SCAN_MARKER, Scanned, apply_compatibility, hung_message, pair_ara, parse_scan,
+    ARA_FACTORY_CLASS, PluginInfo, ScanProgress, Scanned, apply_compatibility, hung_message, pair_ara, parse_scan,
+    scan_answer_in,
 };
 
 /// How long a file a shell may take: one file that carries many plug-ins (a vendor's shell
@@ -29,6 +30,10 @@ use crate::scan::{
 pub const SHELL_TIMEOUT: Duration = Duration::from_secs(180);
 /// Longest line a worker's answer may be.
 const MAX_LINE: u64 = 4 * 1024 * 1024;
+/// How often a worker waiting for an answer looks whether the scan was stopped.
+const STOP_CHECK: Duration = Duration::from_millis(100);
+/// Why a file a stopped scan was reading gave nothing.
+const STOPPED: &str = "the scan was stopped";
 
 /// Whether `path` looks like a shell, which needs [`SHELL_TIMEOUT`].
 pub fn is_shell(path: &Path) -> bool {
@@ -136,27 +141,38 @@ impl Worker {
         Ok(Self { child, input, lines })
     }
 
-    /// Asks for `file` and waits up to `timeout` for the answer. `Err` means the worker is
-    /// gone (crashed, hung and ended); the text says why.
-    fn read(&mut self, file: &str, timeout: Duration) -> Result<Scanned, String> {
+    /// Asks for `file` and waits up to `timeout` for the answer, or until `progress` is
+    /// stopped. `Err` means the worker is gone (crashed, hung and ended, or stopped); the text
+    /// says why.
+    fn read(&mut self, file: &str, timeout: Duration, progress: &ScanProgress) -> Result<Scanned, String> {
         if writeln!(self.input, "{file}").and_then(|()| self.input.flush()).is_err() {
             return Err(self.ended("crashed while loading"));
         }
         let deadline = Instant::now() + timeout;
         loop {
-            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            // A plug-in that keeps printing lines would otherwise keep the receive loop in the
+            // `Ok` arm forever, never seeing Stop or the timeout.
+            if progress.stopped() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return Err(STOPPED.into());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return Err(hung_message(timeout));
+            }
+            let left = deadline.saturating_duration_since(now);
+            match self.lines.recv_timeout(left.min(STOP_CHECK)) {
                 Ok(line) => {
-                    let Some(answer) = line.strip_prefix(SCAN_MARKER) else { continue };
+                    let Some(answer) = scan_answer_in(&line) else { continue };
                     let Ok(value) = serde_json::from_str::<Value>(answer) else { continue };
                     if value.get("file").and_then(Value::as_str) == Some(file) {
                         return Ok(parse_scan(&value, file));
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    return Err(hung_message(timeout));
-                }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err(self.ended("crashed while loading")),
             }
         }
@@ -196,6 +212,21 @@ pub fn scan_files(
     workers: usize,
     timeout: &(dyn Fn(&str) -> Duration + Sync),
 ) -> Vec<Scanned> {
+    scan_pass(host, files, workers, timeout, &Default::default(), false)
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| Scanned::Failed("not scanned".into())))
+        .collect()
+}
+
+/// One result per file, in order; `None` for a file a stopped scan did not finish.
+fn scan_pass(
+    host: &Path,
+    files: &[String],
+    workers: usize,
+    timeout: &(dyn Fn(&str) -> Duration + Sync),
+    progress: &ScanProgress,
+    retry: bool,
+) -> Vec<Option<Scanned>> {
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&i| !files.get(i).is_some_and(|f| is_shell(Path::new(f))));
     let queue = Mutex::new(order.into_iter().collect::<VecDeque<usize>>());
@@ -205,15 +236,23 @@ pub fn scan_files(
             scope.spawn(|| {
                 let mut worker: Option<Worker> = None;
                 loop {
+                    if progress.stopped() {
+                        return;
+                    }
                     let Some(index) = queue.lock().ok().and_then(|mut q| q.pop_front()) else { return };
+                    // Stop may have arrived between the check above and taking this file.
+                    if progress.stopped() {
+                        return;
+                    }
                     let Some(file) = files.get(index) else { continue };
+                    progress.started(Path::new(file), retry);
                     let scanned = if file.contains('\n') {
                         Scanned::Failed("the path has a line break".into())
                     } else {
                         if worker.is_none() {
                             worker = Worker::start(host).ok();
                         }
-                        match worker.as_mut().map(|w| w.read(file, timeout(file))) {
+                        match worker.as_mut().map(|w| w.read(file, timeout(file), progress)) {
                             Some(Ok(scanned)) => scanned,
                             Some(Err(why)) => {
                                 worker = None;
@@ -222,6 +261,16 @@ pub fn scan_files(
                             None => Scanned::Failed("could not start the scanner".into()),
                         }
                     };
+                    // Stopped while it was read: the file stays unread, not failed.
+                    if progress.stopped() && matches!(scanned, Scanned::Failed(_)) {
+                        progress.finished(Path::new(file), false);
+                        return;
+                    }
+                    let failed = matches!(scanned, Scanned::Failed(_));
+                    progress.finished(Path::new(file), retry || !failed);
+                    if retry && failed {
+                        progress.failed();
+                    }
                     if let Ok(mut results) = results.lock()
                         && let Some(slot) = results.get_mut(index)
                     {
@@ -231,12 +280,7 @@ pub fn scan_files(
             });
         }
     });
-    results
-        .into_inner()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| r.unwrap_or_else(|| Scanned::Failed("not scanned".into())))
-        .collect()
+    results.into_inner().unwrap_or_default()
 }
 
 /// [`scan_files`], then the files that failed read once more, one at a time, by a single
@@ -249,19 +293,39 @@ pub fn scan_files_retrying(
     workers: usize,
     timeout: &(dyn Fn(&str) -> Duration + Sync),
 ) -> (Vec<Scanned>, Vec<usize>) {
-    let mut results = scan_files(host, files, workers, timeout);
+    let (results, retried) = scan_files_with_progress(host, files, workers, timeout, &Default::default());
+    let results = results.into_iter().map(|r| r.unwrap_or_else(|| Scanned::Failed("not scanned".into()))).collect();
+    (results, retried)
+}
+
+pub(crate) fn scan_files_with_progress(
+    host: &Path,
+    files: &[String],
+    workers: usize,
+    timeout: &(dyn Fn(&str) -> Duration + Sync),
+    progress: &ScanProgress,
+) -> (Vec<Option<Scanned>>, Vec<usize>) {
+    let mut results = scan_pass(host, files, workers, timeout, progress, false);
     let failed: Vec<usize> =
-        results.iter().enumerate().filter(|(_, r)| matches!(r, Scanned::Failed(_))).map(|(i, _)| i).collect();
+        results.iter().enumerate().filter(|(_, r)| matches!(r, Some(Scanned::Failed(_)))).map(|(i, _)| i).collect();
     if failed.is_empty() {
         return (results, failed);
     }
     let again: Vec<String> = failed.iter().filter_map(|&i| files.get(i).cloned()).collect();
-    for (&index, scanned) in failed.iter().zip(scan_files(host, &again, 1, timeout)) {
+    // A first failure the stopped scan did not read again stays unread: its first result was
+    // not final ([`ScanProgress::finished`]), and the next scan reads it.
+    let second = scan_pass(host, &again, 1, timeout, progress, true);
+    let mut retried = Vec::new();
+    for (&index, scanned) in failed.iter().zip(second) {
+        // Stopped before or during the retry: the file was not read twice.
+        if scanned.is_some() {
+            retried.push(index);
+        }
         if let Some(slot) = results.get_mut(index) {
             *slot = scanned;
         }
     }
-    (results, failed)
+    (results, retried)
 }
 
 /// `normal`, or [`SHELL_TIMEOUT`] for a shell.
@@ -279,6 +343,41 @@ mod tests {
     fn dropping_a_worker_ends_it() {
         let worker = Worker::spawn(Command::new("sort")).unwrap_or_else(|e| panic!("{e}"));
         drop(worker);
+    }
+
+    /// **Stop scan** ends a worker that is still reading a file, long before its timeout, and
+    /// the file gives no result rather than a failure.
+    #[test]
+    fn stopping_ends_a_read_in_progress() {
+        let mut worker = Worker::spawn(Command::new("sort")).unwrap_or_else(|e| panic!("{e}"));
+        let progress = ScanProgress::default();
+        progress.stop();
+        assert_eq!(worker.read("x", Duration::from_secs(3600), &progress), Err(STOPPED.to_string()));
+    }
+
+    /// A worker that keeps printing lines still notices Stop (and its deadline) instead of
+    /// staying in the receive loop forever.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_ends_a_noisy_worker() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "while :; do echo noisy; done"]);
+        let mut worker = Worker::spawn(command).unwrap_or_else(|e| panic!("{e}"));
+        let progress = ScanProgress::default();
+        progress.stop();
+        assert_eq!(worker.read("x", Duration::from_secs(3600), &progress), Err(STOPPED.to_string()));
+    }
+
+    /// A stopped scan starts no file: each gives nothing, not a failure, so the catalog keeps
+    /// what it knew of them.
+    #[test]
+    fn a_stopped_scan_starts_no_file() {
+        let progress = ScanProgress::default();
+        progress.stop();
+        let files = ["a.clap".to_string(), "b.vst3".to_string()];
+        let results = scan_pass(Path::new("no-such-host"), &files, 2, &|_| Duration::from_secs(1), &progress, false);
+        assert_eq!(results, [None, None]);
+        assert!(progress.snapshot().active.is_empty());
     }
 
     #[test]

@@ -3,7 +3,7 @@ description: How the metronome sounds and where its click is heard - its sounds 
 read_when: metronome, click, click track, click sound, click route, pre-fader click, post-fader click, click on the cue, click through Main, transport.setMetronome, transport.metronomeSounds, ClickSet, ClickRoute, own click sounds, Sounds/Metronome, bar sound, assets/metronome
 type: spec
 status: current
-last_verified: 2026-11-19
+last_verified: 2026-12-16
 covers:
   - crates/engine/src/metronome.rs
   - crates/engine/src/metronome_tests.rs
@@ -120,9 +120,10 @@ empty: a click still on its way along the old one is dropped there, never heard 
 
 ## Commands
 
-`transport.setMetronome {on, db?, sound?, accent?, route?}` answers with `metronome`, `db`,
-`sound`, `accent` and `route`. It makes no undo step and is not saved in the project: the
-session keeps it while the app runs.
+`transport.setMetronome {on?, db?, sound?, accent?, route?}` answers with `metronome`, `db`,
+`sound`, `accent` and `route`. Leaving `on` out toggles the current state, so a controller
+button toggles in the session without needing a fresh reading first. It makes no undo step and
+is not saved in the project: the session keeps it while the app runs.
 
 `transport.metronomeSounds {}` answers with `families` (each with its `name`, its library
 `folder` or `null` for a built-in one, and its `sounds`, each an `id` and a `name`) and

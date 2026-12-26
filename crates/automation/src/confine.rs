@@ -9,7 +9,7 @@
 //! the params first: the MCP tools alone once, and a launch script's steps when its caller has
 //! a workspace to confine with.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -21,7 +21,8 @@ use crate::workspace::{Workspace, display_path};
 /// (`docs/spec/browser.md` › Commands), found by the type of each parameter
 /// ([`ParamType::Path`]): files, folders, library items and places. The files and folders a
 /// command writes are checked against the write root by that command's own rule
-/// ([`confine_save`], [`confine_export`], [`confine_autosave`], [`confine_collect`]); `source` is
+/// ([`confine_save`], [`confine_export`], [`confine_autosave`], [`confine_collect`],
+/// [`confine_reverse`]); `source` is
 /// the file the project was opened from or last saved to.
 pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Option<&Path>) -> Result<Value, String> {
     match id {
@@ -29,6 +30,7 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
         "project.export" => confine_export(workspace, &mut params)?,
         "project.autosave" => confine_autosave(workspace, &params, source)?,
         "project.collect" => confine_collect(workspace, &mut params, source)?,
+        "clip.reverse" => confine_reverse(workspace, source)?,
         // Copies are written only into a folder below the write root (#865); the files they read
         // are its `items`, checked below like any other.
         "library.copyTo" => {
@@ -70,6 +72,17 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
             PathKind::LibraryItem => confine_item(workspace, &mut params, name)?,
             // Checked by the command's own rule above.
             PathKind::WriteFile | PathKind::WriteFolder => {}
+        }
+    }
+    // A drum kit preset carries the files its pads read; they are not command parameters, so
+    // the path loop above cannot see them. Check every one that exists against the same root.
+    if matches!(id, "device.add" | "track.add")
+        && let Some(preset) = params.get("preset").and_then(Value::as_str)
+    {
+        for file in suhina_session::group_preset_audio_files(Path::new(preset)).map_err(|e| e.to_string())? {
+            if file.exists() {
+                workspace.readable(&file.display().to_string())?;
+            }
         }
     }
     Ok(params)
@@ -127,9 +140,9 @@ fn confine_export(workspace: &Workspace, params: &mut Value) -> Result<(), Strin
     Ok(())
 }
 
-/// `project.save` writes below the write root only. Its `path` (with `.suhina` added as the
-/// session adds it) must be there; without a path it saves over the project's own `.suhina` file,
-/// which must be there too. Either way an existing file is
+/// `project.save` writes below the write root only. Its `path` must be there, with the extension
+/// the format picks (`.suhina`, or `.dawproject` for a DAWproject copy); without a path it saves
+/// over the project's own `.suhina` file, which must be there too. Either way an existing file is
 /// replaced only with `overwrite: true`, an MCP parameter that is taken out before the command
 /// runs.
 fn confine_save(workspace: &Workspace, params: &mut Value, source: Option<&Path>) -> Result<(), String> {
@@ -141,21 +154,23 @@ fn confine_save(workspace: &Workspace, params: &mut Value, source: Option<&Path>
     if let Some(object) = params.as_object_mut() {
         object.remove("overwrite");
     }
-    let mut path = match params.get("path") {
-        Some(Value::String(path)) if !path.trim().is_empty() => PathBuf::from(path.trim()),
-        Some(Value::String(_)) | None | Some(Value::Null) => match source {
-            Some(source) if suhina_session::is_project_file(source) => source.to_path_buf(),
-            // The command itself says it needs a path.
-            _ => return Ok(()),
-        },
+    let path = match params.get("path") {
+        Some(Value::String(path)) if !path.trim().is_empty() => Some(path.as_str()),
+        Some(Value::String(_)) | None | Some(Value::Null) => None,
         Some(_) => return Err("path must be text".into()),
     };
-    if !suhina_session::is_project_file(&path) {
-        let mut name = path.file_name().map(|n| n.to_os_string()).ok_or("give the project a file name")?;
-        name.push(".");
-        name.push(suhina_session::PROJECT_EXTENSION);
-        path.set_file_name(name);
+    let format = match params.get("format") {
+        Some(Value::String(format)) => Some(format.as_str()),
+        None | Some(Value::Null) => None,
+        Some(_) => return Err("format must be text".into()),
+    };
+    if path.is_none() && source.is_none_or(|source| !suhina_session::is_project_file(source)) {
+        // The command itself says it needs a path.
+        return Ok(());
     }
+    // The same destination the command resolves, after the format picks the extension, so the
+    // file checked here is exactly the file the writer replaces.
+    let (path, _) = suhina_session::save_destination(source, path, format)?;
     let text = path.to_str().ok_or("the path is not valid text")?;
     let target = workspace.writable(text, overwrite)?;
     params["path"] = json!(display_path(&target));
@@ -177,6 +192,20 @@ fn confine_autosave(workspace: &Workspace, params: &Value, source: Option<&Path>
         if std::fs::symlink_metadata(&backups).is_ok() {
             workspace.writable_folder(&backups)?;
         }
+    }
+    Ok(())
+}
+
+/// `clip.reverse` writes the reversed audio into `Reversed` beside the project's file, a path the
+/// command takes from the project rather than from a parameter: that folder is below the write
+/// root, and so is a `Reversed` that is there already, so a symlink there cannot lead out.
+fn confine_reverse(workspace: &Workspace, source: Option<&Path>) -> Result<(), String> {
+    let source = source.ok_or("over MCP only a project with a file below the write root can have audio reversed")?;
+    let folder = source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    workspace.writable_folder(folder)?;
+    let reversed = folder.join(suhina_session::REVERSED_FOLDER);
+    if std::fs::symlink_metadata(&reversed).is_ok() {
+        workspace.writable_folder(&reversed)?;
     }
     Ok(())
 }

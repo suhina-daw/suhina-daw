@@ -651,6 +651,7 @@ impl Device for NamAmp {
     }
 
     fn set_param(&mut self, index: usize, value: f64) {
+        let was_on = self.value(param::EQ_ON) >= 0.5;
         if self.params.set(index, value).is_none() {
             return;
         }
@@ -661,6 +662,17 @@ impl Device for NamAmp {
                 let rate = self.sample_rate.max(1.0);
                 let frames = (self.value(param::DELAY) * rate).clamp(0.0, (MAX_DELAY_SECONDS * rate).floor());
                 self.delay_frames.set_target(frames as f32);
+            }
+            param::EQ_ON => {
+                // A bypassed EQ has not seen the signal; do not resume from the state it held
+                // before the bypass. A write that keeps it on keeps its history.
+                if !was_on && self.value(param::EQ_ON) >= 0.5 {
+                    for side in &mut self.sides {
+                        side.bass.reset();
+                        side.mid.reset();
+                        side.treble.reset();
+                    }
+                }
             }
             param::EQ_BASS | param::EQ_MID | param::EQ_TREBLE | param::EQ_MID_FREQ => self.tune(),
             param::HQ => self.apply_hq(),

@@ -815,7 +815,9 @@ fn the_wheel_over_open_settings_leaves_the_arrangement_alone() {
                 modifiers,
             });
             harness.input_mut().events.push(egui::Event::Zoom(1.5));
-            harness.run();
+            // The dialog's page scrolls, which can bring a control with a tooltip under the pointer:
+            // it takes more frames to settle than `run` allows.
+            harness.run_steps(8);
         }
     }
     harness.key_press(Key::Escape);

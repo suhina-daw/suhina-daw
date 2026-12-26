@@ -14,6 +14,9 @@ pub(crate) struct Graph {
     pub(crate) inputs: Vec<input::InputRoute>,
     pub(crate) inputs_heard: Vec<bool>,
     pub(crate) events: Vec<ArrangedNote>,
+    /// The arrangement notes' expression curves ([`chain::mpe`]): prepared here, read on the
+    /// audio thread, freed with the graph.
+    pub(crate) curves: Vec<chain::mpe::CurveChange>,
     pub(crate) audio_events: Vec<ArrangedAudio>,
     /// Warped clips stretched as they play (ADR 0003), rendered ahead and mixed block by block.
     pub(crate) stretch_events: Vec<StretchEvent>,
@@ -36,8 +39,8 @@ pub(crate) struct Graph {
     /// Every track's bus and the gains its sources are mixed at (muted tracks at zero), so
     /// sounding voices follow an edit to their track's mix.
     pub(crate) routes: Vec<(TrackId, u32, (f32, f32))>,
-    /// Latency compensation: the most delay any chain adds, in frames, and the delay of
-    /// everything that does not go through a chain (each chain delays itself up to it).
+    /// How late the sound is at the output, in frames: the most delay any chain adds, which
+    /// latency compensation brings every track to, and then the main channel's own devices.
     pub(crate) latency: u32,
     pub(crate) direct_delay: Delay,
     /// Every track's block of sound, for its level meter.
@@ -71,7 +74,9 @@ impl Graph {
     /// Builds the graph for `project`: validates it and prepares every event and voice. Allocates;
     /// call it off the audio thread. The file-backed devices' files come from `assets`. With
     /// `source`, the graph is built for a source render: the node has a chain even without
-    /// devices ([`RenderOptions::source`]).
+    /// devices ([`RenderOptions::source`]). The frozen tracks that still render to their sound in
+    /// `frozen` play it instead of their clips and devices.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build(
         project: &Project,
         audio: &AudioPool,
@@ -80,6 +85,7 @@ impl Graph {
         sample_rate: u32,
         plugins: &mut Plugins,
         source: Option<TrackId>,
+        frozen: &crate::FrozenTracks,
     ) -> Result<Box<Self>, RenderError> {
         if !(8_000..=crate::MAX_SAMPLE_RATE).contains(&sample_rate) {
             return Err(RenderError::InvalidSampleRate(sample_rate));
@@ -95,6 +101,8 @@ impl Graph {
         {
             return Err(RenderError::UnknownSource(track));
         }
+        // Compared with the project as it is, before anything is taken out of it below.
+        let frozen = frozen.playing(project, sample_rate);
         // Mixer parameters that follow lanes are built at their neutral values and applied
         // after the track's chain, frame by frame (#395).
         let neutral = automation::neutral(project);
@@ -137,7 +145,7 @@ impl Graph {
         };
         let chains_began = std::time::Instant::now();
         let (chains, latency) =
-            buses::build(project, audio, sample_rate, plugins, column_of, (assets, devices), source)?;
+            buses::build(project, audio, sample_rate, plugins, column_of, (assets, devices), source, &frozen)?;
         let chains_took = chains_began.elapsed();
         let mut voices_took = std::time::Duration::ZERO;
         // The source render's capture: the node's chain, its subtree's chains and a block
@@ -151,6 +159,7 @@ impl Graph {
             buffer: vec![0.0; MAX_BLOCK * 2],
         });
         let mut events = Vec::new();
+        let mut curves = chain::mpe::Curves::default();
         let mut audio_events = Vec::new();
         let mut stretch_events = Vec::new();
         let mut stretch_voices = Vec::new();
@@ -163,6 +172,10 @@ impl Graph {
             .map(|r| (tempo::frame_of(&tempo, r.start), tempo::frame_of(&tempo, r.end)))
             .filter(|(start, end)| end > start);
         let mut hosted = Vec::new();
+        let release = (RELEASE_SECONDS * f64::from(sample_rate)) as u64;
+        // Where the frozen tracks' clips end: they play nothing here, and the arrangement is as
+        // long as with them.
+        let mut frozen_end = 0u64;
         for (lane_index, lane) in project.arrangement.lanes.iter().enumerate() {
             for (clip_index, placed) in lane.clips.iter().enumerate().filter(|(_, c)| c.enabled) {
                 // A part of a comp crossfades with a part of another take it meets (#989).
@@ -175,26 +188,39 @@ impl Graph {
                     let column = column_of(track);
                     let meter = meters::meter_slot(project, track);
                     match &content_lane.data {
-                        LaneData::Notes(_) => collect_notes(
-                            clip,
-                            content_lane,
-                            &tempo,
-                            (track, gain_left, gain_right, column, bus, meter),
-                            musical_scale(content.scale),
-                            clip.swing.effective(project.transport.swing),
-                            &mut events,
-                        ),
+                        LaneData::Notes(_) => {
+                            let before = events.len();
+                            collect_notes(
+                                clip,
+                                content_lane,
+                                &tempo,
+                                (track, gain_left, gain_right, column, bus, meter),
+                                musical_scale(content.scale),
+                                clip.swing.effective(project.transport.swing),
+                                (&mut events, &mut curves),
+                            );
+                            if frozen.contains_key(&track) {
+                                let ends = events.drain(before..).map(|e: ArrangedNote| e.end.saturating_add(release));
+                                frozen_end = ends.fold(frozen_end, u64::max);
+                            }
+                        }
                         LaneData::Audio(region) => {
                             let Some(data) = audio.files.get(region.pool_key().as_ref()) else { continue };
+                            if frozen.contains_key(&track) {
+                                frozen_end = frozen_end.max(tempo::frame_of(&tempo, clip.start + clip.length));
+                                continue;
+                            }
                             let gains = (gain_left * AUDIO_HEADROOM, gain_right * AUDIO_HEADROOM);
-                            // A track whose chain has a clip host: its ARA clips are the host's to
-                            // play, at their gains and fades; its other clips go past it (#990).
-                            let has_host = usize::try_from(bus)
-                                .ok()
-                                .and_then(|b| b.checked_sub(1))
-                                .and_then(|i| chains.get(i))
-                                .is_some_and(|c| c.ara.is_some());
-                            if has_host && clip.ara {
+                            // A track whose chain has clip hosts: an ARA clip is its host's to play,
+                            // at its gain and fades; its other clips, and one whose host does not
+                            // run, go past them (#990, ADR 0033 › Amendment: several ARA plug-ins on
+                            // a track).
+                            let chain =
+                                usize::try_from(bus).ok().and_then(|b| b.checked_sub(1)).and_then(|i| chains.get(i));
+                            let has_host = chain.is_some_and(|c| c.ara.is_some());
+                            let host = chain
+                                .and_then(|c| project.clip_host_of(track, clip).and_then(|device| c.host_slot(device)));
+                            if let Some(host) = host {
                                 let gain =
                                     if clip.audio.gain.is_finite() { clip.audio.gain.max(0.0) as f32 } else { 0.0 };
                                 let to_frame = |beats: f64| tempo::frame_of(&tempo, beats);
@@ -206,6 +232,7 @@ impl Graph {
                                     fades: Fades::on(clip, &crate::tempo::TempoClock::of(&tempo), sample_rate),
                                     column,
                                     bus,
+                                    host,
                                 });
                                 continue;
                             }
@@ -269,17 +296,22 @@ impl Graph {
         audio_events.sort_by_key(|a| a.event.start);
         hosted.sort_by_key(|h: &HostedClip| h.start);
 
-        let release = (RELEASE_SECONDS * f64::from(sample_rate)) as u64;
         let notes_end = events.iter().map(|e| e.end.saturating_add(release)).max().unwrap_or(0);
         let length = audio_events
             .iter()
             .map(|a| a.event.end)
             .chain(stretch_events.iter().map(|e: &StretchEvent| e.end))
+            .chain(hosted.iter().map(|clip| clip.end))
             .max()
             .unwrap_or(0)
-            .max(notes_end);
+            .max(notes_end)
+            .max(frozen_end);
         // A passthrough chain (a cued track's, or one into a bus) adds no tail of its own.
-        let tail = if chains.iter().all(|c| !c.has_devices()) {
+        // A frozen track's devices do, as when they run.
+        let frozen_devices = frozen
+            .keys()
+            .any(|track| project.channel_of_track(*track).is_some_and(|c| c.devices.iter().any(|d| d.enabled)));
+        let tail = if !frozen_devices && chains.iter().all(|c| !c.has_devices()) {
             0
         } else {
             (CHAIN_TAIL_SECONDS * f64::from(sample_rate)) as u64
@@ -293,6 +325,8 @@ impl Graph {
         let inputs: Vec<input::InputRoute> = project
             .tracks
             .iter()
+            // A frozen track has no devices to hear its input through.
+            .filter(|t| !frozen.contains_key(&t.id))
             .filter_map(|t| {
                 let (left, right) = match t.audio_input.channels {
                     suhina_model::InputChannels::None => return None,
@@ -315,6 +349,14 @@ impl Graph {
         let launcher_began = std::time::Instant::now();
         let launcher = ClipLauncher::new(project, audio, sample_rate, &chains, Arc::clone(&tempo));
         let launcher_took = launcher_began.elapsed();
+        // A chain whose notes carry curves plays them as MPE, when it can (`chain::mpe`).
+        let mut chains = chains;
+        let curved = events.iter().filter(|e| !e.curve.is_empty()).map(|e| e.bus).chain(launcher.curved_buses());
+        for bus in curved {
+            if let Some(chain) = bus_chain(&mut chains, bus) {
+                chain.enable_mpe();
+            }
+        }
         let levels_began = std::time::Instant::now();
         let levels = meters::Levels::build(project, &chains);
         let levels_took = levels_began.elapsed();
@@ -331,17 +373,18 @@ impl Graph {
         ));
         // The main channel's chain delays what reaches the output by its devices' latency and
         // its own compensation; a click joining after it is that much later too.
-        let click_latency = chains
+        let output_latency = chains
             .iter()
             .find(|c| c.track == TrackId::MAIN)
-            .map_or(0, |main| u64::from(main.latency) + main.delay.frames() as u64)
-            .saturating_add(u64::from(latency));
+            .map_or(0, |main| main.latency.saturating_add(u32::try_from(main.delay.frames()).unwrap_or(u32::MAX)))
+            .saturating_add(latency);
         let click_cue_latency = click_cue_latency(&chains, latency);
         Ok(Box::new(Graph {
             envelope_messages: Vec::with_capacity(ENVELOPE_MESSAGES),
             inputs_heard: vec![false; inputs.len()],
             inputs,
             events,
+            curves: curves.changes,
             audio_events,
             stretch_events,
             hosted,
@@ -361,10 +404,10 @@ impl Graph {
             levels,
             chains,
             capture,
-            latency,
+            latency: output_latency,
             direct_delay: Delay::new(latency as usize),
             main_fader: main_fader(project, source),
-            click_delay: Delay::new(click_latency as usize),
+            click_delay: Delay::new(output_latency as usize),
             click_cue_delay: Delay::new(click_cue_latency as usize),
             main_silent: project.main_channel().is_some() && main_fader(project, source).is_none(),
         }))

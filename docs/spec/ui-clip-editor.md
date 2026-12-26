@@ -1,9 +1,9 @@
 ---
 description: Functional spec of the MIDI clip editor (piano roll): layout, toolbar size and icons, the six tools and the Mute tool, the clip panel's note tools (Notes and Transform tabs), grid and snapping, zoom, drawing, selecting, moving, resizing, velocity, quantise, scales, ghost notes, slicing, a playable key column, chords, shortcuts and keymap presets, and the note.* and preview.* commands
-read_when: piano roll, clip editor, velocity range, rolled velocity, note.setVelocityRange, select next note, step through notes, Ctrl+arrow selection, grow selection, keyboard selection, join notes, fit to time range, crop clip, split clip, set 1.1.1 here, clip.setOrigin, right-click menu, context menu, invert selection, toolbar, toolbar size, toolbar icons, tool icons, draw tool, paint tool, erase tool, slice tool, mute tool, muted note, note.setMuted, MIDI tools, note tools, Notes tab, Transform tab, keep chords together, clip panel, transpose, humanise, humanize, fit to scale, invert, reverse, legato, stretch, randomise velocity, ramp velocity, B key, number keys choose a tool, right button and wheel, Shift and Draw, pulled to the top, maximise piano roll, piano roll grid value, grid menu, adaptive grid, fixed grid, snap to grid, snap off, triplet grid, narrow grid, widen grid, Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, MIDI editor, note editing, draw notes, select notes, move notes, resize notes, velocity lane, velocity, grid, snapping, Alt off-grid, zoom, detail area height, scale highlighting, fold, ghost notes, quantise, quantize, inline quantise, clip column, selection info, slice, glue, chords, strum, playable keyboard, key column plays, preview.noteOn, preview.noteOff, note.add, note.delete, note.move, note.resize, note.setVelocity, note.split, note.list, note.quantize, Ctrl+U, note.copy, note.cut, note.paste, note.duplicate, copy paste notes, arrow keys, select all notes, keymap preset, Draw-first, Select-first, Mouse-first, mouse switches, duplicate key, workflow mode, workflow menu, Custom mode, double-click, double-click adds a note, double-click deletes a note, triple click, least height, short detail area, close the piano roll, hide editor, close button, collapse the detail area, notes in view, centred notes, ruler, loop row, loop region, loop handles, loop start, loop end, clip loop, start marker, end marker, clip length, clip offset, clip.setLoop, clip.setLength, clip.setStart, ruler drag zoom, ruler scroll, zoom to selection, zoom to clip, Z, Shift+Z, notes outside the loop, shaded notes, left edge, resize the start, startBy, Ctrl+drag copies, copy by dragging, Alt+drag velocity, velocity line, draw a line in the velocity lane, velocities, velocity lane height, lane top edge, audition, hear notes while editing, preview.noteOn keys, ghost menu, ghost notes of other clips, notes of other clips, playing together, write a bass line against the chords, faint notes behind, Scale menu, clip scale, clip.setScale, clip.scale, project.setDefaultScale, default scale, scale rows, key column mark, Fold, Fold to scale, folded rows
+read_when: piano roll, clip editor, velocity range, rolled velocity, note.setVelocityRange, select next note, step through notes, Ctrl+arrow selection, grow selection, keyboard selection, join notes, fit to time range, crop clip, split clip, set 1.1.1 here, clip.setOrigin, right-click menu, context menu, invert selection, toolbar, toolbar size, toolbar icons, tool icons, draw tool, paint tool, erase tool, slice tool, mute tool, muted note, note.setMuted, MIDI tools, note tools, Notes tab, Transform tab, keep chords together, clip panel, transpose, humanise, humanize, fit to scale, invert, reverse, legato, stretch, randomise velocity, ramp velocity, B key, number keys choose a tool, right button and wheel, Shift and Draw, pulled to the top, maximise piano roll, piano roll grid value, grid menu, adaptive grid, fixed grid, snap to grid, snap off, triplet grid, narrow grid, widen grid, Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, MIDI editor, note editing, draw notes, select notes, move notes, resize notes, velocity lane, velocity, grid, snapping, Alt off-grid, zoom, detail area height, scale highlighting, fold, ghost notes, quantise, quantize, inline quantise, clip column, selection info, slice, glue, chords, strum, playable keyboard, key column plays, preview.noteOn, preview.noteOff, note.add, note.delete, note.move, note.resize, note.setVelocity, note.split, note.list, note.quantize, Ctrl+U, note.copy, note.cut, note.paste, note.duplicate, copy paste notes, arrow keys, select all notes, keymap preset, Draw-first, Select-first, Mouse-first, mouse switches, duplicate key, workflow mode, workflow menu, Custom mode, double-click, double-click adds a note, double-click deletes a note, triple click, least height, short detail area, close the piano roll, hide editor, close button, collapse the detail area, notes in view, centred notes, ruler, loop row, loop region, loop handles, loop start, loop end, clip loop, start marker, end marker, clip length, clip offset, clip.setLoop, clip.setLength, clip.double, clip.setStart, ruler drag zoom, ruler scroll, zoom to selection, zoom to clip, Z, Shift+Z, notes outside the loop, shaded notes, left edge, resize the start, startBy, Ctrl+drag copies, copy by dragging, Alt+drag velocity, velocity line, draw a line in the velocity lane, velocities, velocity lane height, lane top edge, audition, hear notes while editing, preview.noteOn keys, ghost menu, ghost notes of other clips, notes of other clips, playing together, write a bass line against the chords, faint notes behind, Scale menu, clip scale, clip.setScale, clip.scale, project.setDefaultScale, default scale, scale rows, key column mark, Fold, Fold to scale, folded rows, MPE, pitch bend per note, note expression, note.setExpression, pitch curve, bend points
 type: spec
 status: draft
-last_verified: 2026-11-23
+last_verified: 2026-12-21
 covers:
   - crates/ui/src/detail/piano_roll.rs
   - crates/ui/src/detail/piano_roll_grid.rs
@@ -82,17 +82,22 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   splitter along the window's right edge as a row keeps its splitter along the bottom. With the devices in a row, Settings › Devices › **Devices beside piano
   roll** (off by default, `stack_in_piano_roll`) does the same: **Devices** opens the column
   beside the editor instead of putting the chain in its place. The MIDI clip retains its resizable detail area in both tabs. A device row alone has
-  two states: open at 200 logical pixels or closed. Dragging the splitter down past half that(
-  )height closes it, dragging it up opens it whole; no height in between cuts its panels.
+  two states: open at 200 logical pixels (more for a drum kit panel whose grid, returns and mixer
+  need the room) or closed. Dragging the splitter down past half that height closes
+  it, dragging it up opens it whole; no height in between cuts its panels.
   The panels in the row are one height, the tallest's, at least a compact panel's and at most the
   area's, with their contents at the top; a panel the theme gives a height (`.device { height }`)
   keeps it, and a plug-in's embedded editor takes the area's height (#1238).
   Dropping an instrument, effect or plug-in there adds it to
   that track as it always does. **Clip** brings the piano roll back. **Ctrl+Shift+D** (the keymap
   action `view.devices`) and **View › Show devices** / **Show clip** do the same; they open the
-  detail area first when it is hidden. An audio clip has no switch: its track's devices already
+  detail area first when it is hidden. A surface program's `view.clip` opens the selected clip's
+  editor and switches to the Launcher or the Arrangement as the clip sits. An audio clip has no
+  switch: its track's devices already
   show beside its properties, and the key leaves it as it is, unless its track has a plug-in that
-  edits clips (below).
+  edits clips (below). The window publishes the area's state as the reading `view.state`
+  (`detail_open`, `detail_devices`), so a controller's Detail View and Clip/Device View LEDs follow
+  it, including changes made by the keyboard or the View menu.
 - **Built ([#594](https://github.com/suhina-daw/suhina-daw/issues/594)):** an **audio clip on a
   track whose plug-in edits clips** (ARA, such as a pitch editor; [ADR
   0028](../decisions/0033-ara-hosting.md)) has that plug-in's editor where a MIDI clip has its piano
@@ -101,7 +106,9 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   its own), asked to take the room there as the piano roll does (`fit_editor`; a plug-in that
   lets its editor be resized takes it within its limits, one of a fixed size is cut off at the
   edges), and the detail area does not grow for it. **Float** above it takes it out to a window of its own; the area then says so, with
-  **Dock**, which brings it back, and **Close editor**. Its keys are its own while it has the
+  **Dock**, which brings it back, and **Close editor**. On the track's **ARA** tab, drag
+  the top divider to resize the bottom panel, even with no editor embedded. Each host's
+  header has its own **Float** or **Dock** button. Its keys are its own while it has the
   keyboard: a click in it gives it the keyboard, so Ctrl+Z there undoes the plug-in's edit, not
   Suhina's last step. The plug-in is told which clip is selected, so its editor shows that
   clip, and selecting another clip on the track shows that one. The editor opens on its own the
@@ -123,14 +130,16 @@ not from velocity or opacity. Muted, erased and out-of-window notes remain dimme
   The switch is window state, like Shift+Tab: not a command, not an undo step, not saved. It
   lasts while the same clip stays selected; a **double-click on a clip** shows its editor again (one
   click only selects it). While the devices show, the piano roll's keys and Ctrl+U do nothing
-  (there are no notes on screen), the splitter's least height is the device panels' compact height, 200 px, as with a clip (the height dragged freely is for a clip's view and the devices reached from it; a track's devices, reached by clicking the track, are open at a compact panel's height or closed, never between: a drag on the splitter past half that height closes or opens the area, and a double-click closes it; a plug-in's editor embedded in the chain gets its full height, taking the view's least room when it needs to), and nothing
+  (there are no notes on screen), the splitter's least height is the device panels' compact height, 200 px, as with a clip (the height dragged freely is for a clip's view and the devices reached from it; a track's devices, reached by clicking the track, are open at a compact panel's height (or a drum kit panel's, taller to show its grid, returns and mixer) or closed, never between: a drag on the splitter past half that height closes or opens the area, and a double-click closes it; a plug-in's editor embedded in the chain gets its full height, taking the view's least room when it needs to), and nothing
   is pulled to the top.
 - **Built ([#505](https://github.com/suhina-daw/suhina-daw/issues/505)):** a **double-click on a
   ordinary track** shows its devices: on an Arrangement track header ([arrangement
   editing](arrangement-editing.md) › Tracks), on a Launcher column's name, or on the
   Launcher channel strip's own background ([Launcher view](ui-session-view.md) › Mixer).
   A group or folder header instead toggles its fold state; the group's channel-strip
-  background still opens its devices. The track
+  background still opens its devices. **Main** answers the same way on its Arrangement header,
+  its Launcher header and its channel strip's own background
+  ([#1800](https://github.com/suhina-daw/suhina-daw/issues/1800)). The track
   is selected (the first click of the two already does that), the detail area opens if it was
   hidden (Shift+Tab, View › Hide detail area, or the splitter), and it shows that track's device
   chain. A device's panel answers a click with its selection (a 1 px `selection` outline in the
@@ -944,7 +953,9 @@ notes are untouched, and a clip that holds audio refuses them.
   stroke back at once.
 - A muted note is drawn as the note it is, with a faded body, a dashed edge and no velocity stem
   in the lane standing out (its stem is drawn faint), so it is clearly still there and clearly not
-  playing. The note's name and its position on the grid are unchanged.
+  playing. The note's name and its position on the grid are unchanged. It has no MPE layer: its
+  expression is kept in the project but not drawn (no band, curve, point or LFO bar) or edited,
+  and the MPE tools leave it out.
 - Mute is part of the project ([ADR 0001](../decisions/0001-daw-neutral-model.md) › Amendment:
   muted notes): saving writes `"muted": true` on those notes only, so a project without muted
   notes is written as before, and reading a file from before this reads its notes as unmuted. A
@@ -1168,14 +1179,14 @@ clip scales) and is saved with the project; a clip has none until one is set.
   clips keep theirs, and one undo takes back both. A shared pattern stays one content.
 - **The project's default scale** (`project.setDefaultScale`, also in `project.info`) is the
   scale a new MIDI clip takes: one `clip.create` makes, a recorded take and a MIDI file dropped
-  on a track. Clips that exist keep theirs; a new audio clip has none. There is no control for it
-  in the window yet; agents and the CLI set it. Settings' **Default scale** is apart from it: it is
-  only what a clip's switch turns on.
+  on a track. Clips that exist keep theirs; a new audio clip has none. The control bar's **Scale**
+  field shows and sets it ([the control bar](ui-session-view.md#window-regions)), and each project
+  tab has its own. Settings' **Default scale** is apart from it: it is only what a clip's switch
+  turns on.
 - **Fit to scale** (`note.fitToScale`, › Note tools) fits to the clip's own scale when the
   call names neither a root nor a scale; the Notes tab's button fits to the clip's scale, and for
   a clip with none sets one first (the panel's Scale sets it too, › Clip column).
-- **Later:** drawing that snaps to the nearest key of the scale (a toggle); a control for the
-  default scale;
+- **Later:** drawing that snaps to the nearest key of the scale (a toggle);
   reading a Live Set clip's scale where the file has one.
 
 ## Ghost notes
@@ -1325,6 +1336,66 @@ button opens its clip in the editor.
 - **Later ([#350](https://github.com/suhina-daw/suhina-daw/issues/350)):** the chord tool, strum
   and arpeggiate, inversions; a length field (`note.resize`) and a legato mode that also moves
   starts.
+
+### MPE LFO
+
+**Built:** the clip panel's Transform tab lists **MPE LFO**. It puts a low-frequency oscillation on
+one curve of each selected note (every note when none is selected; a muted note takes none),
+one `note.lfoExpression`,
+one undo step ([MPE](mpe.md#lfos)). It covers the time selected (`from`, `to`) or, with none and a
+point of the target's curve selected (Shift and a click), the stretch from that point to the next
+one (or to the note's end); otherwise the whole note. Apply says which ("…, in the time selected",
+"…, after the selected point"). Outside the stretch the curve stays; Attack and Decay are parts of
+the stretch. While it is chosen and MPE is on, what it would make is drawn dashed over those notes
+while the pointer is away from the grid (at the tool's settings); over the grid it is not drawn,
+where it would be taken for the notes' own curves. The panel shows the wave over one bar under Target and Mode.
+
+- **Target:** Pitch, Slide or Pressure.
+- **Mode:** **Keep** (the default) keeps the wave on the notes as settings riding on the curve,
+  editable afterwards; **Add** writes it as points swinging around the curve already there, so a
+  bend keeps its shape; **Replace** writes it as points around Base (`mode`).
+- **Wave:** Sine, Square, Triangle or Random; **Shape**, -1 to 1, skews the wave: the sine and
+  triangle lean toward the start (negative) or the end (positive), the square's pulse narrows or
+  widens, the random wave's steps glide (positive) or jump (negative). **Reseed** picks another
+  random wave.
+- **Rate:** one cycle per 1, 1/2, 1/4, 1/8, 1/16, 1/32, 1/64 or 1/128 of a bar, each also
+  dotted or triplet; **Time shift**, -100 to 100 % of a cycle: positive delays the start, negative
+  moves the phase.
+- **Amount:** how far the wave swings either way: up to 96 semitones for pitch, 0 to 127 for slide
+  and pressure, negative turning it over; **Base**: the value it swings around (semitones from the
+  note, or 0 to 127).
+- **Attack** and **Decay**, 0 to 100 % of the note: the swing grows from nothing over the attack
+  and falls back to nothing over the last part of the note given by the decay; together they are at
+  most 100 %, and raising one lowers the other.
+
+Its number fields are dragged place by place, as the clip's tempo is: the place under the pointer
+is underlined, and a drag up or down steps that place (the whole part by 1, a decimal by its own
+step).
+
+Add and Replace give each note points every 1/32 of a cycle (at most every 1/256 beat), within the
+curve's limit; values outside the target's range are held at its ends.
+
+**A kept LFO** (Keep) is drawn in its note's curve, and on a selected note, with MPE on, as a bar
+just above the curve over the stretch it covers (in a lane, at the lane's top), or just below it
+(at the lane's bottom) while its amount is negative, named `LFO`. Each Apply in Keep adds one;
+bars on one side whose stretches overlap stand in rows of their own, the later further out:
+
+- **A click on the bar** picks it and opens its own panel beside the note (right of it where there is room, else left of it),
+  its fields two to a row: Wave, Rate, Shape, Shift,
+  Amount (semitones for pitch, 0 to 127 for a lane), Attack, Decay and, for the random wave,
+  Reseed. Each change is sent at once (`note.setLfo`), so the wave is heard and drawn as it is
+  edited, and a field's drag is one undo step; a double-click on a field puts it back to what the
+  MPE LFO tool starts a new LFO with (Shape, Shift, Attack and Decay 0, Amount 1). **×** closes
+  it, **Delete** beside it removes the LFO (`note.removeLfo`); picking another note lets it go.
+  The Transform tab's MPE LFO is not changed by a pick: it stays the settings a new LFO starts
+  from.
+- **Dragging the bar** moves its stretch, **dragging an end** (`LFO start`, `LFO end`) moves that
+  end, on the grid unless Alt is held and inside the note; **dragging the knob** in its middle
+  (`LFO depth`) up or down sets how far it swings (pitch by rows, in steps of 0.05 semitone, with
+  Shift ten times finer, in steps of 0.01; a lane by its height), and a double-click on the knob
+  puts it back to Amount 1. Each drag is one `note.setLfo`.
+- **Right-click on the bar:** **Bake into points** writes every LFO the note keeps into its curves
+  (`note.bakeLfo`); **Delete LFO** removes it (`note.removeLfo`).
 
 ## Shortcuts
 
@@ -1490,6 +1561,120 @@ file.
   value that is not a boolean is ignored with a warning.
 - The preset names describe the habit they suit; they are not the name of anything else.
 
+## MPE
+
+**Built ([#930](https://github.com/suhina-daw/suhina-daw/issues/930)):** the toolbar's Rows group
+has an **MPE** toggle (`piano-tool#piano-mpe`, `[checked]` while on); **Show MPE** / **Hide MPE**
+in the right-click menu does the same where a narrow toolbar hides it. While it is on, the notes'
+own curves ([ADR 0039](../decisions/0039-per-note-expression.md) › 6,
+[MPE spec](mpe.md#note-curves-and-editing)) are shown and edited.
+
+### Showing the curves
+
+- **Pitch** is drawn over the grid: from the note's start at its first value, through its points,
+  held to the note's end, its height the key it bends to (between the rows either side of it while
+  the rows are folded). The selected notes' curves are bright, drawn in the strong text color over
+  an edge of the grid's own, with a handle on every point and the name of the key the bend ends
+  on. Every other note's curve shows faintly, brighter while the pointer is over the note or its
+  curve. A note without a curve draws nothing.
+- **Expression lanes** below the notes: **Velocity**, **Release** (release velocity),
+  **Pressure** and **Slide** (timbre), each with a toggle in the column at the lane's left. The
+  lanes shown share the room below the notes from the top in that order; the lane edge still makes
+  the room taller or shorter. Velocity and Pressure and Slide are on when MPE is turned on, Release
+  is off. With MPE off the room holds the velocity lane alone, as before.
+- While the pointer is over a point, or a point is dragged or added, its value is shown beside it:
+  a pitch in semitones with its sign and two decimals (`+4.00 st`), a lane value from 0 to 127.
+
+### Bent notes
+
+**Settings › Clip editor › MPE › Pitch bends drawn as** chooses how a note with a pitch curve is
+drawn: **Bent notes** (the default) or **Lines** (as above); **Bent note thickness** how much of a
+row the band takes: Thin (30 %), Medium (50 %, the default) or Full row. The right-click menu has the same
+choice while MPE is on (**Draw bends as lines** / **Draw bends as bent notes**). The curve is the
+same either way: the two are two ways of working on it.
+
+- **Drawn:** the note is a band along its pitch curve, its thickness's share of a row but
+  no more than 8 points at Medium (Thin and Full row in proportion), so a bend and its LFO stay
+  readable on rows zoomed tall, in the
+  note's own fill (selected, muted and faded as a note is), with its name at its start. The
+  row it starts in stays faint behind it, so the pitch the bend starts from is seen. A note
+  without a bend is a straight band of the same thickness along the middle of its row, its row
+  faint behind it, so every note is drawn alike while bends are drawn as bent notes. Zoomed so far
+  out that a cycle of a kept LFO's wave would be narrower than 24 points (and than four bands),
+  the wave is drawn that wide: as deep, with its fade in and out and its delay, only slower, so
+  it reads as the wave it is seen as zoomed in (lanes too). Its speed is the LFO's own when it
+  plays. A note keeping a pitch LFO shows the middle its wave swings around, its curve
+  without the LFO, as a dashed green line over the wave, edged in the window's background so it
+  shows on the note (`piano-pitch-center`). Where a
+  selected note's bend ends off its own key, a short green bar at that pitch, left of the key's
+  name on the key column, marks it. This holds
+  with MPE off too; with MPE on, the thin pitch line is not drawn over a bent note.
+- **Pressed as the note:** a press on the band, or on the faint row behind it, is a press on the
+  note: it selects it, a drag moves the note with its bend, a drag of its first or last 5 points
+  resizes it, the erase and mute tools act on it, and the right-click menu is the note's.
+- **Its points:** with MPE on and the note selected, its points are handles on the band, edited
+  as in › Editing points, and a double-click on the band adds a point at the pitch under the
+  pointer. A click on the band selects the note and adds nothing.
+- **Its bends:** each segment that rises or falls has a diamond handle in its middle
+  (`Bend curve`). Dragging it up or down curves the bend as a drag on a line does in Lines; Shift
+  and a drag moves the segment; a double-click makes it straight again.
+
+### Editing points
+
+Points are edited on the selected notes' curves; a press on another note selects it as usual.
+Points follow the piano roll's grid (when it snaps) and, for pitch, whole semitones; a lane's
+values go in steps of 1 of 127. **Alt** frees both: a point goes exactly where the pointer is. A
+dense curve (an LFO's) shows its handles thinned out, at least 9 points apart, besides the first,
+the last, the one under the pointer and the selected ones.
+
+- A **click on a curve's line** adds a point there, on the line, at the value the line has there
+  (Lines; a bent note's band is the note, › Bent notes).
+- A **double-click** on the empty grid or on a selected note, within the time of a selected note,
+  adds a point to the selected note whose row is nearest, at the pitch under the pointer. In a lane,
+  a double-click in a selected note's time adds a point at the value under the pointer. A curve's
+  first point after the note's start also gets one at its start at the neutral value (the note's
+  own pitch, no pressure, the middle of slide), so the change starts from the note.
+- A **click on a point** removes that point alone, also when the points left are all at the
+  neutral value; the curve goes with its last point.
+- **Dragging a point** moves it. Dragged past a neighbour, the neighbour goes. **Shift** keeps
+  the drag to the axis it first moved along, and a vertical drag with Shift moves a tenth as far,
+  for fine values. A point taken up or down off a flat stretch (the point before it has its value)
+  gets a hold point a grid step before it at the value it had, so the bend is local and a grid step
+  long, not a slope from the point before; **Alt** (points free of the grid) leaves the hold out. Of
+  points close together a press takes the one nearest it, and a point on the grid's left edge
+  is the point's, not the keys'.
+- **A drag on a line** curves the segment, as an automation segment's does: up bulges it toward
+  higher values, down toward lower ones. **Alt and a double-click on a line** makes it straight
+  again. A flat segment does not curve.
+- **Shift and a drag on a line** moves the segment up or down: both its points by the same amount.
+- **Shift and a click on a point** adds it to the selected points or takes it out; **Ctrl+A**
+  (Cmd+A) while MPE is on and one note is selected selects every point of the curve last edited
+  (pitch unless a lane was). Dragging a selected point moves every selected point by the same
+  time and value, each kept inside the note and its range.
+- **Ctrl and a vertical drag in a lane** (Cmd on macOS) scales the pressure or slide curves of the
+  selected notes together, each value multiplied by the same factor, kept from 0 to 1.
+- **Right-click on a point**: **Edit value…** sets it from the keyboard (semitones, or 0 to 127),
+  **Delete point**. **Right-click on a selected note or its curve**: **Clear expression** removes
+  every curve of the selected notes.
+
+### Drawing
+
+With the **Draw** tool and MPE on, a drag over a selected note's time draws its pitch freehand:
+one point where the pointer is, at most one every 1/64 beat, replacing the points the stroke passes
+over. In a lane it draws that lane's curve. Alt draws steps as wide as the grid.
+
+### Commands
+
+Each edit is one command and one undo step: `note.setExpression` replaces one curve of one note
+(each point `[offset, value]` or `[offset, value, curvature]`); `note.clearExpression` removes
+every curve of `notes`; `note.scaleExpression` multiplies one kind's values in `notes` by
+`factor`, each kept in its range (not pitch); `note.setReleaseVelocity` sets release velocity
+(`notes` with `velocity`, 1 to 127, or `velocities`, one per note).
+
+**Later ([#930](https://github.com/suhina-daw/suhina-daw/issues/930)):** keyboard and
+accessibility paths to the points; built-in instruments playing saved curves
+([#928](https://github.com/suhina-daw/suhina-daw/issues/928)).
+
 ## Commands
 
 Every edit is a command (AGENTS.md rule 6), so the piano roll, the CLI and MCP make the same
@@ -1522,6 +1707,7 @@ note another writer deletes leaves it.
 | `note.resize` | clip, `notes`, `length?`, `by?`, `startBy?` or `lengths?`, `replace?` | Sets their length, changes it by `by` beats, moves each start by `startBy` beats and keeps each end (the left edge), or sets one length per entry of `notes`; one of the four |
 | `note.setVelocity` | clip, `notes`, `velocity?`, `by?` or `velocities?` | Sets their velocity, changes it by `by` (each kept within 1 to 127), or gives each note its own: `velocities` is one value, 1 to 127, per entry of `notes`, in the same order (a repeated index takes its last); one of the three |
 | `note.quantize` | clip, `notes?`, `grid`, `amount?`, `ends?`, `replace?` | Moves the starts (with `ends: true` the ends too) of the notes, or of every note when `notes` is left out, towards the nearest line of `grid` (as `launcher.setQuantization` takes it, such as `"1/16"` or `"1/8T"`; not `none`) by `amount` percent, 0 to 100 (default 100); returns the indices and how many moved |
+| `clip.quantize` | `clip` (or the selected clip), `grid?`, `amount?`, `ends?` | Every note of one clip through `note.quantize`: the grid, amount and ends as the piano roll's defaults when left out (`1/16`, 100%, starts only), and its notes replace as the default `replace` does. The Launchkey's Quantise button runs it |
 | `note.setMuted` | clip, `notes`, `muted?` | Mutes them (`muted: true`) or unmutes them (`false`); with `muted` left out each note is flipped. Returns the indices and their state |
 | `note.humanize` | clip, `notes?`, `time?`, `velocity?`, `seed?` | Moves each note's start by up to `time` beats (0 to 1, default 0.02) and its velocity by up to `velocity` MIDI steps (0 to 127, default 8), each a fresh random draw; `seed` makes the same call repeatable; returns the indices |
 | `note.fitToScale` | clip, `notes?`, `root?`, `scale?` | Moves each note to the nearest key of `scale` (`major`, `minor`, `harmonicMinor`, `melodicMinor`, `dorian`, `phrygian`, `lydian`, `mixolydian`, `locrian`, `majorPentatonic`, `minorPentatonic`, `blues`; default `major`) over `root` (a key name such as `"C"`, `"F#"`, or 0 to 11; default `"C"`); with neither `root` nor `scale`, the clip's own scale when it has one; a tie goes to the lower key; returns the indices and how many moved |
@@ -1542,6 +1728,7 @@ note another writer deletes leaves it.
 | `project.setDefaultScale` | `root?`, `mode?`, `off?` | The same for the scale new MIDI clips take; clips that exist keep theirs |
 | `clip.setLoop` | clip, `loop?`, `start?`, `end?` | With `loop` alone: `true` turns the loop on (keeping the loop the clip has, else from 0 over its length), `false` off. With `start` and `end` (content beats, end after start), sets the loop and turns it on; while the clip loops, one of them alone moves that end. `loop: false` with `start` or `end` is an error. Any clip, MIDI or audio |
 | `clip.setLength` | clip, `length` | How long the clip plays, in beats (above 0, at most 120 000). An arrangement clip keeps its start and may not run into the next clip on its lane (the nearest that starts after it); fades are shortened to fit. Any clip |
+| `clip.double` | clip | Doubles a MIDI clip's content in one undo step: its length, a whole-clip loop extended to the new length (the loop start stays), and every note again in the second half, shifted by the old length. A note whose copy would pass 120 000 beats, a clip that would hold more than 100 000 notes, a loop whose end is not the clip's content end, and an arrangement clip that would run into the next are refused before anything changes. A clip that does not loop keeps playing once, now twice as long. The Launchkey's Function + Pad Up runs it |
 | `clip.setStart` | clip, `offset` | The start marker, in content beats (0 to 120 000). A clip that does not loop keeps its end marker, so its length changes by as much (and an arrangement clip may not run into the next clip); a looping clip keeps its length, and the marker must be before the loop's end. Any clip |
 | `preview.noteOn` | `track`, `key` or `keys`, `velocity?`, `length?`, `add?` | Plays `key`, or the keys of `keys` together (1 to 128, each 0 to 127, counted once), through the track's instrument until `preview.noteOff`, or for `length` beats at the project's tempo (1/64 to 64); with `add: true` alongside the keys already sounding on the track, which go on, otherwise in their place (transport kind: the project and the undo history are untouched) |
 | `preview.noteOff` | `track`, `key?` | Releases the preview note of `key` on that track, or every held preview note when `key` is left out |
@@ -1554,10 +1741,11 @@ roll limits its drags beforehand so a drag never fails. A list of indices that r
 it once. `startBy` and a duplicate's `beats` are within ±120 000, `semitones` within ±127, and a
 start that would land before 0, a length at or under 0, a key outside 0 to 127, or a `velocities`
 list not as long as `notes` (or with a value outside 1 to 127) fails the whole command. A split names at most 10 000 notes and adds at most one note per named note, so it can
-never grow a clip past the 100 000 notes it holds; `at` is a beat from 0 to 120 000. The three
-`clip.*` commands take a clip the same way (`clip`, or `track` with `index` or `scene`), MIDI or audio, and
-refuse a value that is not a finite number in its range, an end not after its start, and a clip
-that does not exist; each is one undo step and changes nothing when it fails.
+never grow a clip past the 100 000 notes it holds; `at` is a beat from 0 to 120 000. The
+`clip.setLoop`, `clip.setLength`, `clip.double` and `clip.setStart` commands take a clip the same
+way (`clip`, or `track` with `index` or `scene`); `clip.double` is MIDI only and the others take
+MIDI or audio. They refuse a value that is not a finite number in its range, an end not after its
+start, and a clip that does not exist; each is one undo step and changes nothing when it fails.
 
 ## Open
 

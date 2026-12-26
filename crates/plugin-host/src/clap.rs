@@ -24,7 +24,8 @@
 //! A plug-in is named `clap:<file>` (the first plug-in in the file) or `clap:<file>#<id>`, or
 //! `test:clap` for the gain plug-in built into the host for tests ([`crate::test_clap`]), or
 //! `test:clap-mix` for the same gain mixing its first two channels into the first, or
-//! `test:clap-delay` for the delay whose latency is a parameter ([`crate::test_clap_delay`]), or
+//! `test:clap-delay` for the delay whose latency is a parameter ([`crate::test_clap_delay`],
+//! and `test:clap-delay-tone` for its constant-output variant), or
 //! `test:clap-ports` for the one with a rack's port layout ([`crate::test_clap_ports`]).
 
 use std::ffi::CString;
@@ -354,6 +355,11 @@ fn entry(spec: &str) -> Result<(PluginEntry, Option<String>), String> {
             .map_err(|e| format!("test plug-in: {e}"))?;
         return Ok((entry, None));
     }
+    if spec == "test:clap-delay-tone" {
+        let entry = PluginEntry::load_from_clack::<crate::test_clap_delay::ToneEntry>(c"suhina-test-clap-delay-tone")
+            .map_err(|e| format!("test plug-in: {e}"))?;
+        return Ok((entry, None));
+    }
     if spec == "test:clap-ports" {
         let entry = PluginEntry::load_from_clack::<crate::test_clap_ports::Entry>(c"suhina-test-clap-ports")
             .map_err(|e| format!("test plug-in: {e}"))?;
@@ -680,6 +686,11 @@ impl ClapPlugin {
     /// A size the editor got since this was last asked.
     pub(crate) fn editor_resized(&mut self) -> Option<crate::window::Size> {
         self.editor.as_mut().and_then(|e| e.resized.take())
+    }
+
+    /// The window the open editor is in.
+    pub(crate) fn editor_window(&self) -> Option<crate::window::WindowId> {
+        self.editor.as_ref().map(|editor| editor.window.id())
     }
 
     pub(crate) fn close_editor(&mut self) {
@@ -1123,7 +1134,8 @@ fn push_event(buffer: &mut EventBuffer, event: &Event) {
         | EventKind::Beat { .. }
         | EventKind::Bar { .. }
         | EventKind::Cycle { .. }
-        | EventKind::CycleSeconds { .. } => {}
+        | EventKind::CycleSeconds { .. }
+        | EventKind::Expression { .. } => {}
     }
 }
 

@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::scan::{Catalog, FolderFormat, PluginInfo, Report, standard_folders};
+use crate::preset_file::PresetType;
+use crate::scan::{AU_SCAN_TIMEOUT, Catalog, FolderFormat, PluginInfo, Report, standard_folders};
 
 /// How long loading one plug-in file may take before it counts as hung (shells get longer).
 pub const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -23,7 +24,10 @@ const MAX_FOLDERS: usize = 256;
 const FOLDERS_FILE: &str = "plugin-folders.json";
 const CATALOG_FILE: &str = "plugin-catalog.json";
 const HOSTING_FILE: &str = "plugin-hosting.json";
+const ARA_DISABLED_FILE: &str = "plugin-ara-disabled.json";
 const DISABLED_FILE: &str = "plugin-disabled.json";
+/// Which plug-in opens a type of preset, where the person chose one.
+const PRESETS_FILE: &str = "plugin-presets.json";
 /// The plug-ins the user marked as owned, by [`product_key`].
 const OWNED_FILE: &str = "plugin-owned.json";
 
@@ -53,13 +57,14 @@ pub struct Folder {
 }
 
 /// The format a standard folder holds, from its name (`…/VST3`, `…/CLAP`, `~/.clap`, the VST2
-/// conventions `standard_folders` names).
+/// conventions `standard_folders` names, or the Audio Unit `Components` folders).
 fn standard_format(path: &Path) -> FolderFormat {
     let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match name.trim_start_matches('.') {
         "vst3" => FolderFormat::Vst3,
         "clap" => FolderFormat::Clap,
         "vst" | "vst2" | "vstplugins" | "shared" => FolderFormat::Vst2,
+        "components" => FolderFormat::Au,
         _ => FolderFormat::Any,
     }
 }
@@ -68,6 +73,12 @@ fn standard_format(path: &Path) -> FolderFormat {
 /// of place, so its name says nothing: it is taken for every format, and its `.clap` files found.
 fn folder_format(path: &Path, clap_path: &[PathBuf]) -> FolderFormat {
     if clap_path.iter().any(|folder| folder == path) { FolderFormat::Any } else { standard_format(path) }
+}
+
+/// Whether a scan asks the registry for Audio Units: the standard folders are on, and an AU
+/// folder is on (or none is listed, so there is no switch to turn off).
+fn audio_units_on(standard: bool, listed_au: bool, enabled_au: bool) -> bool {
+    standard && (enabled_au || !listed_au)
 }
 
 /// Which host process a plug-in's instances run in (ADR 0006, decision 2).
@@ -150,6 +161,59 @@ fn settings_folder_named(name: &str) -> Option<PathBuf> {
         let config = env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|p| p.join(".config")));
         config.map(|p| p.join(name.to_lowercase()))
     }
+}
+
+/// The file in the default data folder that names the folder in use, when the person chose one
+/// (Settings › Projects and backups › Settings folder). The settings live in that folder, so the
+/// choice cannot be one of them.
+pub const DATA_POINTER: &str = "data-location.txt";
+
+/// Suhina's data folder, where the desktop app keeps its settings and the browser's
+/// `browser.json` and where the CLI reads the same: `SUHINA_DATA`, else the folder
+/// [`DATA_POINTER`] in the default one names, else the default ([`default_data_folder`]). The
+/// app's `--data-dir` and a move made while it runs come before this, in the app alone.
+pub fn data_folder() -> Option<PathBuf> {
+    let chosen = std::env::var_os("SUHINA_DATA").filter(|v| !v.is_empty()).map(PathBuf::from);
+    resolve_data_folder(chosen, default_data_folder())
+}
+
+/// The data folder in use: `chosen` for this run (`SUHINA_DATA`, the app's `--data-dir`), else the
+/// folder `default`'s [`DATA_POINTER`] names, else `default`.
+pub fn resolve_data_folder(chosen: Option<PathBuf>, default: Option<PathBuf>) -> Option<PathBuf> {
+    chosen.or_else(|| default.map(|d| pointed_data_folder(&d).unwrap_or(d)))
+}
+
+/// Suhina's folder of the user's app data, where the chosen data folder is named, at the paths
+/// the window library (eframe) uses for an app's storage: `%APPDATA%\Suhina\data` on Windows,
+/// `~/Library/Application Support/Suhina` on macOS, `$XDG_DATA_HOME/suhina` (or
+/// `~/.local/share/suhina`) elsewhere. On Windows it reads the `APPDATA` variable, as
+/// [`settings_folder`] does, where eframe asks the system for the roaming app data folder: the
+/// two differ only when `APPDATA` is changed or unset. While only the folder from before the
+/// rename exists, that one, as the app picks its storage. `None` when the system says nothing
+/// about where.
+pub fn default_data_folder() -> Option<PathBuf> {
+    prefer_new(data_folder_named("Suhina"), data_folder_named("Loopwerk")) // rename_suhina: keep
+}
+
+fn data_folder_named(name: &str) -> Option<PathBuf> {
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        env("APPDATA").map(|p| p.join(name).join("data"))
+    } else if cfg!(target_os = "macos") {
+        std::env::home_dir().map(|p| p.join("Library/Application Support").join(name))
+    } else {
+        let data = env("XDG_DATA_HOME")
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::home_dir().map(|p| p.join(".local").join("share")));
+        data.map(|p| p.join(name.to_lowercase()))
+    }
+}
+
+/// The folder `default`'s [`DATA_POINTER`] names, when it names one that is there.
+pub fn pointed_data_folder(default: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(default.join(DATA_POINTER)).ok()?;
+    let folder = PathBuf::from(text.trim());
+    (!text.trim().is_empty() && folder.is_absolute() && folder.is_dir()).then_some(folder)
 }
 
 /// `new`, or `old` while only `old` exists.
@@ -263,6 +327,8 @@ pub struct Library {
     standard: bool,
     /// Plug-ins (by spec) hosted other than the default way.
     hosting: BTreeMap<String, Hosting>,
+    /// The plug-in (by spec) chosen for a type of preset ([`PresetType::key`]).
+    presets: BTreeMap<String, String>,
 }
 
 impl Default for Library {
@@ -286,6 +352,7 @@ impl Library {
             owned: BTreeSet::new(),
             standard: true,
             hosting: BTreeMap::new(),
+            presets: BTreeMap::new(),
         }
     }
 
@@ -315,8 +382,14 @@ impl Library {
         if let Some(text) = read_bounded(&folder.join(HOSTING_FILE), MAX_HOSTING_BYTES) {
             self.hosting = parse_hosting(&text);
         }
+        if let Some(text) = read_bounded(&folder.join(PRESETS_FILE), MAX_HOSTING_BYTES) {
+            self.presets = parse_presets(&text);
+        }
         if let Some(text) = read_bounded(&folder.join(DISABLED_FILE), MAX_HOSTING_BYTES) {
             self.disabled = parse_disabled(&text);
+        }
+        if let Some(text) = read_bounded(&folder.join(ARA_DISABLED_FILE), MAX_HOSTING_BYTES) {
+            self.catalog.ara_disabled = parse_disabled(&text);
         }
         if let Some(text) = read_bounded(&folder.join(OWNED_FILE), MAX_HOSTING_BYTES) {
             self.owned = parse_disabled(&text);
@@ -526,29 +599,74 @@ impl Library {
 
     /// Reads one file of the catalog again now, and saves the catalog.
     pub fn scan_file_again(&mut self, file: &Path) -> Result<Report, String> {
+        self.scan_file_again_with_progress(file, &Default::default())
+    }
+
+    /// Like [Self::scan_file_again], counted in `progress`, which can also stop it.
+    pub fn scan_file_again_with_progress(
+        &mut self,
+        file: &Path,
+        progress: &crate::scan::ScanProgress,
+    ) -> Result<Report, String> {
         self.load();
         if !self.host.exists() {
             return Err(format!("the plug-in host {} is missing; it ships next to Suhina", self.host.display()));
         }
-        let report = self.catalog.scan_file_again(&self.host, file, SCAN_TIMEOUT)?;
+        let report = self.catalog.scan_file_again_with_progress(&self.host, file, SCAN_TIMEOUT, progress)?;
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
     }
 
-    /// Scans every folder and saves the catalog. With `all`, forgets what earlier scans learned
-    /// first, so every file is read again (failed ones too).
+    /// Scans every folder and saves the catalog. With `all`, every file is read again (failed
+    /// ones too), not only the new and changed ones.
     pub fn scan(&mut self, all: bool) -> Result<Report, String> {
+        self.scan_with_progress(all, &Default::default())
+    }
+
+    /// Like [Self::scan], with live progress for the manager.
+    pub fn scan_with_progress(&mut self, all: bool, progress: &crate::scan::ScanProgress) -> Result<Report, String> {
         self.load();
         if !self.host.exists() {
             return Err(format!("the plug-in host {} is missing; it ships next to Suhina", self.host.display()));
         }
-        if all {
-            self.catalog = Catalog::new();
-        }
+        // With `all` every file is read again, while the catalog keeps what it knew until each
+        // answers: the Audio Units until the registry does (a failed registry scan must not make
+        // a project's units disappear), and the files a stopped scan never reached.
         let folders = self.folders();
-        let report = self.catalog.scan_folders(&self.host, &folders, SCAN_TIMEOUT);
+        let listed = self.folder_list();
+        let mut report = self.catalog.scan_folders_with_progress(&self.host, &folders, SCAN_TIMEOUT, all, progress);
+        // Audio Units come from the system registry, not from a folder: the standard Component
+        // folders switch that scan on. A library without standard folders does not ask; with
+        // standard folders but none listed there is no switch to turn off, so it still asks;
+        // with every listed folder switched off, the units leave the catalog.
+        let listed_au = listed.iter().any(|f| f.format == FolderFormat::Au);
+        let au_on = folders.iter().any(|(_, format)| *format == FolderFormat::Au);
+        if progress.stopped() {
+            // Stopped: the registry is not asked, and the units stay as the catalog knew them.
+        } else if audio_units_on(self.standard, listed_au, au_on) {
+            progress.stage(crate::scan::ScanStage::AudioUnits);
+            let au = self.catalog.scan_audio_units_with_progress(&self.host, AU_SCAN_TIMEOUT, progress);
+            // The registry's own rows count in the report too: its units are what a Mac scan
+            // found, and a registry that did not answer is a failure, not a silent empty list.
+            report.read.extend(au.read);
+            report.incompatible.extend(au.incompatible);
+            report.failed.extend(au.failed);
+        } else {
+            self.catalog.forget_audio_units();
+        }
+        progress.stage(crate::scan::ScanStage::Saving);
         self.save(CATALOG_FILE, &self.catalog.to_json())?;
         Ok(report)
+    }
+
+    /// Allow or suppress clip editing without changing ordinary insert availability.
+    pub fn set_ara_enabled(&mut self, spec: &str, enabled: bool) -> Result<(), String> {
+        self.load();
+        let mut marks = self.catalog.ara_disabled.clone();
+        mark(&mut marks, &[spec.to_owned()], !enabled, "disabled for ARA")?;
+        self.save(ARA_DISABLED_FILE, &json!(marks).to_string())?;
+        self.catalog.ara_disabled = marks;
+        Ok(())
     }
 
     /// Remembers that the plug-in `spec` edits clips over ARA ([`Catalog::mark_ara`]) and saves
@@ -592,6 +710,35 @@ impl Library {
         let list: Map<String, Value> =
             self.hosting.iter().map(|(spec, hosting)| (spec.clone(), Value::from(hosting.name()))).collect();
         self.save(HOSTING_FILE, &Value::Object(list).to_string())
+    }
+
+    /// The plug-in chosen for each type of preset, by [`PresetType::key`]; a type without a choice
+    /// opens in the first of [`Catalog::preset_openers`].
+    pub fn preset_plugins(&mut self) -> &BTreeMap<String, String> {
+        self.load();
+        &self.presets
+    }
+
+    /// Chooses the plug-in (by spec) that opens presets of `kind`, or with `None` leaves it to the
+    /// default again, and saves it.
+    pub fn set_preset_plugin(&mut self, kind: PresetType, spec: Option<&str>) -> Result<(), String> {
+        self.load();
+        let mut presets = self.presets.clone();
+        match spec {
+            None => {
+                presets.remove(&kind.key());
+            }
+            Some(spec) if spec.is_empty() || spec.len() > MAX_SPEC => return Err("not a plug-in name".into()),
+            Some(spec) => {
+                if !presets.contains_key(&kind.key()) && presets.len() >= MAX_HOSTING {
+                    return Err(format!("at most {MAX_HOSTING} types of preset can have a plug-in chosen"));
+                }
+                presets.insert(kind.key(), spec.to_string());
+            }
+        }
+        self.save(PRESETS_FILE, &json!(presets).to_string())?;
+        self.presets = presets;
+        Ok(())
     }
 }
 
@@ -679,6 +826,18 @@ fn parse_hosting(text: &str) -> BTreeMap<String, Hosting> {
         .filter(|(spec, _)| !spec.is_empty() && spec.len() <= MAX_SPEC)
         .filter_map(|(spec, hosting)| Some((spec.clone(), Hosting::parse(hosting.as_str()?)?)))
         .filter(|(_, hosting)| *hosting != Hosting::default())
+        .take(MAX_HOSTING)
+        .collect()
+}
+
+/// The choices in a `plugin-presets.json` text: an object from type of preset to plug-in spec.
+/// Entries that are not that are skipped.
+fn parse_presets(text: &str) -> BTreeMap<String, String> {
+    let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(text) else { return BTreeMap::new() };
+    entries
+        .iter()
+        .filter_map(|(kind, spec)| Some((PresetType::parse(kind)?.key(), spec.as_str()?.to_string())))
+        .filter(|(_, spec)| !spec.is_empty() && spec.len() <= MAX_SPEC)
         .take(MAX_HOSTING)
         .collect()
 }

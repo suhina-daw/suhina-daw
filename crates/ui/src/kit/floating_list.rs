@@ -16,6 +16,8 @@ pub struct Row {
     pub text: String,
     pub tag: Option<String>,
     pub label: String,
+    /// Whether a right-click on the row opens the palette's row menu.
+    pub menu: bool,
 }
 
 /// What the list did this frame.
@@ -25,6 +27,10 @@ pub struct Shown {
     pub clicked: Option<usize>,
     /// Where the list is on screen, to tell a click outside it.
     pub rect: Rect,
+    /// Where an open row's right-click menu is on screen, if one is open.
+    pub menu_rect: Option<Rect>,
+    /// A row's right-click menu closed this frame.
+    pub menu_closed: bool,
 }
 
 /// How the list looks.
@@ -81,8 +87,11 @@ pub fn show(
     rows: &[Row],
     picked: Option<usize>,
     follow: bool,
+    mut row_menu: impl FnMut(&mut Ui, usize),
 ) -> Shown {
     let mut clicked = None;
+    let mut menu_rect = None;
+    let mut menu_closed = false;
     let shown = crate::kit::floating::area(ctx, id, crate::kit::floating::Kind::Popup)
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -135,12 +144,27 @@ pub fn show(
                             if response.clicked() {
                                 clicked = Some(place);
                             }
+                            if row.menu {
+                                let menu_key = id.with(("menu-open", place));
+                                let was_open = ui.ctx().data(|d| d.get_temp::<bool>(menu_key)).unwrap_or(false);
+                                let popup = egui::Popup::context_menu(&response)
+                                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                    .show(|ui| row_menu(ui, place));
+                                if let Some(popup) = &popup {
+                                    menu_rect = Some(popup.response.rect);
+                                }
+                                let open = popup.is_some();
+                                if was_open && !open {
+                                    menu_closed = true;
+                                }
+                                ui.ctx().data_mut(|d| d.insert_temp(menu_key, open));
+                            }
                         }
                     });
                 footer(ui);
             });
         });
-    Shown { clicked, rect: shown.response.rect }
+    Shown { clicked, rect: shown.response.rect, menu_rect, menu_closed }
 }
 
 #[cfg(test)]

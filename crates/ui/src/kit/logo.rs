@@ -57,8 +57,8 @@ mod tests {
     #[test]
     fn the_texture_is_the_brand_drawing_and_bad_sizes_are_refused() {
         let image = render(400, 117, Color32::from_rgb(10, 20, 30)).unwrap();
-        assert_eq!(image.size, [400, 117]);
-        let drawn: Vec<Color32> = image.pixels.iter().copied().filter(|p| p.a() == 255).collect();
+        assert_eq!(image.resolution(), [400, 117]);
+        let drawn: Vec<Color32> = image.pixels().iter().copied().filter(|p| p.a() == 255).collect();
         assert!(drawn.contains(&Color32::from_rgb(10, 20, 30)), "the name");
         assert!(drawn.contains(&Color32::from_rgb(255, 217, 125)), "the wave");
         assert!(render(0, 10, Color32::WHITE).is_none());

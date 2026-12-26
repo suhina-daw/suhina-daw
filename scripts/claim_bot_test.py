@@ -13,21 +13,23 @@ other open work a claim's `Touches:` line overlaps.
     python scripts/claim_bot_test.py
 
 Needs Node.js on the PATH, which the GitHub runner has. The two files it runs are written under
-`target/claim-bot-test/` and removed afterwards; nothing else is touched.
+`target/claim-bot-test-*/` and removed afterwards; nothing else is touched.
 """
 
 from __future__ import annotations
 
 import pathlib
-import shutil
 import subprocess
 import sys
+import tempfile
+
+from workflow_test_env import workflow_env
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "claim.yml"
 # Under `target/`, which the build already ignores: a system temporary directory is not writable
 # everywhere this runs.
-WORK = ROOT / "target" / "claim-bot-test"
+TARGET = ROOT / "target"
 
 # The harness: `claim-bot.js` is the workflow's script, wrapped and exported by this test.
 HARNESS = r'''// Runs the claim bot's script against mocked API clients. Written by scripts/claim_bot_test.py.
@@ -858,7 +860,7 @@ def job_script(text: str) -> str:
 
 def node(*args: str, cwd: pathlib.Path) -> int:
     try:
-        done = subprocess.run(["node", *args], cwd=cwd, capture_output=True, text=True)
+        done = subprocess.run(["node", *args], cwd=cwd, env=workflow_env(), capture_output=True, text=True)
     except FileNotFoundError:
         print("node is not on the PATH; the bot's script runs on Node.js")
         return 1
@@ -871,19 +873,17 @@ def node(*args: str, cwd: pathlib.Path) -> int:
 
 def main() -> int:
     script = job_script(WORKFLOW.read_text(encoding="utf-8"))
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
-    try:
-        (WORK / "claim-bot.js").write_text(
+    TARGET.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=TARGET, prefix="claim-bot-test-") as folder:
+        work = pathlib.Path(folder)
+        (work / "claim-bot.js").write_text(
             f"async function main() {{\n{script}\n}}\nmodule.exports = main;\n", encoding="utf-8"
         )
-        (WORK / "claim-bot.test.js").write_text(HARNESS, encoding="utf-8")
-        if node("--check", "claim-bot.js", cwd=WORK) != 0:
+        (work / "claim-bot.test.js").write_text(HARNESS, encoding="utf-8")
+        if node("--check", "claim-bot.js", cwd=work) != 0:
             print("the workflow's script does not parse")
             return 1
-        return node("claim-bot.test.js", cwd=WORK)
-    finally:
-        shutil.rmtree(WORK, ignore_errors=True)
+        return node("claim-bot.test.js", cwd=work)
 
 
 if __name__ == "__main__":

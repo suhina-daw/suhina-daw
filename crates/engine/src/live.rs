@@ -42,7 +42,7 @@ pub const MAX_ARMED: usize = 64;
 /// with nothing sounding is reused.
 pub const MAX_SOURCES: usize = 16;
 /// A live note's end: it sounds until its key is released.
-const UNTIL_RELEASED: u64 = u64::MAX - 1;
+pub(crate) const UNTIL_RELEASED: u64 = u64::MAX - 1;
 /// Stamped notes waiting for their frame in a later block: more than a hand plays within the
 /// delay. Past that, a note plays at once.
 const MAX_WAITING: usize = 256;
@@ -441,6 +441,15 @@ impl Live {
         if at.is_finite() && at > position as f64 { at.round() as u64 } else { position }
     }
 
+    /// When renderer frame `position` is rendered, on the live clock (microseconds, as
+    /// [`live_now`]), by the render thread's steady cadence; `None` before the render thread has
+    /// said where it is (an offline render).
+    pub(crate) fn time_at(&self, position: u64) -> Option<f64> {
+        let cadence = self.cadence?;
+        let frames = position as f64 - cadence.position as f64;
+        Some(cadence.time + frames * 1e6 / self.sample_rate)
+    }
+
     fn armed(&self) -> &[(TrackId, LiveFilter)] {
         self.armed.get(..self.armed_count).unwrap_or_default()
     }
@@ -558,6 +567,12 @@ impl Live {
         let keys = self.keys.get_mut(slot)?;
         *keys = Keys { source, ..Keys::EMPTY };
         Some(slot)
+    }
+
+    /// Forgets every identified occurrence: a stop or an all-notes-off ended them, and the same
+    /// occurrence id may start again.
+    pub(crate) fn forget_instances(&mut self) {
+        self.instances.fill(None);
     }
 
     /// Takes what the controllers sent since the last block, for a block starting at renderer

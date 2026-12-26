@@ -93,6 +93,7 @@ impl<const N: usize> ModalBank<N> {
             mode.cosine = cosine * mode.radius;
             mode.sine = sine * mode.radius;
         }
+        self.active = self.modes.iter().any(|m| m.real.abs() + m.imaginary.abs() >= 1e-12);
     }
 
     /// Advance one sample. Silent banks return immediately; tiny tails are cleared before
@@ -165,6 +166,12 @@ mod tests {
     fn modes_above_the_anti_alias_margin_are_not_folded_down() {
         let mut bank = ModalBank::<1>::default();
         bank.strike(8000.0, &[Mode { frequency_hz: 3600.0, decay_seconds: 1.0, amplitude: 1.0 }]);
+        assert!(!bank.is_active());
+        assert_eq!(bank.next_sample(), 0.0);
+        // Transposing a ringing mode past the margin stops it and clears the active flag at once.
+        bank.strike(8000.0, &[Mode { frequency_hz: 440.0, decay_seconds: 1.0, amplitude: 1.0 }]);
+        assert!(bank.is_active());
+        bank.transpose(8000.0, 96.0);
         assert!(!bank.is_active());
         assert_eq!(bank.next_sample(), 0.0);
     }

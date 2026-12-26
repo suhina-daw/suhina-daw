@@ -125,42 +125,55 @@ use suhina_theme_render::{Subject, scenes};
 /// a theme or color change by 2 (486 and 465; 501 and 480 on Windows). On Windows, where the
 /// application bar leaves the main area its own height, its row also stays in sight under the
 /// expanded FM synth: 1 node and 1 identity more there (761 and 740), none on the other systems.
+///
+/// The mixer's I/O button (MIDI output, the strips' I/O section) raised the Launcher by 1 node and
+/// 1 identity, and the styles worked out after a theme or color change by the same: the button at
+/// the right end of Main's strip top, a styled `button` (487 and 466; 502 and 481 on Windows,
+/// where it adds the same and was not measured). On Windows, where the main area keeps more of
+/// the view in sight under the expanded FM synth (as with the + Scene row above), the button
+/// raises that scene by 1 node and 1 identity too, and the styles worked out after a theme or
+/// color change by 1 (762 and 741, measured on the Windows CI runner), none on the other systems.
+///
+/// The control bar's **Scale** field (#1867) raised every scene by 2 nodes and 2 identities, and
+/// the styles worked out after a theme or color change by the same: the new module and its field
+/// each read once a frame (489 and 468; 504 and 483 on Windows, where the same was added but was
+/// not measured).
 #[cfg(not(windows))]
 const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 486,
-            identities: 465,
+            nodes: 489,
+            identities: 468,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 465,
+            theme_change_fresh: 468,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 466,
+            color_change_fresh: 469,
         },
     ),
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 747,
-            identities: 726,
+            nodes: 749,
+            identities: 728,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 726,
+            theme_change_fresh: 728,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 727,
+            color_change_fresh: 729,
         },
     ),
 ];
@@ -172,37 +185,37 @@ const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 501,
-            identities: 480,
+            nodes: 504,
+            identities: 483,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 480,
+            theme_change_fresh: 483,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 481,
+            color_change_fresh: 484,
         },
     ),
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 761,
-            identities: 740,
+            nodes: 764,
+            identities: 743,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 740,
+            theme_change_fresh: 743,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 741,
+            color_change_fresh: 744,
         },
     ),
 ];

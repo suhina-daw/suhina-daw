@@ -4,6 +4,62 @@
 use super::*;
 
 #[test]
+fn a_hung_plug_in_is_given_up_on_only_after_the_grace() {
+    let start = Instant::now();
+    let mut since = None;
+    assert!(still_in_grace(&mut since, 7, start), "the first hung look starts the grace");
+    assert_eq!(since, Some((start, 7)));
+    assert!(still_in_grace(&mut since, 7, start + HUNG_GRACE - Duration::from_millis(1)));
+    assert!(!still_in_grace(&mut since, 7, start + HUNG_GRACE), "hung for the whole grace");
+    // Running again clears it (the health check sets None), and a new hang starts afresh.
+    since = None;
+    assert!(still_in_grace(&mut since, 7, start + HUNG_GRACE * 2));
+}
+
+/// A host that answers between two looks at its health and stalls again before the second is
+/// hung at both, but was not hung all the while: its count of answers tells, and the second hang
+/// gets a whole grace of its own.
+#[test]
+fn a_plug_in_that_answered_between_two_hung_looks_gets_a_new_grace() {
+    let start = Instant::now();
+    let mut since = None;
+    assert!(still_in_grace(&mut since, 7, start));
+    let look = start + HUNG_GRACE - Duration::from_millis(100);
+    assert!(still_in_grace(&mut since, 9, look), "it answered two blocks since the first look");
+    assert_eq!(since, Some((look, 9)), "the grace starts again from this look");
+    assert!(still_in_grace(&mut since, 9, start + HUNG_GRACE), "the first hang's grace no longer counts");
+    assert!(!still_in_grace(&mut since, 9, look + HUNG_GRACE), "the second hang lasted a whole grace");
+}
+
+/// A restart puts the plug-in in a fresh host process: a hang of the old one, and the grace it
+/// was being given, are not the new one's, nor is an audio half still waiting for the engine.
+#[test]
+fn a_restart_leaves_the_old_process_s_hang_behind() {
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.hung_since = Some((Instant::now(), 7));
+    instance.unsent = Some(Box::new(Half(Arc::new(std::sync::atomic::AtomicBool::new(false)))));
+    instance.restarted(2);
+    assert_eq!(instance.generation, 2);
+    assert_eq!(instance.status, PluginStatus::Loading);
+    assert!(instance.hung_since.is_none(), "the new process gets a grace of its own");
+    assert!(instance.unsent.is_none());
+}
+
+#[test]
+fn forgetting_a_faust_spec_leaves_other_instances_alone() {
+    let mut rack = Rack::default();
+    let mut old = Instance::new(PluginStatus::Loading, None, 1);
+    old.spec = "faust:/old.dsp".into();
+    let mut other = Instance::new(PluginStatus::Loading, None, 1);
+    other.spec = "faust:/other.dsp".into();
+    rack.instances.insert(1, old);
+    rack.instances.insert(2, other);
+    rack.forget_spec("faust:/old.dsp");
+    assert!(!rack.instances.contains_key(&1), "the collected source's instance is let go");
+    assert!(rack.instances.contains_key(&2), "another source keeps running");
+}
+
+#[test]
 fn an_editor_s_title_is_its_track_and_the_plug_in_unless_the_track_says_it() {
     assert_eq!(editor_title("2 Serum 2", "Serum 2"), "2 Serum 2");
     assert_eq!(editor_title("2 Bass", "Serum 2"), "2 Bass – Serum 2");
@@ -71,6 +127,28 @@ fn a_backup_keeps_the_last_completed_state_while_a_worker_has_the_control_half()
     instance.last_state = Some(state.clone());
     rack.instances.insert(1, instance);
     assert_eq!(rack.known_states().get(&1), Some(&state));
+}
+
+/// An ARA render reads its editor's edit on the rack's own thread: while the control half is out
+/// for other work, the window thread is told to ask again rather than wait for the host, whose
+/// embedded editor may be waiting for the window thread.
+#[test]
+fn reading_an_ara_editor_whose_control_is_out_never_waits() {
+    let mut rack = Rack::default();
+    rack.instances.insert(1, Instance::new(PluginStatus::Running, None, 0));
+    assert!(matches!(rack.read_capture(1), Ok(None)), "asked again on a later frame");
+}
+
+#[test]
+fn reading_an_ara_editor_that_does_not_run_says_why() {
+    let mut rack = Rack::default();
+    assert!(rack.read_capture(7).is_err(), "no such plug-in");
+    rack.instances.insert(1, Instance::new(PluginStatus::Loading, None, 0));
+    let Err(e) = rack.read_capture(1) else { panic!("a starting plug-in has no edit to give") };
+    assert!(e.message.contains("still starting"), "{}", e.message);
+    rack.instances.insert(2, Instance::new(PluginStatus::Crashed("gone".into()), None, 0));
+    let Err(e) = rack.read_capture(2) else { panic!("a crashed plug-in has no edit to give") };
+    assert!(e.message.contains("crashed"), "{}", e.message);
 }
 
 #[test]
@@ -145,6 +223,146 @@ fn progress_counts_each_state() {
     assert_eq!(rack.progress().missing, 0);
     assert!(rack.progress().failed.is_empty());
     assert_eq!(rack.progress().total, 3);
+}
+
+/// A stand-in for a started plug-in's audio half that says when it is let go.
+struct Half(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Half {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl suhina_engine::PluginProcessor for Half {
+    fn process(&mut self, _: &mut [f32], _: &[(usize, suhina_device_api::NoteEvent)], _: Duration) -> bool {
+        true
+    }
+}
+
+/// A rack whose plug-in device 1 runs with its audio half still waiting for the engine's queue
+/// (#1831), and whether that half was let go.
+fn waiting_half() -> (Rack, Arc<std::sync::atomic::AtomicBool>) {
+    let let_go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.unsent = Some(Box::new(Half(Arc::clone(&let_go))));
+    let mut rack = Rack::default();
+    rack.instances.insert(1, instance);
+    (rack, let_go)
+}
+
+/// A player whose renderer renders nothing, kept beside it so the queues between them stay open.
+fn idle_player() -> (Player, suhina_engine::Renderer) {
+    let mut renderer =
+        suhina_engine::Renderer::stopped(&Project::default(), &AudioPool::new(), 44_100, crate::devices()).unwrap();
+    (Player::new(renderer.controller(), None), renderer)
+}
+
+fn was_let_go(half: &std::sync::atomic::AtomicBool) -> bool {
+    half.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn a_waiting_audio_half_goes_to_the_engine_when_its_queue_has_room() {
+    let (mut rack, let_go) = waiting_half();
+    let (mut player, _renderer) = idle_player();
+    rack.send_waiting(&mut player);
+    assert!(rack.instances[&1].unsent.is_none(), "the engine's queue took it");
+    assert!(!was_let_go(&let_go));
+    assert_eq!(rack.instances[&1].status, PluginStatus::Running);
+}
+
+#[test]
+fn a_waiting_audio_half_is_let_go_when_its_plug_in_no_longer_plays() {
+    // Its track rests (a frozen track plays its file): the processor goes, so the plug-in can stop.
+    let (mut rack, let_go) = waiting_half();
+    let (mut player, _renderer) = idle_player();
+    rack.instances.get_mut(&1).unwrap().leaving = true;
+    rack.send_waiting(&mut player);
+    assert!(rack.instances[&1].unsent.is_none() && was_let_go(&let_go));
+
+    // It crashed while it waited: a restart brings a new one.
+    let (mut rack, let_go) = waiting_half();
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Crashed("it stopped answering".into());
+    rack.send_waiting(&mut player);
+    assert!(rack.instances[&1].unsent.is_none() && was_let_go(&let_go));
+}
+
+/// A retained renderer's processors are set to a new sample rate; one still waiting here is
+/// not among them, so its plug-in starts again at the new rate rather than playing at the old.
+#[test]
+fn a_waiting_audio_half_does_not_outlive_a_change_of_sample_rate() {
+    let (mut rack, let_go) = waiting_half();
+    rack.instances.insert(2, Instance::new(PluginStatus::Running, None, 0));
+    rack.retain_at_rate(rack.sample_rate);
+    assert!(rack.instances.contains_key(&1), "the same rate keeps it");
+    rack.retain_at_rate(rack.sample_rate + 4_000);
+    assert!(!rack.instances.contains_key(&1) && was_let_go(&let_go));
+    assert!(rack.instances.contains_key(&2), "one already in the engine stays");
+    // Its control half is lent out here (a state read, an editor): it is stopped when it comes
+    // back, and the start at the new rate waits for the state that stop reads.
+    assert!(rack.rebinding.contains(&1), "its next start waits for its last state");
+    let state = SavedState::from(vec![4, 2]);
+    rack.returned_sender
+        .send(Returned { key: 1, generation: 0, control: None, done: Done::Stopped(Some(state.clone())) })
+        .unwrap();
+    rack.take_returned(&mut Vec::new());
+    assert!(!rack.rebinding.contains(&1), "its state is back: it may start again");
+    assert_eq!(rack.kept.get(&1), Some(&state), "and starts with that state");
+}
+
+/// An instance taken out to start again with its last state (a change of sample rate, a
+/// clip host loaded again with new clips) waits for that state also while its control half is
+/// lent out, and its open editor opens again with it.
+#[test]
+fn a_plug_in_restarted_with_its_state_waits_for_a_lent_control_half() {
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.editor_open = true;
+    rack.instances.insert(1, instance);
+    rack.restart_with_state(1);
+    assert!(!rack.instances.contains_key(&1));
+    assert!(rack.rebinding.contains(&1), "no start before the lent control half's state is back");
+    assert!(rack.reopen_after_rebind.contains(&1), "its editor opens again");
+    rack.restart_with_state(1);
+    assert!(rack.rebinding.contains(&1), "taking out one already out changes nothing");
+    // One that failed to start has no control half anywhere: no state comes for it to wait for.
+    rack.instances.insert(2, Instance::new(PluginStatus::Failed("no host".into()), None, 0));
+    rack.restart_with_state(2);
+    assert!(!rack.instances.contains_key(&2) && !rack.rebinding.contains(&2));
+}
+
+/// Replacing the catalog environment marks the ARA plug-in menu cache stale; the same
+/// environment does not.
+#[test]
+fn replacing_the_catalog_environment_advances_the_ara_plugins_revision() {
+    let mut rack = Rack::default();
+    let start = rack.ara_plugins_revision();
+    let env = std::sync::Arc::new(PluginEnv::new(Catalog::new(), PathBuf::from("host")));
+    rack.set_env(env.clone());
+    let after = rack.ara_plugins_revision();
+    assert_ne!(after, start);
+    rack.set_env(env);
+    assert_eq!(rack.ara_plugins_revision(), after);
+}
+
+/// A save during a restart reads the last state the removed instance had; the stop worker's
+/// newer answer replaces it when it comes.
+#[test]
+fn restarting_keeps_the_last_read_state_until_the_stop_answers() {
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    let before = SavedState::from(vec![1, 2]);
+    instance.last_state = Some(before.clone());
+    rack.instances.insert(1, instance);
+    rack.restart_with_state(1);
+    assert_eq!(rack.known_states().get(&1), Some(&before));
+    let after = SavedState::from(vec![3, 4]);
+    rack.returned_sender
+        .send(Returned { key: 1, generation: 0, control: None, done: Done::Stopped(Some(after.clone())) })
+        .unwrap();
+    rack.take_returned(&mut Vec::new());
+    assert_eq!(rack.kept.get(&1), Some(&after), "the stop's newer state wins");
 }
 
 #[test]
@@ -360,11 +578,11 @@ fn parameter_values_and_notes_merge_in_frame_order() {
 #[test]
 fn notes_become_the_hosts_events() {
     let mut out = Vec::with_capacity(8);
-    push_event(&mut out, 3, DeviceEvent::On { key: 60, velocity: 2.0 });
-    push_event(&mut out, 4, DeviceEvent::Off { key: 200, velocity: 0.5 });
-    push_event(&mut out, 5, DeviceEvent::PitchBend(-3.0));
-    push_event(&mut out, 6, DeviceEvent::Pressure(0.5));
-    push_event(&mut out, 7, DeviceEvent::AllNotesOff);
+    push_event(&mut out, 3, DeviceEvent::On { key: 60, velocity: 2.0 }, 0);
+    push_event(&mut out, 4, DeviceEvent::Off { key: 200, velocity: 0.5 }, 0);
+    push_event(&mut out, 5, DeviceEvent::PitchBend(-3.0), 0);
+    push_event(&mut out, 6, DeviceEvent::Pressure(0.5), 0);
+    push_event(&mut out, 7, DeviceEvent::AllNotesOff, 0);
     assert_eq!(
         out,
         [
@@ -377,8 +595,30 @@ fn notes_become_the_hosts_events() {
     );
     // Never more than the room made for them.
     let mut full = Vec::with_capacity(1);
-    push_event(&mut full, 0, DeviceEvent::AllNotesOff);
+    push_event(&mut full, 0, DeviceEvent::AllNotesOff, 0);
     assert_eq!(full.len(), 1);
+}
+
+#[test]
+fn notes_keep_their_channel_for_the_host() {
+    let mut out = Vec::with_capacity(8);
+    push_event(&mut out, 1, DeviceEvent::On { key: 60, velocity: 0.5 }, 2);
+    push_event(&mut out, 2, DeviceEvent::Controller { number: 1, value: 1.0 }, 2);
+    push_event(&mut out, 3, DeviceEvent::Off { key: 60, velocity: 0.5 }, 20);
+    assert_eq!(
+        out,
+        [
+            Event { frame: 1, note: -1, kind: EventKind::NoteOn { channel: 2, key: 60, velocity: 0.5 } },
+            Event { frame: 2, note: -1, kind: EventKind::Controller { channel: 2, number: 1, value: 1.0 } },
+            // A channel past 16 is the last one.
+            Event { frame: 3, note: -1, kind: EventKind::NoteOff { channel: 15, key: 60, velocity: 0.5 } },
+        ]
+    );
+    // A channel event gives the channel of the one event right after it at its frame.
+    let on = DeviceEvent::On { key: 60, velocity: 0.5 };
+    let events = [(0, DeviceEvent::Channel(3)), (0, on), (1, on), (2, DeviceEvent::Channel(5)), (3, on)];
+    let channels: Vec<_> = with_channels(&events).map(|(frame, _, channel)| (frame, channel)).collect();
+    assert_eq!(channels, [(0, 3), (1, 0), (3, 0)]);
 }
 
 #[test]
@@ -413,4 +653,299 @@ fn block_counts_keep_the_longest_and_the_average_processing_time() {
     assert_eq!(counts.average_process_us(), 8_250);
     // The round trip is kept apart.
     assert_eq!(counts.longest_us(), 0);
+}
+
+/// The trace's memory breakdown counts every state copy the rack holds, controller states too.
+#[test]
+fn state_bytes_counts_the_states_kept() {
+    let mut rack = Rack::default();
+    assert_eq!(rack.state_bytes(), (0, 0));
+    rack.kept.insert(1, SavedState { data: vec![0; 300], controller: None });
+    rack.kept.insert(2, SavedState { data: vec![0; 50], controller: Some(vec![0; 20]) });
+    assert_eq!(rack.state_bytes(), (2, 370));
+}
+
+/// The trace's list of loaded plug-ins names a device's plug-in, how it was found and its
+/// status; a device the rack has no instance for is not in it.
+#[test]
+fn a_device_s_plug_in_is_described_for_the_trace() {
+    let mut rack = Rack::default();
+    assert_eq!(rack.loaded(7), None);
+    let found = Some(("Sampler 8".to_string(), "A vendor".to_string(), "newer-version"));
+    let mut instance = Instance::new(PluginStatus::Loading, found, 1);
+    instance.spec = "vst3:/plug-ins/Sampler 8.vst3#id".into();
+    rack.instances.insert(7, instance);
+    rack.instances.insert(8, Instance::new(PluginStatus::Missing, None, 2));
+    let loaded = rack.loaded(7).unwrap();
+    assert_eq!((loaded.name.as_str(), loaded.found, loaded.status), ("Sampler 8", "newer-version", "loading"));
+    assert_eq!(loaded.spec, "vst3:/plug-ins/Sampler 8.vst3#id");
+    assert_eq!(loaded.process, None, "it has no control half, so no process, while it starts");
+    let missing = rack.loaded(8).unwrap();
+    assert_eq!((missing.name.as_str(), missing.found, missing.status), ("", "", "missing"));
+}
+
+/// The imported lanes a plug-in standing in has not listed are held back until a listing has
+/// them, compared again with each listing; a notice follows each change while it runs, and is
+/// not given again for the same (#1810).
+#[test]
+fn imported_lanes_wait_until_a_listing_has_their_parameters() {
+    let param = |id: u32, name: &str| suhina_plugins::ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        value: 0.0,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let lanes = ["0", "1"].map(suhina_model::AutomationLane::new);
+    let mark = Some(lanes[0].fingerprint());
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Running, Some(("Effect".into(), String::new(), "vst3")), 0);
+    instance.imported = vec![(0, "Gain".into(), mark), (1, "Mix".into(), None)];
+    rack.instances.insert(1, instance);
+    // Listed nothing yet: every imported lane waits, and the notice names them once.
+    let mut notices = Vec::new();
+    let held = rack.held_map(|_| &lanes, &mut notices);
+    assert_eq!(&held[&1][..], [(0, mark), (1, None)]);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("Gain, Mix"), "{notices:?}");
+    let mut again = Vec::new();
+    assert_eq!(rack.held_map(|_| &lanes, &mut again), held);
+    assert!(again.is_empty(), "the same lanes are not named again: {again:?}");
+    // A later listing has Gain under its id, not Mix: Gain's lane plays.
+    let listed = vec![param(0, "Gain"), param(1, "Width")];
+    rack.instances.get_mut(&1).unwrap().list_done(Some(listed), Instant::now());
+    let mut notices = Vec::new();
+    let held = rack.held_map(|_| &lanes, &mut notices);
+    assert_eq!(&held[&1][..], [(1, None)]);
+    assert!(notices.len() == 1 && notices[0].contains("Mix") && !notices[0].contains("Gain"), "{notices:?}");
+    // One that has both: nothing waits, and nothing is said.
+    rack.instances.get_mut(&1).unwrap().list_done(Some(vec![param(0, "Gain"), param(1, "Mix")]), Instant::now());
+    let mut notices = Vec::new();
+    assert!(rack.held_map(|_| &lanes, &mut notices).is_empty());
+    assert!(notices.is_empty(), "{notices:?}");
+    // A list a command asked for ([`Rack::params`]) is recorded the same way: its lanes wait until
+    // it has arrived, then play (#1810).
+    rack.instances.get_mut(&1).unwrap().restarted(1);
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Running;
+    let mut notices = Vec::new();
+    assert_eq!(&rack.held_map(|_| &lanes, &mut notices)[&1][..], [(0, mark), (1, None)]);
+    rack.instances.get_mut(&1).unwrap().keep_list(vec![param(0, "Gain"), param(1, "Mix")], Instant::now());
+    let mut notices = Vec::new();
+    assert!(rack.held_map(|_| &lanes, &mut notices).is_empty(), "the command's list released them");
+    assert!(notices.is_empty(), "{notices:?}");
+}
+
+/// A new engine gets the held lanes and the stepped parameters the rack already told the one
+/// before, and a graph the engine had no room for is sent again with the next sync (#1810).
+#[test]
+fn a_new_player_is_told_what_the_one_before_it_knew() {
+    let mut project = Project::default();
+    let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    let mut instance = Instance::new(PluginStatus::Failed("test".into()), None, 0);
+    instance.imported = vec![(0, "Gain".into(), None)];
+    instance.steps = Some(Arc::from(vec![2u32]));
+    rack.instances.insert(key, instance);
+    for _ in 0..2 {
+        let (mut player, _renderer) = idle_player();
+        rack.sync(&project, &AudioPool::new(), Some(&mut player));
+        assert_eq!(&player.plugin_held()[&key][..], [(0, None)]);
+        assert_eq!(&player.plugin_steps()[&key][..], [2]);
+    }
+    // Its renderer takes nothing, so its queue of graphs fills up.
+    let (mut player, mut renderer) = idle_player();
+    while player.update(&project).is_ok() {}
+    let notices = rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(rack.graph_due && notices.is_empty(), "{notices:?}");
+    renderer.process(&mut [0.0; 128]);
+    rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(!rack.graph_due, "sent once there is room");
+}
+
+/// A failed graph update (not the engine merely being busy) keeps a waiting audio half here
+/// until a graph for the project is built, not sends it into the stale graph on the next sync.
+#[test]
+fn a_failed_graph_update_keeps_a_waiting_audio_half_until_a_graph_is_built() {
+    let mut project = Project::default();
+    let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    let let_go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.steps = Some(Arc::from(vec![2u32]));
+    instance.unsent = Some(Box::new(Half(Arc::clone(&let_go))));
+    rack.instances.insert(key, instance);
+    let (mut player, _renderer) = idle_player();
+    let mut broken = project.clone();
+    broken.transport.tempo_bpm = 0.0;
+    let notices = rack.sync(&broken, &AudioPool::new(), Some(&mut player));
+    assert!(notices.iter().any(|notice| notice.contains("plug-ins:")), "{notices:?}");
+    assert!(rack.graph_stale);
+    assert!(rack.instances[&key].unsent.is_some(), "it waits for a graph that can be built");
+    let notices = rack.sync(&broken, &AudioPool::new(), Some(&mut player));
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(rack.instances[&key].unsent.is_some(), "another sync alone does not release it");
+    rack.graph_updated();
+    rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(rack.instances[&key].unsent.is_none(), "a current graph lets it through");
+    assert!(!was_let_go(&let_go));
+}
+
+/// Changing the output sample rate while suspended rebuilds the parked graph from the carried
+/// maps; imported marks renewed by a suspended edit are refreshed into the player before it
+/// resumes, so the held lane stays held at the new rate (#1810).
+#[test]
+fn a_suspended_edit_resumed_at_another_rate_carries_its_renewed_held_mark() {
+    use suhina_model::{AutomationLane, AutomationPoint, Channel, ChannelId, DeviceKind, Extension};
+
+    let old_lane = AutomationLane {
+        param: "0".into(),
+        points: vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(4.0, 0.0)].into(),
+        enabled: true,
+    };
+    let old_mark = old_lane.fingerprint();
+    let mut new_lane = old_lane.clone();
+    new_lane.points[1].beat = 8.0;
+    let new_mark = new_lane.fingerprint();
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1 });
+    device.automation = vec![new_lane];
+    device.extensions.0.push(Extension {
+        format: "als".into(),
+        key: "ParameterIds".into(),
+        data: format!("0\tVolume\t{new_mark:016x}\n").into_bytes(),
+    });
+    let mut project = Project::default();
+    let mut channel = Channel::new(ChannelId(1), "C");
+    channel.devices.push(device);
+    project.channels.push(channel);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.imported = vec![(0, "Volume".into(), Some(old_mark))];
+    instance.imported_from = Some(format!("0\tVolume\t{old_mark:016x}\n").into_bytes());
+    session.plugins.instances.insert(key, instance);
+    let mut suspended =
+        Player::prepare(session.project(), &AudioPool::new(), &suhina_engine::DeviceAssets::default(), 44_100).unwrap();
+    let mut old_held = suhina_engine::PluginHeld::new();
+    old_held.insert(key, Arc::from(vec![(0u32, Some(old_mark))]));
+    suspended.set_plugin_held(old_held);
+    session.sync.suspended = Some(suspended);
+
+    struct Keep(Option<Box<suhina_engine::Renderer>>);
+    impl crate::OutputHandle for Keep {
+        fn exchange_renderer(
+            &mut self,
+            _next: Box<suhina_engine::Renderer>,
+        ) -> Result<Box<suhina_engine::Renderer>, String> {
+            self.0.take().ok_or_else(|| "already replaced".into())
+        }
+        fn close(self: Box<Self>) -> Option<(u32, Plugins)> {
+            None
+        }
+    }
+    let mut idle_renderer =
+        suhina_engine::Renderer::stopped(&Project::default(), &AudioPool::new(), 48_000, crate::devices()).unwrap();
+    let controller = idle_renderer.controller();
+    let retired =
+        suhina_engine::Renderer::stopped(&Project::default(), &AudioPool::new(), 44_100, crate::devices()).unwrap();
+    let mut idle = Player::new(controller, Some(Box::new(Keep(Some(Box::new(retired))))));
+    session.resume_output(&mut idle, 0.0).unwrap();
+    let held = session.player().unwrap().plugin_held();
+    assert_eq!(&held[&key][..], [(0, Some(new_mark))]);
+}
+
+/// A project saved by an import without a limit on a plug-in's lanes, whose parameters have no
+/// marks: up to the limit each lane is checked by itself, past it they all wait (#1810).
+#[test]
+fn more_imported_lanes_than_are_checked_all_wait() {
+    let most = suhina_plugins::protocol::MAX_PARAMS as u32;
+    let reopened = |count: u32| {
+        let mut device = Device::new("Effect", suhina_model::DeviceKind::Vst2 { id: 1 });
+        let lane = |id: u32| {
+            let mut lane = suhina_model::AutomationLane::new(id.to_string());
+            lane.points = vec![suhina_model::AutomationPoint::new(0.0, 0.25)].into();
+            lane
+        };
+        device.automation = (0..count).map(lane).collect();
+        let data = (0..count).map(|id| format!("{id}\tP{id}\n")).collect::<String>().into_bytes();
+        device.extensions.0.push(suhina_model::Extension { format: "als".into(), key: "ParameterIds".into(), data });
+        let mut project = Project::default();
+        let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+        channel.devices.push(device);
+        project.channels.push(channel);
+        let saved = suhina_project_file::to_json(&project);
+        suhina_project_file::from_json(&saved).unwrap().channels.remove(0).devices.remove(0)
+    };
+    let stand_in = suhina_plugins::scan::PluginInfo {
+        path: PathBuf::from("/Effect.vst3"),
+        id: "effect".into(),
+        name: "Effect".into(),
+        vendor: String::new(),
+        version: String::new(),
+        features: vec![],
+        replaces: vec![],
+        ara: false,
+    };
+    let param = |id: u32, name: &str| suhina_plugins::ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        value: 0.0,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    // The stand-in lists every parameter that is read, by its name.
+    let listed: Vec<_> = (0..most).map(|id| param(id, &format!("P{id}"))).collect();
+    let waiting = |device: &Device| {
+        let imported = catalog::imported_parameters(device, &stand_in);
+        assert!(imported.len() <= most as usize + 1, "the bound on reading stays");
+        let unmatched = unmatched_parameters(&imported, Some(&listed));
+        let held = suhina_engine::HeldBack::new(&held_lanes(&unmatched));
+        let count = device.automation.iter().filter(|lane| held.contains(lane)).count();
+        (count, unmatched_notice("Effect", &unmatched, &device.automation))
+    };
+    assert_eq!(waiting(&reopened(most)), (0, None));
+    let over = reopened(most + 1);
+    assert_eq!(over.automation.len(), most as usize + 1);
+    let (count, notice) = waiting(&over);
+    assert_eq!(count, over.automation.len(), "the one not read waits, and so do the others");
+    assert!(notice.is_some_and(|n| n.contains("none of its automation is played")));
+}
+
+#[test]
+fn clip_host_only_takes_over_playback_while_running() {
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Loading, None, 0);
+    instance.ara_layout =
+        Some(crate::ara::Layout::of(&Project::default(), &AudioPool::new(), suhina_model::TrackId(1), 0));
+    rack.instances.insert(1, instance);
+    assert!(!rack.slot_info().contains_key(&1));
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Running;
+    assert!(rack.slot_info().contains_key(&1));
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Crashed("exited".into());
+    assert!(!rack.slot_info().contains_key(&1));
 }

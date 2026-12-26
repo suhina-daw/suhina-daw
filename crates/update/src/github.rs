@@ -31,6 +31,30 @@ pub fn platform() -> Option<&'static str> {
     }
 }
 
+/// The nightly's file this build updates from: the platform's package, or the AppImage when
+/// Suhina runs from one (`docs/releasing.md` › Packages and › Installers). The installers have
+/// names of their own, which never begin like a package's: an older build picked its package by
+/// that beginning alone.
+pub fn nightly_file(platform: &str, source: Source) -> String {
+    match source {
+        Source::AppImage => "Suhina-nightly-x86_64.AppImage".to_string(),
+        Source::Setup => format!("suhina-nightly-{platform}-setup.exe"),
+        Source::Package if platform.starts_with("windows") => format!("suhina-nightly-{platform}.zip"),
+        Source::Package => format!("suhina-nightly-{platform}.tar.gz"),
+    }
+}
+
+/// Which of the nightly's files updates this Suhina.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The platform's package, unpacked over the running programs.
+    Package,
+    /// The AppImage, moved over the one Suhina runs from.
+    AppImage,
+    /// The Windows setup, for an install in a folder the user may not write to (`setup`).
+    Setup,
+}
+
 /// One build that can be downloaded.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Build {
@@ -61,20 +85,32 @@ fn sha256_of(digest: Option<&str>) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// The nightly release's package for `platform`, from the release's JSON.
-pub fn nightly(json: &[u8], platform: &str) -> Result<Build, String> {
+/// What the nightly release has for the running Suhina.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Nightly {
+    /// The file that updates it.
+    Build(Build),
+    /// The nightly of this version came out without that file: a nightly does not wait for macOS
+    /// (`docs/releasing.md` › A nightly without macOS).
+    NoPackage { version: String },
+}
+
+/// The nightly release's file named `file` ([`nightly_file`]), from the release's JSON.
+pub fn nightly(json: &[u8], file: &str) -> Result<Nightly, String> {
     let release: Value = serde_json::from_slice(json).map_err(|e| format!("GitHub's answer is not JSON: {e}"))?;
     // The workflow titles it "Suhina nightly <version>".
     let name = release["name"].as_str().unwrap_or_default();
     let version = name.rsplit(' ').next().filter(|v| !v.is_empty()).ok_or("the nightly release has no version")?;
-    let wanted = format!("suhina-nightly-{platform}.");
-    let asset = release["assets"]
+    let Some(asset) = release["assets"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|a| a["name"].as_str().is_some_and(|n| n.starts_with(&wanted) && !n.ends_with(".sha256")))
-        .ok_or_else(|| format!("the nightly has no package for {platform}"))?;
-    Ok(Build {
+        // By its exact name: scripts/updater_source.py checks that this line stays.
+        .find(|a| a["name"].as_str() == Some(file))
+    else {
+        return Ok(Nightly::NoPackage { version: version.to_string() });
+    };
+    Ok(Nightly::Build(Build {
         version: version.to_string(),
         url: asset["browser_download_url"].as_str().ok_or("the package has no download link")?.to_string(),
         size: asset["size"].as_u64().unwrap_or(0),
@@ -84,7 +120,7 @@ pub fn nightly(json: &[u8], platform: &str) -> Result<Build, String> {
         commit: release["target_commitish"].as_str().unwrap_or_default().to_string(),
         created: asset["updated_at"].as_str().unwrap_or_default().to_string(),
         page: NIGHTLY_PAGE.to_string(),
-    })
+    }))
 }
 
 /// The pull request and run a marker names, from its artifact's name

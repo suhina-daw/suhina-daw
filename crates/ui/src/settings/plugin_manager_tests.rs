@@ -42,6 +42,8 @@ fn plugin(name: &str, vendor: &str, kind: &str, format: &str, enabled: bool) -> 
         owned: false,
         hosting: "binary".into(),
         ara: false,
+        ara_disabled: false,
+        presets: Vec::new(),
     }
 }
 
@@ -53,7 +55,7 @@ fn view() -> PluginsView {
             plugin("Keys", "Alpha", "instrument", "clap", true),
         ],
         failed: vec![("/vst3/Broken.vst3".into(), "the plug-in has no factory".into())],
-        incompatible: vec![("/vst/Old.dll".into(), "built for x86_64 only; Suhina runs on arm64".into())],
+        incompatible: vec![("/vst/Old.dll".into(), "built for x86_64 only; Suhina runs on arm64".into(), None)],
         ..PluginsView::default()
     }
 }
@@ -174,13 +176,37 @@ fn files_of_the_same_name_in_two_folders_get_a_scan_again_each() {
 }
 
 #[test]
+fn an_incompatible_audio_units_bundle_can_be_revealed() {
+    assert_eq!(
+        reveal_path("au:aumu/old1/Old1", Some("/Library/Audio/Plug-Ins/Components/Old.component")),
+        Some("/Library/Audio/Plug-Ins/Components/Old.component".into())
+    );
+    assert_eq!(reveal_path("au:aumu/old1/Old1", None), None, "a registered component with no bundle has no folder");
+    assert_eq!(
+        reveal_path("/Library/Audio/Plug-Ins/VST3/Old.vst3", None),
+        Some("/Library/Audio/Plug-Ins/VST3/Old.vst3".into())
+    );
+    let mut plugins = view();
+    plugins.incompatible = vec![(
+        "au:aumu/old1/Old1".into(),
+        "built for x86_64 only; Suhina runs on arm64".into(),
+        Some("/Library/Audio/Plug-Ins/Components/Old.component".into()),
+    )];
+    let line = lines(&plugins, &ManagerState::default())
+        .into_iter()
+        .find(|line| line.file == "au:aumu/old1/Old1")
+        .unwrap_or_else(|| panic!("the incompatible Audio Unit is listed"));
+    assert_eq!(line.reveal.as_deref(), Some("/Library/Audio/Plug-Ins/Components/Old.component"));
+}
+
+#[test]
 fn each_of_two_same_named_files_is_scanned_again_by_its_own_button() {
     use egui_kittest::{Harness, kittest::Queryable};
     let one = "/one/d3dcompiler_47.dll".to_string();
     let two = "/two/d3dcompiler_47.dll".to_string();
     let plugins = PluginsView {
         failed: vec![(one.clone(), "could not load".into())],
-        incompatible: vec![(two.clone(), "built for x86 only".into())],
+        incompatible: vec![(two.clone(), "built for x86 only".into(), None)],
         ..PluginsView::default()
     };
     // Wide enough for the table to show every column up to Scan again without scrolling.
@@ -205,6 +231,43 @@ fn each_of_two_same_named_files_is_scanned_again_by_its_own_button() {
     harness.get_by_label(&scan_again_label(&two)).click();
     harness.run();
     assert_eq!(harness.state().1, Some(PluginRequest::ScanFiles(vec![two])), "the second row's own file");
+}
+
+#[test]
+fn a_preset_type_two_plug_ins_open_has_a_choice_and_the_first_is_the_default() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let (vst3, vst2) =
+        (plugin("Lead", "Maker", "instrument", "vst3", true), plugin("Lead", "Maker", "instrument", "vst2", true));
+    let row = PresetRow {
+        key: "vst2:4C656164".into(),
+        files: ".fxp and .fxb".into(),
+        plugin: vst3.spec.clone(),
+        choices: vec![vst3.spec.clone(), vst2.spec.clone()],
+    };
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(400.0, 300.0)).build_ui_state(
+        |ui, state: &mut (PluginsView, PresetRow, Option<Option<String>>)| {
+            crate::kit::theme::install(ui.ctx());
+            let rect = Rect::from_min_size(ui.max_rect().min, Vec2::new(260.0, 24.0));
+            if let Some(picked) = preset_choice(ui, rect, &state.0, &state.1, ".fxp and .fxb presets open in") {
+                state.2 = Some(picked);
+            }
+        },
+        (PluginsView { found: vec![vst3, vst2.clone()], ..PluginsView::default() }, row, None),
+    );
+    harness.run();
+    harness.get_by_label(".fxp and .fxb presets open in: Lead (VST3)").click();
+    harness.run();
+    harness.get_by_label("Lead (VST2)").click();
+    harness.run();
+    assert_eq!(harness.state().2, Some(Some(vst2.spec.clone())));
+    // The first is what the type opens in without a choice, so picking it takes the choice away.
+    harness.state_mut().1.plugin = vst2.spec;
+    harness.run();
+    harness.get_by_label(".fxp and .fxb presets open in: Lead (VST2)").click();
+    harness.run();
+    harness.get_by_label("Lead (VST3)").click();
+    harness.run();
+    assert_eq!(harness.state().2, Some(None));
 }
 
 #[test]
@@ -358,4 +421,46 @@ fn the_process_choice_ticks_what_every_picked_plug_in_has() {
     // A file row, no plug-in: no choice.
     assert!(hosting_choices(&["file:/vst3/Broken.vst3".into()], &plugins).0.is_empty());
     assert_eq!(hosting_label("instance"), "A process of its own for each");
+}
+
+#[test]
+fn the_audio_unit_format_filter_keeps_only_audio_units() {
+    let mut plugins = view();
+    plugins.found.push(plugin("Lowpass", "Apple", "effect", "au", true));
+    let mut state = ManagerState { sort: (1, false), ..ManagerState::default() };
+    state.formats = vec!["au".into()];
+    assert_eq!(names(&plugins, &state), ["Lowpass"]);
+    state.formats.push("clap".into());
+    assert_eq!(names(&plugins, &state), ["Keys", "Lowpass"]);
+}
+
+#[test]
+fn an_audio_units_registered_component_is_not_read_as_a_vst2_file() {
+    assert_eq!(file_format("au:aufx/lpas/appl"), "au");
+    assert_eq!(file_format("au3:aufx/tsu3/Suhn"), "au");
+}
+
+#[test]
+fn ara_filter_keeps_disabled_editors_available_to_switch_back_on() {
+    let mut plugins = view();
+    let mut editor = plugin("Tune", "Pitch", "effect", "vst3", true);
+    editor.ara = true;
+    plugins.found.push(editor.clone());
+    let state = ManagerState { formats: vec!["ara".into()], ..ManagerState::default() };
+    assert_eq!(names(&plugins, &state), ["Tune"]);
+    editor.ara = false;
+    editor.ara_disabled = true;
+    *plugins.found.last_mut().unwrap() = editor;
+    assert_eq!(names(&plugins, &state), ["Tune"]);
+}
+
+#[test]
+fn scan_progress_only_shows_a_fraction_for_known_work() {
+    let progress = suhina_plugins::scan::ScanProgress::default();
+    assert_eq!(scan_label(&progress.snapshot()).1, None);
+    progress.begin(0);
+    assert_eq!(scan_label(&progress.snapshot()).1, None);
+    progress.begin(4);
+    progress.finished(std::path::Path::new("delay.clap"), true);
+    assert_eq!(scan_label(&progress.snapshot()), ("Scanning  1 / 4 files".into(), Some(0.25)));
 }

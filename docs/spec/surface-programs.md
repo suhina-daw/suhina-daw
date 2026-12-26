@@ -3,7 +3,7 @@ description: The surface-program protocol - how Suhina talks to a surface progra
 read_when: surface program, surface-program protocol, Lua runner, lua-runner, mlua, Lua 5.4, sandbox, script error, error boundary, send-back, subscribe, port message, system exclusive, control surface script
 type: spec
 status: current
-last_verified: 2026-12-01
+last_verified: 2026-12-16
 covers:
   - crates/plugins/src/surface.rs
   - crates/lua-runner/**
@@ -85,7 +85,7 @@ Runner → Suhina:
 | `ready` | — | The script loaded and registered its handlers; Suhina may start delivering `port_message`s. |
 | `send` | `port`, `bytes` | Raw bytes (hex) to write on one of the program's output ports. Never answered: Suhina queues it and drains the queue; the script never waits on a send-back. Send-backs leave in the order the script made them, ahead of any later message from the runner. |
 | `quit_reset` | `messages` | The program's own quit reset: raw bytes (hex) written on its claimed outputs, in order, when the app quits. At most 4096 messages and 64 KiB, bounded like a send-back burst. A program that does not send one gets a device-safe reset instead. |
-| `command` | `token`, `id`, `params`, `gesture` | Run the command `id` with the parameters object, the same command the window, CLI and MCP dispatch, undo included. `gesture`, when present, groups the stream into one undo step (ADR 0019 › Amendment: one gesture), ended by the command `history.endGesture` like any caller's. While the runner's wait queue already holds a storm, the runner answers `command`s at once as accepted and does not wait: their real answers arrive to no one, and the session coalesces the storm to its newest value per look, so a fader's drag drains in a look or two instead of one round trip each. The coalescing is a stream's own: only commands whose calls replace each other — the ones that take the `gesture` parameter — on the same target (the parameters but the gesture and the values they set) collapse to their newest; an adjust adds to the step, and a drag on another track is another stream, so nothing a caller meant is dropped. |
+| `command` | `token`, `id`, `params`, `gesture` | Run the command `id` with the parameters object, the same command the window, CLI and MCP dispatch, undo included. `gesture`, when present, groups the stream into one undo step (ADR 0019 › Amendment: one gesture), ended by the command `history.endGesture` like any caller's. While the runner's wait queue already holds a storm, a `command` that names a `gesture` is part of a coalescing drag stream: the runner answers it at once as accepted and does not wait, its real answer arrives to no one, and the session coalesces the storm to its newest value per look, so a fader's drag drains in a look or two instead of one round trip each. A `command` without a `gesture` is a standalone action and always waits for the engine's real answer, so its refusal is never lost. The coalescing is a stream's own: only commands whose calls replace each other — the ones that take the `gesture` parameter — on the same target (the parameters but the gesture and the values they set) collapse to their newest; an adjust adds to the step, and a drag on another track is another stream, so nothing a caller meant is dropped. |
 | `read` | `token`, `id`, `params` | Run a reading command and answer its value. A command that is not a read — an edit, a history move, transport — is refused with its reason: the edits go through `command`, and a subscription cannot make one happen on every look. |
 | `subscribe` | `token`, `id`, `params` | Watch a reading command's result: the first `state` answers with the value now, then one comes each time the result changes from the last one sent. A command that is not a read is refused the same way. An active-project change — a tab switch or opening another project — forgets the last values, so every subscription pushes the new project's value, even one identical to the old project's. |
 | `unsubscribe` | `token` | Stop watching; never answered. |
@@ -247,7 +247,9 @@ Each part lands with tests, by what it is:
 - end to end: the runner binary as a child process over a real socket — handshake, `ready`, a
   port message in and its send-back out, a command and its answer, a subscription's first
   `state`, the ports handler's first call and its next one when the ports change, the error
-  boundary, `quit`.
+  boundary, `quit`. The shipped scripts' own runs in `crates/lua-runner/tests/programs.rs`
+  cover the APC40 MkII's strip commands and the Launchkey 61 MK4's DAW mode, transport and
+  reset.
 
 No test depends on timing (AGENTS.md rule 7): the harness reads answers by blocking on the
 socket, and nothing waits a wall-clock while. The supervisor's end-to-end tests start their

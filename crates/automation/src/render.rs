@@ -9,7 +9,7 @@ use suhina_engine::{RenderInputs, RenderOptions, render_offline_from};
 use serde_json::{Value, json};
 use suhina_engine::model::{Arrangement, ArrangementLane, Clip, ClipId, Project};
 use suhina_engine::{AudioPool, Plugins, Renderer, render_offline_with_cue};
-use suhina_session::{CommandKind, OfflinePlugins, Player, PluginEnv, Session, commands, start_offline};
+use suhina_session::{CommandKind, FrozenFiles, OfflinePlugins, Player, PluginEnv, Session, commands, start_offline};
 
 use crate::workspace::Workspace;
 
@@ -52,7 +52,9 @@ fn offline_plugins(
 
 /// Renders the project's arrangement, with the audio files in `audio` and its plug-ins found in
 /// `plugins` (none are run without it), to a 32-bit float stereo WAV file at `path`. Plug-ins
-/// run through the same engine as playback, each block waited for.
+/// run through the same engine as playback, each block waited for. Frozen tracks play the files
+/// `frozen` finds for them.
+#[allow(clippy::too_many_arguments)]
 pub fn render_wav(
     project: &Project,
     audio: &AudioPool,
@@ -60,13 +62,15 @@ pub fn render_wav(
     path: &Path,
     sample_rate: u32,
     plugins: Option<&PluginEnv>,
+    frozen: &FrozenFiles,
 ) -> Result<RenderSummary, String> {
-    render_wavs(project, audio, assets, path, None, sample_rate, plugins)
+    render_wavs(project, audio, assets, path, None, sample_rate, plugins, frozen)
 }
 
 /// Like [`render_wav`], and, with `cue`, the cue bus beside the main mix to a second WAV file
 /// of the same length: the tracks whose cue is on, after their own volume and pan, at unity
 /// cue volume. The main mix is the same either way.
+#[allow(clippy::too_many_arguments)]
 pub fn render_wavs(
     project: &Project,
     audio: &AudioPool,
@@ -75,28 +79,19 @@ pub fn render_wavs(
     cue: Option<&Path>,
     sample_rate: u32,
     plugins: Option<&PluginEnv>,
+    frozen: &FrozenFiles,
 ) -> Result<RenderSummary, String> {
-    let mut started = offline_plugins(project, audio, plugins, sample_rate);
-    let running = std::mem::take(&mut started.plugins);
+    // A render plays the implicit tones, as `Renderer::build` sets them.
+    let (frozen, mut started) = frozen.start(project, audio, plugins, sample_rate, true);
+    let inputs = RenderInputs::from_audio(audio, suhina_session::devices())
+        .with_assets(assets)
+        .with_plugins(std::mem::take(&mut started.plugins))
+        .with_frozen(frozen);
     let samples = match cue {
-        None => render_offline_from(
-            project,
-            RenderInputs::from_audio(audio, suhina_session::devices()).with_assets(assets).with_plugins(running),
-            sample_rate,
-            512,
-            None,
-        )
-        .map_err(|e| e.to_string())?,
+        None => render_offline_from(project, inputs, sample_rate, 512, None).map_err(|e| e.to_string())?,
         Some(cue_path) => {
-            let (main, cued) = render_offline_with_cue(
-                project,
-                RenderInputs::from_audio(audio, suhina_session::devices()).with_assets(assets).with_plugins(running),
-                sample_rate,
-                512,
-                1.0,
-                true,
-            )
-            .map_err(|e| e.to_string())?;
+            let (main, cued) =
+                render_offline_with_cue(project, inputs, sample_rate, 512, 1.0, true).map_err(|e| e.to_string())?;
             write_wav(cue_path, &cued, sample_rate)?;
             main
         }

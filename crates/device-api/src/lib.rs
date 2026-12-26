@@ -577,6 +577,12 @@ pub enum NoteEvent {
     /// whose scale differs from the last one sent, `None` for a clip without a scale. MIDI
     /// effects that follow the scale keep it and pass it on; everything else ignores it.
     Scale(Option<MusicalScale>),
+    /// The MIDI channel (0 to 15) of the one event right after it at the same frame, for an
+    /// instrument that plays a part per channel (a multitimbral plug-in): a track's notes sent
+    /// to another track on a channel carry it there. An event without one before it is on
+    /// channel 0 (MIDI channel 1). MIDI effects pass it on in front of the event it belongs to;
+    /// everything else ignores it.
+    Channel(u8),
 }
 
 /// The scale the notes a track plays are written in: a root and the pitch classes it holds.

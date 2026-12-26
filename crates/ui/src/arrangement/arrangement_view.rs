@@ -606,6 +606,44 @@ fn show_lanes(
     let lanes_area =
         Rect::from_min_max(Pos2::new(area.left(), marker_row.bottom() + 1.0), Pos2::new(area.right(), fixed_top - 1.0));
     let bar_beats = if timeline.bar_beats > 0.0 { timeline.bar_beats } else { 4.0 };
+    // What a surface's Transport zoom needs: the view's real width and the width that shows the
+    // project whole, neither of which the scroll and the last zoom can stand in for.
+    state.viewport_width = time.width();
+    let whole = (timeline.end + TAIL_BARS * bar_beats).max(1.0);
+    state.fit_beat_width = (time.width() / whole as f32).max(0.001);
+    state.return_tracks =
+        timeline.lanes.iter().filter(|lane| lane.kind == ColumnKind::Return).map(|lane| lane.track).collect();
+
+    let ruler_response = ui.interact(ruler, Id::unique("arrangement-ruler"), Sense::click_and_drag());
+    // Lock the axis once, before laying out the grid and clips. A sideways drag keeps
+    // selecting even if it crosses into the lanes.
+    if ruler_response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        && let Some(pointer) = ruler_response.interact_pointer_pos()
+    {
+        let delta = pointer - origin;
+        if delta.y.abs() > delta.x.abs() {
+            state.gesture.begin(Gesture::RulerZoom { origin, width: state.beat_width, scroll: state.scroll.x });
+        } else {
+            let grid = arrangement_grid(state.grid, state.beat_width, bar_beats);
+            let free = ui.input(|i| i.modifiers.alt);
+            let raw = f64::from((origin.x - time.left() + state.scroll.x) / state.beat_width);
+            state.gesture.begin(Gesture::RulerSelect { from: ruler_beat(raw, grid, free), kept: None });
+        }
+    }
+    // The drag owns horizontal navigation through its release frame. Vertical scrolling stays live.
+    let ruler_zoom = matches!(state.gesture.get(), Some(Gesture::RulerZoom { .. }));
+    if let Some(&Gesture::RulerZoom { origin, width, scroll }) = state.gesture.get() {
+        if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+            let factor = ((pointer.y - origin.y) * 0.012).exp();
+            (state.beat_width, state.scroll.x) =
+                zoom_at(width, scroll, origin.x - time.left(), factor, state.fit_beat_width);
+            state.zoom_reach = f64::from((state.scroll.x + time.width()) / state.beat_width);
+        }
+        if ui.input(|i| !i.pointer.primary_down()) {
+            state.gesture.end_if(|g| matches!(g, Gesture::RulerZoom { .. }));
+        }
+    }
 
     // Zoom around the pointer with Ctrl and the wheel, lane heights with Alt and the wheel; the
     // wheel alone scrolls, over a value field too. Ctrl and the wheel over a value field are the
@@ -617,7 +655,7 @@ fn show_lanes(
             || (sends.iter().any(|rect| rect.contains(pointer)) && ui.input(|i| i.modifiers.shift))
             || state.zoom_area.is_some_and(|rect| rect.contains(pointer));
         let zoom = ui.input(|i| i.zoom_delta());
-        if zoom != 1.0 && time.contains(pointer) && !over_field {
+        if !ruler_zoom && zoom != 1.0 && time.contains(pointer) && !over_field {
             // The width that shows the project whole, its last clip and the tail after it.
             let whole = (timeline.end + TAIL_BARS * bar_beats).max(1.0);
             let fits = time.width() / whole as f32;
@@ -647,7 +685,7 @@ fn show_lanes(
         } else {
             // Track controls have their own horizontal send navigation. Only the
             // timeline owns horizontal arrangement scrolling; vertical lanes stay linked.
-            if time.contains(pointer) {
+            if !ruler_zoom && time.contains(pointer) {
                 state.scroll.x -= wheel.x;
             }
             state.scroll.y -= wheel.y;
@@ -909,7 +947,6 @@ fn show_lanes(
             );
         }
     }
-    let ruler_response = ui.interact(ruler, Id::unique("arrangement-ruler"), Sense::click_and_drag());
     ruler_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ruler"));
     // The ruler is the deliberate seek: while playing, the jump waits for the next boundary of the
     // global launch quantisation, and shows where it goes until then (#657).
@@ -930,14 +967,6 @@ fn show_lanes(
             painter.vline(x, ruler.y_range(), egui::Stroke::new(2.0, color));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(125));
         }
-    }
-    // A drag along the ruler selects that time over every track (on the grid; Alt: free).
-    if ruler_response.drag_started_by(egui::PointerButton::Primary)
-        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-    {
-        let free = ui.input(|i| i.modifiers.alt);
-        let raw = f64::from((origin.x - time.left() + state.scroll.x) / state.beat_width);
-        state.gesture.begin(Gesture::RulerSelect { from: ruler_beat(raw, grid, free), kept: None });
     }
     if let Some(&Gesture::RulerSelect { from, .. }) = state.gesture.get()
         && let Some(pointer) = ui.ctx().pointer_latest_pos()
@@ -1930,14 +1959,20 @@ fn show_lanes(
         let main_lanes = state.automation.height(TrackId::MAIN, &timeline.automation);
         let y = fixed.bottom() - main_lanes - state.main_height;
         let header = Rect::from_x_y_ranges(headers, egui::Rangef::new(y, y + state.main_height));
-        // A click on Main's header selects it, so the detail area shows its devices (#687).
+        // A click on Main's header selects it, so the detail area shows its devices (#687); a
+        // double-click also opens a hidden detail area on them, as a track's header does (#1800).
         let selected = state.selected_tracks.first() == Some(&TrackId::MAIN);
-        if ui.interact(header.intersect(fixed), Id::unique("arrangement-main-header"), Sense::click()).clicked() {
+        let response = ui.interact(header.intersect(fixed), Id::unique("arrangement-main-header"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Select Main"));
+        if response.clicked() {
             state.selected_tracks = vec![TrackId::MAIN];
             state.focus = None;
             state.track_focus = false;
             // A selected clip would keep its track's devices in the detail area.
             state.clear_selected_clip();
+        }
+        if response.double_clicked() {
+            state.open_devices = Some(TrackId::MAIN);
         }
         // Main's header is `track-header[kind="main"]`.
         let main_header = crate::kit::element::TRACK_HEADER
@@ -2344,6 +2379,9 @@ fn show_lanes(
         if x >= time.left() && x <= time.right() {
             painter.vline(x, time.y_range(), stroke);
         }
+    }
+    if ruler_zoom && let Some(pos) = ui.ctx().pointer_latest_pos() {
+        crate::detail::piano_roll::draw_magnifier(ui, pos);
     }
     // With the toolbar on, the view says when it has the focus (the tool keys act on it): a ring
     // over its contents, all round.

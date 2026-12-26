@@ -491,8 +491,113 @@ fn detuned_chord_cut(way: Way) {
 /// One non-finite sample, in the input or the key, does not stop a band: it cuts the resonance
 /// again once the sample has passed.
 #[test]
+fn left_right_bands_apply_before_mid_side_bands() {
+    let mut block = SpectralDynamics::with(RATE, 1024, Way::LinearPhase);
+    let k = 10;
+    block.spectra[0][k] = Complex::new(2.0, 0.0);
+    block.spectra[1][k] = Complex::new(0.0, 0.0);
+    block.bands[0].settings = Settings { on: true, place: Place::Side, ..Settings::default() };
+    block.bands[0].factors[k] = 2.0;
+    block.bands[1].settings = Settings { on: true, place: Place::Left, ..Settings::default() };
+    block.bands[1].factors[k] = 0.5;
+    block.apply();
+    // Left gain first: (2, 0) -> (1, 0). Then Side gain 2: M = 0.5, S = 0.5 -> (1.5, -0.5).
+    assert!((block.spectra[0][k].re - 1.5).abs() < 1e-6, "{:?}", block.spectra[0][k]);
+    assert!((block.spectra[1][k].re + 0.5).abs() < 1e-6, "{:?}", block.spectra[1][k]);
+}
+
+#[test]
+fn turning_a_band_off_before_its_analysis_leaves_its_cut_clear() {
+    let mut block = SpectralDynamics::with(RATE, 1024, Way::LinearPhase);
+    let settings = Settings {
+        on: true,
+        frequency: 1_000.0,
+        q: 0.5,
+        range: -12.0,
+        threshold: -60.0,
+        soft: true,
+        attack: 0.0,
+        release: 0.0,
+        density: 0.9,
+        tilt: false,
+        ..Settings::default()
+    };
+    block.set(1, settings);
+    let hop = block.hop;
+    for n in 0..hop {
+        let x = tone(1_000.0, 0.5, n);
+        block.process([x, x], None);
+    }
+    block.set(1, Settings { on: false, ..settings });
+    let x = tone(1_000.0, 0.5, hop);
+    block.process([x, x], None);
+    assert!(block.live(1).iter().all(|g| *g == 0.0), "a switched-off band's pending analysis must not restore its cut");
+    assert!(block.bells(1).iter().all(|b| b.gain_db == 0.0));
+}
+
+#[test]
+fn a_cliff_holds_the_reference_twelve_db_below_the_louder_side() {
+    let cliff = 10f64.powf(-CLIFF_DB / 10.0);
+    for spread in [6.0, 12.0, 15.0, 24.0, 30.0, 36.0] {
+        let loud = 1.0f64;
+        let quiet = 10f64.powf(-spread / 10.0);
+        let got = reference_power(quiet, loud, cliff);
+        // The mean is used unless it would lie more than 12 dB below the louder side.
+        let want = 10f64.powf((-spread / 2.0).max(-CLIFF_DB) / 10.0);
+        assert!((10.0 * (got / want).log10()).abs() < 1e-9, "spread {spread}: {got} against {want}");
+    }
+}
+
+#[test]
+fn spectral_band_frequency_is_held_below_nyquist() {
+    let run = |frequency: f64| {
+        let mut block = SpectralDynamics::with(8_000.0, 1024, Way::LinearPhase);
+        block.set(
+            0,
+            Settings {
+                on: true,
+                shape: Shape::HighShelf,
+                frequency,
+                q: 0.71,
+                range: -12.0,
+                threshold: -60.0,
+                attack: 0.0,
+                release: 0.0,
+                density: 0.5,
+                tilt: false,
+                ..Settings::default()
+            },
+        );
+        for n in 0..4_096 {
+            let x = 0.5 * (std::f64::consts::TAU * 3_500.0 * n as f64 / 8_000.0).sin();
+            block.process([x, x], None);
+        }
+        block.bands[0].gains.clone()
+    };
+    let high = run(22_000.0);
+    let edge = run(0.49 * 8_000.0);
+    assert_eq!(high, edge, "frequencies above 0.49 of the rate are held at it");
+    assert!(edge.iter().any(|g| *g < -1.0), "the high shelf's spectral cut opens at the usable edge");
+}
+
+#[test]
+fn clearing_bells_moves_the_fitted_counter() {
+    let mut block = SpectralDynamics::with(RATE, FRAME, Way::LookAhead);
+    block.set(0, Settings { range: -12.0, ..mix_band(-60.0) });
+    run(&mut block, 48_000, mix);
+    assert!(block.bells(0).iter().any(|b| b.gain_db != 0.0));
+    let before = block.fitted(0);
+    block.set(0, Settings { on: false, ..mix_band(-60.0) });
+    assert!(block.bells(0).iter().all(|b| b.gain_db == 0.0));
+    assert_ne!(block.fitted(0), before, "clearing a band's bells must move its fitted counter");
+    let after_set = block.fitted(0);
+    block.reset();
+    assert_ne!(block.fitted(0), after_set, "reset must move the fitted counter when it clears bells");
+}
+
+#[test]
 fn a_non_finite_sample_leaves_the_band_cutting() {
-    for bad in [f64::NAN, f64::INFINITY] {
+    for bad in [f64::NAN, f64::INFINITY, f64::MAX] {
         let mut block = SpectralDynamics::new(RATE);
         block.set(
             0,

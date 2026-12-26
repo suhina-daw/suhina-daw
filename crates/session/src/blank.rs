@@ -47,6 +47,7 @@ pub fn blank_project_with(returns: bool) -> Project {
         project.tracks.push(Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: TrackId(id),
             name: name.into(),
             color: None,
@@ -54,6 +55,7 @@ pub fn blank_project_with(returns: bool) -> Project {
             channel: Some(ChannelId(id)),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });
@@ -66,6 +68,7 @@ pub fn blank_project_with(returns: bool) -> Project {
         project.tracks.push(Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: track,
             name: name.into(),
             color: None,
@@ -73,6 +76,7 @@ pub fn blank_project_with(returns: bool) -> Project {
             channel: Some(id),
             parent: None,
             midi_input: Default::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             extensions: Extensions::default(),
         });
@@ -112,7 +116,9 @@ pub(crate) fn columns_for_every_track(project: &mut Project) {
     let missing: Vec<TrackId> = project
         .tracks
         .iter()
-        .filter(|t| !t.channel.and_then(|c| project.channel(c)).is_some_and(|c| c.role == ChannelRole::Effect))
+        .filter(|t| {
+            !t.is_folder() && !t.channel.and_then(|c| project.channel(c)).is_some_and(|c| c.role == ChannelRole::Effect)
+        })
         .map(|t| t.id)
         .filter(|t| !project.launcher.columns.iter().any(|c| c.track == *t))
         .collect();

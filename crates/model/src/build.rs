@@ -28,6 +28,7 @@ impl Note {
             channel: 0,
             muted: false,
             velocity_range: 0,
+            expression: None,
         }
     }
 }
@@ -48,9 +49,11 @@ impl Track {
             channel: None,
             parent: None,
             midi_input: MidiInput::default(),
+            midi_output: Default::default(),
             audio_input: AudioInput::default(),
             folder: false,
             crossfade_assign: crate::CrossfadeAssign::default(),
+            frozen: false,
             extensions: Extensions::default(),
         }
     }
@@ -97,7 +100,7 @@ impl Clip {
             follow_action: FollowAction::default(),
             launch: LaunchSettings::default(),
             color: None,
-            ara: false,
+            ara: None,
             audio: ClipAudio::default(),
             swing: crate::ClipSwing::default(),
             extensions: Extensions::default(),
@@ -129,6 +132,8 @@ impl Device {
             enabled: true,
             state: None,
             params: Vec::new(),
+            hidden_params: Vec::new(),
+            knob_params: Vec::new(),
             automation: Vec::new(),
             clip_host: false,
             inputs: Vec::new(),

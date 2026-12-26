@@ -290,7 +290,14 @@ fn the_cue_button_cues_a_track_in_both_views_and_undoes() {
     // Not exclusive: several tracks can be cued at once.
     assert_eq!(cues(&harness), Some(vec![true, false, true, false]));
 
+    // The Arrangement's headers have the button once Settings shows it (hidden by default).
     harness.get_by_label("Arrangement view").click();
+    harness.run();
+    assert!(harness.query_by_label("Stop cueing Keys").is_none(), "no Cue button in the headers by default");
+    let mut settings = harness.state().settings().clone();
+    settings.view.track_buttons.cue = true;
+    let ctx = harness.ctx.clone();
+    harness.state_mut().set_settings(&ctx, settings);
     harness.run();
     harness.get_by_label("Stop cueing Keys").click();
     harness.run();

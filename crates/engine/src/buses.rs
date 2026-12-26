@@ -30,6 +30,7 @@ const MAX_HOPS: usize = 64;
 /// brought up to. With `source`, a source render: the node has a chain even without devices
 /// and every track that plays into it targets it, so the render can read the sum at the node.
 /// Allocates: call it off the audio thread.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     project: &Project,
     audio: &crate::AudioPool,
@@ -38,6 +39,7 @@ pub(crate) fn build(
     column_of: impl Fn(TrackId) -> u32,
     assets: (&crate::DeviceAssets, &dyn suhina_device_sdk::DeviceFactory),
     source: Option<TrackId>,
+    frozen: &std::collections::HashMap<TrackId, std::sync::Arc<crate::FrozenAudio>>,
 ) -> Result<(Vec<Chain>, u32), RenderError> {
     // Every track with devices has a chain, a silent one too (muted, or not soloed): its
     // devices keep running at a gain of zero, so a plug-in keeps its state and its process,
@@ -47,6 +49,10 @@ pub(crate) fn build(
         .tracks
         .iter()
         .filter_map(|track| {
+            // A frozen track's file plays in place of its devices.
+            if let Some(audio) = frozen.get(&track.id) {
+                return Some(Chain::frozen(track.id, column_of(track.id), sample_rate, std::sync::Arc::clone(audio)));
+            }
             Chain::build(project, audio, track.id, column_of(track.id), (0.0, 0.0), sample_rate, plugins, assets)
         })
         .collect();
@@ -148,6 +154,11 @@ pub(crate) fn build(
             .chain(planned.iter().filter(|p| p.source == c.track).map(|p| p.target))
             // A key's source before the chain that reads it.
             .chain(keys.iter().filter(|k| k.2 == c.track && k.0 != c.track).map(|k| k.0))
+            // A track's MIDI output before the track it plays.
+            .chain(c.midi_out.as_ref().and_then(|out| match out.to {
+                crate::midi_out::OutTarget::Track(to) if to != c.track => Some(to),
+                _ => None,
+            }))
             .collect()
     });
     let mut chains = chains;
@@ -235,6 +246,13 @@ pub(crate) fn build(
     let mut input = vec![0u32; chains.len()];
     for i in 0..chains.len() {
         let own = chains.get(i).map_or(0, |c| c.latency);
+        // A frozen track's file starts at the project's first frame, however late what plays
+        // into the track is: that is in the file.
+        if chains.get(i).is_some_and(|c| c.frozen.is_some())
+            && let Some(slot) = input.get_mut(i)
+        {
+            *slot = 0;
+        }
         let at = input.get(i).copied().unwrap_or(0).saturating_add(own);
         if at > max_latency {
             return Err(RenderError::LatencyLimit {
@@ -335,6 +353,19 @@ pub(crate) fn build(
         if let Some(chain) = chains.get_mut(i) {
             chain.key_reads.push(crate::chain::KeyRead::new(slot, j, tap, gain, delay));
             chain.mark_keyed(slot);
+        }
+    }
+    // Each MIDI output to a track: the chain that plays it takes its notes in the same block,
+    // once the sender is done, through its track input's channel filter (midi-output.md).
+    for j in 0..chains.len() {
+        let Some(crate::midi_out::OutTarget::Track(to)) = chains.get(j).and_then(|c| c.midi_out.as_ref()).map(|o| o.to)
+        else {
+            continue;
+        };
+        let filter = project.track(to).and_then(|t| t.midi_input.channel).and_then(|c| c.checked_sub(1));
+        let Some(i) = chains.iter().position(|c| c.track == to && c.instrument).filter(|&i| i != j) else { continue };
+        if let Some(chain) = chains.get_mut(j) {
+            chain.midi_readers.push((i, filter));
         }
     }
     // When each chain runs in a block, and with how much of the deadline (#1261).

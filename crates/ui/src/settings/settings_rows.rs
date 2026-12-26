@@ -15,7 +15,7 @@ use crate::settings::settings_view::{Entry, Page, block, row};
 use crate::settings::track_sizes::TrackSize;
 use crate::settings::view_settings::{AutomationColor, DetailLayout, FolderDrop, WaveformColor};
 use crate::settings::{
-    AtStart, DeviceLayout, EditorPlacement, Graphics, MixerControls, NoteSpelling, OnOpen, PianoKeyNames,
+    AtStart, DeviceLayout, EditorPlacement, FreezeSpace, Graphics, MixerControls, NoteSpelling, OnOpen, PianoKeyNames,
     PianoKeyStyle, PianoRollTop, PlayFrom, Side, StopReturn, ToolbarSize, WarpMode,
 };
 use suhina_update::Channel;
@@ -145,6 +145,32 @@ pub(crate) static ROWS: &[Entry] = &[
         &["backup_clean_up"],
         |cx, r| cx.on_off(r, |s| &mut s.backup_clean_up),
     ),
+    row(
+        Page::Projects,
+        "Frozen tracks",
+        "Space for frozen tracks",
+        "How much room the sound files of frozen tracks may take before the longest unused ones are deleted",
+        &["freeze_space"],
+        |cx, r| {
+            let options = [
+                ("2 GB", FreezeSpace::Gb2),
+                ("5 GB", FreezeSpace::Gb5),
+                ("10 GB", FreezeSpace::Gb10),
+                ("Custom", FreezeSpace::Custom),
+                ("No limit", FreezeSpace::NoLimit),
+            ];
+            cx.choose(r, &options, |s| &mut s.freeze_space);
+        },
+    ),
+    row(
+        Page::Projects,
+        "Frozen tracks",
+        "Custom space",
+        "The room for the sound files of frozen tracks when Space for frozen tracks is Custom",
+        &["freeze_space_custom"],
+        |cx, r| cx.freeze_space_custom(r),
+    )
+    .when(|s| s.freeze_space == FreezeSpace::Custom),
     block(
         Page::Audio,
         "Status",
@@ -219,6 +245,22 @@ pub(crate) static ROWS: &[Entry] = &[
         "Selecting a track gets it ready to record, so your MIDI keyboard plays its instrument",
         &["auto_arm"],
         |cx, r| cx.on_off(r, |s| &mut s.auto_arm),
+    ),
+    row(
+        Page::Midi,
+        "Drum pads",
+        "Pad controller follows bank",
+        "A supported 4 by 4 pad controller (notes 36 to 51) plays the drum pads in the visible bank while other MIDI notes keep their keys",
+        &["pad_controller_sync"],
+        |cx, r| cx.on_off(r, |s| &mut s.pad_controller_sync),
+    ),
+    row(
+        Page::Midi,
+        "Drum pads",
+        "Follow MIDI notes",
+        "Playing a live MIDI note selects its drum pad and reveals its bank, without retriggering the note",
+        &["pad_follow_midi"],
+        |cx, r| cx.on_off(r, |s| &mut s.pad_follow_midi),
     ),
     block(
         Page::Plugins,
@@ -572,6 +614,38 @@ pub(crate) static ROWS: &[Entry] = &[
         |cx, r| {
             cx.choose(r, &[("All tracks", false), ("The one under the pointer", true)], |s| &mut s.view.alt_wheel_one)
         },
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
+        "Show Solo button",
+        "Track headers in the Arrangement view have the S button that solos the track",
+        &["track_header_solo"],
+        |cx, r| cx.on_off(r, |s| &mut s.view.track_buttons.solo),
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
+        "Show Cue button",
+        "Track headers in the Arrangement view have the headphones button that sends the track to the cue output",
+        &["track_header_cue"],
+        |cx, r| cx.on_off(r, |s| &mut s.view.track_buttons.cue),
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
+        "Show Arm button",
+        "Track headers in the Arrangement view have the round button that arms the track for recording",
+        &["track_header_arm"],
+        |cx, r| cx.on_off(r, |s| &mut s.view.track_buttons.arm),
+    ),
+    row(
+        Page::Arrangement,
+        "Track header buttons",
+        "Show Monitor button",
+        "Track headers in the Arrangement view have the button that chooses when you hear the MIDI input",
+        &["track_header_monitor"],
+        |cx, r| cx.on_off(r, |s| &mut s.view.track_buttons.monitor),
     ),
     row(
         Page::Arrangement,
@@ -938,9 +1012,25 @@ pub(crate) static ROWS: &[Entry] = &[
         Page::ClipEditor,
         "Piano roll",
         "Default scale",
-        "The scale a clip's Scale switch turns on when the clip has none of its own",
+        "The scale a clip's Scale switch turns on when the clip has none of its own, not the project's default scale",
         &["default_scale_root", "default_scale_mode"],
         |cx, r| cx.default_scale(r),
+    ),
+    row(
+        Page::ClipEditor,
+        "MPE",
+        "Pitch bends drawn as",
+        "How a note whose pitch bends is drawn in the piano roll",
+        &["piano_bent_notes"],
+        |cx, r| cx.choose(r, &[("Bent notes", true), ("Lines", false)], |s| &mut s.bent_notes),
+    ),
+    row(
+        Page::ClipEditor,
+        "MPE",
+        "Bent note thickness",
+        "How much of a row's height a bent note is drawn with",
+        &["piano_bent_width"],
+        |cx, r| cx.choose(r, &crate::settings::BENT_WIDTHS, |s| &mut s.bent_width),
     ),
     row(
         Page::ClipEditor,
@@ -1078,6 +1168,14 @@ pub(crate) static ROWS: &[Entry] = &[
         "The pointer disappears while a knob, fader or value is dragged",
         &["drag_hides_pointer"],
         |cx, r| cx.on_off(r, |s| &mut s.drag_hides_pointer),
+    ),
+    row(
+        Page::Appearance,
+        "Window",
+        "View switch",
+        "Show Launcher and Arrangement as text or compact icons in the control bar",
+        &["view_switch"],
+        |cx, r| cx.choose(r, &[("Text", false), ("Icons", true)], |s| &mut s.view.view_icons),
     ),
     row(
         Page::Appearance,
@@ -1243,6 +1341,14 @@ pub(crate) static ROWS: &[Entry] = &[
         "An AI agent you start can change your open projects, and you can undo each change",
         &["agents"],
         |cx, r| cx.on_off(r, |s| &mut s.agents),
+    ),
+    row(
+        Page::Agents,
+        "Agents",
+        "Share audio over MCP",
+        "You’re responsible for the audio you share",
+        &["mcp_audio"],
+        |cx, r| cx.audio_sharing(r),
     ),
     row(
         Page::Agents,

@@ -36,6 +36,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - "rust-toolchain.toml"
+      - ".github/actions/rust/**"
       - ".github/workflows/test-build.yml"
   # The default branch builds nothing to try: `cache` compiles the same binaries to save the Rust
   # cache that pull requests restore (main until `next` is the default, then `next`; a push to main
@@ -52,6 +54,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".cargo/**"
+      - "rust-toolchain.toml"
+      - ".github/actions/rust/**"
       - ".github/workflows/test-build.yml"
   workflow_dispatch:
     inputs:
@@ -297,7 +301,7 @@ jobs:
       - name: Install ALSA headers (cpal)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
         with:
           targets: ${{ matrix.targets }}
       # Restores main's cache (the `cache` job) and saves none: a cache saved here only this pull
@@ -368,6 +372,10 @@ jobs:
           fi
           # Suhina.app on macOS, as release.yml makes it.
           if [ "$RUNNER_OS" = "macOS" ]; then scripts/macos_app.sh "dist/$PACKAGE" "$VERSION"; fi
+          # The Faust libraries the host imports (docs/spec/faust-devices.md).
+          if [ "$RUNNER_OS" != "macOS" ]; then
+            cp -R third_party/faust-libraries "dist/$PACKAGE/faust"
+          fi
           cp LICENSE NOTICE README.md ATTRIBUTION.md "dist/$PACKAGE/"
           cp devices/fm-synth/LICENSE-APACHE crates/stretch/LICENSE-signalsmith.txt "dist/$PACKAGE/"
           exe="dist/$PACKAGE/suhina-cli"
@@ -391,6 +399,12 @@ jobs:
           fi
           "$exe" plugin run test:vst3 - smoke.wav --seconds 0.1 --tail 0
           test -s smoke.wav
+          # The Faust libraries travel in the package (the app's Resources on macOS).
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            test -f "dist/$PACKAGE/Suhina.app/Contents/Resources/faust/stdfaust.lib"
+          else
+            test -f "dist/$PACKAGE/faust/stdfaust.lib"
+          fi
           # A workflow artifact is a zip, which drops the executable bit: on Linux and macOS the
           # package goes in as a .tar.gz that keeps it.
           if [ "$RUNNER_OS" != "Windows" ]; then
@@ -456,7 +470,7 @@ jobs:
       - name: Install ALSA headers (cpal)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
         with:
           targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

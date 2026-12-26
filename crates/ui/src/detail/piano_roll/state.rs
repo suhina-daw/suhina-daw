@@ -4,6 +4,7 @@
 //! The piano roll's state: its tool, zoom and scroll, the selection, the gesture under way, and what it was given.
 
 use super::*;
+use suhina_engine::model::ExpressionKind;
 
 /// The furthest the piano roll reaches, in beats: the engine's furthest start.
 pub(super) const BEAT_LIMIT: f32 = 120_000.0;
@@ -192,6 +193,13 @@ pub struct PianoRollState {
     pub key_height: f32,
     /// Indices of the selected notes.
     pub selected: BTreeSet<usize>,
+    /// MPE on: which of the notes' own curves the lane below shows and edits; the pitch curves
+    /// are drawn over the notes whichever it is (#930). `None` while off.
+    pub expression: Option<ExpressionKind>,
+    /// A curve point being dragged, and where it is now.
+    pub(crate) expression_drag: Option<super::expression::PointDrag>,
+    /// The MPE editor's lanes, point selection, menu and settings.
+    pub(crate) mpe: super::expression::MpeState,
     /// The selected notes as the last frame left them, each index with its note's id, so the
     /// selection follows its notes when another writer (an agent, a script, undo) adds, deletes or
     /// moves notes between frames (#1182); `None` when the last frame's own edit set the selection
@@ -354,6 +362,19 @@ pub struct PianoRollState {
     pub(super) menu_waiting: Option<(f64, MenuAt)>,
 }
 
+impl PianoRollState {
+    /// Which MPE lanes show below the notes: Slide, Pressure, Velocity and Release, in that
+    /// order (› MPE).
+    pub fn show_mpe_lanes(&mut self, lanes: [bool; 4]) {
+        self.mpe.lanes = lanes;
+    }
+
+    /// Which of its note's LFOs the picked kept LFO is, if one is picked.
+    pub fn mpe_kept(&self) -> Option<usize> {
+        self.mpe.kept.map(|(_, lfo)| lfo)
+    }
+}
+
 impl Default for PianoRollState {
     fn default() -> Self {
         Self {
@@ -363,6 +384,9 @@ impl Default for PianoRollState {
             zoom_reach: 0.0,
             key_height: DEFAULT_KEY_HEIGHT,
             selected: BTreeSet::new(),
+            expression: None,
+            expression_drag: None,
+            mpe: super::expression::MpeState::default(),
             selected_ids: None,
             span: None,
             live_span: None,
@@ -481,6 +505,24 @@ impl PianoRollState {
         self.selected = last.iter().filter_map(|(_, id)| at.get(id).copied()).collect();
     }
 
+    /// The clip address the selection belongs to, for a tab restore to reconcile it before keys
+    /// run.
+    pub(crate) fn shown_address(&self) -> Option<&Value> {
+        self.shown.as_ref()
+    }
+
+    /// Reconciles the selection against the notes of the clip shown after a tab restored it. An
+    /// index selection with no note ids is cleared: it cannot be checked against another writer's
+    /// edits, and the next frame would otherwise act on the wrong notes.
+    pub(crate) fn reconcile_selection(&mut self, notes: &Notes) {
+        if self.selected_ids.is_some() {
+            self.follow_selection(notes);
+        } else {
+            self.selected.clear();
+            self.clear_span();
+        }
+    }
+
     /// Records which notes the selection is on, each index with its note's id, for
     /// [`Self::follow_selection`] in the next frame; `by_index` when this frame's own edit chose the
     /// indices the notes will have after it.
@@ -562,7 +604,7 @@ impl PianoRollState {
             self.settle_selection(&clip.notes);
         }
         let acting = self.acting().clone();
-        let chosen: Vec<Note> = acting.iter().filter_map(|i| clip.notes.get(*i).copied()).collect();
+        let chosen: Vec<Note> = acting.iter().filter_map(|i| clip.notes.get(*i).cloned()).collect();
         let count = clip.notes.len();
         let mut params = clip.address.clone();
         if action == "selection.paste" {
@@ -598,7 +640,10 @@ impl PianoRollState {
         }
         match action {
             "pianoRoll.selectAll" => {
-                self.selected = (0..count).collect();
+                // While MPE is on with one note selected, its curve's points (› MPE).
+                if !super::expression::select_all_points(clip, self) {
+                    self.selected = (0..count).collect();
+                }
                 return None;
             }
             "pianoRoll.deselect" => {
@@ -674,6 +719,7 @@ impl PianoRollState {
                     notes: &clip.notes,
                     selected: &acting,
                     length: clip.length,
+                    bar_beats: clip.bar_beats,
                     nothing,
                 };
                 let mut params = tools.params();
@@ -926,7 +972,8 @@ impl PianoRollState {
         self.scroll.x = (start.max(0.0) as f32 * self.beat_width).max(0.0);
     }
 
-    /// Forgets the clip, so the next one shown is fitted to the view again.
+    /// Forgets the clip, so the next one shown is fitted to the view again. The window's tools
+    /// tab and quantise settings stay as they are.
     pub fn hide(&mut self) {
         self.shown = None;
         self.selected.clear();
@@ -934,7 +981,6 @@ impl PianoRollState {
         self.gesture = None;
         self.press_draw = false;
         self.focused = false;
-        self.set_quantize_open(false);
         self.selecting_new = false;
         self.stroke.clear();
         self.erasing.clear();
@@ -1028,6 +1074,7 @@ impl PianoRollState {
             channel: 0,
             muted: false,
             velocity_range: 0,
+            expression: None,
         })
     }
 }
@@ -1090,6 +1137,11 @@ pub struct Options {
     /// The workflow settings: what clicks, right-clicks and double-clicks do (› Workflow modes in
     /// `docs/spec/ui-clip-editor.md`).
     pub workflow: Workflow,
+    /// A note whose pitch bends is drawn bent along its curve (Settings › Clip editor › MPE ›
+    /// Pitch bends drawn as).
+    pub bent_notes: bool,
+    /// How much of a row's height a bent note's band takes, in percent (› Bent note thickness).
+    pub bent_width: u8,
 }
 
 /// What the piano roll needs from the window besides its own state, for one frame: the settings

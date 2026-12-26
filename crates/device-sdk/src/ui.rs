@@ -9,7 +9,7 @@ pub use author::ControlGroup;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io::Cursor, path::Path};
-pub use widgets::{FileRowPart, Widget};
+pub use widgets::{FileRowPart, NoiseMixSource, OscillatorMixSource, Widget};
 
 pub const MAX_ASSET_BYTES: usize = 512 * 1024;
 pub const MAX_ASSETS_BYTES: usize = 1024 * 1024;
@@ -737,10 +737,143 @@ impl DeviceUi {
                                                 p.min < 0. && p.max > 0.
                                             }
                                         } else {
-                                            p.min == 0. && p.max <= 60.
+                                            p.min >= 0. && p.max <= 60.
                                         }
                                 })
                             })
+                    }
+                    Widget::OscillatorScope { wave, shape } => {
+                        let wave_ok = parameters.iter().any(|p| {
+                            p.id == wave.as_str()
+                                && p.min == 0.
+                                && p.max >= 1.
+                                && p.max <= 6.
+                                && p.ui.options.len() == p.max as usize + 1
+                        });
+                        let shape_ok = shape.as_ref().is_none_or(|id| {
+                            parameters.iter().any(|p| p.id == id.as_str() && p.min == 0. && p.max == 1.)
+                        });
+                        c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && shape.as_deref() != Some(wave.as_str())
+                            && wave_ok
+                            && shape_ok
+                            && c.bounds[2] >= 40.
+                            && c.bounds[3] >= 24.
+                    }
+                    Widget::FilterScope { mode, cutoff, resonance } => {
+                        let find = |id: &str| parameters.iter().find(|p| p.id == id);
+                        // The built-in Subtractive has four 12 dB modes plus its 24 dB low-pass.
+                        let mode_ok = find(mode).is_some_and(|p| {
+                            p.min == 0. && (p.max == 3. || p.max == 4.) && p.ui.options.len() == p.max as usize + 1
+                        });
+                        let cutoff_ok = find(cutoff).is_some_and(|p| p.min > 0. && p.max > p.min);
+                        let resonance_ok =
+                            resonance.as_ref().is_none_or(|id| find(id).is_some_and(|p| p.min >= 0. && p.max > p.min));
+                        c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && mode != cutoff
+                            && mode_ok
+                            && cutoff_ok
+                            && resonance_ok
+                            && c.bounds[2] >= 40.
+                            && c.bounds[3] >= 24.
+                    }
+                    Widget::OscillatorMixScope { sources, noise } => {
+                        let find = |id: &str| parameters.iter().find(|p| p.id == id);
+                        let mut seen = HashSet::new();
+                        let mut unique = true;
+                        for source in sources {
+                            for id in [
+                                Some(&source.wave),
+                                source.shape.as_ref(),
+                                Some(&source.gain),
+                                source.enabled.as_ref(),
+                                source.octave.as_ref(),
+                                source.detune.as_ref(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            {
+                                unique &= seen.insert(id.as_str());
+                            }
+                        }
+                        if let Some(noise) = noise {
+                            for id in [Some(&noise.gain), noise.enabled.as_ref()].into_iter().flatten() {
+                                unique &= seen.insert(id.as_str());
+                            }
+                        }
+                        let wave_ok = |id: &str| {
+                            find(id).is_some_and(|p| {
+                                p.min == 0. && (1. ..=6.).contains(&p.max) && p.ui.options.len() == p.max as usize + 1
+                            })
+                        };
+                        let shape_ok =
+                            |id: Option<&str>| id.is_none_or(|id| find(id).is_some_and(|p| p.min == 0. && p.max == 1.));
+                        let gain_ok = |id: &str| find(id).is_some_and(|p| p.min < 0. && p.max > 0.);
+                        let toggle_ok = |id: &str| find(id).is_some_and(|p| p.min == 0. && p.max == 1.);
+                        let pitch_ok = |id: &str, limit: f64| {
+                            find(id).is_some_and(|p| p.min >= -limit && p.max <= limit && p.min < p.max)
+                        };
+                        let sources_ok = !sources.is_empty()
+                            && sources.len() <= 4
+                            && sources.iter().all(|source| {
+                                wave_ok(&source.wave)
+                                    && shape_ok(source.shape.as_deref())
+                                    && gain_ok(&source.gain)
+                                    && source.enabled.as_deref().is_none_or(toggle_ok)
+                                    && source.octave.as_deref().is_none_or(|id| pitch_ok(id, 6.))
+                                    && source.detune.as_deref().is_none_or(|id| pitch_ok(id, 24.))
+                            });
+                        let noise_ok = noise
+                            .as_ref()
+                            .is_none_or(|noise| gain_ok(&noise.gain) && noise.enabled.as_deref().is_none_or(toggle_ok));
+                        c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && unique
+                            && sources_ok
+                            && noise_ok
+                            && c.bounds[2] >= 40.
+                            && c.bounds[3] >= 24.
+                    }
+                    Widget::ModulationScope { shape, amount, enabled } => {
+                        let shape_ok = parameters.iter().any(|p| {
+                            p.id == shape.as_str()
+                                && p.min == 0.
+                                && (2..=8).contains(&(p.max as i64))
+                                && p.ui.options.len() == p.max as usize + 1
+                        });
+                        let range_ok = |id: &str| parameters.iter().any(|p| p.id == id && p.min == 0. && p.max == 1.);
+                        let amount_ok = amount.as_deref().is_none_or(range_ok);
+                        let enabled_ok = enabled.as_deref().is_none_or(range_ok);
+                        c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && amount.as_deref() != Some(shape.as_str())
+                            && enabled.as_deref() != Some(shape.as_str())
+                            && amount
+                                .as_deref()
+                                .zip(enabled.as_deref())
+                                .is_none_or(|(amount, enabled)| amount != enabled)
+                            && shape_ok
+                            && amount_ok
+                            && enabled_ok
+                            && c.bounds[2] >= 40.
+                            && c.bounds[3] >= 24.
+                    }
+                    Widget::CyclingScope { tilt, hold } => {
+                        let axis = |id: &str| parameters.iter().any(|p| p.id == id && p.min == 0. && p.max == 1.);
+                        c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && tilt != hold
+                            && axis(tilt)
+                            && axis(hold)
+                            && c.bounds[2] >= 40.
+                            && c.bounds[3] >= 24.
                     }
                     Widget::Button { .. } => {
                         matches!(
@@ -883,6 +1016,11 @@ impl DeviceUi {
                             | Widget::SampleWaveform
                             | Widget::SampleRecording
                             | Widget::Envelope { .. }
+                            | Widget::OscillatorScope { .. }
+                            | Widget::OscillatorMixScope { .. }
+                            | Widget::ModulationScope { .. }
+                            | Widget::CyclingScope { .. }
+                            | Widget::FilterScope { .. }
                             // The host's device-state controls read no parameter.
                             | Widget::DeviceSwitch
                             | Widget::DeviceFiles { .. }

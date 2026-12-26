@@ -23,7 +23,7 @@ use crate::{AudioPool, PluginProcessor, PluginSlotInfo, Plugins, Renderer, Sent,
 /// (60 % of 128 ms) long enough for plug-ins that take tens of milliseconds.
 const SR: u32 = 8000;
 const FRAMES: usize = 1024;
-const EFFECT: PluginSlotInfo = PluginSlotInfo { instrument: false, latency: 0 };
+const EFFECT: PluginSlotInfo = PluginSlotInfo { instrument: false, note_instances: false, latency: 0 };
 /// How long a slow stand-in takes to answer, and a quick one.
 const SLOW: Duration = Duration::from_millis(25);
 const QUICK: Duration = Duration::from_millis(1);

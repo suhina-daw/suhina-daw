@@ -220,6 +220,11 @@ impl Instrument {
             });
         self.serial = self.serial.saturating_add(1);
         if let Some(voice) = slot.and_then(|index| self.voices.get_mut(index)) {
+            if !voice.bank.is_active() && voice.stolen_fade.current() == 0.0 {
+                // A voice stopped by retuning may not have gone through `process`'s inactive
+                // path yet; its last output is silence to keep, not a tail to steal.
+                voice.last_output = 0.0;
+            }
             voice.stolen_tail = voice.last_output;
             voice.stolen_fade = Smoother::new(
                 if voice.last_output == 0.0 { 0.0 } else { 1.0 },
@@ -319,6 +324,7 @@ impl Device for Instrument {
             let mut modal = 0.0;
             for voice in &mut self.voices {
                 if !voice.bank.is_active() && voice.stolen_fade.current() == 0.0 {
+                    voice.last_output = 0.0;
                     continue;
                 }
                 let gate = voice.gate.next_value();

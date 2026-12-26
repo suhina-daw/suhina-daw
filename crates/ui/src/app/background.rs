@@ -289,7 +289,7 @@ impl Background {
         ui.painter().image(
             texture.id(),
             rect,
-            placement::cover_uv(texture.size_vec2(), rect.size()),
+            placement::cover_uv(texture.resolution_vec2(), rect.size()),
             egui::Color32::WHITE,
         );
     }
@@ -390,7 +390,7 @@ mod tests {
             })
             .textures_delta
             .clear();
-        assert_eq!(crate::kit::liquid::background_image(&ctx_a).unwrap().pixels.size, [8, 6]);
+        assert_eq!(crate::kit::liquid::background_image(&ctx_a).unwrap().pixels.resolution(), [8, 6]);
 
         let mut second = Background::default();
         let ctx_b = egui::Context::default();
@@ -408,6 +408,6 @@ mod tests {
             })
             .textures_delta
             .clear();
-        assert_eq!(crate::kit::liquid::background_image(&ctx_b).unwrap().pixels.size, [8, 6]);
+        assert_eq!(crate::kit::liquid::background_image(&ctx_b).unwrap().pixels.resolution(), [8, 6]);
     }
 }

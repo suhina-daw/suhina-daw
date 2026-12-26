@@ -69,6 +69,7 @@ fn project() -> Project {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     };
     Project {
         tracks: vec![Track {
@@ -96,6 +97,8 @@ fn project() -> Project {
                 enabled: true,
                 state: None,
                 params: Vec::new(),
+                hidden_params: Vec::new(),
+                knob_params: Vec::new(),
                 clip_host: false,
                 extensions: Extensions::default(),
                 automation: Vec::new(),
@@ -145,6 +148,7 @@ fn export_ratio(mut project: Project, plugins: Option<Arc<PluginEnv>>) -> (f32, 
         title: String::new(),
         // The track's notes play as its sine tones through the plug-in effect.
         implicit_tones: true,
+        frozen: Default::default(),
     };
     let path = std::env::temp_dir().join(format!("suhina-export-plugin-{}.wav", std::process::id()));
     let params = json!({ "path": path.display().to_string() });
@@ -564,7 +568,7 @@ fn a_rack_limited_to_one_device_starts_only_it_and_reads_its_state_now() {
     session.attach_player(Player::new(renderer.controller(), None));
     session.rack_mut().set_env(env());
     session.rack_mut().only(Some(keys[1]));
-    session.wait_for_plugins(PATIENT);
+    session.wait_for_plugins();
 
     let status = |session: &mut Session, device: usize| {
         session.execute("device.plugin", &json!({ "track": 1, "device": device })).unwrap()["status"].clone()
@@ -636,4 +640,284 @@ fn a_state_given_for_one_device_replaces_the_saved_one() {
     assert!((gain(None) - 0.25).abs() < 1e-4, "the saved state plays");
     let given = suhina_plugins::SavedState { data: 0.125f32.to_le_bytes().to_vec(), controller: None };
     assert!((gain(Some(given)) - 0.125).abs() < 1e-4, "the given state replaces it");
+}
+
+/// Removes the folder a test's frozen files are in.
+struct Settings(PathBuf);
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The peak of the two seconds of notes as the engine plays them now, once nothing of before
+/// sounds any more.
+fn played_peak(session: &mut Session, renderer: &mut Renderer) -> f32 {
+    let mut seconds = |session: &mut Session, command: &str, seconds: u32| {
+        session.execute(command, &json!({})).unwrap();
+        let mut out = vec![0.0f32; (SR * seconds * 2) as usize];
+        out.chunks_mut(512).for_each(|block| renderer.process(block));
+        out.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    seconds(session, "transport.stop", 1);
+    let peak = seconds(session, "transport.play", 2);
+    seconds(session, "transport.stop", 1);
+    peak
+}
+
+/// Freezing a track (`docs/spec/track-freeze.md`) with a running plug-in: the state its editor
+/// left is in the file, the plug-in goes once the file plays and comes back as it was, the file
+/// plays on until it has, and a project opened with its file in the cache starts no plug-in.
+#[test]
+fn a_frozen_tracks_plug_in_is_unloaded_and_comes_back_as_it_was() {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let folder = Settings(std::env::temp_dir().join(format!("suhina-freeze-{}-{nanos}", std::process::id())));
+    let mut opened = project();
+    assert_eq!(opened.assign_ids(), Ok(()));
+    let dry = render_offline(&opened, SR, 256, suhina_session::devices()).unwrap();
+    let dry = dry.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let start = |project: &Project| {
+        let mut renderer = Renderer::stopped(project, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
+        // Every block waits for the plug-in's answer, however slow the machine is.
+        renderer.set_offline(true);
+        let mut session = Session::new(project.clone());
+        session.set_implicit_tones(true);
+        session.attach_player(Player::new(renderer.controller(), None));
+        session.rack_mut().set_env(env());
+        (session, renderer)
+    };
+    let track = TrackId(1);
+    let device = json!({ "track": 1, "device": 0 });
+    let runs = |s: &mut Session| s.plugin_report(track, 0).is_some_and(|r| r.status.name() == "running");
+    let ready = |s: &mut Session| {
+        let notices = s.sync_freezes(&folder.0, SR);
+        assert!(notices.is_empty(), "{notices:?}");
+        s.freeze_state(track) == Some(suhina_session::FreezeState::Ready)
+    };
+
+    let (mut session, mut renderer) = start(&opened);
+    until(&mut session, &mut renderer, "starting", runs);
+    let editors =
+        cfg!(windows) || (cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()));
+    let expected = if editors { EDITOR_GAIN } else { DEFAULT_GAIN };
+    if editors {
+        session.execute("device.openEditor", &device).unwrap();
+        until(&mut session, &mut renderer, "the edit", |s| gain(&s.project_as_heard()) == Some(EDITOR_GAIN));
+        session.execute("device.closeEditor", &device).unwrap();
+    }
+    let is_expected = |peak: f32, when: &str| {
+        assert!((peak / dry - expected).abs() < 1e-3, "{when}: {} against {expected}", peak / dry);
+    };
+    is_expected(played_peak(&mut session, &mut renderer), "live");
+
+    let editor_open = |s: &mut Session| s.plugin_report(track, 0).is_some_and(|r| r.editor_open);
+    if editors {
+        session.execute("device.openEditor", &device).unwrap();
+        assert!(editor_open(&mut session));
+    }
+    session.execute("track.freeze", &json!({ "track": 1 })).unwrap();
+    // Its editor closes before the file is there, and does not open again.
+    session.sync_plugins();
+    assert!(!editor_open(&mut session));
+    assert!(session.execute("device.openEditor", &device).is_err());
+    until(&mut session, &mut renderer, "the file", ready);
+    until(&mut session, &mut renderer, "the plug-in going", |s| s.plugin_report(track, 0).is_none());
+    is_expected(played_peak(&mut session, &mut renderer), "frozen");
+    assert_eq!(gain(&session.project_as_heard()), Some(expected), "a save holds what the file was rendered with");
+
+    // Unfrozen, the file plays until the plug-in runs.
+    let frozen = session.project().clone();
+    session.execute("track.unfreeze", &json!({ "track": 1 })).unwrap();
+    assert!(!runs(&mut session));
+    is_expected(played_peak(&mut session, &mut renderer), "unfrozen, its plug-in not there yet");
+    until(&mut session, &mut renderer, "starting again", runs);
+    is_expected(played_peak(&mut session, &mut renderer), "unfrozen");
+
+    // Frozen again, and every step undone: the project's own state is the one it was opened
+    // with, and the plug-in's is what its editor made it.
+    session.execute("track.freeze", &json!({ "track": 1 })).unwrap();
+    until(&mut session, &mut renderer, "the file again", ready);
+    until(&mut session, &mut renderer, "the plug-in going again", |s| s.plugin_report(track, 0).is_none());
+    for _ in 0..3 {
+        session.execute("edit.undo", &json!({})).unwrap();
+    }
+    assert!(!session.project().tracks[0].frozen);
+    assert_eq!(gain(session.project()), None);
+    until(&mut session, &mut renderer, "starting after the undo", runs);
+    until(&mut session, &mut renderer, "its state", |s| gain(&s.project_as_heard()) == Some(expected));
+    is_expected(played_peak(&mut session, &mut renderer), "undone");
+
+    // Opened again with its file in the cache: the plug-in never starts.
+    let (mut session, mut renderer) = start(&frozen);
+    assert!(!ready(&mut session), "the first look takes no keys");
+    until(&mut session, &mut renderer, "the file from the cache", |s| {
+        assert!(s.plugin_report(track, 0).is_none(), "its plug-in is not started");
+        ready(s)
+    });
+    session.sync_plugins();
+    assert!(session.plugin_report(track, 0).is_none());
+    is_expected(played_peak(&mut session, &mut renderer), "opened frozen");
+    // An export and the renders of the CLI start it neither, also where nothing is in memory.
+    let mut unplayed = Session::new(frozen.clone());
+    unplayed.set_implicit_tones(true);
+    unplayed.rack_mut().set_env(env());
+    let live = unplayed.frozen_files().start(&frozen, &AudioPool::new(), Some(&env()), SR, true).1;
+    assert_eq!(live.running(), 1, "its file is not known");
+    unplayed.set_freeze_folder(&folder.0);
+    for session in [&mut session, &mut unplayed] {
+        let (_, started) = session.frozen_files().start(&frozen, &AudioPool::new(), Some(&env()), SR, true);
+        assert_eq!(started.running(), 0);
+        is_expected(export_peak(session), "exported");
+    }
+    session.execute("track.unfreeze", &json!({ "track": 1 })).unwrap();
+    until(&mut session, &mut renderer, "starting for the first time", runs);
+    is_expected(played_peak(&mut session, &mut renderer), "unfrozen after opening");
+}
+
+/// A plug-in whose saved settings change its latency reports it only after taking them. The
+/// export is planned with the latency it has then: its file is the one without the plug-in,
+/// sample for sample, from the first frame, with the plug-in on a track or on Main, and a volume
+/// lane on the track and one on Main stay on the sound they scale (#1780).
+#[test]
+fn an_export_follows_a_latency_the_saved_settings_bring() {
+    const DELAY: u32 = 3000;
+    let export = |on: Option<usize>| {
+        let mut project = project();
+        let mut device = project.channels[0].devices.remove(0);
+        device.state = Some(DELAY.to_le_bytes().to_vec().into());
+        // A dry track beside it, which shows whether the two are lined up.
+        let (track, lane) = (project.tracks[0].clone(), project.arrangement.lanes[0].clone());
+        project.tracks.push(Track { id: TrackId(2), channel: Some(ChannelId(2)), ..track });
+        project.channels.push(Channel::new(ChannelId(2), "Dry"));
+        project.arrangement.lanes.push(ArrangementLane { track: Some(TrackId(2)), ..lane });
+        project.channels.push(Channel { role: ChannelRole::Master, ..Channel::new(ChannelId(3), "Main") });
+        // The track is silent for the second beat, Main for the second half of the first.
+        for (channel, from, to) in [(0, 1.0, 2.0), (2, 0.5, 1.0)] {
+            project.channels[channel].automation.push(AutomationLane {
+                param: "volume".into(),
+                enabled: true,
+                points: [(0.0, 1.0), (from, 1.0), (from, 0.0), (to, 0.0), (to, 1.0)]
+                    .into_iter()
+                    .map(|(beat, value)| AutomationPoint::new(beat, value))
+                    .collect(),
+            });
+        }
+        if let Some(channel) = on {
+            project.channels[channel].devices.push(device);
+        }
+        assert_eq!(project.assign_ids(), Ok(()));
+        let data = ExportData {
+            warnings: Vec::new(),
+            project,
+            audio: AudioPool::new(),
+            assets: DeviceAssets::new(),
+            plugins: Some(env_of("test:clap-delay")),
+            folder: None,
+            trusted: Trusted::default(),
+            title: String::new(),
+            implicit_tones: true,
+            frozen: Default::default(),
+        };
+        let path = std::env::temp_dir().join(format!("suhina-export-latency-{}-{on:?}.wav", std::process::id()));
+        let params = json!({ "path": path.display().to_string(), "overwrite": true });
+        let summary = export_from(&data, &params).unwrap();
+        assert_eq!(summary["warnings"], json!([]));
+        assert_eq!(summary["misses"], 0);
+        let samples = suhina_media::decode_file(&path).unwrap().samples;
+        let _ = std::fs::remove_file(&path);
+        samples
+    };
+    let plain = export(None);
+    assert!(plain.iter().any(|s| s.abs() > 0.1), "the notes sound");
+    for (channel, name) in [(0, "the track"), (2, "Main")] {
+        let delayed = export(Some(channel));
+        // With a device the export runs on for its tail (silence here), so it is no shorter.
+        assert!(
+            delayed.len() >= plain.len(),
+            "the plug-in on {name}: {} samples, {} without it",
+            delayed.len(),
+            plain.len()
+        );
+        assert!(delayed[plain.len()..].iter().all(|s| s.abs() < 1e-4), "the plug-in on {name}: silence after the end");
+        let off = plain.iter().zip(&delayed).position(|(a, b)| (a - b).abs() > 1e-4);
+        assert_eq!(off, None, "the plug-in on {name}: the first sample that differs");
+    }
+}
+
+/// A render through one plug-in plans with the latency its saved settings bring, and refuses
+/// one longer than the render's limit instead of sizing its buffers by it (#1780); a render
+/// longer than an hour, one over the samples' memory cap and a sample rate no plug-in is
+/// started at are refused the same way.
+#[test]
+fn a_plug_in_render_takes_the_latency_its_settings_bring_and_refuses_one_too_long() {
+    let render = |sample_rate: f64, delay: u32, tail: usize| {
+        let launch = suhina_plugins::Launch {
+            host: env_of("test:clap-delay").host.clone(),
+            plugin: "test:clap-delay".into(),
+            channels: 2,
+            max_frames: suhina_plugins::offline::BLOCK_FRAMES,
+            sample_rate,
+            timeout: PATIENT,
+            group: None,
+            ara: None,
+        };
+        let state = suhina_plugins::SavedState { data: delay.to_le_bytes().to_vec(), controller: None };
+        let input: Vec<f32> = (0..4096).flat_map(|i| [((i as f32) * 0.05).sin() * 0.8; 2]).collect();
+        suhina_plugins::offline::render_with_events(launch, Some(state), &input, &[], tail).map(|r| (input, r))
+    };
+    let (input, rendered) = render(f64::from(SR), 3000, 0).unwrap();
+    assert!(rendered.state_refused.is_none());
+    let off = input.iter().zip(&rendered.samples).position(|(a, b)| (a - b).abs() > 1e-4);
+    assert_eq!(off, None, "the delay is taken out from the first frame");
+    // 2 seconds at 1000 Hz are 2000 frames.
+    let refused = render(1000.0, 3000, 0);
+    assert!(matches!(&refused, Err(e) if e.to_string().contains("latency of 3000 frames")), "{:?}", refused.err());
+    let endless = render(f64::from(SR), 0, usize::MAX);
+    assert!(matches!(&endless, Err(e) if e.to_string().contains("the limit is")), "{:?}", endless.err());
+    // An hour at 768 kHz is within the frame limit, but over the memory cap.
+    let huge = render(768_000.0, 0, 768_000 * 3599);
+    assert!(matches!(&huge, Err(e) if e.to_string().contains("GiB")), "{:?}", huge.err());
+    let absurd = render(1e20, 0, usize::MAX);
+    assert!(absurd.is_err(), "a sample rate over the limit is refused");
+}
+
+/// A render plan settles the plug-in's latency once and uses it for the total frame count, and
+/// refuses a clip at the hour limit once its latency is added before any stage is planned.
+#[test]
+fn a_render_plan_uses_the_settled_latency_and_keeps_the_hour_limit() {
+    let launch = || suhina_plugins::Launch {
+        host: env_of("test:clap-delay").host.clone(),
+        plugin: "test:clap-delay".into(),
+        channels: 2,
+        max_frames: suhina_plugins::offline::BLOCK_FRAMES,
+        sample_rate: 1000.0,
+        timeout: PATIENT,
+        group: None,
+        ara: None,
+    };
+    let state = |delay: u32| suhina_plugins::SavedState { data: delay.to_le_bytes().to_vec(), controller: None };
+    let (mut plugin, mut audio) = suhina_plugins::Plugin::start(launch()).unwrap();
+    plugin.load_state(state(100)).unwrap();
+    let input: Vec<f32> = (0..64).flat_map(|i| [i as f32 / 64.0; 2]).collect();
+    let plan = suhina_plugins::offline::plan_render(&mut plugin, 64, 0, suhina_plugins::offline::BLOCK_FRAMES).unwrap();
+    assert_eq!((plan.latency(), plan.total_frames()), (100, 164));
+    let rendered =
+        suhina_plugins::offline::render_cancellable(&mut plugin, &mut audio, &input, &[], plan, |_| true).unwrap();
+    assert_eq!(rendered.latency, 100);
+    assert_eq!(rendered.samples, input, "the planned latency is the one skipped");
+    // One hour at 1000 Hz is 3,600,000 frames: with 100 frames of latency the plan is over it,
+    // while the same length with no latency fits.
+    let refused =
+        suhina_plugins::offline::plan_render(&mut plugin, 3_600_000, 0, suhina_plugins::offline::BLOCK_FRAMES);
+    assert!(
+        matches!(&refused, Err(e) if e.to_string().contains("the render would be 3600100 frames")
+            && e.to_string().contains("the limit is 3600000 frames")),
+        "{:?}",
+        refused.err()
+    );
+    let (mut plain, _audio) = suhina_plugins::Plugin::start(launch()).unwrap();
+    let plan =
+        suhina_plugins::offline::plan_render(&mut plain, 3_600_000, 0, suhina_plugins::offline::BLOCK_FRAMES).unwrap();
+    assert_eq!(plan.total_frames(), 3_600_000);
 }

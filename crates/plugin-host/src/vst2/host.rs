@@ -1095,6 +1095,11 @@ impl Vst2Plugin {
         let _ = self.send(EffectOp::EditClose, 0, 0, std::ptr::null_mut(), 0.0);
     }
 
+    /// The window the open editor is in.
+    pub(crate) fn editor_window(&self) -> Option<crate::window::WindowId> {
+        self.editor.as_ref().map(|editor| editor.window.id())
+    }
+
     /// Closes the editor, if one is open: the op-code first, then the window. The
     /// plug-in's `effEditClose` goes out while the window it was opened with still exists,
     /// whose handle it holds to the end (tearing its own things down with it); the
@@ -1393,12 +1398,15 @@ impl crate::audio::Block for Vst2Block {
                     self.midis.push((event.frame, [0xb0 | channel, number, to_byte(value), 0]));
                 }
                 EventKind::PitchBend { channel, value } => {
-                    let bend = (8192.0 + value.clamp(-1.0, 1.0) * 8191.0).round() as i32;
+                    // As the CLAP host turns it into 14 bits, so a member channel's bend
+                    // (`docs/spec/mpe.md` › Plug-in boundaries) reaches every format exactly.
+                    let bend = ((value.clamp(-1.0, 1.0) + 1.0) / 2.0 * 16_383.0).round() as i32;
                     self.midis.push((event.frame, [0xe0 | channel, (bend & 0x7f) as u8, (bend >> 7) as u8, 0]));
                 }
                 EventKind::Pressure { channel, value } => {
                     self.midis.push((event.frame, [0xd0 | channel, to_byte(value), 0, 0]));
                 }
+                EventKind::Expression { .. } => {}
             }
         }
         // The flags of what this block told, with VeSTige's own bits.

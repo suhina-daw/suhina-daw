@@ -169,6 +169,27 @@ fn held_keys(params: &Value) -> Result<Vec<u8>, CommandError> {
     }
 }
 
+/// Plays one bounded preview note through `track`'s instrument (the pad audition after a sample
+/// replacement preview landed). Does nothing when no engine is attached.
+pub(crate) fn audition_note(
+    session: &mut Session,
+    track: TrackId,
+    key: u8,
+    midi: u8,
+    length: f64,
+) -> Result<(), CommandError> {
+    let bpm = session.project.transport.tempo_bpm;
+    let Some(player) = session.sync.player.as_mut() else { return Ok(()) };
+    let rate = player.sample_rate();
+    let controller = player.controller_mut();
+    let fallback = controller.preview_instrument();
+    let velocity = (f32::from(midi) / 127.0).clamp(0.0, 1.0);
+    let gain = 10f64.powf(DEFAULT_GAIN_DB / 20.0) as f32;
+    let notes =
+        suhina_engine::preview_notes(std::iter::once((0.0, length, key, velocity)), bpm, rate, Some(track), fallback);
+    controller.preview_note_on(notes, gain).map_err(CommandError::from)
+}
+
 /// `preview.noteOff`: releases the key `key` on `track`, or every held preview note when `key`
 /// is left out.
 pub(crate) fn note_off(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

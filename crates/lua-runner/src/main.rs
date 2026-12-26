@@ -662,14 +662,17 @@ fn register_api(lua: &Lua, runner: &Shared<Run>, link: &Shared<Link>) -> Result<
                 _ => return Err(mlua::Error::runtime("the gesture is a string or nil")),
             };
             let token = new_token(&runner);
-            // A storm queued while the last handler waited: answer at once as accepted, and
-            // let the real answers arrive to no one. Waiting here would meter the storm out at
-            // one round trip per answer — a fader's drag replaying for seconds, one value per
-            // look — while the session's coalescing, made for exactly this, never sees more
-            // than one command queued. With the fast answer the queued messages emit their
-            // commands in one burst, the session keeps the newest per gesture, and the storm
-            // drains in a look or two.
-            let storm = !runner.borrow().queued.is_empty();
+            // A storm queued while the last handler waited: a command that names a gesture is
+            // part of a coalescing drag stream, so answer it at once as accepted and let its
+            // real answer arrive to no one. Waiting would meter the storm out at one round
+            // trip per answer — a fader's drag replaying for seconds, one value per look —
+            // while the session's coalescing, made for exactly this, never sees more than one
+            // command queued. With the fast answer the queued gesture commands emit in one
+            // burst, the session keeps the newest per gesture, and the storm drains in a look
+            // or two. A command without a gesture is a standalone action (a clip release, a
+            // button's toggle): it waits for the engine's real answer even in a storm, so a
+            // refusal is never mistaken for success.
+            let storm = gesture.is_some() && !runner.borrow().queued.is_empty();
             if !storm {
                 runner.borrow_mut().waiting = Some((token, true));
             }

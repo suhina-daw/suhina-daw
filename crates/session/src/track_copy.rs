@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use suhina_model::{
-    ArrangementLane, Channel, ChannelId, ChannelRole, ClipContent, ClipId, ContentId, LaneId, LauncherColumn, Project,
-    Slot, TakeLane, Track, TrackId,
+    ArrangementLane, Channel, ChannelId, ChannelRole, ClipContent, ClipId, ContentId, LaneId, LauncherColumn,
+    MidiTarget, Project, Slot, TakeLane, Track, TrackId,
 };
 
 use crate::CommandError;
@@ -88,6 +88,11 @@ pub(crate) fn copy(p: &Project, tracks: &[TrackId]) -> Result<TrackClipboard, Co
             if !used.contains(&clip.content) {
                 used.push(clip.content);
             }
+            for stage in &clip.audio.ara_stages {
+                if !used.contains(&stage.input) {
+                    used.push(stage.input);
+                }
+            }
         }
         copied.push(CopiedTrack { track, channel, lane, takes, column });
     }
@@ -142,6 +147,10 @@ pub(crate) fn paste(
     let mut names: Vec<String> = p.tracks.iter().map(|t| t.name.clone()).collect();
     let mut added = Vec::new();
     let mut tops = Vec::new();
+    // Each copy's devices as the copied track had them (their ids), for its clips to name the
+    // copy's clip hosts in their place (`Clip::ara`, ADR 0033 › Amendment: several ARA plug-ins on
+    // a track).
+    let mut renamed: Vec<(TrackId, Vec<suhina_model::DeviceId>)> = Vec::new();
     for copied in &clipboard.tracks {
         let id = tracks.get(&copied.track.id).copied().ok_or("a copied track has no new id")?;
         let inner = copied.track.parent.and_then(|old| tracks.get(&old).copied());
@@ -165,11 +174,22 @@ pub(crate) fn paste(
                 ..c.clone()
             }
         });
+        // A MIDI output to a track copied with it goes to that track's copy; one to a track
+        // left behind stays, while that track is there (`docs/spec/midi-output.md`).
+        let mut midi_output = copied.track.midi_output.clone();
+        if let MidiTarget::Track(to) = midi_output.target {
+            midi_output.target = match tracks.get(&to) {
+                Some(&copy) => MidiTarget::Track(copy),
+                None if p.track(to).is_some() => MidiTarget::Track(to),
+                None => MidiTarget::Nothing,
+            };
+        }
         let track = Track {
             id,
             name: name.clone(),
             channel: channel.as_ref().map(|c| c.id),
             parent: inner.or(parent),
+            midi_output,
             ..copied.track.clone()
         };
         if inner.is_none() {
@@ -178,6 +198,15 @@ pub(crate) fn paste(
         let fresh = |clip: &suhina_model::Clip| suhina_model::Clip {
             id: ClipId::NONE,
             content: content_of(clip.content),
+            audio: suhina_model::ClipAudio {
+                ara_stages: clip
+                    .audio
+                    .ara_stages
+                    .iter()
+                    .map(|stage| suhina_model::AraStage { input: content_of(stage.input), ..stage.clone() })
+                    .collect(),
+                ..clip.audio.clone()
+            },
             ..clip.clone()
         };
         if let Some(lane) = &copied.lane {
@@ -207,6 +236,9 @@ pub(crate) fn paste(
         if let Some(channel) = channel {
             p.channels.push(channel);
         }
+        if let Some(c) = &copied.channel {
+            renamed.push((id, c.devices.iter().map(|d| d.id).collect()));
+        }
         added.push(track);
     }
     for content in &clipboard.contents {
@@ -224,6 +256,36 @@ pub(crate) fn paste(
         p.tracks.insert(at + offset, track);
     }
     p.assign_ids().map_err(|e| e.to_string())?;
+    for (track, before) in &renamed {
+        let now: Vec<suhina_model::DeviceId> =
+            p.channel_of_track(*track).map(|c| c.devices.iter().map(|d| d.id).collect()).unwrap_or_default();
+        let rename = |clip: &mut suhina_model::Clip| {
+            if let Some(id) = clip.ara.filter(|id| id.is_some()) {
+                clip.ara = before.iter().position(|b| *b == id).and_then(|at| now.get(at).copied());
+            }
+            for stage in &mut clip.audio.ara_stages {
+                if let Some(at) = before.iter().position(|b| *b == stage.host)
+                    && let Some(id) = now.get(at)
+                {
+                    stage.host = *id;
+                }
+            }
+        };
+        p.arrangement
+            .lanes
+            .iter_mut()
+            .filter(|l| l.track == Some(*track))
+            .flat_map(|l| l.clips.iter_mut())
+            .for_each(rename);
+        p.arrangement.takes.iter_mut().filter(|t| t.track == *track).flat_map(|t| t.clips.iter_mut()).for_each(rename);
+        p.launcher
+            .columns
+            .iter_mut()
+            .filter(|c| c.track == *track)
+            .flat_map(|c| c.slots.iter_mut())
+            .filter_map(|s| s.clip.as_mut())
+            .for_each(rename);
+    }
     Ok(tops)
 }
 
@@ -325,6 +387,35 @@ fn old_default_name(name: &str) -> bool {
 }
 
 impl TrackClipboard {
+    /// Lets go of the copied tracks' MIDI outputs to tracks left behind that `p` no longer
+    /// holds: once a destination is gone, a track added later may get its id, and a paste must
+    /// not send to that one (`docs/spec/midi-output.md`). Called after every command, so no
+    /// project between the copy and the paste goes unseen; the sender's copy keeps its channel.
+    pub(crate) fn prune(&mut self, p: &Project) {
+        let copied: Vec<TrackId> = self.tracks.iter().map(|t| t.track.id).collect();
+        for track in &mut self.tracks {
+            if let MidiTarget::Track(to) = track.track.midi_output.target
+                && !copied.contains(&to)
+                && p.track(to).is_none()
+            {
+                track.track.midi_output.target = MidiTarget::Nothing;
+            }
+        }
+    }
+
+    /// Lets go of every MIDI output to a track left behind, for a paste in another project:
+    /// there that id names another track, or none.
+    pub(crate) fn forget_routes_left_behind(&mut self) {
+        let copied: Vec<TrackId> = self.tracks.iter().map(|t| t.track.id).collect();
+        for track in &mut self.tracks {
+            if let MidiTarget::Track(to) = track.track.midi_output.target
+                && !copied.contains(&to)
+            {
+                track.track.midi_output.target = MidiTarget::Nothing;
+            }
+        }
+    }
+
     /// The names of the tracks a paste adds first, for messages.
     pub(crate) fn first_names(&self) -> Vec<String> {
         self.tops().map(|t| t.track.name.clone()).collect()

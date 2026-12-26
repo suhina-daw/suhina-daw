@@ -5,7 +5,7 @@
 //! Robert Bristow-Johnson's *Audio EQ Cookbook*, a freely published reference; the code is our
 //! own.
 
-use crate::{flush, usable_frequency, usable_sample_rate};
+use crate::{filter_sample_rate, flush, usable_frequency};
 
 /// Q of a second-order Butterworth section: maximally flat, -3 dB at the corner frequency.
 pub const BUTTERWORTH_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -35,7 +35,7 @@ struct Terms {
 
 impl Terms {
     fn new(sample_rate: f64, frequency: f64, q: f64) -> Self {
-        let sample_rate = usable_sample_rate(sample_rate);
+        let sample_rate = filter_sample_rate(sample_rate);
         let w0 = std::f64::consts::TAU * usable_frequency(frequency, sample_rate) / sample_rate;
         let q = if q.is_finite() { q.clamp(0.025, 100.0) } else { BUTTERWORTH_Q };
         Self { cos: w0.cos(), alpha: w0.sin() / (2.0 * q) }
@@ -123,7 +123,7 @@ impl Coefficients {
     /// Gain of the filter at `frequency` (linear, 1.0 = unchanged), for tests and for drawing
     /// response curves.
     pub fn magnitude(&self, sample_rate: f64, frequency: f64) -> f64 {
-        let sample_rate = usable_sample_rate(sample_rate);
+        let sample_rate = filter_sample_rate(sample_rate);
         let w = std::f64::consts::TAU * frequency / sample_rate;
         let (c1, s1) = (w.cos(), w.sin());
         let (c2, s2) = ((2.0 * w).cos(), (2.0 * w).sin());
@@ -256,6 +256,11 @@ pub(crate) mod tests {
         }
         let c = Coefficients::peak(SR, 1_000.0, 1.0, f64::INFINITY);
         assert!(c.magnitude(SR, 1_000.0).is_finite());
+        // Rates outside the shared 1..384 kHz range use the 48 kHz fallback instead of
+        // collapsing a low-pass at a huge rate to zero.
+        let huge = Coefficients::lowpass(1e12, 1_000.0, 1.0);
+        assert!((huge.magnitude(1e12, 0.0) - 1.0).abs() < 1e-6);
+        assert!(huge.magnitude(1e12, 1_000.0) > 0.5);
     }
 
     #[test]

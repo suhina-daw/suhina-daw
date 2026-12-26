@@ -79,7 +79,8 @@ pub struct RecordedAudio {
     /// The launcher clock's beat and the arrangement's beat at `position`.
     pub clock: f64,
     pub beat: f64,
-    /// Beats per frame at the tempo playing.
+    /// Beats per frame of the launcher clock and of the arrangement beat.
+    pub clock_beats_per_frame: f64,
     pub beats_per_frame: f64,
     /// 1 for one input channel, 2 for a pair.
     pub channels: u8,
@@ -100,6 +101,11 @@ impl RecordedAudio {
 /// How far a block's beat may be from where the last block's led before it counts as a jump:
 /// more than rounding, less than any jump a user makes.
 const JUMP_BEATS: f64 = 1e-3;
+
+/// A rate from the clock, zero when it is not usable.
+fn finite_rate(rate: f64) -> f64 {
+    if rate.is_finite() { rate.max(0.0) } else { 0.0 }
+}
 
 /// The session's end of the recording rings.
 pub struct RecordReceiver {
@@ -160,6 +166,9 @@ pub(crate) struct Recorder {
     position: u64,
     clock: f64,
     beat: f64,
+    /// The arrangement beat's rate and the launcher clock's rate, which a scene tempo can make
+    /// differ.
+    clock_beats_per_frame: f64,
     beats_per_frame: f64,
     /// Frames between a note played and the beat heard then, and between the input read and
     /// the beat heard when it was captured.
@@ -194,6 +203,7 @@ impl Recorder {
             position: 0,
             clock: 0.0,
             beat: 0.0,
+            clock_beats_per_frame: 0.0,
             beats_per_frame: 0.0,
             note_latency: 0,
             audio_latency: 0,
@@ -257,19 +267,21 @@ impl Recorder {
         position: u64,
         clock: f64,
         beat: f64,
-        beats_per_frame: f64,
+        clock_beats_per_frame: f64,
+        arrangement_beats_per_frame: f64,
         live_delay: u64,
         input_waiting: u64,
         input_consumed: u64,
     ) {
         self.input_consumed = input_consumed;
-        // A block that does not start where the last one's beats led: the playhead jumped.
+        // A block that does not start where the last one's beats led: the playhead jumped. The
+        // arrangement beat is the one compared, so its rate is the one used here.
         if self.on && self.running && running && position > self.position {
             let from = self.beat + (position - self.position) as f64 * self.beats_per_frame;
             if (beat - from).abs() > JUMP_BEATS
                 && let Some(ring) = self.jumps.as_mut()
             {
-                let jump = RecordedJump { position, from, beat, beats_per_frame };
+                let jump = RecordedJump { position, from, beat, beats_per_frame: arrangement_beats_per_frame };
                 let _full = ring.push(jump);
             }
         }
@@ -286,13 +298,13 @@ impl Recorder {
         self.running = running;
         if tailing {
             // The beats go on from where recording stopped, for the frames that come in after.
-            let step = elapsed as f64 * self.beats_per_frame;
-            self.clock += step;
-            self.beat += step;
+            self.clock += elapsed as f64 * self.clock_beats_per_frame;
+            self.beat += elapsed as f64 * self.beats_per_frame;
         } else {
             self.clock = clock;
             self.beat = beat;
-            self.beats_per_frame = if beats_per_frame.is_finite() { beats_per_frame.max(0.0) } else { 0.0 };
+            self.clock_beats_per_frame = finite_rate(clock_beats_per_frame);
+            self.beats_per_frame = finite_rate(arrangement_beats_per_frame);
             self.note_latency = live_delay.saturating_add(self.output_latency);
             self.audio_latency = self.output_latency.saturating_add(self.input_latency).saturating_add(input_waiting);
         }
@@ -300,10 +312,10 @@ impl Recorder {
     }
 
     /// The beats at renderer frame `position` less `latency` frames, counted from this block.
+    /// The launcher clock and the arrangement beat run at their own rates.
     fn beats_at(&self, position: u64, latency: u64) -> (f64, f64) {
         let frames = position as f64 - self.position as f64 - latency as f64;
-        let step = frames * self.beats_per_frame;
-        (self.clock + step, self.beat + step)
+        (self.clock + frames * self.clock_beats_per_frame, self.beat + frames * self.beats_per_frame)
     }
 
     /// Records a key of `track` played at renderer frame `position`: down with `velocity`, or let
@@ -375,6 +387,7 @@ impl Recorder {
                 position,
                 clock,
                 beat,
+                clock_beats_per_frame: self.clock_beats_per_frame,
                 beats_per_frame: self.beats_per_frame,
                 channels,
                 frames: count as u16,

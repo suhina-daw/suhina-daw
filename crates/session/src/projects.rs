@@ -5,6 +5,7 @@
 //! unless a caller names another; only the active project plays (ADR 0007).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -75,6 +76,9 @@ pub(crate) struct Browser {
     /// when a replaced library could read as the same place and revisions ([#1254]
     /// review).
     pub(crate) library_generation: u64,
+    /// The Trash a deleted user preset and its assets go to (`device.deletePreset`): the
+    /// system's when `None`, or a stand-in in tests that touches no real Trash.
+    pub(crate) preset_trash: Option<crate::library::PresetTrash>,
 }
 
 /// How many audio devices keep an input and a default track input of their own.
@@ -136,6 +140,9 @@ struct Devices {
 /// belongs to Suhina rather than to any one project.
 #[derive(Default)]
 pub struct Projects {
+    /// Dropping the current grant cancels in-flight audio responses, including across re-enabling.
+    mcp_audio: Option<std::sync::Arc<()>>,
+    playback_history: Option<(ProjectId, suhina_engine::PlaybackHistory)>,
     /// Host-owned MCP write permissions, never exposed through project commands.
     mcp_write_folders: Vec<PathBuf>,
     /// Defaults to allowing the saved project's folder, preserving attached MCP behavior.
@@ -154,6 +161,16 @@ pub struct Projects {
     /// A track with no instrument plays its notes as sine tones (#1384): the user's setting, off
     /// by default; every project opened gets it.
     implicit_tones: bool,
+    freeze_cleanup: FreezeCleanup,
+}
+
+/// The cleanup of the frozen tracks' files (`docs/spec/track-freeze.md` › The cache).
+#[derive(Default)]
+struct FreezeCleanup {
+    /// The most bytes they may take; `None` is no limit, and no cleanup.
+    limit: Option<u64>,
+    /// The limit is new, or a file was written: there may be too many.
+    due: bool,
 }
 
 /// How often an output whose device reported an error is opened again.
@@ -241,8 +258,13 @@ pub fn keep_saved_trust(library: &mut suhina_library::Library, session: &Session
             folders.push(folder.to_path_buf());
         }
     }
-    // The devices' files are the person's choice as well.
-    let files: Vec<PathBuf> = files.into_iter().chain(session.loaded_device_files()).collect();
+    // The devices' files are the person's choice as well, and the files an imported package
+    // carried stay readable after a native save.
+    let files: Vec<PathBuf> = files
+        .into_iter()
+        .chain(session.loaded_device_files())
+        .chain(session.imported_media().iter().cloned())
+        .collect();
     if let Err(e) = library.trust_audio(files) {
         suhina_plugins::trace!("trusted audio not kept: {e}");
     }
@@ -266,6 +288,41 @@ impl Projects {
     /// The host's current permissions; checked anew for each MCP operation.
     pub fn mcp_write_folders(&self) -> (bool, &[PathBuf]) {
         (!self.mcp_project_writes_disabled, &self.mcp_write_folders)
+    }
+
+    pub fn set_mcp_audio(&mut self, enabled: bool) {
+        if enabled {
+            self.mcp_audio.get_or_insert_with(Default::default);
+        } else {
+            self.mcp_audio = None;
+        }
+        let active = self.active().filter(|_| enabled);
+        if self
+            .playback_history
+            .as_ref()
+            .is_some_and(|(id, _)| Some(*id) == active && self.recent_playback(*id).is_some())
+        {
+            return;
+        }
+        self.playback_history = None;
+        if let Some(id) = active
+            && let Some(player) = self.get(id).and_then(Session::player)
+            && let Some(history) =
+                suhina_engine::PlaybackHistory::start(player.meter_monitor_arc(), player.sample_rate())
+        {
+            self.playback_history = Some((id, history));
+        }
+    }
+
+    /// Reject stale taps immediately, even between a player change and the next UI frame.
+    pub fn recent_playback(&self, id: ProjectId) -> Option<&suhina_engine::PlaybackHistory> {
+        let (owner, history) = self.playback_history.as_ref()?;
+        let player = self.get(id)?.player()?;
+        (*owner == id && self.active() == Some(id) && history.belongs_to(player.meter_monitor())).then_some(history)
+    }
+
+    pub fn mcp_audio_grant(&self) -> Option<std::sync::Weak<()>> {
+        self.mcp_audio.as_ref().map(std::sync::Arc::downgrade)
     }
 
     pub fn new() -> Self {
@@ -324,6 +381,11 @@ impl Projects {
     /// the window polls), by name: what a track's MIDI input can be set to.
     pub fn midi_ports(&self) -> &[String] {
         &self.devices.midi.ports
+    }
+
+    /// The MIDI output ports there were at the last look, which a track's MIDI To can name.
+    pub fn midi_output_ports(&self) -> &[String] {
+        self.devices.midi.output_ports()
     }
 
     pub(crate) fn midi_mut(&mut self) -> &mut crate::midi::MidiInputs {
@@ -393,6 +455,7 @@ impl Projects {
                                 && gesture.is_some()
                                 && kept_gesture.as_deref() == gesture.as_deref()
                                 && takes_gesture(id)
+                                && same_parameters(kept_params, params)
                                 && same_target(id, kept_params, params)
                         }
                         _ => false,
@@ -496,16 +559,30 @@ impl Projects {
     /// running programs' business is [`Self::poll_programs`], called ahead of this from the
     /// frame.
     fn poll_midi(&mut self) -> Vec<String> {
-        if let Some(sender) = self.session_mut(None).ok().and_then(Session::take_live_input) {
-            self.devices.midi.input.connect(sender);
+        // The buffer and the engine are picked together: a note from the driver's thread sees
+        // one project's pair, never one project's capture beside another's engine.
+        let capture = self.active_capture();
+        let sender = self.session_mut(None).ok().and_then(Session::take_live_input);
+        self.devices.midi.input.route(capture, sender);
+        // The tracks' MIDI output (docs/spec/midi-output.md): the new player's queue, and the
+        // ports the active project's tracks send to, opened as soon as one is chosen.
+        if let Some(receiver) = self.session_mut(None).ok().and_then(Session::take_midi_out) {
+            self.devices.midi.track_out.connect(receiver);
         }
+        let wanted = self.session_mut(None).map(|s| s.midi_output_ports()).unwrap_or_default();
+        let mut notices = Vec::new();
+        if wanted != self.devices.midi.track_out.wanted() {
+            notices = self.devices.midi.sync_track_outputs(&wanted);
+        }
+        // The writing thread opens the ports: a port it could not open is said once it tried.
+        notices.extend(self.devices.midi.track_out.take_notices());
         if self.devices.midi.system.is_some()
             && (self.devices.midi.synced_epoch != self.extensions.claims_epoch
                 || self.devices.midi.checked.is_none_or(|t| t.elapsed() >= crate::midi::MIDI_RESCAN))
         {
-            return self.look_at_ports();
+            notices.extend(self.look_at_ports());
         }
-        Vec::new()
+        notices
     }
 
     pub fn output_choice(&self) -> &crate::OutputChoice {
@@ -696,7 +773,10 @@ impl Projects {
         let Some(system) = self.devices.audio.clone() else { return Ok(None) };
         let choice = self.devices.output_choice.clone();
         let Ok(session) = self.session_mut(None) else { return Ok(None) };
-        let Some(transport) = session.player().map(crate::audio::Transport::of) else {
+        let metronome = session.live.metronome.0;
+        let Some(transport) =
+            session.player().map(|player| crate::audio::Transport::of(player, metronome)).transpose()?
+        else {
             return if session.sync.output_open_failed { self.open_output(None) } else { Ok(None) };
         };
         let began = std::time::Instant::now();
@@ -776,6 +856,7 @@ impl Projects {
         // Opening a project is an active-project change like a tab switch: even a reading that
         // matches the previous project's must reach the surface programs again.
         self.extensions.forget_subscription_values();
+        self.sync_capture();
         Ok(id)
     }
 
@@ -880,6 +961,8 @@ impl Projects {
         let Some(copied) = from.and_then(|t| self.tabs.open.iter().find(|o| o.id == t)) else { return };
         let mut clipboards = copied.session.clipboards.clone();
         clipboards.tracks.clear();
+        // A copied sender's route to a track left behind names a track of this project only.
+        clipboards.whole_tracks.forget_routes_left_behind();
         // A file the person chose for a copied device goes with the copy, so the Amp Modeler
         // pasted in another project runs its model there (`Session::resolve_device_file`). Only
         // the files the copied devices name, and only for a paste: another project naming the
@@ -957,6 +1040,7 @@ impl Projects {
                 self.activate(next)?;
             }
         }
+        self.sync_capture();
         Ok(closed.session)
     }
 
@@ -967,6 +1051,7 @@ impl Projects {
         self.devices.idle = None;
         self.preview = None;
         self.tabs.active = None;
+        self.devices.midi.input.set_capture(None);
         self.tabs.open.drain(..).filter_map(|o| Some((o.name, let_go(o.session)?))).collect()
     }
 
@@ -1006,6 +1091,34 @@ impl Projects {
         }
     }
 
+    /// The most bytes the files of frozen tracks may take in the settings folder (the user's
+    /// setting); `None` is no limit. Until it is set, as in the CLI and the MCP server, none is
+    /// removed.
+    pub fn set_freeze_limit(&mut self, limit: Option<u64>) {
+        if self.freeze_cleanup.limit != limit {
+            self.freeze_cleanup = FreezeCleanup { limit, due: true };
+        }
+    }
+
+    /// What [`Self::set_freeze_limit`] set.
+    pub fn freeze_limit(&self) -> Option<u64> {
+        self.freeze_cleanup.limit
+    }
+
+    /// The cleanup to run now, off this thread: there is a limit, there may be too many files,
+    /// and it is known which ones the open projects use.
+    pub(crate) fn freeze_cleanup(&mut self, settings: &Path) -> Option<impl FnOnce() -> usize + Send + 'static> {
+        for open in &mut self.tabs.open {
+            self.freeze_cleanup.due |= open.session.take_freeze_written();
+        }
+        let limit = self.freeze_cleanup.limit.filter(|_| self.freeze_cleanup.due)?;
+        let in_use: Option<Vec<Vec<String>>> = self.tabs.open.iter().map(|open| open.session.freeze_keys()).collect();
+        let in_use = in_use?.into_iter().flatten().collect();
+        self.freeze_cleanup.due = false;
+        let settings = settings.to_path_buf();
+        Some(move || crate::freeze_cache::clean(&settings, limit, &in_use, std::time::SystemTime::now()))
+    }
+
     /// Uses `library` for the `plugin.*` commands instead of the one in Suhina's settings
     /// folder (for tests, or a portable setup).
     pub fn with_library(library: Library) -> Self {
@@ -1020,8 +1133,8 @@ impl Projects {
     }
 
     /// The extensions store's root: `root` itself, unless `SUHINA_EXTENSIONS` named a root, in
-    /// which case that one wins (ADR 0015). The app and the MCP server give Suhina's settings
-    /// folder at start-up; the CLI relies on [`Projects::new`]'s default.
+    /// which case that one wins (ADR 0015). The app gives its data folder's at start-up; the
+    /// CLI and the standalone MCP server rely on [`Projects::new`]'s default.
     pub fn set_extensions_root(&mut self, root: &Path) {
         self.extensions.set_root(root);
     }
@@ -1136,10 +1249,29 @@ impl Projects {
         &mut self.browser.files
     }
 
+    /// Moves `paths` to the Trash for `device.deletePreset`: the system's, or the one
+    /// [`Projects::test_set_preset_trash`] gave. The returned handle puts them back if clearing
+    /// the library's records fails.
+    pub(crate) fn trash_preset_paths(&self, paths: &[PathBuf]) -> Result<crate::library::Trashed, String> {
+        match self.browser.preset_trash {
+            Some(crate::library::PresetTrash::Simple(trash)) => trash(paths).map(|()| crate::library::Trashed::none()),
+            #[cfg(test)]
+            Some(crate::library::PresetTrash::Restorable(trash)) => trash(paths),
+            None => crate::library::system_trash(paths),
+        }
+    }
+
+    /// Sets the Trash `device.deletePreset` moves presets to, so tests do not touch the real
+    /// one. Not `cfg(test)`: the integration tests in other crates reach it through the
+    /// compiled lib.
+    pub fn test_set_preset_trash(&mut self, trash: fn(&[PathBuf]) -> Result<(), String>) {
+        self.browser.preset_trash = Some(crate::library::PresetTrash::Simple(trash));
+    }
+
     /// Lets the projects opened from now on read their audio wherever it is on a local disk, as
-    /// the desktop app does (`docs/spec/missing-files.md` › Project file boundaries); off, only
-    /// the trusted files and folders outside a project's folder are read (the CLI, the MCP
-    /// server).
+    /// the desktop app and the CLI do for a project the person names
+    /// (`docs/spec/missing-files.md` › Project file boundaries); off, only the trusted files and
+    /// folders outside a project's folder are read (the MCP server).
     pub fn read_local_audio(&mut self, on: bool) {
         self.devices.local_audio = on;
     }
@@ -1155,17 +1287,28 @@ impl Projects {
     /// and with `options.audio` decodes the audio its clips play ([`Projects::load_audio`]). The
     /// one way the window, the CLI and the MCP server open a project from disk (#764 › 3). The
     /// session is not added to the open projects: the caller adds it ([`Projects::add`]) or shows
-    /// it. Returns the session and what could not be read.
+    /// it. Its frozen tracks' files are looked for in the cache beside the file library, where
+    /// this Suhina renders them (`docs/spec/track-freeze.md` › The cache). Returns the session and
+    /// what could not be read.
     pub fn open_path(&mut self, path: &Path, options: OpenOptions) -> Result<(Session, Vec<String>), CommandError> {
         // The library's base is the session's before its first loads ([ADR 0036]): a device's
         // file state may be a library-relative path, which resolves against it, and a load
         // that ran without it is built again when the base arrives ([ADR 0036] › 4, the
         // review).
-        let trusted = self.trusted_audio_for(Some(path));
+        let mut trusted = self.trusted_audio_for(Some(path));
         let (mut session, mut warnings) =
             Session::open_with_import_samples(path, self.devices.library_base.as_deref(), &trusted, |files| {
                 self.browser.files.resolve_import_samples(files)
             })?;
+        // The files an imported package carried are the importer's own, trusted whether or not
+        // audio is decoded in this frontend.
+        trusted.files.extend(session.imported_media().iter().cloned());
+        session.set_trusted(trusted);
+        // An export before the first frame, or by a frontend that renders no freezes (the CLI),
+        // plays the files the window and the MCP server wrote there.
+        if let Some(settings) = self.browser.files.settings() {
+            session.set_freeze_folder(settings);
+        }
         if options.audio {
             warnings.extend(self.load_audio(&mut session));
         }
@@ -1185,7 +1328,10 @@ impl Projects {
             .or_else(|| session.source().and_then(Path::parent).map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."));
         let source = session.source().map(Path::to_path_buf);
-        let trusted = self.trusted_audio_for(source.as_deref());
+        let mut trusted = self.trusted_audio_for(source.as_deref());
+        // The files an imported DAWproject package carried are the importer's own, vouched for
+        // by the exact paths it extracted (`docs/spec/missing-files.md` › Project file boundaries).
+        trusted.files.extend(session.imported_media().iter().cloned());
         let decoded = suhina_media::decode_project_audio_found(session.project(), &folder, &trusted);
         session.set_trusted(trusted);
         // With where each file was read from, which saving uses for it (#617).
@@ -1256,6 +1402,8 @@ impl Projects {
             notices.push(error.to_string());
         }
         notices.extend(self.check_output());
+        // First, so a frozen track whose file is there starts no plug-ins.
+        notices.extend(self.sync_active_freezes());
         notices.extend(self.sync_active_plugins());
         notices.extend(self.poll_midi());
         notices
@@ -1334,6 +1482,24 @@ impl Projects {
             }
         }
         notices
+    }
+
+    /// Renders what the active project's frozen tracks need ([`Session::sync_freezes`]) at its
+    /// output's sample rate, into the settings folder the file library is kept in: nothing is
+    /// rendered for a project without an output, or where Suhina keeps no settings.
+    fn sync_active_freezes(&mut self) -> Vec<String> {
+        let Some(settings) = self.browser.files.settings().map(Path::to_path_buf) else { return Vec::new() };
+        // An export of any open project looks there.
+        for open in &mut self.tabs.open {
+            open.session.set_freeze_folder(&settings);
+        }
+        if let Some(clean) = self.freeze_cleanup(&settings) {
+            // Without a thread for it, the next file that is written tries again.
+            let _ = std::thread::Builder::new().name("suhina-freeze-cleanup".into()).spawn(clean);
+        }
+        let Some(session) = self.tabs.active.and_then(|id| self.get_mut(id)) else { return Vec::new() };
+        let Some(sample_rate) = session.player().map(crate::Player::sample_rate) else { return Vec::new() };
+        session.sync_freezes(&settings, sample_rate)
     }
 
     /// Runs command `id`: a `project.*` (on the open projects) or `plugin.*` command on the open projects (and the
@@ -1464,10 +1630,24 @@ impl Projects {
         // A surface program's subscriptions follow the active project: the first look after
         // the switch pushes each reading again, even one that reads the same as before.
         self.extensions.forget_subscription_values();
+        self.sync_capture();
         Ok(())
     }
 
+    /// Points the MIDI input's capture buffer at the active project, so `clip.capture` sees what
+    /// was played there since its last capture, and at none while no project is open.
+    fn sync_capture(&mut self) {
+        let capture = self.active_capture();
+        self.devices.midi.input.set_capture(capture);
+    }
+
+    /// The active project's capture buffer, or none while no project is open.
+    fn active_capture(&self) -> Option<Arc<crate::capture::Capture>> {
+        self.tabs.active.and_then(|id| self.get(id)).map(Session::capture_sink)
+    }
+
     fn suspend_active(&mut self) -> Result<(), CommandError> {
+        self.playback_history = None;
         let sender = self.devices.midi.input.disconnect();
         if let Some(previous) = self.tabs.active.and_then(|a| self.get_mut(a)) {
             if let Some(player) = previous.sync.player.as_mut()
@@ -1679,6 +1859,21 @@ fn stream_target(id: &str, params: &Value) -> Value {
     copy
 }
 
+/// Whether two calls give the same parameter names, whatever their values: a call that leaves
+/// an optional value out does not stand for one that sets it, so a loop's `enabled` is not
+/// dropped when a later call only moves its ends.
+fn same_parameters(a: &Value, b: &Value) -> bool {
+    let names = |value: &Value| -> Vec<String> {
+        let mut names: Vec<String> = value
+            .as_object()
+            .map(|object| object.keys().filter(|name| *name != "gesture").cloned().collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    names(a) == names(b)
+}
+
 /// Whether two calls act on the same target: the parameters but the gesture and the values
 /// the calls set, so one drag's values stand for each other and a drag on another track does
 /// not.
@@ -1700,6 +1895,17 @@ mod tests {
         assert!(projects.extensions.subscription_value_is_remembered("apc40-mkii", 1));
         projects.add(Session::new(suhina_model::Project::default()), None).unwrap();
         assert!(!projects.extensions.subscription_value_is_remembered("apc40-mkii", 1));
+    }
+
+    /// A call that leaves an optional value out is another stream from one that sets it: a
+    /// loop's later end move keeps the earlier call's `enabled` rather than coalescing it away.
+    #[test]
+    fn a_partial_call_does_not_stand_for_one_that_sets_every_value() {
+        let full = json!({ "start": 0, "end": 8, "enabled": true });
+        let moved = json!({ "start": 1, "end": 8 });
+        assert!(!same_parameters(&full, &moved));
+        assert!(same_parameters(&full, &json!({ "start": 1, "end": 8, "enabled": false })));
+        assert!(same_target("transport.setLoop", &full, &moved), "the calls still act on the loop");
     }
 
     /// A window whose surface program is no longer running is dropped; nothing draws an

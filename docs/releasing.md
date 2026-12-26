@@ -1,14 +1,15 @@
 ---
 description: How versions are numbered, how release builds, the nightly and test builds of pull requests are made, and how pull requests are merged (squash, no merge queue)
-read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
+read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, nightly without macOS, macOS runner, macOS package by hand, build on a Mac, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
 type: howto
 status: current
-last_verified: 2026-12-01
+last_verified: 2026-12-25
 covers:
   - .github/workflows/ci.yml
   - .config/nextest.toml
   - scripts/install_nextest.sh
   - .github/workflows/release.yml
+  - .github/workflows/release-macos-retry.yml
   - .github/workflows/nightly-notes.yml
   - .github/workflows/discord.yml
   - .github/workflows/test-build.yml
@@ -23,6 +24,12 @@ covers:
   - scripts/test_merge_approval.py
   - scripts/branch_update.py
   - scripts/macos_app.sh
+  - scripts/macos_dmg.sh
+  - scripts/linux_packages.sh
+  - scripts/make_icons.py
+  - packaging/windows/suhina.iss
+  - packaging/flatpak/io.github.suhina_daw.Suhina.yml
+  - assets/brand/suhina.ico
   - assets/brand/suhina-icon.png
   - scripts/release_notes.py
   - scripts/discord_post.py
@@ -32,6 +39,8 @@ covers:
   - scripts/discord_api.py
   - scripts/nightly_notes.py
   - scripts/test_nightly_notes.py
+  - scripts/nightly_macos.py
+  - scripts/test_nightly_macos.py
   - apps/suhina/build.rs
   - apps/suhina-cli/build.rs
   - crates/plugin-host/build.rs
@@ -87,10 +96,12 @@ becomes the latest.
 
 Running the workflow by hand (Actions › Release › Run workflow) builds the same packages as
 workflow artifacts without creating a release, to test the pipeline. Every run's artifacts are
-kept for 7 days; a nightly or a release keeps its packages on its release page. A release or a
-nightly is published only with all three platforms' packages
-(`scripts/release_packages_check.sh`): when one build failed, re-run the whole workflow, since a
-build re-run after the others' artifacts expired brings only its own.
+kept for 7 days; a nightly or a release keeps its packages on its release page. A release needs
+all eight packages and installers and their eight SHA-256 files, a nightly those of Linux and
+Windows at least ([A nightly without macOS](#a-nightly-without-macos)).
+`scripts/release_packages_check.sh` checks each downloaded file against its checksum and
+recorded name, rejects extra files and lists exactly what to upload. This runs before
+the previous nightly is removed. Re-run the whole workflow if any artifacts have expired.
 
 On Windows the three executables carry version information, which the file's Properties ›
 Details and Task Manager show: the product name Suhina, what each program is (Suhina, Suhina
@@ -107,7 +118,7 @@ requests merge, not a release. Running the workflow from `next` with **nightly**
 `next` and publishes it as the release **`nightly`**, replacing the previous one: its release and tag are deleted and made
 again on the new commit, published at once without a draft. The workflow has no schedule of its
 own: a scheduled agent starts it twice a day (`gh workflow run release.yml -f nightly=true`) when
-`next` has moved since the last nightly, or a maintainer does by hand; once every package is
+`next` has moved since the last nightly, or a maintainer does by hand; once the nightly is
 published, `main` follows ([The next branch](#the-next-branch)). A second agent then rewrites
 its notes and posts it to Discord (see [Nightly notes](#nightly-notes)).
 
@@ -138,6 +149,36 @@ published, so a rerun replaces only a dated release matching its version date an
 another build's. Without a match, it creates a new dated release. The nightly job deletes the dated nightlies older than `NIGHTLY_KEEP_DAYS` (30) with
 their tags; it touches no other release, and a failure there leaves the new nightly published.
 
+### A nightly without macOS
+
+A nightly needs Linux and Windows. When the macOS build does not succeed it is published without
+macOS, and a paragraph on its page, above the notes, says why and links the latest dated nightly
+that has it. [`scripts/nightly_macos.py`](../scripts/nightly_macos.py) reads the reason from the
+run's jobs:
+
+- **GitHub had no machine.** GitHub gives up on a job that no runner took in about 15 minutes, and
+  cancels it before its first step. `main` still moves to the nightly's commit: nothing says the
+  code is at fault.
+- **The build failed.** The paragraph links the run, and `main` stays where it is until a nightly's
+  macOS build succeeds or gets no machine.
+
+When only the machine was missing,
+[`release-macos-retry.yml`](../.github/workflows/release-macos-retry.yml) starts the macOS job
+again, 15 minutes after each attempt ends and at most six times, which takes three to four hours.
+It stops when a newer Release run has started. The jobs that wait for the macOS job run again with
+it, and the nightly job finds the nightly it already published without macOS: it adds the package
+and the disk image to the dated release, and to `nightly` while that is the same build, and takes
+the paragraph out. The other packages, the notes and the Discord marker stay, so nothing is posted
+twice. A maintainer can do the same by hand for 7 days, while the packages are kept: open the
+Release run and re-run its job *build (macos-universal)*, not all jobs; `main`, which has moved
+on by then, stays where it is. A tagged release's macOS
+job is started again the same way, but its draft is made only with all three.
+
+The run itself stays red in Actions while macOS is missing. The link to the latest macOS package,
+`releases/download/nightly/suhina-nightly-macos-universal.tar.gz`, finds nothing until a nightly
+has it again, and the app says that the nightly has no build for its system yet
+([Updates](spec/updates.md#when-a-build-is-newer)).
+
 ### Nightly notes
 
 The workflow publishes the nightly with the list from
@@ -163,9 +204,19 @@ start with `### New since the previous nightly`, carry no HTML, images, `@`, cha
 to this repository, also once Markdown's backslash escapes are undone. It then replaces the notes section of that dated release (and of `nightly` when it
 is the same build) and adds `<!-- notes: composed -->`, and posts the notes to Discord's releases
 channel (see [Discord](#discord)) as one embed whose title links to the dated release, so the link
-still leads to the build it announced after the next night. Only after Discord took the post is
-`<!-- discord: posted -->` added, so a failed post is tried again by the next run and a nightly is
-never posted twice. A maintainer can run the workflow by hand with the same inputs.
+still leads to the build it announced after the next night. The paragraph saying why macOS is
+missing, when there is one, stays above the notes and begins the post. Before sending, the dated release gets a
+`<!-- discord: pending -->` marker. After Discord returns a message ID, the script reads the release
+again, so a macOS build added meanwhile stays, and replaces the marker with `<!-- discord: posted -->`.
+A definite refusal clears the pending marker for a retry. If delivery or confirmation is uncertain,
+the next run stops. A maintainer checks the releases channel for that dated release and replaces
+the pending marker with the posted marker if the message is there. If it was never delivered,
+remove the pending marker and run the workflow again.
+
+The notes job and the release workflow's nightly job write the same releases, so they share the
+concurrency group `nightly` and run one at a time: notes published while a macOS build is being
+added wait for it, and the other way round. Both set `queue: max`, so every waiting job keeps its
+place; without it a newer waiting job would cancel an older one.
 
 Until Suhina has a release of its own (published, not a release candidate), the nightly is the
 repository's **latest** release, so the Releases box on the repository page offers its downloads.
@@ -175,8 +226,8 @@ latest. A release is never made from it: it is made from a version tag as above.
 ## The next branch
 
 In use since 2026-11-18. Pull requests merge into an integration branch, `next`, and `main` holds
-only code that built and packaged on Linux, Windows and macOS, so that every nightly is green and a
-pull request need not wait for a test build of its own.
+only code that built and packaged on Linux and Windows, and on macOS unless GitHub had no machine
+for it, so that a pull request need not wait for a test build of its own.
 
 1. Pull requests target `next`, the repository's default branch, and are squashed into it once
    `ci` is green. New branches start from `next`. A maintainer's own pull request is built for
@@ -184,8 +235,9 @@ pull request need not wait for a test build of its own.
    `/test-build` builds all three, for anyone's pull request.
 2. The scheduled agent starts the nightly from `next` (`--ref next`) when `next` has moved since the
    last nightly.
-3. When every system's package is published, the release workflow's job `promote` moves `main`
-   to the commit the nightly was built from. It is a fast-forward only: if `main` is not an
+3. When the nightly is published, the release workflow's job `promote` moves `main` to the commit
+   it was built from, unless its macOS build failed
+   ([A nightly without macOS](#a-nightly-without-macos)). It is a fast-forward only: if `main` is not an
    ancestor of that commit, GitHub refuses and `main` stays. A failed build or publish never
    reaches the job, and `main` waits for the next night; the fix merges into `next` like any other.
    Nothing is cherry-picked and no commit is made: `main` gets the very commits of `next`, one
@@ -276,9 +328,9 @@ not built and, without the label, says that `/test-build` builds them. `/test-bu
 Windows-only build for one of every system (`scripts/build_reuse.py`), so it starts a new build.
 
 Only a pull request that changes what goes into the binaries is built: `apps/`, `crates/`,
-`devices/`, `presets/`, `third_party/`, `Cargo.toml`, `Cargo.lock`, `.cargo/` or `test-build.yml`
-itself. One that changes only documentation, scripts, other workflows or agent files has no new
-binary to try.
+`devices/`, `presets/`, `third_party/`, `Cargo.toml`, `Cargo.lock`, `.cargo/`, the pinned Rust
+version (`rust-toolchain.toml`, `.github/actions/rust/`) or `test-build.yml` itself. One that
+changes only documentation, scripts, other workflows or agent files has no new binary to try.
 
 The build is of the pull request's head merged with `main`, as the event saw it, so a push after
 the label is not what gets built. A push by anyone but a maintainer takes the label off, and the
@@ -370,7 +422,8 @@ merges only, and Settings › General allows no merge commits; the queue merged 
 **Which changes build Rust.** In a pull request and on the default branch, `ci.yml`'s
 `changes` job skips fmt, clippy and the tests when every changed file is documentation (`docs/`,
 any `.md`, `LICENSE`, `NOTICE`), a script under `scripts/` or a file under `.github/`: no Rust
-build or test reads them. A change to `ci.yml` itself still runs every job. The `docs` job runs on
+build or test reads them. A change to `ci.yml` itself or to the action that installs Rust
+(`.github/actions/rust/action.yml`) still runs every job. The `docs` job runs on
 every change, so the script tests and the tests of the claim bot and the Depends on check still run,
 and so do the Depends on check itself and the settings guide export; `cargo deny` skips with the
 build jobs, since only a Rust change can change a dependency. In the Actions tab the skipped jobs
@@ -473,6 +526,10 @@ with its archives' checksums in [`scripts/install_nextest.sh`](../scripts/instal
 locally `cargo test --workspace` runs the same tests, and so does `cargo nextest run --workspace`
 once nextest is installed (`cargo install cargo-nextest --locked`).
 
+Workflow tests run Bash and JavaScript from the checkout. Their subprocesses get a short list
+of tool paths, locale and temporary directory settings plus explicit test inputs. Run changes
+from untrusted sources in an isolated environment without personal credentials.
+
 **The theme layouts.** Each layout-changing built-in theme and the see-through test theme has
 its own test under `scenes::layouts` in `apps/theme-render/tests/scenes.rs`, so nextest can
 distribute them across partitions. `see_through` drives every scene, while each built-in layout
@@ -491,7 +548,8 @@ over the first 20 s of their phrases, every amp model over two 1 s passages; the
 give the measurements. Two of them audit the pack's data, every amp model and every stock preset
 that names a file: a pull request that changes none of what they read (`ci.yml`'s `changes` job
 lists it: the pack, the presets, the NAM devices and the crates they are built from, the vendored
-`nam-rs`, the workspace manifest and lock file) leaves them out through nextest's `ci-pr` profile,
+`nam-rs`, the workspace manifest and lock file, the pinned Rust version) leaves them out through
+nextest's `ci-pr` profile,
 and the default branch always runs them. In the 300 merges to `main` before 2026-11-18, 61
 changed what they read.
 
@@ -624,7 +682,8 @@ thread; that is logged.
 missing, reaches Discord only by hand: Actions › Test build links › Run workflow (a maintainer
 only), with pull request numbers (`302 303`) or empty for every open pull request.
 [`scripts/discord_test_build_backfill.py`](../scripts/discord_test_build_backfill.py) reads each
-pull request's test build comment into the same data and posts it the same way, opening the thread
+pull request's test build comment, including the base branch recorded at build time. It handles
+both `next` and older `main` comments and posts the same data, opening the thread
 or posting in it. It skips a pull request with no comment, a build whose artifacts have expired,
 and a thread whose latest 100 messages already name the commit, so running it twice posts nothing
 twice. The run's summary lists what happened to each pull request.
@@ -683,9 +742,9 @@ policy; without that it never runs. A workflow that needs no write token and no 
 
 | Package | Built on | Contents |
 |---|---|---|
-| `suhina-<version>-linux-x86_64.tar.gz` | Ubuntu 22.04 (glibc 2.35) | `suhina`, `suhina-cli`, `suhina-plugin-host`, `suhina-lua-runner`; needs `libasound2` |
-| `suhina-<version>-windows-x86_64.zip` | Windows, MSVC, static C runtime | `suhina.exe`, `suhina-cli.exe`, `suhina-plugin-host.exe`, `suhina-lua-runner.exe` and `suhina-plugin-host-32.exe` (the 32-bit host for 32-bit plug-ins); no Visual C++ redistributable needed |
-| `suhina-<version>-macos-universal.tar.gz` | macOS, arm64 + x86_64 joined with `lipo` | `Suhina.app` (with `suhina`, `suhina-cli`, `suhina-plugin-host` and `suhina-lua-runner` in `Contents/MacOS`) and a `suhina-cli` link into it; macOS 11 or later |
+| `suhina-<version>-linux-x86_64.tar.gz` | Ubuntu 22.04 (glibc 2.35) | `suhina`, `suhina-cli`, `suhina-plugin-host`, `suhina-lua-runner` and the Faust libraries in `faust/`; needs `libasound2` |
+| `suhina-<version>-windows-x86_64.zip` | Windows, MSVC, static C runtime | `suhina.exe`, `suhina-cli.exe`, `suhina-plugin-host.exe`, `suhina-lua-runner.exe`, `suhina-plugin-host-32.exe` (the 32-bit host for 32-bit plug-ins) and the Faust libraries in `faust/`; no Visual C++ redistributable needed |
+| `suhina-<version>-macos-universal.tar.gz` | macOS, arm64 + x86_64 joined with `lipo` | `Suhina.app` (with `suhina`, `suhina-cli`, `suhina-plugin-host` and `suhina-lua-runner` in `Contents/MacOS`, and the Faust libraries in `Contents/Resources/faust`) and a `suhina-cli` link into it; macOS 11 or later |
 
 The nightly's packages are named `suhina-nightly-<platform>` instead. `suhina` is the desktop app,
 `suhina-cli` the command-line tool. `suhina-plugin-host` is the process plug-ins run in
@@ -696,11 +755,14 @@ the runner there too, so the four stay side by side.
 
 On macOS the desktop app is an app bundle, `Suhina.app`, which Finder opens with a double-click
 and which can be dragged to Applications. [`scripts/macos_app.sh`](../scripts/macos_app.sh), run by
-both `release.yml` and `test-build.yml`, moves the four binaries into `Suhina.app/Contents/MacOS`,
+both `release.yml` and `test-build.yml`, requires a fresh package folder. It stages copies of the
+four binaries in `Suhina.app/Contents/MacOS`,
+puts the Faust libraries in `Suhina.app/Contents/Resources/faust`,
 writes its `Info.plist` (the bundle id `io.github.suhina-daw.suhina`, the version without its
 suffix, macOS 11, the copyright and licence line, and the text macOS shows when Suhina first asks
 for the microphone, for the tracks' audio inputs) and `Credits.html`, which puts the whole version
-and the licence into Suhina › About Suhina, macOS's own panel ([spec](spec/about.md#on-macos)), signs the bundle ad hoc, and puts a `suhina-cli` link in the package
+and the licence into Suhina › About Suhina, macOS's own panel ([spec](spec/about.md#on-macos)), signs and verifies the
+staged bundle before removing the loose binaries, and puts a `suhina-cli` link in the package
 folder, so `./suhina-cli` still works from it. The app's icon, `Suhina.icns`, is made from
 [`assets/brand/suhina-icon.png`](../assets/brand/suhina-icon.png) with `sips` and `iconutil`. While
 the app runs, eframe would put its own icon in the Dock over it, so on macOS the desktop app tells
@@ -709,11 +771,113 @@ icon, which macOS draws with rounded corners, where an image set at run time is 
 from outside a bundle (`cargo run`), and on the other platforms, the app gives its window the same
 PNG, so the Dock and the About panel still show Suhina's icon. The ad hoc signature names no developer; it is
 there because Apple silicon runs only signed code and because macOS calls an unsigned downloaded
-bundle damaged rather than offering to open it. The icon of the Windows executable file,
-the Linux desktop entry and the `.suhina` file type are still to come ([#607](https://github.com/suhina-daw/suhina-daw/issues/607)). The smoke test runs the VST3 test plug-in built into the host through the
+bundle damaged rather than offering to open it. The Windows executable carries Suhina's icon,
+and the installers but the AppImage register the `.suhina` file type and, on Linux, the desktop
+entry ([Installers](#installers)); the AppImage carries them inside and installs nothing on the
+computer; a package unpacked from an archive registers nothing, which the app
+offering to do so is [#607](https://github.com/suhina-daw/suhina-daw/issues/607). The smoke test runs the VST3 test plug-in built into the host through the
 packaged CLI; the desktop app needs a window, so only its libraries are checked. Each archive also holds
 `LICENSE`, `NOTICE`, `README.md`, `ATTRIBUTION.md` and the licences of the ported code,
 `LICENSE-APACHE` (the FM synth) and `LICENSE-signalsmith.txt` (the time stretcher).
+
+### The macOS package by hand
+
+A developer with a Mac can make the same package without the workflow: to find out why the macOS
+build of a nightly or a test build broke, or to try the app bundle or the disk image without
+waiting for GitHub to have a Mac. Such a package is for trying only. A release's and a nightly's
+packages come from the workflow's own macOS job, also when macOS is added to a nightly afterwards
+([A nightly without macOS](#a-nightly-without-macos)); one built on a developer's computer is never
+uploaded to a release, since the updater installs what a release holds
+([Updates](spec/updates.md#where-builds-come-from)).
+
+It needs the Xcode command line tools (`lipo`, `codesign`, `sips`, `iconutil`, `hdiutil`), `rustup`,
+which installs the Rust version `rust-toolchain.toml` names, and `jq`. The steps are the ones
+`release.yml` runs, from the repository's root:
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=11.0
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+for target in aarch64-apple-darwin x86_64-apple-darwin; do
+  cargo build --release --locked -p suhina-cli -p suhina -p suhina-plugin-host -p suhina-lua-runner --target "$target"
+done
+
+VERSION=$(cargo metadata --no-deps --format-version 1 --locked \
+  | jq -r '.packages[] | select(.name == "suhina-cli") | .version')
+PACKAGE="suhina-$VERSION-macos-universal"
+mkdir -p "dist/$PACKAGE"
+# Both architectures joined into one universal binary.
+for bin in suhina-cli suhina suhina-plugin-host suhina-lua-runner; do
+  lipo -create -output "dist/$PACKAGE/$bin" \
+    "target/aarch64-apple-darwin/release/$bin" "target/x86_64-apple-darwin/release/$bin"
+done
+# Suhina.app, signed ad hoc, and the suhina-cli link beside it.
+scripts/macos_app.sh "dist/$PACKAGE" "$VERSION"
+cp LICENSE NOTICE README.md ATTRIBUTION.md \
+  devices/fm-synth/LICENSE-APACHE crates/stretch/LICENSE-signalsmith.txt "dist/$PACKAGE/"
+# The disk image, from the package folder.
+scripts/macos_dmg.sh "dist/$PACKAGE" "dist/Suhina-$VERSION-macos-universal.dmg"
+```
+
+The workflow's smoke test checks the result the same way: the packaged command-line tool says its
+version and runs the VST3 test plug-in built into the plug-in host.
+
+```sh
+"dist/$PACKAGE/suhina-cli" --version
+"dist/$PACKAGE/suhina-cli" plugin run test:vst3 - smoke.wav --seconds 0.1 --tail 0
+```
+
+- **The version is the workspace's**, `0.0.1` and not `0.0.1-nightly.20261013+a15ad35`: the
+  workflow writes a nightly's or a test build's version into `Cargo.toml` before it builds. Two
+  packages made by hand from different commits say the same version.
+- **One architecture is enough to try the app on the Mac it was built on.** Build that target only
+  and copy its four binaries into `dist/$PACKAGE` in place of the `lipo` step; the package's name
+  then says more than it holds.
+- **A test build's speed.** With `CARGO_PROFILE_RELEASE_LTO=false` and
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` set before the build, as `test-build.yml` sets them, it
+  compiles faster and runs a little slower ([Test builds](#test-builds)).
+- **`dist/` is not ignored by git.** Delete it afterwards, or it shows up as untracked.
+
+## Installers
+
+Beside each package the workflow makes the platform's installers from the same files
+([ADR 0042](decisions/0042-installers.md)), installs each on its runner and checks it, and
+publishes it with its SHA-256:
+
+| Installer | Made by | Checked by |
+|---|---|---|
+| `suhina-<version>-windows-x86_64-setup.exe` | Inno Setup 7 from [`packaging/windows/suhina.iss`](../packaging/windows/suhina.iss), in the Windows build | a silent install for the current user: the programs, `suhina-cli --version`, the `.suhina` type in `HKCU`; a silent uninstall that leaves no folder and no type; then the same for all users in Program Files, with the setup run a second time over it as the updater runs it, the type in `HKLM` and one uninstall entry |
+| `Suhina-<version>-macos-universal.dmg` | [`scripts/macos_dmg.sh`](../scripts/macos_dmg.sh), in the macOS build | the image mounted: the Applications link, the app's signature, the `.suhina` type in its `Info.plist`, `suhina-cli --version` |
+| `suhina_<version>_amd64.deb`, `Suhina-<version>-x86_64.AppImage`, `Suhina-<version>-x86_64.flatpak` | [`scripts/linux_packages.sh`](../scripts/linux_packages.sh), in the job `linux-installers` (Ubuntu 24.04) from the Linux package | the deb installed with apt (the CLI, a plug-in through the host, the type, the icon, the desktop entry and AppStream metadata validated) and removed; the AppImage unpacked and its CLI run; the Flatpak installed and its CLI run |
+
+The nightly's are named `suhina-nightly-windows-x86_64-setup.exe`, `Suhina-nightly-…` and
+`suhina_nightly_amd64.deb`. No installer's name begins like a package's
+(`suhina-<version>-<platform>.`): updaters before ADR 0042 pick their package by that beginning
+alone ([`scripts/test_installers.py`](../scripts/test_installers.py) checks it).
+
+- **Windows** asks who to install for: the current user (the default) into
+  `%LOCALAPPDATA%\Programs\Suhina` with no administrator rights, or all users into Program Files
+  after Windows asks for an administrator; the folder can be changed. Where Suhina can write, the
+  in-app updater replaces the programs; elsewhere it runs the nightly's setup
+  ([updates spec](spec/updates.md) › Installing in place). A start menu entry, optionally a
+  desktop shortcut, the uninstall entry (without a version, which an in-app update would leave
+  stale) and the `.suhina` type. `suhina.exe` carries Suhina's icon,
+  [`assets/brand/suhina.ico`](../assets/brand/suhina.ico); [`scripts/make_icons.py`](../scripts/make_icons.py)
+  makes it and the Linux PNGs (`assets/brand/icons/`) from `suhina-icon.png` (run it again when the
+  icon changes; it needs Pillow).
+- **macOS:** the image holds `Suhina.app`, a link to Applications and the licences. The bundle
+  declares the `.suhina` type and opens it (`scripts/macos_app.sh`); Finder's open-documents event
+  reaches the app through `crates/mac-open`.
+- **Linux:** one app id, `io.github.suhina_daw.Suhina`, names the desktop entry, the AppStream
+  metadata, the MIME package and the icon ([`packaging/linux/`](../packaging/linux/)), the
+  Flatpak ([`packaging/flatpak/`](../packaging/flatpak/)) and the window. The deb and the Flatpak
+  carry a `package-manager` file, so the updater does not replace them and says to install the
+  newer package by hand; the AppImage
+  updates itself ([updates spec](spec/updates.md) › Installing in place). The Flatpak bundle names
+  Flathub as where its runtime comes from.
+
+The tools are pinned in `release.yml` with their checksums: Inno Setup 7.1.1, appimagetool 1.9.1
+and the AppImage runtime 20251108 (the release assets' GitHub digests); a new version changes the
+URL and the checksum together. The Flatpak's runtime version is the manifest's `runtime-version`.
 
 ## Reminders
 
@@ -725,8 +889,7 @@ Secrets that expire, so a release checks them before they stop a bot in the midd
 
 ## Not yet
 
-The binaries are not signed with a developer identity: macOS Gatekeeper and Windows SmartScreen
-warn about them. On Windows and Linux the desktop app is a bare executable, not an installer, and
-on macOS `Suhina.app` comes in a `.tar.gz`, not a disk image. Installers (AppImage, deb, rpm,
-Flatpak, MSI, a macOS disk image), code signing and notarisation, and Linux aarch64 and Windows
-arm64 builds come with M8 (ROADMAP).
+The binaries and installers are not signed with a developer identity: macOS Gatekeeper and Windows
+SmartScreen warn about them. Code signing and notarisation
+([#627](https://github.com/suhina-daw/suhina-daw/issues/627) for Windows, [#800](https://github.com/suhina-daw/suhina-daw/issues/800) for macOS), an rpm, Suhina on Flathub (which
+builds from source), and Linux aarch64 and Windows arm64 builds come with M8 (ROADMAP).

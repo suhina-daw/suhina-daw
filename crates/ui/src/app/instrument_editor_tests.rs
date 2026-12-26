@@ -146,7 +146,7 @@ fn instrument_expanded_waveform_is_a_drop_target_without_unsupported_sample_menu
         h.get_all_by_label("Sample waveform").map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let hits: Vec<_> = h.state().sample_drops.iter().filter(|(rect, _, _)| rect.contains(wave.center())).collect();
     assert_eq!(hits.len(), 1, "the expanded waveform is collected after it is drawn");
-    assert_eq!((hits[0].1, hits[0].2), (TrackId(1), 0));
+    assert_eq!((hits[0].1, hits[0].2.clone()), (TrackId(1), vec![0]));
     h.get_all_by_label("Sample waveform")
         .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
         .unwrap()

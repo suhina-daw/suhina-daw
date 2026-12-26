@@ -4,7 +4,7 @@ read_when: plug-in, plugin host, CLAP, VST3, VST2, sandbox, out of process, IPC,
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-11-29
+last_verified: 2026-12-09
 covers:
   - crates/ipc/**
   - crates/plugins/**
@@ -113,10 +113,12 @@ workspace forbids.
    `// SAFETY:` comment (`clippy::undocumented_unsafe_blocks` denied there) and test them. `ipc`
    runs inside the engine process, so it stays small.
 7. **Formats.** CLAP first, through `clack-host`, then VST3, through the `vst3` bindings, on the
-   same boundary. The link goes through a plug-in's main audio ports by one channel rule for both
-   formats, every other port gets silent buffers with the channels it declared, and both formats
-   have a test plug-in built into the host (`test:clap`, `test:vst3`) so the whole path is tested
-   without a plug-in installed.
+   same boundary. Audio Units on macOS are hosted on the same boundary as
+   [ADR 0041](0041-audio-unit-hosting.md) decides, through `objc2-audio-toolbox`. The link goes
+   through a plug-in's main audio ports by one channel rule, every other port gets silent buffers
+   with the channels it declared, and CLAP and VST3 have a test plug-in built into the host
+   (`test:clap`, `test:vst3`) so the whole path is tested without a plug-in installed.
+   *Amended 2026-12-04, see Amendment: Audio Unit hosting.*
 8. **VST2: through a VST3 that declares it replaces it, else the plug-in itself.** A project
    that names a VST2 plug-in is opened with the installed VST3 that declares it replaces it,
    and the saved VST2 state is handed to it. Without such a VST3, the scanned VST2 plug-in with
@@ -183,6 +185,14 @@ misses in its result rather than failing the export. With all plug-ins answering
 limit, a deterministic render is the same on any number of threads, bit for bit; timeout
 fallbacks are not covered by that guarantee ([render threads](../spec/render-threads.md)).
 
+## Amendment: Audio Unit hosting (2026-12-04)
+
+[#1075](https://github.com/suhina-daw/suhina-daw/issues/1075) and
+[#1806](https://github.com/suhina-daw/suhina-daw/issues/1806).
+[ADR 0041](0041-audio-unit-hosting.md) decides that Audio Units on macOS run on the same
+out-of-process boundary, through `objc2-audio-toolbox` rather than a plug-in-hosting crate.
+Decision 7 is amended in place; scanning, editors and latency apply to them as to CLAP and VST3.
+
 ## Not decided yet
 
 - **Hosting VST2 directly.** Where the interface description comes from is decided in
@@ -198,7 +208,7 @@ fallbacks are not covered by that guarantee ([render threads](../spec/render-thr
   editors). Decided after native CLAP and VST3 work and the cost of the yabridge path has been
   measured; yabridge's code (GPL-3.0) can be read for how it solves the same problems.
 - macOS block sync and audio workgroup details, after the prototype.
-- Audio Units on macOS, LV2 on Linux. ARA (LOOP-15) is [ADR 0033](0033-ara-hosting.md) (proposed).
+- LV2 on Linux. ARA (LOOP-15) is [ADR 0033](0033-ara-hosting.md) (proposed).
 
 ## Consequences
 

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The .suhina file type: Suhina's icon, and Suhina to open it (docs/decisions/0042-installers.md). -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-suhina-project">
+    <comment>Suhina project</comment>
+    <comment xml:lang="fi">Suhina-projekti</comment>
+    <icon name="io.github.suhina_daw.Suhina"/>
+    <glob pattern="*.suhina"/>
+  </mime-type>
+</mime-info>

@@ -9,7 +9,7 @@
 //! meaningful when the coefficients change, so a frequency, gain or Q can move while sound
 //! passes without the bumps a direct-form biquad makes.
 
-use crate::{flush, usable_frequency, usable_sample_rate};
+use crate::{filter_sample_rate, flush, usable_frequency};
 
 /// How one section is tuned and what it mixes: `m0 · input + m1 · band-pass + m2 · low-pass`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,7 +51,7 @@ impl SvfCoefficients {
     /// A section with its corner at `frequency × scale` (shelves move their corner so the
     /// half-gain point stays at `frequency`), damping `1 / q` and the mix `m`.
     fn new(sample_rate: f64, frequency: f64, scale: f64, q: f64, m: [f64; 3]) -> Self {
-        let sample_rate = usable_sample_rate(sample_rate);
+        let sample_rate = filter_sample_rate(sample_rate);
         let corner = usable_frequency(frequency, sample_rate);
         let g = (std::f64::consts::PI * corner / sample_rate).tan() * scale;
         let k = 1.0 / usable_q(q);
@@ -140,7 +140,7 @@ impl SvfCoefficients {
             return self.m0.abs();
         }
         // The digital frequency on the prototype's axis, through the same prewarp.
-        let w = (std::f64::consts::PI * frequency / usable_sample_rate(sample_rate)).tan() / self.g;
+        let w = (std::f64::consts::PI * frequency / filter_sample_rate(sample_rate)).tan() / self.g;
         // D = p² + k p + 1 and N = m0 D + m1 p + m2 at p = jw.
         let (d_re, d_im) = (1.0 - w * w, self.k * w);
         let (n_re, n_im) = (self.m0 * d_re + self.m2, self.m0 * d_im + self.m1 * w);

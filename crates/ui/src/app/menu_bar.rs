@@ -52,7 +52,12 @@ impl App {
             item("file.saveAs", "Save as…").enabled(has_project).into(),
             Item::new("menu.collectAndSave", "Collect and save")
                 .enabled(has_project)
-                .hint("Copy the audio the project plays from other folders into its own folder, then save")
+                .hint("Copy the audio and Faust sources the project uses from other folders into its own folder, then save")
+                .into(),
+            Item::new("menu.addFaust", "Add Faust device…")
+                .enabled(has_project && self.selected_track().is_some())
+                .hint("Add a .dsp effect or instrument to the selected track")
+                .keys(keys("track.addFaust"))
                 .into(),
             item("file.saveTemplate", "Save as template…").enabled(has_project).into(),
             Item::new("menu.export", "Export…").enabled(has_project).into(),
@@ -135,6 +140,7 @@ impl App {
             "file.save" if has_project => self.save_active(false),
             "file.saveAs" if has_project => self.save_active(true),
             "menu.collectAndSave" if has_project => self.collect_and_save(),
+            "menu.addFaust" if has_project => self.ask_faust_device(None),
             "file.saveTemplate" if has_project => self.save_template(),
             "menu.export" if has_project => self.open_export(),
             "menu.quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

@@ -17,6 +17,8 @@ use suhina_ui::{App, kit::theme};
 fn headers_right(harness: &mut Harness<'static, App>) {
     let mut settings = harness.state().settings().clone();
     settings.track_headers = Some(suhina_ui::settings::Side::Right);
+    // Every button a header can have, the Cue button too (hidden by default).
+    settings.view.track_buttons.cue = true;
     let ctx = harness.ctx.clone();
     harness.state_mut().set_settings(&ctx, settings);
     harness.run();
@@ -273,4 +275,44 @@ fn a_paste_while_playing_goes_to_the_start_marker_not_the_playhead() {
         harness.state_mut().run(action);
     }
     assert!(drums(&harness).iter().any(|c| c.start == 400.0), "the copy is on Drums at the start marker");
+}
+
+#[test]
+fn vertical_ruler_drag_zooms_about_the_press_and_reverses() {
+    let mut harness = arrangement(Session::new(demo_project()));
+    let label = "Clip Fill on Drums at bar 29";
+    let before = harness.get_by_label(label).rect();
+    let at = egui::pos2(before.center().x, harness.get_by_label("Ruler").rect().center().y);
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.hover_at(at + egui::vec2(2.0, 40.0));
+    harness.run();
+    assert_eq!(harness.output().platform_output.cursor_icon, egui::CursorIcon::None, "custom zoom cursor");
+    let after = harness.get_by_label(label).rect();
+    assert!(after.width() > before.width() * 1.4);
+    assert!((after.center().x - at.x).abs() < 2.0);
+    // Inspect the very next frame: later frames restore the press baseline and hide a jump.
+    for event in [
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-8.0, 0.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        },
+        egui::Event::Zoom(1.25),
+    ] {
+        harness.input_mut().events.push(event);
+        harness.step();
+        let during = harness.get_by_label(label).rect();
+        assert_eq!(during.x_range(), after.x_range());
+    }
+    harness.hover_at(at);
+    harness.run();
+    harness.drop_at(at);
+    harness.run();
+    let restored = harness.get_by_label(label).rect();
+    assert!((restored.width() - before.width()).abs() < 1.0);
+    assert!((restored.center().x - at.x).abs() < 1.0);
 }

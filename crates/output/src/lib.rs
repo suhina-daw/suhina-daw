@@ -1555,8 +1555,12 @@ pub fn open_chosen(
 ) -> Result<Opened, String> {
     let carried = previous.and_then(|player| {
         let (controller, keep) = player.into_parts();
-        let back = keep.and_then(|owner| owner.close());
-        drop(controller);
+        let mut back = keep.and_then(|owner| owner.close());
+        // The closed renderer knows what it was built with, its controller what came since: the
+        // lanes held back and the stepped parameters (#1810).
+        if let Some((_, plugins)) = &mut back {
+            controller.carry_over(plugins);
+        }
         back
     });
     let (project, audio, assets, choice) =

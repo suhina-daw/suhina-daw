@@ -69,7 +69,20 @@ fn a_second_start_of_the_build_hands_its_project_to_the_first() {
 /// `calls` are sent after the handshake; each answer (or `None` when the connection closed)
 /// comes back on the returned channel.
 fn agent(endpoints: &AppEndpoints, folder: &std::path::Path, calls: Vec<Value>) -> mpsc::Receiver<Option<Value>> {
+    let (send, answers) = stepped_agent(endpoints, folder);
+    for call in calls {
+        send.send(call).unwrap();
+    }
+    answers
+}
+
+/// A connected client that sends one settled tool call per value sent on the returned channel.
+fn stepped_agent(
+    endpoints: &AppEndpoints,
+    folder: &std::path::Path,
+) -> (tokio::sync::mpsc::UnboundedSender<Value>, mpsc::Receiver<Option<Value>>) {
     let key = endpoint::build_key(folder);
+    let (calls, mut incoming) = tokio::sync::mpsc::unbounded_channel();
     let (send, answers) = mpsc::channel();
     endpoints.runtime().spawn(async move {
         let stream = loop {
@@ -85,8 +98,9 @@ fn agent(endpoints: &AppEndpoints, folder: &std::path::Path, calls: Vec<Value>) 
         send_line(&mut write, init).await;
         let _ = lines.next_line().await;
         send_line(&mut write, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
-        for (n, call) in calls.into_iter().enumerate() {
-            let id = n + 1;
+        let mut id = 0;
+        while let Some(call) = incoming.recv().await {
+            id += 1;
             let request = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": call});
             if !send_line(&mut write, request).await {
                 let _ = send.send(None);
@@ -110,7 +124,7 @@ fn agent(endpoints: &AppEndpoints, folder: &std::path::Path, calls: Vec<Value>) 
             }
         }
     });
-    answers
+    (calls, answers)
 }
 
 /// Sends one JSON-RPC message as a line; false when the connection is gone.
@@ -169,6 +183,53 @@ fn an_allowed_agent_works_on_the_windows_projects_and_never_closes_a_tab() {
     endpoints.disconnect(connection);
     frames(|| endpoints.take_events().into_iter().any(|e| e == AppEvent::Gone { connection }).then_some(()));
     assert!(endpoints.connected().is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn reasking_allowed_agents_asks_again_and_lets_them_work_after_allow() {
+    let folder = build_folder("reask");
+    let endpoints = start(&folder);
+    endpoints.set_enabled(true);
+    let mut projects = Projects::new();
+    let (calls, answers) = stepped_agent(&endpoints, &folder);
+    let connection = frames(|| {
+        endpoints.take_events().into_iter().find_map(|e| match e {
+            AppEvent::Ask { connection, .. } => Some(connection),
+            AppEvent::Gone { .. } => None,
+        })
+    });
+    endpoints.answer(connection, true);
+    let call = json!({"name": "command_run", "arguments": {"id": "project.list"}});
+    calls.send(call.clone()).unwrap();
+    let first = frames(|| {
+        endpoints.run_jobs(&mut projects);
+        answers.try_recv().ok()
+    })
+    .expect("an answer");
+    assert!(!is_error(&first), "{first}");
+    assert_eq!(endpoints.connected(), vec![(connection, "Test agent".to_string())]);
+
+    // Closing or replacing the last project with a remembered decision made calls wait again.
+    endpoints.reask_allowed();
+    assert!(endpoints.connected().is_empty());
+    let (again, client) = frames(|| {
+        endpoints.take_events().into_iter().find_map(|e| match e {
+            AppEvent::Ask { connection, client } => Some((connection, client)),
+            AppEvent::Gone { .. } => None,
+        })
+    });
+    assert_eq!(again, connection);
+    assert_eq!(client, "Test agent");
+    endpoints.answer(connection, true);
+    assert_eq!(endpoints.connected(), vec![(connection, "Test agent".to_string())]);
+    calls.send(call).unwrap();
+    let second = frames(|| {
+        endpoints.run_jobs(&mut projects);
+        answers.try_recv().ok()
+    })
+    .expect("an answer");
+    assert!(!is_error(&second), "{second}");
     let _ = std::fs::remove_dir_all(&folder);
 }
 

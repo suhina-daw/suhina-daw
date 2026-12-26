@@ -313,6 +313,25 @@ impl AppEndpoints {
         }
     }
 
+    /// Makes every connection the person has allowed ask again: its calls wait until the
+    /// person answers a new [`AppEvent::Ask`]. Used when closing or replacing the last open
+    /// project ends a remembered decision.
+    pub fn reask_allowed(&self) {
+        let mut asks = Vec::new();
+        {
+            let connections = self.shared.connections();
+            for (id, c) in connections.iter() {
+                if *c.consent.borrow() == Consent::Allowed {
+                    let _ = c.consent.send(Consent::Waiting);
+                    asks.push((*id, c.client.clone()));
+                }
+            }
+        }
+        for (connection, client) in asks {
+            self.shared.tell(AppEvent::Ask { connection, client });
+        }
+    }
+
     /// The connections the person has allowed: id and the name the client gives.
     pub fn connected(&self) -> Vec<(u64, String)> {
         let mut list: Vec<(u64, String)> = self

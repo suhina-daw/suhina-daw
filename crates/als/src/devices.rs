@@ -26,9 +26,13 @@ pub(crate) enum Stored {
 }
 
 thread_local! {
-    /// While a mapping is probed: the `Manual` element whose value is replaced, and by what.
-    static PROBE: Cell<Option<(NodeId, Stored)>> = const { Cell::new(None) };
+    /// While a mapping is probed: the `Manual` elements whose values are replaced, and by what
+    /// (two at once to see whether they act on each other, [`interacting`]).
+    static PROBE: Cell<Probe> = const { Cell::new([None, None]) };
 }
+
+/// The values a probe replaces, by their `Manual` elements.
+type Probe = [Option<(NodeId, Stored)>; 2];
 
 /// Stored numbers that tell a parameter apart: across every range a mapped device stores (0 to 1,
 /// −1 to 1, choices from 0, decibels, milliseconds, hertz), at least two of them convert to
@@ -46,62 +50,163 @@ const PROBE_NUMBERS: [Stored; 10] = [
     Stored::Number(10_000.0),
 ];
 
+/// Above this many automated parameters, skip the quadratic probe and hold every lane back. A pair
+/// took about 2 ms on a desktop, so this many take about a second.
+const MAX_INTERACTING_PARAMETERS: usize = 32;
+
 /// The value the mapping reads at `<name>/Manual` below `node` while it is probed, if that is the
 /// element being probed.
 fn probed(node: Node, name: &str) -> Option<Stored> {
-    let (id, stored) = PROBE.with(Cell::get)?;
-    (path(node, &[name, "Manual"])?.id() == id).then_some(stored)
+    let element = path(node, &[name, "Manual"])?.id();
+    PROBE.with(Cell::get).into_iter().flatten().find(|(id, _)| *id == element).map(|(_, stored)| stored)
 }
 
+/// A Suhina parameter an envelope drives: its id, and its value for each of the envelope's.
+pub(crate) type Driven = (String, Vec<Option<f64>>);
+
 /// What the built-in device at `device` makes of each value in `values` stored in its
-/// automatable parameter whose `Manual` element is `manual`: the Suhina parameter's id and one
-/// value per stored value, converted exactly as the device's own value is
-/// (`docs/spec/als-format.md` › Automation › Suhina), and the warnings converting them gave
-/// (once each). `None` when the device has no counterpart or the parameter drives none of its
-/// counterpart's parameters.
+/// automatable parameter whose `Manual` element is `manual`: each Suhina parameter it drives, in
+/// the device's order, with one value per stored value (`None` where that one gives it none),
+/// converted exactly as the device's own value is (`docs/spec/als-format.md` › Automation ›
+/// Suhina), and the warnings converting them gave (once each). Most drive one; an EQ's filter type
+/// drives the band's Type and a cut's Slope. `None` when the device has no counterpart or the
+/// parameter drives none of its counterpart's parameters. A Simpler or Sampler is read as
+/// [`sampler`] reads it with its filter moving; one of its parameters that drives several of
+/// Suhina's, or one that is only there at some values (a loop switch, a glide mode), has no lane
+/// of its own and is `None` too; `moves` is what the device's envelopes move
+/// ([`SamplerMoves::of`]).
 pub(crate) fn automated(
     device: Node,
     manual: Node,
     values: &[Stored],
-) -> Option<(String, Vec<Option<f64>>, Vec<String>)> {
+    moves: SamplerMoves,
+) -> Option<(Vec<Driven>, Vec<String>)> {
+    let moves = SamplerMoves { lfo_heard: moves.lfo_heard, ..SamplerMoves::ALL };
     let convert = |stored: Stored, warn: &mut dyn FnMut(String)| {
-        PROBE.with(|p| p.set(Some((manual.id(), stored))));
-        let params = builtin(device, warn).map(|(_, _, params)| params);
-        PROBE.with(|p| p.set(None));
+        PROBE.with(|p| p.set([Some((manual.id(), stored)), None]));
+        let params = if plays_in_sampler(device) {
+            sampler(device, moves, warn).map(|import| import.params)
+        } else {
+            builtin(device, warn).map(|(_, _, params)| params)
+        };
+        PROBE.with(|p| p.set([None, None]));
         params
     };
     // The fixed test values are not the file's: what they warn about is nobody's concern.
     let read = |stored: Stored| convert(stored, &mut |_| {});
-    // Which parameter this one drives is the one that changes between fixed test values, never
+    // The parameters this one drives are those that change between fixed test values, never
     // the envelope's own: those can all convert alike (a constant envelope at a limit).
-    let probes: &[Stored] = match values.first()? {
-        Stored::Flag(_) => &[Stored::Flag(false), Stored::Flag(true)],
-        Stored::Number(_) => &PROBE_NUMBERS,
-    };
-    let differs =
-        |p: &DeviceParam, other: &[DeviceParam]| other.iter().find(|q| q.id == p.id).is_none_or(|q| q.value != p.value);
-    let base = read(*probes.first()?)?;
-    let id = probes.iter().skip(1).find_map(|probe| {
-        let other = read(*probe)?;
-        base.iter()
-            .find(|p| differs(p, &other))
-            .or_else(|| other.iter().find(|p| differs(p, &base)))
-            .map(|p| p.id.clone())
-    })?;
-    let lookup = |params: Option<Vec<DeviceParam>>| params?.into_iter().find(|p| p.id == id).map(|p| p.value);
+    let probes = probes(*values.first()?);
+    let readings: Vec<Vec<DeviceParam>> = probes.iter().filter_map(|probe| read(*probe)).collect();
+    let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
+    let mut driven: Vec<Driven> = Vec::new();
+    for param in readings.iter().flatten() {
+        let moves = || readings.iter().any(|reading| find(reading, &param.id) != Some(param.value));
+        if !driven.iter().any(|(id, _)| *id == param.id) && moves() {
+            driven.push((param.id.clone(), Vec::with_capacity(values.len())));
+        }
+    }
+    if driven.is_empty() {
+        return None;
+    }
+    // A sample player's lane is one parameter that is there at every value: one that drives
+    // several, or adds or removes a group of them, is left for the warning.
+    if plays_in_sampler(device) {
+        let same_set = readings.windows(2).all(|pair| pair[0].len() == pair[1].len());
+        if driven.len() != 1 || readings.len() != probes.len() || !same_set {
+            return None;
+        }
+    }
     let mut warnings = Vec::new();
     let mut seen = HashSet::new();
-    let converted = values
+    for value in values {
+        let params = convert(*value, &mut |w| {
+            if seen.insert(w.clone()) {
+                warnings.push(w);
+            }
+        });
+        for (id, converted) in &mut driven {
+            converted.push(params.as_deref().and_then(|params| find(params, id)));
+        }
+    }
+    Some((driven, warnings))
+}
+
+/// The fixed test values for a parameter that stores values like `stored`.
+fn probes(stored: Stored) -> &'static [Stored] {
+    match stored {
+        Stored::Flag(_) => &[Stored::Flag(false), Stored::Flag(true)],
+        Stored::Number(_) => &PROBE_NUMBERS,
+    }
+}
+
+/// The `Manual` elements among the sampler `device`'s `automated` ones (each with a value its
+/// envelope stores) whose lanes would play wrong beside another one's. Each lane is converted with
+/// the device's other values as stored, which holds only while the two act on separate
+/// parameters: not when both move one of the sampler's (the filter's switch and its type), nor
+/// when one changes what the other converts to (the region's start and length make its end).
+/// Such pairs get no lanes and stay in the warning. Probed in pairs, so a third parameter
+/// acting on both is not seen. Above the cap, all automated parameters stay in the warning.
+pub(crate) fn interacting(device: Node, automated: &[(Node, Stored)]) -> HashSet<NodeId> {
+    if automated.len() > MAX_INTERACTING_PARAMETERS {
+        return automated.iter().map(|(manual, _)| manual.id()).collect();
+    }
+    let read = |probe: Probe| {
+        PROBE.with(|p| p.set(probe));
+        let params = sampler(device, SamplerMoves::ALL, &mut |_| {}).map(|import| import.params);
+        PROBE.with(|p| p.set([None, None]));
+        params
+    };
+    let mut found = HashSet::new();
+    // Read as the probed ones are, without the sample's tempo, or every parameter would seem to
+    // take the tempo away: the probe names the device itself, which is no `Manual` element, so no
+    // value is replaced.
+    let Some(stored) = read([Some((device.id(), Stored::Flag(false))), None]) else { return found };
+    // Each parameter alone at each of its test values, read once.
+    let alone: Vec<Vec<Option<Vec<DeviceParam>>>> = automated
         .iter()
-        .map(|v| {
-            lookup(convert(*v, &mut |w| {
-                if seen.insert(w.clone()) {
-                    warnings.push(w);
-                }
-            }))
-        })
+        .map(|(manual, kind)| probes(*kind).iter().map(|v| read([Some((manual.id(), *v)), None])).collect())
         .collect();
-    Some((id, converted, warnings))
+    for (i, (a, kind_a)) in automated.iter().enumerate() {
+        for (j, (b, kind_b)) in automated.iter().enumerate().skip(i + 1) {
+            let apart = probes(*kind_a).iter().enumerate().all(|(x, va)| {
+                probes(*kind_b).iter().enumerate().all(|(y, vb)| {
+                    let both = read([Some((a.id(), *va)), Some((b.id(), *vb))]);
+                    let one = alone.get(i).and_then(|r| r.get(x)).and_then(Option::as_deref);
+                    let other = alone.get(j).and_then(|r| r.get(y)).and_then(Option::as_deref);
+                    separate(&stored, one, other, both.as_deref())
+                })
+            });
+            if !apart {
+                found.insert(a.id());
+                found.insert(b.id());
+            }
+        }
+    }
+    found
+}
+
+/// Whether `both`, read with two parameters at test values, is what each makes alone (`one`,
+/// `other`) with the device as `stored` otherwise: no parameter moved by both, and each one's
+/// change the same with the other moved.
+fn separate(
+    stored: &[DeviceParam],
+    one: Option<&[DeviceParam]>,
+    other: Option<&[DeviceParam]>,
+    both: Option<&[DeviceParam]>,
+) -> bool {
+    let (Some(one), Some(other), Some(both)) = (one, other, both) else { return false };
+    let find = |params: &[DeviceParam], id: &str| params.iter().find(|p| p.id == id).map(|p| p.value);
+    let ids: HashSet<&str> = [stored, one, other, both].into_iter().flatten().map(|p| p.id.as_str()).collect();
+    ids.into_iter().all(|id| {
+        let (given, by_one, by_other) = (find(stored, id), find(one, id), find(other, id));
+        let expected = match (by_one != given, by_other != given) {
+            (true, true) => return false,
+            (true, false) => by_one,
+            (false, _) => by_other,
+        };
+        find(both, id) == expected
+    })
 }
 
 /// If `node` is a Live device with a Suhina counterpart: the Suhina device id, a default
@@ -515,17 +620,149 @@ pub(crate) struct SamplerImport {
 /// The voices Live offers, by the index `Globals/NumVoices` stores (observed: index 5 showed 6).
 const VOICES: [f64; 14] = [1., 2., 3., 4., 5., 6., 8., 10., 12., 14., 16., 20., 24., 32.];
 
+/// Whether `node` is one of Live's two sample players, which Suhina's sampler plays.
+pub(crate) fn plays_in_sampler(node: Node) -> bool {
+    node.has_tag_name("OriginalSimpler") || node.has_tag_name("MultiSampler")
+}
+
+/// The elements that move a sampler's filter: while one of them is automated, the filter is there
+/// even where its stored values leave it open or off.
+const SAMPLER_FILTER: [&[&str]; 7] = [
+    &["Filter", "IsOn"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Type"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Freq"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Res"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Slope"],
+    &["Filter", "Slot", "Value", "SimplerFilter", "Envelope", "Amount"],
+    LFO_TO_FILTER,
+];
+
+const LFO_TO_PITCH: &[&str] = &["Pitch", "PitchLfoAmount"];
+const LFO_TO_FILTER: &[&str] = &["Filter", "Slot", "Value", "SimplerFilter", "ModByLfo"];
+const LFO_TO_VOLUME: &[&str] = &["VolumeAndPan", "VolumeLfoAmount"];
+const LFO_TO_PAN: &[&str] = &["VolumeAndPan", "PanoramaLfoAmount"];
+
+/// How far a sampler's LFO moves each thing it can. Live leaves the LFO on with all of them at
+/// zero, where it does nothing; while one is automated, the LFO is there whatever is stored.
+const SAMPLER_LFO: [&[&str]; 4] = [LFO_TO_PITCH, LFO_TO_FILTER, LFO_TO_VOLUME, LFO_TO_PAN];
+
+/// The parts of a sampler that envelopes move, read even where the stored values make them do
+/// nothing, so a lane finds them there.
+#[derive(Clone, Copy)]
+pub(crate) struct SamplerMoves {
+    filter: bool,
+    lfo: bool,
+    /// Whether an envelope makes the LFO move something: what it lacks is then warned about while
+    /// its amounts are at zero too. Not implied by `lfo`, which only says to read it.
+    lfo_heard: bool,
+}
+
+impl SamplerMoves {
+    /// Everything read, for finding what an element drives.
+    const ALL: Self = Self { filter: true, lfo: true, lfo_heard: false };
+
+    /// The parts of the sampler `node` with an element that `automated` says is automated.
+    pub(crate) fn of(node: Node, automated: impl Fn(Node) -> bool) -> Self {
+        let any = |elements: &[&[&str]]| elements.iter().any(|names| path(node, names).is_some_and(&automated));
+        let lfo = any(&SAMPLER_LFO);
+        Self { filter: any(&SAMPLER_FILTER), lfo, lfo_heard: lfo }
+    }
+}
+
+/// The sampler's `lfo_shape` for each of Live's, by the index `SimplerLfo/Type` stores: Sine,
+/// Square, Triangle, Saw down, Saw up, Random.
+const LFO_SHAPES: [f64; 6] = [0., 4., 1., 3., 2., 5.];
+
+/// The sampler's `lfo_rate_mode` counting notes of `1/lfo_division`, and the one counting
+/// sixteenths.
+const NOTES: f64 = 2.;
+const SIXTEENTHS: f64 = 5.;
+
+/// The sampler's `lfo_rate_mode` and `lfo_division` for each synced rate, by the index
+/// `SimplerLfo/BeatRate` stores: 1/64, 1/48, 1/32, 1/24, 1/16, 1/12, 1/8, 1/6, 3/16, 1/4, 5/16,
+/// 1/3, 3/8, 1/2, 3/4, then 1, 1.5, 2, 3, 4, 6 and 8 bars (`docs/spec/als-format.md` › Simpler and
+/// Sampler). The sampler's longest cycle is 4 bars, which the last two are read as.
+const LFO_BEAT_RATES: [(f64, f64); 22] = [
+    (NOTES, 64.),
+    (NOTES, 48.),
+    (NOTES, 32.),
+    (NOTES, 24.),
+    (SIXTEENTHS, 1.),
+    (NOTES, 12.),
+    (SIXTEENTHS, 2.),
+    (NOTES, 6.),
+    (SIXTEENTHS, 3.),
+    (SIXTEENTHS, 4.),
+    (SIXTEENTHS, 5.),
+    (NOTES, 3.),
+    (SIXTEENTHS, 6.),
+    (SIXTEENTHS, 8.),
+    (SIXTEENTHS, 12.),
+    (SIXTEENTHS, 16.),
+    (SIXTEENTHS, 24.),
+    (SIXTEENTHS, 32.),
+    (SIXTEENTHS, 48.),
+    (SIXTEENTHS, 64.),
+    (SIXTEENTHS, 64.),
+    (SIXTEENTHS, 64.),
+];
+
+/// The LFO of the sampler `node`, which is on and moves something (or has an envelope that does):
+/// its shape, rate and amounts. What Suhina's LFO does not do is named in one warning.
+fn sampler_lfo(node: Node, p: &mut Params, warn: &mut dyn FnMut(String)) {
+    let amount = |names: &[&str]| auto(node, names).unwrap_or(0.);
+    // Semitones of the cutoff, as the filter envelope's amount.
+    p.set("lfo_filter", Some((amount(LFO_TO_FILTER) / 12.).clamp(0., 8.)));
+    p.set("lfo_volume", Some(amount(LFO_TO_VOLUME).clamp(0., 1.)));
+    p.set("lfo_pan", Some(amount(LFO_TO_PAN).clamp(0., 1.)));
+
+    let mut missing = Vec::new();
+    if amount(LFO_TO_PITCH) > 0. {
+        missing.push("pitch amount");
+    }
+    if let Some(lfo) = path(node, &["Lfo", "Slot", "Value", "SimplerLfo"]) {
+        // There at every value, a shape that is not known included, or it would have no lane.
+        let shape = step(lfo, "Type", LFO_SHAPES.len(), "sampler LFO shape", warn);
+        p.set("lfo_shape", Some(shape.and_then(|i| LFO_SHAPES.get(i as usize).copied()).unwrap_or(0.)));
+        let synced = manual(lfo, "RateType").unwrap_or(0.) > 0.;
+        let rate = manual(lfo, "Frequency");
+        p.set("lfo_rate", rate.map(|hz| hz.clamp(0.01, 20.)));
+        if !synced && rate.is_some_and(|hz| hz > 20.) {
+            warn("sampler LFO rates above 20 Hz are not mapped yet; using 20 Hz".into());
+        }
+        let beats = step(lfo, "BeatRate", LFO_BEAT_RATES.len(), "sampler LFO synced rate", warn);
+        if synced && beats.is_some_and(|i| i >= 20.) {
+            warn("sampler LFO cycles above 4 bars are not mapped yet; using 4 bars".into());
+        }
+        // The division is set in both modes, so the rate's type changes the mode alone.
+        let (mode, division) = beats.and_then(|i| LFO_BEAT_RATES.get(i as usize).copied()).unwrap_or((SIXTEENTHS, 1.));
+        p.set("lfo_rate_mode", Some(if synced { mode } else { 0. }));
+        p.set("lfo_division", Some(division));
+        // Live's shortest attack is 0.1 ms.
+        if manual(lfo, "Attack").is_some_and(|ms| ms > 1.) {
+            missing.push("attack");
+        }
+        if manual(lfo, "FrequencyKeyScale").is_some_and(|scale| scale > 0.) {
+            missing.push("key scaling");
+        }
+        // The offset is where a retriggered LFO starts, and does nothing without it.
+        if manual_flag(lfo, "Retrigger") == Some(true) {
+            missing.push("retrigger");
+        }
+    }
+    if !missing.is_empty() {
+        warn(format!("sampler LFO {} is not mapped yet; it is left off", missing.join(", ")));
+    }
+}
+
 /// An automatable value: `<names…>/Manual@Value`.
 fn auto(node: Node, names: &[&str]) -> Option<f64> {
-    let mut full = names.to_vec();
-    full.push("Manual");
-    number(node, &full)
+    let (name, parents) = names.split_last()?;
+    manual(path(node, parents)?, name)
 }
 
 fn auto_on(node: Node, names: &[&str]) -> bool {
-    let mut full = names.to_vec();
-    full.push("Manual");
-    boolean(node, &full).unwrap_or(false)
+    names.split_last().and_then(|(name, parents)| manual_flag(path(node, parents)?, name)).unwrap_or(false)
 }
 
 /// A time stored in milliseconds under `base`, in seconds up to Suhina's 10.
@@ -544,8 +781,13 @@ fn level(node: Node, base: &[&str], name: &str) -> Option<f64> {
 
 /// Maps Live's Simpler (`OriginalSimpler`) or a Sampler (`MultiSampler`) with one sample onto
 /// the Suhina sampler (`docs/spec/als-format.md` › Simpler and Sampler). `None` for a Sampler
-/// with several samples, which Suhina's sampler cannot hold yet (#739).
-pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<SamplerImport> {
+/// with several samples, which Suhina's sampler cannot hold yet (#739). Where the filter `moves`
+/// its values are read even while it is off, and an open low-pass stays a filter; where the LFO
+/// does, it is read even with every amount at zero. So a lane finds them there.
+pub(crate) fn sampler(node: Node, moves: SamplerMoves, warn: &mut dyn FnMut(String)) -> Option<SamplerImport> {
+    // No automatable value changes the slices or the sample's tempo: they are not read again for
+    // every point of an envelope.
+    let probing = PROBE.with(Cell::get).iter().any(Option::is_some);
     let parts: Vec<Node> = path(node, &["Player", "MultiSampleMap", "SampleParts"])
         .map(|p| p.children().filter(|n| n.has_tag_name("MultiSamplePart")).collect())
         .unwrap_or_default();
@@ -583,7 +825,8 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
                 p.set("loop_start", Some((end - (end - start) * loop_length) / duration));
                 p.set("loop_end", Some(end / duration));
             }
-            if let Some(rate) = rate
+            if !probing
+                && let Some(rate) = rate
                 && number(part, &["SlicingStyle"]) == Some(3.)
             {
                 slices = path(part, &["ManualSlicePoints"])
@@ -615,6 +858,7 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
             // The sample's own tempo, from its first and last warp markers; without them the
             // tempo the file itself says is used when it loads.
             let markers: Vec<(f64, f64)> = path(part, &["SampleWarpProperties", "WarpMarkers"])
+                .filter(|_| !probing)
                 .map(|m| {
                     m.children()
                         .filter(|n| n.has_tag_name("WarpMarker"))
@@ -690,8 +934,11 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
         None
     };
     let kind = field("Type").unwrap_or(0.) as i64;
-    let open_low_pass = kind == 0 && cutoff >= 20000. && env_amount.unwrap_or(0.) == 0.;
-    if !auto_on(node, &["Filter", "IsOn"]) || open_low_pass {
+    let lfo_on = auto_on(node, &["Lfo", "IsOn"]);
+    let lfo_to_filter = lfo_on && auto(node, LFO_TO_FILTER).unwrap_or(0.) > 0.;
+    let open_low_pass = kind == 0 && cutoff >= 20000. && env_amount.unwrap_or(0.) == 0. && !lfo_to_filter;
+    let filter_on = auto_on(node, &["Filter", "IsOn"]);
+    if !moves.filter && (!filter_on || open_low_pass) {
         // Off, or a low-pass open above hearing: the same sound with no filter.
         p.set("filter", Some(0.));
     } else {
@@ -702,7 +949,7 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
                 1.
             }
         };
-        p.set("filter", Some(mapped));
+        p.set("filter", Some(if filter_on { mapped } else { 0. }));
         p.set("cutoff", Some(cutoff.clamp(20., 20000.)));
         p.set("filter_slope", Some(toggle(auto_on(node, &[&filter[..], &["Slope"]].concat()))));
         // Resonance 0 … 1.25 onto a Q from 0.707 (none) to about 10 at 1.
@@ -723,8 +970,16 @@ pub(crate) fn sampler(node: Node, warn: &mut dyn FnMut(String)) -> Option<Sample
         p.set("pitch_attack", seconds(node, &pitch_env, "AttackTime"));
         p.set("pitch_decay", seconds(node, &pitch_env, "DecayTime"));
     }
-    if auto_on(node, &["Lfo", "IsOn"]) {
-        warn("sampler LFO is not mapped yet; it is left off".into());
+    let lfo_heard = moves.lfo_heard || SAMPLER_LFO.iter().any(|names| auto(node, names).unwrap_or(0.) > 0.);
+    if lfo_on && lfo_heard {
+        sampler_lfo(node, &mut p, warn);
+    } else if lfo_on && moves.lfo {
+        // Read for a lane beside it: it moves nothing, so nothing is lost.
+        sampler_lfo(node, &mut p, &mut |_| {});
+    }
+    // A Sampler's second and third LFO.
+    if ["AuxLfos.0", "AuxLfos.1"].iter().any(|name| auto_on(node, &[name, "IsOn"])) {
+        warn("sampler LFO 2 and 3 are not mapped yet; they are left off".into());
     }
 
     // Voices, retrigger and glide.

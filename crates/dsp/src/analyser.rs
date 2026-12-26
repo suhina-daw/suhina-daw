@@ -19,18 +19,23 @@ pub struct Analyser<const N: usize> {
     follower: AttackRelease,
 }
 
+/// `low`..`high` in hertz, or 20 Hz – 20 kHz when the range is unusable.
+fn range(low: f64, high: f64) -> (f64, f64) {
+    if low.is_finite() && high.is_finite() && low > 0.0 && high > low { (low, high) } else { (20.0, 20_000.0) }
+}
+
 impl<const N: usize> Analyser<N> {
     /// Bands centered evenly in log frequency over `low`..`high` hertz at `sample_rate`, levels
     /// rising with a time constant of `rise` seconds and falling with `fall`. Bands over 45 % of
-    /// the sample rate stay silent. Out-of-range inputs fall back to 20 Hz – 20 kHz.
+    /// the sample rate stay silent. A rate the DSP blocks cannot use becomes 48 kHz, and
+    /// out-of-range inputs fall back to 20 Hz – 20 kHz.
     pub fn new(sample_rate: f64, low: f64, high: f64, (rise, fall): (f64, f64)) -> Self {
-        let sample_rate = if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 48_000.0 };
-        let (low, high) =
-            if low.is_finite() && high.is_finite() && low > 0.0 && high > low { (low, high) } else { (20.0, 20_000.0) };
+        let sample_rate = crate::filter_sample_rate(sample_rate);
+        let (low, high) = range(low, high);
         let octaves = (high / low).log2() / N.max(1) as f64;
         let q = Coefficients::q_for_octaves(octaves);
         let filters = std::array::from_fn(|i| {
-            let center = low * (high / low).powf((i as f64 + 0.5) / N.max(1) as f64);
+            let center = Self::center(i, low, high);
             if center < 0.45 * sample_rate {
                 Biquad::new(Coefficients::bandpass(sample_rate, center, q))
             } else {
@@ -42,6 +47,7 @@ impl<const N: usize> Analyser<N> {
 
     /// The center of band `index` of `N` over `low`..`high` hertz, as [`new`](Self::new) places it.
     pub fn center(index: usize, low: f64, high: f64) -> f64 {
+        let (low, high) = range(low, high);
         low * (high / low).powf((index as f64 + 0.5) / N.max(1) as f64)
     }
 
@@ -52,7 +58,7 @@ impl<const N: usize> Analyser<N> {
         for (filter, power) in self.filters.iter_mut().zip(&mut self.power) {
             let y = filter.process(x);
             *power = self.follower.rise(*power, y * y);
-            if *power < 1e-30 {
+            if !power.is_finite() || *power < 1e-30 {
                 *power = 0.0;
             }
         }
@@ -113,5 +119,28 @@ mod tests {
         assert!(analyser.levels().iter().all(|&l| l == FLOOR_DB));
         analyser.reset();
         assert!(analyser.levels().iter().all(|&l| l == FLOOR_DB));
+    }
+
+    #[test]
+    fn finite_extremes_do_not_poison_the_bands() {
+        let mut analyser = Analyser::<8>::new(SR, 20.0, 20_000.0, (0.05, 0.05));
+        analyser.process(1e200);
+        let hz = Analyser::<8>::center(4, 20.0, 20_000.0);
+        for n in 0..24_000 {
+            analyser.process((std::f64::consts::TAU * hz * n as f64 / SR).sin());
+        }
+        let levels = analyser.levels();
+        assert!(levels.iter().all(|l| l.is_finite()), "{levels:?}");
+        assert!(levels[4] > -20.0, "the band lights again after the extreme sample: {levels:?}");
+    }
+
+    #[test]
+    fn below_a_khz_uses_the_same_rate_as_the_bands_and_center_falls_back() {
+        let low_rate = Analyser::<8>::new(500.0, 20.0, 20_000.0, (0.05, 0.05));
+        let normal = Analyser::<8>::new(48_000.0, 20.0, 20_000.0, (0.05, 0.05));
+        for (a, b) in low_rate.filters.iter().zip(&normal.filters) {
+            assert_eq!(a.coefficients(), b.coefficients());
+        }
+        assert_eq!(Analyser::<8>::center(3, -1.0, 0.0), Analyser::<8>::center(3, 20.0, 20_000.0));
     }
 }

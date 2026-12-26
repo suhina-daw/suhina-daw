@@ -67,6 +67,7 @@ fn alone(project: &Project, track: TrackId) -> Project {
         tracks: vec![Track {
             folder: false,
             crossfade_assign: Default::default(),
+            frozen: false,
             id: track,
             name: source.map(|t| t.name.clone()).unwrap_or_default(),
             color: None,
@@ -74,6 +75,7 @@ fn alone(project: &Project, track: TrackId) -> Project {
             channel: Some(channel),
             parent: None,
             extensions: Extensions::default(),
+            midi_output: Default::default(),
             audio_input: Default::default(),
             midi_input: Default::default(),
         }],

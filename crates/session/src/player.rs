@@ -45,6 +45,8 @@ pub struct Player {
     parked: Option<Box<suhina_engine::Renderer>>,
     resetting: Option<std::sync::mpsc::Receiver<Result<Box<suhina_engine::Renderer>, String>>>,
     live_input: Option<suhina_engine::LiveSender>,
+    /// A temporary route. A normal playback graph update restores the project mix.
+    pub(crate) ara_preview: Option<(suhina_model::TrackId, suhina_model::ClipId, usize)>,
 }
 
 /// `controller`, with the follow actions' random numbers seeded from the clock, so each
@@ -66,6 +68,7 @@ impl Player {
             parked: None,
             resetting: None,
             live_input: None,
+            ara_preview: None,
         }
     }
 
@@ -83,6 +86,7 @@ impl Player {
             parked: None,
             resetting: None,
             live_input: None,
+            ara_preview: None,
         }
     }
 
@@ -134,6 +138,9 @@ impl Player {
         self.settle_suspended();
         let renderer = self.parked.take().ok_or("the project has no retained renderer")?;
         let mut plugins = renderer.into_plugins();
+        // The renderer carries what it was built with; a lane held back since then is in the
+        // controller, which hands the newest to the graph built from these (#1810).
+        self.controller.carry_over(&mut plugins);
         plugins.reconfigure(rate, std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
         Self::prepare_with_plugins(project, audio, assets, rate, plugins)
     }
@@ -185,6 +192,7 @@ impl Player {
             parked: None,
             resetting: None,
             live_input: None,
+            ara_preview: None,
         })
     }
 
@@ -297,6 +305,9 @@ impl Player {
     pub fn update(&mut self, project: &Project) -> Result<(), CommandError> {
         let began = std::time::Instant::now();
         let updated = self.controller.update(project).map_err(CommandError::from);
+        if updated.is_ok() {
+            self.ara_preview = None;
+        }
         trace_update(began);
         updated
     }
@@ -310,6 +321,9 @@ impl Player {
     ) -> Result<(), suhina_engine::ControlError> {
         let began = std::time::Instant::now();
         let updated = self.controller.update_with_scenes(project, scenes);
+        if updated.is_ok() {
+            self.ara_preview = None;
+        }
         trace_update(began);
         updated
     }
@@ -317,9 +331,25 @@ impl Player {
     /// Sets one parameter of a device on a track from the next audio block, without building a
     /// new graph (ADR 0005, amendment).
     pub fn set_device_param(&mut self, change: ParamEdit) -> Result<(), CommandError> {
+        if change.device == suhina_engine::MIXER_PLUGIN {
+            let id = u32::try_from(change.param).map_err(|_| "the parameter id is too large")?;
+            return self.set_plugin_param(change.track, change.key, id, change.value);
+        }
         self.controller
             .set_device_param(change.track, change.device, change.param, change.value)
             .map_err(CommandError::from)
+    }
+
+    /// Sets parameter `id` of the plug-in device `key` on `track`'s chain, inside a device group
+    /// too and whatever the id, from the next audio block, without building a new graph.
+    pub fn set_plugin_param(
+        &mut self,
+        track: suhina_model::TrackId,
+        key: u64,
+        id: u32,
+        value: f64,
+    ) -> Result<(), CommandError> {
+        self.controller.set_plugin_param(track, key, id, value).map_err(CommandError::from)
     }
 
     /// Puts a clip's gain envelope, the clip at `index` on arrangement lane `lane`, in place on
@@ -337,6 +367,17 @@ impl Player {
     /// models and IRs ([docs/spec/nam-amp-and-cab.md]).
     pub fn set_device_assets(&mut self, assets: std::sync::Arc<suhina_engine::DeviceAssets>) {
         self.controller.set_assets(assets);
+    }
+
+    /// Builds the engine's graphs from now on with the frozen tracks' sounds
+    /// (`docs/spec/track-freeze.md` › The player).
+    pub(crate) fn set_frozen(&mut self, frozen: suhina_engine::FrozenTracks) {
+        self.controller.set_frozen(frozen);
+    }
+
+    /// Drops what the engine has let go of: the plug-in processors of old graphs among it.
+    pub(crate) fn collect(&mut self) {
+        self.controller.collect();
     }
 
     /// The models and IRs the engine's graphs are built with now.
@@ -358,6 +399,22 @@ impl Player {
     /// lanes hold each value until the next point (#1205).
     pub fn set_plugin_steps(&mut self, steps: suhina_engine::PluginSteps) {
         self.controller.set_plugin_steps(steps);
+    }
+
+    /// What [`Player::set_plugin_steps`] last told this player's engine, or what it was built with.
+    pub(crate) fn plugin_steps(&self) -> &suhina_engine::PluginSteps {
+        self.controller.plugin_steps()
+    }
+
+    /// What [`Player::set_plugin_held`] last told this player's engine, or what it was built with.
+    pub(crate) fn plugin_held(&self) -> &suhina_engine::PluginHeld {
+        self.controller.plugin_held()
+    }
+
+    /// Which imported lanes of each plug-in device wait for their plug-in, for the graphs built
+    /// from now on: they are left out, and the device's set values play.
+    pub fn set_plugin_held(&mut self, held: suhina_engine::PluginHeld) {
+        self.controller.set_plugin_held(held);
     }
 
     /// Builds the engine's graphs from now on with `audio` (ADR 0011).
@@ -418,6 +475,12 @@ impl Player {
         self.live_input.take().or_else(|| self.controller.take_live_input())
     }
 
+    /// The reading end of the engine's MIDI output queue (`docs/spec/midi-output.md`); `None`
+    /// once taken.
+    pub fn take_midi_out(&mut self) -> Option<suhina_engine::MidiOutReceiver> {
+        self.controller.take_midi_out()
+    }
+
     pub(crate) fn retain_live_input(&mut self, sender: suhina_engine::LiveSender) {
         self.live_input = Some(sender);
     }
@@ -427,13 +490,14 @@ impl Player {
         self.controller.take_recorder()
     }
 
-    /// Hands a running plug-in's audio half to the engine for the plug-in device `key`.
+    /// Hands a running plug-in's audio half to the engine for the plug-in device `key`. It
+    /// comes back when the engine's queue has no room for it yet, to be handed over again.
     pub fn send_plugin(
         &mut self,
         key: u64,
         processor: Box<dyn suhina_engine::PluginProcessor>,
-    ) -> Result<(), CommandError> {
-        self.controller.send_plugin(key, processor).map_err(CommandError::from)
+    ) -> Result<(), suhina_engine::PluginNotTaken> {
+        self.controller.send_plugin(key, processor)
     }
 }
 

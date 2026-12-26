@@ -334,7 +334,8 @@ impl ClipLauncher {
     pub(super) fn take_voices(&mut self, old: &mut ClipLauncher, map: impl Fn(usize) -> Option<usize>) {
         old.receive_voices();
         let claims = &self.voices.shared.claims;
-        for (new_column, old_column) in self.columns.iter_mut().zip(old.columns.iter_mut()) {
+        for new_column in self.columns.iter_mut() {
+            let Some(old_column) = old.columns.iter_mut().find(|c| c.track == new_column.track) else { continue };
             for (slot, old_slot) in old_column.slots.iter_mut().enumerate() {
                 let Some(old_plan) = old_slot.clip.as_mut() else { continue };
                 let Some(new_plan) = map(slot).and_then(|s| new_column.slots.get_mut(s)).and_then(|s| s.clip.as_mut())

@@ -1,7 +1,7 @@
 {
   "id": "apc40-mkii",
   "name": "APC40 MkII",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "provides": [
     {
       "id": "surface",
@@ -16,7 +16,7 @@
   "programs": [
     {
       "path": "script.lua",
-      "sha256": "92c2a123b4f0edb32015bee85617c6e5291a113df3842fe494fb2f0de8f7b7f5"
+      "sha256": "9f80324ea4288b2a6d381b0e288cdcb859f59154ec0a0f7cbcc8d05d597e54e7"
     }
   ],
   "ports": [

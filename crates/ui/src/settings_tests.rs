@@ -137,6 +137,8 @@ fn settings_survive_a_round_trip() {
         default_scale_root: 9,
         default_scale_mode: suhina_engine::model::ScaleMode::Dorian,
         highlight_scale: false,
+        bent_notes: false,
+        bent_width: 100,
         animations: false,
         drag_hides_pointer: false,
         setting_descriptions: crate::settings::Descriptions::Icon,
@@ -213,6 +215,7 @@ fn settings_survive_a_round_trip() {
         backup: suhina_session::backup::Interval::Minutes(240),
         backup_clean_up: false,
         agents: true,
+        mcp_audio: true,
         mcp_project_folder: false,
         mcp_write_folders: vec![r"C:\Music\Mixes = mine".into(), "/tmp/renders".into()],
         plugin_manager_columns: vec![28, 240, 150, 80, 64, 70, 140, 300, 84],
@@ -220,10 +223,34 @@ fn settings_survive_a_round_trip() {
         plugin_manager_owned_first: true,
         auto_arm: true,
         implicit_tones: true,
+        pad_controller_sync: true,
+        pad_follow_midi: true,
         render_threads: 4,
+        freeze_space: FreezeSpace::Custom,
+        freeze_space_custom: 35,
     };
     assert_eq!(Settings::from_text(&settings.to_text()), (settings, Vec::new()));
     assert_eq!(Settings::from_text(&Settings::default().to_text()).0, Settings::default());
+}
+
+#[test]
+fn the_space_for_frozen_tracks_is_a_choice_or_a_custom_number() {
+    assert_eq!(Settings::default().freeze_limit(), Some(5_000_000_000));
+    for (text, limit) in [
+        ("freeze_space = 2\n", Some(2_000_000_000)),
+        ("freeze_space = 10\nfreeze_space_custom = 70\n", Some(10_000_000_000)),
+        ("freeze_space = custom\nfreeze_space_custom = 70\n", Some(70_000_000_000)),
+        ("freeze_space = custom\nfreeze_space_custom = 0\n", Some(1_000_000_000)),
+        ("freeze_space = custom\nfreeze_space_custom = 4294967295\n", Some(1_000_000_000_000)),
+        ("freeze_space = none\n", None),
+    ] {
+        let (settings, warnings) = Settings::from_text(text);
+        assert_eq!((settings.freeze_limit(), warnings.len()), (limit, 0), "{text}");
+    }
+    for text in ["freeze_space = 3\n", "freeze_space = lots\n", "freeze_space_custom = -1\n"] {
+        let (settings, warnings) = Settings::from_text(text);
+        assert_eq!((settings, warnings.len()), (Settings::default(), 1), "{text}");
+    }
 }
 
 #[test]

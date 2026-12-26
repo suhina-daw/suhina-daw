@@ -90,6 +90,10 @@ pub(super) fn parameter_cell(
         }
     });
     let mut value = parameter.value;
+    // A parameter a macro maps follows the macro (`macro_map`): its control is drawn disabled,
+    // showing the macro's value, and takes no drag or typing of its own.
+    let targets = crate::detail::macro_map::of(ui.ctx(), track, at);
+    let mapped = targets.as_ref().is_some_and(|t| t.mapping(&parameter.id).is_some());
     let response = (parameter.min < parameter.max).then(|| {
         let builder = egui::UiBuilder::new()
             .max_rect(slider_rect)
@@ -124,14 +128,29 @@ pub(super) fn parameter_cell(
             ui.push_id((&parameter.id, at, track.0), |ui| {
                 let previous = value;
                 let typed_at = value_place.map(|(rect, _)| rect);
-                let mut response = parameter_widget(ui, parameter, slider_rect, accent, typed_at, &mut value);
+                let mut response = ui
+                    .add_enabled_ui(!mapped, |ui| {
+                        parameter_widget(ui, parameter, slider_rect, accent, typed_at, &mut value)
+                    })
+                    .inner;
                 if response.double_clicked() {
                     value = parameter.default;
                 }
                 if value != previous {
                     response.mark_changed();
                 }
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &parameter.name));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, !mapped, &parameter.name));
+                if mapped {
+                    // A disabled control takes no clicks: this one takes the right-click that
+                    // unmaps it.
+                    let menu = ui.interact(
+                        slider_rect,
+                        egui::Id::unique(("macro-menu", track.0, at, &parameter.id)),
+                        egui::Sense::click(),
+                    );
+                    let tip = targets.as_ref().and_then(|t| t.mapping(&parameter.id)).map(|m| m.name.clone());
+                    return menu.on_hover_text(format!("Follows {}; right-click to unmap it", tip.unwrap_or_default()));
+                }
                 response.on_hover_text(&style.tooltip)
             })
             .inner
@@ -144,7 +163,15 @@ pub(super) fn parameter_cell(
             .map_or_else(|| crate::kit::element::DEVICE_CONTROL.attribute("kind", "value").look().color(), rgb);
         widgets::text_in(painter, rect, align, &value_text(parameter, value), font, color);
     }
-    if response.as_ref().is_some_and(|r| r.changed() || r.drag_stopped()) {
+    // A parameter a macro maps follows the macro (`macro_map`): marked, its own moves send
+    // nothing, and its right-click unmaps it; any other's offers Map to macro.
+    if let (Some(targets), Some(response)) = (&targets, &response) {
+        if mapped {
+            crate::detail::macro_map::mark(painter, slider_rect, crate::detail::device_canvas::colors().accent);
+        }
+        crate::detail::macro_map::menu(response, track, targets, &[(&parameter.id, &parameter.name)], actions);
+    }
+    if !mapped && response.as_ref().is_some_and(|r| r.changed() || r.drag_stopped()) {
         // Every frame of a drag, its last too, is one gesture; the window ends it on mouse up.
         let gesture =
             crate::interaction::commands::gesture(format_args!("param:{}:{}:{}", track.0, at.value(), parameter.id));
@@ -568,6 +595,47 @@ pub(super) fn switch(ui: &Ui, painter: &egui::Painter, rect: Rect, showing: Show
         lit.el.paint_with(painter, cell, crate::kit::element::Native { radius: 0.0, fill });
         drop(lit);
         widgets::text_in(painter, cell, Align2::CENTER_CENTER, text, theme::ui_font(theme::TEXT_SMALL), color);
+    }
+    picked
+}
+
+/// The ARA / Devices tabs on the left edge of `track`'s device area, in `rect` (ADR 0033 ›
+/// Amendment: several ARA plug-ins on a track): two equal parts one over the other, 1 px apart,
+/// ARA on top, their names turned to read upwards, the one shown (`ara`) lit. Returns the part
+/// clicked (true for ARA), when it was off.
+pub(super) fn ara_tabs(ui: &Ui, painter: &egui::Painter, rect: Rect, track: TrackId, ara: bool) -> Option<bool> {
+    let part = (rect.height() - 1.0) / 2.0;
+    let mut picked = None;
+    for (index, (text, value)) in [("ARA", true), ("Devices", false)].into_iter().enumerate() {
+        let cell = Rect::from_min_size(
+            Pos2::new(rect.left(), rect.top() + index as f32 * (part + 1.0)),
+            Vec2::new(rect.width(), part),
+        );
+        let response =
+            widgets::button_area(ui, cell, egui::Id::unique(("ara-tab", track.0, index)), format!("{text} tab"));
+        let on = value == ara;
+        if response.clicked() && !on {
+            picked = Some(value);
+        }
+        // `editor-tab` (`[checked]` for the one shown), `#tab-ara` and `#tab-chain`.
+        let tab = if value { "tab-ara" } else { "tab-chain" };
+        let lit = widgets::lit_toggle_kind(
+            ui,
+            &response,
+            crate::kit::element::EDITOR_TAB.id(tab),
+            &[crate::kit::element::Checked],
+            on,
+            "switch",
+        );
+        let (fill, color) = lit.colors();
+        lit.el.paint_with(painter, cell, crate::kit::element::Native { radius: 0.0, fill });
+        drop(lit);
+        // Turned a quarter to read upwards, centered in its part: it is drawn from its baseline's
+        // start, which the turn puts at the bottom left.
+        let galley = painter.layout_no_wrap(text.to_string(), theme::ui_font(theme::TEXT_SMALL), color);
+        let size = galley.size();
+        let at = Pos2::new(cell.center().x - size.y / 2.0, cell.center().y + size.x / 2.0);
+        painter.add(egui::epaint::TextShape::new(at, galley, color).with_angle(-std::f32::consts::FRAC_PI_2));
     }
     picked
 }

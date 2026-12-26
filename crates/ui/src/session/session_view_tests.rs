@@ -43,6 +43,14 @@ fn a_surface_outline_follows_launcher_columns_not_visible_column_numbers() {
     assert_eq!(surface_track_runs(&surface, folded), [span(10.0, 30.0)], "folded launcher 1 leaves no gap");
 }
 
+/// A surface's outline takes the base sheet's six colors in order — red, yellow, blue, green,
+/// pink, orange — and starts again at red for a seventh surface.
+#[test]
+fn surface_outlines_cycle_through_the_six_colors_in_order() {
+    let kinds: Vec<_> = (0..8).map(surface_outline_kind).collect();
+    assert_eq!(kinds, ["1", "2", "3", "4", "5", "6", "1", "2"]);
+}
+
 /// The most the mixer grows leaves the body the slot rows and the room a track column's border and
 /// padding add around them, so the stop row under the last scene shows whole (#1336).
 #[test]
@@ -89,4 +97,36 @@ fn ctrl_and_shift_clicks_select_several_slots() {
     assert_eq!(state.picked_slots(), [(TrackId(3), 2)], "a plain click selects one");
     state.clear_slots();
     assert!(state.picked_slots().is_empty());
+}
+
+#[test]
+fn the_io_button_grows_a_low_mixer_and_hiding_the_io_puts_its_height_back() {
+    let mut state = SessionViewState { mixer_height: 166.0, ..SessionViewState::default() };
+    toggle_io(&mut state, 166.0);
+    assert!(state.show_io);
+    assert_eq!((state.mixer_height, state.io_restore), (IO_MIXER_HEIGHT, Some(166.0)));
+    toggle_io(&mut state, IO_MIXER_HEIGHT);
+    assert!(!state.show_io);
+    assert_eq!((state.mixer_height, state.io_restore), (166.0, None));
+}
+
+#[test]
+fn the_io_button_leaves_a_mixer_tall_enough_as_it_is() {
+    let mut state = SessionViewState { mixer_height: 500.0, ..SessionViewState::default() };
+    toggle_io(&mut state, 500.0);
+    assert_eq!((state.show_io, state.mixer_height, state.io_restore), (true, 500.0, None));
+    toggle_io(&mut state, 500.0);
+    assert_eq!((state.show_io, state.mixer_height), (false, 500.0));
+}
+
+#[test]
+fn with_the_io_shown_the_mixer_may_grow_over_the_slots_to_fit_it() {
+    // Many scenes leave the mixer only its default height under the slots.
+    let (_, most) = mixer_bounds(900.0, 40, 2.0, false);
+    assert!(most < IO_MIXER_HEIGHT, "{most}");
+    let (_, most) = mixer_bounds(900.0, 40, 2.0, true);
+    assert!(most >= IO_MIXER_HEIGHT, "{most}");
+    // A window too low for it keeps the mixer under the header; the section scrolls.
+    let (_, most) = mixer_bounds(250.0, 40, 2.0, true);
+    assert!(most <= 250.0, "{most}");
 }

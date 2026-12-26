@@ -3,7 +3,7 @@ description: What a MIDI controller can do in Suhina - sources, targets, ranges,
 read_when: MIDI learn, MIDI mapping, map a knob, mapping mode, controller profile, controllers folder, controller_mappings, launch keys, launcher.mappings, Map keys, Map button, mapping.list, mapping.remove, takeover, pick up, relative encoder, 14-bit CC, mapping.add, mapping.learn, controllers.list, gesture, controller feedback, surface program, Lua runner
 type: spec
 status: planned
-last_verified: 2026-11-28
+last_verified: 2026-12-16
 ---
 
 # MIDI controllers and mapping
@@ -327,8 +327,11 @@ entry with the id `surface`, and whose `ports` are the port name patterns it cla
 passes it every message from those ports, system exclusive included, sends what it asks on
 their output ports,
 and gives it the command protocol: it runs commands, reads state through reading commands and
-subscribes to changes. It never reaches the engine or the model by another way. When it is not
-running, its ports fall back to their profiles.
+subscribes to changes. It never reaches the engine or the model by another way. A program that
+has taken over a layout the device would otherwise play itself — the Launchkey's DAW Drum pads
+— gives those notes to the armed tracks and the capture buffer with `midi.play`; they ride the
+same live path as a physical input, from the program's own source port. When it is not running,
+its ports fall back to their profiles.
 
 Suhina ships the **Lua runner** ready-made: a small separate program built from this tree, which
 runs a surface program's script. The extension is the script's folder, not the runner: its

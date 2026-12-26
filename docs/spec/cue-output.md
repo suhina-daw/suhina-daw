@@ -3,7 +3,7 @@ description: How the cue output works: a second output pair on the same audio de
 read_when: cue, cue output, headphones, pre-listen, solo in place, preview output, cue volume, cue pair, outputs 3/4, track.setCue, output.setCuePair, output.setCueVolume, headphones button, cue button, render --cue, multi-channel device
 type: spec
 status: current
-last_verified: 2026-11-02
+last_verified: 2026-12-17
 covers:
   - crates/engine/src/cue.rs
   - crates/engine/src/cue_tests.rs
@@ -32,6 +32,7 @@ outputs (1 and 2, the speakers) go on unchanged.
   the mix has it after its own devices, volume and pan, before any group and the main channel.
   Turning the main volume down does not change it. A muted track, or one a solo leaves out, is
   silent on the cue too: the cue listens to what the track plays, it does not override the mix.
+  The channel's volume, pan and mute lanes apply to the cue as they do to the main output.
 - A MIDI file previewed through a track's instrument plays where that track plays: in the main
   mix, and on the cue when the track's cue is on.
 

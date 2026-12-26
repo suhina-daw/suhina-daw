@@ -8,11 +8,15 @@ and saw, and where to look first. With --follow it prints the lines worth acting
 Usage:
   python scripts/trace-summary.py <trace.log> [--since SECONDS] [--last N]
   python scripts/trace-summary.py <trace.log> --follow
+  python scripts/trace-summary.py <trace.log> --memory
 
   --since SECONDS  only the last SECONDS of the log (by its timestamps)
   --last N         how many of the slowest frames and of the last actions to list (default 10)
   --follow         from the end of the file on: each audio line where something went missing,
                    each frame of 100 ms or more, plug-in reloads, failures and panics
+  --memory         only the memory: the loaded plug-ins by host process as last listed, each
+                   host's memory from its first report to its last with its highest, and the
+                   app's memory lines with what it could count of its own share
 
 The summary has: the processes and the plug-ins each host runs; the audio (device underruns,
 plug-in blocks late and the plug-in most often late, stretched frames late, the highest engine
@@ -176,6 +180,61 @@ def summary(entries, last):
             print(f"  {at(ms, start)}  {a[:140]}")
 
 
+def megabytes(size):
+    """A size as the app writes it (`575 MB`, `1.8 GB`) in megabytes."""
+    m = re.match(r"([\d.]+) (MB|GB)$", size)
+    return float(m.group(1)) * (1024 if m.group(2) == "GB" else 1) if m else 0.0
+
+
+def memory(entries):
+    """The memory report: who holds the memory, and how it moved over the log."""
+    if not entries:
+        print("the log has no trace lines")
+        return
+    start, end = entries[0][0], entries[-1][0]
+    print(f"{len(entries)} lines over {at(end, start)} (m:ss); times below are from the start\n")
+
+    # The list of loaded plug-ins as the app last wrote it: a block of lines at one time.
+    listed = [(ms, text[len("loaded plug-ins: "):]) for ms, _, text in entries if text.startswith("loaded plug-ins: ")]
+    print("Loaded plug-ins" + (f" (as listed at {at(listed[-1][0], start)})" if listed else ""))
+    if listed:
+        heads = [i for i, (_, text) in enumerate(listed) if re.match(r"\d+ plug-ins? in \d+ host process", text)]
+        for _, text in listed[heads[-1] if heads else 0:]:
+            for n, part in enumerate(re.split(r"; (?=[^;]* on \")", text)):
+                print(("  " if n == 0 else "      ") + part)
+    else:
+        print("  none listed (a build before the list was added, or no trace from the app)")
+
+    # Each host's own reports: one a minute, or when it moved by a tenth.
+    reports = defaultdict(list)
+    for ms, pid, text in entries:
+        m = re.match(r"host sends Memory \{ bytes: (\d+) \}", text)
+        if m:
+            reports[pid].append((ms, int(m.group(1)) / (1024 * 1024)))
+    print("\nHost processes, by their own reports")
+    for pid, seen in sorted(reports.items(), key=lambda item: -item[1][-1][1]):
+        first, last, (peak_at, peak) = seen[0][1], seen[-1][1], max(seen, key=lambda r: (r[1], -r[0]))
+        print(f"  [{pid}] {first:.0f} MB -> {last:.0f} MB, highest {peak:.0f} MB at {at(peak_at, start)} ({len(seen)} report{'' if len(seen) == 1 else 's'})")
+    if not reports:
+        print("  none reported")
+
+    # The app's total, with its own share and what it could count of it.
+    print("\nThe app's readings (total = the app + its hosts)")
+    totals = []
+    for ms, _, text in entries:
+        m = re.match(r"app memory: (.+?) in all, the app (.+?), (\d+ hosts?) (.+)$", text)
+        if m:
+            totals.append((megabytes(m.group(1)), ms))
+            print(f"  {at(ms, start)}  total {m.group(1)}, the app {m.group(2)}, {m.group(3)} {m.group(4)}")
+        elif text.startswith("app memory parts: "):
+            print(f"        {text[len('app memory parts: '):]}")
+    if totals:
+        (low, low_at), (high, high_at) = min(totals), max(totals)
+        print(f"  lowest total {low:.0f} MB at {at(low_at, start)}, highest {high:.0f} MB at {at(high_at, start)}")
+    else:
+        print("  none (a build before these lines were added, or no trace from the app)")
+
+
 def follow(path):
     """Prints the lines worth acting on as they are written."""
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -209,6 +268,9 @@ def main(argv):
         return 0
     since = float(argv[argv.index("--since") + 1]) if "--since" in argv else None
     last = int(argv[argv.index("--last") + 1]) if "--last" in argv else 10
+    if "--memory" in argv:
+        memory(parse(path, since))
+        return 0
     summary(parse(path, since), last)
     return 0
 

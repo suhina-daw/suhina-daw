@@ -63,6 +63,10 @@ fn run(session: &mut Session, params: Value) -> Result<Value, String> {
     session.execute("note.quantize", &params).map_err(String::from)
 }
 
+fn run_clip(session: &mut Session, params: Value) -> Result<Value, String> {
+    session.execute("clip.quantize", &params).map_err(String::from)
+}
+
 fn notes(session: &Session, content: u32) -> Vec<Note> {
     let content = session.project().content(ContentId(content)).expect("the content");
     content
@@ -173,6 +177,57 @@ fn only_the_named_notes_move_and_a_slot_clip_quantises_too() {
     let before = session.project().clone();
     assert_eq!(run(&mut session, json!({ "track": 1, "index": 1, "grid": "1/4" })).unwrap()["moved"], 0);
     assert_eq!(session.project(), &before);
+}
+
+#[test]
+fn clip_quantize_uses_the_piano_roll_defaults_on_the_selected_clip() {
+    let mut session = Session::new(project(vec![note(0.1, 0.2), note(1.9, 0.4)]));
+    session.execute("slot.select", &json!({ "track": 1, "scene": 0 })).unwrap();
+    let result = run_clip(&mut session, json!({})).unwrap();
+    assert_eq!(result["moved"], 2);
+    close(&notes(&session, 3).iter().map(|n| n.time).collect::<Vec<_>>(), &[0.0, 2.0]);
+    close(&notes(&session, 3).iter().map(|n| n.duration).collect::<Vec<_>>(), &[0.2, 0.4]);
+    session.execute("edit.undo", &json!({})).unwrap();
+    close(&notes(&session, 3).iter().map(|n| n.time).collect::<Vec<_>>(), &[0.1, 1.9]);
+    session.execute("edit.redo", &json!({})).unwrap();
+    close(&notes(&session, 3).iter().map(|n| n.time).collect::<Vec<_>>(), &[0.0, 2.0]);
+}
+
+#[test]
+fn clip_quantize_refuses_malformed_params_and_changes_nothing() {
+    let mut session = Session::new(project(vec![note(0.1, 0.2)]));
+    session.execute("slot.select", &json!({ "track": 1, "scene": 0 })).unwrap();
+    let before = session.project().clone();
+    let cases = [
+        (json!({ "track": 1, "scene": 0, "grid": 16 }), "grid must be"),
+        (json!({ "track": 1, "scene": 0, "grid": "1/5" }), "unknown quantisation"),
+        (json!({ "track": 1, "scene": 0, "amount": 101 }), "amount"),
+        (json!({ "track": 1, "scene": 0, "amount": "all" }), "amount"),
+        (json!({ "track": 1, "scene": 0, "ends": "yes" }), "ends"),
+        (json!({ "clip": 999_999 }), "does not exist"),
+    ];
+    for (params, error) in cases {
+        let got = run_clip(&mut session, params.clone());
+        assert!(got.as_ref().is_err_and(|e| e.contains(error)), "{params}: {got:?}");
+    }
+    assert_eq!(session.project(), &before);
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn clip_quantize_takes_its_grid_amount_and_ends() {
+    let mut session = Session::new(project(vec![note(0.1, 0.35)]));
+    session.execute("slot.select", &json!({ "track": 1, "scene": 0 })).unwrap();
+    run_clip(&mut session, json!({ "grid": "1/8", "amount": 50, "ends": true })).unwrap();
+    close(&notes(&session, 3).iter().map(|n| n.time).collect::<Vec<_>>(), &[0.05]);
+    close(&notes(&session, 3).iter().map(|n| n.duration).collect::<Vec<_>>(), &[0.425]);
+}
+
+#[test]
+fn clip_quantize_needs_a_selected_clip() {
+    let mut session = Session::new(project(vec![note(0.1, 0.2)]));
+    let got = run_clip(&mut session, json!({}));
+    assert!(got.as_ref().is_err_and(|e| e.contains("select a MIDI clip first")), "{got:?}");
 }
 
 #[test]

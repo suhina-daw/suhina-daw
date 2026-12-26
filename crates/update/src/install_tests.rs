@@ -177,6 +177,44 @@ fn a_package_without_an_app_bundle_is_refused_while_the_running_one_is_a_bundle(
 }
 
 #[test]
+fn a_user_entry_beside_the_program_is_not_removed_for_an_aside_name() {
+    let dir = folder("aside-existing");
+    let program = dir.join("program");
+    std::fs::create_dir(&program).unwrap();
+    std::fs::write(program.join(program_name()), b"old").unwrap();
+    // The name `aside_name` would pick first may be a user's folder; keep it and use `.old2`.
+    let aside = program.join(format!("{}.{OLD}", program_name()));
+    std::fs::create_dir(&aside).unwrap();
+    std::fs::write(aside.join("keep"), b"user").unwrap();
+    let new = dir.join("new");
+    std::fs::create_dir(&new).unwrap();
+    std::fs::write(new.join(program_name()), b"new").unwrap();
+
+    replace(&new, &program).unwrap();
+    assert_eq!(std::fs::read(program.join(program_name())).unwrap(), b"new");
+    assert_eq!(std::fs::read(aside.join("keep")).unwrap(), b"user");
+}
+
+#[test]
+fn a_failed_replace_puts_the_files_already_moved_back() {
+    let dir = folder("replace-rollback");
+    let program = dir.join("program");
+    std::fs::create_dir(&program).unwrap();
+    std::fs::write(program.join("a"), b"old a").unwrap();
+    std::fs::create_dir(program.join("b")).unwrap();
+    std::fs::write(program.join("b/inside"), b"kept").unwrap();
+    let new = dir.join("new");
+    std::fs::create_dir(&new).unwrap();
+    std::fs::write(new.join("a"), b"new a").unwrap();
+    std::fs::write(new.join("b"), b"new b").unwrap();
+
+    assert!(replace(&new, &program).is_err(), "a file cannot replace a folder");
+    assert_eq!(std::fs::read(program.join("a")).unwrap(), b"old a");
+    assert!(program.join("b/inside").is_file());
+    assert_eq!(std::fs::read(new.join("b")).unwrap(), b"new b", "the source that did not land stays");
+}
+
+#[test]
 fn replacing_puts_each_file_in_place_and_cleaning_up_removes_what_was_moved_aside() {
     let dir = folder("replace");
     let program = dir.join("program");
@@ -200,4 +238,59 @@ fn replacing_puts_each_file_in_place_and_cleaning_up_removes_what_was_moved_asid
     let mut expected = vec!["LICENSE".to_string(), program_name().to_string(), "settings-of-its-own.txt".into()];
     expected.sort();
     assert_eq!(left, expected);
+}
+
+#[test]
+fn a_system_package_says_what_kind_it_is_and_a_package_folder_says_nothing() {
+    let dir = folder("package-manager");
+    assert_eq!(package_manager(&dir), None, "a package folder or an installer's has no such file");
+    std::fs::write(dir.join(PACKAGE_MANAGER), "deb\n").unwrap();
+    assert_eq!(package_manager(&dir).as_deref(), Some("deb"));
+    std::fs::write(dir.join(PACKAGE_MANAGER), "  Flatpak  \nmore lines are not read\n").unwrap();
+    assert_eq!(package_manager(&dir).as_deref(), Some("Flatpak"));
+    std::fs::write(dir.join(PACKAGE_MANAGER), "\n").unwrap();
+    assert_eq!(package_manager(&dir), None, "an empty name is no package");
+    let _removed = std::fs::remove_dir_all(&dir);
+}
+
+/// The start of an AppImage of type 2: an ELF header with "AI", 2 at byte 8.
+fn appimage_bytes(rest: &[u8]) -> Vec<u8> {
+    let mut bytes = b"\x7fELF\x02\x01\x01\x00AI\x02".to_vec();
+    bytes.extend_from_slice(rest);
+    bytes
+}
+
+#[test]
+fn a_downloaded_appimage_takes_the_running_ones_place_whole_and_executable() {
+    let dir = folder("appimage");
+    let image = dir.join("Suhina.AppImage");
+    std::fs::write(&image, appimage_bytes(b"old")).unwrap();
+    let staging = staging_folder(&dir);
+    std::fs::create_dir_all(&staging).unwrap();
+    let download = staging.join("download");
+    std::fs::write(&download, appimage_bytes(b"new")).unwrap();
+
+    replace_appimage(&download, &image).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(std::fs::read(&image).unwrap(), appimage_bytes(b"new"));
+    assert!(!download.exists(), "the download was moved, not copied");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&image).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+    let _removed = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_download_that_is_not_an_appimage_leaves_the_running_one_alone() {
+    let dir = folder("not-appimage");
+    let image = dir.join("Suhina.AppImage");
+    std::fs::write(&image, appimage_bytes(b"old")).unwrap();
+    for bytes in [b"PK\x03\x04 a zip".to_vec(), b"\x7fELF\x02\x01\x01\x00\x00\x00\x00 plain".to_vec(), b"AI".to_vec()] {
+        let download = dir.join("download");
+        std::fs::write(&download, &bytes).unwrap();
+        assert!(replace_appimage(&download, &image).is_err(), "{bytes:?}");
+        assert_eq!(std::fs::read(&image).unwrap(), appimage_bytes(b"old"));
+    }
+    let _removed = std::fs::remove_dir_all(&dir);
 }
