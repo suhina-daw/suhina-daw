@@ -276,6 +276,27 @@ fn plugins_marked_as_owned_are_kept_marked_and_still_offered() {
 }
 
 #[test]
+fn the_plug_in_chosen_for_a_preset_type_is_kept_and_taken_back() {
+    let folder = scratch("preset-plugins");
+    let mut library = Library::new(Some(folder.clone()), PathBuf::from("host"));
+    let kind = PresetType::Vst2(0x7379_6C31);
+    assert!(library.preset_plugins().is_empty());
+    library.set_preset_plugin(kind, Some("vst2:/p/Synth.dll#73796C31")).unwrap();
+    assert!(library.set_preset_plugin(kind, Some("")).is_err());
+    assert!(library.set_preset_plugin(kind, Some(&"x".repeat(MAX_SPEC + 1))).is_err());
+    let mut again = Library::new(Some(folder.clone()), PathBuf::from("host"));
+    assert_eq!(again.preset_plugins().get(&kind.key()).map(String::as_str), Some("vst2:/p/Synth.dll#73796C31"));
+    again.set_preset_plugin(kind, None).unwrap();
+    let mut last = Library::new(Some(folder.clone()), PathBuf::from("host"));
+    assert!(last.preset_plugins().is_empty());
+    // What is not a type and a plug-in is skipped, and a file that is no list is an empty one.
+    let mixed = json!({ "vst2:73796C31": "a", "nonsense": "b", "serumpreset": 5, "SerumPreset": "" }).to_string();
+    assert_eq!(parse_presets(&mixed).into_iter().collect::<Vec<_>>(), [("vst2:73796C31".to_string(), "a".to_string())]);
+    assert!(parse_presets("[1, 2").is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn marks_kept_by_spec_before_become_their_products_marks() {
     let folder = scratch("owned-by-spec");
     std::fs::create_dir_all(&folder).unwrap();

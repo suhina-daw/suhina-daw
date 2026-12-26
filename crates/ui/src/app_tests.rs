@@ -1201,19 +1201,22 @@ fn an_added_plugin_waits_for_its_editor_only_with_the_setting_on() {
 
     app.settings.plugin_editor_on_add = true;
     app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &added);
-    let first = app.pending_editors.first().map(|e| (e.project, e.track, e.device));
-    assert_eq!(first, Some((project, TrackId(1), 2)));
+    let first = app.pending_editors.first().map(|e| (e.project, e.track, e.device.clone()));
+    assert_eq!(first, Some((project, TrackId(1), vec![2])));
     let new_track = json!({ "track": 9, "device": { "device": 0 } });
     app.note_added_plugin("track.add", &json!({ "device": "fm-synth" }), &new_track);
     assert_eq!(app.pending_editors.len(), 1, "a built-in device opens no editor");
     app.note_added_plugin("track.add", &json!({ "device": "VST3:Nova" }), &new_track);
-    let last = app.pending_editors.last().map(|e| (e.track, e.device));
-    assert_eq!(last, Some((TrackId(9), 0)), "a plug-in on a new track");
+    let last = app.pending_editors.last().map(|e| (e.track, e.device.clone()));
+    assert_eq!(last, Some((TrackId(9), vec![0])), "a plug-in on a new track");
+    app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &json!({ "device": "2/1/0" }));
+    let last = app.pending_editors.last().map(|e| e.device.clone());
+    assert_eq!(last, Some(vec![2, 1, 0]), "inside a device group");
 
     // Nothing runs in the demo. The deadline is in time: any number of polls before it keeps an
     // entry, a poll at it lets it go.
     let now = std::time::Instant::now();
-    let entry = |until| PendingEditor { project, track: TrackId(1), device: 2, until };
+    let entry = |until| PendingEditor { project, track: TrackId(1), device: vec![2], until };
     app.pending_editors = vec![entry(now + EDITOR_WAIT), entry(now)];
     for _ in 0..1000 {
         app.open_pending_editors_at(now);
@@ -1221,6 +1224,35 @@ fn an_added_plugin_waits_for_its_editor_only_with_the_setting_on() {
     assert_eq!(app.pending_editors, vec![entry(now + EDITOR_WAIT)], "only the one at its deadline went");
     app.open_pending_editors_at(now + EDITOR_WAIT);
     assert!(app.pending_editors.is_empty(), "let go at its deadline");
+}
+
+/// A plug-in added by a preset file opens its editor whatever Settings › Plug-ins › Open editor when
+/// added says; a built-in device's preset does not, and a preset only the plug-in reads opens it as
+/// it is handed over.
+#[test]
+fn a_plugin_added_by_a_preset_file_opens_its_editor_with_the_setting_off() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    assert!(!app.settings.plugin_editor_on_add);
+    let (on_track, new_track) = (json!({ "track": 1, "preset": "/p/Lead.fxp" }), json!({ "preset": "/p/Lead.fxp" }));
+    let plugin = json!({ "device": 2, "name": "Nova", "format": "vst3", "preset": "Lead" });
+    let inside = json!({ "device": "2/1/0", "name": "Nova", "format": "vst2", "preset": "Lead" });
+    let builtin = json!({ "device": 0, "id": "fm-synth", "name": "FM Synth", "preset": "Lead" });
+    let handed = json!({ "device": 0, "name": "Nova", "format": "vst3", "preset": "Lead", "preset_loads": "later" });
+    let direct = json!({ "device": 1, "format": "vst3", "preset": "Lead", "read_as": "serumpreset" });
+    app.note_added_plugin("device.add", &on_track, &direct);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": direct }));
+    app.note_added_plugin("device.add", &on_track, &builtin);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": builtin }));
+    app.note_added_plugin("device.add", &on_track, &handed);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": handed }));
+    assert!(app.pending_editors.is_empty());
+
+    app.note_added_plugin("device.add", &on_track, &plugin);
+    app.note_added_plugin("device.add", &on_track, &inside);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": plugin }));
+    let places: Vec<_> = app.pending_editors.iter().map(|e| (e.track, e.device.clone())).collect();
+    assert_eq!(places, [(TrackId(1), vec![2]), (TrackId(1), vec![2, 1, 0]), (TrackId(9), vec![2])]);
 }
 
 /// A pending editor opens only for a running plug-in in the project shown and before its

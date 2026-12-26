@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use notify_debouncer_full::notify::RecursiveMode;
 use notify_debouncer_full::{DebounceEventResult, new_debouncer};
 
-use crate::index::FolderIndex;
+use crate::index::{FolderContent, FolderIndex};
 
 /// How long events are gathered before the folders they name are read.
 const DEBOUNCE: Duration = Duration::from_millis(500);
@@ -54,6 +54,8 @@ pub(crate) enum ToWorker {
         root: PathBuf,
         saved: Option<FolderIndex>,
         file: Option<PathBuf>,
+        /// Which of its files the index lists, when there is no saved index to say it.
+        content: FolderContent,
     },
     Remove(PathBuf),
     /// Read a folder (or every folder) again.
@@ -159,7 +161,7 @@ fn run(out: &Sender<FromWorker>, inbox: &Receiver<ToWorker>, own: &Sender<ToWork
         let requested = matches!(message, Some(ToWorker::Add { .. } | ToWorker::Remove(_) | ToWorker::Refresh(_)));
         match message {
             Some(ToWorker::Stop) => return,
-            Some(ToWorker::Add { root, saved, file }) => {
+            Some(ToWorker::Add { root, saved, file, content }) => {
                 let _ = out.send(FromWorker::State(root.clone(), FolderState::Scanning));
                 let mut folder = Folder {
                     index: saved.clone().unwrap_or_default(),
@@ -171,7 +173,7 @@ fn run(out: &Sender<FromWorker>, inbox: &Receiver<ToWorker>, own: &Sender<ToWork
                 let changed = if saved.is_some() {
                     folder.index.refresh(&root)
                 } else {
-                    folder.index = FolderIndex::scan(&root);
+                    folder.index = FolderIndex::scan_as(&root, content);
                     true
                 };
                 let state = if crate::index::dir_time(&root).is_none() {
@@ -210,7 +212,7 @@ fn run(out: &Sender<FromWorker>, inbox: &Receiver<ToWorker>, own: &Sender<ToWork
                 for (root, folder) in folders.iter_mut().filter(|(r, _)| which.as_ref().is_none_or(|w| w == *r)) {
                     let _ = out.send(FromWorker::State(root.clone(), FolderState::Scanning));
                     // Asked for by the user: read whole, in case times did not move.
-                    let index = FolderIndex::scan(root);
+                    let index = FolderIndex::scan_as(root, folder.index.content);
                     if index != folder.index {
                         folder.index = index;
                         send_index(root, folder);

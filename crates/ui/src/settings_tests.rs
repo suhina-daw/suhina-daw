@@ -215,6 +215,7 @@ fn settings_survive_a_round_trip() {
         backup: suhina_session::backup::Interval::Minutes(240),
         backup_clean_up: false,
         agents: true,
+        mcp_audio: true,
         mcp_project_folder: false,
         mcp_write_folders: vec![r"C:\Music\Mixes = mine".into(), "/tmp/renders".into()],
         plugin_manager_columns: vec![28, 240, 150, 80, 64, 70, 140, 300, 84],

@@ -32,6 +32,11 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    # The same week as for the crates, and for the same reason: an action runs with the job's
+    # secrets, the apps' private keys among them, and pinning its commit does not help when the
+    # release that commit belongs to came from a hijacked account.
+    cooldown:
+      default-days: 7
     labels: [chore]
     commit-message:
       prefix: "CI"

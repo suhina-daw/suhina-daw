@@ -620,3 +620,204 @@ fn malformed_note_starts_are_refused() {
     }
     assert_eq!(markers_of(&session), [(0.0, 0.0), (4.0, 2.0)]);
 }
+
+/// `clip.warpMarkers` reads the markers the commands that change them answer with, changes
+/// nothing, and answers for a clip whose warp is off with the markers it keeps.
+#[test]
+fn the_warp_markers_of_a_clip_are_read() {
+    let dir = TempDir::new("warp-read");
+    let (mut session, id) = warped(&wav(&dir, "clicks.wav", &clicks()));
+    let read = run(&mut session, "clip.warpMarkers", json!({ "clip": id })).unwrap();
+    assert_eq!(read, json!({ "clip": id, "warped": true, "markers": [[0.0, 0.0], [4.0, 2.0]] }));
+    let placed = run(&mut session, "clip.addWarpMarkersAtTransients", json!({ "clip": id })).unwrap();
+    let read = run(&mut session, "clip.warpMarkers", json!({ "clip": id })).unwrap();
+    assert_eq!(read["markers"], placed["markers"]);
+    assert_eq!(read["markers"].as_array().unwrap().len(), 5);
+    // By track and index too, as every clip command names a clip.
+    let by_index = run(&mut session, "clip.warpMarkers", json!({ "track": 3, "index": 0 })).unwrap();
+    assert_eq!(by_index, read);
+    run(&mut session, "clip.setAudio", json!({ "clip": id, "warp": false })).unwrap();
+    let off = run(&mut session, "clip.warpMarkers", json!({ "clip": id })).unwrap();
+    assert_eq!(off["warped"], json!(false));
+    // Reading is no undo step: the one undo takes back Warp turned off.
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(markers_of(&session).len(), 5);
+    // Malformed: no clip, a clip that does not exist, a clip without audio.
+    assert!(run(&mut session, "clip.warpMarkers", json!({})).is_err());
+    assert!(run(&mut session, "clip.warpMarkers", json!({ "clip": 9_999 })).is_err());
+    assert!(run(&mut session, "clip.warpMarkers", json!({ "clip": "one" })).is_err());
+    let midi = run(&mut session, "clip.create", json!({ "track": 1, "start": 0.0 })).unwrap();
+    assert!(run(&mut session, "clip.warpMarkers", json!({ "clip": midi["clip"] })).is_err());
+}
+
+/// `clip.transients` lists the clicks with the beat each is on and where the clip plays it, and
+/// adds no marker.
+#[test]
+fn the_transients_of_a_clip_are_listed_without_adding_markers() {
+    let dir = TempDir::new("transients-read");
+    let (mut session, id) = warped(&wav(&dir, "clicks.wav", &clicks()));
+    run(&mut session, "clip.move", json!({ "clip": id, "start": 8.0 })).unwrap();
+    let read = run(&mut session, "clip.transients", json!({ "clip": id })).unwrap();
+    let list = read["transients"].as_array().unwrap();
+    // The click at the file's start is the clip's start; the other three are found.
+    let found: Vec<(f64, f64, f64)> = list
+        .iter()
+        .map(|t| (t["seconds"].as_f64().unwrap(), t["beat"].as_f64().unwrap(), t["at"].as_f64().unwrap()))
+        .filter(|t| t.0 > 0.1)
+        .collect();
+    assert_eq!(found.len(), 3, "{read}");
+    for (k, (seconds, beat, at)) in found.iter().enumerate() {
+        let want = (k + 1) as f64 * 0.5;
+        assert!((seconds - want).abs() < 0.002, "transient {k} at {seconds} s, want {want}");
+        assert!((beat - seconds * 2.0).abs() < 1e-9, "120 BPM: two beats a second");
+        assert!((at - (8.0 + beat)).abs() < 1e-9, "the clip starts at beat 8");
+    }
+    assert_eq!(markers_of(&session), [(0.0, 0.0), (4.0, 2.0)], "no marker is added");
+    // A list found before is used as it is; a transient the clip does not play has no position.
+    run(&mut session, "clip.trim", json!({ "clip": id, "end": 10.0 })).unwrap();
+    let given = run(&mut session, "clip.transients", json!({ "clip": id, "transients": [1.5, 0.5] })).unwrap();
+    assert_eq!(
+        given["transients"],
+        json!([{ "seconds": 0.5, "beat": 1.0, "at": 9.0 }, { "seconds": 1.5, "beat": 3.0, "at": null }])
+    );
+    // Malformed.
+    assert!(run(&mut session, "clip.transients", json!({})).is_err());
+    assert!(run(&mut session, "clip.transients", json!({ "clip": 9_999 })).is_err());
+    assert!(run(&mut session, "clip.transients", json!({ "clip": id, "transients": "all" })).is_err());
+    assert!(run(&mut session, "clip.transients", json!({ "clip": id, "transients": [-1.0] })).is_err());
+}
+
+/// Preview and measure the same generated loop before and after splitting it.
+#[test]
+fn a_drum_loop_can_be_measured_sliced_and_auditioned_without_moving_the_hits() {
+    let dir = TempDir::new("loop-audition");
+    // A bar of kick and offbeat hats, synthesized here at 120 BPM.
+    let mut noise = 12345u32;
+    let samples: Vec<f32> = (0..2 * SR)
+        .map(|frame| {
+            noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
+            let t = (frame % (SR / 2)) as f32 / SR as f32;
+            if t < 0.25 {
+                let phase = std::f32::consts::TAU * (55.0 * t + 1.5 * (1.0 - (-60.0 * t).exp()));
+                0.8 * phase.sin() * (-24.0 * t).exp()
+            } else {
+                let hat = (noise >> 9) as f32 / (1u32 << 23) as f32 - 0.5;
+                hat * (-55.0 * (t - 0.25)).exp()
+            }
+        })
+        .collect();
+    let (mut session, id) = warped(&wav(&dir, "drums.wav", &samples));
+    let before = session.project().clone();
+    let params = json!({"clip":id});
+    let preview = |s: &mut Session| suhina_session::excerpt::listen(s.export_data(), &params, || true).unwrap().samples;
+    let original = preview(&mut session);
+    let metrics = run(&mut session, "audio.analyze", params.clone()).unwrap();
+    assert!(metrics["channels"][0]["peak_dbfs"].is_number());
+    let points = run(&mut session, "clip.transients", params.clone()).unwrap();
+    let expected: Vec<_> = points["transients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|point| point["at"].as_f64())
+        .filter(|beat| *beat > 0.0 && *beat < 4.0)
+        .collect();
+    let markers = run(&mut session, "clip.warpMarkers", params.clone()).unwrap();
+    assert_eq!(markers["markers"].as_array().unwrap().len(), 2);
+    assert_eq!(&before, session.project());
+    let split = run(&mut session, "clip.splitAtTransients", params.clone()).unwrap();
+    let cuts = split["ats"].as_array().unwrap();
+    assert_eq!(split["ats"], json!(expected));
+    assert_eq!(cuts.len(), 7);
+    // At 48 kHz one spectral window spans 1024 frames. The marker may precede
+    // the hit, but cutting must leave the sound on the original timeline.
+    let track =
+        suhina_session::excerpt::listen(session.export_data(), &json!({"track":3,"seconds":2.0}), || true).unwrap();
+    for (index, cut) in cuts.iter().enumerate() {
+        let frame = (index + 1) * 12000;
+        let offset = cut.as_f64().unwrap() * 24000.0 - frame as f64;
+        assert!(offset.abs() <= 1024.0, "{cuts:?}");
+        // Compare the body of each hit clear of the 2 ms cut ramp.
+        let body = (frame + 240) * 2..(frame + 960) * 2;
+        let a = &original[body.clone()];
+        let b = &track.samples[body];
+        assert!(a.iter().any(|x| x.abs() > 0.1));
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.001), "hit {index}");
+    }
+    let first = preview(&mut session);
+    assert!(first.len() < original.len() && first.iter().any(|s| s.abs() > 0.1));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(preview(&mut session), original);
+}
+
+/// `clip.splitAtTransients` cuts the clip at each click it plays, in one undo step, and the
+/// parts play on as the clip did.
+#[test]
+fn a_clip_is_split_at_its_transients_in_one_undo_step() {
+    let dir = TempDir::new("transients-split");
+    let (mut session, id) = warped(&wav(&dir, "clicks.wav", &clicks()));
+    let before = level_at(&session, 2.01);
+    let split = run(&mut session, "clip.splitAtTransients", json!({ "clip": id })).unwrap();
+    let ats: Vec<f64> = split["ats"].as_array().unwrap().iter().map(|a| a.as_f64().unwrap()).collect();
+    assert_eq!(ats.len(), 3, "{split}");
+    for (k, at) in ats.iter().enumerate() {
+        assert!((at - (k + 1) as f64).abs() < 0.004, "cut {k} at beat {at}");
+    }
+    let parts = clips(&session);
+    assert_eq!(parts.len(), 4);
+    let ids: Vec<Value> = parts.iter().map(|c| json!(c.id.0)).collect();
+    assert_eq!(split["clips"], json!(ids), "the parts in order, the first the clip itself");
+    assert_eq!(parts[0].id.0, id);
+    for (part, at) in parts.iter().skip(1).zip(&ats) {
+        assert_eq!(part.start, *at);
+        assert!((part.offset - at).abs() < 1e-9, "each part plays on from the cut");
+        assert_eq!(part.audio.warp_markers.len(), 2, "no marker is added");
+    }
+    assert!((level_at(&session, 2.01) - before).abs() < 0.05, "the sound stays where it was");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(clips(&session).len(), 1);
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(clips(&session).len(), 4);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    // A given list is cut at where the clip plays it; what it does not play is left out.
+    let given = run(&mut session, "clip.splitAtTransients", json!({ "clip": id, "transients": [0.25, 60.0] })).unwrap();
+    assert_eq!(given["ats"], json!([0.5]));
+    assert_eq!(clips(&session).len(), 2);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    // Nothing to cut at: the clip alone, unchanged.
+    let none = run(&mut session, "clip.splitAtTransients", json!({ "clip": id, "transients": [] })).unwrap();
+    assert_eq!(none, json!({ "clips": [id], "ats": [] }));
+    assert_eq!(clips(&session).len(), 1);
+}
+
+/// A looping clip is cut each time the loop comes round to a transient.
+#[test]
+fn a_looping_clip_is_split_each_time_the_loop_plays_a_transient() {
+    let dir = TempDir::new("transients-loop");
+    let (mut session, id) = warped(&wav(&dir, "clicks.wav", &clicks()));
+    // The first beat loops over four beats: the transient at beat 0.5 plays at 0.5, 1.5, 2.5, 3.5.
+    run(&mut session, "clip.setLoop", json!({ "clip": id, "start": 0.0, "end": 1.0 })).unwrap();
+    let split = run(&mut session, "clip.splitAtTransients", json!({ "clip": id, "transients": [0.25] })).unwrap();
+    assert_eq!(split["ats"], json!([0.5, 1.5, 2.5, 3.5]), "{split}");
+    assert_eq!(clips(&session).len(), 5);
+    let read = run(&mut session, "clip.transients", json!({ "clip": id, "transients": [0.25] })).unwrap();
+    assert_eq!(read["transients"], json!([{ "seconds": 0.25, "beat": 0.5, "at": null }]), "the first part ends there");
+}
+
+/// What `clip.splitAtTransients` refuses: no clip, a clip without audio, a slot's clip, a list
+/// that is not numbers, and more cuts than it makes.
+#[test]
+fn a_split_at_transients_refuses_what_it_cannot_cut() {
+    let dir = TempDir::new("transients-refused");
+    let (mut session, id) = warped(&wav(&dir, "clicks.wav", &clicks()));
+    assert!(run(&mut session, "clip.splitAtTransients", json!({})).is_err());
+    assert!(run(&mut session, "clip.splitAtTransients", json!({ "clip": 9_999 })).is_err());
+    assert!(run(&mut session, "clip.splitAtTransients", json!({ "clip": id, "transients": [0.5, "x"] })).is_err());
+    assert!(run(&mut session, "clip.splitAtTransients", json!({ "clip": id, "transients": [f64::NAN] })).is_err());
+    let midi = run(&mut session, "clip.create", json!({ "track": 1, "start": 0.0 })).unwrap();
+    assert!(run(&mut session, "clip.splitAtTransients", json!({ "clip": midi["clip"] })).is_err());
+    // More than 1024 cuts: refused, and nothing is cut.
+    let many: Vec<f64> = (1..=1_100).map(|i| f64::from(i) * 0.001).collect();
+    let refused = run(&mut session, "clip.splitAtTransients", json!({ "clip": id, "transients": many }));
+    assert!(refused.is_err());
+    assert_eq!(clips(&session).len(), 1);
+}

@@ -728,6 +728,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     time_signature::COMMANDS,
     track::COMMANDS,
     mixer::COMMANDS,
+    crate::excerpt::COMMANDS,
     range::COMMANDS,
     marker::COMMANDS,
     launcher::COMMANDS,

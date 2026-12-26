@@ -1,0 +1,37 @@
+name: Release macOS retry
+
+# Starts the macOS build of a Release run again when GitHub had no machine for it, so a nightly
+# published without macOS gets it a little later (docs/releasing.md › A nightly without macOS).
+# Only that job and the ones that wait for it run again; the other systems' packages are kept.
+# scripts/nightly_macos.py decides: it stops when the build got a machine, whatever came of it, when
+# another build of the run failed, when a newer Release run has started, or after its last attempt.
+#
+# One run of this workflow does all the attempts, waiting in between, so it does not depend on
+# whether GitHub reports the end of a run a workflow started again. That is why it starts from a
+# run's first attempt only.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    name: retry
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the macOS build again until it gets a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/nightly_macos.py retry

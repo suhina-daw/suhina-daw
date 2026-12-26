@@ -3,7 +3,7 @@ description: The one copy of how work is done on Suhina - issues and their types
 read_when: opening an issue, claiming, /claim, opening a pull request, branch name, issue type, labels, overlapping work, Depends on, post as the bot, agent_post, how to check it, settings help, which documents to update, generated files, front matter, last_verified, merging
 type: howto
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-25
 covers:
   - scripts/agent_post.py
   - scripts/branch_name.py
@@ -67,14 +67,14 @@ Status, a Priority (P0 to P2) and a Phase (the ROADMAP milestone).
 An agent run by someone with write access opens issues and posts its feedback on pull requests
 as `suhina-bot[bot]`, so the person who ran the session is not their author.
 
-- **Check access first**, once: `gh api repos/suhina-daw/suhina-daw --jq .permissions.push` (or
-  the GitHub MCP's repository permissions). `true`: use the workflows below. `false`: post from
-  the person's own account and tell them it went out under their account and why. A dispatch
-  answered `HTTP 403: Must have admin rights to Repository` means the same as `false` (GitHub's
-  message names the wrong right): fall back, never retry it or try another token.
-  [`scripts/agent_post.py`](../scripts/agent_post.py) makes the check and takes either path, from
-  the same `request.json` the workflows take, and prints `OPENED_ISSUE=#N <url>` or
-  `COMMENTED_PR=#N <url>` both ways:
+- **Check access first.** [scripts/agent_post.py](../scripts/agent_post.py) reads the signed-in
+  account's repository permissions. With write access it dispatches the bot workflow.
+  If permissions cannot be confirmed it stops. If the account lacks write access or GitHub
+  explicitly refuses dispatch for lack of access, the helper stops unless the person has
+  authorized posting under their own account. Only then add `--allow-user` to the command.
+  Other dispatch errors never change the author. Do not retry with another token.
+  Both paths accept the workflow's JSON request and print `OPENED_ISSUE=#N <url>` or
+  `COMMENTED_PR=#N <url>`.
 
   ```sh
   python scripts/agent_post.py issue request.json     # or: comment request.json
@@ -289,7 +289,9 @@ closed the same way, with a follow-up for what is left, never left waiting.
 The *Closes* notice ([`closes-notice.yml`](../.github/workflows/closes-notice.yml)) comments on a
 pull request whose title or description names an open issue with no closing keyword or relation
 phrase (`Part of`, `Depends on`, `Alternative to`, `Follow-up:`) for it, and keeps the comment up
-to date with each push; like the *Overlap* notice, it never fails.
+to date with each push; like the *Overlap* notice, it never fails. A number that is the text of a
+link to another repository, such as the upstream numbers in the release notes a dependency update
+quotes, is that repository's and is not listed.
 
 ### How to check it
 

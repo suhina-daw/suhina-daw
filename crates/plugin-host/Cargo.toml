@@ -45,6 +45,9 @@ suhina-device-api = { workspace = true, optional = true }
 suhina-device-registry = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# A preset file handed to an editor as a drop on its window: OLE's drop target and the shell's
+# data object, whose interfaces windows-sys does not describe.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell"] }  # MIT OR Apache-2.0
 # The window a plug-in's editor is attached to.
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }  # MIT OR Apache-2.0
 
@@ -70,6 +73,9 @@ serde_json.workspace = true
 x11rb = "0.14"  # MIT OR Apache-2.0
 
 [target.'cfg(windows)'.dev-dependencies]
+# A drop target of the tests' own (`implement` names this crate) and the memory a drag comes in.
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_Com_StructuredStorage"] }  # MIT OR Apache-2.0
+windows-core = "0.62"  # MIT OR Apache-2.0
 # Closing an editor's window from a test, as a user would.
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }  # MIT OR Apache-2.0
 

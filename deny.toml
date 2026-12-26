@@ -148,10 +148,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant 5: unmaintained, Linux D-Bus for rtkit and accesskit; waits for accesskit on zbus 6" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names 4: unmaintained, Linux D-Bus for rtkit and accesskit; waits for accesskit on zbus 6" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5: unmaintained, Linux D-Bus for rtkit and accesskit; waits for accesskit on zbus 6" },
-    # proc-macro-error is unmaintained, not a vulnerability. It is in the lock file only through
-    # the drag crate's GTK backend for Linux (gtk 0.18), which Suhina never builds: the desktop app
-    # depends on drag on Windows and macOS only (#865). Remove it when drag drops gtk 0.18.
-    { id = "RUSTSEC-2024-0370", reason = "unmaintained; only drag's Linux GTK backend, which Suhina does not build" },
     # bincode 1.3.3 is unmaintained, not vulnerable: its team calls the version complete. It
     # comes from lrpar, which builds faust-rs's parser tables; nothing of it reaches the audio
     # path or a project file. Remove this when faust-rs's parser moves to a maintained generator.

@@ -1531,6 +1531,66 @@ fn the_plug_in_manager_switches_a_plug_in_off_and_the_browser_no_longer_offers_i
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The field a folder's path is typed in has its row to itself, so as much of a long path shows
+/// as the sidebar is wide: Browse… lies on the row under it, not at the field's end.
+#[test]
+fn the_new_folder_field_has_its_row_and_browse_lies_under_it() {
+    let (settings, folder) = (temp("field-row-settings"), temp("field-row"));
+    pack(&folder);
+    let mut harness = window(&settings, &folder);
+    let row = harness.get_by_label("Add folder").rect();
+    harness.get_by_label("Add folder").click();
+    harness.run();
+    let browse = harness.get_by_label("Browse for a folder").rect();
+    assert!(browse.top() >= row.bottom(), "Browse… is under the field's row: {browse:?} against {row:?}");
+    assert!(browse.right() <= row.right(), "and inside the sidebar: {browse:?} against {row:?}");
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Under the field of a folder being added, a button says what the folder is kept for and a
+/// press takes the next choice without closing the field; the folder is added for it, its row
+/// says so, and its menu changes it (`docs/spec/browser.md` › Places).
+#[test]
+fn a_folder_is_added_for_presets_and_its_menu_changes_what_it_is_kept_for() {
+    use suhina_library::FolderContent;
+    use suhina_ui::interaction::pick::PickField;
+    let (settings, folder) = (temp("content-settings"), temp("content"));
+    let other = temp("content-other");
+    pack(&folder);
+    wav(&other.join("Tables").join("Saw.wav"), 0.1);
+    std::fs::write(other.join("Lead.fxp"), b"CcnK").unwrap();
+    let mut harness = window(&settings, &folder);
+    harness.get_by_label("Add folder").click();
+    harness.run();
+    for step in 0..2 {
+        assert!(harness.query_by_label("What the folder is kept for").is_some(), "the choice shows at press {step}");
+        harness.get_by_label("What the folder is kept for").click();
+        harness.run();
+    }
+    assert!(harness.query_by_label("Browse for a folder").is_some(), "the field stays while the choice is made");
+    harness.get_by_label("Browse for a folder").click();
+    harness.run();
+    harness.state_mut().take_pick_request();
+    harness.state_mut().set_picked(PickField::BrowserFolder, other.clone());
+    harness.run();
+    let content = |harness: &mut Harness<'static, App>| {
+        let folders = harness.state_mut().projects_mut().file_library_mut().folders();
+        folders.iter().find(|f| f.path == other).map(|f| f.content)
+    };
+    assert_eq!(content(&mut harness), Some(FolderContent::Presets));
+
+    let name = other.file_name().unwrap().to_string_lossy().to_string();
+    harness.get_by_label(&format!("Place {name}")).click_secondary();
+    harness.run();
+    harness.get_by_label("Keep for samples").click();
+    harness.run();
+    assert_eq!(content(&mut harness), Some(FolderContent::Samples));
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&other);
+}
+
 #[test]
 fn a_folder_for_the_browser_is_chosen_in_the_systems_dialog() {
     use suhina_ui::interaction::pick::PickField;
@@ -1586,6 +1646,40 @@ fn a_plugin_drags_to_a_track_from_every_view() {
     let from = harness.get_by_label(&row("Alpha Verb")).rect().center();
     drag(&mut harness, from, to);
     assert!(until(&mut harness, |app| devices(app) == before + 1), "from the tree");
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A plug-in's preset file dragged from the browser to a track adds the plug-in it was saved
+/// from (`docs/spec/plugin-hosting.md` › Preset files).
+#[test]
+fn a_plug_ins_preset_file_drags_to_a_track() {
+    let (settings, folder) = (temp("preset-drag-settings"), temp("preset-drag"));
+    let preset = suhina_plugins::vstpreset::write("ABCDEF019182FAEB49746D78426E6477", &[1, 2, 3, 4], None).unwrap();
+    std::fs::write(folder.join("Soft Verb.vstpreset"), preset).unwrap();
+    let mut harness = window_with_plugins(&settings, &folder);
+    harness.get_by_label("Show Presets").click();
+    harness.run();
+    let devices = |app: &App| {
+        app.session().map_or(0, |s| {
+            let p = s.project();
+            let channel = p.tracks.iter().find(|t| t.name == "Bass").and_then(|t| t.channel).unwrap_or(ChannelId(0));
+            p.channel(channel).map_or(0, |c| c.devices.len())
+        })
+    };
+    // The category lists the folder; its presets are under it.
+    let name = folder.file_name().unwrap().to_string_lossy().to_string();
+    harness.get_by_label(&row(&name)).click();
+    harness.run();
+    let before = devices(harness.state());
+    let to = harness.get_by_label("Track Bass").rect().center();
+    let from = harness.get_by_label(&row("Soft Verb.vstpreset")).rect().center();
+    drag(&mut harness, from, to);
+    assert!(
+        until(&mut harness, |app| devices(app) == before + 1),
+        "the preset's plug-in is on the track: {:?}",
+        harness.state().status()
+    );
     let _ = std::fs::remove_dir_all(&settings);
     let _ = std::fs::remove_dir_all(&folder);
 }

@@ -23,8 +23,6 @@ import pathlib
 import subprocess
 import sys
 
-from PIL import Image, ImageDraw
-
 
 def numbers(text, count):
     values = [float(v) for v in text.split(",")]
@@ -40,7 +38,9 @@ def frames_in(folder):
 def extract(args):
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    command = ["ffmpeg", "-v", "error"]
+    if frames_in(out):
+        raise SystemExit(f"{out} already contains frames. Choose a fresh output directory.")
+    command = ["ffmpeg", "-n", "-v", "error"]
     if args.start is not None:
         command += ["-ss", str(args.start)]
     if args.end is not None:
@@ -51,6 +51,8 @@ def extract(args):
 
 
 def sheet(args):
+    from PIL import Image, ImageDraw
+
     files = frames_in(args.frames)
     first = args.first if args.first is not None else 1
     last = args.last if args.last is not None else len(files)
@@ -79,6 +81,7 @@ def sheet(args):
 
 def track(args):
     import numpy as np
+    from PIL import Image
 
     x0, x1, y0, y1 = (int(v) for v in numbers(args.strip, 4))
     files = frames_in(args.frames)

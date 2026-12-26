@@ -884,6 +884,16 @@ pub fn clip_edit_menu(
     }
 }
 
+/// An audio clip's **Reverse audio**: `clips`, the audio clips the menu acts on, play backwards,
+/// or forwards again when they are reversed, in one undo step.
+pub fn reverse_item(ui: &mut Ui, clips: &[ClipId], actions: &mut Vec<Action>) {
+    if menu::entry(ui, "Reverse audio", None, !clips.is_empty()).clicked() {
+        let list: Vec<_> = clips.iter().map(|clip| json!({ "clip": clip.0 })).collect();
+        actions.push(Action::new("clip.reverse", json!({ "clips": list })));
+        ui.close();
+    }
+}
+
 /// The part of an audio clip's menu for its ARA plug-in (ADR 0033 › Amendment: several ARA
 /// plug-ins on a track): **ARA ›** lists the installed plug-ins that edit clips (`plugins`, by name
 /// and spec), the one the clip plays through (`edited`, its display name and spec) checked;

@@ -361,6 +361,8 @@ pub(super) fn clip_box<'a>(
             crate::arrangement::envelope::clear_item(ui, clip.id, &view.envelope, actions);
         }
         if clip.audio {
+            let audio: Vec<_> = shown.iter().filter(|c| c.audio).map(|c| c.id).collect();
+            menus::reverse_item(ui, &audio, actions);
             menus::ara_menu(
                 ui,
                 lane.track,

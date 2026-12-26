@@ -14,11 +14,20 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from claim_bot_test import job_script
+from workflow_test_env import workflow_env
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_workflow_processes_get_only_tool_paths_and_explicit_inputs(self):
+        with mock.patch.dict(os.environ, {"PATH": "tools", "GH_TOKEN": "secret", "BASH_ENV": "hook",
+                                          "GITHUB_OUTPUT": "out", "PERSONAL_KEY": "private"}, clear=True):
+            self.assertEqual(workflow_env(FAKE="fixture"), {"PATH": "tools", "FAKE": "fixture"})
 
 
 class DcoTests(unittest.TestCase):
@@ -26,8 +35,7 @@ class DcoTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="suhina-dco-")
         self.addCleanup(self.directory.cleanup)
         self.cwd = Path(self.directory.name)
-        self.env = dict(
-            os.environ,
+        self.env = workflow_env(
             GIT_AUTHOR_NAME="Contributor",
             GIT_AUTHOR_EMAIL="contributor@example.invalid",
             GIT_COMMITTER_NAME="Contributor",
@@ -163,7 +171,7 @@ class OverlapTests(unittest.TestCase):
     def run_notice(self, pulls, mine=None, fail_page=None, no_previous=False):
         script = job_script((WORKFLOWS / "overlap.yml").read_text(encoding="utf-8"))
         result = subprocess.run(
-            ["node", "-e", OVERLAP_HARNESS],
+            ["node", "-e", OVERLAP_HARNESS], env=workflow_env(),
             input=json.dumps(dict(script=script, pulls=pulls, mine=mine, fail_page=fail_page, no_previous=no_previous)),
             capture_output=True, text=True, check=True,
         )
@@ -227,6 +235,92 @@ class OverlapTests(unittest.TestCase):
             mine=[dict(filename="b.rs", previous_filename="a.rs")],
         )
         self.assertIn("#1 Work", state["comments"][0])
+
+
+CLOSES_HARNESS = r"""
+const fs = require("node:fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+const run = new AsyncFunction("github", "context", "core", input.script);
+const state = { comments: [], warnings: [], looked_up: [] };
+const context = {
+  repo: { owner: "suhina-daw", repo: "suhina-daw" },
+  payload: { pull_request: { number: 999, title: input.title, body: input.body } },
+};
+const github = {
+  rest: { issues: {
+    listComments: "comments",
+    get: async args => {
+      state.looked_up.push(args.issue_number);
+      if (!input.open.includes(args.issue_number)) throw Object.assign(new Error("Not Found"), { status: 404 });
+      return { data: { state: "open", title: `Issue ${args.issue_number}` } };
+    },
+    updateComment: async args => state.comments.push(args.body),
+    createComment: async args => state.comments.push(args.body),
+  } },
+  graphql: async () => ({ repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } } }),
+  paginate: async () => [],
+};
+run(github, context, { warning: message => state.warnings.push(message) })
+  .then(() => console.log(JSON.stringify(state)))
+  .catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+class ClosesNoticeTests(unittest.TestCase):
+    def run_notice(self, body, open_issues, title="Deps: Bump a crate"):
+        script = job_script((WORKFLOWS / "closes-notice.yml").read_text(encoding="utf-8"))
+        result = subprocess.run(
+            ["node", "-e", CLOSES_HARNESS],
+            input=json.dumps(dict(script=script, title=title, body=body, open=open_issues)),
+            capture_output=True, text=True, check=True,
+        )
+        return json.loads(result.stdout)
+
+    def test_upstream_numbers_in_release_notes_are_not_issues_here(self):
+        # The shapes a dependency update's description quotes upstream release notes in.
+        body = (
+            "Bumps [a-crate](https://github.com/upstream/a-crate) from 1.0.0 to 1.1.0.\n"
+            '<li>Fix a menu (<a href="https://redirect.github.com/upstream/a-crate/pull/461">#461</a>)</li>\n'
+            "<li>Fix a gap (<a\n  href='https://github.com/upstream/a-crate/issues/1466'><code>#1466</code></a>)</li>\n"
+            "- Fix a row ([#1270](https://github.com/upstream/a-crate/issues/1270))\n"
+            "- A repository whose name only starts as this one's: "
+            "[#17](https://github.com/suhina-daw/suhina-daw-status/issues/17)\n"
+        )
+        state = self.run_notice(body, open_issues=[17, 461, 1270, 1466])
+        self.assertEqual(state["comments"], [])
+        self.assertEqual(state["looked_up"], [])
+        self.assertEqual(state["warnings"], [])
+
+    def test_plain_numbers_and_links_to_this_repository_are_still_listed(self):
+        body = (
+            "Follows the change in #12.\n"
+            "See [#13](https://github.com/suhina-daw/suhina-daw/issues/13) and "
+            '<a href="https://github.com/Suhina-DAW/suhina-daw/issues/14">#14</a>, '
+            "and [the notes](docs/notes.md) for #15.\n"
+            "Closes #16\n"
+        )
+        state = self.run_notice(body, open_issues=[12, 13, 14, 15, 16], title="Fix: a row")
+        self.assertEqual(state["looked_up"], [12, 13, 14, 15])
+        for number in (12, 13, 14, 15):
+            self.assertIn(f"- #{number} Issue {number}", state["comments"][0])
+        self.assertNotIn("#16", state["comments"][0].split("\n\nIf this pull request")[0])
+
+    def test_removing_an_upstream_link_keeps_the_numbers_around_it(self):
+        body = (
+            # No closing phrase is made of a keyword and the number after a removed link.
+            "Closes [upstream](https://github.com/upstream/a-crate/issues/461)\n#12\n"
+            'Fixes <a href="https://github.com/upstream/a-crate/issues/463">upstream</a>\n#13\n'
+            # Only the link goes from a bracketed list.
+            "[#14, [#462](https://github.com/upstream/a-crate/pull/462)]\n"
+            # This repository, with nothing or a fragment after its name.
+            "[#15](https://github.com/suhina-daw/suhina-daw#readme) "
+            "[#16](https://redirect.github.com/suhina-daw/suhina-daw)\n"
+        )
+        state = self.run_notice(body, open_issues=[12, 13, 14, 15, 16, 461, 462, 463], title="Fix: a row")
+        self.assertEqual(state["looked_up"], [12, 13, 14, 15, 16])
+        for number in (12, 13, 14, 15, 16):
+            self.assertIn(f"- #{number} Issue {number}", state["comments"][0])
 
 
 if __name__ == "__main__":

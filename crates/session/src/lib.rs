@@ -51,6 +51,7 @@ mod device_files;
 mod device_groups;
 mod devices;
 mod editing;
+pub mod excerpt;
 mod execute;
 mod export;
 pub mod extensions;
@@ -89,6 +90,8 @@ mod range;
 mod record_writer;
 mod recording;
 mod relink;
+mod reverse;
+pub use reverse::{REVERSED_FOLDER, is_reversed};
 mod sample_audition;
 mod scales;
 mod selection;
@@ -984,6 +987,36 @@ impl Session {
     /// each file once, and a test counts them to keep it that way.
     pub fn device_file_loads(&self) -> u64 {
         self.device_files.loads
+    }
+
+    /// Whether the audio of `region` is in the pool, decoding it first when its file is found:
+    /// for a file the project remembers without a clip that plays it.
+    pub(crate) fn load_region(&mut self, region: &suhina_model::AudioRegion) -> bool {
+        let key = region.pool_key();
+        if self.audio.pool.files.contains_key(key.as_ref()) {
+            return true;
+        }
+        let absolute = region.absolute_file.as_deref();
+        let Some(path) = suhina_media::locate(&region.file, absolute, &self.audio_from(), &self.audio.trusted) else {
+            return false;
+        };
+        let data = match region.stream {
+            None => suhina_media::decode_file(&path).ok(),
+            Some(stream) => {
+                suhina_media::stems::decode_streams(&path).ok().and_then(|all| all.into_iter().nth(usize::from(stream)))
+            }
+        };
+        let Some(data) = data else { return false };
+        self.audio.origins.insert(region.file.clone(), path);
+        self.audio.pool.files.insert(key.into_owned(), std::sync::Arc::new(data));
+        self.audio.changed = true;
+        true
+    }
+
+    /// Takes back what [`Session::add_audio`] put in the pool under `key`.
+    pub(crate) fn drop_audio(&mut self, key: &str) {
+        self.audio.origins.remove(key);
+        self.audio.pool.files.remove(key);
     }
 
     /// Puts audio made by a command (a consolidated range) into the pool under `key`, for the

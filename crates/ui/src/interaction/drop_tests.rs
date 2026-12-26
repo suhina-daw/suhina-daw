@@ -100,12 +100,18 @@ fn slots_and_empty_space_take_scenes_and_new_tracks() {
 }
 
 #[test]
-fn system_files_that_become_clips_are_items_and_the_rest_are_not() {
+fn system_files_a_track_takes_are_items_and_the_rest_are_not() {
     let wav = system_file(Path::new("/s/Kick.WAV")).unwrap();
     assert_eq!((wav.kind, wav.name.as_str(), wav.path()), (ItemKind::Sample, "Kick.WAV", Some("/s/Kick.WAV".into())));
     assert_eq!(system_file(Path::new("/s/groove.mid")).map(|i| i.kind), Some(ItemKind::Midi));
     assert_eq!(system_file(Path::new("/s/effect.dsp")).map(|i| i.kind), Some(ItemKind::AudioEffect));
     assert_eq!(system_file(Path::new("/s/song.stem.mp4")).map(|i| i.kind), Some(ItemKind::Sample));
+    for preset in ["/s/Lead.fxp", "/s/Leads.fxb", "/s/Lead.vstpreset", "/s/Lead.SerumPreset"] {
+        let item = system_file(Path::new(preset)).unwrap();
+        assert_eq!(item.kind, ItemKind::Preset, "{preset}");
+        let plan = plan(&[item], DropTarget::Track(TrackId(1)), false, "rhythmic", false, &name).unwrap();
+        assert_eq!(plan.commands, vec![("device.add", json!({ "preset": preset, "track": 1 }))]);
+    }
     for other in
         ["/s/effect.sd", "/s/song.suhina", "/s/set.als", "/s/theme.json", "/s/bank.syx", "/s/notes.txt", "/s/noext", ""]
     {

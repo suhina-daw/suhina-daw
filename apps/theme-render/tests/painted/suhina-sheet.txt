@@ -7,7 +7,7 @@ arrangement-scrolled suhina-sheet 1086bb7eaa503dc7
 browser suhina-sheet ee4bfc8b1d940dfa
 browser-plug-ins suhina-sheet 36ee298ab6dc60cc
 browser-search suhina-sheet 8eeecfef6de37267
-clip-audio suhina-sheet c4b3a99da2faa378
+clip-audio suhina-sheet d65688b493cc175c
 clip-midi suhina-sheet 0d299b7e5f2200cc
 color-menu-saved suhina-sheet c962762dc9121f15
 color-picker suhina-sheet b25ebf4397465b2c
@@ -49,12 +49,12 @@ quick-add suhina-sheet 52f4588533353cdd
 sample-map suhina-sheet 8ab201c8cd26ae3e
 save-dialog suhina-sheet 815b8dc6a7bfed9b
 settings suhina-sheet 2413e47bc185ec3b
-settings-agents suhina-sheet 3072800bc17d2cc5
+settings-agents suhina-sheet 4c92403cc95f539b
 settings-appearance suhina-sheet 1f8a6853e1e70558
 settings-audio suhina-sheet c8480533a0b2d594
 settings-browser suhina-sheet 85a165c4d19ebc7f
 settings-devices suhina-sheet af72d249b2c0e34e
-settings-keys suhina-sheet 3fa5077333f58f5f
+settings-keys suhina-sheet d9c69c56f0cbd85e
 settings-launcher suhina-sheet 483e272e233bb55d
 settings-menu suhina-sheet 7c51790f8e28b731
 settings-midi suhina-sheet 10df0659bc909593

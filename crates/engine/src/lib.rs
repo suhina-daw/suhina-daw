@@ -62,6 +62,7 @@ mod frozen;
 mod group;
 #[cfg(test)]
 mod group_tests;
+mod history;
 mod input;
 #[cfg(test)]
 mod input_tests;
@@ -135,6 +136,7 @@ pub use cue::MAX_CUE_GAIN;
 pub use freeze::{FreezeRender, freeze_project};
 pub use frozen::{FrozenAudio, FrozenTracks};
 pub use group::{GROUP_PARAMS, SILENT_DB, group_param_index, group_param_values};
+pub use history::{PlaybackHistory, PlaybackReader};
 pub use input::{InputDiagnostics, InputSnapshot, MAX_INPUT_CHANNELS};
 use launcher::ClipLauncher;
 pub use launcher::{
@@ -1486,7 +1488,8 @@ impl Renderer {
         let misses_before = self.plugin_misses();
         let render_frames = out.len() / 2;
         self.input.begin_block(render_frames);
-        let mut rest = out;
+        let history = if self.offline { None } else { self.meters.monitor.history.get().and_then(|h| h.begin()) };
+        let mut rest = &mut *out;
         let mut cue_rest = cue;
         // Every new graph whose frame falls in this block takes over at its frame: the frames
         // before it are the previous graph's. The queue is bounded, so this ends.
@@ -1514,6 +1517,12 @@ impl Renderer {
             self.process_block(rest, cue_rest, batch_deadline);
             self.declick.ease(rest);
             self.path_fade_left = self.path_fade_left.saturating_sub((rest.len() / 2) as u64);
+        }
+        if self.transport.running
+            && let Some(cursor) = history
+            && let Some(history) = self.meters.monitor.history.get()
+        {
+            history.publish(cursor, out);
         }
         self.publish_position();
         self.publish_plugin_misses();

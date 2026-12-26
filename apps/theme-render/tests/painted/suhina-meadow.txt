@@ -7,7 +7,7 @@ arrangement-scrolled suhina-meadow 6b829b8dd15573bf
 browser suhina-meadow 0e77f5561109aa7d
 browser-plug-ins suhina-meadow 3a116af1b0ffb69f
 browser-search suhina-meadow 89ae6a0cdd187ea9
-clip-audio suhina-meadow 79897c2d57857184
+clip-audio suhina-meadow f578bd3ed09997d3
 clip-midi suhina-meadow 7b98c6b92aee141b
 color-menu-saved suhina-meadow 65c5f25beb856350
 color-picker suhina-meadow 87055cafa7c38ec1
@@ -49,12 +49,12 @@ quick-add suhina-meadow 8f84c27264e5e5bf
 sample-map suhina-meadow 5e346cb8d8f353b6
 save-dialog suhina-meadow e123d69535ecc41e
 settings suhina-meadow 8f3d092acd7d66c3
-settings-agents suhina-meadow 17dce334fb4ce689
+settings-agents suhina-meadow 715e9b2c105dc54e
 settings-appearance suhina-meadow 31d3bc47eb78f2b6
 settings-audio suhina-meadow cbbcba2dd141ab01
 settings-browser suhina-meadow 694d21b64e525b4f
 settings-devices suhina-meadow ae81f626983740e9
-settings-keys suhina-meadow e4c219ab0bb8936a
+settings-keys suhina-meadow f8fe933fe16b88a5
 settings-launcher suhina-meadow 2326b70e799bf29c
 settings-menu suhina-meadow 962319c875257621
 settings-midi suhina-meadow 35ceaabe48175283

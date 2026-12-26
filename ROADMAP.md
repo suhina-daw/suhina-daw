@@ -430,6 +430,25 @@ refused or suspended, never by losing its edits.
   row at once), and each continuous one drawn as a native knob or a slider; the choices are
   saved with the project, and a hidden parameter keeps its value and automation.
 
+- A preset file loads into a running plug-in with `device.loadPreset`: a VST3 preset (`.vstpreset`) saved
+  from that plug-in, or a VST2 program or bank (`.fxp`, `.fxb`). An attached agent is told to look at the
+  person's samples, presets and plug-ins before it picks a built-in sound.
+- Plug-ins' preset files (`.fxp`, `.fxb`, `.vstpreset`) are listed under Presets in the browser; one
+  dragged there or from the file manager to a track or to the empty area adds the plug-in it is for,
+  starting on the preset. Where two installed plug-ins open a type, the plug-in manager says which
+  one does, a VST3 by default.
+- Serum 2 VST3 loads `.SerumPreset` files directly from the browser or with `device.loadPreset`
+  without moving the pointer or requiring an open plug-in window.
+- A folder of the browser is kept for all files, for samples or for presets, chosen when it is added
+  and in its right-click menu: a folder of presets keeps a plug-in's own audio files out of the
+  sample search and the sample map.
+- An audio clip is cut at its note starts with `clip.splitAtTransients`, in one undo step; `clip.transients`
+  lists them and `clip.warpMarkers` reads a clip's warp markers, both without changing anything.
+- An approved agent can request up to four seconds of audio with `audio_listen` when sharing is
+  enabled. Recent playback comes from the main output without rendering the project again.
+  `audio.analyze` measures audio locally even when sharing is off.
+- The read-only MCP tool `agent_knowledge` finds the built-in music guides and draft patterns.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
@@ -765,6 +784,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - Later, not needed for M5: launched clips stretched ahead too; formant shifting for transposed
   vocals. Warp modes other than re-pitch share one stretcher today; separate algorithms per mode,
   and Rubber Band for a high-quality mode if a listening test shows it is worth it.
+
+- Reverse an audio clip from its menu in the Arrangement or the clip panel's Reverse switch, and
+  again to play it forwards.
 
 ### M6 Plug-ins (in progress)
 - CLAP and VST3 plug-ins run in `suhina-plugin-host` processes, never in Suhina's: by

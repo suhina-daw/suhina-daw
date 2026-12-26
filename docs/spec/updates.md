@@ -3,7 +3,7 @@ description: Checking for a newer build of Suhina and installing it from inside 
 read_when: update, updates, new version available, check for updates, download update, nightly update, auto update, test build, gh, github cli, developer mode
 type: spec
 status: draft
-last_verified: 2026-12-17
+last_verified: 2026-12-25
 covers:
   - crates/update/src/lib.rs
   - crates/update/src/version.rs
@@ -59,6 +59,12 @@ Versions are the ones of [releasing.md › Versions](../releasing.md#versions):
 
 A local build (`cargo run`) is never told it is behind: it has no channel, and replacing a
 `target/` folder with a nightly helps nobody.
+
+A nightly can come out without macOS, and get it later or not at all
+([releasing.md › A nightly without macOS](../releasing.md#a-nightly-without-macos)). When the
+channel's newest nightly has no file for the running Suhina, nothing is offered: the start panel
+and the bar show nothing, and Help › *Check for updates…* says *Nightly … has no build for this
+system yet*. That is not a failed check.
 
 ## The start panel
 

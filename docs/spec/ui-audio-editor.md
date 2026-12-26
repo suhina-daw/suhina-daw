@@ -1,9 +1,9 @@
 ---
 description: Functional spec of the audio editor in the detail area: what a double-clicked audio clip shows (its whole file across the content's beats under a bar, beat and sixteenth ruler, the played part lit, the loop's edges), the waveform color, zoom and scroll, and editing warp markers (add, place on transients, drag, remove with a double-click or Delete, reset warp)
-read_when: audio editor, audio clip editor, waveform view, big waveform, detail area waveform, double-click audio clip, warp markers, add warp marker, move warp marker, delete warp marker, warp markers at transients, reset warp, align snares, audio ruler, audio grid, waveform color
+read_when: audio editor, audio clip editor, waveform view, big waveform, detail area waveform, double-click audio clip, warp markers, add warp marker, move warp marker, delete warp marker, warp markers at transients, reset warp, align snares, clip.warpMarkers, clip.transients, audio ruler, audio grid, waveform color
 type: spec
 status: draft
-last_verified: 2026-11-23
+last_verified: 2026-12-25
 covers:
   - crates/ui/src/detail/audio_editor.rs
   - crates/ui/src/app/detail_area.rs
@@ -251,6 +251,25 @@ not from where notes start.
 To put a snare
 on a beat: zoom in until the grid has lines near it, double-click on the snare's start to pin it,
 and drag the marker to the beat.
+
+### Reading the markers and the note starts
+
+Two commands read and change nothing, for a script or an agent that wants to see before it edits:
+
+- `clip.warpMarkers {clip | track + index | track + scene}`: `{clip, warped, markers}`, the
+  clip's warp markers as `[content beat, seconds in the file]` pairs in beat order, as the
+  commands that change them answer. A clip whose warp is off answers with the markers it keeps
+  (they play again when Warp is turned on) and `warped: false`. A clip with more than 100 000
+  markers is refused, as by the commands that edit them.
+- `clip.transients {…, transients?}`: `{clip, transients}`, the note starts of the clip's file
+  (the ones Transients pins markers on), each as `{seconds, beat, at}`: the second in the file,
+  the content beat that sound is on as the clip plays now (by its warp markers, else at the
+  project's tempo), and `at`, the song position where an arrangement clip first plays it (the
+  loop followed), `null` for a slot's clip and for a note start the clip never plays. No marker
+  is added. `transients` is the list found before, as for the commands above.
+
+Cutting an arrangement clip at its note starts is `clip.splitAtTransients`
+([arrangement editing](arrangement-editing.md#splitting)).
 
 ## Several clips
 

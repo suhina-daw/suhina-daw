@@ -747,6 +747,57 @@ fn a_manual_editor_edit_of_a_mapped_plugin_parameter_updates_the_running_base() 
     assert!((after - 0.7).abs() < 1e-4, "the running slot's base follows the editor move: expected 0.7, got {after}");
 }
 
+/// What `device.loadPreset` hands a plug-in follows the device's format and the file's first
+/// bytes, never the file's name.
+#[test]
+fn a_preset_file_is_read_by_the_devices_format_and_the_files_first_bytes() {
+    use suhina_plugins::{vst2, vstpreset};
+    const ID: &str = "0123456789ABCDEF0123456789ABCDEF";
+    let vst3 = DeviceKind::Vst3 { id: ID.to_ascii_lowercase() };
+    let vst2_device = DeviceKind::Vst2 { id: 7 };
+    let own = vstpreset::write(ID, b"component", Some(b"controller")).unwrap();
+    let other = vstpreset::write("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", b"component", None).unwrap();
+    let header = vst2::Preset {
+        kind: vst2::CHUNK_BANK,
+        id: 7,
+        version: 1,
+        programs: 1,
+        current: 0,
+        parameters: 0,
+        little_endian: false,
+    };
+    let bank = vst2::bank(&header, b"chunk").unwrap();
+
+    let (state, read_as) = preset_state(&vst3, &own).unwrap();
+    assert_eq!(
+        (state.data.as_slice(), state.controller.as_deref(), read_as),
+        (&b"component"[..], Some(&b"controller"[..]), "vstpreset")
+    );
+    assert!(preset_state(&vst3, &other).unwrap_err().message().contains("another plug-in"));
+    let (state, read_as) = preset_state(&vst3, &bank).unwrap();
+    assert_eq!((state.data.as_slice(), state.controller, read_as), (bank.as_slice(), None, "vst2"));
+    // A single program's chunk goes to a VST3 as a bank of one, the form it reads.
+    let mut program = b"CcnK\0\0\0\0FPCh\0\0\0\x01\0\0\0\x07\0\0\0\x01\0\0\0\0".to_vec();
+    program.resize(56, 0);
+    program.extend_from_slice(&5u32.to_be_bytes());
+    program.extend_from_slice(b"chunk");
+    let (state, _) = preset_state(&vst3, &program).unwrap();
+    assert_eq!(state.data.as_slice(), bank.as_slice());
+    assert_eq!(preset_state(&vst2_device, &program).unwrap().0.data.as_slice(), program.as_slice());
+    assert!(preset_state(&vst3, b"neither").unwrap_err().message().contains(".vstpreset"));
+    // A `.vstpreset` cut short is refused, not handed over as something else.
+    assert!(preset_state(&vst3, &own[..own.len() - 1]).is_err());
+
+    let (state, read_as) = preset_state(&vst2_device, &bank).unwrap();
+    assert_eq!((state.data.as_slice(), read_as), (bank.as_slice(), "vst2"));
+    assert!(preset_state(&vst2_device, &own).unwrap_err().message().contains(".fxp"));
+
+    assert!(preset_state(&DeviceKind::Clap { id: "x".into() }, &bank).unwrap_err().message().contains("CLAP"));
+    assert!(
+        preset_state(&DeviceKind::Builtin("utility".into()), &bank).unwrap_err().message().contains("not a plug-in")
+    );
+}
+
 /// [`project`] with its plug-in inside a device group, parameter 0 mapped by the group's macro 1
 /// and held at 0.25 by it.
 fn mapped_project() -> Project {

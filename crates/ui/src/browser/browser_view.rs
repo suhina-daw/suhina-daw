@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use egui::{Align2, Color32, CursorIcon, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::json;
 use suhina_engine::model::TrackId;
-use suhina_library::{FolderState, Group, Item, SectionKind};
+use suhina_library::{FolderContent, FolderState, Group, Item, SectionKind};
 use suhina_session::{Category, Projects};
 
 use crate::browser::{BrowserState, Place, Row, duration_text};
@@ -648,6 +648,16 @@ enum Target {
     Category(Category),
 }
 
+/// What a folder is kept for, in words: on the button under the field of a folder being added,
+/// and in a folder's menu.
+fn content_words(content: FolderContent) -> (&'static str, &'static str) {
+    match content {
+        FolderContent::All => ("All files", "Keep for all files"),
+        FolderContent::Samples => ("Samples", "Keep for samples"),
+        FolderContent::Presets => ("Presets", "Keep for presets"),
+    }
+}
+
 /// One row of the sidebar's Pinned, Library and Folders sections: selected when its place is
 /// the one shown, a `×` while the place is chosen, and a click that shows it. The row is
 /// `Row` tall and consumes that of `y`. `tier` is the sidebar's inks, read once for all its rows.
@@ -895,10 +905,13 @@ fn sidebar_view(
             .path
             .file_name()
             .map_or_else(|| folder.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let note = match folder.state {
-            FolderState::Scanning => Some("…"),
-            FolderState::Polling => Some("poll"),
-            FolderState::Missing => Some("gone"),
+        // How it is kept up to date comes first; a folder kept for one thing says which.
+        let note = match (folder.state, folder.content) {
+            (FolderState::Scanning, _) => Some("…"),
+            (FolderState::Missing, _) => Some("gone"),
+            (_, FolderContent::Samples) => Some("samples"),
+            (_, FolderContent::Presets) => Some("presets"),
+            (FolderState::Polling, _) => Some("poll"),
             _ => None,
         };
         let response = entry_row(
@@ -912,11 +925,25 @@ fn sidebar_view(
             &name,
             note,
         );
-        menus.push((response, folder.path));
+        menus.push((response, folder.path, folder.content));
     }
-    for (response, folder) in menus {
+    for (response, folder, kept_for) in menus {
         let path = folder.display().to_string();
         response.context_menu(|ui| {
+            // What the folder is kept for: its other files leave the search and the sample map.
+            for content in FolderContent::EVERY {
+                if crate::kit::menu::item(ui, content_words(content).1, content == kept_for).clicked() {
+                    run(
+                        projects,
+                        "library.setFolderContent",
+                        json!({ "folder": path, "content": content.name() }),
+                        out,
+                    );
+                    state.relist();
+                    ui.close();
+                }
+            }
+            crate::kit::menu::separator(ui);
             if crate::kit::menu::entry(ui, "Refresh", None, true).clicked() {
                 run(projects, "library.refresh", json!({ "folder": path }), out);
                 state.relist();
@@ -955,17 +982,39 @@ fn sidebar_view(
             );
             if response.clicked() {
                 state.new_folder = Some(String::new());
+                state.new_folder_content = FolderContent::All;
             }
         }
         Some(text) => {
             let id = Id::unique("browser-new-folder");
+            // The path takes the whole row, so as much of it shows as the sidebar is wide; the
+            // button has the row under it.
             let field = rect.shrink2(Vec2::new(4.0, 1.0));
+            let under = rect.translate(Vec2::new(0.0, rect.height())).shrink2(Vec2::new(4.0, 1.0));
+            y += rect.height();
             let browse =
-                Rect::from_min_size(Pos2::new(field.right() - 56.0, field.top()), Vec2::new(56.0, field.height()));
+                Rect::from_min_size(Pos2::new(under.right() - 56.0, under.top()), Vec2::new(56.0, under.height()));
             if crate::kit::widgets::button(ui, &painter, browse.intersect(area), "Browse…", "Browse for a folder") {
                 out.pick_folder = true;
                 state.new_folder = None;
                 return;
+            }
+            // What the folder is kept for, at the row's other end: a press takes the next one.
+            let kept_for = state.new_folder_content;
+            let choice = Rect::from_min_max(under.min, Pos2::new(browse.left() - 4.0, under.bottom()));
+            // A press on the choice takes the field's focus, on the frame it lands or the one
+            // after: while the pointer is on the choice, only Enter and Escape close the field.
+            let choosing = ui.rect_contains_pointer(choice.intersect(area));
+            if crate::kit::widgets::button(
+                ui,
+                &painter,
+                choice.intersect(area),
+                content_words(kept_for).0,
+                "What the folder is kept for",
+            ) {
+                let at = FolderContent::EVERY.iter().position(|c| *c == kept_for).unwrap_or(0);
+                state.new_folder_content =
+                    FolderContent::EVERY.get((at + 1) % FolderContent::EVERY.len()).copied().unwrap_or_default();
             }
             // A `text-input`: egui's field takes its colors through its style.
             let input = crate::kit::element::TEXT_INPUT.id("browser-new-folder").enter();
@@ -974,20 +1023,17 @@ fn sidebar_view(
                 .hint_text("A folder's path")
                 .font(item_font.clone())
                 .text_color(input.color_or(tier.primary));
-            let response = crate::kit::widgets::text_input_at(
-                &mut input.ui(ui),
-                Rect::from_min_max(field.min, Pos2::new(browse.left() - 4.0, field.bottom())).intersect(area),
-                edit,
-            );
+            let response = crate::kit::widgets::text_input_at(&mut input.ui(ui), field.intersect(area), edit);
             drop(input);
             if !response.has_focus() && !response.lost_focus() {
                 response.request_focus();
             }
             let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-            if response.lost_focus() || escape {
+            if escape || (response.lost_focus() && (enter || !choosing)) {
                 let path = text.trim().to_string();
                 if enter && !path.is_empty() {
-                    if run(projects, "library.addFolder", json!({ "folder": path }), out) {
+                    let content = state.new_folder_content.name();
+                    if run(projects, "library.addFolder", json!({ "folder": path, "content": content }), out) {
                         out.status = Some(Status::Done(format!("Added {path} to the browser")));
                     }
                     state.relist();

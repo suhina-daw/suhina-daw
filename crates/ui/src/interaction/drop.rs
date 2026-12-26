@@ -154,8 +154,8 @@ impl BrowserItem {
     }
 }
 
-/// A file dragged from the system as the browser item it would be, when it becomes clips: a
-/// sample, a Stems file or a MIDI file. Projects, themes and folders have drops of their own.
+/// A file dragged from the system as the browser item it would be, when a track takes it:
+/// a sample, a Stems file, a MIDI file or a plug-in's preset file. Projects, themes and folders have drops of their own.
 pub fn system_file(path: &Path) -> Option<BrowserItem> {
     // A Faust source is a device, not an audio file: the media kinds do not know it.
     if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("dsp")) {
@@ -170,6 +170,7 @@ pub fn system_file(path: &Path) -> Option<BrowserItem> {
     let kind = match suhina_media::info::kind_of(path)? {
         FileKind::Sample | FileKind::Stems => ItemKind::Sample,
         FileKind::Midi => ItemKind::Midi,
+        FileKind::PluginPreset => ItemKind::Preset,
         FileKind::Preset | FileKind::Project | FileKind::Effect => return None,
     };
     let name = path.file_name()?.to_string_lossy().into_owned();

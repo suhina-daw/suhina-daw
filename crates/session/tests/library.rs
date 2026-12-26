@@ -285,6 +285,73 @@ fn deleting_a_preset_refuses_everything_outside_the_librarys_own_presets() {
     let _ = std::fs::remove_dir_all(&outside_folder);
 }
 
+/// A plug-in's preset files in a folder are presets of the browser, and `library.info` says from
+/// a file's first bytes which plug-in it was saved from (`plugin-hosting.md` › Preset files).
+#[test]
+fn a_plug_ins_preset_files_are_listed_as_presets_and_name_their_plug_in() {
+    let settings = temp("plugin-preset-settings");
+    let folder = temp("plugin-presets");
+    let vst2 = |kind: &[u8; 4], count: u32| {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"CcnK");
+        file.extend_from_slice(&0u32.to_be_bytes());
+        file.extend_from_slice(kind);
+        file.extend_from_slice(&1u32.to_be_bytes());
+        file.extend_from_slice(b"syl1");
+        file.extend_from_slice(&1u32.to_be_bytes());
+        file.extend_from_slice(&count.to_be_bytes());
+        file.resize(64, 0);
+        file
+    };
+    std::fs::write(folder.join("Warm Lead.fxp"), vst2(b"FPCh", 244)).unwrap();
+    std::fs::write(folder.join("Big Bank.fxb"), vst2(b"FBCh", 512)).unwrap();
+    let class_id = "0123456789ABCDEF0123456789ABCDEF";
+    std::fs::write(
+        folder.join("Soft Pad.vstpreset"),
+        suhina_plugins::vstpreset::write(class_id, b"state", None).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(folder.join("Not One.fxp"), b"just some text").unwrap();
+    std::fs::write(folder.join("Bright.SerumPreset"), b"never read").unwrap();
+    wav(&folder.join("Kick.wav"));
+    let mut p = projects(&settings);
+    run(&mut p, "library.addFolder", json!({ "folder": folder.display().to_string() })).unwrap();
+
+    let found =
+        run(&mut p, "library.search", json!({ "category": "presets", "place": folder.display().to_string() })).unwrap();
+    let mut listed = names(&found);
+    listed.sort();
+    assert_eq!(listed, ["Big Bank.fxb", "Bright.SerumPreset", "Not One.fxp", "Soft Pad.vstpreset", "Warm Lead.fxp"]);
+    let samples =
+        run(&mut p, "library.search", json!({ "category": "samples", "place": folder.display().to_string() })).unwrap();
+    assert_eq!(names(&samples), ["Kick.wav"], "a preset file is not a sample");
+
+    let info = |p: &mut Projects, name: &str| {
+        run(p, "library.info", json!({ "item": folder.join(name).display().to_string() }))
+    };
+    let program = info(&mut p, "Warm Lead.fxp").unwrap();
+    assert_eq!(program["kind"], "plugin_preset");
+    assert_eq!(
+        (&program["format"], &program["shape"], &program["plugin"]),
+        (&json!("vst2"), &json!("program"), &json!("73796C31"))
+    );
+    assert_eq!(program["programs"], Value::Null);
+    let bank = info(&mut p, "Big Bank.fxb").unwrap();
+    assert_eq!((&bank["shape"], &bank["programs"]), (&json!("bank"), &json!(512)));
+    let preset = info(&mut p, "Soft Pad.vstpreset").unwrap();
+    assert_eq!(
+        (&preset["format"], &preset["shape"], &preset["plugin"]),
+        (&json!("vst3"), &json!("preset"), &json!(class_id))
+    );
+    // One only its plug-in reads is known by its extension.
+    let own = info(&mut p, "Bright.SerumPreset").unwrap();
+    assert_eq!((&own["format"], &own["plugin_name"]), (&json!("own"), &json!("Serum 2")));
+    // The name alone makes no preset: the file's first bytes do.
+    assert!(info(&mut p, "Not One.fxp").is_err());
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn folders_are_added_listed_searched_and_removed() {
     let settings = temp("folders-settings");
@@ -1131,4 +1198,49 @@ fn an_ambiguous_folder_name_refuses_a_name_command() {
     let folders = run(&mut p, "library.tags", json!({})).unwrap();
     assert!(folders["folders"].as_array().unwrap().iter().any(|f| f["name"] == json!("Toe")));
     let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// A folder is kept for everything, for samples or for presets (`docs/spec/browser.md` ›
+/// Places): a folder of presets gives the search its presets and none of the audio files a
+/// plug-in keeps beside them, and `library.folders` says what each folder is kept for.
+#[test]
+fn a_folder_kept_for_presets_keeps_its_audio_files_out_of_the_samples() {
+    let settings = temp("content-settings");
+    let folder = temp("content");
+    std::fs::create_dir_all(folder.join("Tables")).unwrap();
+    wav(&folder.join("Tables").join("Saw.wav"));
+    std::fs::write(folder.join("Lead.fxp"), b"CcnK").unwrap();
+    let mut p = projects(&settings);
+    let path = folder.display().to_string();
+    let added = run(&mut p, "library.addFolder", json!({ "folder": path, "content": "presets" })).unwrap();
+    assert_eq!(added["content"], "presets");
+    let listed = run(&mut p, "library.folders", json!({})).unwrap();
+    assert_eq!((&listed["folders"][0]["content"], &listed["folders"][0]["files"]), (&json!("presets"), &json!(1)));
+    let search = |p: &mut Projects, category: &str| {
+        names(&run(p, "library.search", json!({ "category": category, "place": path })).unwrap())
+    };
+    assert_eq!(search(&mut p, "presets"), ["Lead.fxp"]);
+    assert!(search(&mut p, "samples").is_empty(), "the wavetable is not a sample to find");
+
+    let set = run(&mut p, "library.setFolderContent", json!({ "folder": path, "content": "samples" })).unwrap();
+    assert_eq!(set["content"], "samples");
+    assert_eq!(search(&mut p, "samples"), ["Saw.wav"]);
+    assert!(search(&mut p, "presets").is_empty());
+    run(&mut p, "library.setFolderContent", json!({ "folder": path, "content": "all" })).unwrap();
+    assert_eq!(run(&mut p, "library.folders", json!({})).unwrap()["folders"][0]["content"], "all");
+
+    for bad in [
+        ("library.setFolderContent", json!({ "folder": path, "content": "videos" })),
+        ("library.setFolderContent", json!({ "folder": path })),
+        (
+            "library.setFolderContent",
+            json!({ "folder": folder.join("Tables").display().to_string(), "content": "all" }),
+        ),
+        ("library.addFolder", json!({ "folder": folder.join("Tables").display().to_string(), "content": "videos" })),
+    ] {
+        assert!(run(&mut p, bad.0, bad.1.clone()).is_err(), "{} {}", bad.0, bad.1);
+    }
+    assert_eq!(run(&mut p, "library.folders", json!({})).unwrap()["folders"].as_array().map(Vec::len), Some(1));
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&folder);
 }

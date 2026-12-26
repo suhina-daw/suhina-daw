@@ -451,25 +451,33 @@ fn marker_on(markers: &[suhina_model::WarpMarker], beat: f64) -> Option<&suhina_
 /// level: the level places an attack to the millisecond, the spectrum within a window's length.
 const SNAP_SECONDS: f64 = 0.025;
 /// Two transients a marker goes on are at least this far apart (as `note_onsets` keeps them).
-const MARKER_GAP_SECONDS: f64 = 0.1;
+pub(crate) const MARKER_GAP_SECONDS: f64 = 0.1;
 
 /// The file seconds of `data`'s transients a warp marker goes on, in order: what
-/// `clip.addWarpMarkersAtTransients` pins markers on and the audio editor suggests. They are where
-/// notes start (`suhina_stretch::note_onsets`: where the spectrum rises and the pitches sounding
-/// change or the level jumps, so a legato arpeggio's notes count and a held chord's wobble does
-/// not), each moved onto the attack the level finds within 25 ms of it
-/// (`suhina_stretch::transients`, the Rhythmic mode's), at least [`MARKER_GAP_SECONDS`] apart.
-/// Empty for a file with no sample rate.
+/// `clip.addWarpMarkersAtTransients` pins markers on and the audio editor suggests
+/// ([`note_start_frames`]). Empty for a file with no sample rate.
 pub fn transient_seconds(data: &suhina_engine::AudioData) -> Vec<f64> {
-    let rate = f64::from(data.sample_rate);
-    let channels = usize::from(data.channels).max(1);
+    note_start_frames(&data.samples, usize::from(data.channels), data.sample_rate)
+        .into_iter()
+        .map(|frame| frame as f64 / f64::from(data.sample_rate))
+        .collect()
+}
+
+/// The frames of `samples` (interleaved) where notes start, in order
+/// (`suhina_stretch::note_onsets`: where the spectrum rises and the pitches sounding change or the
+/// level jumps, so a legato arpeggio's notes count and a held chord's wobble does not), each moved
+/// onto the attack the level finds within 25 ms of it (`suhina_stretch::transients`, the Rhythmic
+/// mode's), at least [`MARKER_GAP_SECONDS`] apart. Empty with no sample rate.
+pub(crate) fn note_start_frames(samples: &[f32], channels: usize, sample_rate: u32) -> Vec<usize> {
+    let rate = f64::from(sample_rate);
+    let channels = channels.max(1);
     if rate <= 0.0 {
         return Vec::new();
     }
-    let attacks = suhina_stretch::transients(&data.samples, channels, data.sample_rate as f32);
+    let attacks = suhina_stretch::transients(samples, channels, sample_rate as f32);
     let snap = (SNAP_SECONDS * rate) as usize;
-    let mut found: Vec<f64> = Vec::new();
-    for onset in suhina_stretch::note_onsets(&data.samples, channels, data.sample_rate as f32) {
+    let mut found: Vec<usize> = Vec::new();
+    for onset in suhina_stretch::note_onsets(samples, channels, sample_rate as f32) {
         // The attacks are in order: the nearest is one of the two either side of the onset.
         let at = attacks.partition_point(|a| *a < onset);
         let nearest = [at.checked_sub(1), Some(at)]
@@ -478,9 +486,9 @@ pub fn transient_seconds(data: &suhina_engine::AudioData) -> Vec<f64> {
             .filter_map(|i| attacks.get(i).copied())
             .filter(|a| a.abs_diff(onset) <= snap)
             .min_by_key(|a| a.abs_diff(onset));
-        let seconds = nearest.unwrap_or(onset) as f64 / rate;
-        if found.last().is_none_or(|last| seconds - last >= MARKER_GAP_SECONDS) {
-            found.push(seconds);
+        let frame = nearest.unwrap_or(onset);
+        if found.last().is_none_or(|last| frame as f64 / rate - *last as f64 / rate >= MARKER_GAP_SECONDS) {
+            found.push(frame);
         }
     }
     found
@@ -595,6 +603,132 @@ pub(crate) fn add_warp_markers_at_transients(session: &mut Session, params: &Val
         map.insert("added".into(), json!(added));
     }
     Ok(answer)
+}
+
+/// `clip.warpMarkers`: the clip's warp markers as `[content beat, seconds]` pairs in beat order,
+/// and whether its warp is on. Changes nothing; a clip whose warp is off answers with the markers
+/// it keeps.
+pub(crate) fn warp_markers(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let (at, _) = audio_place(session, params, "has warp markers")?;
+    let clip = crate::notes::clip_at(&session.project, at).ok_or("the clip is missing")?;
+    if clip.audio.warp_markers.len() > MAX_MARKERS {
+        return Err(too_many_markers());
+    }
+    let mut markers: Vec<suhina_model::WarpMarker> =
+        clip.audio.warp_markers.iter().copied().filter(|m| m.time.is_finite() && m.audio_time.is_finite()).collect();
+    markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+    Ok(json!({ "clip": clip.id.0, "warped": clip.audio.warped, "markers": listed(&markers) }))
+}
+
+/// The most cuts one `clip.splitAtTransients` makes.
+const MAX_TRANSIENT_CUTS: usize = 1024;
+
+/// How `clip` moves through its file: its mapping from content beats to file seconds, and the
+/// content beats it plays per song beat.
+fn timing(session: &Session, clip: &Clip) -> Result<(crate::audio_timing::Mapping, f64), CommandError> {
+    let mapping = crate::audio_timing::mapping(&session.project, clip)
+        .ok_or("the clip's warp markers must rise in beats and in seconds")?;
+    Ok((mapping, crate::editing::content_rate(&session.project, clip)))
+}
+
+/// The song positions inside the arrangement clip `clip` (moving `rate` content beats per beat)
+/// at which it plays content beat `beat`, in order, the loop followed as
+/// [`crate::commands::content_at`] follows it: once for a clip that does not loop, and each time
+/// the loop comes round for one that does. At most `most` of them.
+fn plays_at(clip: &Clip, rate: f64, beat: f64, most: usize) -> Vec<f64> {
+    let mut found = Vec::new();
+    let usable = rate.is_finite() && rate > 0.0 && beat.is_finite() && clip.length.is_finite() && clip.length > 0.0;
+    if !usable || !clip.start.is_finite() || !clip.offset.is_finite() {
+        return found;
+    }
+    let inside = |elapsed: f64| elapsed >= 0.0 && elapsed < clip.length;
+    let looped = clip.loop_range.filter(|r| r.start.is_finite() && r.end.is_finite() && r.end > r.start);
+    let Some(range) = looped else {
+        let elapsed = (beat - clip.offset) / rate;
+        if inside(elapsed) && most > 0 {
+            found.push(clip.start + elapsed);
+        }
+        return found;
+    };
+    // A start marker at or past the loop's end starts at the loop's start.
+    let from = if clip.offset >= range.end { range.start } else { clip.offset };
+    // The first pass, from the start marker to the loop's end.
+    if beat >= from && beat < range.end {
+        let elapsed = (beat - from) / rate;
+        if inside(elapsed) && found.len() < most {
+            found.push(clip.start + elapsed);
+        }
+    }
+    // Every pass of the loop after it.
+    if beat >= range.start && beat < range.end {
+        let (first, span) = ((range.end - from) + (beat - range.start), range.end - range.start);
+        for pass in 0..most {
+            let elapsed = (first + pass as f64 * span) / rate;
+            if !inside(elapsed) || found.len() >= most {
+                break;
+            }
+            found.push(clip.start + elapsed);
+        }
+    }
+    found
+}
+
+/// `clip.transients`: the note starts of the clip's file ([`transient_seconds`], or the list
+/// given), each with the content beat its sound is on as the clip plays now and the song position
+/// where an arrangement clip first plays it. Changes nothing, and adds no marker.
+pub(crate) fn transients(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let (at, clip, region) = audio_clip(session, params, "has transients")?;
+    let (mapping, rate) = timing(session, &clip)?;
+    let arranged = matches!(at, ClipAt::Arrangement(..));
+    let list: Vec<Value> = note_starts(session, params, &region)?
+        .into_iter()
+        .map(|seconds| {
+            let beat = mapping.beat(seconds);
+            let first = arranged.then(|| plays_at(&clip, rate, beat, 1).first().copied()).flatten();
+            json!({ "seconds": seconds, "beat": beat.is_finite().then_some(beat), "at": first })
+        })
+        .collect();
+    Ok(json!({ "clip": clip.id.0, "transients": list }))
+}
+
+/// `clip.splitAtTransients`: cuts an arrangement audio clip at every song position inside it
+/// where a note start of its file plays, as `clip.split` cuts, in one undo step. No marker is
+/// added. A clip none of whose note starts plays inside it is left as it is.
+pub(crate) fn split_at_transients(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let (at, clip, region) = audio_clip(session, params, "is split at its transients")?;
+    if !matches!(at, ClipAt::Arrangement(..)) {
+        return Err("only an arrangement clip is split at its transients, not a slot's clip".into());
+    }
+    let (mapping, rate) = timing(session, &clip)?;
+    let (start, end) = (clip.start, clip.start + clip.length);
+    let edge = crate::editing::MIN_PART;
+    let too_many = || {
+        CommandError::from(format!(
+            "the clip plays more than {MAX_TRANSIENT_CUTS} note starts: split a shorter clip at its transients"
+        ))
+    };
+    let mut ats: Vec<f64> = Vec::new();
+    for seconds in note_starts(session, params, &region)? {
+        for position in plays_at(&clip, rate, mapping.beat(seconds), MAX_TRANSIENT_CUTS + 1) {
+            if position > start + edge && position < end - edge {
+                ats.push(position);
+            }
+        }
+        // Two note starts can play at one position only where the loop wraps, so the list is
+        // near its final length here: stop before a hostile clip grows it further.
+        if ats.len() > 2 * MAX_TRANSIENT_CUTS {
+            return Err(too_many());
+        }
+    }
+    ats.sort_by(f64::total_cmp);
+    ats.dedup_by(|a, b| (*a - *b).abs() < edge);
+    if ats.len() > MAX_TRANSIENT_CUTS {
+        return Err(too_many());
+    }
+    if ats.is_empty() {
+        return Ok(json!({ "clips": [clip.id.0], "ats": ats }));
+    }
+    crate::editing::split_at(session, &json!({ "clip": clip.id.0 }), ats)
 }
 
 /// `clip.moveWarpMarker`: moves the marker at content beat `from` to beat `beat`; the sound it is

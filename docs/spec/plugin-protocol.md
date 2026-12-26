@@ -3,7 +3,7 @@ description: The plug-in host protocol - the control messages, the shared-memory
 read_when: plug-in protocol, protocol version, hello, load, unload, get_params, set_param, get_param_texts, param_texts, param_changed, open_editor, place_editor, latency_changed, ara_update, reconfigure, shared memory, region version, memfd, OpenFileMappingW, sweep, catalog format
 type: spec
 status: current
-last_verified: 2026-12-22
+last_verified: 2026-12-25
 covers:
   - crates/plugins/src/protocol.rs
   - crates/ipc/**
@@ -46,6 +46,7 @@ raises its version and adds a row here.
 | 21 | `window_look` (not answered): the colors of the title bar Suhina draws over an editor's own window (`panel`, `text`, `border`, `accent`, each `#rrggbb`) and whether the shortcuts go to Suhina (`shortcuts`); `shortcuts_toggled`, unasked when the title bar's button switches that (`on`) |
 | 22 | `place_editor`'s placement carries `menus`: up to four rectangles `[x, y, width, height]` (all zero when unused) of popups open over an embedded editor, which the host leaves visible in the editor's own window |
 | 23 | ARA: `ara_changed`, unasked when an edit invalidates a speculative render of the instance's ARA document |
+| 24 | `drop_file` hands a file to the open editor's window as a dropped file ([plug-in hosting](plugin-hosting.md) › Presets only the plug-in reads); answered `file_dropped`, or `failed` when the window does not take it |
 
 **Block region** (`ipc::region`): 2, events as fixed 16-byte records with their frame; 3, the
 block's followers ([plug-in hosting](plugin-hosting.md) › One round trip); 4, how long each
