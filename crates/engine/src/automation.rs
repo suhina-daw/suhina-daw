@@ -22,7 +22,7 @@
 
 use suhina_device_api::{Device, ParamKind, ParamShape, ProcessContext, Role, ShapeKind};
 use suhina_model::automation::{self as model, Curve, MAX_POINTS, MUTE, PAN, Taper, VOLUME, VolumeTaper};
-use suhina_model::{AutomationLane, Channel, Project, TrackId};
+use suhina_model::{AutomationLane, Channel, DeviceId, Project, TrackId};
 
 /// Frames between the values a moving lane gives (1.3 ms at 48 kHz).
 pub const STEP: usize = 64;
@@ -303,17 +303,354 @@ struct DeviceTime {
     spans: Vec<(usize, usize, ProcessContext)>,
 }
 
+/// The effective value and clamp state of a modulated parameter: `base` and `delta` are combined
+/// on its normalized travel and the result is mapped back to its unit. Returns `(value, clamp)`
+/// where clamp is 0 in bounds, 1 at the minimum, 2 at the maximum.
+pub(crate) fn modulated_value(shape: suhina_device_api::ParamShape, base: f64, delta: f64) -> (f64, u8) {
+    let raw = shape.to_normalized(base) + delta;
+    let (clamped, norm) = if raw < 0.0 {
+        (1, 0.0)
+    } else if raw > 1.0 {
+        (2, 1.0)
+    } else {
+        (0, raw)
+    };
+    let value = match shape.kind {
+        // Whole-number parameters cut their fraction toward zero; from_normalized would round it
+        // first, so build the unrounded unit value and let played() cut it.
+        ShapeKind::Integer => shape.min + norm * (shape.max - shape.min),
+        _ => shape.from_normalized(norm),
+    };
+    (shape.played(value), clamped)
+}
+
+/// One LFO-modulated target parameter: its base/automated value stays here, separate from the
+/// effective value sent to the device, and its last published feedback for the panel.
+pub(crate) struct ModulatedParam {
+    pub(crate) slot: usize,
+    pub(crate) param: usize,
+    pub(crate) device_id: DeviceId,
+    pub(crate) shape: ParamShape,
+    /// The base/automation value in the parameter's own unit.
+    pub(crate) base: f64,
+    /// The normalized modulation delta applied on top of `base`.
+    pub(crate) delta: f64,
+    /// The normalized delta for the panel's live feedback. It equals `delta` while playing,
+    /// and follows the display-only waveform while the transport is stopped.
+    pub(crate) feedback_delta: f64,
+    /// The last effective value sent to the device, `NaN` before the first.
+    pub(crate) last: f64,
+    /// The last effective value in the parameter's own unit, for the panel.
+    pub(crate) live: f64,
+    /// 0 for in bounds, 1 clamped at the parameter minimum, 2 clamped at its maximum.
+    pub(crate) clamped: u8,
+    /// A base edit set from the control thread since the last block (`device.setParam`), applied
+    /// as a frame-0 base change on top of the LFO delta so the device never sees the bare base
+    /// while mapped. `None` when no edit waits.
+    pub(crate) pending_base: Option<f64>,
+}
+
+/// Gives `list` room for at least `wanted` elements without allocating later on the audio thread.
+fn reserve_capacity<T>(list: &mut Vec<T>, wanted: usize) {
+    if list.capacity() < wanted {
+        list.reserve_exact(wanted.saturating_sub(list.len()));
+    }
+}
+
+fn device_at(slot: Option<&crate::chain::DeviceSlot>) -> Option<&dyn Device> {
+    match slot? {
+        crate::chain::DeviceSlot::Device(device) | crate::chain::DeviceSlot::MidiDevice(device) => {
+            Some(device.as_ref())
+        }
+        _ => None,
+    }
+}
+
+fn device_at_mut(slot: Option<&mut crate::chain::DeviceSlot>) -> Option<&mut Box<dyn Device>> {
+    match slot? {
+        crate::chain::DeviceSlot::Device(device) | crate::chain::DeviceSlot::MidiDevice(device) => Some(device),
+        _ => None,
+    }
+}
+
 /// Native parameter lanes and audio-effect contexts at each device's input time.
 pub(crate) struct DeviceLanes {
     lanes: Vec<DeviceLane>,
-    /// This block's changes, in frame order.
+    /// This block's automation changes, in frame order.
     block: Vec<DeviceChange>,
+    /// This block's LFO modulation delta changes, in frame order.
+    modulation: Vec<DeviceChange>,
+    /// Parameters an LFO drives, with their base/automation values kept separate from the
+    /// effective values sent to devices.
+    modulated: Vec<ModulatedParam>,
+    /// The block's effective parameter changes after automation and modulation are combined.
+    resolved: Vec<DeviceChange>,
+    resolved_ready: bool,
     times: Vec<DeviceTime>,
 }
 
 impl DeviceLanes {
     pub(crate) fn none() -> Self {
-        Self { lanes: Vec::new(), block: Vec::new(), times: Vec::new() }
+        Self {
+            lanes: Vec::new(),
+            block: Vec::new(),
+            modulation: Vec::new(),
+            modulated: Vec::new(),
+            resolved: Vec::new(),
+            resolved_ready: false,
+            times: Vec::new(),
+        }
+    }
+
+    /// Marks parameter `param` of slot `slot` as LFO-driven and records its base value (from the
+    /// built device or its lane's start) and shape; returns its index among the modulated targets.
+    pub(crate) fn add_modulated(
+        &mut self,
+        slot: usize,
+        param: usize,
+        device_id: DeviceId,
+        shape: ParamShape,
+        base: f64,
+    ) -> usize {
+        if let Some(index) = self.modulated.iter().position(|m| m.slot == slot && m.param == param) {
+            return index;
+        }
+        let live = shape.played(base.clamp(shape.min, shape.max));
+        self.modulated.push(ModulatedParam {
+            slot,
+            param,
+            device_id,
+            shape,
+            base,
+            delta: 0.0,
+            feedback_delta: 0.0,
+            last: f64::NAN,
+            live,
+            clamped: 0,
+            pending_base: None,
+        });
+        self.modulated.len() - 1
+    }
+
+    /// Queues a base edit for modulated parameter `param` of slot `slot` (`device.setParam`):
+    /// the next resolved block recomputes the effective value from the new base plus its LFO
+    /// delta, even when the delta itself did not change. Returns whether the parameter is
+    /// modulated, so the caller leaves the base to the modulation plan instead of writing it
+    /// straight to the device. Never allocates.
+    pub(crate) fn set_base(&mut self, slot: usize, param: usize, value: f64) -> bool {
+        let Some(target) = self.modulated.iter_mut().find(|m| m.slot == slot && m.param == param) else {
+            return false;
+        };
+        // An active automation lane owns the base while it plays; the lane keeps winning.
+        let automated = self.lanes.iter().any(|lane| lane.slot == slot && lane.param == param);
+        target.pending_base = if automated { None } else { Some(value) };
+        true
+    }
+
+    /// Makes room for a block's modulation changes (at most `count`), frame-0 base edits and the
+    /// resolved changes without allocating later.
+    pub(crate) fn reserve_modulation(&mut self, count: usize) {
+        reserve_capacity(&mut self.modulation, count);
+        if !self.modulated.is_empty() {
+            // Room for every pending base edit above the lanes' own maximum, so a live drag can
+            // never drop its frame-0 base change in a block full of automation points.
+            let block_room = if self.lanes.is_empty() {
+                self.modulated.len()
+            } else {
+                MAX_EVENTS.saturating_add(self.modulated.len())
+            };
+            reserve_capacity(&mut self.block, block_room);
+            let needed = count.saturating_add(block_room.max(self.block.capacity()));
+            reserve_capacity(&mut self.resolved, needed);
+        }
+    }
+
+    /// Clears this block's modulation changes before the modulation plan adds its own.
+    pub(crate) fn clear_modulation(&mut self) {
+        self.modulation.clear();
+        self.resolved_ready = false;
+    }
+
+    /// Adds one normalized modulation delta change; dropped when the block's reserved room is
+    /// full. Returns whether it was kept.
+    pub(crate) fn push_modulation(&mut self, frame: usize, slot: usize, param: usize, delta: f64) -> bool {
+        if self.modulation.len() < self.modulation.capacity() {
+            self.modulation.push(DeviceChange { frame, slot, param, value: delta });
+            if let Some(target) = self.modulated.iter_mut().find(|m| m.slot == slot && m.param == param) {
+                target.feedback_delta = delta;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Sets the normalized delta the panel's live feedback shows without sending anything to the
+    /// device. Used while stopped, where the scope's display waveform sweeps the feedback while
+    /// the device keeps the LFO's last output. Never allocates.
+    pub(crate) fn set_modulation_feedback(&mut self, slot: usize, param: usize, delta: f64) -> bool {
+        match self.modulated.iter_mut().find(|m| m.slot == slot && m.param == param) {
+            Some(target) => {
+                target.feedback_delta = delta;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// How many automation changes slot `slot` has in this block.
+    pub(crate) fn slot_change_count(&self, slot: usize) -> usize {
+        self.block.iter().filter(|change| change.slot == slot).count()
+    }
+
+    /// The `index`th automation change of slot `slot` in this block, in frame order.
+    pub(crate) fn slot_change_at(&self, slot: usize, index: usize) -> Option<DeviceChange> {
+        self.block.iter().filter(|change| change.slot == slot).nth(index).copied()
+    }
+
+    /// Combines this block's automation and modulation into effective values: each modulated
+    /// parameter's base follows automation changes, modulation adds its normalized delta, the
+    /// result is clamped to the parameter's bounds and only effective changes are sent to devices.
+    /// Non-modulated automation passes through unchanged. Never allocates.
+    pub(crate) fn resolve_modulation(&mut self) {
+        self.resolved.clear();
+        if self.modulated.is_empty() {
+            self.resolved_ready = false;
+            return;
+        }
+        let room = self.resolved.capacity();
+        // Base edits from the control thread (`device.setParam`) join this block's automation
+        // changes at frame 0. They run in the same pass as modulation deltas, so the effective
+        // value always combines the new base with the current delta and never snaps back to a
+        // stale base when the next LFO step lands.
+        for target in &mut self.modulated {
+            let Some(value) = target.pending_base.take() else { continue };
+            if self.lanes.iter().any(|lane| lane.slot == target.slot && lane.param == target.param) {
+                continue;
+            }
+            target.base = value;
+            let (effective, _) = modulated_value(target.shape, target.base, target.delta);
+            let (live, clamped) = modulated_value(target.shape, target.base, target.feedback_delta);
+            target.live = live;
+            target.clamped = clamped;
+            if effective != target.last && self.resolved.len() < room {
+                target.last = effective;
+                self.resolved.push(DeviceChange { frame: 0, slot: target.slot, param: target.param, value: effective });
+            }
+        }
+        // The modulation plan emits mapping by mapping; merge its changes in frame order. A
+        // stable insertion sort keeps the block order and never allocates.
+        for i in 1..self.modulation.len() {
+            let mut j = i;
+            while j > 0
+                && self.modulation.get(j - 1).zip(self.modulation.get(j)).is_some_and(|(a, b)| a.frame > b.frame)
+            {
+                self.modulation.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        let (mut a, mut m) = (0usize, 0usize);
+        while a < self.block.len() || m < self.modulation.len() {
+            let next_a = self.block.get(a).copied();
+            let next_m = self.modulation.get(m).copied();
+            let take_automation = match (next_a, next_m) {
+                (Some(auto), Some(modu)) => auto.frame <= modu.frame,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            let change = if take_automation {
+                let Some(change) = next_a else { break };
+                a += 1;
+                change
+            } else {
+                let Some(change) = next_m else { break };
+                m += 1;
+                change
+            };
+            if let Some(target) = self.modulated.iter_mut().find(|t| t.slot == change.slot && t.param == change.param) {
+                if take_automation {
+                    target.base = change.value;
+                } else {
+                    target.delta = change.value;
+                }
+                let (effective, _) = modulated_value(target.shape, target.base, target.delta);
+                let (live, clamped) = modulated_value(target.shape, target.base, target.feedback_delta);
+                target.live = live;
+                target.clamped = clamped;
+                if effective != target.last && self.resolved.len() < room {
+                    target.last = effective;
+                    self.resolved.push(DeviceChange {
+                        frame: change.frame,
+                        slot: change.slot,
+                        param: change.param,
+                        value: effective,
+                    });
+                }
+            } else if take_automation && self.resolved.len() < room {
+                self.resolved.push(change);
+            }
+        }
+        // Live feedback can move without a target change (the display-only stopped sweep), so
+        // refresh every modulated target from its base and feedback delta.
+        for target in &mut self.modulated {
+            let (live, clamped) = modulated_value(target.shape, target.base, target.feedback_delta);
+            target.live = live;
+            target.clamped = clamped;
+        }
+        self.resolved_ready = true;
+    }
+
+    /// Carries the modulated bases of surviving native targets across a graph swap and restores
+    /// the base of a parameter whose LFO mapping was removed while its lane kept covering it.
+    /// Never allocates.
+    pub(crate) fn adopt_modulation(
+        &mut self,
+        old: &Self,
+        slots: &mut [crate::chain::DeviceSlot],
+        device_ids: &[DeviceId],
+    ) {
+        let lanes = &self.lanes;
+        for target in &mut self.modulated {
+            // A parameter with a lane is left untouched by `Chain::settle`, so its running base is
+            // the pre-edit held value rather than the project's stored or arrangement-start value.
+            if !lanes.iter().any(|lane| lane.slot == target.slot && lane.param == target.param) {
+                continue;
+            }
+            if let Some(previous) =
+                old.modulated.iter().find(|m| m.device_id == target.device_id && m.param == target.param)
+            {
+                target.base = previous.base;
+            } else if let Some(device) = device_at(slots.get(target.slot))
+                && let Some(value) = device.param(target.param)
+            {
+                target.base = value;
+            }
+            target.live = target.shape.played(target.base.clamp(target.shape.min, target.shape.max));
+        }
+        for previous in &old.modulated {
+            if self.modulated.iter().any(|m| m.device_id == previous.device_id && m.param == previous.param) {
+                continue;
+            }
+            let Some(slot) = device_ids.iter().position(|id| *id == previous.device_id) else { continue };
+            if !lanes.iter().any(|lane| lane.slot == slot && lane.param == previous.param) {
+                continue;
+            }
+            if let Some(device) = device_at_mut(slots.get_mut(slot)) {
+                device.set_param(
+                    previous.param,
+                    previous.shape.played(previous.base.clamp(previous.shape.min, previous.shape.max)),
+                );
+            }
+        }
+    }
+
+    /// Calls `visit` with each modulated target's device id, parameter index, live effective
+    /// value, normalized modulation delta and clamp state (0 none, 1 minimum, 2 maximum).
+    pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8)) {
+        for target in &self.modulated {
+            visit(target.device_id, target.param, target.live as f32, target.feedback_delta as f32, target.clamped);
+        }
     }
 
     /// Adds the lanes of the device in slot `slot`, matched to its parameters by id (a lane of
@@ -353,6 +690,14 @@ impl DeviceLanes {
         }
     }
 
+    /// Ensures slot `slot` has a transport-time plan, for an effect or a hosted plug-in target
+    /// whose input time modulation follows.
+    pub(crate) fn add_time(&mut self, slot: usize) {
+        if !self.times.iter().any(|time| time.slot == slot) {
+            self.times.push(DeviceTime { slot, delay: 0, spans: Vec::with_capacity(crate::chain::MAX_BLOCK) });
+        }
+    }
+
     /// Set the latency before this device while building its chain or branch.
     pub(crate) fn delay_slot(&mut self, slot: usize, delay: u32) {
         for time in self.times.iter_mut().filter(|time| time.slot == slot) {
@@ -373,9 +718,27 @@ impl DeviceLanes {
         }
     }
 
+    /// How many historical transport spans slot `slot` has for this block.
+    pub(crate) fn span_count(&self, slot: usize) -> usize {
+        self.times.iter().find(|time| time.slot == slot).map_or(0, |time| time.spans.len())
+    }
+
+    /// The `index`th historical transport span of slot `slot`: block frames and context.
+    pub(crate) fn span_at(&self, slot: usize, index: usize) -> Option<(usize, usize, ProcessContext)> {
+        self.times.iter().find(|time| time.slot == slot).and_then(|time| time.spans.get(index)).copied()
+    }
+
+    /// Drops the previous block's transport spans before a new block starts.
+    pub(crate) fn clear_spans(&mut self) {
+        for time in &mut self.times {
+            time.spans.clear();
+        }
+    }
+
     /// Whether parameter `param` of slot `slot` follows a lane.
     pub(crate) fn covers(&self, slot: usize, param: usize) -> bool {
         self.lanes.iter().any(|l| l.slot == slot && l.param == param)
+            || self.modulated.iter().any(|m| m.slot == slot && m.param == param)
     }
 
     /// The value of parameter `param` of slot `slot` at arrangement frame 0, when it follows a
@@ -440,8 +803,10 @@ impl DeviceLanes {
     }
 
     fn plan_spans<I: Iterator<Item = crate::plugin::AutomationSpan>>(&mut self, spans: impl Fn(u32) -> I) {
-        let Self { lanes, block, .. } = self;
+        let Self { lanes, block, modulation, resolved_ready, .. } = self;
         block.clear();
+        modulation.clear();
+        *resolved_ready = false;
         let room = block.capacity();
         for lane in lanes.iter_mut() {
             let DeviceLane { slot, param, envelope, last, delay, next } = lane;
@@ -471,9 +836,82 @@ impl DeviceLanes {
         }
     }
 
-    /// The changes of slot `slot` in the block's frames `from..to`, in frame order.
-    pub(crate) fn changes(&self, slot: usize, from: usize, to: usize) -> impl Iterator<Item = &DeviceChange> {
-        self.block.iter().filter(move |c| c.slot == slot && c.frame >= from && c.frame < to)
+    /// The changes of slot `slot` in the block's frames `from..to`, in frame order: its
+    /// automation and modulation changes merged.
+    pub(crate) fn changes(&self, slot: usize, from: usize, to: usize) -> Changes<'_> {
+        Changes {
+            automation: &self.block,
+            modulation: &self.modulation,
+            resolved: &self.resolved,
+            resolved_ready: self.resolved_ready,
+            slot,
+            from,
+            to,
+            next_automation: 0,
+            next_modulation: 0,
+            next_resolved: 0,
+        }
+    }
+}
+
+/// The automation and modulation changes of one slot in a run of frames, merged in frame order.
+pub(crate) struct Changes<'a> {
+    automation: &'a [DeviceChange],
+    modulation: &'a [DeviceChange],
+    resolved: &'a [DeviceChange],
+    resolved_ready: bool,
+    slot: usize,
+    from: usize,
+    to: usize,
+    next_automation: usize,
+    next_modulation: usize,
+    next_resolved: usize,
+}
+
+impl Changes<'_> {
+    fn next_in<'a>(
+        changes: &'a [DeviceChange],
+        next: &mut usize,
+        slot: usize,
+        from: usize,
+        to: usize,
+    ) -> Option<&'a DeviceChange> {
+        while let Some(change) = changes.get(*next) {
+            if change.slot == slot && change.frame >= from && change.frame < to {
+                return Some(change);
+            }
+            *next += 1;
+        }
+        None
+    }
+}
+
+impl<'a> Iterator for Changes<'a> {
+    type Item = &'a DeviceChange;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.resolved_ready {
+            let change = Self::next_in(self.resolved, &mut self.next_resolved, self.slot, self.from, self.to)?;
+            self.next_resolved += 1;
+            return Some(change);
+        }
+        let automation = Self::next_in(self.automation, &mut self.next_automation, self.slot, self.from, self.to);
+        let modulation = Self::next_in(self.modulation, &mut self.next_modulation, self.slot, self.from, self.to);
+        match (automation, modulation) {
+            (Some(a), Some(m)) if m.frame < a.frame => {
+                self.next_modulation += 1;
+                Some(m)
+            }
+            (Some(a), _) => {
+                self.next_automation += 1;
+                Some(a)
+            }
+            (None, Some(m)) => {
+                self.next_modulation += 1;
+                Some(m)
+            }
+            (None, None) => None,
+        }
     }
 }
 

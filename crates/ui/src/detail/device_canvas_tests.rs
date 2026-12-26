@@ -105,6 +105,397 @@ fn a_device_control_is_drawn_and_clicked_where_the_sdk_lays_it_out() {
     assert!(click(&canvas, &parameters, egui::pos2(120.0, 70.0)).is_empty());
 }
 
+/// A mapped dial keeps its base value and control while the secondary modulation indicator
+/// shows the live effective value; clamping shows at the bound.
+#[test]
+fn a_mapped_dial_shows_its_live_value_beside_its_base() {
+    let panel = suhina_device_registry::panel("subtractive").expect("subtractive panel");
+    let canvas = panel.ui.clone().expect("compact canvas");
+    let render = |base: f64, effective: Option<f64>, clamped: u8| {
+        let mut parameters: Vec<_> = panel
+            .parameters
+            .iter()
+            .map(|p| GraphParameter::new(p, if p.id == "osc1_shape" { base } else { p.default }))
+            .collect();
+        if let Some(effective) = effective
+            && let Some(parameter) = parameters.iter_mut().find(|p| p.id == "osc1_shape")
+        {
+            parameter.modulation = Some(crate::detail::detail_view::ParamModulation {
+                effective,
+                delta: effective - base,
+                normalized_delta: effective - base,
+                clamped,
+            });
+        }
+        let modulated = [crate::detail::detail_view::ModulatedParamBox {
+            param: "osc1_shape".into(),
+            monitor_index: None,
+            source: crate::detail::detail_view::DeviceAt::at(0),
+            source_name: "LFO".into(),
+            slot: 1,
+            bipolar: true,
+            min_bound: 0.0,
+            max_bound: 1.0,
+            effective,
+            clamped,
+        }];
+        let state = crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
+            name: "Subtractive".into(),
+            enabled: true,
+            file: "",
+            lists: None,
+            mapping: None,
+            modulated: &modulated,
+            lfo_slots: &[],
+            builtin: Some("subtractive"),
+            expanded: false,
+        };
+        let context = egui::Context::default();
+        let mut output = context.run_ui(Default::default(), |ui| {
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(1080.0, 168.0)),
+                &canvas,
+                &state,
+                &parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        let mut shapes = Vec::new();
+        fn collect(shape: &egui::Shape, texts: &mut Vec<String>, shapes: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push(text.galley.job.text.clone()),
+                egui::Shape::LineSegment { points, .. } => shapes.push(format!("{points:?}")),
+                egui::Shape::Path(path) => shapes.push(format!("{:?}", path.points)),
+                egui::Shape::Circle(circle) => shapes.push(format!("{:?}", circle.center)),
+                egui::Shape::Vec(many) => many.iter().for_each(|s| collect(s, texts, shapes)),
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut texts, &mut shapes);
+        }
+        (texts, shapes)
+    };
+    let (base_texts, base_shapes) = render(0.25, Some(0.25), 0);
+    let (live_texts, live_shapes) = render(0.25, Some(0.75), 0);
+    assert!(base_texts.iter().any(|text| text.contains("25")), "base readout stays: {base_texts:?}");
+    let base_only =
+        |texts: &[String]| -> Vec<String> { texts.iter().filter(|text| !text.starts_with("live ")).cloned().collect() };
+    assert_eq!(base_only(&base_texts), base_only(&live_texts), "live feedback never overwrites base text");
+    assert!(base_texts.iter().any(|text| text.contains("live 0.25")), "live readout starts at base: {base_texts:?}");
+    assert!(live_texts.iter().any(|text| text.contains("live 0.75")), "live readout tracks effective value");
+    assert_ne!(base_shapes, live_shapes, "the secondary modulation indicator sweeps");
+    let (clamped_texts, clamped_shapes) = render(0.25, Some(1.0), 2);
+    let (low_texts, low_shapes) = render(0.25, Some(0.0), 1);
+    let (_, in_bounds_shapes) = render(0.25, Some(0.99), 0);
+    assert!(
+        clamped_texts.iter().any(|text| text.starts_with("live 1") && text.ends_with("max")),
+        "max clamp is shown: {clamped_texts:?}"
+    );
+    assert!(
+        low_texts.iter().any(|text| text.starts_with("live 0") && text.ends_with("min")),
+        "min clamp is shown: {low_texts:?}"
+    );
+    assert_ne!(clamped_shapes, in_bounds_shapes, "max clamping draws distinctly");
+    assert_ne!(low_shapes, in_bounds_shapes, "min clamping draws distinctly");
+    assert_ne!(clamped_shapes, low_shapes, "min and max bounds are separate cues");
+}
+
+/// Live modulation moves the Subtractive graphs that depend on a parameter (Shape's oscillator
+/// and mix scopes here) while the base control value and readout stay anchored.
+#[test]
+fn a_mapped_shape_moves_the_subtractive_graphs_with_its_live_value() {
+    let panel = suhina_device_registry::panel("subtractive").expect("subtractive panel");
+    let canvas = panel.ui.clone().expect("compact canvas");
+    let render = |effective: Option<f64>| {
+        let mut parameters: Vec<_> = panel
+            .parameters
+            .iter()
+            .map(|p| GraphParameter::new(p, if p.id == "osc1_shape" { 0.25 } else { p.default }))
+            .collect();
+        if let Some(effective) = effective
+            && let Some(shape) = parameters.iter_mut().find(|p| p.id == "osc1_shape")
+        {
+            shape.modulation = Some(crate::detail::detail_view::ParamModulation {
+                effective,
+                delta: effective - 0.25,
+                normalized_delta: effective - 0.25,
+                clamped: 0,
+            });
+        }
+        let modulated = [crate::detail::detail_view::ModulatedParamBox {
+            param: "osc1_shape".into(),
+            monitor_index: None,
+            source: crate::detail::detail_view::DeviceAt::at(0),
+            source_name: "LFO".into(),
+            slot: 1,
+            bipolar: true,
+            min_bound: 0.0,
+            max_bound: 1.0,
+            effective,
+            clamped: 0,
+        }];
+        let state = crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
+            name: "Subtractive".into(),
+            enabled: true,
+            file: "",
+            lists: None,
+            mapping: None,
+            modulated: &modulated,
+            lfo_slots: &[],
+            builtin: Some("subtractive"),
+            expanded: false,
+        };
+        let context = egui::Context::default();
+        let mut output = context.run_ui(Default::default(), |ui| {
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(1080.0, 168.0)),
+                &canvas,
+                &state,
+                &parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt::at(1),
+                &mut Vec::new(),
+            );
+        });
+        output.textures_delta.clear();
+        let mut textures = Vec::new();
+        let mut base_texts = Vec::new();
+        fn collect(shape: &egui::Shape, traces: &mut Vec<Vec<Pos2>>, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Path(path) if path.points.len() == 161 => traces.push(path.points.clone()),
+                egui::Shape::Text(text) => texts.push(text.galley.job.text.clone()),
+                egui::Shape::Vec(many) => many.iter().for_each(|shape| collect(shape, traces, texts)),
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut textures, &mut base_texts);
+        }
+        let base_texts: Vec<String> = base_texts.into_iter().filter(|t| !t.starts_with("live ")).collect();
+        (textures, base_texts)
+    };
+    let (base_traces, base_text) = render(None);
+    let (low_traces, low_text) = render(Some(0.1));
+    let (high_traces, high_text) = render(Some(0.9));
+    assert!(!base_traces.is_empty(), "the Subtractive scopes draw waveform traces");
+    assert_ne!(low_traces, base_traces, "the Shape graph moves with the live effective value");
+    assert_ne!(high_traces, low_traces, "the Shape graph sweeps between live values");
+    assert_eq!(base_text, low_text, "the base readout stays anchored while the graph moves");
+    assert_eq!(base_text, high_text);
+}
+
+/// Live effective values also drive Subtractive's filter response graph, not only the oscillator
+/// waveform scopes.
+#[test]
+fn a_mapped_filter_frequency_moves_the_subtractive_response_graph() {
+    let panel = suhina_device_registry::panel("subtractive").expect("subtractive panel");
+    let canvas = panel.ui.clone().expect("compact canvas");
+    let trace = |effective: Option<f64>| {
+        let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+        if let Some(effective) = effective
+            && let Some(cutoff) = parameters.iter_mut().find(|p| p.id == "filter_freq")
+        {
+            cutoff.modulation = Some(crate::detail::detail_view::ParamModulation {
+                effective,
+                delta: effective - cutoff.value,
+                normalized_delta: cutoff.shape().to_normalized(effective) - cutoff.shape().to_normalized(cutoff.value),
+                clamped: 0,
+            });
+        }
+        let context = egui::Context::default();
+        let mut output = context.run_ui(Default::default(), |ui| {
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(1080.0, 168.0)),
+                &canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt::at(0),
+                &mut Vec::new(),
+            );
+        });
+        output.textures_delta.clear();
+        let mut trace = None;
+        fn collect(shape: &egui::Shape, trace: &mut Option<Vec<Pos2>>) {
+            match shape {
+                egui::Shape::Path(path) if path.points.len() == 129 => *trace = Some(path.points.clone()),
+                egui::Shape::Vec(many) => many.iter().for_each(|shape| collect(shape, trace)),
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut trace);
+        }
+        trace.expect("the filter response graph draws 129 points")
+    };
+    let base = trace(None);
+    let low = trace(Some(120.0));
+    let high = trace(Some(16_000.0));
+    assert_ne!(low, base, "the filter graph follows a lower live cutoff");
+    assert_ne!(high, base, "the filter graph follows a higher live cutoff");
+    assert_ne!(low, high);
+}
+
+/// A tall dial like Subtractive's Filter Freq gets the curved live-value arc around it, not only
+/// the live text and delta bar that the old near-square bounds heuristic allowed.
+#[test]
+fn a_mapped_tall_filter_frequency_dial_draws_the_curved_live_arc() {
+    let panel = suhina_device_registry::panel("subtractive").expect("subtractive panel");
+    let canvas = panel.ui.clone().expect("compact canvas");
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    if let Some(cutoff) = parameters.iter_mut().find(|p| p.id == "filter_freq") {
+        cutoff.modulation = Some(crate::detail::detail_view::ParamModulation {
+            effective: 120.0,
+            delta: 120.0 - cutoff.value,
+            normalized_delta: cutoff.shape().to_normalized(120.0) - cutoff.shape().to_normalized(cutoff.value),
+            clamped: 0,
+        });
+    }
+    let modulated = [crate::detail::detail_view::ModulatedParamBox {
+        param: "filter_freq".into(),
+        monitor_index: None,
+        source: crate::detail::detail_view::DeviceAt::at(0),
+        source_name: "LFO".into(),
+        slot: 1,
+        bipolar: true,
+        min_bound: 20.0,
+        max_bound: 20_000.0,
+        effective: Some(120.0),
+        clamped: 0,
+    }];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Subtractive".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("subtractive"),
+        expanded: false,
+    };
+    let context = egui::Context::default();
+    let mut output = context.run_ui(Default::default(), |ui| {
+        crate::kit::theme::install(ui.ctx());
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(1080.0, 168.0)),
+            &canvas,
+            &state,
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt::at(1),
+            &mut Vec::new(),
+        );
+    });
+    output.textures_delta.clear();
+    let mut arcs = Vec::new();
+    fn collect(shape: &egui::Shape, arcs: &mut Vec<Vec<Pos2>>) {
+        match shape {
+            egui::Shape::Path(path) if path.points.len() == 21 => arcs.push(path.points.clone()),
+            egui::Shape::Vec(many) => many.iter().for_each(|shape| collect(shape, arcs)),
+            _ => {}
+        }
+    }
+    for shape in &output.shapes {
+        collect(&shape.shape, &mut arcs);
+    }
+    let dial = Rect::from_min_max(Pos2::new(430.0, 34.0), Pos2::new(474.0, 130.0));
+    let arc = arcs.iter().find(|points| points.iter().all(|p| dial.contains(*p)));
+    assert!(
+        arc.is_some_and(|points| points.len() == 21),
+        "Filter Freq's tall dial gets the curved live-value arc: {arcs:?}"
+    );
+}
+
+/// A parameter driven by an LFO shows a theme-accent dot at its control's corner.
+#[test]
+fn a_mapped_parameter_shows_a_theme_accent_dot() {
+    let canvas = Arc::new(DeviceUi {
+        size: [120.0, 80.0],
+        controls: vec![CustomControl {
+            id: "gain".into(),
+            name: "Gain".into(),
+            tooltip: String::new(),
+            bounds: [10.0, 10.0, 60.0, 60.0],
+            widget: Some(Widget::Knob { label: "Gain".into() }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("gain")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let parameters = [parameter("gain", false)];
+    let modulated = [crate::detail::detail_view::ModulatedParamBox {
+        param: "gain".into(),
+        monitor_index: None,
+        source: crate::detail::detail_view::DeviceAt::at(0),
+        source_name: "LFO".into(),
+        slot: 1,
+        bipolar: true,
+        min_bound: 0.0,
+        max_bound: 1.0,
+        effective: None,
+        clamped: 0,
+    }];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: false,
+    };
+    let context = egui::Context::default();
+    let mut output = context.run_ui(Default::default(), |ui| {
+        crate::kit::theme::install(ui.ctx());
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 80.0)),
+            &canvas,
+            &state,
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut Vec::new(),
+        );
+    });
+    output.textures_delta.clear();
+    let accent = crate::kit::theme::studio("accent");
+    let dot = output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Circle(circle)
+            if circle.fill == accent
+                && (circle.center - Pos2::new(65.0, 15.0)).length() < 1.0
+                && (circle.radius - 3.0).abs() < 0.01)
+    });
+    assert!(dot, "the accent dot sits at the mapped control's corner");
+}
+
 #[test]
 fn sdk_knob_and_button_use_theme_svg_without_changing_parameter_commands() {
     let control = |id: &str, widget: Widget, x: f32, gesture| CustomControl {
@@ -431,11 +822,16 @@ fn the_device_widgets_show_state_and_dispatch_their_commands() {
         file: &'a str,
     ) -> crate::detail::device_widgets::PanelState<'a> {
         crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: "NAM Amp Modeler".into(),
             enabled,
             file,
             lists: Some(lists),
             mapping: None,
+            modulated: &[],
+            lfo_slots: &[],
+            builtin: None,
+            expanded: false,
         }
     }
     let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
@@ -602,11 +998,16 @@ fn a_folder_and_its_file_read_apart_and_the_folder_carries_the_artwork() {
         file: &'a str,
     ) -> crate::detail::device_widgets::PanelState<'a> {
         crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: "NAM Cab Loader".into(),
             enabled: true,
             file,
             lists: Some(lists),
             mapping: None,
+            modulated: &[],
+            lfo_slots: &[],
+            builtin: None,
+            expanded: false,
         }
     }
     let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
@@ -1159,8 +1560,12 @@ fn parameter(id: &str, logarithmic: bool) -> GraphParameter {
         min: if logarithmic { 20.0 } else { 0.0 },
         max: if logarithmic { 20000.0 } else { 1.0 },
         value: if logarithmic { 1000.0 } else { 0.5 },
+        modulation: None,
+        modulatable: true,
+        travel: Default::default(),
     }
 }
+
 #[test]
 fn delay_panel_renders_and_selector_dispatches_a_literal() {
     let graph = super::delay_example::build().unwrap();
@@ -2766,11 +3171,16 @@ fn the_pack_dropdown_groups_a_collections_captures() {
     let draw = |ui: &mut egui::Ui, state: &mut (Vec<Action>, String)| {
         crate::kit::theme::install(ui.ctx());
         let panel_state = crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
             name: "NAM Amp Modeler".into(),
             enabled: true,
             file: &state.1,
             lists: Some(&lists),
             mapping: None,
+            modulated: &[],
+            lfo_slots: &[],
+            builtin: None,
+            expanded: false,
         };
         show(
             ui,
@@ -3709,6 +4119,94 @@ fn an_xy_control_s_menu_maps_and_unmaps_each_axis() {
     assert_eq!(unmap[0].params["macro"], 3);
 }
 
+/// An X/Y control with both axes mapped to LFOs shows both mappings and offers both unmaps.
+#[test]
+fn an_xy_control_with_both_axes_mapped_offers_both_unmaps() {
+    use egui_kittest::kittest::Queryable;
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            widget: None,
+            visible_when: None,
+            id: "xy".into(),
+            name: "XY".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 40.0],
+            gesture: UiGesture::Drag,
+            x: Some(UiBinding::new("a")),
+            y: Some(UiBinding::new("b")),
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let parameters = vec![
+        GraphParameter { name: "Cutoff".into(), ..parameter("a", false) },
+        GraphParameter { name: "Resonance".into(), ..parameter("b", false) },
+    ];
+    let modulated = [
+        crate::detail::detail_view::ModulatedParamBox {
+            param: "a".into(),
+            monitor_index: None,
+            source: crate::detail::detail_view::DeviceAt::at(0),
+            source_name: "LFO".into(),
+            slot: 1,
+            bipolar: true,
+            min_bound: 0.0,
+            max_bound: 1.0,
+            effective: Some(0.25),
+            clamped: 0,
+        },
+        crate::detail::detail_view::ModulatedParamBox {
+            param: "b".into(),
+            monitor_index: None,
+            source: crate::detail::detail_view::DeviceAt::at(0),
+            source_name: "LFO".into(),
+            slot: 2,
+            bipolar: true,
+            min_bound: 0.0,
+            max_bound: 1.0,
+            effective: Some(0.75),
+            clamped: 0,
+        },
+    ];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: false,
+    };
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(300., 220.)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(60.0, 60.0)),
+                    &canvas,
+                    &state,
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    harness.get_by_label("Cutoff and Resonance mapped by LFO").click();
+    harness.run();
+    assert!(harness.query_by_label("Unmap Cutoff from LFO slot 1").is_some());
+    assert!(harness.query_by_label("Unmap Resonance from LFO slot 2").is_some());
+}
+
 /// The cycling envelope's scope (the Subtractive's `env2_tilt`/`env2_hold`) with only its hold
 /// mapped to a macro (`macro_map`): a drag and a double-click send the tilt alone, and its menu
 /// maps the tilt and unmaps the hold.
@@ -4121,6 +4619,1031 @@ fn envelope_edits_and_resets_keep_the_selected_nested_device_path() {
     }
 }
 
+/// The LFO scope draws the watched ring's history, scrolling left with the newest sample at
+/// the right edge and a baseline at the offset-shifted center; fast rates are decimated across
+/// the graph's columns without altering the samples.
+#[test]
+fn the_lfo_scope_scrolls_its_history_and_marks_the_current_value_on_the_right() {
+    let panel = suhina_device_registry::panel("lfo").expect("lfo panel");
+    let canvas = panel.ui.clone().expect("compact canvas");
+    let scope_control = canvas.controls.iter().find(|c| c.id == "lfo_scope").expect("scope control");
+    let [sx, sy, sw, sh] = scope_control.bounds;
+    let field = Rect::from_min_size(Pos2::new(sx, sy), Vec2::new(sw, sh)).shrink(8.0);
+    let monitor = Arc::new(suhina_engine::MeterMonitor::default());
+    let scope = monitor.scope();
+    scope.watch(TrackId(1), suhina_engine::model::DeviceId::NONE, 0);
+    let render = |offset: f64, monitor: Arc<suhina_engine::MeterMonitor>| {
+        let parameters: Vec<_> = panel
+            .parameters
+            .iter()
+            .map(|p| GraphParameter::new(p, if p.id == "offset" { offset } else { p.default }))
+            .collect();
+        let state = crate::detail::device_widgets::PanelState {
+            device: suhina_engine::model::DeviceId::NONE,
+            name: "LFO".into(),
+            enabled: true,
+            file: "",
+            lists: None,
+            mapping: None,
+            modulated: &[],
+            lfo_slots: &[],
+            builtin: Some("lfo"),
+            expanded: false,
+        };
+        let context = egui::Context::default();
+        let mut output = context.run_ui(Default::default(), |ui| {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(egui::Id::unique("lfo-scope-monitor"), Arc::clone(&monitor));
+            });
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(canvas.size[0], canvas.size[1])),
+                &canvas,
+                &state,
+                &parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+        output.textures_delta.clear();
+        let mut trace = Vec::new();
+        let mut dots = Vec::new();
+        let mut lines = Vec::new();
+        fn collect(
+            shape: &egui::Shape,
+            field: Rect,
+            trace: &mut Vec<Vec<Pos2>>,
+            dots: &mut Vec<(Pos2, f32)>,
+            lines: &mut Vec<Vec<Pos2>>,
+        ) {
+            match shape {
+                egui::Shape::Path(path)
+                    if path.points.len() > 8
+                        && path.points.first().is_some_and(|p| p.x > field.left() && p.x <= field.right())
+                        && path.points.last().is_some_and(|p| (p.x - field.right()).abs() < 0.5) =>
+                {
+                    trace.push(path.points.clone());
+                }
+                egui::Shape::LineSegment { points, .. } => lines.push(points.to_vec()),
+                egui::Shape::Circle(circle) => dots.push((circle.center, circle.radius)),
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| collect(shape, field, trace, dots, lines));
+                }
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, field, &mut trace, &mut dots, &mut lines);
+        }
+        (trace, dots, lines)
+    };
+    let wave: Vec<f32> = (0..240).map(|i| 0.5 + 0.4 * (i as f32 * 0.08).sin()).collect();
+    assert!(scope.push(TrackId(1), 0, &wave));
+    let (trace_a, dots_a, _) = render(0.0, Arc::clone(&monitor));
+    let line = trace_a.first().expect("the LFO trace");
+    assert!(line.len() > 8, "the trace spans the graph: {}", line.len());
+    let right = field.right();
+    let live = dots_a
+        .iter()
+        .find(|(center, radius)| (center.x - right).abs() < 1.0 && (*radius - 4.0).abs() < 0.01)
+        .expect("the live dot at the right side");
+    assert!((live.0.y - line.last().unwrap().y).abs() < 0.5, "the dot sits on the newest sample");
+    // Adding samples scrolls the history left: the path changes and the newest sample stays right.
+    let more: Vec<f32> = (0..60).map(|i| 0.2 + 0.01 * i as f32).collect();
+    assert!(scope.push(TrackId(1), 0, &more));
+    let (trace_b, dots_b, _) = render(0.0, Arc::clone(&monitor));
+    let moved = trace_b.first().expect("the moved LFO trace");
+    assert_ne!(line, moved, "the history scrolls as samples arrive");
+    assert!(dots_b.iter().any(|(center, radius)| (center.x - right).abs() < 1.0 && (*radius - 4.0).abs() < 0.01));
+    // The baseline follows the offset-shifted center: offset 0.5 is three quarters up the field.
+    let (_, _, lines_b) = render(0.5, Arc::clone(&monitor));
+    let expected_y = field.bottom() - 0.75 * field.height();
+    assert!(
+        lines_b.iter().any(|points| {
+            points.len() == 2
+                && (points[0].x - field.left()).abs() < 0.5
+                && (points[1].x - field.right()).abs() < 0.5
+                && (points[0].y - expected_y).abs() < 0.5
+        }),
+        "the offset baseline is drawn at {expected_y}: {lines_b:?}"
+    );
+    // A held (constant) output draws a flat line at the held level, without retroactive change.
+    let (_, _, _) = render(0.0, Arc::clone(&monitor));
+    let flat_monitor = Arc::new(suhina_engine::MeterMonitor::default());
+    flat_monitor.scope().watch(TrackId(1), suhina_engine::model::DeviceId::NONE, 0);
+    flat_monitor.scope().push(TrackId(1), 0, &[0.25; 240]);
+    let (flat, _, _) = render(0.0, flat_monitor);
+    let flat = flat.first().expect("held flat trace");
+    let high = flat.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let low = flat.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+    assert!(low - high < 0.2, "a held LFO flatlines its trace: {low} .. {high}");
+    // A fast 20 Hz LFO at 120 Hz sampling stays finite and bounded after column decimation.
+    let fast_monitor = Arc::new(suhina_engine::MeterMonitor::default());
+    fast_monitor.scope().watch(TrackId(1), suhina_engine::model::DeviceId::NONE, 0);
+    let fast: Vec<f32> = (0..512).map(|i| if (i as f32 / 6.0).fract() < 0.5 { 1.0 } else { 0.0 }).collect();
+    fast_monitor.scope().push(TrackId(1), 0, &fast);
+    let (fast_trace, fast_dots, _) = render(0.0, fast_monitor);
+    let fast_line = fast_trace.first().expect("fast trace");
+    assert!(fast_line.len() <= 257, "decimated to the graph's columns");
+    assert!(fast_line.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    assert!(fast_dots.iter().any(|(_, radius)| (*radius - 4.0).abs() < 0.01));
+}
+
+/// The LFO scope's draw reads the updated ring on consecutive frames: new samples visibly
+/// change the path and scroll the trace left, even in one reused egui context (no cached image).
+#[test]
+fn the_lfo_scope_repaints_updated_ring_samples_on_consecutive_frames() {
+    let panel = suhina_device_registry::panel("lfo").expect("lfo panel");
+    let canvas = panel.ui.clone().expect("compact canvas");
+    let scope_control = canvas.controls.iter().find(|c| c.id == "lfo_scope").expect("scope control");
+    let [sx, sy, sw, sh] = scope_control.bounds;
+    let field = Rect::from_min_size(Pos2::new(sx, sy), Vec2::new(sw, sh)).shrink(8.0);
+    let monitor = Arc::new(suhina_engine::MeterMonitor::default());
+    let scope = monitor.scope();
+    scope.watch(TrackId(1), suhina_engine::model::DeviceId::NONE, 0);
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "LFO".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &[],
+        lfo_slots: &[],
+        builtin: Some("lfo"),
+        expanded: false,
+    };
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let context = egui::Context::default();
+    let frame = || {
+        let mut output = context.run_ui(Default::default(), |ui| {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(egui::Id::unique("lfo-scope-monitor"), Arc::clone(&monitor));
+            });
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(canvas.size[0], canvas.size[1])),
+                &canvas,
+                &state,
+                &parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+        output.textures_delta.clear();
+        let mut trace = Vec::new();
+        fn collect(shape: &egui::Shape, field: Rect, trace: &mut Vec<Vec<Pos2>>) {
+            match shape {
+                egui::Shape::Path(path)
+                    if path.points.len() > 8
+                        && path.points.first().is_some_and(|p| p.x > field.left() && p.x <= field.right())
+                        && path.points.last().is_some_and(|p| (p.x - field.right()).abs() < 0.5) =>
+                {
+                    trace.push(path.points.clone());
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, field, trace)),
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, field, &mut trace);
+        }
+        trace
+    };
+    // Fill a full ring with a 2 Hz sine at the 120 Hz scope tick.
+    let samples: Vec<f32> = (0..512).map(|i| 0.5 + 0.45 * ((i as f32 / 60.0) * std::f32::consts::TAU).sin()).collect();
+    scope.push(TrackId(1), 0, &samples);
+    let first = frame();
+    let first_trace = first.first().expect("first live trace");
+    // Advance the ring by one frame and draw again with the same egui context.
+    let newer: Vec<f32> = (512..524).map(|i| 0.5 + 0.45 * ((i as f32 / 60.0) * std::f32::consts::TAU).sin()).collect();
+    scope.push(TrackId(1), 0, &newer);
+    let second = frame();
+    let second_trace = second.first().expect("second live trace");
+    assert_ne!(first_trace, second_trace, "the cached frame is redrawn from the updated ring");
+    assert_eq!(first_trace.len(), second_trace.len());
+    let before_newest = first_trace.last().expect("first newest").y;
+    let after_newest = second_trace.last().expect("second newest").y;
+    assert!((before_newest - after_newest).abs() > 0.01, "the newest sample moved the right edge of the trace");
+    assert!(
+        second_trace.iter().all(|p| p.y >= field.top() - 0.5 && p.y <= field.bottom() + 0.5),
+        "drawn within the canvas"
+    );
+}
+
+/// The Rate dial turns logarithmically, as its parameter does: a slight drag from the 1 Hz
+/// default does not drop it to the 0.01 Hz minimum.
+#[test]
+fn the_lfo_rate_dial_turns_logarithmically() {
+    let panel = suhina_device_registry::panel("lfo").expect("lfo panel");
+    let canvas = panel.ui.clone().expect("compact canvas");
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let control = canvas.controls.iter().find(|c| c.id == "rate").expect("rate dial");
+    let [x, y, w, h] = control.bounds;
+    let center = Pos2::new(x + w / 2.0, y + h / 2.0);
+    let actions = pointer_gesture(&canvas, &parameters, center, Some(center + Vec2::new(0.0, 8.0)));
+    let changes: Vec<f64> = actions
+        .iter()
+        .filter(|a| a.id == "device.setParam" && a.params["param"] == "rate")
+        .filter_map(|a| a.params["value"].as_f64())
+        .collect();
+    let start = (1.0f64.ln() - 0.01f64.ln()) / (20.0f64.ln() - 0.01f64.ln());
+    let next = (start - 8.0 / 400.0).clamp(0.0, 1.0);
+    let expected = (0.01f64.ln() + next * (20.0f64.ln() - 0.01f64.ln())).exp();
+    assert!(
+        changes.iter().any(|rate| (rate - expected).abs() < 1e-4),
+        "logarithmic drag: expected {expected}, got {changes:?}"
+    );
+    assert!(
+        changes.iter().all(|&rate| rate > 0.5),
+        "a slight downward drag leaves the rate near 1 Hz, not at the minimum: {changes:?}"
+    );
+}
+
+/// Map mode marks mapped controls with a distinct badge while it is armed, tells the active
+/// LFO's mapping from another LFO's, and clears the badges again when Map mode exits.
+#[test]
+fn map_mode_marks_mapped_controls_and_clears_them_when_exited() {
+    let canvas = Arc::new(DeviceUi {
+        size: [120.0, 80.0],
+        controls: vec![CustomControl {
+            id: "gain".into(),
+            name: "Gain".into(),
+            tooltip: String::new(),
+            bounds: [10.0, 10.0, 60.0, 60.0],
+            widget: Some(Widget::Knob { label: "Gain".into() }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("gain")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let parameters = [parameter("gain", false)];
+    let modulated = [crate::detail::detail_view::ModulatedParamBox {
+        param: "gain".into(),
+        monitor_index: None,
+        source: crate::detail::detail_view::DeviceAt::at(0),
+        source_name: "LFO".into(),
+        slot: 1,
+        bipolar: true,
+        min_bound: 0.0,
+        max_bound: 1.0,
+        effective: None,
+        clamped: 0,
+    }];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: false,
+    };
+    let target = crate::detail::detail_view::DeviceAt::at(1);
+    let ctx = egui::Context::default();
+    let circles = |ctx: &egui::Context| -> Vec<egui::epaint::CircleShape> {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 80.0)),
+                &canvas,
+                &state,
+                &parameters,
+                TrackId(1),
+                &target,
+                &mut Vec::new(),
+            );
+        });
+        output.textures_delta.clear();
+        fn collect(shape: &egui::Shape, out: &mut Vec<egui::epaint::CircleShape>) {
+            match shape {
+                egui::Shape::Circle(circle) => out.push(*circle),
+                egui::Shape::Vec(many) => many.iter().for_each(|shape| collect(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut out);
+        }
+        out
+    };
+    let corner = Pos2::new(65.0, 15.0);
+    let active_ring = |circles: &[egui::epaint::CircleShape]| {
+        circles.iter().any(|circle| {
+            (circle.center - corner).length() < 0.01 && (circle.radius - 4.5).abs() < 0.01 && circle.stroke.width > 1.5
+        })
+    };
+    let other_ring = |circles: &[egui::epaint::CircleShape]| {
+        circles.iter().any(|circle| {
+            (circle.center - corner).length() < 0.01 && (circle.radius - 3.6).abs() < 0.01 && circle.stroke.width > 1.3
+        })
+    };
+    let dot = |circles: &[egui::epaint::CircleShape]| {
+        circles.iter().any(|circle| {
+            (circle.center - corner).length() < 0.01
+                && (circle.radius - 3.0).abs() < 0.01
+                && circle.fill == crate::kit::theme::studio("accent")
+        })
+    };
+
+    let plain = circles(&ctx);
+    assert!(dot(&plain), "mapped controls keep their accent dot outside Map mode");
+    assert!(!active_ring(&plain) && !other_ring(&plain));
+
+    crate::detail::lfo_modulation::arm(
+        &ctx,
+        TrackId(1),
+        &crate::detail::detail_view::DeviceAt::at(0),
+        suhina_engine::model::DeviceId(1),
+        1,
+    );
+    let active = circles(&ctx);
+    assert!(active_ring(&active), "the active LFO's mapping gets the prominent Map-mode ring");
+    assert!(!other_ring(&active));
+    assert!(dot(&active), "the mapping dot stays under the active badge");
+
+    crate::detail::lfo_modulation::arm(
+        &ctx,
+        TrackId(1),
+        &crate::detail::detail_view::DeviceAt::at(2),
+        suhina_engine::model::DeviceId(3),
+        2,
+    );
+    let other = circles(&ctx);
+    assert!(!active_ring(&other), "another LFO's mapping is not marked as the active LFO's");
+    assert!(other_ring(&other), "another LFO's mapping gets the distinct hollow ring");
+
+    crate::detail::lfo_modulation::disarm(&ctx);
+    let cleared = circles(&ctx);
+    assert!(!active_ring(&cleared) && !other_ring(&cleared), "leaving Map mode clears the Map-mode markers");
+    assert!(dot(&cleared), "leaving Map mode returns the control to its ordinary mapping dot");
+}
+
+/// Dragging a mapped canvas knob edits the parameter base through `device.setParam` even while
+/// that LFO's Map mode is armed; it never remaps the parameter.
+#[test]
+fn dragging_a_mapped_canvas_knob_edits_its_base_in_map_mode() {
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            id: "gain".into(),
+            name: "Gain".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 40.0],
+            widget: Some(Widget::Knob { label: "Gain".into() }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("gain")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let modulated = [crate::detail::detail_view::ModulatedParamBox {
+        param: "gain".into(),
+        monitor_index: None,
+        source: crate::detail::detail_view::DeviceAt::at(0),
+        source_name: "LFO".into(),
+        slot: 1,
+        bipolar: true,
+        min_bound: 0.0,
+        max_bound: 1.0,
+        effective: Some(0.5),
+        clamped: 0,
+    }];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: false,
+    };
+    let mut parameters = [GraphParameter {
+        value: 0.25,
+        modulation: Some(crate::detail::detail_view::ParamModulation {
+            effective: 0.5,
+            delta: 0.25,
+            normalized_delta: 0.25,
+            clamped: 0,
+        }),
+        ..parameter("gain", false)
+    }];
+    let target = crate::detail::detail_view::DeviceAt::at(1);
+    let ctx = egui::Context::default();
+    crate::detail::lfo_modulation::arm(
+        &ctx,
+        TrackId(1),
+        &crate::detail::detail_view::DeviceAt::at(0),
+        suhina_engine::model::DeviceId(1),
+        1,
+    );
+    let start = Pos2::new(20.0, 20.0);
+    let end = Pos2::new(20.0, 5.0);
+    let mut actions = Vec::new();
+    for (pos, pressed) in [(start, None), (start, Some(true)), (end, None), (end, Some(false))] {
+        let events = pressed.map_or_else(
+            || vec![egui::Event::PointerMoved(pos)],
+            |pressed| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]
+            },
+        );
+        let frame_actions = &mut actions;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(72.0, 72.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(60.0, 60.0)),
+                    &canvas,
+                    &state,
+                    &parameters,
+                    TrackId(1),
+                    &target,
+                    frame_actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        if let Some(value) = actions
+            .iter()
+            .filter(|a| a.id == "device.setParam" && a.params["param"] == "gain")
+            .filter_map(|a| a.params["value"].as_f64())
+            .next_back()
+        {
+            parameters[0].value = value;
+        }
+    }
+    let edits: Vec<&Action> =
+        actions.iter().filter(|a| a.id == "device.setParam" && a.params["param"] == "gain").collect();
+    assert!(!edits.is_empty(), "dragging the mapped knob edits its base: {actions:?}");
+    assert!(
+        edits.iter().any(|a| a.params["value"].as_f64().is_some_and(|v| v > 0.25)),
+        "dragging up moves the base anchor up: {edits:?}"
+    );
+    assert!(actions.iter().all(|a| a.id != "lfo.map"), "Map mode does not remap a dragged mapped knob: {actions:?}");
+}
+
+/// Modulation indicators and drag previews keep the parameter's normalized travel on
+/// logarithmic parameters instead of treating raw Hertz values as linear.
+#[test]
+fn modulation_indicator_and_preview_use_logarithmic_travel() {
+    let panel = suhina_device_registry::panel("subtractive").expect("subtractive panel");
+    let cutoff = panel.parameters.iter().find(|p| p.id == "filter_freq").expect("filter frequency parameter");
+    let parameter = GraphParameter::new(cutoff, 1000.0);
+    let shape = parameter.shape();
+    let expected = (1000.0f64 / 20.0).ln() / (20_000.0f64 / 20.0).ln();
+    assert!(
+        (shape.to_normalized(1000.0) - expected).abs() < 1e-6,
+        "Filter Freq is normalized logarithmically: {} vs {expected}",
+        shape.to_normalized(1000.0)
+    );
+    let normalized_delta = shape.to_normalized(1500.0) - shape.to_normalized(1000.0);
+    let modulation =
+        crate::detail::detail_view::ParamModulation { effective: 1500.0, delta: 500.0, normalized_delta, clamped: 0 };
+    let preview =
+        crate::detail::lfo_modulation::modulation_at_base(shape, Some(modulation), 1000.0, 2000.0).expect("preview");
+    assert!((preview.effective - 3000.0).abs() < 1e-6, "normalized delta scales with the base: {}", preview.effective);
+    assert_eq!(preview.clamped, 0);
+    let clamped_preview = crate::detail::lfo_modulation::modulation_at_base(shape, Some(modulation), 1000.0, 15000.0)
+        .expect("clamped preview");
+    assert!((clamped_preview.effective - 20_000.0).abs() < 1e-6);
+    assert_eq!(clamped_preview.clamped, 2);
+    // When the old effective value is clamped, the full normalized delta is still kept for
+    // previewing a base moved away from the bound.
+    let clamped =
+        crate::detail::detail_view::ParamModulation { effective: 1.0, delta: 0.1, normalized_delta: 0.6, clamped: 2 };
+    let linear = GraphParameter::new(&suhina_device_sdk::Parameter::new("gain", "Gain", (0.0, 1.0), 0.0), 0.9).shape();
+    let moved = crate::detail::lfo_modulation::modulation_at_base(linear, Some(clamped), 0.9, 0.5).expect("preview");
+    assert!((moved.effective - 1.0).abs() < 1e-6, "the full +0.6 delta still clamps at 1.0: {}", moved.effective);
+    assert_eq!(moved.clamped, 2);
+}
+
+/// Dragging an envelope point while its parameter is modulated starts from the stored base
+/// value, even while the graph is drawn at the live effective value.
+#[test]
+fn dragging_a_modulated_envelope_point_edits_from_the_base_value() {
+    let panel = suhina_device_registry::panel("sampler").expect("sampler panel");
+    let canvas = panel.ui.clone().expect("compact canvas");
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    for (id, value) in [("panel_view", 1.), ("attack", 0.1), ("decay", 0.2), ("sustain", 0.6), ("release", 0.3)] {
+        parameters.iter_mut().find(|p| p.id == id).unwrap().value = value;
+    }
+    if let Some(decay) = parameters.iter_mut().find(|p| p.id == "decay") {
+        decay.modulation = Some(crate::detail::detail_view::ParamModulation {
+            effective: 0.5,
+            delta: 0.3,
+            normalized_delta: 0.3,
+            clamped: 0,
+        });
+    }
+    let control = canvas.controls.iter().find(|c| c.id == "AMP_envelope").unwrap();
+    let [x, y, w, h] = control.bounds;
+    let bounds = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+    let base_plot = EnvelopePlot::new(bounds, [0.1, 0.2, 0.6, 0.3], 30.0, true);
+    let live_plot = EnvelopePlot::new(bounds, [0.1, 0.5, 0.6, 0.3], 30.0, true);
+    let start = live_plot.points[2];
+    let end = start + Vec2::new(15.0, 0.0);
+    let delta = end - start;
+    let expected = base_plot.time(base_plot.points[2].x + delta.x) - 0.1;
+    let stale = live_plot.time(live_plot.points[2].x + delta.x) - 0.1;
+    assert!((expected - stale).abs() > 0.05, "the base and effective drag positions differ: {expected} vs {stale}");
+    let actions = pointer_gesture(&canvas, &parameters, start, Some(end));
+    let decay = actions
+        .iter()
+        .filter(|a| a.id == "device.setParam" && a.params["param"] == "decay")
+        .filter_map(|a| a.params["value"].as_f64())
+        .next_back()
+        .expect("the decay point drag emitted an edit");
+    assert!((decay - expected).abs() < 1e-4, "base drag expected {expected}, live-derived {stale}, got {decay}");
+}
+
+/// The FM Synth's operator, filter and pitch envelope graphs (their `Graphic` paths and their
+/// `Handle` points) follow the engine's live effective value in real time, while base readouts
+/// stay anchored.
+#[test]
+fn live_modulation_moves_the_fm_synth_envelope_and_pitch_graphs() {
+    let panel = suhina_device_registry::panel("fm-synth").expect("fm synth panel");
+    let canvas = panel.ui.clone().expect("compact canvas");
+    let graph = Rect::from_min_size(Pos2::new(260.0, 44.0), Vec2::new(288.0, 120.0)).expand(1.0);
+    let render = |page: f64, target: &str, base: f64, effective: Option<f64>| {
+        let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+        let mut set = |id: &str, value: f64| {
+            if let Some(parameter) = parameters.iter_mut().find(|p| p.id == id) {
+                parameter.value = value;
+            }
+        };
+        set("panel.op", 1.0);
+        set("panel.page", page);
+        set("panel.filterView", 1.0);
+        set("op1.envMode", 1.0);
+        set(target, base);
+        if let Some(effective) = effective
+            && let Some(parameter) = parameters.iter_mut().find(|p| p.id == target)
+        {
+            parameter.modulation = Some(crate::detail::detail_view::ParamModulation {
+                effective,
+                delta: effective - base,
+                normalized_delta: parameter.shape().to_normalized(effective) - parameter.shape().to_normalized(base),
+                clamped: 0,
+            });
+        }
+        let context = egui::Context::default();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(canvas.size[0] + 12., canvas.size[1] + 12.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(canvas.size[0], canvas.size[1])),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &crate::detail::detail_view::DeviceAt::at(0),
+                    &mut Vec::new(),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        let mut paths = Vec::new();
+        let mut handles = Vec::new();
+        let mut texts = Vec::new();
+        fn collect(
+            shape: &egui::Shape,
+            graph: Rect,
+            paths: &mut Vec<Vec<Pos2>>,
+            handles: &mut Vec<Pos2>,
+            texts: &mut Vec<String>,
+        ) {
+            match shape {
+                egui::Shape::Path(path)
+                    if path.points.len() == 27 && path.points.iter().all(|p| graph.contains(*p)) =>
+                {
+                    paths.push(path.points.clone());
+                }
+                egui::Shape::Circle(circle) if graph.contains(circle.center) => handles.push(circle.center),
+                egui::Shape::Text(text) => texts.push(text.galley.job.text.clone()),
+                egui::Shape::Vec(many) => many.iter().for_each(|shape| collect(shape, graph, paths, handles, texts)),
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, graph, &mut paths, &mut handles, &mut texts);
+        }
+        assert_eq!(paths.len(), 1, "the visible envelope graph draws one path: {paths:?}");
+        assert!(!handles.is_empty(), "the visible envelope graph draws its handle points");
+        (paths, handles, texts)
+    };
+    for (page, target, name) in [
+        (0.0, "op1.env.release", "operator envelope"),
+        (2.0, "filterEnv.release", "filter envelope"),
+        (4.0, "pitchEnv.release", "pitch envelope"),
+    ] {
+        let (base_paths, base_handles, base_texts) = render(page, target, 0.05, None);
+        let (live_paths, live_handles, live_texts) = render(page, target, 0.05, Some(10.0));
+        let (static_paths, static_handles, _) = render(page, target, 10.0, None);
+        assert_ne!(base_paths, live_paths, "{name} path follows the live effective value");
+        assert_ne!(base_handles, live_handles, "{name} handle points follow the live effective value");
+        assert_eq!(live_paths, static_paths, "{name} draws the live value as its base value would");
+        assert_eq!(live_handles, static_handles, "{name} places handles as the live base would");
+        assert_eq!(base_texts, live_texts, "{name} base readouts stay anchored");
+    }
+}
+
+/// Dragging a modulated handle moves its stored base by the pointer's travel from the base
+/// position, rather than snapping the base to the handle's live effective position.
+#[test]
+fn dragging_a_modulated_handle_edits_from_the_base_value() {
+    let mut canvas = one_control([400.0, 100.0], false, handle_widget(), UiGesture::Position, UiBinding::new("level"));
+    let control = &mut Arc::make_mut(&mut canvas).controls[0];
+    control.bounds = [0.0, 0.0, 200.0, 100.0];
+    let mut level = parameter("level", false);
+    level.value = 0.25;
+    level.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 0.75,
+        delta: 0.5,
+        normalized_delta: 0.5,
+        clamped: 0,
+    });
+    // The live handle sits at 0.75 (x 150); moving the pointer +25 px adds +0.125 to its base.
+    let (grab, to) = (Pos2::new(150.0, 50.0), Pos2::new(175.0, 50.0));
+    let events = vec![
+        vec![egui::Event::PointerMoved(grab)],
+        press(grab, true),
+        vec![egui::Event::PointerMoved(to)],
+        press(to, false),
+    ];
+    let actions = frames(&canvas, Vec2::new(400.0, 100.0), &[level], events);
+    let value = last_value(&actions).expect("the handle was dragged");
+    assert!((value - 0.375).abs() < 0.01, "base moves by pointer travel from 0.25, got {value}");
+}
+
+/// Graph handles (the FM Synth envelope and pitch-envelope points, and other panels' drawn
+/// handles) are not LFO mapping targets; numeric dials remain mapping targets.
+#[test]
+fn graph_handles_are_not_mappable_but_dials_are() {
+    use suhina_device_sdk::ui::Widget;
+    let panel = suhina_device_registry::panel("fm-synth").expect("fm synth panel");
+    let mut handles = 0usize;
+    for canvas in [panel.ui.as_ref(), panel.expanded.as_ref()].into_iter().flatten() {
+        for control in &canvas.controls {
+            if matches!(control.widget, Some(Widget::Handle { .. })) {
+                handles += 1;
+                assert!(
+                    !crate::detail::lfo_modulation::canvas_control_mappable(control),
+                    "{:?} is a graph handle and must not be mappable",
+                    control.id
+                );
+            }
+        }
+    }
+    assert!(handles > 0, "the FM Synth panel has envelope graph handles");
+    let lfo = suhina_device_registry::panel("lfo").expect("lfo panel");
+    let dial = lfo.ui.as_ref().unwrap().controls.iter().find(|c| c.id == "depth").expect("depth dial");
+    assert!(crate::detail::lfo_modulation::canvas_control_mappable(dial), "a numeric dial stays mappable");
+}
+
+/// A plain click on a mapped bordered number opens the mapping menu and still enters the
+/// DragValue's click-to-type editing, so a number typed over it sets the base.
+#[test]
+fn a_mapped_bordered_number_click_enters_typing_mode() {
+    let canvas = Arc::new(DeviceUi {
+        size: [140.0, 60.0],
+        controls: vec![CustomControl {
+            id: "rate".into(),
+            name: "Rate".into(),
+            tooltip: String::new(),
+            bounds: [10.0, 10.0, 120.0, 24.0],
+            widget: Some(Widget::Number {
+                decimals: 2,
+                format: suhina_device_sdk::ui::TextFormat::Frequency,
+                color: [255; 4],
+                center: false,
+                bordered: true,
+                prefix: String::new(),
+                suffix: String::new(),
+            }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("rate")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let spec = suhina_device_sdk::Parameter::new("rate", "Rate", (1.0, 20.0), 1.0);
+    let mut parameters = [GraphParameter::new(&spec, 1.0)];
+    parameters[0].modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 5.0,
+        delta: 4.0,
+        normalized_delta: 0.2,
+        clamped: 0,
+    });
+    let modulated = [crate::detail::detail_view::ModulatedParamBox {
+        param: "rate".into(),
+        monitor_index: None,
+        source: crate::detail::detail_view::DeviceAt::at(0),
+        source_name: "LFO".into(),
+        slot: 1,
+        bipolar: true,
+        min_bound: 1.0,
+        max_bound: 20.0,
+        effective: Some(5.0),
+        clamped: 0,
+    }];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: false,
+    };
+    let at = crate::detail::detail_view::DeviceAt::at(1);
+    let ctx = egui::Context::default();
+    let mut actions = Vec::new();
+    let mut frame = |events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 80.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(140.0, 60.0)),
+                    &canvas,
+                    &state,
+                    &parameters,
+                    TrackId(1),
+                    &at,
+                    &mut actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let center = Pos2::new(70.0, 22.0);
+    frame(vec![egui::Event::PointerMoved(center)]);
+    frame(vec![
+        egui::Event::PointerMoved(center),
+        egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
+    frame(vec![egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+    frame(Vec::new());
+    let focused = ctx.memory(|m| m.focused()).expect("the mapped DragValue keeps focus to type");
+    assert!(
+        egui::text_edit::TextEditState::load(&ctx, focused).is_some(),
+        "clicking the mapped number opens its editable text field"
+    );
+    frame(vec![egui::Event::Text("2.5".into())]);
+    let typed = actions
+        .iter()
+        .filter(|a| a.id == "device.setParam" && a.params["param"] == "rate")
+        .filter_map(|a| a.params["value"].as_f64())
+        .next_back();
+    assert_eq!(typed, Some(2.5), "typing sets the base: {actions:?}");
+}
+
+/// A plain click on a mapped custom control opens its mapping menu without keeping egui focus,
+/// editor keyboard ownership or kit value-key ownership, so ArrowUp cannot edit behind the menu.
+#[test]
+fn a_mapped_custom_control_plain_click_releases_focus_and_value_keys() {
+    let canvas = Arc::new(DeviceUi {
+        size: [80.0, 80.0],
+        controls: vec![CustomControl {
+            id: "gain".into(),
+            name: "Gain".into(),
+            tooltip: String::new(),
+            bounds: [10.0, 10.0, 40.0, 40.0],
+            widget: Some(Widget::Knob { label: "Gain".into() }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("gain")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let mut parameter = parameter("gain", false);
+    parameter.value = 0.3;
+    parameter.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 0.8,
+        delta: 0.5,
+        normalized_delta: 0.5,
+        clamped: 0,
+    });
+    let parameters = [parameter];
+    let modulated = [crate::detail::detail_view::ModulatedParamBox {
+        param: "gain".into(),
+        monitor_index: None,
+        source: crate::detail::detail_view::DeviceAt::at(0),
+        source_name: "LFO".into(),
+        slot: 1,
+        bipolar: true,
+        min_bound: 0.0,
+        max_bound: 1.0,
+        effective: Some(0.8),
+        clamped: 0,
+    }];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: true,
+    };
+    let target = crate::detail::detail_view::DeviceAt::at(1);
+    let ctx = egui::Context::default();
+    crate::detail::detail_view::open_expanded(&ctx, TrackId(1), target.clone());
+    let mut actions = Vec::new();
+    let frame = |events: Vec<egui::Event>, actions: &mut Vec<Action>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(96.0, 96.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                collect_editor_keyboard(ui.ctx(), true);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, 80.0)),
+                    &canvas,
+                    &state,
+                    &parameters,
+                    TrackId(1),
+                    &target,
+                    actions,
+                );
+                collect_editor_keyboard(ui.ctx(), false);
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let center = Pos2::new(30.0, 30.0);
+    frame(vec![egui::Event::PointerMoved(center)], &mut actions);
+    frame(
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+        &mut actions,
+    );
+    frame(
+        vec![egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+        &mut actions,
+    );
+    frame(Vec::new(), &mut actions);
+    assert!(egui::Popup::is_any_open(&ctx), "the plain click opens the mapping menu");
+    assert!(ctx.memory(|m| m.focused()).is_none(), "the mapped click gives up egui focus");
+    assert!(!owns_keyboard(&ctx), "the expanded editor does not keep the keyboard after a mapped click");
+    assert!(!crate::kit::widgets::value_active(&ctx), "the mapped click releases value-key ownership");
+    actions.clear();
+    frame(
+        vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        &mut actions,
+    );
+    assert!(actions.iter().all(|a| a.id != "device.setParam"), "ArrowUp must not edit behind the menu: {actions:?}");
+}
+
+/// A mapped cycling-envelope drag starts from the stored base anchor and moves by pointer travel
+/// rather than snapping the base to the live effective point that was pressed.
+#[test]
+fn dragging_a_modulated_cycling_scope_edits_from_the_base_anchor() {
+    let mut tilt = GraphParameter::new(&suhina_device_sdk::Parameter::new("tilt", "Tilt", (0., 1.), 0.5), 0.5);
+    let mut hold = GraphParameter::new(&suhina_device_sdk::Parameter::new("hold", "Hold", (0., 1.), 0.2), 0.2);
+    tilt.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 0.9,
+        delta: 0.4,
+        normalized_delta: 0.4,
+        clamped: 0,
+    });
+    hold.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 0.7,
+        delta: 0.5,
+        normalized_delta: 0.5,
+        clamped: 0,
+    });
+    let bounds = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(140.0, 58.0));
+    let (press, pointer) = (Pos2::new(100.0, 30.0), Pos2::new(120.0, 40.0));
+    let (t, h) = cycling_values_anchored(&tilt, &hold, bounds, pointer, press, (0.5, 0.2));
+    let expected_tilt = 0.5 + 20.0 / 140.0;
+    let expected_hold = 0.2 - 10.0 / 58.0;
+    assert!((t - expected_tilt).abs() < 1e-6, "tilt anchored to base: {t} vs {expected_tilt}");
+    assert!((h - expected_hold).abs() < 1e-6, "hold anchored to base: {h} vs {expected_hold}");
+
+    let canvas = Arc::new(DeviceUi {
+        size: [160.0, 80.0],
+        controls: vec![CustomControl {
+            id: "cycling".into(),
+            name: "Cycling Envelope shape".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 160.0, 80.0],
+            widget: Some(Widget::CyclingScope { tilt: "tilt".into(), hold: "hold".into() }),
+            visible_when: None,
+            gesture: UiGesture::Position,
+            x: None,
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let parameters = [tilt, hold];
+    let actions = pointer_gesture(&canvas, &parameters, Pos2::new(80.0, 40.0), Some(Pos2::new(100.0, 50.0)));
+    let edited = |id: &str| {
+        actions
+            .iter()
+            .filter(|a| a.id == "device.setParam" && a.params["param"] == id)
+            .filter_map(|a| a.params["value"].as_f64())
+            .next_back()
+    };
+    let tilt_base = edited("tilt").expect("tilt edit");
+    let hold_base = edited("hold").expect("hold edit");
+    assert!((tilt_base - (0.5 + 20.0 / 160.0)).abs() < 1e-6, "tilt base anchor: {tilt_base}");
+    assert!((hold_base - (0.2 - 10.0 / 80.0)).abs() < 1e-6, "hold base anchor: {hold_base}");
+}
 /// A Sampler waveform marker whose parameter a macro maps: the drag sends nothing, the marker
 /// has no own edit, and its right-click offers Unmap from the macro.
 #[test]
@@ -4178,14 +5701,14 @@ fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
     harness.run_steps(2);
     // Start is at 0.5 in the 200 px control: the waveform field is inset 6 px each side, so its
     // marker sits at x = 6 + 0.5 * 188, near the top of the field.
-    let centre = Pos2::new(100., 10.);
-    harness.hover_at(centre);
+    let center = Pos2::new(100., 10.);
+    harness.hover_at(center);
     harness.run();
-    harness.drag_at(centre);
+    harness.drag_at(center);
     harness.run();
-    harness.hover_at(centre + Vec2::new(18., 0.));
+    harness.hover_at(center + Vec2::new(18., 0.));
     harness.run();
-    harness.drop_at(centre + Vec2::new(18., 0.));
+    harness.drop_at(center + Vec2::new(18., 0.));
     harness.run();
     assert!(
         !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "start"),
@@ -4193,11 +5716,11 @@ fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
         harness.state()
     );
     harness.state_mut().clear();
-    harness.hover_at(centre);
+    harness.hover_at(center);
     harness.run();
     for pressed in [true, false] {
         harness.event(egui::Event::PointerButton {
-            pos: centre,
+            pos: center,
             button: egui::PointerButton::Secondary,
             pressed,
             modifiers: egui::Modifiers::default(),
@@ -4210,4 +5733,262 @@ fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
     let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
     assert_eq!(unmap.len(), 1, "{:?}", harness.state());
     assert_eq!(unmap[0].params["param"], "start");
+}
+
+/// A widget-less authored knob (as Multiband's panel draws) still gets the host's modulation arc.
+#[test]
+fn a_widgetless_drawn_knob_gets_a_modulation_arc() {
+    let control = CustomControl {
+        id: "lowGain".into(),
+        name: "Low gain".into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 48.0, 70.0],
+        widget: None,
+        visible_when: None,
+        gesture: UiGesture::Drag,
+        x: None,
+        y: Some(UiBinding::new("lowGain")),
+        drawing: vec![Draw::Circle { center: [24.0.into(), 26.0.into()], radius: 13.0.into(), color: [3, 1, 4, 255] }],
+    };
+    let parameters =
+        [GraphParameter::new(&suhina_device_sdk::Parameter::new("lowGain", "Low gain", (0.0, 1.0), 0.5), 0.5)];
+    let values = Values::new(&parameters);
+    let arc =
+        modulation_arc(&control, &control.drawing, Rect::from_min_size(Pos2::ZERO, Vec2::new(48.0, 70.0)), &values)
+            .expect("a drawn knob gets an arc");
+    assert!((arc.center.x - 24.0).abs() < 1e-6 && (arc.center.y - 26.0).abs() < 1e-6, "{arc:?}");
+}
+
+/// A short mapped bordered number field shows its live readout outside the base value text.
+#[test]
+fn a_short_mapped_number_shows_the_live_readout_without_covering_the_base_value() {
+    let canvas = Arc::new(DeviceUi {
+        size: [160.0, 80.0],
+        controls: vec![CustomControl {
+            id: "rate".into(),
+            name: "Rate".into(),
+            tooltip: String::new(),
+            bounds: [10.0, 20.0, 120.0, 20.0],
+            widget: Some(Widget::Number {
+                decimals: 2,
+                format: suhina_device_sdk::ui::TextFormat::Frequency,
+                color: [255; 4],
+                center: true,
+                bordered: true,
+                prefix: String::new(),
+                suffix: String::new(),
+            }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("rate")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let mut rate = parameter("rate", false);
+    rate.name = "Rate".into();
+    rate.value = 1.0;
+    rate.unit = "Hz".into();
+    rate.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 2.5,
+        delta: 1.5,
+        normalized_delta: 0.3,
+        clamped: 0,
+    });
+    let parameters = [rate];
+    let modulated = [crate::detail::detail_view::ModulatedParamBox {
+        param: "rate".into(),
+        monitor_index: None,
+        source: crate::detail::detail_view::DeviceAt::at(0),
+        source_name: "LFO".into(),
+        slot: 1,
+        bipolar: true,
+        min_bound: 0.0,
+        max_bound: 20.0,
+        effective: Some(2.5),
+        clamped: 0,
+    }];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Sampler".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("sampler"),
+        expanded: false,
+    };
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let context = egui::Context::default();
+    let mut output = context.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 80.0))),
+            ..Default::default()
+        },
+        |ui| {
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 80.0)),
+                &canvas,
+                &state,
+                &parameters,
+                TrackId(1),
+                &at,
+                &mut Vec::new(),
+            );
+        },
+    );
+    output.textures_delta.clear();
+    let mut texts = Vec::new();
+    fn collect(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                texts.push((text.galley.job.text.clone(), egui::Rect::from_min_size(text.pos, text.galley.size())))
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, texts)),
+            _ => {}
+        }
+    }
+    for shape in &output.shapes {
+        collect(&shape.shape, &mut texts);
+    }
+    let live = texts.iter().find(|(text, _)| text.starts_with("live ")).expect("live readout");
+    assert!(live.0.contains("2.5"), "{live:?}");
+    let base = texts
+        .iter()
+        .find(|(text, rect)| {
+            !text.starts_with("live ")
+                && rect.intersects(Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(120.0, 20.0)))
+        })
+        .map(|(_, rect)| *rect)
+        .expect("base value text rect");
+    assert!(!live.1.intersects(base), "live {:?} overlaps base {base:?}", live.1);
+}
+
+/// Both axes of a mapped X/Y control show distinct live readouts stacked apart.
+#[test]
+fn both_axes_of_a_mapped_xy_control_show_distinct_live_readouts() {
+    let canvas = Arc::new(DeviceUi {
+        size: [140.0, 80.0],
+        controls: vec![CustomControl {
+            id: "xy".into(),
+            name: "XY".into(),
+            tooltip: String::new(),
+            bounds: [10.0, 10.0, 120.0, 60.0],
+            widget: None,
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: Some(UiBinding::new("a")),
+            y: Some(UiBinding::new("b")),
+            drawing: vec![Draw::Circle {
+                center: [60.0.into(), 30.0.into()],
+                radius: 14.0.into(),
+                color: [3, 1, 4, 255],
+            }],
+        }],
+        ..Default::default()
+    });
+    let mut a = parameter("a", false);
+    a.name = "Cutoff".into();
+    a.value = 0.5;
+    a.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 0.25,
+        delta: -0.25,
+        normalized_delta: -0.25,
+        clamped: 0,
+    });
+    let mut b = parameter("b", false);
+    b.name = "Resonance".into();
+    b.value = 0.5;
+    b.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 0.75,
+        delta: 0.25,
+        normalized_delta: 0.25,
+        clamped: 0,
+    });
+    let parameters = [a, b];
+    let modulated = [
+        crate::detail::detail_view::ModulatedParamBox {
+            param: "a".into(),
+            monitor_index: None,
+            source: crate::detail::detail_view::DeviceAt::at(0),
+            source_name: "LFO".into(),
+            slot: 1,
+            bipolar: true,
+            min_bound: 0.0,
+            max_bound: 1.0,
+            effective: Some(0.25),
+            clamped: 0,
+        },
+        crate::detail::detail_view::ModulatedParamBox {
+            param: "b".into(),
+            monitor_index: None,
+            source: crate::detail::detail_view::DeviceAt::at(0),
+            source_name: "LFO".into(),
+            slot: 2,
+            bipolar: true,
+            min_bound: 0.0,
+            max_bound: 1.0,
+            effective: Some(0.75),
+            clamped: 0,
+        },
+    ];
+    let state = crate::detail::device_widgets::PanelState {
+        device: suhina_engine::model::DeviceId::NONE,
+        name: "Utility".into(),
+        enabled: true,
+        file: "",
+        lists: None,
+        mapping: None,
+        modulated: &modulated,
+        lfo_slots: &[],
+        builtin: Some("utility"),
+        expanded: false,
+    };
+    let at = crate::detail::detail_view::DeviceAt(vec![0, 0, 0]);
+    let context = egui::Context::default();
+    let mut output = context.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(140.0, 80.0))),
+            ..Default::default()
+        },
+        |ui| {
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(140.0, 80.0)),
+                &canvas,
+                &state,
+                &parameters,
+                TrackId(1),
+                &at,
+                &mut Vec::new(),
+            );
+        },
+    );
+    output.textures_delta.clear();
+    let mut texts = Vec::new();
+    fn collect(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                texts.push((text.galley.job.text.clone(), egui::Rect::from_min_size(text.pos, text.galley.size())))
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, texts)),
+            _ => {}
+        }
+    }
+    for shape in &output.shapes {
+        collect(&shape.shape, &mut texts);
+    }
+    let live: Vec<_> = texts.iter().filter(|(text, _)| text.starts_with("live ")).collect();
+    assert_eq!(live.len(), 2, "both axes show their live readout: {texts:?}");
+    assert!(live.iter().any(|(text, _)| text.contains("0.25")), "{live:?}");
+    assert!(live.iter().any(|(text, _)| text.contains("0.75")), "{live:?}");
+    assert!(!live[0].1.intersects(live[1].1), "the two readouts do not paint over each other: {live:?}");
 }

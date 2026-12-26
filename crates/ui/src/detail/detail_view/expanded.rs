@@ -138,6 +138,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
         !device.map_candidates.is_empty() && crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at);
     let state = crate::detail::device_widgets::PanelState {
         name: device.name.clone(),
+        device: device.id,
         enabled: device.enabled,
         file: device.file.as_deref().unwrap_or(""),
         lists: None,
@@ -146,6 +147,10 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
             mapped: &device.mapped_dials,
             compact: false,
         }),
+        modulated: &device.modulated_params,
+        lfo_slots: &device.lfo_slots,
+        builtin: device.is_builtin.then_some(device.theme_id.as_str()),
+        expanded: true,
     };
     let size = Vec2::new(canvas.size[0], canvas.size[1]);
     // A strip across the bottom of the main area: the canvas scaled to its width (half to two and
@@ -248,10 +253,11 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 }
                 // Escape closes a menu open in the strip or anywhere else (a band's menu in another
                 // EQ of the chain, closed by this Escape before the strip is drawn), or cancels
-                // what is typed into one of its values, before it closes the strip.
-                let escape = (!ui.ctx().egui_wants_keyboard_input()
-                    || crate::detail::device_canvas::owns_keyboard(ui.ctx()))
-                    && !ui.ctx().text_edit_focused()
+                // what is typed into one of its values, before it closes the strip. A focused
+                // button or canvas control does not keep Escape from closing the panel; a modal
+                // dialog over the panel keeps it instead.
+                let escape = crate::detail::detail_view::configured(ui.ctx()).is_none()
+                    && !widgets::text_edit_owns_keyboard(ui.ctx())
                     && !popup_open(ui.ctx())
                     && !widgets::value_active(ui.ctx())
                     && ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -289,6 +295,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                         );
                     });
                     crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
+                    widgets::note_text_edit_focus(ui.ctx());
                     return;
                 }
                 // The canvas stretched to the strip on each axis.
@@ -303,6 +310,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                     actions,
                 );
                 crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
+                widgets::note_text_edit_focus(ui.ctx());
             });
     // A press on the panel, where nothing drawn over it (a menu) took it.
     let layer = shown.response.layer_id;
@@ -370,7 +378,12 @@ pub(super) fn graph_controls(
             for (parameter, cell) in
                 graph.parameters.iter().filter(|p| !hidden.contains(&p.id) && !p.is_readout()).zip(&cells)
             {
-                parameter_cell(ui, painter, cell.translate(origin), parameter, track, at, actions);
+                let rect = cell.translate(origin);
+                let mappable = crate::detail::lfo_modulation::generated_control_mappable(parameter.control);
+                let armed =
+                    crate::detail::lfo_modulation::target_mode(ui.ctx(), track, at, state.builtin, parameter, mappable);
+                let modulated = state.modulated.iter().find(|m| m.param == parameter.id);
+                parameter_cell(ui, painter, rect, parameter, track, at, actions, modulated, armed.as_ref());
             }
         });
     });

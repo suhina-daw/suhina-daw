@@ -85,6 +85,21 @@ fn a_slot_not_in_use_shapes_no_curve() {
 }
 
 #[test]
+fn live_bands_use_the_effective_modulated_values_for_the_display() {
+    let mut parameters = panel_parameters();
+    set(&mut parameters, "a3Gain", 0.0);
+    let gain = parameters.iter_mut().find(|p| p.id == "a3Gain").unwrap();
+    gain.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 9.0,
+        delta: 9.0,
+        normalized_delta: 0.4,
+        clamped: 0,
+    });
+    assert_eq!(bands(&parameters)[2].gain, 0.0, "editing stays on the stored base");
+    assert_eq!(live_bands(&parameters)[2].gain, 9.0, "the display draws the live gain");
+}
+
+#[test]
 fn the_bands_read_their_slots() {
     let parameters = panel_parameters();
     let bands = bands(&parameters);
@@ -501,6 +516,15 @@ fn a_shift_click_selects_the_bands_between_two_frequencies() {
     assert_eq!(range_between(&bands, 0, 4), 0b10101, "bands 1, 3 and 5 (100 – 900 Hz); 4 is not in use");
     assert_eq!(range_between(&bands, 4, 0), 0b10101, "either way round");
     assert_eq!(range_between(&bands, 2, 2), 0b00100, "one band alone");
+    // With band 5 modulated below band 1, range selection follows the visible live ordering.
+    let band5 = parameters.iter_mut().find(|p| p.id == "a5Frequency").unwrap();
+    band5.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: 50.0,
+        delta: -850.0,
+        normalized_delta: -0.5,
+        clamped: 0,
+    });
+    assert_eq!(range_between(&live_bands(&parameters), 0, 4), 0b10001, "live bands 1 and 5 (50 – 100 Hz)");
 }
 
 /// A cut's name carries its slope, a cut's Gain field is its Slope, typed in dB/octave onto the

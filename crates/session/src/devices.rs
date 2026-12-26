@@ -2556,8 +2556,11 @@ pub(crate) fn set_param_free(
         value = Some(initial_sampler_tempo(session, params, true)?.unwrap_or(0.));
     }
     let track = track_or_main_id(&session.project, params)?;
+    let path = {
+        let channel = device_channel_read(session, params)?;
+        device_path(&channel.devices, params, "device")?
+    };
     let channel = device_channel(session, params)?;
-    let path = device_path(&channel.devices, params, "device")?;
     if device_at(&channel.devices, &path).is_some_and(|d| is_plugin(&d.kind)) {
         let Some(value) = value else {
             return Err("a plug-in's normalized position is not known; send value from device.pluginParams".into());
@@ -3410,10 +3413,15 @@ fn set_plugin_param(
 /// hand"), as a change in the parameter list does (#1205): that is an undo step, and the engine
 /// follows at once. A value the lane itself sent, which some plug-ins report back, does not.
 pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
-    let edits = session.plugins.take_param_edits();
-    if edits.is_empty() {
+    let deferred_old = std::mem::take(&mut session.deferred_plugin_edits);
+    let fresh = session.plugins.take_param_edits();
+    if deferred_old.is_empty() && fresh.is_empty() {
+        remember_modulation_sent(session, &[], &[]);
         return false;
     }
+    let mut pending: Vec<(u64, u32, f64, bool)> = Vec::with_capacity(deferred_old.len() + fresh.len());
+    pending.extend(deferred_old.into_iter().map(|(key, id, value)| (key, id, value, true)));
+    pending.extend(fresh.into_iter().map(|(key, id, value)| (key, id, value, false)));
     let at = session.player().map(|p| {
         let monitor = p.monitor();
         (monitor.running(), monitor.beat())
@@ -3421,7 +3429,57 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     // How each parameter plays its lane: a switch or a list of choices holds each value, and so
     // do the echoes of it; a knob listed with steps echoes the step the plug-in rounded to.
     let stepped: Vec<(u64, u32, Echo)> =
-        edits.iter().filter_map(|(key, id, _)| Some((*key, *id, session.plugins.echo(*key, *id)?))).collect();
+        pending.iter().filter_map(|(key, id, _, _)| Some((*key, *id, session.plugins.echo(*key, *id)?))).collect();
+    // The same host feedback loop can echo an LFO's effective value. Ignore reports that match
+    // the monitor's live effective value for a mapped parameter, so a mapped knob's base value is
+    // not overwritten by the modulation the engine itself sent while the user drags it. A report
+    // read while the audio thread rewrites the table is kept for a later frame instead of being
+    // misclassified as a manual edit.
+    let devices = suhina_engine::plugin_devices(session.project());
+    remember_modulation_sent(session, &pending, &devices);
+    let (edits, deferred, manual) = {
+        let project = session.project();
+        let monitor = session.player().map(|p| p.meter_monitor());
+        let remembered = &session.modulation_sent;
+        let mut ready = Vec::with_capacity(pending.len());
+        let mut deferred: Vec<(u64, u32, f64)> = Vec::new();
+        let mut manual: Vec<(u64, u32)> = Vec::new();
+        for (key, id, value, _was_deferred) in pending {
+            let status = plugin_modulation_echo(
+                project,
+                &devices,
+                monitor,
+                remembered,
+                (key, id, value),
+                echo_of(&stepped, key, id),
+            );
+            match status {
+                Some(true) => {}
+                Some(false) => {
+                    ready.push((key, id, value));
+                    manual.push((key, id));
+                }
+                None => {
+                    if let Some(existing) = deferred.iter_mut().find(|(k, i, _)| *k == key && *i == id) {
+                        existing.2 = value;
+                    } else {
+                        if deferred.len() >= MAX_DEFERRED_PLUGIN_EDITS {
+                            deferred.remove(0);
+                        }
+                        deferred.push((key, id, value));
+                    }
+                }
+            }
+        }
+        (ready, deferred, manual)
+    };
+    if !manual.is_empty() {
+        session.modulation_sent.retain(|entry| !manual.iter().any(|&(key, id)| entry.key == key && entry.id == id));
+    }
+    session.deferred_plugin_edits = deferred;
+    if edits.is_empty() {
+        return false;
+    }
     let before = turns_lanes_off(&session.project, &edits, at, &stepped).then(|| session.project.clone());
     // The parameters moved by hand, for the window to show in their tracks' lanes.
     for touched in touched_by_hand(&session.project, &edits, at, &stepped) {
@@ -3435,18 +3493,58 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     if changed || off {
         session.history.changes = session.history.changes.wrapping_add(1);
     }
+    // A mapped hosted parameter's base lives in the running slot as well as the project: an
+    // editor move must reach the slot's base even when no lane went off and no graph is rebuilt.
+    let mapped_edits = mapped_plugin_base_edits(&session.project, &edits);
+    let mut mapped_sent = mapped_edits.is_empty();
+    if !mapped_edits.is_empty()
+        && let Some(player) = session.sync.player.as_mut()
+    {
+        mapped_sent = mapped_edits.iter().all(|&edit| player.set_device_param(edit).is_ok());
+    }
     if off {
         if let Some(before) = before {
             session.push_undo(before);
         }
         // The lane is off in the project; the engine stops playing it now, not at the next edit.
         let _ = session.update_player(None);
+    } else if !mapped_sent {
+        // The message did not fit the engine's queue: a new graph from the updated project
+        // carries the same base.
+        let _ = session.update_player(None);
     }
     changed || off
 }
 
+/// Parameter messages carrying the new base of each edited parameter that is LFO-mapped on a
+/// hosted plug-in, so a running `SlotParams` does not keep the old base beside the new project
+/// value. Parameters on built-ins or unmapped plug-in parameters already go through their own
+/// edit paths or graphs; mapping targets are top-level devices on a track.
+fn mapped_plugin_base_edits(project: &Project, edits: &[(u64, u32, f64)]) -> Vec<ParamEdit> {
+    let devices = suhina_engine::plugin_devices(project);
+    let mut messages = Vec::new();
+    for &(key, id, value) in edits {
+        let Some(found) = devices.iter().find(|d| d.key == key) else { continue };
+        let Some(track) = found.track else { continue };
+        let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { continue };
+        let Some(device) = device_at(&channel.devices, &found.path) else { continue };
+        if !project.modulations.iter().any(|m| m.target == device.id && param_id(&m.param) == Some(id)) {
+            continue;
+        }
+        let Ok(param) = usize::try_from(id) else { continue };
+        if let Some(edit) =
+            LiveDevice::of(&channel.devices, &found.path).and_then(|live| live.edit(track, param, value))
+        {
+            messages.push(edit);
+        }
+    }
+    messages
+}
+
 /// Most parameters moved in plug-ins' editors kept for the window between two frames.
 const MAX_TOUCHED: usize = 64;
+/// Most plug-in editor reports held back while the modulation table was being rewritten.
+const MAX_DEFERRED_PLUGIN_EDITS: usize = 256;
 
 /// Whether a parameter change a plug-in reports is the user's when its lane's recent values
 /// include it: the AUv3 host reports only the unit's editor moves, having already dropped the
@@ -3545,6 +3643,345 @@ fn plugin_device<'a>(project: &'a Project, devices: &[suhina_engine::PluginDevic
     let found = devices.iter().find(|d| d.key == key)?;
     let channel = project.channels.iter().find(|c| c.id == found.channel)?;
     suhina_model::device_at(&channel.devices, &found.path)
+}
+
+/// Recent effective values remembered for one hosted plug-in parameter after its mapping is
+/// removed, so a report already in flight from the host is not mistaken for a manual edit.
+#[derive(Debug, Clone)]
+pub(crate) struct SentModulation {
+    pub(crate) key: u64,
+    pub(crate) id: u32,
+    pub(crate) track: suhina_model::TrackId,
+    pub(crate) device: suhina_model::DeviceId,
+    pub(crate) values: Vec<f64>,
+    pub(crate) idle: u32,
+}
+
+/// How many recent effective values each parameter remembers, and how many syncs after its live
+/// feedback stops a removed mapping's history stays available for a late host report. Keeping the
+/// grace short avoids treating an editor drag to an old effective value as an echo indefinitely.
+const SENT_MODULATION_VALUES: usize = 16;
+const SENT_MODULATION_IDLE: u32 = 2;
+
+fn plugin_device_by_id<'a>(
+    project: &'a Project,
+    devices: &'a [suhina_engine::PluginDevice],
+    target: suhina_model::DeviceId,
+) -> Option<(&'a suhina_engine::PluginDevice, &'a Device)> {
+    devices.iter().find_map(|found| {
+        let channel = project.channels.iter().find(|c| c.id == found.channel)?;
+        let device = suhina_model::device_at(&channel.devices, &found.path)?;
+        (device.id == target).then_some((found, device))
+    })
+}
+
+fn mapping_targets(project: &Project, device: suhina_model::DeviceId, id: u32) -> bool {
+    project.modulations.iter().any(|m| m.target == device && suhina_engine::param_id(&m.param) == Some(id))
+}
+
+fn merge_sent_values(entry: &mut SentModulation, values: impl IntoIterator<Item = f64>) {
+    let old = std::mem::take(&mut entry.values);
+    let mut merged: Vec<f64> = Vec::with_capacity(SENT_MODULATION_VALUES);
+    for value in values.into_iter().chain(old) {
+        if !value.is_finite() {
+            continue;
+        }
+        if merged.iter().any(|known| (known - value).abs() <= 1e-9f64.max(value.abs() * 1e-7).max(known.abs() * 1e-7)) {
+            continue;
+        }
+        if merged.len() >= SENT_MODULATION_VALUES {
+            break;
+        }
+        merged.push(value);
+    }
+    entry.values = merged;
+}
+
+fn remember_sent_entry(
+    entries: &mut Vec<SentModulation>,
+    key: u64,
+    id: u32,
+    track: suhina_model::TrackId,
+    device: suhina_model::DeviceId,
+    values: impl IntoIterator<Item = f64>,
+) {
+    let index = if let Some(index) = entries.iter().position(|entry| entry.key == key && entry.id == id) {
+        index
+    } else {
+        entries.push(SentModulation { key, id, track, device, values: Vec::new(), idle: 0 });
+        entries.len() - 1
+    };
+    let Some(entry) = entries.get_mut(index) else { return };
+    entry.track = track;
+    entry.device = device;
+    entry.idle = 0;
+    merge_sent_values(entry, values);
+}
+
+/// Keeps the latest effective values sent to active mapped hosted-plug-in parameters, refreshes
+/// any removed mapping's history while the old graph still publishes it, and lets that history
+/// linger for a brief grace so late host echoes stay recognizable without suppressing manual
+/// edits indefinitely.
+pub(crate) fn remember_modulation_sent(
+    session: &mut Session,
+    pending: &[(u64, u32, f64, bool)],
+    devices: &[suhina_engine::PluginDevice],
+) {
+    if session.project.modulations.is_empty() && session.modulation_sent.is_empty() {
+        return;
+    }
+    let Session { project, sync, modulation_sent, .. } = session;
+    let monitor = sync.player.as_ref().map(|p| p.meter_monitor());
+    for entry in modulation_sent.iter_mut() {
+        let active = mapping_targets(project, entry.device, entry.id);
+        let mut published = false;
+        if let Some(monitor) = monitor
+            && let Ok(param) = usize::try_from(entry.id)
+        {
+            match monitor.modulation_recent_state(entry.track, entry.device, param) {
+                suhina_engine::ModulationRecent::Values { values, count } => {
+                    merge_sent_values(entry, values[..count].iter().map(|&value| f64::from(value)));
+                    published = true;
+                }
+                suhina_engine::ModulationRecent::Busy => {}
+                suhina_engine::ModulationRecent::Absent => {}
+            }
+        }
+        if published || active {
+            entry.idle = 0;
+        } else {
+            entry.idle = entry.idle.saturating_add(1);
+        }
+    }
+    if !pending.is_empty() {
+        let mut seen: Vec<(u64, u32)> = Vec::new();
+        for &(key, id, _, _) in pending {
+            if !seen.contains(&(key, id)) {
+                seen.push((key, id));
+            }
+        }
+        for (key, id) in seen {
+            let Some(found) = devices.iter().find(|d| d.key == key) else { continue };
+            let Some(track) = found.track else { continue };
+            let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { continue };
+            let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { continue };
+            let mapped = mapping_targets(project, device.id, id);
+            let known = modulation_sent.iter().any(|entry| entry.key == key && entry.id == id);
+            if !mapped && !known {
+                continue;
+            }
+            let Some(monitor) = monitor else { continue };
+            let Ok(param) = usize::try_from(id) else { continue };
+            match monitor.modulation_recent_state(track, device.id, param) {
+                suhina_engine::ModulationRecent::Values { values, count } => remember_sent_entry(
+                    modulation_sent,
+                    key,
+                    id,
+                    track,
+                    device.id,
+                    values[..count].iter().map(|&value| f64::from(value)),
+                ),
+                suhina_engine::ModulationRecent::Busy => {
+                    if let Some(entry) = modulation_sent.iter_mut().find(|entry| entry.key == key && entry.id == id) {
+                        entry.idle = 0;
+                    } else if mapped {
+                        remember_sent_entry(modulation_sent, key, id, track, device.id, std::iter::empty());
+                    }
+                }
+                suhina_engine::ModulationRecent::Absent => {}
+            }
+        }
+    }
+    modulation_sent
+        .retain(|entry| mapping_targets(project, entry.device, entry.id) || entry.idle <= SENT_MODULATION_IDLE);
+}
+
+fn snapshot_mapping_echo(
+    entries: &mut Vec<SentModulation>,
+    monitor: Option<&suhina_engine::MeterMonitor>,
+    project: &Project,
+    mapping: &suhina_model::ModulationMapping,
+    track_hint: Option<suhina_model::TrackId>,
+) {
+    let Some(id) = suhina_engine::param_id(&mapping.param) else { return };
+    let devices = suhina_engine::plugin_devices(project);
+    let Some((found, _device)) = plugin_device_by_id(project, &devices, mapping.target) else { return };
+    let Some(track) = found.track.or(track_hint) else { return };
+    let Some(monitor) = monitor else { return };
+    let Ok(param) = usize::try_from(id) else { return };
+    match monitor.modulation_recent_state(track, mapping.target, param) {
+        suhina_engine::ModulationRecent::Values { values, count } => remember_sent_entry(
+            entries,
+            found.key,
+            id,
+            track,
+            mapping.target,
+            values[..count].iter().map(|&value| f64::from(value)),
+        ),
+        suhina_engine::ModulationRecent::Busy => {
+            remember_sent_entry(entries, found.key, id, track, mapping.target, std::iter::empty());
+        }
+        suhina_engine::ModulationRecent::Absent => {}
+    }
+}
+
+/// Snapshots the recent effective values of a mapping's target before the mapping is removed.
+pub(crate) fn remember_mapping_echo(
+    session: &mut Session,
+    track: suhina_model::TrackId,
+    mapping: &suhina_model::ModulationMapping,
+) {
+    let Session { project, sync, modulation_sent, .. } = session;
+    let monitor = sync.player.as_ref().map(|p| p.meter_monitor());
+    snapshot_mapping_echo(modulation_sent, monitor, project, mapping, Some(track));
+}
+
+fn same_mapping_endpoint(a: &suhina_model::ModulationMapping, b: &suhina_model::ModulationMapping) -> bool {
+    a.source == b.source
+        && a.target == b.target
+        && a.slot == b.slot
+        && (a.param == b.param
+            || (suhina_engine::param_id(&a.param).is_some()
+                && suhina_engine::param_id(&a.param) == suhina_engine::param_id(&b.param)))
+}
+
+/// Snapshots the echoes of every mapping `before` had that the session no longer keeps, before
+/// the old graph is replaced; covers unmapping, replacing a mapping in a slot, pruning after an
+/// edit or undo, and undo/redo.
+pub(crate) fn remember_removed_modulations(session: &mut Session, before: &Project) {
+    if before.modulations.is_empty() {
+        return;
+    }
+    let Session { project, sync, modulation_sent, .. } = session;
+    let removed: Vec<suhina_model::ModulationMapping> = before
+        .modulations
+        .iter()
+        .filter(|old| !project.modulations.iter().any(|new| same_mapping_endpoint(old, new)))
+        .cloned()
+        .collect();
+    if removed.is_empty() {
+        return;
+    }
+    let monitor = sync.player.as_ref().map(|p| p.meter_monitor());
+    for mapping in &removed {
+        snapshot_mapping_echo(modulation_sent, monitor, before, mapping, None);
+    }
+}
+
+/// Whether `value` is an effective value the engine sent for a mapped plug-in parameter (now or
+/// recently), reported back by its editor rather than moved by hand.
+fn plugin_modulation_echo(
+    project: &Project,
+    devices: &[suhina_engine::PluginDevice],
+    monitor: Option<&suhina_engine::MeterMonitor>,
+    remembered: &[SentModulation],
+    (key, id, value): (u64, u32, f64),
+    echo: Option<Echo>,
+) -> Option<bool> {
+    let Some(found) = devices.iter().find(|d| d.key == key) else { return Some(false) };
+    let Some(track) = found.track else { return Some(false) };
+    let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return Some(false) };
+    let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return Some(false) };
+    // An AUv3 editor reports only the unit editor's moves, so its reports are manual moves
+    // rather than echoes; do not defer them while the modulation table is being rewritten.
+    if au3_editor_reports_by_hand(device) {
+        return Some(false);
+    }
+    let mapped = mapping_targets(project, device.id, id);
+    let mut effectives: Vec<f64> = Vec::new();
+    if let Some(monitor) = monitor {
+        let Ok(param) = usize::try_from(id) else { return Some(false) };
+        match monitor.modulation_recent_state(track, device.id, param) {
+            suhina_engine::ModulationRecent::Values { values, count } => {
+                effectives.extend(values[..count].iter().map(|&value| f64::from(value)));
+            }
+            suhina_engine::ModulationRecent::Absent => {}
+            suhina_engine::ModulationRecent::Busy => return None,
+        }
+    }
+    // Remembered values cover a report delayed past a graph swap that cleared the feedback table.
+    // While the live table publishes the parameter, matching only its recent values keeps old
+    // remembered values from suppressing a manual edit during a long mapping.
+    if (!mapped || effectives.is_empty())
+        && let Some(entry) =
+            remembered.iter().find(|entry| entry.key == key && entry.id == id && entry.idle <= SENT_MODULATION_IDLE)
+    {
+        effectives.extend(entry.values.iter().copied());
+    }
+    Some(
+        effectives
+            .iter()
+            .any(|&effective| plugin_value_matches_effective(project, devices, key, id, value, effective, echo)),
+    )
+}
+
+/// Whether `value` reported for plug-in parameter `id` of `key` matches the live modulated
+/// `effective` feedback (`monitor` already mapped to the parameter's own unit) within the
+/// parameter's rounding step.
+#[cfg(test)]
+fn plugin_value_is_modulation_echo_any(
+    project: &Project,
+    devices: &[suhina_engine::PluginDevice],
+    key: u64,
+    id: u32,
+    value: f64,
+    effectives: &[f32],
+    echo: Option<Echo>,
+) -> bool {
+    effectives
+        .iter()
+        .any(|&effective| plugin_value_is_modulation_echo(project, devices, key, id, value, Some(effective), echo))
+}
+
+#[cfg(test)]
+fn plugin_value_is_modulation_echo(
+    project: &Project,
+    devices: &[suhina_engine::PluginDevice],
+    key: u64,
+    id: u32,
+    value: f64,
+    effective: Option<f32>,
+    echo: Option<Echo>,
+) -> bool {
+    let Some(found) = devices.iter().find(|d| d.key == key) else { return false };
+    let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return false };
+    let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return false };
+    if au3_editor_reports_by_hand(device) {
+        return false;
+    }
+    if !project.modulations.iter().any(|m| m.target == device.id && param_id(&m.param) == Some(id)) {
+        return false;
+    }
+    let Some(effective) = effective.map(f64::from) else { return false };
+    plugin_value_matches_effective(project, devices, key, id, value, effective, echo)
+}
+
+fn plugin_value_matches_effective(
+    project: &Project,
+    devices: &[suhina_engine::PluginDevice],
+    key: u64,
+    id: u32,
+    value: f64,
+    effective: f64,
+    echo: Option<Echo>,
+) -> bool {
+    let Some(found) = devices.iter().find(|d| d.key == key) else { return false };
+    let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { return false };
+    let Some(device) = suhina_model::device_at(&channel.devices, &found.path) else { return false };
+    if au3_editor_reports_by_hand(device) {
+        return false;
+    }
+    let _ = id;
+    let step = match echo {
+        Some(Echo::Step(step)) if step.is_finite() && step > 0.0 => step,
+        _ => 0.0,
+    };
+    let scale = effective.abs().max(value.abs());
+    let numeric = 1e-6f64.max(scale * f64::from(f32::EPSILON) * 4.0);
+    // A host that rounds a stepped value to its nearest step differs from the effective value
+    // by at most half a step; a larger tolerance can swallow the adjacent manual value.
+    let tolerance = if step > 0.0 { step * 0.5 } else { numeric.max(scale * 1e-4) + 1e-9 };
+    (effective - value).abs() <= tolerance
 }
 
 /// Whether any of `edits` would turn a lane off ([`take_in_param_edits`]).
@@ -3731,8 +4168,11 @@ pub(crate) fn set_automation(session: &mut Session, params: &Value) -> Result<Va
         return Err(format!("a lane holds at most {MAX_POINTS} points").into());
     }
     let track = track_or_main_id(&session.project, params)?;
+    let path = {
+        let channel = device_channel_read(session, params)?;
+        device_path(&channel.devices, params, "device")?
+    };
     let channel = device_channel(session, params)?;
-    let path = device_path(&channel.devices, params, "device")?;
     let [index] = path.as_slice() else {
         return Err("automation of devices inside a device group does not play yet".into());
     };
@@ -3884,7 +4324,7 @@ pub(crate) fn show_all_plugin_params(session: &mut Session, params: &Value) -> R
 /// The parameters of a running plug-in device, as its plug-in lists them.
 pub(crate) fn plugin_params(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let key = plugin_key(session, params)?;
-    let list = session.plugins.params(key)?;
+    let list = session.plugin_params_for(key)?;
     Ok(Value::Array(
         list.iter()
             .filter(|p| !p.hidden)
@@ -4259,7 +4699,7 @@ pub(crate) fn load_preset(session: &mut Session, params: &Value) -> Result<Value
             return Err(format!("only {} reads a .{} file, not this device", own.plugin, own.extension).into());
         }
         if let Some(state) = own_preset_state(own, &kind, &path)? {
-            session.plugins.load_state(key, state)?;
+            session.plugins.load_state(&session.project, key, state)?;
             return Ok(json!({
                 "device": path_value(&at), "path": path.display().to_string(), "read_as": "serumpreset",
             }));
@@ -4271,7 +4711,7 @@ pub(crate) fn load_preset(session: &mut Session, params: &Value) -> Result<Value
     }
     let file = read_preset_file(&path)?;
     let (state, read_as) = preset_state(&kind, &file)?;
-    session.plugins.load_state(key, state)?;
+    session.plugins.load_state(&session.project, key, state)?;
     Ok(json!({ "device": path_value(&at), "path": path.display().to_string(), "read_as": read_as }))
 }
 

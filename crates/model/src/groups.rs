@@ -289,6 +289,7 @@ impl crate::Project {
         for channel in &mut self.channels {
             walk(&mut channel.devices);
         }
+        self.drop_lost_modulations();
     }
 }
 

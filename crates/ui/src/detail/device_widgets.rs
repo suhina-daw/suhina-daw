@@ -68,6 +68,8 @@ pub struct DeviceMapping<'a> {
 pub struct PanelState<'a> {
     /// The device's shown name, for the controls' accessible names ([`PanelState::label`]).
     pub name: String,
+    /// The device's stable project id, for scope ownership and armed mapping identity.
+    pub device: suhina_engine::model::DeviceId,
     /// Whether the device runs: the body's switch says it with the header's power symbol, and a
     /// click asks for `device.setEnabled`.
     pub enabled: bool,
@@ -78,6 +80,14 @@ pub struct PanelState<'a> {
     pub lists: Option<&'a Lists>,
     /// The controller-dial mapping overlay, while parameter mapping is on for this device.
     pub mapping: Option<DeviceMapping<'a>>,
+    /// Built-in parameters on this device that an LFO drives, for the accent dot and unmap menu.
+    pub modulated: &'a [crate::detail::detail_view::ModulatedParamBox],
+    /// For an LFO device on the track's chain: its eight mapping slots.
+    pub lfo_slots: &'a [crate::detail::detail_view::LfoSlotBox],
+    /// The built-in device id for a built-in device, else `None`.
+    pub builtin: Option<&'a str>,
+    /// Whether this canvas is the device's expanded panel.
+    pub expanded: bool,
 }
 
 impl<'a> PanelState<'a> {
@@ -85,7 +95,18 @@ impl<'a> PanelState<'a> {
     /// no lists — the file controls draw nothing.
     #[cfg(test)]
     pub fn none() -> Self {
-        Self { name: String::new(), enabled: true, file: "", lists: None, mapping: None }
+        Self {
+            name: String::new(),
+            device: suhina_engine::model::DeviceId::NONE,
+            enabled: true,
+            file: "",
+            lists: None,
+            mapping: None,
+            modulated: &[],
+            lfo_slots: &[],
+            builtin: None,
+            expanded: false,
+        }
     }
 
     /// The device's shown name without the maker prefix: "NAM Amp Modeler" gives

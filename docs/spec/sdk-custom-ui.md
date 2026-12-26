@@ -251,7 +251,9 @@ parameter list shows it on the value beside or under it in the same way;
 Space/Enter activate buttons. A gesture `{"set": 3}` sets the X parameter to the literal integer 3; its value must be inside the declared range. The control name and values are exposed to accessibility.
 A `{"tab": 2}` gesture selects value 2, or returns to zero when already selected. A segmented `set` or `tab` button is drawn on while its parameter holds that value.
 A `graphic` widget (`{"kind": "graphic", "drawing": [...]}`) draws its own drawings and takes no
-input or binding (a display or a curve that must not catch drags). Drawings of a control without a
+input or binding (a display or a curve that must not catch drags). Its drawings read parameters at
+their live effective value when LFO modulation publishes one, so graphs and displays update in real
+time. Drawings of a control without a
 widget are not resolved against the theme as widgets' are; they name the theme's palette as
 `[3, 1, 1]` text, `[3, 1, 2]` panel, `[3, 1, 3]` control, `[3, 1, 4]` border and `[3, 1, 5]`
 accent (any alpha). A drawing colored `[3, 0, 1]` … `[3, 0, 6]` (any alpha) takes a theme token: `--device-display`
@@ -268,7 +270,10 @@ gesture `position`) draws a line where its parameter is, across its bounds (an X
 line moved sideways; Y: a horizontal one moved up and down), and is grabbed within 7 points of it:
 dragging sets the value from the pointer as `position` does, a double click resets it, and a drag is
 one undo step. A clicked handle takes the focus, and the arrow keys along its travel then move it
-1 % of the way (0.1 % with Shift). A handle's optional `offset` moves its bounds along its travel,
+1 % of the way (0.1 % with Shift). A handle's drawn line or dot follows its parameter's live
+effective value when LFO modulation publishes one (and its `offset` and `span` expressions do too);
+while a bound parameter is modulated, a pointer drag moves the stored base by the pointer's travel
+from the base position instead of snapping the base to the live point. A handle's optional `offset` moves its bounds along its travel,
 in canvas units, for a value that starts where another ends. `span` (optional value expressions,
 canvas units) limits the line and where it is grabbed across the other axis. With both an X and a Y
 binding it is a point: a dot at both values, dragged on both axes as one undo step, with the arrow
@@ -453,8 +458,8 @@ waveform menus and filter band displays. Non-interactive Label, Panel and Separa
 use no parameter bindings and cannot receive focus. Dial follows the available
 control size; its caption reserves two lines so knob centres stay aligned across
 single-line and two-line labels; Stepper arrows adjust by one integer or the declared decimal precision,
-while vertical dragging, keyboard edits and double-click reset remain available. Styling and bindings belong to each instance; no LFO section widget
-exists. The host uses the same gestures, commands, keyboard handling, undo and
+while vertical dragging, keyboard edits and double-click reset remain available. Styling and bindings belong to each instance; the host-drawn LFO
+scope and mapping list are described below. The host uses the same gestures, commands, keyboard handling, undo and
 persistence as custom controls. Knobs use Suhina's small circular face, pointer and value;
 the widget palette follows the active theme. Legacy drawing colors remain literal and legacy
 drawing controls remain readable. A widget and a nonempty custom drawing are mutually exclusive.
@@ -547,6 +552,25 @@ cascaded 24 dB/octave low-pass) from 20 Hz to 20 kHz, following a four-choice `m
 the fifth choice, a positive frequency `cutoff` parameter, and an optional resonance parameter; it
 shows the selected mode's slope with the cutoff marked. All five reference existing parameters without
 bindings, use the theme's display, border and series colors, take a Position gesture, and must be
-at least 40 by 24 pixels.
+at least 40 by 24 pixels. Host-drawn graphs and scopes (these, `Envelope`, `Graphic` drawings and `Handle`
+positions) draw referenced parameters at their live effective value when LFO modulation publishes
+one, while interactive controls, their value readouts and drag edits keep the base or automated
+value anchored; graphs request panel repaints through the mapped-parameter feedback path.
 
 `WaveformPreview { shape }` draws a theme-aware oscillator preview. Its X binding controls rate (linear or logarithmic), and `shape` references a zero-based waveform parameter (0..5 or 0..6). It uses a Position gesture with no Y binding. The SDK owns the drawing; device authors only supply the widget and bindings.
+
+`LfoScope { wave, amount, offset }` draws the built-in LFO's scrolling history from the host's
+120 Hz scope ring, newest at the right edge, with a horizontal baseline at the offset-shifted
+center and a live dot; the device shapes the samples with its waveform, depth (the JSON field is
+still `amount`), offset, delay, attack, smoothing and jitter before recording them, samples are
+stored once so past history does not morph when shaping controls change, and drawing averages ring
+samples into graph columns. The widget itself reads the `offset` parameter for the baseline and
+`hold` for its repaint cadence, and uses the `#r0` output readout as the flat-line fallback before
+the first ring samples arrive; it has no X/Y bindings. The three named parameters must be the LFO
+device's `wave`, `depth` and `offset`; it uses a Position gesture and the host's accent and panel
+colors. `LfoMappings {}` draws the LFO device's eight mapping slots,
+each with Map and Unmap buttons, live target names/effective values and clamp marks; in an
+expanded panel it adds the min/max range fields and a Bi/Uni polarity toggle. Both require the
+built-in LFO parameter set and are handled by the host ([lfo.md](lfo.md)). The host-drawn EQ,
+Compressor and LFO widgets are accepted only in their built-in devices' layouts; a `.sd` graph
+that declares the same parameter ids is refused.

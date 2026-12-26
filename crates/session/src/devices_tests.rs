@@ -427,6 +427,326 @@ fn a_failed_source_save_leaves_the_old_text() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A mapped plug-in parameter reporting the LFO's effective value back is an echo, not a manual
+/// base edit: it must not overwrite the stored base or turn an automation lane off.
+#[test]
+fn a_mapped_plugin_echo_of_the_effective_value_is_ignored() {
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(suhina_model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "0".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let devices = suhina_engine::plugin_devices(&project);
+    let key = devices[0].key;
+    assert!(
+        super::plugin_value_is_modulation_echo(&project, &devices, key, 0, 0.75, Some(0.75), None),
+        "the exact effective value is the LFO's echo"
+    );
+    assert!(
+        super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            0.75,
+            Some(0.754),
+            Some(super::Echo::Step(0.01))
+        ),
+        "a stepped value rounded to its nearest step (within half a step) is an echo"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            0.74,
+            Some(0.75),
+            Some(super::Echo::Step(0.01))
+        ),
+        "an adjacent manual edit a full step away is not discarded as an echo"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            99.99,
+            Some(100.0),
+            Some(super::Echo::Step(0.01))
+        ),
+        "the relative tolerance does not swallow a full step at large parameter values"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            999_999.99,
+            Some(1_000_000.0),
+            Some(super::Echo::Step(0.01))
+        ),
+        "the stepped tolerance stays below a full step even where f32 spacing is wide"
+    );
+    assert!(
+        super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            100.0,
+            Some(100.004),
+            Some(super::Echo::Step(0.01))
+        ),
+        "a half-step rounding at large parameter values is still an echo"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(
+            &project,
+            &devices,
+            key,
+            0,
+            999_999.0,
+            Some(999_999.6),
+            Some(super::Echo::Step(1.0))
+        ),
+        "the stepped tolerance stays within half a step even where f32 spacing is wide"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(&project, &devices, key, 0, 0.25, Some(0.75), None),
+        "a different value is a manual edit"
+    );
+    assert!(
+        super::plugin_value_is_modulation_echo_any(&project, &devices, key, 0, 0.70, &[0.75, 0.70], None),
+        "a deferred echo still matches the value published before the current one"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo_any(&project, &devices, key, 0, 0.50, &[0.75, 0.70], None),
+        "a manual value matching neither recent effective value is kept"
+    );
+    assert!(
+        !super::plugin_value_is_modulation_echo(&project, &devices, key, 1, 0.75, Some(0.75), None),
+        "an unmapped parameter is never a modulation echo"
+    );
+    // AUv3 editor reports are manual moves, even when their value equals the LFO's effective one.
+    project.channels[0].devices[0].kind = DeviceKind::Au3 { id: "au3:aumu/0002/MBPX".into() };
+    assert!(
+        !super::plugin_value_is_modulation_echo(&project, &devices, key, 0, 0.75, Some(0.75), None),
+        "an AUv3 editor move is never discarded as a modulation echo"
+    );
+}
+
+/// A report matching a remembered effective value stays an echo after unmapping even without
+/// live monitor feedback, while a different value remains a manual edit.
+#[test]
+fn a_remembered_modulation_value_is_still_an_echo_after_unmapping() {
+    let project = project();
+    let devices = suhina_engine::plugin_devices(&project);
+    let key = devices[0].key;
+    let remembered = [SentModulation {
+        key,
+        id: 0,
+        track: TrackId(1),
+        device: project.channels[0].devices[0].id,
+        values: vec![0.75],
+        idle: 0,
+    }];
+    assert_eq!(
+        super::plugin_modulation_echo(&project, &devices, None, &remembered, (key, 0, 0.75), None),
+        Some(true),
+        "the remembered effective value is an echo even with no live feedback"
+    );
+    assert_eq!(
+        super::plugin_modulation_echo(&project, &devices, None, &remembered, (key, 0, 0.25), None),
+        Some(false),
+        "a different value is a manual edit"
+    );
+}
+
+/// A remembered modulation value stops suppressing an equal-looking manual edit after the brief
+/// post-unmap grace; before it expires, the host echo is still ignored.
+#[test]
+fn remembered_modulation_echoes_expire_so_old_values_do_not_hide_manual_edits() {
+    let mut session = Session::new(project());
+    let key = suhina_engine::plugin_devices(session.project())[0].key;
+    let device = session.project().channels[0].devices[0].id;
+    session.modulation_sent.push(SentModulation { key, id: 0, track: TrackId(1), device, values: vec![0.75], idle: 0 });
+    // The first report while the entry is young is an echo and does not become the base.
+    session.deferred_plugin_edits.push((key, 0, 0.75));
+    session.sync_plugins();
+    let stored = |session: &Session| {
+        session.project().channels[0].devices[0].params.iter().find(|p| p.id == "0").map(|p| p.value)
+    };
+    assert_eq!(stored(&session), None, "the remembered value is still treated as an echo");
+    // After the grace the entry is gone and the same report is a manual edit.
+    session.sync_plugins();
+    session.sync_plugins();
+    assert!(session.modulation_sent.is_empty(), "the remembered history expires");
+    session.deferred_plugin_edits.push((key, 0, 0.75));
+    session.sync_plugins();
+    assert_eq!(stored(&session), Some(0.75), "a manual edit equal to an old effective value is kept");
+}
+
+/// A remembered entry for a removed mapping keeps refreshing from the old graph while that graph
+/// still publishes new effective values, so a late host echo of the new value is recognized.
+#[test]
+fn a_removed_mappings_echo_history_refreshes_while_the_old_graph_publishes() {
+    use std::sync::Arc;
+    use suhina_engine::{PluginParamInfo, PluginSlotInfo, Plugins, RenderInputs, RenderOptions, Renderer};
+
+    let mut project = project();
+    project.channels[0].devices[0].params.push(DeviceParam::new("7", 0.25));
+    project.channels[0].devices.push(Device {
+        params: vec![
+            DeviceParam::new("wave", 0.0),
+            DeviceParam::new("sync", 0.0),
+            DeviceParam::new("rate", 4.0),
+            DeviceParam::new("depth", 1.0),
+        ],
+        ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+    });
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(suhina_model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.5,
+        bipolar: false,
+    });
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let mut plugins = Plugins::new();
+    plugins.set_param_info(key, Arc::from([PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.0, value: 0.0 }]));
+    plugins.insert(key, PluginSlotInfo::default(), Box::new(SilentPlugin));
+    let mut renderer = Box::new(
+        Renderer::build(
+            &project,
+            RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+            48_000,
+            RenderOptions::PLAYING,
+        )
+        .unwrap(),
+    );
+    let monitor = renderer.meter_monitor().clone();
+    let mut session = Session::new(project);
+    session.attach_player(crate::Player::new(renderer.controller(), None));
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let first = monitor.modulation_value(TrackId(1), target, 7).expect("first value");
+    let mapping = session.project().modulations[0].clone();
+    super::remember_mapping_echo(&mut session, TrackId(1), &mapping);
+    // The mapping leaves the session project without rebuilding the running old graph.
+    session.project.modulations.clear();
+    for _ in 0..20 {
+        renderer.process(&mut block);
+    }
+    let second = monitor.modulation_value(TrackId(1), target, 7).expect("second value");
+    assert!((second - first).abs() > 0.02, "the old graph moved the effective value: {first} -> {second}");
+    let devices = suhina_engine::plugin_devices(session.project());
+    super::remember_modulation_sent(&mut session, &[], &devices);
+    let entry =
+        session.modulation_sent.iter().find(|entry| entry.key == key && entry.id == 7).expect("remembered entry");
+    assert!(
+        entry.values.iter().any(|&value| (value - f64::from(second)).abs() < 1e-6),
+        "the lingering history followed the old graph: {:?} vs {second}",
+        entry.values
+    );
+    assert_eq!(
+        super::plugin_modulation_echo(
+            session.project(),
+            &devices,
+            Some(&monitor),
+            &session.modulation_sent,
+            (key, 7, f64::from(second)),
+            None,
+        ),
+        Some(true),
+        "the late report matching the old graph's new value is an echo"
+    );
+}
+
+struct SilentPlugin;
+
+impl suhina_engine::PluginProcessor for SilentPlugin {
+    fn process(
+        &mut self,
+        _buffer: &mut [f32],
+        _events: &[(usize, suhina_device_api::NoteEvent)],
+        _timeout: std::time::Duration,
+    ) -> bool {
+        true
+    }
+}
+
+/// A manual move in a mapped hosted plug-in's own editor becomes the project base and reaches
+/// the running slot's base, without a new graph, so the LFO's effective value follows it.
+#[test]
+fn a_manual_editor_edit_of_a_mapped_plugin_parameter_updates_the_running_base() {
+    use std::sync::Arc;
+    use suhina_engine::{PluginParamInfo, PluginSlotInfo, Plugins, RenderInputs, RenderOptions, Renderer};
+
+    let mut project = project();
+    project.channels[0].devices[0].params.push(DeviceParam::new("7", 0.25));
+    project.channels[0].devices.push(Device {
+        params: vec![DeviceParam::new("depth", 0.0)],
+        ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+    });
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(suhina_model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.4,
+        bipolar: false,
+    });
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let mut plugins = Plugins::new();
+    plugins.set_param_info(key, Arc::from([PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.0, value: 0.0 }]));
+    plugins.insert(key, PluginSlotInfo::default(), Box::new(SilentPlugin));
+    let mut renderer = Box::new(
+        Renderer::build(
+            &project,
+            RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+            48_000,
+            RenderOptions::PLAYING,
+        )
+        .unwrap(),
+    );
+    let monitor = renderer.meter_monitor().clone();
+    let mut session = Session::new(project);
+    session.attach_player(crate::Player::new(renderer.controller(), None));
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let before = monitor.modulation_value(TrackId(1), target, 7).expect("live effective value");
+    assert!((before - 0.45).abs() < 1e-4, "base 0.25 plus delta 0.2: {before}");
+    // A move reported by the plug-in's editor, distinct from the LFO's effective value.
+    session.deferred_plugin_edits.push((key, 7, 0.5));
+    session.sync_plugins();
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.5), "the editor move becomes the project base");
+    renderer.process(&mut block);
+    let after = monitor.modulation_value(TrackId(1), target, 7).expect("live effective value");
+    assert!((after - 0.7).abs() < 1e-4, "the running slot's base follows the editor move: expected 0.7, got {after}");
+}
+
 /// What `device.loadPreset` hands a plug-in follows the device's format and the file's first
 /// bytes, never the file's name.
 #[test]

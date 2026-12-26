@@ -1543,6 +1543,19 @@ impl LiveOutput for Live {
     }
 }
 
+/// Closes the previous output and takes its plug-ins back, carrying the controller's latest
+/// plug-in parameter and step maps onto them.
+fn close_previous(player: Player) -> Option<(u32, Plugins)> {
+    let (controller, keep) = player.into_parts();
+    let mut back = keep.and_then(|owner| owner.close());
+    // The closed renderer knows what it was built with, its controller what came since: the
+    // lanes held back, the parameter shapes and the stepped parameters (#1810).
+    if let Some((_, plugins)) = &mut back {
+        controller.carry_over(plugins);
+    }
+    back
+}
+
 /// Plays `project` with its transport stopped on the output `choice` names (see
 /// [`AudioSystem::open`]), from a thread that owns the stream. `previous` is closed first; its
 /// plug-ins carry over, reconfigured while quiescent when the sample rate changes.
@@ -1553,16 +1566,7 @@ pub fn open_chosen(
     choice: &OutputChoice,
     previous: Option<Player>,
 ) -> Result<Opened, String> {
-    let carried = previous.and_then(|player| {
-        let (controller, keep) = player.into_parts();
-        let mut back = keep.and_then(|owner| owner.close());
-        // The closed renderer knows what it was built with, its controller what came since: the
-        // lanes held back and the stepped parameters (#1810).
-        if let Some((_, plugins)) = &mut back {
-            controller.carry_over(plugins);
-        }
-        back
-    });
+    let carried = previous.and_then(close_previous);
     let (project, audio, assets, choice) =
         (project.clone(), audio.clone(), std::sync::Arc::new(assets.clone()), choice.clone());
     let (ready, opened) = mpsc::channel();

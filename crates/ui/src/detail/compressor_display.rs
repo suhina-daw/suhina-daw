@@ -125,9 +125,9 @@ pub(crate) struct Values {
     pub live: Option<Live>,
 }
 
-/// The parameter's value, or `fallback` when the panel has no such id.
+/// The parameter's live effective value, or `fallback` when the panel has no such id.
 fn value(parameters: &[GraphParameter], id: &str, fallback: f64) -> f64 {
-    parameters.iter().find(|p| p.id == id).map_or(fallback, |p| p.value)
+    parameters.iter().find(|p| p.id == id).map_or(fallback, super::device_canvas::live_value)
 }
 
 fn parameter<'a>(parameters: &'a [GraphParameter], id: &str) -> Option<&'a GraphParameter> {
@@ -992,7 +992,8 @@ fn threshold_arrow(
     let Some(threshold) = parameter(parameters, "threshold") else {
         return;
     };
-    let drag = drag_state(ui, &response, id.with("threshold-arrow-drag"), y);
+    let base_y = level_y(threshold.value, areas.input);
+    let drag = drag_state(ui, &response, id.with("threshold-arrow-drag"), base_y);
     if response.double_clicked() {
         push_edits(actions, &[(threshold, threshold.default)], track, at, "compressor-threshold");
     } else if let Some((start_y, moved)) = drag {
@@ -1040,7 +1041,7 @@ fn drag_ring(
     let (Some(threshold), Some(ratio)) = (parameter(parameters, "threshold"), parameter(parameters, "ratio")) else {
         return;
     };
-    let drag = drag_state(ui, &response, id.with("ring-drag"), (position.x, values.ratio));
+    let drag = drag_state(ui, &response, id.with("ring-drag"), (level_x(threshold.value, rect), ratio.value));
     if response.double_clicked() {
         push_edits(actions, &[(threshold, threshold.default), (ratio, ratio.default)], track, at, "compressor-ring");
     } else if let Some(((start_x, start_ratio), total)) = drag {
@@ -1096,7 +1097,8 @@ fn drag_line(
     let Some(threshold) = parameter(parameters, "threshold") else {
         return;
     };
-    let drag = drag_state(ui, &response, id.with("line-drag"), y);
+    let base_y = level_y(threshold.value, rect);
+    let drag = drag_state(ui, &response, id.with("line-drag"), base_y);
     if response.double_clicked() {
         push_edits(actions, &[(threshold, threshold.default)], track, at, "compressor-threshold");
     } else if let Some((start_y, moved)) = drag {

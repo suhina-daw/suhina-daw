@@ -284,3 +284,382 @@ fn clip_host_receives_saved_and_live_parameters_when_processing_alone() {
     let _ = blocks(&mut renderer, 2, 480);
     assert_eq!(seen.lock().unwrap().as_slice(), [(0, 74, 0.5), (960, 74, 1.0)]);
 }
+
+/// A modulated parameter closes a historical span at its boundary even when its effective value
+/// has not changed, so a VST3 plug-in does not ramp across the boundary.
+#[test]
+fn a_modulated_plugin_parameter_closes_a_historical_span_at_its_boundary() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    assert!(params.push_modulation(7, 0, 0.2));
+    assert!(params.push_modulation(7, 40, 0.4));
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    let position =
+        |position| crate::SongPosition { playing: true, position, tempo: 120.0, beat: 0.0, ..Default::default() };
+    songs.record(position(900), 64);
+    songs.record(position(0), 64);
+    params.plan_delayed(&songs, 32, 128);
+    let frames: Vec<usize> = params.block().iter().filter(|event| event.id == 7).map(|event| event.frame).collect();
+    assert!(frames.contains(&31), "closing point at the span boundary: {frames:?}");
+    assert!(frames.contains(&40), "delta change in the second span: {frames:?}");
+}
+
+/// A non-advancing pre-roll span holds its value through its frames, and a modulated plug-in
+/// parameter still closes the span at its last frame before the advancing span starts.
+#[test]
+fn a_modulated_plugin_parameter_closes_a_non_advancing_preroll_span_at_its_boundary() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    assert!(params.push_modulation(7, 0, 0.2));
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() }, 64);
+    params.plan_delayed(&songs, 50, 128);
+    let events: Vec<(usize, f64)> =
+        params.block().iter().filter(|event| event.id == 7).map(|event| (event.frame, event.value)).collect();
+    let start = events.iter().find(|&&(frame, _)| frame == 0).map(|&(_, value)| value).expect("span start");
+    let boundary = events.iter().find(|&&(frame, _)| frame == 49).map(|&(_, value)| value).expect("pre-roll boundary");
+    assert!((start - boundary).abs() < 1e-9, "the held value closes the pre-roll span: {events:?}");
+}
+
+/// A stopped plug-in span emits modulation deltas at their frames instead of dropping changes
+/// after frame 0 and advancing the monitor ahead of the plug-in.
+#[test]
+fn a_stopped_modulated_plugin_parameter_sends_changes_after_frame_zero() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    assert!(params.push_modulation(7, 0, 0.2));
+    assert!(params.push_modulation(7, 72, 0.4));
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(crate::SongPosition::default(), 512);
+    params.plan_delayed(&songs, 0, 512);
+    let events: Vec<(usize, f64)> =
+        params.block().iter().filter(|event| event.id == 7).map(|event| (event.frame, event.value)).collect();
+    assert_eq!(events, [(0, 0.7), (72, 0.9)], "a stopped span emits every modulation change at its frame");
+}
+
+/// A parked stopped plug-in (after its first block) still sends a modulation delta that changes
+/// at frame 0, as a range edit or a held output change produces.
+#[test]
+fn a_parked_stopped_modulated_plugin_parameter_sends_frame_zero_changes() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(crate::SongPosition::default(), 512);
+    params.plan_delayed(&songs, 0, 512);
+    params.begin_modulation_block();
+    assert!(params.push_modulation(7, 0, 0.2));
+    assert!(params.push_modulation(7, 72, 0.4));
+    params.plan_delayed(&songs, 0, 512);
+    let events: Vec<(usize, f64)> =
+        params.block().iter().filter(|event| event.id == 7).map(|event| (event.frame, event.value)).collect();
+    assert_eq!(events, [(0, 0.7), (72, 0.9)], "a parked stopped span emits the frame-0 change and later changes");
+    // A later stopped block with only a frame-0 change also emits it.
+    params.begin_modulation_block();
+    assert!(params.push_modulation(7, 0, 0.6));
+    params.plan_delayed(&songs, 0, 512);
+    let events: Vec<(usize, f64)> =
+        params.block().iter().filter(|event| event.id == 7).map(|event| (event.frame, event.value)).collect();
+    assert_eq!(events, [(0, 1.0)], "frame-0 change sent: {events:?}");
+}
+
+/// A full modulation change list does not advance the parameter's current delta, so the next
+/// block retries the dropped change instead of losing it.
+#[test]
+fn a_full_modulation_change_list_keeps_the_previous_delta_for_a_retry() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    for frame in 0..64 {
+        assert!(params.push_modulation(7, frame, 0.1));
+    }
+    assert!(!params.push_modulation(7, 64, 0.9), "the reserved change list is full");
+    params.begin_modulation_block();
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() }, 64);
+    params.plan_delayed(&songs, 0, 64);
+    let first = params.block().iter().find(|event| event.id == 7).expect("modulated event");
+    assert!((first.value - 0.6).abs() < 1e-9, "the dropped 0.9 did not become the current delta: {}", first.value);
+}
+
+/// Span boundaries keep priority over intermediate points when the block's event budget is full,
+/// without crowding out later spans' starts.
+#[test]
+fn span_boundaries_keep_priority_when_the_block_is_full() {
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(crate::SongPosition { playing: true, ..Default::default() }, 64);
+    songs.record(crate::SongPosition { position: 1000, playing: true, ..Default::default() }, 64);
+    let mut device = unit_device(&[], &[]);
+    device.automation = (0..128)
+        .map(|id| AutomationLane {
+            param: id.to_string(),
+            enabled: true,
+            points: vec![
+                AutomationPoint::new(0.0, 0.0),
+                AutomationPoint::new(1.0, 1.0),
+                AutomationPoint::new(32.0, 0.5),
+            ]
+            .into(),
+        })
+        .collect();
+    let mut params = crate::plugin_params::SlotParams::new(&device, 1.0, &[]);
+    params.plan_delayed(&songs, 50, 64);
+    let block = params.block();
+    assert_eq!(block.len(), crate::MAX_BLOCK_PARAMS);
+    for id in 0..128 {
+        assert!(block.iter().any(|event| event.id == id && event.frame == 0), "lane {id} start");
+        assert!(block.iter().any(|event| event.id == id && event.frame == 49), "lane {id} boundary");
+    }
+}
+
+/// When many LFO mappings target one plug-in, the block's event budget is shared across them
+/// instead of the first ~16 mappings consuming every event and starving the rest.
+#[test]
+fn many_modulated_parameters_share_the_block_event_budget() {
+    const COUNT: u32 = 20;
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        unit: suhina_device_api::Unit::None,
+    };
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    for id in 1..=COUNT {
+        params.add_modulated(id, shape, 0.5, DeviceId(1));
+        for frame in (0..1024).step_by(32) {
+            assert!(params.push_modulation(id, frame, f64::from(id) * 0.01 + frame as f64 * 1e-4));
+        }
+    }
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(
+        crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() },
+        1024,
+    );
+    params.plan_delayed(&songs, 0, 1024);
+    let block = params.block();
+    assert!(block.len() <= crate::MAX_BLOCK_PARAMS);
+    for id in 1..=COUNT {
+        let frames: Vec<usize> = block.iter().filter(|e| e.id == id).map(|e| e.frame).collect();
+        assert!(frames.len() >= 20, "parameter {id} got too few events: {frames:?}");
+        assert!(frames.iter().any(|&frame| frame > 800), "parameter {id}'s events must span the block: {frames:?}");
+    }
+}
+
+fn unit_device(params: &[(&str, f64)], lanes: &[(&str, &[(f64, f64)])]) -> Device {
+    Device {
+        params: params.iter().map(|(id, v)| DeviceParam::new(*id, *v)).collect(),
+        automation: lanes
+            .iter()
+            .map(|(param, points)| AutomationLane {
+                param: (*param).into(),
+                points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+                enabled: true,
+            })
+            .collect(),
+        ..Device::new("P", DeviceKind::Clap { id: "x".into() })
+    }
+}
+
+#[test]
+fn a_lane_is_a_line_between_its_points() {
+    let points = [(100, 0.0), (200, 1.0), (200, 0.25), (300, 0.25)];
+    assert_eq!(value_at(&points, 0), Some(0.0));
+    assert_eq!(value_at(&points, 150), Some(0.5));
+    // Two points at one frame: a jump, the later wins from there on.
+    assert_eq!(value_at(&points, 199), Some(0.99));
+    assert_eq!(value_at(&points, 200), Some(0.25));
+    assert_eq!(value_at(&points, 1_000), Some(0.25));
+    assert_eq!(value_at(&[], 5), None);
+}
+
+#[test]
+fn set_values_go_first_then_the_lanes_at_their_frames() {
+    // 1 beat = 100 frames.
+    let mut params = crate::plugin_params::SlotParams::new(
+        &unit_device(&[("7", 0.5), ("x", 1.0)], &[("3", &[(1.0, 0.0), (2.0, 1.0)])]),
+        100.0,
+        &[],
+    );
+    params.plan(None, 0, 256);
+    // Stopped: the set value only (the id that is not a number is left out); the lane waits
+    // for the transport to move.
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.5 }]);
+    params.plan(None, 0, 256);
+    assert!(params.block().is_empty(), "sent once");
+    // Playing from frame 0: flat until frame 100, then a ramp to frame 200, sent every
+    // RAMP_STEP frames and at the points.
+    params.plan(Some(0), 0, 256);
+    let frames: Vec<usize> = params.block().iter().map(|e| e.frame).collect();
+    assert_eq!(frames, [0, 128, 192, 200]);
+    let values: Vec<f64> = params.block().iter().map(|e| e.value).collect();
+    assert_eq!(values, [0.0, 0.28, 0.92, 1.0]);
+    // A span of the block gets its own events, from its start.
+    assert_eq!(
+        params.span(150, 256),
+        [ParamEvent { frame: 42, id: 3, value: 0.92 }, ParamEvent { frame: 50, id: 3, value: 1.0 }]
+    );
+    // A restart sends the set values again; a value set while playing goes next block.
+    params.restart();
+    params.set(9, 0.75);
+    params.plan(None, 150, 64);
+    assert_eq!(
+        params.block(),
+        [
+            ParamEvent { frame: 0, id: 7, value: 0.5 },
+            ParamEvent { frame: 0, id: 9, value: 0.75 },
+            ParamEvent { frame: 0, id: 9, value: 0.75 }
+        ]
+    );
+}
+
+/// A parameter that takes steps holds each point's value until the next, as drawn (#1205).
+#[test]
+fn a_stepped_parameters_lane_holds_each_value() {
+    let lane: &[(f64, f64)] = &[(0.0, 0.0), (2.0, 1.0)];
+    for (stepped, value) in [(&[4][..], 0.0), (&[][..], 0.75)] {
+        let mut params = crate::plugin_params::SlotParams::new(&unit_device(&[], &[("4", lane)]), 100.0, stepped);
+        params.plan(None, 50, 64);
+        params.plan(None, 150, 64);
+        assert_eq!(params.block(), [ParamEvent { frame: 0, id: 4, value }], "{stepped:?}");
+    }
+}
+
+/// Stopped, a lane sends its value where the transport stands when the transport is moved
+/// and when the lanes change, so the plug-in's editor follows the lane while stopped too; a
+/// processor that just started keeps the state it was given until then, so opening a
+/// project changes nothing in its plug-ins (#1205).
+#[test]
+fn a_stopped_lane_sends_its_value_at_the_playhead_when_it_changes() {
+    let lane: &[(f64, f64)] = &[(0.0, 0.0), (2.0, 1.0)];
+    let mut params = crate::plugin_params::SlotParams::new(&unit_device(&[], &[("4", lane)]), 100.0, &[]);
+    params.plan(None, 50, 64);
+    assert!(params.block().is_empty(), "a processor just started keeps its state");
+    params.plan(None, 150, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 4, value: 0.75 }], "the playhead moved");
+    params.plan(None, 150, 64);
+    assert!(params.block().is_empty(), "standing still sends nothing more");
+    // A graph built again with the same lane sends nothing; an edit of the lane sends the new
+    // line's value there.
+    let mut same = crate::plugin_params::SlotParams::new(&unit_device(&[], &[("4", lane)]), 100.0, &[]);
+    params.adopt(&mut same);
+    params.plan(None, 150, 64);
+    assert!(params.block().is_empty(), "the same lane");
+    let mut fresh = crate::plugin_params::SlotParams::new(&unit_device(&[], &[("4", &[(0.0, 1.0)])]), 100.0, &[]);
+    params.adopt(&mut fresh);
+    params.plan(None, 150, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 4, value: 1.0 }]);
+    // A new processor keeps the state it starts with until the transport moves.
+    params.restart();
+    params.plan(None, 150, 64);
+    assert!(params.block().is_empty());
+    params.plan(None, 50, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 4, value: 1.0 }]);
+    // Stopping where it played to sends the value there once more.
+    params.plan(Some(150), 150, 64);
+    params.plan(None, 214, 64);
+    assert_eq!(params.block().len(), 1);
+}
+
+#[test]
+fn an_edit_sends_only_what_changed() {
+    let mut running = crate::plugin_params::SlotParams::new(&unit_device(&[("1", 0.5), ("2", 0.5)], &[]), 100.0, &[]);
+    running.plan(None, 0, 64);
+    let mut fresh = crate::plugin_params::SlotParams::new(
+        &unit_device(&[("1", 0.5), ("2", 0.9)], &[("1", &[(0.0, 0.1)])]),
+        100.0,
+        &[],
+    );
+    running.adopt(&mut fresh);
+    running.plan(Some(0), 0, 64);
+    assert_eq!(
+        running.block(),
+        [ParamEvent { frame: 0, id: 2, value: 0.9 }, ParamEvent { frame: 0, id: 1, value: 0.1 }]
+    );
+}
+
+#[test]
+fn hostile_lanes_stay_within_bounds() {
+    let many: Vec<(f64, f64)> = (0..5_000).map(|i| (f64::from(i) * 0.001, f64::from(i % 2))).collect();
+    let wild: &[(f64, f64)] = &[(f64::NAN, 1.0), (-5.0, f64::INFINITY), (1e300, 0.5)];
+    let lanes: Vec<(String, &[(f64, f64)])> =
+        (0..300).map(|i| (i.to_string(), if i == 0 { wild } else { many.as_slice() })).collect();
+    let lanes: Vec<(&str, &[(f64, f64)])> = lanes.iter().map(|(p, l)| (p.as_str(), *l)).collect();
+    let mut params = crate::plugin_params::SlotParams::new(&unit_device(&[], &lanes), 22_050.0, &[]);
+    for time in [0, 1, u64::MAX / 2, u64::MAX - 10] {
+        params.plan(Some(time), time, 1024);
+        assert!(params.block().len() <= crate::MAX_BLOCK_PARAMS);
+        assert!(params.block().windows(2).all(|w| w[0].frame <= w[1].frame));
+        assert!(params.block().iter().all(|e| e.frame < 1024 && e.value.is_finite()));
+    }
+}
+/// A paced-out lane point keeps the previous emitted value, so the same value at the next
+/// eligible grid point is retried instead of being suppressed.
+#[test]
+fn a_rejected_lane_point_is_retried_at_the_next_eligible_frame() {
+    let mut plug = unit_device(&[], &[]);
+    plug.automation = (0..32)
+        .map(|id| {
+            let points: &[(f64, f64)] =
+                if id == 0 { &[(0.0, 0.0), (64.0, 1.0), (65.0, 2.0), (1024.0, 2.0)] } else { &[(0.0, 0.0)] };
+            AutomationLane {
+                param: id.to_string(),
+                points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+                enabled: true,
+            }
+        })
+        .collect();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 1.0, &[]);
+    params.plan(Some(0), 0, 1024);
+    let event = params
+        .block()
+        .iter()
+        .find(|event| event.id == 0 && event.frame == 128)
+        .unwrap_or_else(|| panic!("the held value is retried at frame 128: {:?}", params.block()));
+    assert_eq!(event.value, 2.0);
+}

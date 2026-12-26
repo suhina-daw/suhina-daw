@@ -99,6 +99,7 @@ pub(crate) fn start_offline_without(
                 }
                 if let Some(list) = &list {
                     offline.plugins.set_steps(found.key, super::steps(list));
+                    offline.plugins.set_param_info(found.key, super::param_info(list));
                 }
                 // Its imported lanes of parameters that list does not have are left out (#1810).
                 let unmatched = unmatched_parameters(&started.imported, list.as_deref());

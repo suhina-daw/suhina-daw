@@ -3983,6 +3983,7 @@ impl App {
             session.set_arrangement_zoom(self.arrangement.beat_width, vertical_zoom);
         }
         crate::kit::widgets::hide_pointer_during_value_drag(ui.ctx());
+        crate::kit::widgets::note_text_edit_focus(ui.ctx());
     }
 
     fn ui_content(&mut self, ui: &mut Ui) {
@@ -4368,6 +4369,7 @@ impl App {
         // theme moves them). Each region draws in its rectangle and takes input only there; a
         // region the grid gives none is not drawn.
         self.missing.sync(&mut self.projects, self.revision);
+        let prompt_was_open = self.open_prompt.is_some() || self.zip_prompt.is_some();
         let prompting = self.open_prompt.is_some() || self.zip_prompt.is_some();
         let missing_bar = !prompting && self.missing.bar_shows();
         // A newer build is offered in a bar over an open project; the start panel has its own
@@ -4526,11 +4528,17 @@ impl App {
             // panel of the next session must not read the previous session's spectrum as its
             // own.
             let monitor = self.session().and_then(|s| s.player()).map(|p| p.meter_monitor_arc());
+            if let Some(monitor) = &monitor {
+                // A row last watched in frame f is released at f + 2, after two frames without it.
+                monitor.scope().expire(ui.ctx().cumulative_frame_nr().saturating_sub(1));
+            }
             ui.ctx().data_mut(|d| match monitor {
                 Some(monitor) => {
+                    d.insert_temp(egui::Id::unique("lfo-scope-monitor"), std::sync::Arc::clone(&monitor));
                     d.insert_temp(egui::Id::unique("eq-spectrum"), monitor);
                 }
                 None => {
+                    d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("lfo-scope-monitor"));
                     d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("eq-spectrum"));
                 }
             });
@@ -4540,8 +4548,21 @@ impl App {
             crate::detail::eq_curve::publish_externals(ui.ctx(), self.session().map(|s| s.project()), externals_key);
             let detail_rect = layout.rect(Region::Detail);
             // The audio editor's reset dialog holds the actions only while it is drawn; the
-            // detail area says so again as it draws it.
+            // detail area says so again as it draws it. Its state from the previous frame still
+            // owns Escape and actions until this frame's detail area draws or closes it.
+            let audio_reset_was_shown = self.audio_reset_shown;
             self.audio_reset_shown = false;
+            crate::detail::lfo_modulation::set_project(ui.ctx(), self.projects.active().map(|project| project.0));
+            let modal_open = self.dialog_owns_escape()
+                || audio_reset_was_shown
+                || prompt_was_open
+                || self.settings_open
+                || self.sample_map.view.large
+                || detail_view::configured(ui.ctx()).is_some();
+            if !modal_open {
+                crate::detail::lfo_modulation::handle_escape(ui.ctx());
+            }
+            crate::detail::lfo_modulation::validate_armed(ui.ctx(), self.session().map(|session| session.project()));
             let inner = match detail_rect.filter(|_| grid.is_some()) {
                 Some(detail) if self.detail_open => {
                     let geometry = (main, detail, layout.detail_follows);

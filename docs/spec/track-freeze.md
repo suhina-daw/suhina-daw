@@ -57,8 +57,10 @@ after it: no second render path. The render
 - renders the track **alone**: a copy of the project (`freeze_project`) holding only the track,
   its channel, the tracks its devices' keys listen to (`docs/spec/sidechain.md`) and what plays
   into those, all into a neutral main channel without devices, so no other track's latency moves
-  the file. The chain's own latency is cut from the start, as an export cuts it, so the file's
-  first frame is the project's first and playing it adds no latency;
+  the file. The copy keeps the LFO mappings whose devices are on its kept channels, so mapped
+  parameters render as they do live and a mapping edit makes the key stale. The chain's own latency
+  is cut from the start, as an export cuts it, so the file's first frame is the project's first and
+  playing it adds no latency;
 - leaves out the launcher, names, colors, markers, take lanes, sends and the loop region, which
   are not heard in the arrangement's render of the track;
 - goes past the project's end until the output stays below −96 dBFS for 2 s, at most 30 s, so a
@@ -115,8 +117,10 @@ window, the CLI and MCP are held to the same.
   across all tracks, a scene deleted that holds one of its clips, a linked clip on another track, a
   clip moved onto the track.
 - **Not locked**: what comes after the file (fader, pan, mute, solo, sends, crossfader, output and
-  their lanes), names of the track and its clips, colors, the track's place and group, and deleting
-  or duplicating the track. A scene without a clip of the track can be inserted, moved and deleted.
+  their lanes), names of the track and its clips, colors, the track's place and group, LFO mapping
+  edits (which make the file stale, including the base value a new plug-in mapping records), and
+  deleting or duplicating the track. A scene without a clip of the track can be inserted, moved and
+  deleted.
 - **The whole project's edits** go through and the track is rendered again: the tempo, the swing,
   time signatures, and files found again or collected. So does an edit on another track that plays
   into this one or that one of its devices listens to.
@@ -133,7 +137,9 @@ window, the CLI and MCP are held to the same.
 - The state each had when it stopped is kept for when it starts again, also when the freeze is
   undone. A save holds the states in the project, the ones the file was rendered with.
 - Opening a project starts no plug-ins for a frozen track whose file is in the cache. One whose file
-  is missing starts them and plays live while it renders.
+  is missing starts them and plays live while it renders. A mapping or parameter-list request for
+  a resting plug-in with no cached listing after reopen starts a short background listing probe
+  and asks for a retry instead of starting the track's host on the window thread.
 
 ## What the project records
 

@@ -657,6 +657,9 @@ pub struct Plugins {
     /// its plug-in listed them: their lanes hold each value until the next point, as they are
     /// drawn (#1205). A knob listed with steps moves along the line (#1482).
     pub(crate) steps: PluginSteps,
+    /// The shapes and current values of each plug-in device's parameters, as its plug-in listed
+    /// them: LFO modulation uses them to add normalized deltas and clamp effective values.
+    pub(crate) param_info: PluginParams,
     /// The imported lanes of each plug-in device that wait for their plug-in
     /// ([`PluginHeld`]): the graphs leave them out, and the device's set values play.
     pub(crate) held: PluginHeld,
@@ -702,6 +705,17 @@ impl Plugins {
         self.steps.insert(key, ids);
     }
 
+    /// The parameter shapes and listed values of the plug-in device `key` ([`Plugins::param_info`]).
+    pub fn set_param_info(&mut self, key: u64, info: std::sync::Arc<[PluginParamInfo]>) {
+        self.param_info.insert(key, info);
+    }
+
+    /// Replaces the whole parameter map and stepped-parameter map carried to another renderer.
+    pub fn set_param_maps(&mut self, steps: crate::PluginSteps, param_info: crate::PluginParams) {
+        self.steps = steps;
+        self.param_info = param_info;
+    }
+
     /// The imported lanes of the plug-in device `key` that its plug-in is not to play
     /// ([`PluginHeld`]).
     pub fn set_held(&mut self, key: u64, lanes: std::sync::Arc<[HeldLane]>) {
@@ -729,6 +743,20 @@ impl Plugins {
 /// The parameters of each plug-in device whose lanes hold each value until the next point (a
 /// switch, a list of choices), by the device's key and the parameters' ids ([`Plugins::steps`]).
 pub type PluginSteps = HashMap<u64, std::sync::Arc<[u32]>>;
+
+/// One plug-in parameter's shape and listed value, as the host's parameter list gave it: its
+/// range in the plug-in's own unit, its default and its current value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PluginParamInfo {
+    pub id: u32,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub value: f64,
+}
+
+/// The parameter shapes and listed values of each plug-in device, by the device's key.
+pub type PluginParams = HashMap<u64, std::sync::Arc<[PluginParamInfo]>>;
 
 /// The most events a block hands a plug-in: a chain's span holds as many, and so does a group
 /// branch's.

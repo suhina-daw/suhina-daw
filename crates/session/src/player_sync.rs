@@ -3,7 +3,7 @@
 
 //! [`PlayerSync`]: the player a session plays through, and what an edit sends it.
 
-use crate::{ParamEdit, Player};
+use crate::{MappingEdit, ParamEdit, Player};
 
 /// The attached player, and how the last edit reaches it: parameter and fader messages, a new
 /// graph, or nothing.
@@ -28,6 +28,9 @@ pub(crate) struct PlayerSync {
     /// (`Controller::set_clip_envelope`) instead of a new graph, which a drag sent every frame and
     /// which handed every stretched voice over each time.
     pub(crate) envelope_edit: Option<(usize, usize)>,
+    /// Set by `lfo.setRange`: the changed range goes to the playing engine as a message instead
+    /// of rebuilding the graph on every frame of a range-field drag.
+    pub(crate) mapping_edit: Option<MappingEdit>,
     /// Set when a continued edit could not reach the playing engine;
     /// [`crate::Session::catch_up_player`] sends the project again.
     pub(crate) behind: bool,

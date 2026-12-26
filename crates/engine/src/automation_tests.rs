@@ -347,6 +347,55 @@ fn a_mode_lane_that_reaches_spectral_builds_the_eqs_delay() {
     assert_eq!(latency(vec![off]), 0, "a lane turned off plays nothing");
 }
 
+/// A graph swap carries a held automated modulation base and restores the base of a target
+/// whose mapping was removed while its lane remained.
+#[test]
+fn adopting_modulation_keeps_the_held_base_and_restores_an_unmapped_target() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let device = suhina_device_registry::create("utility", 48_000.0).unwrap();
+    let gain = device.info().param_index("gain").unwrap();
+    let gain_shape = device.info().params[gain].shape();
+    let mut old_lanes = DeviceLanes::none();
+    old_lanes.add_modulated(0, gain, DeviceId(1), shape, 0.5);
+    let mut new_lanes = DeviceLanes::none();
+    new_lanes.add(0, device.as_ref(), &[lane("gain", &[(0.0, 0.0), (4.0, 1.0)])], 100.0);
+    new_lanes.add_modulated(0, gain, DeviceId(1), shape, 0.25);
+    let mut slots = vec![crate::chain::DeviceSlot::Device(device)];
+    new_lanes.adopt_modulation(&old_lanes, &mut slots, &[DeviceId(1)]);
+    new_lanes.reserve_modulation(1);
+    assert!(new_lanes.push_modulation(0, 0, gain, 0.1));
+    new_lanes.resolve_modulation();
+    let effective = new_lanes.changes(0, 0, 1).next().map(|change| change.value);
+    assert!((effective.unwrap_or(f64::NAN) - 0.6).abs() < 1e-9, "held base 0.5 + delta 0.1: {effective:?}");
+
+    // Removing the mapping while the lane stays leaves the running device at its base, not at
+    // the old modulated effective value.
+    let mut old_gain = DeviceLanes::none();
+    old_gain.add_modulated(0, gain, DeviceId(1), gain_shape, -6.0);
+    if let crate::chain::DeviceSlot::Device(device) = &slots[0] {
+        new_lanes.add(0, device.as_ref(), &[lane("gain", &[(0.0, 0.0), (4.0, 1.0)])], 100.0);
+    }
+    if let crate::chain::DeviceSlot::Device(device) = &mut slots[0] {
+        device.set_param(gain, 1.0);
+    }
+    let mut unmapped = DeviceLanes::none();
+    if let crate::chain::DeviceSlot::Device(device) = &slots[0] {
+        unmapped.add(0, device.as_ref(), &[lane("gain", &[(0.0, 0.0), (4.0, 1.0)])], 100.0);
+    }
+    unmapped.adopt_modulation(&old_gain, &mut slots, &[DeviceId(1)]);
+    let held = match &slots[0] {
+        crate::chain::DeviceSlot::Device(device) => device.param(gain),
+        _ => None,
+    };
+    assert_eq!(held, Some(-6.0));
+}
+
 /// Three EQs saved with two curves whose mode was automated: each mode lane becomes 24 lanes of
 /// placements and In Use flags (docs/spec/eq.md › Projects saved with two curves), and the chain
 /// plays all 72, so every EQ's routing still changes on time.
@@ -369,4 +418,40 @@ fn a_chain_plays_every_lane_of_three_migrated_eqs() {
             assert!(lanes.covers(slot, param), "EQ {slot}'s {id} lane plays");
         }
     }
+}
+
+/// A display-only feedback delta moves the published live value without sending a change to the
+/// device, while the target keeps its actual modulation delta.
+#[test]
+fn display_feedback_moves_without_sending_a_device_change() {
+    let device = suhina_device_registry::create("utility", 48_000.0).unwrap();
+    let info = device.info();
+    let param = info.param_index("balance").unwrap();
+    let shape = info.params[param].shape();
+    let mut lanes = DeviceLanes::none();
+    lanes.add_modulated(0, param, DeviceId(1), shape, 0.0);
+    lanes.reserve_modulation(4);
+    lanes.clear_modulation();
+    assert!(lanes.push_modulation(0, 0, param, 0.1));
+    lanes.resolve_modulation();
+    let sent = lanes.changes(0, 0, 512).filter(|c| c.param == param).count();
+    assert_eq!(sent, 1, "the actual delta reached the device");
+    lanes.clear_modulation();
+    assert!(lanes.set_modulation_feedback(0, param, 0.2));
+    lanes.resolve_modulation();
+    assert_eq!(
+        lanes.changes(0, 0, 512).filter(|c| c.param == param).count(),
+        0,
+        "a display-only delta sends no device change"
+    );
+    let mut feedback = None;
+    lanes.modulation_values(&mut |_, p, value, delta, clamped| {
+        if p == param {
+            feedback = Some((value, delta, clamped));
+        }
+    });
+    let (value, delta, clamped) = feedback.expect("feedback");
+    assert!((delta - 0.2).abs() < 1e-5, "the display delta is published: {delta}");
+    assert_eq!(clamped, 0);
+    assert!(value.is_finite());
 }

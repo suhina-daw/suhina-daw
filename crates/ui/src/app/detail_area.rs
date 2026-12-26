@@ -1036,6 +1036,14 @@ impl App {
             wanted = shown.follow_automation_texts(session.project(), beat, dragged, &mut |t, path| {
                 session.plugin_texts_at(t, path)
             });
+            shown.follow_modulation(session.project(), session.player().map(|p| p.meter_monitor()));
+            if shown.has_modulation() {
+                // Mapped parameters move with the LFO while the transport rolls; keep drawing
+                // their panels even when the LFO's own panel is off screen. While stopped, look
+                // again soon for a new start.
+                let playing = session.player().is_some_and(|p| p.monitor().running());
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(if playing { 33 } else { 100 }));
+            }
             // An audio clip's panel: where the playhead is in the clip, for its Set buttons, and
             // what each source says its tempo is while its Find menu is open
             // (`docs/spec/clip-panel.md`).

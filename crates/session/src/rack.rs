@@ -11,7 +11,7 @@
 //! installed is *missing*: the device stays in the project with its state untouched, and the
 //! engine passes the sound through it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -330,6 +330,9 @@ const LIST_EVERY: Duration = Duration::from_secs(2);
 /// meanwhile, so it must not wait for as long as the start-up timeout does: a host that stops
 /// answering would keep restarts and health checks away for minutes.
 const LIST_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a frozen track's host may take to start just to list its parameters for an explicit
+/// mapping edit when no cached listing exists after reopening the project.
+const LIST_START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A plug-in's own texts for values of its parameters (#1205): by parameter id and the value's
 /// bits, the text it gave (empty where it gave none, so it is not asked again). Shared with the
@@ -390,6 +393,106 @@ fn grids(list: &[suhina_plugins::ParamInfo]) -> Vec<(u32, f64)> {
 /// A parameter list's ids and ranges (lowest, highest), as [`Instance::ranges`] keeps them.
 fn ranges(list: &[suhina_plugins::ParamInfo]) -> Vec<(u32, f64, f64)> {
     list.iter().map(|p| (p.id, p.min.min(p.max), p.max.max(p.min))).collect()
+}
+
+/// A parameter list's shapes and listed values, for the engine's LFO modulation and its live
+/// values. Parameters whose range is not a finite interval are left out.
+fn param_info(list: &[suhina_plugins::ParamInfo]) -> std::sync::Arc<[suhina_engine::PluginParamInfo]> {
+    list.iter()
+        .filter(|p| p.min.is_finite() && p.max.is_finite() && p.min < p.max)
+        .filter(|p| p.default.is_finite() && p.value.is_finite())
+        .filter(|p| !p.hidden && !p.read_only && !p.holds())
+        .map(|p| suhina_engine::PluginParamInfo {
+            id: p.id,
+            min: p.min,
+            max: p.max,
+            default: p.default,
+            value: p.value,
+        })
+        .collect()
+}
+
+/// Like [`param_info`], keeping the first listed value of each parameter that an enabled
+/// automation lane or a modulation mapping drives as its stable base fallback; a fresh listing
+/// updates every other parameter's base (a preset change or a manual edit reaches it).
+fn merged_param_info(
+    previous: Option<&[suhina_engine::PluginParamInfo]>,
+    list: &[suhina_plugins::ParamInfo],
+    driven: &HashSet<u32>,
+) -> std::sync::Arc<[suhina_engine::PluginParamInfo]> {
+    let fresh = param_info(list);
+    let Some(previous) = previous else { return fresh };
+    let mut known: HashMap<u32, f64> = HashMap::with_capacity(previous.len());
+    for old in previous {
+        known.entry(old.id).or_insert(old.value);
+    }
+    fresh
+        .iter()
+        .map(|param| {
+            let value = if driven.contains(&param.id) {
+                known.get(&param.id).copied().unwrap_or(param.value)
+            } else {
+                param.value
+            };
+            suhina_engine::PluginParamInfo { value, ..*param }
+        })
+        .collect()
+}
+
+/// The parameters of the plug-in `device` driven by an enabled automation lane or a modulation
+/// mapping: their live listed values are effective values, not a base to refresh.
+fn driven_params_of(project: &Project, device: &Device, out: &mut HashSet<u32>) {
+    for lane in &device.automation {
+        if lane.enabled
+            && !lane.points.is_empty()
+            && let Some(id) = suhina_engine::param_id(&lane.param)
+        {
+            out.insert(id);
+        }
+    }
+    for mapping in &project.modulations {
+        if mapping.target == device.id
+            && let Some(id) = suhina_engine::param_id(&mapping.param)
+        {
+            out.insert(id);
+        }
+    }
+}
+
+fn device_of_key(project: &Project, key: u64) -> Option<&Device> {
+    let found = plugin_devices(project).into_iter().find(|d| d.key == key)?;
+    project
+        .channels
+        .iter()
+        .find(|channel| channel.id == found.channel)
+        .and_then(|channel| suhina_model::device_at(&channel.devices, &found.path))
+}
+
+/// The driven parameters of one plug-in device, from the across-project question `project`.
+fn driven_param_set(project: &Project, key: u64) -> HashSet<u32> {
+    let mut driven = HashSet::new();
+    if let Some(device) = device_of_key(project, key) {
+        driven_params_of(project, device, &mut driven);
+    }
+    driven
+}
+
+/// The driven parameters of every plug-in device in `project`, by channel key, for a full sync.
+fn driven_param_map(project: &Project, devices: &[suhina_engine::PluginDevice]) -> HashMap<u64, HashSet<u32>> {
+    let mut map = HashMap::with_capacity(devices.len());
+    for found in devices {
+        let mut driven = HashSet::new();
+        if let Some(device) = project
+            .channels
+            .iter()
+            .find(|channel| channel.id == found.channel)
+            .and_then(|channel| suhina_model::device_at(&channel.devices, &found.path))
+        {
+            driven_params_of(project, device, &mut driven);
+        }
+        map.insert(found.key, driven);
+    }
+    map
 }
 
 /// How long a clip's edits wait for the other track's plug-in to run with the clip.
@@ -530,6 +633,8 @@ struct Instance {
     hung_since: Option<(Instant, u64)>,
     /// Its parameters' ids and ranges (lowest, highest), once listed ([`Rack::params`]).
     ranges: Option<Vec<(u32, f64, f64)>>,
+    /// Its parameter shapes and listed values, once listed, for the engine's modulation.
+    param_info: Option<std::sync::Arc<[suhina_engine::PluginParamInfo]>>,
     /// The ids of its parameters that hold (a switch, a list of choices), once listed: the
     /// engine holds their lanes' values until the next point, as the lanes draw them (#1205,
     /// #1482).
@@ -603,19 +708,20 @@ impl Instance {
 
     /// A listing for the panel ended at `now` with `list`, or with nothing when the plug-in did
     /// not answer in time; the old list stays then.
-    fn list_done(&mut self, list: Option<Vec<suhina_plugins::ParamInfo>>, now: Instant) {
+    fn list_done(&mut self, list: Option<Vec<suhina_plugins::ParamInfo>>, now: Instant, driven: &HashSet<u32>) {
         self.listing = false;
         self.list_tried = Some(now);
         if let Some(list) = list {
-            self.keep_list(list, now);
+            self.keep_list(list, now, driven);
         }
     }
 
     /// The list it gave, from the panel's listing or from one a command asked for
     /// ([`Rack::params`]): the values keep their ranges and steps, the panel shows it, and the
     /// imported lanes of parameters it does not have wait for a later one (#1810).
-    fn keep_list(&mut self, list: Vec<suhina_plugins::ParamInfo>, now: Instant) {
+    fn keep_list(&mut self, list: Vec<suhina_plugins::ParamInfo>, now: Instant, driven: &HashSet<u32>) {
         self.ranges = Some(ranges(&list));
+        self.param_info = Some(merged_param_info(self.param_info.as_deref(), &list, driven));
         self.steps = Some(steps(&list));
         self.step_sizes = Some(step_sizes(&list));
         self.grids = Some(grids(&list));
@@ -702,6 +808,7 @@ impl Instance {
             unmatched: None,
             info: PluginSlotInfo::default(),
             ranges: None,
+            param_info: None,
             steps: None,
             step_sizes: None,
             grids: None,
@@ -805,6 +912,20 @@ impl Instance {
     }
 }
 
+/// The last parameter metadata a stopped plug-in (a resting frozen track's) listed, so mapping
+/// edits and parameter lists still know its parameters without starting its host.
+#[derive(Clone)]
+struct CachedListing {
+    listed: Arc<[suhina_plugins::ParamInfo]>,
+    param_info: Arc<[suhina_engine::PluginParamInfo]>,
+}
+
+/// A background listing probe's answer, sent back to the rack's own thread.
+struct ProbedListing {
+    key: u64,
+    result: Result<CachedListing, String>,
+}
+
 /// The plug-ins one project runs, while it plays.
 pub struct Rack {
     env: Option<std::sync::Arc<PluginEnv>>,
@@ -824,6 +945,11 @@ pub struct Rack {
     resting: std::collections::HashSet<u64>,
     sender: Sender<Started>,
     receiver: Receiver<Started>,
+    /// Background listing probes for resting frozen-track plug-ins, their answers and the keys
+    /// whose probes are still running.
+    probe_sender: Sender<ProbedListing>,
+    probes: Receiver<ProbedListing>,
+    probing: std::collections::HashSet<u64>,
     next_generation: u64,
     checked: Instant,
     /// Deadline and read rounds left for a nonblocking quit check.
@@ -873,6 +999,12 @@ pub struct Rack {
     ara_notes: HashMap<suhina_model::ClipId, crate::ara::ClipNotes>,
     /// Of those, the clips whose plug-in is bypassed: kept, not shown (ADR 0033).
     ara_notes_hidden: std::collections::HashSet<suhina_model::ClipId>,
+    /// The last listing of plug-ins whose host is not running (a resting frozen track's), by
+    /// device key, for parameter metadata while the plug-in is unloaded.
+    resting_listings: HashMap<u64, CachedListing>,
+    /// Parameters of each running plug-in device driven by an enabled automation lane or a
+    /// modulation mapping, whose fresh listed values must not replace the stable base.
+    driven: HashMap<u64, HashSet<u32>>,
     /// Clips' edits on their way to another track's plug-in ([`Rack::carry`]).
     carries: Vec<Carry>,
     next_carry: u64,
@@ -892,6 +1024,7 @@ pub struct Rack {
 impl Default for Rack {
     fn default() -> Self {
         let (sender, receiver) = mpsc::channel();
+        let (probe_sender, probes) = mpsc::channel();
         let (returned_sender, returned) = mpsc::channel();
         Self {
             returned_sender,
@@ -906,6 +1039,9 @@ impl Default for Rack {
             resting: std::collections::HashSet::new(),
             sender,
             receiver,
+            probe_sender,
+            probes,
+            probing: std::collections::HashSet::new(),
             next_generation: 0,
             checked: Instant::now(),
             edit_check: None,
@@ -920,6 +1056,8 @@ impl Default for Rack {
             ara_selection: HashMap::new(),
             ara_notes: HashMap::new(),
             ara_notes_hidden: std::collections::HashSet::new(),
+            resting_listings: HashMap::new(),
+            driven: HashMap::new(),
             ara_document: next_ara_document(),
             ara_plugins: std::collections::HashSet::new(),
             ara_awaited: std::collections::HashSet::new(),
@@ -1300,10 +1438,23 @@ impl Rack {
     pub fn stop_all(&mut self) {
         let instances: Vec<(u64, Instance)> = self.instances.drain().collect();
         for (key, instance) in instances {
+            if self.resting.contains(&key) {
+                self.remember_listing(key, &instance);
+            } else {
+                self.resting_listings.remove(&key);
+            }
             if let Some(control) = instance.control {
                 self.stop(key, control);
             }
         }
+    }
+
+    /// Keeps an instance's last parameter listing when its host stops, so a resting frozen
+    /// track's plug-in parameters stay available to `lfo.map`, `lfo.list` and the parameter list.
+    fn remember_listing(&mut self, key: u64, instance: &Instance) {
+        let Some((listed, _)) = &instance.listed else { return };
+        let param_info = instance.param_info.clone().unwrap_or_else(|| param_info(listed));
+        self.resting_listings.insert(key, CachedListing { listed: Arc::clone(listed), param_info });
     }
 
     /// The output has acknowledged reconfiguration of the retained audio processors.
@@ -1332,6 +1483,11 @@ impl Rack {
     /// editor opens again with it.
     fn restart_with_state(&mut self, key: u64) {
         let Some(instance) = self.instances.remove(&key) else { return };
+        if self.resting.contains(&key) {
+            self.remember_listing(key, &instance);
+        } else {
+            self.resting_listings.remove(&key);
+        }
         // A save before the stop worker returns must not fall back to an older project state.
         if let Some(state) = instance.control.as_ref().and_then(Plugin::last_state).or(instance.last_state.as_ref()) {
             self.kept.insert(key, state.clone());
@@ -1412,6 +1568,7 @@ impl Rack {
                 _ => {}
             }
             let Some(control) = control else { continue };
+            let driven = self.driven.get(&key).cloned().unwrap_or_default();
             let mut reopen = false;
             let mut fall_back = false;
             match self.instances.get_mut(&key).filter(|i| i.generation == generation && i.control.is_none()) {
@@ -1453,7 +1610,7 @@ impl Rack {
                             ));
                             instance.ara_failed = true;
                         }
-                        Done::Listed(list) => instance.list_done(list, Instant::now()),
+                        Done::Listed(list) => instance.list_done(list, Instant::now(), &driven),
                         Done::Texts(id, values, texts) => instance.texts_done(id, &values, texts),
                         Done::Saved(Some(state)) => {
                             self.edits.read(key, &state);
@@ -1690,6 +1847,25 @@ impl Rack {
         self.instances.iter().filter_map(|(key, i)| Some((*key, std::sync::Arc::clone(i.steps.as_ref()?)))).collect()
     }
 
+    /// The parameter shapes of each listed plug-in device, for the engine's modulation.
+    fn param_info_map(&self) -> suhina_engine::PluginParams {
+        self.instances
+            .iter()
+            .filter_map(|(key, i)| Some((*key, std::sync::Arc::clone(i.param_info.as_ref()?))))
+            .collect()
+    }
+
+    /// The stable base/listed value of parameter `id` of plug-in device `key`, once listed,
+    /// including a resting plug-in's last listing.
+    pub(crate) fn param_base(&self, key: u64, id: u32) -> Option<f64> {
+        let info = self
+            .instances
+            .get(&key)
+            .and_then(|instance| instance.param_info.as_deref())
+            .or_else(|| self.resting_listings.get(&key).map(|cached| &cached.param_info[..]))?;
+        info.iter().find(|p| p.id == id).map(|p| p.value)
+    }
+
     /// The imported lanes of each plug-in device standing in for another that are not played:
     /// those of parameters its last list does not have, all of them before it lists any
     /// ([`unmatched_parameters`]). When a running plug-in's changed since the last notice,
@@ -1749,9 +1925,9 @@ impl Rack {
         }
     }
 
-    /// Brings the player's stepped-parameter and held-lane maps in line with the project and the
-    /// plug-ins' last lists, refreshing the imported marks first. Returns whether the maps the
-    /// engine's graphs are built with changed.
+    /// Brings the player's stepped-parameter, parameter-shape and held-lane maps in line with the
+    /// project and the plug-ins' last lists, refreshing the imported marks first. Returns whether
+    /// the maps the engine's graphs are built with changed.
     pub(crate) fn sync_player_maps(
         &mut self,
         project: &Project,
@@ -1759,11 +1935,17 @@ impl Rack {
         player: &mut Player,
         notices: &mut Vec<String>,
     ) -> bool {
+        self.resting_listings.retain(|key, _| devices.iter().any(|d| d.key == *key) || self.resting.contains(key));
         self.refresh_imported(project, devices);
         let mut changed = false;
         let steps = self.step_map();
         if steps != *player.plugin_steps() {
             player.set_plugin_steps(steps);
+            changed = true;
+        }
+        let params = self.param_info_map();
+        if params != *player.plugin_params() {
+            player.set_plugin_params(params);
             changed = true;
         }
         let lanes_of = |key| {
@@ -1825,12 +2007,15 @@ impl Rack {
             return notices;
         };
         let Some(env) = self.env.clone() else { return notices };
+        self.receive_probes(&mut notices);
         let sample_rate = player.sample_rate();
         if sample_rate != self.sample_rate {
             self.stop_all();
             self.sample_rate = sample_rate;
         }
         let mut devices = plugin_devices(project);
+        self.driven = driven_param_map(project, &devices);
+        self.resting_listings.retain(|key, _| devices.iter().any(|d| d.key == *key));
         // A preset file waits only for a device that is still in the project.
         self.files.retain(|key, _| devices.iter().any(|d| d.key == *key));
         let mut changed = self.rest_plugins(&mut devices, player);
@@ -1854,6 +2039,7 @@ impl Rack {
                 }
                 changed = true;
             }
+            self.resting_listings.remove(&key);
         }
         changed |= self.follow_clips(project, audio, &devices);
         self.move_carries(&devices, &mut notices);
@@ -1876,6 +2062,7 @@ impl Rack {
                 continue;
             };
             changed = true;
+            self.resting_listings.remove(&found.key);
             let (spec, instrument, group, shown, parameter_identity, imported) = match &device.kind {
                 // A Faust device has no catalog entry: its source is the spec, and every instance
                 // of one source shares a host process.
@@ -1979,10 +2166,10 @@ impl Rack {
         self.follow_notes(project, &devices);
         self.send_placements();
         changed |= self.watch(&mut notices);
-        // The stepped parameters and the imported lanes their plug-ins have not listed the
-        // parameter of (#1205, #1810), compared with what this player's engine has, not with what
-        // was last sent: after a change of output or sample rate it is another engine, which may
-        // not have it.
+        // The stepped parameters, parameter shapes and the imported lanes their plug-ins have
+        // not listed the parameter of (#1205, #1810), compared with what this player's engine
+        // has, not with what was last sent: after a change of output or sample rate it is another
+        // engine, which may not have them.
         changed |= self.sync_player_maps(project, &devices, player, &mut notices);
         if changed || self.graph_due {
             player.set_plugin_info(self.slot_info());
@@ -2278,10 +2465,17 @@ impl Rack {
         let stopped: Vec<u64> =
             self.instances.iter().filter(|(_, i)| i.leaving && let_go(i) && here(i)).map(|(key, _)| *key).collect();
         for key in &stopped {
-            if let Some(control) = self.instances.remove(key).and_then(|i| i.control) {
-                // It starts again only once its state is back.
-                self.rebinding.insert(*key);
-                self.stop(*key, control);
+            if let Some(instance) = self.instances.remove(key) {
+                if self.resting.contains(key) {
+                    self.remember_listing(*key, &instance);
+                } else {
+                    self.resting_listings.remove(key);
+                }
+                if let Some(control) = instance.control {
+                    // It starts again only once its state is back.
+                    self.rebinding.insert(*key);
+                    self.stop(*key, control);
+                }
             }
         }
         // What still leaves is not to be stopped as a device that is gone.
@@ -2297,6 +2491,7 @@ impl Rack {
         let mut reopen = Vec::new();
         let mut running = Vec::new();
         while let Ok(started) = self.receiver.try_recv() {
+            let driven = self.driven.get(&started.key).cloned().unwrap_or_default();
             let Some(instance) = self.instances.get_mut(&started.key) else {
                 retire_started(started);
                 continue;
@@ -2310,7 +2505,7 @@ impl Rack {
                 instance.last_state = Some(state);
             }
             if let Some(list) = started.listed {
-                instance.list_done(Some(list), Instant::now());
+                instance.list_done(Some(list), Instant::now(), &driven);
             }
             let name = instance.plugin.as_ref().map_or_else(String::new, |p| p.0.clone());
             match started.result {
@@ -2691,7 +2886,8 @@ impl Rack {
     }
 
     /// The parameters of the plug-in device `key` as its plug-in lists them now (it waits for
-    /// the host's answer), remembered so values set later can be kept in range.
+    /// the host's answer), remembered so values set later can be kept in range. A resting
+    /// frozen track's plug-in that is not running answers from its last kept listing.
     pub fn params(&mut self, key: u64) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
         // Out for its panel's listing: the list it gave last is as good, and nothing waits.
         if let Some(instance) = self.instances.get(&key)
@@ -2700,13 +2896,94 @@ impl Rack {
         {
             return Ok(list.to_vec());
         }
+        if !self.instances.contains_key(&key)
+            && let Some(cached) = self.resting_listings.get(&key)
+        {
+            return Ok(cached.listed.to_vec());
+        }
         let list = self.running(key)?.params().map_err(|e| CommandError::new(e.to_string()))?;
+        let driven = self.driven.get(&key).cloned().unwrap_or_default();
         if let Some(instance) = self.instances.get_mut(&key) {
             // The list it just gave is as good as the panel's: the lanes it has stop waiting, and
             // a listing already under way keeps its own and replaces this one when it ends.
-            instance.keep_list(list.clone(), Instant::now());
+            instance.keep_list(list.clone(), Instant::now(), &driven);
         }
         Ok(list)
+    }
+
+    /// The launch a background probe of the frozen track's plug-in `key` needs, when `key` is a
+    /// plug-in on a frozen track of `project` and the rack has a plug-in environment.
+    fn resting_probe_launch(&self, project: &Project, key: u64) -> Option<(Launch, Option<SavedState>)> {
+        let devices = plugin_devices(project);
+        let found = devices.iter().find(|d| d.key == key)?;
+        if !found.track.is_some_and(|t| project.track(t).is_some_and(|t| t.frozen)) {
+            return None;
+        }
+        let env = self.env.as_ref()?;
+        let channel = project.channels.iter().find(|c| c.id == found.channel)?;
+        let device = suhina_model::device_at(&channel.devices, &found.path)?;
+        let (matched, _) = find(&env.catalog, device)?;
+        let spec = matched.plugin.spec();
+        let launch = Launch {
+            host: env.host.clone(),
+            plugin: spec,
+            channels: 4,
+            max_frames: MAX_BLOCK_FRAMES as u32,
+            sample_rate: f64::from(if self.sample_rate > 0 { self.sample_rate } else { 48_000 }),
+            timeout: LIST_START_TIMEOUT,
+            group: env.launch_group(&matched),
+            ara: None,
+        };
+        Some((launch, saved_state(device)))
+    }
+
+    /// Takes in completed background listing probes, caching a successful answer for its resting
+    /// frozen-track plug-in and reporting failures as notices.
+    fn receive_probes(&mut self, notices: &mut Vec<String>) {
+        while let Ok(probed) = self.probes.try_recv() {
+            self.probing.remove(&probed.key);
+            match probed.result {
+                Ok(cached) if !self.instances.contains_key(&probed.key) => {
+                    self.resting_listings.insert(probed.key, cached);
+                }
+                Ok(_) => {}
+                Err(why) => notices.push(format!("the frozen track's plug-in could not list its parameters: {why}")),
+            }
+        }
+    }
+
+    /// Like [`Rack::params`], but for a frozen track's plug-in after a project reopen with no
+    /// cached listing yet, starts a background host listing on the first request and asks the
+    /// caller to try again once the rack's next sync has taken the answer. Never waits for a host
+    /// on the calling thread.
+    pub(crate) fn params_for_project(
+        &mut self,
+        project: &Project,
+        key: u64,
+    ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+        self.driven.insert(key, driven_param_set(project, key));
+        if !self.instances.contains_key(&key)
+            && !self.resting_listings.contains_key(&key)
+            && self.only.is_none_or(|only| only == key)
+            && let Some((launch, state)) = self.resting_probe_launch(project, key)
+        {
+            if !self.probing.contains(&key) {
+                let sender = self.probe_sender.clone();
+                let spawned = std::thread::Builder::new().name("suhina-plugin-list".into()).spawn(move || {
+                    let result = probe_listing(launch, state);
+                    let _ = sender.send(ProbedListing { key, result });
+                });
+                if let Err(error) = spawned {
+                    return Err(format!("could not start listing the plug-in's parameters: {error}").into());
+                }
+                self.probing.insert(key);
+            }
+            return Err(
+                "the frozen track's plug-in is listing its parameters in the background; try again when it has answered"
+                    .into(),
+            );
+        }
+        self.params(key)
     }
 
     /// Starts only the plug-in device `key` from now on, none of the project's others (`None`:
@@ -2766,10 +3043,25 @@ impl Rack {
     }
 
     /// Hands `state` to the running plug-in device `key`, as a preset file gives it
-    /// (`device.loadPreset`), waiting for its answer. The plug-in keeps the state it had when it
-    /// does not take the new one, and the error says so.
-    pub fn load_state(&mut self, key: u64, state: SavedState) -> Result<(), CommandError> {
-        self.running(key)?.load_state(state).map_err(|e| CommandError::new(e.to_string()))
+    /// (`device.loadPreset`), waiting for its answer, then lists its parameters again so the
+    /// kept bases follow the preset for every parameter no lane or mapping drives. The plug-in
+    /// keeps the state it had when it does not take the new one, and the error says so.
+    pub(crate) fn load_state(&mut self, project: &Project, key: u64, state: SavedState) -> Result<(), CommandError> {
+        self.driven.insert(key, driven_param_set(project, key));
+        let driven = self.driven.get(&key).cloned().unwrap_or_default();
+        let (result, listed) = {
+            let plugin = self.running(key)?;
+            let result = plugin.load_state(state).map_err(|e| CommandError::new(e.to_string()));
+            let listed = result.as_ref().ok().and_then(|()| plugin.params_within(LIST_TIMEOUT).ok());
+            (result, listed)
+        };
+        result?;
+        if let Some(list) = listed
+            && let Some(instance) = self.instances.get_mut(&key)
+        {
+            instance.keep_list(list, Instant::now(), &driven);
+        }
+        Ok(())
     }
 
     /// Hands the preset file at `path`, one only the plug-in itself reads, to the plug-in device
@@ -2825,8 +3117,14 @@ impl Rack {
     /// The range of parameter `id` of the plug-in device `key`: `None` when its parameters
     /// have not been listed, `Some(None)` when they have and it has no such parameter.
     pub fn param_range(&self, key: u64, id: u32) -> Option<Option<(f64, f64)>> {
-        let ranges = self.instances.get(&key)?.ranges.as_ref()?;
-        Some(ranges.iter().find(|(i, _, _)| *i == id).map(|&(_, min, max)| (min, max)))
+        if let Some(instance) = self.instances.get(&key) {
+            if let Some(ranges) = instance.ranges.as_ref() {
+                return Some(ranges.iter().find(|(i, _, _)| *i == id).map(|&(_, min, max)| (min, max)));
+            }
+            return None;
+        }
+        let cached = self.resting_listings.get(&key)?;
+        Some(cached.listed.iter().find(|p| p.id == id).map(|p| (p.min, p.max)))
     }
 
     /// Opens the editor of the plug-in device `key`; returns the size of its inside. Over an
@@ -3072,6 +3370,21 @@ fn start(
         }
     }
     Ok((plugin, audio, refused))
+}
+
+/// Starts a plug-in in the background, asks it for its parameter list and stops it again, for
+/// mapping a frozen track's plug-in after a project reopen. Runs on the probe's own worker thread.
+fn probe_listing(launch: Launch, state: Option<SavedState>) -> Result<CachedListing, String> {
+    let (mut plugin, audio, _refused) = start(launch, state, false, true)
+        .map_err(|e| format!("the target plug-in could not start to list its parameters: {e}"))?;
+    let list = plugin
+        .params_within(LIST_TIMEOUT)
+        .map_err(|e| format!("the target plug-in could not list its parameters: {e}"))?;
+    drop(audio);
+    drop(plugin);
+    let listed: Arc<[suhina_plugins::ParamInfo]> = list.into();
+    let param_info = param_info(&listed);
+    Ok(CachedListing { listed, param_info })
 }
 
 /// The title of `device`'s editor window, from the project as it is now.

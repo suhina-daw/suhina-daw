@@ -196,10 +196,12 @@ jobs:
       # third_party/ is vendored unchanged; its README links artwork that was left out on purpose.
       # The generated files are rewritten on main after the merge, so a link they still hold to a
       # document a pull request deletes is mended there; the pull request may not edit them.
+      # works-now bullets are ROADMAP fragments whose links are written from the repository root
+      # and checked from ROADMAP.md by docs.py; lychee would resolve them from the fragment folder.
       - name: Links between repository files resolve
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
-          args: --offline --no-progress --exclude-path third_party --exclude-path docs/INDEX.md --exclude-path docs/commands.md "**/*.md"
+          args: --offline --no-progress --exclude-path third_party --exclude-path docs/INDEX.md --exclude-path docs/commands.md --exclude-path docs/works-now "**/*.md"
           fail: true
 
   fmt:

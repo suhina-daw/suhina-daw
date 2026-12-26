@@ -268,7 +268,7 @@ impl Probe {
         let context = ProcessContext { tempo: song.tempo, beat: song.beat, playing: true };
         self.songs.record(song, frames);
         self.chain.transport(&self.songs);
-        self.chain.automate(&self.songs, frames);
+        self.chain.automate(&self.songs, frames, &context);
         self.chain.run_devices(frames, &context);
         let slot = (self.head + self.queued) % (self.target_blocks + 1);
         let start = slot * frames * 2;

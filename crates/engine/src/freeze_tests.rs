@@ -180,3 +180,33 @@ fn a_device_keys_source_track_is_kept() {
     let tracks: Vec<TrackId> = frozen.tracks.iter().map(|t| t.id).collect();
     assert_eq!(tracks, vec![TrackId(1), TrackId(2)]);
 }
+
+/// A frozen track's render keeps the LFO mappings on its kept channels, and an edit to a
+/// mapping changes the freeze project so a stale frozen file is not reused.
+#[test]
+fn freeze_keeps_lfo_mappings_on_its_kept_channels() {
+    let mut project = project(
+        vec![note(0.0, 4.0, 69)],
+        4.0,
+        vec![device("lfo", &[("sync", 1.0), ("wave", 0.0), ("depth", 1.0)]), device("utility", &[("gain", 0.0)])],
+    );
+    project.assign_ids().unwrap_or_else(|e| panic!("{e:?}"));
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    let mapping =
+        ModulationMapping { source, target, slot: 1, param: "gain".into(), min: 0.0, max: 1.0, bipolar: true };
+    project.modulations.push(mapping.clone());
+    let frozen_project = super::freeze_project(&project, TrackId(1));
+    assert_eq!(frozen_project.modulations, vec![mapping], "the freeze project keeps the mapping");
+    let rendered = frozen(&project, 512);
+    let live = node(&project);
+    assert_eq!(rendered.len(), live.len());
+    assert_eq!(max_diff(&rendered, &live), 0.0, "the frozen render applies the mapping like the live chain");
+    let mut edited = project.clone();
+    edited.modulations[0].max = 0.5;
+    assert_ne!(
+        super::freeze_project(&edited, TrackId(1)),
+        frozen_project,
+        "editing a mapping invalidates the frozen render"
+    );
+}

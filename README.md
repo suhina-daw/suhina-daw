@@ -105,8 +105,9 @@ What comes next, and in what order: [`ROADMAP.md`](ROADMAP.md) and
 - **Instruments and effects.** FM Synth (six operators, reads DX7 voices), Subtractive (two
   oscillators, sub oscillator, 24 dB low-pass, two LFOs, envelopes, modulation matrix and MPE), Sampler (sample, slice
   and grain playback), EQ, Compressor, Multiband, Limiter, Delay, Reverb, Saturator, Overdrive,
-  Vinyl Distortion, DJ EQ, Auto Pan, Utility, NAM Amp Modeler, NAM Cab Loader and the Pitch MIDI
-  effect. Every change to a control is one undo step, and automation can take it over.
+  Vinyl Distortion, DJ EQ, Auto Pan, Utility, LFO with up to eight parameter mappings, NAM Amp
+  Modeler, NAM Cab Loader and the Pitch MIDI effect. Every change to a control is one undo step,
+  and automation can take it over.
 - **Plug-ins.** CLAP, VST3 and VST2 instruments and effects run in a plug-in host process of their
   own: a plug-in that crashes or hangs never takes the project down. Experimental ARA support.
 - **Sample map.** Your sample library laid out by sound, as a cloud or a grid: similar sounds

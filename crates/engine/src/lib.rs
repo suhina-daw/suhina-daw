@@ -84,6 +84,9 @@ mod midi_out;
 #[cfg(test)]
 mod midi_out_tests;
 mod missing_instrument;
+mod modulation;
+#[cfg(test)]
+mod modulation_tests;
 #[cfg(test)]
 mod node_tests;
 #[cfg(test)]
@@ -103,6 +106,7 @@ mod record;
 mod record_tests;
 #[cfg(any(test, feature = "render-path-prototype"))]
 pub mod render_path_probe;
+pub mod scope;
 mod sends;
 #[cfg(test)]
 mod sends_tests;
@@ -143,13 +147,17 @@ pub use live::{
     LIVE_QUEUE, LiveEvent, LiveFilter, LivePorts, LiveSender, LiveSource, MAX_ARMED, MAX_SOURCES, StampClock, live_now,
     port_id,
 };
-pub use meters::{Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MeterMonitor, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS};
+pub use meters::{
+    Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MODULATION_RECENT, MeterMonitor, ModulationFeedback,
+    ModulationRecent, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS,
+};
 pub use metronome::{Click, ClickFamily, ClickRoute, ClickSet, MAX_CLICK_SECONDS, built_in_click_families};
 pub use midi_out::{MIDI_OUT_QUEUE, MidiOutMessage, MidiOutReceiver, encode as encode_midi};
 use plugin::{DEADLINE_SHARE, Delay};
 pub use plugin::{
     EVERY_LANE, Followed, HeldBack, HeldLane, Joint, MAX_JOINED, OFFLINE_TIMEOUT, PluginDevice, PluginHeld,
-    PluginProcessor, PluginSlotInfo, PluginSteps, Plugins, Sent, SongPosition, plugin_devices, plugin_key,
+    PluginParamInfo, PluginParams, PluginProcessor, PluginSlotInfo, PluginSteps, Plugins, Sent, SongPosition,
+    plugin_devices, plugin_key,
 };
 pub use plugin_params::{MAX_BLOCK_PARAMS, ParamEvent, RAMP_STEP, param_id};
 pub use pool::{
@@ -700,6 +708,7 @@ pub struct Renderer {
     /// What is known about the project's plug-in devices, for the graphs built after edits.
     plugin_info: HashMap<u64, PluginSlotInfo>,
     plugin_steps: PluginSteps,
+    plugin_params: PluginParams,
     plugin_held: PluginHeld,
     /// The browser's preview voice (ADR 0011).
     preview: preview::Preview,
@@ -909,6 +918,7 @@ impl Renderer {
         // analyser).
         for chain in &mut graph.chains {
             chain.spectrum = Some(std::sync::Arc::clone(&meters.monitor.spectrum));
+            chain.scope = Some(std::sync::Arc::clone(&meters.monitor.scope));
         }
         graph
             .launcher
@@ -956,6 +966,7 @@ impl Renderer {
             observed_deadlines: (0, [None; 2]),
             plugin_info: plugins.info,
             plugin_steps: plugins.steps,
+            plugin_params: plugins.param_info,
             plugin_held: plugins.held,
             preview: preview::Preview::new(sample_rate),
             cue: cue::Cue::new(),
@@ -1073,6 +1084,7 @@ impl Renderer {
         Plugins {
             info,
             steps: std::mem::take(&mut self.plugin_steps),
+            param_info: std::mem::take(&mut self.plugin_params),
             held: std::mem::take(&mut self.plugin_held),
             processors,
             carried: true,
@@ -1687,6 +1699,7 @@ impl Renderer {
             }
         }
         self.receive_params();
+        self.receive_mappings();
         self.receive_envelopes();
         // A rewind moves along even while the transport is stopped, so the stretched clips are
         // ready again by the next start.
@@ -1722,7 +1735,7 @@ impl Renderer {
         for chain in &mut self.graph.chains {
             chain.prepare_host_gains(frames, self.transport.running);
             chain.transport(&self.songs);
-            chain.automate(&self.songs, frames);
+            chain.automate(&self.songs, frames, &context);
             chain.automate_mix(&self.songs, frames);
         }
         let attack = (ATTACK_SECONDS * f64::from(self.sample_rate)).max(1.0);

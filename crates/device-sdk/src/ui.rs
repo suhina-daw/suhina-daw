@@ -25,13 +25,28 @@ pub(crate) struct Limits {
     pub draws: usize,
     pub expressions: usize,
     pub local_pages: bool,
+    /// Host-drawn built-in panels (the EQ, Compressor and LFO displays) are valid only for their
+    /// built-in layouts, never for a graph file that happens to declare the same parameter ids.
+    pub host_widgets: bool,
 }
 
 impl Limits {
-    pub const SD: Self =
-        Self { controls: 128, hidden: 128, draws: MAX_DRAW_COMMANDS, expressions: 32_768, local_pages: false };
-    pub const BUILT_IN: Self =
-        Self { controls: 2_048, hidden: 2_048, draws: 32_768, expressions: 2_000_000, local_pages: true };
+    pub const SD: Self = Self {
+        controls: 128,
+        hidden: 128,
+        draws: MAX_DRAW_COMMANDS,
+        expressions: 32_768,
+        local_pages: false,
+        host_widgets: false,
+    };
+    pub const BUILT_IN: Self = Self {
+        controls: 2_048,
+        hidden: 2_048,
+        draws: 32_768,
+        expressions: 2_000_000,
+        local_pages: true,
+        host_widgets: true,
+    };
 }
 type Color = [u8; 4];
 fn white() -> Color {
@@ -661,6 +676,14 @@ impl DeviceUi {
                 return Err(fail("widget and drawing are mutually exclusive"));
             }
             if let Some(widget) = &c.widget {
+                if !limits.host_widgets
+                    && matches!(
+                        widget,
+                        Widget::EqCurve | Widget::CompressorDisplay | Widget::LfoScope { .. } | Widget::LfoMappings
+                    )
+                {
+                    return Err(fail("host-drawn widget is only available to its built-in device"));
+                }
                 let valid = match widget {
                     Widget::Label { .. }
                     | Widget::Panel { .. }
@@ -714,6 +737,53 @@ impl DeviceUi {
                     Widget::CompressorDisplay => {
                         const COMPRESSOR: [&str; 5] = ["threshold", "ratio", "knee", "output", "mix"];
                         COMPRESSOR.iter().all(|&id| parameters.iter().any(|p| p.id == id))
+                            && c.x.is_none()
+                            && c.y.is_none()
+                    }
+                    Widget::LfoScope { wave, amount, offset } => {
+                        const LFO: [&str; 13] = [
+                            "wave",
+                            "sync",
+                            "rate",
+                            "time",
+                            "depth",
+                            "offset",
+                            "phase",
+                            "delay",
+                            "attack",
+                            "smooth",
+                            "jitter",
+                            "hold",
+                            "retrigger",
+                        ];
+                        LFO.iter().all(|&id| parameters.iter().any(|p| p.id == id))
+                            && wave == "wave"
+                            && amount == "depth"
+                            && offset == "offset"
+                            && c.gesture == UiGesture::Position
+                            && c.x.is_none()
+                            && c.y.is_none()
+                            && c.bounds[2] >= 80.
+                            && c.bounds[3] >= 48.
+                    }
+                    Widget::LfoMappings => {
+                        const LFO: [&str; 13] = [
+                            "wave",
+                            "sync",
+                            "rate",
+                            "time",
+                            "depth",
+                            "offset",
+                            "phase",
+                            "delay",
+                            "attack",
+                            "smooth",
+                            "jitter",
+                            "hold",
+                            "retrigger",
+                        ];
+                        LFO.iter().all(|&id| parameters.iter().any(|p| p.id == id))
+                            && c.gesture == UiGesture::Position
                             && c.x.is_none()
                             && c.y.is_none()
                     }
@@ -1027,6 +1097,8 @@ impl DeviceUi {
                             | Widget::DeviceNote
                             | Widget::EqCurve
                             | Widget::CompressorDisplay
+                            | Widget::LfoScope { .. }
+                            | Widget::LfoMappings
                     )
                 )
             {

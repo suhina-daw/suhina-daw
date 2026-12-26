@@ -1185,9 +1185,13 @@ fn envelope(
     let (Some(a), Some(d), Some(l)) = (find(attack), find(decay), find(level)) else { return };
     let r = release.as_deref().and_then(find);
     let adsr = r.is_some();
-    let values = [a.value, d.value, normalized(l, false), r.map_or(0., |p| p.value)];
+    // The drawn graph follows live effective values, while drag edits stay anchored to the
+    // stored base values so dragging never writes a modulated effective value back as a base.
+    let base_values = [a.value, d.value, normalized(l, false), r.map_or(0., |p| p.value)];
+    let live_level = live_value(l);
+    let live_values = [live_value(a), live_value(d), normalized_value(l, live_level, false), r.map_or(0., live_value)];
     let max_time = (a.max + d.max + r.map_or(0., |p| p.max)).max(0.01);
-    let plot = EnvelopePlot::new(bounds, values, max_time, adsr);
+    let plot = EnvelopePlot::new(bounds, live_values, max_time, adsr);
     let mut palette = colors();
     let scoped = styled_palette(widget_palette(), style);
     palette.accent = color(scoped.accent);
@@ -1239,7 +1243,7 @@ fn envelope(
         if response.is_pointer_button_down_on() {
             response.request_focus();
             if state.is_none() {
-                ui.ctx().data_mut(|data| data.insert_temp(state_id, (values, values)));
+                ui.ctx().data_mut(|data| data.insert_temp(state_id, (base_values, base_values)));
             }
         }
         let focused = response.has_focus();
@@ -1257,7 +1261,7 @@ fn envelope(
                 if i.modifiers.shift { 0.1 } else { 1. },
             )
         });
-        let (start, mut next) = state.unwrap_or((values, values));
+        let (start, mut next) = state.unwrap_or((base_values, base_values));
         if response.dragged() {
             let initial = EnvelopePlot::new(bounds, start, max_time, adsr);
             let delta = response.total_drag_delta().unwrap_or_default() * fine;
@@ -1333,9 +1337,16 @@ fn scope_surface(
     (field.width() > 1.0 && field.height() > 1.0).then_some(field)
 }
 
+/// The value a live graph or scope should draw for `parameter`: the effective modulated value
+/// when the engine publishes one, else its base or automated value. Editable controls keep using
+/// `GraphParameter::value`, so their base markers and readouts stay anchored while graphs move.
+pub(super) fn live_value(parameter: &GraphParameter) -> f64 {
+    parameter.modulation.filter(|m| m.effective.is_finite()).map_or(parameter.value, |m| m.effective)
+}
+
 fn oscillator_waveform(p: &GraphParameter) -> suhina_dsp::oscillator::Waveform {
     use suhina_dsp::oscillator::Waveform;
-    let index = p.value.round().max(0.0) as usize;
+    let index = live_value(p).round().max(0.0) as usize;
     let by_name = p.ui.options.get(index).and_then(|label| {
         Some(match label.to_ascii_lowercase().as_str() {
             "sine" => Waveform::Sine,
@@ -1387,7 +1398,8 @@ fn oscillator_scope(
     let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
     let Some(wave) = scope_parameter(parameters, wave) else { return };
     let waveform = oscillator_waveform(wave);
-    let shape_value = shape.and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value.clamp(0.0, 1.0));
+    let shape_value =
+        shape.and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| live_value(p).clamp(0.0, 1.0));
     let mid = field.center().y;
     painter.line_segment(
         [Pos2::new(field.left(), mid), Pos2::new(field.right(), mid)],
@@ -1432,11 +1444,11 @@ fn oscillator_mix_preview(
     let cycles = 2.0;
     let samples = samples.max(1);
     let enabled = |id: &Option<String>| {
-        id.as_deref().and_then(|id| scope_parameter(parameters, id)).is_none_or(|p| p.value >= 0.5)
+        id.as_deref().and_then(|id| scope_parameter(parameters, id)).is_none_or(|p| live_value(p) >= 0.5)
     };
     let pitch = |source: &OscillatorMixSource| {
-        let octave = source.octave.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value);
-        let detune = source.detune.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value);
+        let octave = source.octave.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, live_value);
+        let detune = source.detune.as_deref().and_then(|id| scope_parameter(parameters, id)).map_or(0.0, live_value);
         octave + detune / 12.0
     };
     let reference = sources.first().map(pitch).unwrap_or(0.0);
@@ -1451,14 +1463,14 @@ fn oscillator_mix_preview(
                 .shape
                 .as_deref()
                 .and_then(|id| scope_parameter(parameters, id))
-                .map_or(0.0, |p| p.value.clamp(0.0, 1.0));
-            let gain = scope_parameter(parameters, &source.gain).map_or(0.0, |p| mix_gain(p.value));
+                .map_or(0.0, |p| live_value(p).clamp(0.0, 1.0));
+            let gain = scope_parameter(parameters, &source.gain).map_or(0.0, |p| mix_gain(live_value(p)));
             let ratio = 2f64.powf(pitch(source) - reference);
             Some((wave, shape, gain, ratio))
         })
         .collect();
     let noise_gain = noise.filter(|noise| enabled(&noise.enabled)).and_then(|noise| {
-        let gain = scope_parameter(parameters, &noise.gain).map_or(0.0, |p| mix_gain(p.value));
+        let gain = scope_parameter(parameters, &noise.gain).map_or(0.0, |p| mix_gain(live_value(p)));
         (gain > 0.0).then_some(gain)
     });
     (0..=samples)
@@ -1518,11 +1530,11 @@ fn modulation_scope(
 ) {
     let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
     let Some(shape_param) = scope_parameter(parameters, shape) else { return };
-    let index = shape_param.value.round().max(0.0) as usize;
+    let index = live_value(shape_param).round().max(0.0) as usize;
     let wave = suhina_dsp::lfo::ModShape::from_index(index).unwrap_or(suhina_dsp::lfo::ModShape::Sine);
-    let on = enabled.and_then(|id| scope_parameter(parameters, id)).is_none_or(|p| p.value >= 0.5);
+    let on = enabled.and_then(|id| scope_parameter(parameters, id)).is_none_or(|p| live_value(p) >= 0.5);
     let level = if on {
-        amount.and_then(|id| scope_parameter(parameters, id)).map_or(1.0, |p| p.value.clamp(0.0, 1.0))
+        amount.and_then(|id| scope_parameter(parameters, id)).map_or(1.0, |p| live_value(p).clamp(0.0, 1.0))
     } else {
         0.0
     };
@@ -1558,10 +1570,10 @@ fn filter_scope(
     let Some(field) = scope_surface(painter, bounds, tokens, style) else { return };
     let Some(mode) = scope_parameter(parameters, mode) else { return };
     let Some(cutoff) = scope_parameter(parameters, cutoff) else { return };
-    let kind = suhina_dsp::synth_filter::FilterKind::from_index(mode.value.round().max(0.0) as usize)
+    let kind = suhina_dsp::synth_filter::FilterKind::from_index(live_value(mode).round().max(0.0) as usize)
         .unwrap_or(suhina_dsp::synth_filter::FilterKind::LowPass);
-    let cutoff_hz = cutoff.value.clamp(20.0, 20_000.0);
-    let resonance = resonance.and_then(|id| scope_parameter(parameters, id)).map_or(0.0, |p| p.value);
+    let cutoff_hz = live_value(cutoff).clamp(20.0, 20_000.0);
+    let resonance = resonance.and_then(|id| scope_parameter(parameters, id)).map_or(0.0, live_value);
     let grid = color([3, 1, 4, 60]);
     for hz in [50.0f64, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0] {
         let t = ((hz / 20.0).ln() / (20_000.0f64 / 20.0).ln()) as f32;
@@ -1613,6 +1625,29 @@ fn cycling_values(tilt: &GraphParameter, hold: &GraphParameter, bounds: Rect, po
     (tilt.min + nx * (tilt.max - tilt.min), hold.min + ny * (hold.max - hold.min))
 }
 
+/// The Tilt and Hold values for a pointer drag from `press` over a cycling-envelope scope,
+/// starting from the `start` base values: a modulated axis moves by the pointer's travel from its
+/// base share, so pressing the live curve never snaps the base to the effective value. An
+/// unmodulated axis follows the pointer position as before.
+fn cycling_values_anchored(
+    tilt: &GraphParameter,
+    hold: &GraphParameter,
+    bounds: Rect,
+    pointer: Pos2,
+    press: Pos2,
+    start: (f64, f64),
+) -> (f64, f64) {
+    let (absolute_tilt, absolute_hold) = cycling_values(tilt, hold, bounds, pointer);
+    let dx = f64::from((pointer.x - press.x) / bounds.width().max(1.0));
+    let dy = -f64::from((pointer.y - press.y) / bounds.height().max(1.0));
+    let modulated = |p: &GraphParameter| p.modulation.is_some_and(|m| m.effective.is_finite());
+    let tilt_value =
+        if modulated(tilt) { (start.0 + dx * (tilt.max - tilt.min)).clamp(tilt.min, tilt.max) } else { absolute_tilt };
+    let hold_value =
+        if modulated(hold) { (start.1 + dy * (hold.max - hold.min)).clamp(hold.min, hold.max) } else { absolute_hold };
+    (tilt_value, hold_value)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cycling_scope(
     ui: &mut egui::Ui,
@@ -1644,11 +1679,12 @@ fn cycling_scope(
     let painter = ui.painter_at(bounds.intersect(ui.clip_rect()));
     if let Some(field) = scope_surface(&painter, bounds, tokens, style) {
         let samples = 160;
+        let live_tilt = live_value(tilt).clamp(0.0, 1.0);
+        let live_hold = live_value(hold).clamp(0.0, 1.0);
         let points: Vec<Pos2> = (0..=samples)
             .map(|i| {
                 let t = i as f64 / samples as f64;
-                let value =
-                    suhina_dsp::envelope::cycling(tilt.value.clamp(0.0, 1.0), hold.value.clamp(0.0, 1.0), t) as f32;
+                let value = suhina_dsp::envelope::cycling(live_tilt, live_hold, t) as f32;
                 Pos2::new(
                     field.left() + (i as f32 / samples as f32) * field.width(),
                     field.bottom() - value * field.height(),
@@ -1671,17 +1707,29 @@ fn cycling_scope(
             }),
         ));
     };
+    let start_id = response.id.with("cycling-start");
+    if response.drag_started() {
+        ui.data_mut(|data| data.insert_temp(start_id, (tilt.value, hold.value)));
+    }
+    let start = ui.data(|data| data.get_temp::<(f64, f64)>(start_id)).unwrap_or((tilt.value, hold.value));
+    let modulated = tilt.modulation.is_some_and(|m| m.effective.is_finite())
+        || hold.modulation.is_some_and(|m| m.effective.is_finite());
     if response.double_clicked() {
         send(tilt, tilt.default);
         send(hold, hold.default);
     } else if (response.clicked() || response.dragged())
         && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
     {
-        let (tilt_value, hold_value) = cycling_values(tilt, hold, bounds, pointer);
-        if (tilt_value - tilt.value).abs() > 1e-12 || response.clicked() {
+        let (tilt_value, hold_value) = if modulated {
+            let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+            cycling_values_anchored(tilt, hold, bounds, pointer, press, start)
+        } else {
+            cycling_values(tilt, hold, bounds, pointer)
+        };
+        if (tilt_value - tilt.value).abs() > 1e-12 || (response.clicked() && !modulated) {
             send(tilt, tilt_value);
         }
-        if (hold_value - hold.value).abs() > 1e-12 || response.clicked() {
+        if (hold_value - hold.value).abs() > 1e-12 || (response.clicked() && !modulated) {
             send(hold, hold_value);
         }
     }
@@ -1891,9 +1939,21 @@ impl<'a> Values<'a> {
 
     /// What an expression reads for `id`.
     fn read(&self, id: &str, norm: bool, log: bool) -> f64 {
+        self.read_with(id, norm, log, false)
+    }
+
+    /// What a live display or graph expression reads for `id`: its effective modulated value
+    /// when the engine publishes one, else its base or automated value.
+    fn read_live(&self, id: &str, norm: bool, log: bool) -> f64 {
+        self.read_with(id, norm, log, true)
+    }
+
+    fn read_with(&self, id: &str, norm: bool, log: bool, live: bool) -> f64 {
         match self.get(id) {
-            Some(p) if norm => normalized(p, log),
-            Some(p) => p.value,
+            Some(p) => {
+                let value = if live { live_value(p) } else { p.value };
+                if norm { normalized_value(p, value, log) } else { value }
+            }
             None if id == suhina_device_sdk::ui::TIME_ID => self.time,
             None => 0.0,
         }
@@ -1909,11 +1969,22 @@ struct HandleAxis<'a> {
 }
 
 impl HandleAxis<'_> {
-    /// How far along its travel the value is. A negative drag scale runs the travel the other way
-    /// (a rate: further along is slower).
+    /// How far along its travel the stored base value is. A negative drag scale runs the travel
+    /// the other way (a rate: further along is slower).
     fn share(self) -> f64 {
         let share = normalized(self.parameter, self.logarithmic);
         if self.drag_scale < 0.0 { 1.0 - share } else { share }
+    }
+
+    /// How far along its travel the live effective value is, for drawing and hit testing.
+    fn live_share(self) -> f64 {
+        let share = normalized_value(self.parameter, live_value(self.parameter), self.logarithmic);
+        if self.drag_scale < 0.0 { 1.0 - share } else { share }
+    }
+
+    /// Whether LFO modulation currently gives this axis a live effective value to draw.
+    fn modulated(self) -> bool {
+        self.parameter.modulation.is_some_and(|m| m.effective.is_finite())
     }
 
     /// The value at `share` of its travel.
@@ -1963,8 +2034,14 @@ fn handle(
     let (x_axis, y_axis) = (axis(control.x.as_ref()), axis(control.y.as_ref()));
     let x_axis = x_axis.map(|(logarithmic, drag_scale, parameter)| HandleAxis { logarithmic, drag_scale, parameter });
     let y_axis = y_axis.map(|(logarithmic, drag_scale, parameter)| HandleAxis { logarithmic, drag_scale, parameter });
+    // The handle's position and line follow live effective values, including the offset and
+    // span expressions that place a point on a moving graph, while its drag edits stay anchored
+    // to the stored base values.
     let lookup = |id: &str, norm: bool, log: bool| {
-        parameters.iter().find(|p| p.id == id).map_or(0.0, |p| if norm { normalized(p, log) } else { p.value })
+        parameters.iter().find(|p| p.id == id).map_or(0.0, |p| {
+            let value = live_value(p);
+            if norm { normalized_value(p, value, log) } else { value }
+        })
     };
     let bounds = offset.map_or(bounds, |by| {
         let by = by.evaluate(&lookup);
@@ -1973,8 +2050,8 @@ fn handle(
     let across = |origin: f32, scale: f32, whole: (f32, f32)| {
         span.map_or(whole, |[a, b]| (origin + a.evaluate(&lookup) * scale, origin + b.evaluate(&lookup) * scale))
     };
-    let at_x = x_axis.map(|a| bounds.left() + a.share() as f32 * bounds.width());
-    let at_y = y_axis.map(|a| bounds.bottom() - a.share() as f32 * bounds.height());
+    let at_x = x_axis.map(|a| bounds.left() + a.live_share() as f32 * bounds.width());
+    let at_y = y_axis.map(|a| bounds.bottom() - a.live_share() as f32 * bounds.height());
     // What is drawn and grabbed: a point at both values, or a line across the other axis.
     let (line, center, grab) = match (at_x, at_y) {
         (Some(x), Some(y)) => {
@@ -2049,30 +2126,59 @@ fn handle(
         (0.0, 0.0)
     };
     let pointer = (response.dragged() || response.drag_stopped()).then(|| response.interact_pointer_pos()).flatten();
+    // The release frame has no drag left to measure: it keeps the last frame's, or the value
+    // would fall back to where the drag began.
+    let moved_id = id.with("drag-moved");
+    let moved = match response.total_drag_delta() {
+        Some(moved) => {
+            ui.data_mut(|d| d.insert_temp(moved_id, moved));
+            moved
+        }
+        None => ui.data(|d| d.get_temp::<Vec2>(moved_id)).unwrap_or_default(),
+    };
+    let absolute_start_id = id.with("absolute-start");
+    if !relative && response.drag_started() {
+        let start = (x_axis.map_or(0.0, |a| a.share() as f32), y_axis.map_or(0.0, |a| a.share() as f32));
+        ui.data_mut(|d| d.insert_temp(absolute_start_id, start));
+    }
     let (along_x, along_y) = if relative {
-        // From where the value stood when the drag began, by how far the pointer has moved since.
+        // From where the base value stood when the drag began, by how far the pointer has moved
+        // since.
         let start_id = id.with("relative-start");
         if response.drag_started() {
             let start = (x_axis.map_or(0.0, |a| a.share() as f32), y_axis.map_or(0.0, |a| a.share() as f32));
             ui.data_mut(|d| d.insert_temp(start_id, start));
         }
         let start = ui.data(|d| d.get_temp::<(f32, f32)>(start_id));
-        // The release frame has no drag left to measure: it keeps the last frame's, or the value
-        // would fall back to where the drag began.
-        let moved_id = id.with("relative-moved");
-        let moved = match response.total_drag_delta() {
-            Some(moved) => {
-                ui.data_mut(|d| d.insert_temp(moved_id, moved));
-                moved
-            }
-            None => ui.data(|d| d.get_temp::<Vec2>(moved_id)).unwrap_or_default(),
-        };
         let moving = pointer.and(start);
-        (moving.map(|(x, _)| x + moved.x / bounds.width()), moving.map(|(_, y)| y - moved.y / bounds.height()))
-    } else {
         (
-            pointer.map(|pos| (pos.x - bounds.left()) / bounds.width()),
-            pointer.map(|pos| (bounds.bottom() - pos.y) / bounds.height()),
+            moving.map(|(x, _)| f64::from(x) + f64::from(moved.x / bounds.width())),
+            moving.map(|(_, y)| f64::from(y) - f64::from(moved.y / bounds.height())),
+        )
+    } else {
+        // A modulated axis starts from its base share and moves by the pointer's travel, so
+        // pressing the live point never snaps the base to the modulated effective value.
+        let start = ui.data(|d| d.get_temp::<(f32, f32)>(absolute_start_id));
+        let anchored =
+            |axis: Option<HandleAxis<'_>>, base: Option<f32>, travel: f32, absolute: Option<f32>| -> Option<f64> {
+                match (axis, base, absolute) {
+                    (Some(axis), Some(base), Some(_)) if axis.modulated() => Some(f64::from(base) + f64::from(travel)),
+                    (_, _, absolute) => absolute.map(f64::from),
+                }
+            };
+        (
+            anchored(
+                x_axis,
+                start.map(|s| s.0),
+                moved.x / bounds.width(),
+                pointer.map(|pos| (pos.x - bounds.left()) / bounds.width()),
+            ),
+            anchored(
+                y_axis,
+                start.map(|s| s.1),
+                -moved.y / bounds.height(),
+                pointer.map(|pos| (bounds.bottom() - pos.y) / bounds.height()),
+            ),
         )
     };
     for (axis, keys, along) in [(x_axis, keys_x, along_x), (y_axis, keys_y, along_y)] {
@@ -2082,7 +2188,7 @@ fn handle(
         } else if keys != 0.0 {
             Some(axis.value_at(axis.share() + keys))
         } else {
-            along.map(|share| axis.value_at(f64::from(share)))
+            along.map(|share| axis.value_at(share))
         };
         if let Some(value) = value {
             actions.push(Action::new(
@@ -2207,14 +2313,18 @@ fn with_alpha([r, g, b, a]: [u8; 4], alpha: u8) -> Color32 {
     let alpha = (u16::from(a) * u16::from(alpha) + 127) / 255;
     Color32::from_rgba_unmultiplied(r, g, b, u8::try_from(alpha).unwrap_or(u8::MAX))
 }
-fn normalized(p: &GraphParameter, log: bool) -> f64 {
+fn normalized_value(p: &GraphParameter, value: f64, log: bool) -> f64 {
     if log && p.min > 0.0 {
-        ((p.value.max(p.min).ln() - p.min.ln()) / (p.max.ln() - p.min.ln())).clamp(0.0, 1.0)
+        ((value.max(p.min).ln() - p.min.ln()) / (p.max.ln() - p.min.ln())).clamp(0.0, 1.0)
     } else if p.max > p.min {
-        ((p.value - p.min) / (p.max - p.min)).clamp(0.0, 1.0)
+        ((value - p.min) / (p.max - p.min)).clamp(0.0, 1.0)
     } else {
         0.0
     }
+}
+
+fn normalized(p: &GraphParameter, log: bool) -> f64 {
+    normalized_value(p, p.value, log)
 }
 #[allow(clippy::too_many_arguments)]
 fn paint_scaled(
@@ -2227,10 +2337,13 @@ fn paint_scaled(
     tokens: &Tokens,
     scale: Vec2,
     center: Option<Rect>,
+    live: bool,
 ) {
     let color = |c: [u8; 4]| tokens.color(c);
     let weight = scale.x.min(scale.y);
-    let lookup = |id: &str, norm: bool, log: bool| values.read(id, norm, log);
+    let lookup = |id: &str, norm: bool, log: bool| {
+        if live { values.read_live(id, norm, log) } else { values.read(id, norm, log) }
+    };
     let value = |v: &UiValue| v.evaluate(&lookup);
     let point = |p: &[UiValue; 2]| origin + Vec2::new(value(&p[0]), value(&p[1])) * scale;
     let rectangle = |r: &[UiValue; 4]| {
@@ -2287,34 +2400,37 @@ fn paint_scaled(
             Draw::Text { position, text, color: c, size, parameter, decimals, align, format } => {
                 let label = parameter.as_ref().and_then(|id| values.get(id)).map_or_else(
                     || text.clone(),
-                    |p| match format {
-                        TextFormat::Choice => {
-                            p.ui.options.get(p.value.round().max(0.0) as usize).cloned().unwrap_or_default()
+                    |p| {
+                        let value = if live { live_value(p) } else { p.value };
+                        match format {
+                            TextFormat::Choice => {
+                                p.ui.options.get(value.round().max(0.0) as usize).cloned().unwrap_or_default()
+                            }
+                            TextFormat::Frequency if value >= 1000.0 => {
+                                format!("{text}{} kHz", fixed(value / 1000.0, 2))
+                            }
+                            TextFormat::Tempo if value <= 0. => format!("{text}Auto"),
+                            TextFormat::Tempo => format!("{text}{} BPM", fixed(value, 2)),
+                            // `decimals` rounds the milliseconds a seconds-format dial asks for (0 keeps
+                            // the whole milliseconds later dials show).
+                            TextFormat::Seconds if value < 1. => {
+                                format!("{text}{} ms", fixed(value * 1000., (*decimals).min(3)))
+                            }
+                            TextFormat::Seconds => format!("{text}{} s", fixed(value, 2)),
+                            TextFormat::Percent => format!("{text}{}%", fixed(value * 100., 0)),
+                            TextFormat::Decibels => format!("{text}{} dB", fixed(value, 1)),
+                            TextFormat::Ratio => format!("{text}{}:1", fixed(value, *decimals)),
+                            TextFormat::Balance if value.abs() < 0.005 => format!("{text}C"),
+                            TextFormat::Balance => {
+                                format!("{text}{} {}", fixed(value.abs() * 100., 0), if value < 0. { "L" } else { "R" })
+                            }
+                            _ => format!(
+                                "{text}{}{}{}",
+                                fixed(value, *decimals),
+                                if p.unit.is_empty() || p.unit == "%" { "" } else { " " },
+                                p.unit
+                            ),
                         }
-                        TextFormat::Frequency if p.value >= 1000.0 => {
-                            format!("{text}{} kHz", fixed(p.value / 1000.0, 2))
-                        }
-                        TextFormat::Tempo if p.value <= 0. => format!("{text}Auto"),
-                        TextFormat::Tempo => format!("{text}{} BPM", fixed(p.value, 2)),
-                        // `decimals` rounds the milliseconds a seconds-format dial asks for (0 keeps
-                        // the whole milliseconds later dials show).
-                        TextFormat::Seconds if p.value < 1. => {
-                            format!("{text}{} ms", fixed(p.value * 1000., (*decimals).min(3)))
-                        }
-                        TextFormat::Seconds => format!("{text}{} s", fixed(p.value, 2)),
-                        TextFormat::Percent => format!("{text}{}%", fixed(p.value * 100., 0)),
-                        TextFormat::Decibels => format!("{text}{} dB", fixed(p.value, 1)),
-                        TextFormat::Ratio => format!("{text}{}:1", fixed(p.value, *decimals)),
-                        TextFormat::Balance if p.value.abs() < 0.005 => format!("{text}C"),
-                        TextFormat::Balance => {
-                            format!("{text}{} {}", fixed(p.value.abs() * 100., 0), if p.value < 0. { "L" } else { "R" })
-                        }
-                        _ => format!(
-                            "{text}{}{}{}",
-                            fixed(p.value, *decimals),
-                            if p.unit.is_empty() || p.unit == "%" { "" } else { " " },
-                            p.unit
-                        ),
                     },
                 );
                 let mut position = point(position);
@@ -2504,6 +2620,10 @@ fn paint_control(
     } else {
         drawings
     };
+    let live = matches!(
+        control.widget,
+        Some(Widget::Graphic { .. } | Widget::FilterBand { .. } | Widget::WaveformPreview { .. })
+    );
     let value = |v: &UiValue| v.evaluate(&|id, norm, log| values.read(id, norm, log));
     let knob = matches!(control.widget, Some(Widget::Knob { .. } | Widget::Dial { .. }));
     let (origin, scale) = control_frame(control, bounds);
@@ -2583,6 +2703,7 @@ fn paint_control(
                         tokens,
                         scale,
                         None,
+                        live,
                     );
                     continue;
                 }
@@ -2647,7 +2768,18 @@ fn paint_control(
                 continue;
             }
         }
-        paint_scaled(painter, &scope, std::slice::from_ref(draw), origin, values, loaded, tokens, scale, label_box);
+        paint_scaled(
+            painter,
+            &scope,
+            std::slice::from_ref(draw),
+            origin,
+            values,
+            loaded,
+            tokens,
+            scale,
+            label_box,
+            live,
+        );
         if !knob_effects
             && matches!(draw, Draw::Circle { .. })
             && let Some((center, radius)) = circle
@@ -2689,6 +2821,38 @@ fn control_frame(control: &CustomControl, bounds: Rect) -> (Pos2, Vec2) {
     }
     let origin = if knob { bounds.center() - native * scale * 0.5 } else { bounds.min };
     (origin, scale)
+}
+
+/// The circle a modulation arc should follow for a custom knob or dial, read from its drawings
+/// (the drawn circle, or the outer arc for a dial with an image face). Sliders, numbers and
+/// other controls return `None` and keep the delta bar/live readout only.
+fn modulation_arc(
+    control: &suhina_device_sdk::ui::CustomControl,
+    drawings: &[Draw],
+    bounds: Rect,
+    values: &Values,
+) -> Option<super::lfo_modulation::KnobArc> {
+    let knob_like = matches!(control.widget, Some(Widget::Knob { .. } | Widget::Dial { .. }))
+        || (control.widget.is_none()
+            && control.gesture == UiGesture::Drag
+            && super::lfo_modulation::canvas_control_mappable(control));
+    if !knob_like {
+        return None;
+    }
+    let (origin, scale) = control_frame(control, bounds);
+    let value = |v: &UiValue| v.evaluate(&|id, norm, log| values.read(id, norm, log));
+    let circle = drawings.iter().find_map(|draw| match draw {
+        Draw::Circle { center, radius, .. } => Some((center, radius)),
+        _ => None,
+    });
+    let outer_arc = drawings.iter().find_map(|draw| match draw {
+        Draw::Arc { center, radius, .. } => Some((center, radius)),
+        _ => None,
+    });
+    let (center, radius) = circle.or(outer_arc)?;
+    let center = origin + Vec2::new(value(&center[0]), value(&center[1])) * scale;
+    let radius = value(radius).clamp(0.0, 8192.0) * scale.x.min(scale.y);
+    super::lfo_modulation::KnobArc::around(center, radius, bounds)
 }
 
 /// The line a value control shows its value on, as wide as the control in `bounds`: its readout,
@@ -2984,7 +3148,7 @@ pub(crate) fn show(
     if canvas.animate_when.as_ref().is_some_and(|v| v.evaluate(&|id, norm, log| values.read(id, norm, log)) > 0.0) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
-    paint_scaled(&painter, &panel, &canvas.layers, rect.min, &values, &loaded, &tokens, stretch, None);
+    paint_scaled(&painter, &panel, &canvas.layers, rect.min, &values, &loaded, &tokens, stretch, None, true);
     let sample_panel = canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::SampleWaveform)));
     let reduction = canvas.size[1] - fitted_size(canvas, rect.height()).y;
     let stroke_id = ui.scope_id().with(("sd-draw", track.0, device));
@@ -3016,6 +3180,92 @@ pub(crate) fn show(
             .style()
             .is_some_and(|style| style.keyword(suhina_style::property::Property::Display) == Some("none"))
         {
+            continue;
+        }
+        // LFO modulation: while a mapping slot is armed, an unmapped parameter of another
+        // device on the track takes the click as its target. Mapped parameters keep their real
+        // control instead: dragging edits the base anchor, clicking opens the mapping menu, and
+        // Map mode paints a badge that tells the active LFO's mapping from any other LFO's.
+        let bound_parameter = control
+            .x
+            .as_ref()
+            .or(control.y.as_ref())
+            .map(|binding| binding.parameter.as_str())
+            .and_then(|id| parameters.iter().find(|p| p.id == id && !p.id.starts_with('#')));
+        let mut mapped_targets: Vec<(&GraphParameter, &crate::detail::detail_view::ModulatedParamBox)> = Vec::new();
+        for binding in [control.x.as_ref(), control.y.as_ref()].into_iter().flatten() {
+            let Some(mapped) = state.modulated.iter().find(|m| m.param == binding.parameter) else { continue };
+            let Some(parameter) = parameters.iter().find(|p| p.id == mapped.param && !p.id.starts_with('#')) else {
+                continue;
+            };
+            if !mapped_targets.iter().any(|(known, _)| known.id == parameter.id) {
+                mapped_targets.push((parameter, mapped));
+            }
+        }
+        let target_armed = bound_parameter.and_then(|parameter| {
+            super::lfo_modulation::target_mode(
+                ui.ctx(),
+                track,
+                at,
+                state.builtin,
+                parameter,
+                super::lfo_modulation::canvas_control_mappable(control),
+            )
+        });
+        if let Some(armed) = target_armed.as_ref().filter(|_| mapped_targets.is_empty()) {
+            let accent = colors().accent;
+            let field = painter.with_clip_rect(bounds.intersect(painter.clip_rect()));
+            super::lfo_modulation::paint_target_fill(&field, bounds, accent);
+            paint_control(
+                &field,
+                &painter,
+                control,
+                drawings,
+                bounds,
+                &values,
+                &loaded,
+                &tokens,
+                None,
+                canvas.accent_on,
+            );
+            super::lfo_modulation::paint_target_frame(&field, bounds, accent);
+            super::lfo_modulation::target_click(
+                ui,
+                bounds,
+                ui.scope_id().with(("lfo-map-target", track.0, &at.0, &control.id)),
+                track,
+                at,
+                bound_parameter.map_or("", |p| p.id.as_str()),
+                bound_parameter.map_or("", |p| p.name.as_str()),
+                armed,
+                actions,
+            );
+            continue;
+        }
+        if let Some(Widget::LfoScope { .. }) = &control.widget {
+            let field = painter.with_clip_rect(bounds.intersect(painter.clip_rect()));
+            let palette = colors();
+            ui.push_id(ui.scope_id().with(("lfo-scope", track.0, &at.0, &control.id)), |ui| {
+                super::lfo_modulation::show_scope(
+                    ui,
+                    &field,
+                    bounds,
+                    parameters,
+                    track,
+                    state.device,
+                    at,
+                    palette.accent,
+                    palette.text_primary,
+                    palette.border,
+                    palette.control_background,
+                    &control.name,
+                );
+            });
+            continue;
+        }
+        if matches!(control.widget, Some(Widget::LfoMappings)) {
+            let field = painter.with_clip_rect(bounds.intersect(painter.clip_rect()));
+            super::lfo_modulation::show_mappings(ui, &field, bounds, state, track, at, actions);
             continue;
         }
         if let Some(mapping) = &state.mapping
@@ -3492,7 +3742,21 @@ pub(crate) fn show(
             );
             continue;
         }
-        let tooltip = if sample_panel && control.y.as_ref().is_some_and(|b| b.parameter == "source_bpm") {
+        let tooltip = if !mapped_targets.is_empty() {
+            mapped_targets
+                .iter()
+                .map(|(parameter, mapping)| {
+                    let live = parameter.modulation.map_or_else(String::new, |m| {
+                        super::lfo_modulation::live_suffix(Some(m.effective), m.clamped, &parameter.unit)
+                    });
+                    format!(
+                        "{} base {:.2}{live} is driven by {} (LFO slot {}) — drag to move its base; click for the mapping menu",
+                        parameter.name, parameter.value, mapping.source_name, mapping.slot
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else if sample_panel && control.y.as_ref().is_some_and(|b| b.parameter == "source_bpm") {
             let source = parameters.iter().find(|p| p.id == "source_bpm").map_or(0., |p| p.value);
             let enabled = parameters.iter().find(|p| p.id == "warp").is_some_and(|p| p.value > 0.);
             let bpm = ui.ctx().data(|d| d.get_temp::<f64>(egui::Id::unique("sampler-tempo"))).unwrap_or(120.);
@@ -3524,6 +3788,7 @@ pub(crate) fn show(
             let mut value = p.value;
             let suffix = if *format == suhina_device_sdk::ui::TextFormat::Frequency { " Hz" } else { suffix.as_str() };
             let fine = ui.input(|i| if i.modifiers.shift { 0.1 } else { 1.0 });
+            let mapped = mapped_targets.iter().any(|(parameter, _)| parameter.id == p.id);
             let response = ui
                 .push_id(("sd-number", track.0, &at.0, &control.id), |ui| {
                     ui.put(
@@ -3537,10 +3802,65 @@ pub(crate) fn show(
                     )
                 })
                 .inner
-                .on_hover_text("Drag to adjust, click to type; Shift for precision");
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &control.name));
+                .on_hover_text(if mapped {
+                    tooltip.as_str()
+                } else {
+                    "Drag to adjust, click to type; Shift for precision"
+                });
+            let click_only = mapped && response.clicked() && !response.dragged() && !response.double_clicked();
+            if mapped && click_only {
+                value = p.value;
+                // Keep DragValue's focus so a click still enters click-to-type; Escape ownership
+                // tracks the text edit it opens.
+            }
+            response.widget_info(|| {
+                let name = if mapped { format!("{} mapped by LFO", p.name) } else { control.name.clone() };
+                egui::WidgetInfo::labeled(egui::Role::SpinButton, true, name)
+            });
+            if let Some((parameter, mapping)) =
+                mapped_targets.iter().find(|(parameter, _)| parameter.id == p.id).copied()
+            {
+                let palette = colors();
+                let preview = super::lfo_modulation::modulation_at_base(
+                    parameter.shape(),
+                    parameter.modulation,
+                    parameter.value,
+                    value,
+                );
+                super::lfo_modulation::paint_modulation_indicator(
+                    &painter,
+                    bounds,
+                    parameter.shape(),
+                    value,
+                    preview,
+                    None,
+                    0,
+                    palette.accent,
+                    palette.border,
+                );
+                super::lfo_modulation::paint_live_readout(
+                    &painter,
+                    bounds,
+                    preview,
+                    &parameter.unit,
+                    palette.accent,
+                    crate::kit::style_class::surface_or(palette.panel_background),
+                    0,
+                );
+                if let Some(marker) = super::lfo_modulation::map_marker(ui.ctx(), track, at, mapping) {
+                    super::lfo_modulation::paint_map_mode_marker(
+                        &painter,
+                        bounds,
+                        marker,
+                        palette.accent,
+                        palette.text_secondary,
+                        crate::kit::style_class::surface_or(palette.panel_background),
+                    );
+                }
+                super::lfo_modulation::mapped_popup(&response, mapping, &parameter.name, track, actions);
+            }
             let from = actions.len();
-            if value.is_finite() && (response.changed() || response.drag_stopped()) {
+            if !click_only && value.is_finite() && (response.changed() || response.drag_stopped()) {
                 actions.push(Action::new(
                     "device.setParam",
                     json!({
@@ -3578,8 +3898,13 @@ pub(crate) fn show(
             Some(&response),
             canvas.accent_on,
         );
-        if response.is_pointer_button_down_on() || response.clicked() || response.drag_started() {
+        let mapped_click =
+            !mapped_targets.is_empty() && response.clicked() && !response.dragged() && !response.double_clicked();
+        if (response.is_pointer_button_down_on() || response.clicked() || response.drag_started()) && !mapped_click {
             response.request_focus();
+        }
+        if mapped_click {
+            response.surrender_focus();
         }
         let focused = response.has_focus();
         remember_keyboard_owner(&response);
@@ -3596,6 +3921,11 @@ pub(crate) fn show(
         let typed_at = readout_line(control, drawings, bounds, &values).unwrap_or(response.rect);
         let (held_steps, held_shift, typed) =
             if takes_values { crate::kit::widgets::value_keys_at(ui, &response, typed_at) } else { (0, false, None) };
+        if mapped_click {
+            // A plain click opens the mapping menu, not a keyboard edit: let the value keys go so
+            // arrows and Escape reach the menu and Map mode instead of editing behind it.
+            crate::kit::widgets::release_value_keys(ui.ctx(), response.id);
+        }
         let typed_value = typed.and_then(|t| t.trim().replace(',', ".").parse::<f64>().ok());
         // A typed number is in the unit the value is shown in (50 on a percentage is 50 %).
         let shown = shown_format(control, drawings);
@@ -3623,6 +3953,8 @@ pub(crate) fn show(
         });
         let mut control_actions = Vec::new();
         let mut descriptions = Vec::new();
+        let mut mapped_values: Vec<(&str, f64)> = Vec::new();
+        let mut mapped_click_only = false;
         for (axis, binding) in [control.x.as_ref(), control.y.as_ref()].into_iter().enumerate() {
             let Some(binding) = binding else { continue };
             let Some(p) = parameters.iter().find(|p| p.id == binding.parameter) else { continue };
@@ -3740,11 +4072,18 @@ pub(crate) fn show(
                     let back_id = response.id.with("position-back");
                     let held = ui.data(|data| data.get_temp::<f64>(held_id)).filter(|_| !response.drag_started());
                     let from = held.unwrap_or_else(|| {
-                        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(bounds.center());
-                        if axis == 0 {
-                            (press.x - bounds.left()) as f64 / w as f64
+                        // A modulated axis starts from its base share and moves by the pointer's
+                        // travel, so pressing the live point never snaps the base to the effective
+                        // value. An unmodulated one starts where it was pressed.
+                        if p.modulation.is_some_and(|m| m.effective.is_finite()) {
+                            normalized(p, binding.logarithmic)
                         } else {
-                            (bounds.bottom() - press.y) as f64 / h as f64
+                            let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(bounds.center());
+                            if axis == 0 {
+                                (press.x - bounds.left()) as f64 / w as f64
+                            } else {
+                                (bounds.bottom() - press.y) as f64 / h as f64
+                            }
                         }
                     });
                     let delta = crate::kit::widgets::value_drag_delta(ui, &response);
@@ -3766,7 +4105,7 @@ pub(crate) fn show(
                     ui.data_mut(|data| data.insert_temp(back_id, back));
                     crate::kit::widgets::value_drag_returns_to(ui.ctx(), back);
                 }
-                UiGesture::Position if response.clicked() => {
+                UiGesture::Position if response.clicked() && mapped_targets.is_empty() => {
                     if let Some(pos) = response.interact_pointer_pos() {
                         next = if axis == 0 {
                             (pos.x - bounds.left()) as f64 / w as f64
@@ -3795,7 +4134,9 @@ pub(crate) fn show(
                     }
                 }
                 UiGesture::Toggle if response.clicked() => next = if old >= 0.5 { 0.0 } else { 1.0 },
-                UiGesture::Set(value) | UiGesture::Tab(value) if response.clicked() || button => {
+                UiGesture::Set(value) | UiGesture::Tab(value)
+                    if (response.clicked() || button) && mapped_targets.is_empty() =>
+                {
                     let value = if matches!(control.gesture, UiGesture::Tab(_)) && p.value == f64::from(value) {
                         0.
                     } else {
@@ -3821,7 +4162,10 @@ pub(crate) fn show(
             } else {
                 p.min + next.clamp(0.0, 1.0) * (p.max - p.min)
             };
-            let step_click = if matches!(control.widget, Some(Widget::Stepper { .. })) && response.clicked() {
+            let step_click = if matches!(control.widget, Some(Widget::Stepper { .. }))
+                && response.clicked()
+                && mapped_targets.is_empty()
+            {
                 response
                     .interact_pointer_pos()
                     .filter(|pos| pos.x >= bounds.right() - 12.)
@@ -3863,6 +4207,9 @@ pub(crate) fn show(
             if let Some(typed) = typed_here {
                 value = typed_in_shown_unit(typed, shown, p.value).clamp(p.min, p.max);
             }
+            if mapped_targets.iter().any(|(parameter, _)| parameter.id == p.id) {
+                mapped_values.push((p.id.as_str(), value));
+            }
             // Reuse the SDK's discrete/range rules through the shared command.
             let changed = next != old || response.double_clicked() || step_click != 0 || typed_here.is_some();
             let interacting = response.clicked()
@@ -3871,7 +4218,16 @@ pub(crate) fn show(
                 || dx != 0
                 || dy != 0
                 || (control.gesture == UiGesture::Momentary && (held || was_held));
-            if (interacting && changed) || response.drag_stopped() || (was_held && !held) {
+            if mapped_targets.iter().any(|(parameter, _)| parameter.id == p.id)
+                && response.clicked()
+                && !response.dragged()
+                && !response.double_clicked()
+            {
+                mapped_click_only = true;
+            }
+            if (mapped_targets.is_empty() || !mapped_click_only)
+                && ((interacting && changed) || response.drag_stopped() || (was_held && !held))
+            {
                 control_actions.push(Action::new(
                     "device.setParam",
                     json!({
@@ -3887,6 +4243,57 @@ pub(crate) fn show(
         follow_macros(ui, &painter, bounds, &bound, (track, at), Some(&response), &mut control_actions, 0);
         // Both axes are one undo gesture, including a single click or a keyboard step.
         actions.extend(control_actions);
+        for (row, &(parameter, mapping)) in mapped_targets.iter().enumerate() {
+            let palette = colors();
+            let base =
+                mapped_values.iter().find(|(id, _)| *id == parameter.id).map_or(parameter.value, |&(_, value)| value);
+            let preview = super::lfo_modulation::modulation_at_base(
+                parameter.shape(),
+                parameter.modulation,
+                parameter.value,
+                base,
+            );
+            let arc = modulation_arc(control, drawings, bounds, &values);
+            super::lfo_modulation::paint_modulation_indicator(
+                &painter,
+                bounds,
+                parameter.shape(),
+                base,
+                preview,
+                arc,
+                row,
+                palette.accent,
+                palette.border,
+            );
+            super::lfo_modulation::paint_live_readout(
+                &painter,
+                bounds,
+                preview,
+                &parameter.unit,
+                palette.accent,
+                crate::kit::style_class::surface_or(palette.panel_background),
+                row,
+            );
+            if let Some(marker) = super::lfo_modulation::map_marker(ui.ctx(), track, at, mapping) {
+                super::lfo_modulation::paint_map_mode_marker(
+                    &painter,
+                    bounds,
+                    marker,
+                    palette.accent,
+                    palette.text_secondary,
+                    crate::kit::style_class::surface_or(palette.panel_background),
+                );
+            }
+        }
+        if !mapped_targets.is_empty() {
+            let popup_mappings: Vec<(&crate::detail::detail_view::ModulatedParamBox, &str)> =
+                mapped_targets.iter().map(|(parameter, mapping)| (*mapping, parameter.name.as_str())).collect();
+            super::lfo_modulation::mapped_popups(&response, &popup_mappings, track, actions);
+        }
+        let mapped_label = (!mapped_targets.is_empty()).then(|| {
+            let names: Vec<&str> = mapped_targets.iter().map(|(parameter, _)| parameter.name.as_str()).collect();
+            format!("{} mapped by LFO", names.join(" and "))
+        });
         response.widget_info(|| {
             let kind = if matches!(
                 control.gesture,
@@ -3896,7 +4303,8 @@ pub(crate) fn show(
             } else {
                 egui::Role::SpinButton
             };
-            let mut info = egui::WidgetInfo::labeled(kind, true, &control.name);
+            let label = mapped_label.as_deref().unwrap_or(&control.name);
+            let mut info = egui::WidgetInfo::labeled(kind, true, label);
             info.current_text_value = Some(descriptions.join(", "));
             info
         });

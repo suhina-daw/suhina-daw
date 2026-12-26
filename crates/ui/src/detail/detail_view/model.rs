@@ -93,6 +93,66 @@ pub struct DeviceBox {
     /// group's, which its parameters' menus offer (`docs/spec/device-groups.md` › The device
     /// panel).
     pub macros: crate::detail::macro_map::MacroTargets,
+    /// Built-in parameters on this device that an LFO drives, for the accent dot and the
+    /// mapping's Delete action.
+    pub modulated_params: Vec<ModulatedParamBox>,
+    /// For an LFO device on the track's own chain: its eight mapping slots.
+    pub lfo_slots: Vec<LfoSlotBox>,
+}
+
+/// A parameter an LFO drives, and the mapping a click on it shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModulatedParamBox {
+    /// The target parameter's stable id on this device.
+    pub param: String,
+    /// The target parameter's key in the engine's modulation monitor, cached at model build.
+    pub monitor_index: Option<usize>,
+    /// The LFO device driving it, where it sits on the track.
+    pub source: DeviceAt,
+    /// The LFO device's shown name.
+    pub source_name: String,
+    /// The LFO's mapping slot, 1 to 8.
+    pub slot: u8,
+    /// Whether the mapping swings bipolar around the base or adds its span unipolar.
+    pub bipolar: bool,
+    /// The target parameter's bounds, for the secondary modulation indicator.
+    pub min_bound: f64,
+    pub max_bound: f64,
+    /// Live effective value and clamp state from the engine monitor, when it has published.
+    pub effective: Option<f64>,
+    pub clamped: u8,
+}
+
+/// One of an LFO device's eight mapping slots as its panel shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LfoSlotBox {
+    /// The slot, 1 to 8.
+    pub slot: u8,
+    pub mapping: Option<LfoMappingBox>,
+}
+
+/// The mapping in one LFO slot: its target device and parameter, and its travel range.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LfoMappingBox {
+    pub target: suhina_engine::model::DeviceId,
+    pub target_index: usize,
+    pub target_name: String,
+    pub param: String,
+    /// The target parameter's key in the engine's modulation monitor, cached at model build.
+    pub monitor_index: Option<usize>,
+    pub param_name: String,
+    pub min: f64,
+    pub max: f64,
+    pub bipolar: bool,
+    /// The target parameter's bounds, for the live value and delta bar.
+    pub min_bound: f64,
+    pub max_bound: f64,
+    pub unit: String,
+    /// The target parameter's travel, for scaling the live value to 0..1.
+    pub shape: suhina_device_api::ParamShape,
+    /// Live effective value and clamp state from the engine monitor.
+    pub effective: Option<f64>,
+    pub clamped: u8,
 }
 
 /// A device's sidechain choices: the key it reads, and the tracks that can give one.
@@ -197,6 +257,49 @@ pub struct GraphBox {
     pub parameters: Vec<GraphParameter>,
 }
 
+/// Live modulation feedback shown beside a parameter's base control: the effective value the
+/// engine computed from base/automation plus the LFO delta, and whether it is clamped at a bound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParamModulation {
+    pub effective: f64,
+    pub delta: f64,
+    /// The normalized modulation delta the engine applied, before clamping to the parameter's
+    /// bounds. Drag previews use this so a clamped effective value keeps its full offset.
+    pub normalized_delta: f64,
+    /// 0 in bounds, 1 clamped at the parameter's minimum, 2 clamped at its maximum.
+    pub clamped: u8,
+}
+
+/// How a parameter's value maps onto its 0 to 1 travel, for modulation indicators and previews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ParameterTravel {
+    #[default]
+    Linear,
+    Logarithmic,
+    Gain,
+    Integer,
+}
+
+impl ParameterTravel {
+    pub(crate) fn from_control(control: ParameterControl, min: f64, max: f64) -> Self {
+        match control {
+            ParameterControl::LogKnob | ParameterControl::LogSlider if min > 0.0 && max > min => Self::Logarithmic,
+            ParameterControl::Integer => Self::Integer,
+            _ => Self::Linear,
+        }
+    }
+
+    pub(crate) fn from_shape(shape: suhina_device_api::ParamShape) -> Self {
+        use suhina_device_api::{Scale, ShapeKind};
+        match shape.kind {
+            ShapeKind::Continuous(Scale::Logarithmic) if shape.min > 0.0 && shape.max > shape.min => Self::Logarithmic,
+            ShapeKind::Continuous(Scale::Gain) => Self::Gain,
+            ShapeKind::Integer => Self::Integer,
+            _ => Self::Linear,
+        }
+    }
+}
+
 /// One parameter as a device panel shows and edits it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphParameter {
@@ -218,11 +321,44 @@ pub struct GraphParameter {
     pub min: f64,
     /// Its highest value.
     pub max: f64,
-    /// Its value now, within `min..=max`.
+    /// Its base or automated value now, within `min..=max`; modulation never overwrites it.
     pub value: f64,
+    /// The live effective modulation value beside the base control, when an LFO drives it.
+    pub modulation: Option<ParamModulation>,
+    /// Whether this is a continuous or whole-number parameter an LFO can drive.
+    pub modulatable: bool,
+    /// How its value sits on its 0 to 1 travel, as the engine's modulation sees it.
+    pub(crate) travel: ParameterTravel,
+}
+
+/// Whether a parameter's generated control presents a continuous or whole-number value an LFO
+/// can drive (not a toggle, choice, radio or button).
+pub(crate) fn modulatable_control(control: ParameterControl) -> bool {
+    matches!(
+        control,
+        ParameterControl::Slider
+            | ParameterControl::LogSlider
+            | ParameterControl::Integer
+            | ParameterControl::Knob
+            | ParameterControl::LogKnob
+            | ParameterControl::Number
+            | ParameterControl::VerticalSlider
+    )
 }
 
 impl GraphParameter {
+    /// The parameter's shape, for normalizing and interpreting modulation values.
+    pub(crate) fn shape(&self) -> suhina_device_api::ParamShape {
+        use suhina_device_api::{Scale, ShapeKind, Unit};
+        let kind = match self.travel {
+            ParameterTravel::Linear => ShapeKind::Continuous(Scale::Linear),
+            ParameterTravel::Logarithmic => ShapeKind::Continuous(Scale::Logarithmic),
+            ParameterTravel::Gain => ShapeKind::Continuous(Scale::Gain),
+            ParameterTravel::Integer => ShapeKind::Integer,
+        };
+        suhina_device_api::ParamShape { kind, min: self.min, max: self.max, default: self.default, unit: Unit::None }
+    }
+
     /// A device's live value handed to its canvas (`#r0`…), which no list shows.
     pub(crate) fn is_readout(&self) -> bool {
         self.id.starts_with('#')
@@ -250,6 +386,9 @@ impl GraphParameter {
             min: value.min(0.0),
             max: value.max(0.0).max(f64::MIN_POSITIVE),
             value,
+            modulation: None,
+            modulatable: false,
+            travel: ParameterTravel::Linear,
         }
     }
 
@@ -266,6 +405,14 @@ impl GraphParameter {
             min: parameter.min,
             max: parameter.max,
             value,
+            modulation: None,
+            modulatable: modulatable_control(parameter.control)
+                && parameter.min.is_finite()
+                && parameter.max.is_finite()
+                && parameter.min < parameter.max
+                && parameter.default.is_finite()
+                && value.is_finite(),
+            travel: ParameterTravel::from_control(parameter.control, parameter.min, parameter.max),
         }
     }
 }
@@ -276,9 +423,20 @@ pub(super) fn graph_parameters(
     device: &suhina_engine::model::Device,
 ) -> Vec<GraphParameter> {
     let stored = stored_values(device);
+    let info = match &device.kind {
+        DeviceKind::Builtin(id) => suhina_device_registry::info(id),
+        _ => None,
+    };
     parameters
         .iter()
-        .map(|p| GraphParameter::new(p, stored.get(p.id.as_str()).map_or(p.default, |value| p.clamp(*value))))
+        .map(|p| {
+            let mut parameter =
+                GraphParameter::new(p, stored.get(p.id.as_str()).map_or(p.default, |value| p.clamp(*value)));
+            if let Some(spec) = info.and_then(|info| info.params.iter().find(|q| q.id == p.id)) {
+                parameter.travel = ParameterTravel::from_shape(spec.shape());
+            }
+            parameter
+        })
         .collect()
 }
 
@@ -786,6 +944,137 @@ impl Detail {
         follow(&mut chain.devices, &channel.devices, beat, dragged, &mut |path| texts(track, path), &mut wanted);
         wanted.into_iter().map(|(path, id, value)| (track, path, id, value)).collect()
     }
+
+    /// Whether a shown device has a parameter an LFO drives, so its panel needs repainting while
+    /// the engine moves the value.
+    pub fn has_modulation(&self) -> bool {
+        match self {
+            Self::Devices(chain) | Self::Clip(_, chain) => {
+                chain.devices.iter().chain(chain.hosts.iter()).any(|device| !device.modulated_params.is_empty())
+            }
+            Self::Nothing | Self::NoClip => false,
+        }
+    }
+
+    /// While the engine plays (or holds a stopped playhead), each mapped parameter keeps its
+    /// base or automated value and gets its live effective value and clamp state from `monitor`
+    /// on a secondary `modulation` field; LFO mapping slots get the same live feedback. Never
+    /// overwrites the base value, automation lanes or parameter text.
+    pub fn follow_modulation(&mut self, project: &Project, monitor: Option<&suhina_engine::MeterMonitor>) {
+        let chain = match self {
+            Self::Devices(chain) | Self::Clip(_, chain) => chain,
+            Self::Nothing | Self::NoClip => return,
+        };
+        for device in chain.devices.iter_mut().chain(chain.hosts.iter_mut()) {
+            if let Some(graph) = device.graph.as_mut() {
+                for parameter in &mut graph.parameters {
+                    parameter.modulation = None;
+                }
+            }
+            if let Some(plugin) = device.plugin.as_mut() {
+                for parameter in std::sync::Arc::make_mut(&mut plugin.parameters).iter_mut() {
+                    parameter.modulation = None;
+                }
+            }
+            for mapped in &mut device.modulated_params {
+                mapped.effective = None;
+                mapped.clamped = 0;
+            }
+            for slot in &mut device.lfo_slots {
+                if let Some(mapping) = slot.mapping.as_mut() {
+                    mapping.effective = None;
+                    mapping.clamped = 0;
+                }
+            }
+        }
+        let Some(channel) = project.channel_of_track(chain.track) else { return };
+        let Some(monitor) = monitor else { return };
+        for device_box in chain.devices.iter_mut().chain(chain.hosts.iter_mut()) {
+            let Some(device) = suhina_engine::model::device_at(&channel.devices, &device_box.at.0) else { continue };
+            for mapping in project.modulations.iter().filter(|m| m.target == device.id) {
+                let param = canonical_modulation_param(device, &mapping.param);
+                let Some(modulated) = device_box.modulated_params.iter().find(|m| m.param == param) else {
+                    continue;
+                };
+                let Some(index) = modulated.monitor_index else { continue };
+                let Some((effective, normalized_delta, clamped)) =
+                    monitor.modulation_feedback(chain.track, device.id, index)
+                else {
+                    continue;
+                };
+                let effective = f64::from(effective);
+                let normalized_delta = f64::from(normalized_delta);
+                let update = |parameter: &mut GraphParameter| {
+                    parameter.modulation = Some(ParamModulation {
+                        effective,
+                        delta: effective - parameter.value,
+                        normalized_delta,
+                        clamped,
+                    });
+                };
+                if let Some(graph) = device_box.graph.as_mut() {
+                    graph.parameters.iter_mut().filter(|p| p.id == param).for_each(update);
+                }
+                if let Some(plugin) = device_box.plugin.as_mut() {
+                    std::sync::Arc::make_mut(&mut plugin.parameters)
+                        .iter_mut()
+                        .filter(|p| p.id == param)
+                        .for_each(update);
+                }
+                for mapped in device_box.modulated_params.iter_mut().filter(|m| m.param == param) {
+                    mapped.effective = Some(effective);
+                    mapped.clamped = clamped;
+                }
+            }
+        }
+        // The LFO device's mapping list gets the live values of every slot's target.
+        for lfo in &mut chain.devices {
+            if lfo.lfo_slots.is_empty() {
+                continue;
+            }
+            for slot in &mut lfo.lfo_slots {
+                let Some(mapping) = slot.mapping.as_mut() else { continue };
+                let Some(index) = mapping.monitor_index else { continue };
+                if let Some((effective, _, clamped)) = monitor.modulation_feedback(chain.track, mapping.target, index) {
+                    mapping.effective = Some(f64::from(effective));
+                    mapping.clamped = clamped;
+                }
+            }
+        }
+    }
+}
+
+/// Canonical text of a mapping's parameter id: a plug-in parameter id is normalized to its
+/// decimal number, other devices keep their parameter id as written.
+fn canonical_modulation_param(device: &suhina_engine::model::Device, param: &str) -> String {
+    match &device.kind {
+        DeviceKind::Clap { .. }
+        | DeviceKind::Vst3 { .. }
+        | DeviceKind::Vst2 { .. }
+        | DeviceKind::Au { .. }
+        | DeviceKind::Au3 { .. }
+        | DeviceKind::Faust { .. } => {
+            suhina_engine::param_id(param).map_or_else(|| param.to_owned(), |id| id.to_string())
+        }
+        _ => param.to_owned(),
+    }
+}
+
+/// The monitor key of a target parameter, for a built-in or a hosted plug-in: a built-in's
+/// parameter index, or a plug-in parameter's full decimal id. The device id in the monitor key
+/// keeps the two namespaces apart per device. An `.sd` graph's index comes from its already-parsed
+/// panel parameters in `annotate_lfo`.
+pub(crate) fn modulation_param_index(device: &suhina_engine::model::Device, param: &str) -> Option<usize> {
+    match &device.kind {
+        DeviceKind::Builtin(id) => suhina_device_registry::info(id)?.param_index(param),
+        DeviceKind::Clap { .. }
+        | DeviceKind::Vst3 { .. }
+        | DeviceKind::Vst2 { .. }
+        | DeviceKind::Au { .. }
+        | DeviceKind::Au3 { .. }
+        | DeviceKind::Faust { .. } => suhina_engine::param_id(param).map(|id| id as usize),
+        _ => None,
+    }
 }
 
 /// Shows `value` as parameter `param`'s on its device's panel: its knob or slider and its text.
@@ -1051,8 +1340,207 @@ pub(super) fn chain(
             shown.sidechain = Some(SidechainBox { key: key_box(project, device), sources });
         }
     }
+    if let Some(channel) = channel {
+        annotate_lfo(project, channel, &mut devices, &mut hosts);
+    }
     let frozen = project.track(id).is_some_and(|t| t.frozen);
     Chain { track: id, name: track_name, devices, hosts, nam, collapsed: project.collapsed_devices.clone(), frozen }
+}
+
+/// One shown parameter's metadata for mapping labels: `(id, name, min, max, unit, shape, monitor index)`.
+type ParameterMeta = (String, String, f64, f64, String, suhina_device_api::ParamShape, Option<usize>);
+
+fn linear_shape(min: f64, max: f64) -> suhina_device_api::ParamShape {
+    suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min,
+        max,
+        default: min,
+        unit: suhina_device_api::Unit::None,
+    }
+}
+
+/// Marks each native or hosted-plug-in device with the parameter ids an LFO drives, and fills an
+/// LFO device's eight slots with the mappings that name it and a top-level target on the same
+/// channel.
+fn annotate_lfo(
+    project: &Project,
+    channel: &suhina_engine::model::Channel,
+    devices: &mut [DeviceBox],
+    hosts: &mut [DeviceBox],
+) {
+    // Parameter metadata from the built device panels, for plug-in and other generated lists
+    // too: (id, name, min, max, unit, travel shape, monitor index). The `.sd` graph is already
+    // parsed and cached in the device box, so its parameter index comes from that list rather
+    // than parsing the graph text again.
+    let mut metas: std::collections::HashMap<suhina_engine::model::DeviceId, Vec<ParameterMeta>> =
+        std::collections::HashMap::new();
+    for b in devices.iter().chain(hosts.iter()) {
+        let Some(stored) = channel.devices.get(b.index) else { continue };
+        let mappings: Vec<&suhina_engine::model::ModulationMapping> =
+            project.modulations.iter().filter(|m| m.target == stored.id).collect();
+        if mappings.is_empty() {
+            continue;
+        }
+        let mut needed: Vec<String> = mappings.iter().map(|m| canonical_modulation_param(stored, &m.param)).collect();
+        needed.sort_unstable();
+        needed.dedup();
+        let mut params: Vec<ParameterMeta> = Vec::new();
+        if let Some(graph) = b.graph.as_ref() {
+            for (index, p) in graph.parameters.iter().enumerate() {
+                if p.is_readout() || !needed.iter().any(|id| id == &p.id) {
+                    continue;
+                }
+                let monitor_index = match &stored.kind {
+                    DeviceKind::Sd | DeviceKind::Builtin(_) => Some(index),
+                    _ => modulation_param_index(stored, &p.id),
+                };
+                params.push((p.id.clone(), p.name.clone(), p.min, p.max, p.unit.clone(), p.shape(), monitor_index));
+            }
+        }
+        // Configure can hide a listed parameter from the generated panel; a mapping still
+        // targets it and needs its name, range and monitor key from the full plugin listing.
+        // Resolve only the mapped ids the panel did not already carry, so an unmapped or huge
+        // catalog costs nothing per frame.
+        if let Some(listed) = b.plugin.as_ref().and_then(|p| p.listed.as_deref()) {
+            let missing: Vec<u32> = needed
+                .iter()
+                .filter(|param| !params.iter().any(|(known, ..)| known == *param))
+                .filter_map(|param| suhina_engine::param_id(param))
+                .collect();
+            let mut unresolved = missing.len();
+            for p in listed {
+                if unresolved == 0 {
+                    break;
+                }
+                if !missing.contains(&p.id) {
+                    continue;
+                }
+                let id = p.id.to_string();
+                if params.iter().any(|(known, ..)| *known == id) {
+                    continue;
+                }
+                let name = if p.name.is_empty() { id.clone() } else { p.name.clone() };
+                let shape = suhina_device_api::ParamShape {
+                    kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+                    min: p.min,
+                    max: p.max,
+                    default: p.default,
+                    unit: suhina_device_api::Unit::None,
+                };
+                params.push((id, name, p.min, p.max, String::new(), shape, Some(p.id as usize)));
+                unresolved -= 1;
+            }
+        }
+        if !params.is_empty() {
+            metas.insert(b.id, params);
+        }
+    }
+    for boxes in [devices, hosts] {
+        for device_box in boxes.iter_mut() {
+            let Some(stored) = channel.devices.get(device_box.index) else { continue };
+            for mapping in project.modulations.iter().filter(|m| m.target == stored.id) {
+                let param = canonical_modulation_param(stored, &mapping.param);
+                if device_box.modulated_params.iter().any(|m| m.param == param) {
+                    continue;
+                }
+                let Some(source_index) =
+                    channel.devices.iter().position(|d| d.id == mapping.source && mapping.source.is_some())
+                else {
+                    continue;
+                };
+                let source_name =
+                    channel.devices.get(source_index).map(device_display_name).unwrap_or_else(|| "LFO".into());
+                let fallback = match &stored.kind {
+                    DeviceKind::Builtin(id) => suhina_device_registry::info(id).and_then(|info| {
+                        info.params
+                            .iter()
+                            .find(|p| p.id == param)
+                            .map(|p| (p.name.to_string(), p.min, p.max, String::new(), p.shape()))
+                    }),
+                    _ => None,
+                };
+                let meta = metas.get(&stored.id).and_then(|params| params.iter().find(|(id, ..)| *id == param));
+                let (_, min_bound, max_bound, _, _) = meta
+                    .map(|(_, name, min, max, unit, shape, _)| (name.clone(), *min, *max, unit.clone(), *shape))
+                    .or(fallback)
+                    .unwrap_or_else(|| (param.clone(), 0.0, 1.0, String::new(), linear_shape(0.0, 1.0)));
+                let monitor_index = meta
+                    .and_then(|(_, _, _, _, _, _, index)| *index)
+                    .or_else(|| modulation_param_index(stored, &param));
+                device_box.modulated_params.push(ModulatedParamBox {
+                    param: param.clone(),
+                    monitor_index,
+                    source: DeviceAt::at(source_index),
+                    source_name,
+                    slot: mapping.slot,
+                    bipolar: mapping.bipolar,
+                    min_bound,
+                    max_bound,
+                    effective: None,
+                    clamped: 0,
+                });
+            }
+            if matches!(&stored.kind, DeviceKind::Builtin(id) if id == "lfo") {
+                device_box.lfo_slots = (1..=suhina_engine::model::MAX_LFO_MAPPINGS as u8)
+                    .map(|slot| {
+                        let mapping =
+                            project.modulations.iter().find(|m| m.source == stored.id && m.slot == slot).map(|m| {
+                                let target_index =
+                                    channel.devices.iter().position(|d| d.id == m.target).unwrap_or(usize::MAX);
+                                let target = channel.devices.get(target_index);
+                                let target_name =
+                                    target.map(device_display_name).unwrap_or_else(|| "Missing device".into());
+                                let param = target.map_or_else(
+                                    || m.param.clone(),
+                                    |target| canonical_modulation_param(target, &m.param),
+                                );
+                                let fallback = target.and_then(|d| match &d.kind {
+                                    DeviceKind::Builtin(id) => suhina_device_registry::info(id).and_then(|info| {
+                                        info.params
+                                            .iter()
+                                            .find(|p| p.id == param)
+                                            .map(|p| (p.name.to_string(), p.min, p.max, String::new(), p.shape()))
+                                    }),
+                                    _ => None,
+                                });
+                                let meta =
+                                    metas.get(&m.target).and_then(|params| params.iter().find(|(id, ..)| *id == param));
+                                let (param_name, min_bound, max_bound, unit, shape) = meta
+                                    .map(|(_, name, min, max, unit, shape, _)| {
+                                        (name.clone(), *min, *max, unit.clone(), *shape)
+                                    })
+                                    .or(fallback)
+                                    .unwrap_or_else(|| {
+                                        (param.clone(), 0.0, 1.0, String::new(), linear_shape(0.0, 1.0))
+                                    });
+                                let monitor_index = meta
+                                    .and_then(|(_, _, _, _, _, _, index)| *index)
+                                    .or_else(|| target.and_then(|target| modulation_param_index(target, &param)));
+                                LfoMappingBox {
+                                    target: m.target,
+                                    target_index,
+                                    target_name,
+                                    monitor_index,
+                                    param,
+                                    param_name,
+                                    min: m.min,
+                                    max: m.max,
+                                    bipolar: m.bipolar,
+                                    min_bound,
+                                    max_bound,
+                                    unit,
+                                    shape,
+                                    effective: None,
+                                    clamped: 0,
+                                }
+                            });
+                        LfoSlotBox { slot, mapping }
+                    })
+                    .collect();
+            }
+        }
+    }
 }
 
 /// The tracks a device on `reader` can read a key from, in project order: each track with a
@@ -1279,6 +1767,8 @@ pub(super) fn device_box(
         map_configs,
         map_active,
         macros: crate::detail::macro_map::MacroTargets::default(),
+        modulated_params: Vec::new(),
+        lfo_slots: Vec::new(),
     }
 }
 
@@ -1347,6 +1837,16 @@ fn graph_parameter(d: &suhina_engine::model::Device, p: &suhina_plugins::ParamIn
         min: p.min,
         max: p.max,
         value: stored.unwrap_or(p.value).clamp(p.min, p.max),
+        modulation: None,
+        modulatable: !p.hidden
+            && !p.read_only
+            && p.min.is_finite()
+            && p.max.is_finite()
+            && p.min < p.max
+            && p.default.is_finite()
+            && p.value.is_finite()
+            && !p.holds(),
+        travel: ParameterTravel::Linear,
     }
 }
 
