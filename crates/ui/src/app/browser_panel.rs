@@ -247,9 +247,11 @@ impl App {
                     .map(|p| p - main.to_vec2())
             }
             // Files dragged in from the system: Windows sends the window no pointer moves
-            // while they hover, so the pointer is read from the screen, or the drop went where
-            // the pointer last was before the drag came in.
-            None if ctx.input(|i| !i.raw.hovered_files.is_empty()) => {
+            // while they hover, and egui-winit clears `hovered_files` on the drop frame and sets
+            // `dropped_files` instead. So the pointer is read from the screen both while they
+            // hover and when they are dropped, or the drop went where the pointer last was
+            // before the drag came in (#1312).
+            None if ctx.input(|i| !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty()) => {
                 let main = ctx.input(|i| i.viewport().inner_rect);
                 match (screen, main) {
                     (Some((x, y)), Some(main)) => {
