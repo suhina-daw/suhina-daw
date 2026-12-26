@@ -409,10 +409,12 @@ results (`clip.addFiles`, one undo step; files that cannot be read are `skipped`
 hover the window, the target under the pointer is outlined and the label says what a drop does.
 
 Where the pointer is during the drag depends on the system: some report no pointer position
-while files are dragged over a window. Then nothing is outlined, and a drop goes where the
-pointer was when it was dropped; when that is not known either, the files go where Enter puts
-them (*Adding without dragging*). A drop outside the views (on the browser, the bars) says in
-the status bar where files can go. Without an open project nothing is added.
+while files are dragged over a window. On Windows the pointer is read from the screen both
+while the files hover and on the frame they are dropped, so the outline and the drop agree.
+Where that cannot be read, the drop goes where the pointer was when it was dropped; when that
+is not known either, the files go where Enter puts them (*Adding without dragging*). A drop
+outside the views (on the browser, the bars) says in the status bar where files can go. Without
+an open project nothing is added.
 
 Folders, projects (`.suhina`, `.als`) and themes (`.json`, `.zip`) dropped on the window are
 not a drag into the project: a folder joins the browser (*Sidebar*), a project opens and a theme
@@ -775,4 +777,3 @@ the user chooses the browser's folders ([`mcp.md`](../mcp.md)). `library.copyTo`
 - Presets of plug-ins (CLAP preset discovery, VST3 presets).
 - Previewing in time with the project, and hot-swapping a device or sample by double-click.
 - Key detection by analysis.
-

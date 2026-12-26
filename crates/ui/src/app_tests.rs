@@ -487,6 +487,49 @@ fn a_drag_from_the_map_window_lands_where_the_pointer_is_on_the_main_window() {
     assert_eq!(drag_pointer_in(&app, main, None, Some((2020, 400))), Some(Pos2::new(100.0, 300.0)));
 }
 
+/// A file dragged in from the system is dropped on the frame egui-winit has cleared
+/// `hovered_files` and set `dropped_files` instead; the desktop pointer, which the outline
+/// followed while hovering, still has to place the drop (#1312).
+#[test]
+fn a_system_file_drop_uses_the_desktop_pointer_after_the_hover_files_are_cleared() {
+    #[derive(Debug)]
+    struct File(PathBuf);
+    impl egui::DroppedFile for File {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+    }
+    let app = App::new();
+    let main = Rect::from_min_size(Pos2::new(1920.0, 100.0), Vec2::new(1280.0, 800.0));
+    let screen = Some((2020, 400));
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    if let Some(info) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+        info.inner_rect = Some(main);
+    }
+    // No pointer events come with the drag on Windows: egui's own pointer is not where the
+    // pointer is.
+    input.hovered_files.push(egui::HoveredFile { path: Some(PathBuf::from("/x/loop.wav")), ..Default::default() });
+    let mut found = None;
+    let mut output = ctx.run_ui(input, |ui| found = app.drag_pointer_with(ui.ctx(), screen));
+    output.textures_delta.clear();
+    assert_eq!(found, Some(Pos2::new(100.0, 300.0)), "the hover uses the desktop pointer");
+
+    // egui-winit clears hovered_files on the drop frame and sets dropped_files instead.
+    let mut input = egui::RawInput::default();
+    if let Some(info) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+        info.inner_rect = Some(main);
+    }
+    input.dropped_files.push(std::sync::Arc::new(File(PathBuf::from("/x/loop.wav"))));
+    let mut found = None;
+    let mut output = ctx.run_ui(input, |ui| found = app.drag_pointer_with(ui.ctx(), screen));
+    output.textures_delta.clear();
+    assert_eq!(found, Some(Pos2::new(100.0, 300.0)), "the drop lands where the outline showed");
+}
+
 #[test]
 fn a_kit_preset_drop_decodes_its_samples_on_the_drop_worker() {
     let dir = std::env::temp_dir().join(format!("suhina-ui-kit-preset-drop-{}", std::process::id()));
