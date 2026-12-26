@@ -6,7 +6,7 @@
 //! its tests share one source of truth.
 
 use suhina_engine::model::{
-    ChannelRole, LaunchSettings, MappingTarget, Meter, Project, Rgb, TimeSignature, Track, TrackId,
+    ChannelRole, LaunchSettings, MappingTarget, Meter, Project, Rgb, SceneId, TimeSignature, Track, TrackId,
 };
 use suhina_engine::{LauncherMonitor, PlayingMeter, Queued};
 
@@ -239,6 +239,8 @@ impl Column {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
+    /// Names the scene wherever it moves.
+    pub id: SceneId,
     /// Counted from 1, as commands take it.
     pub number: usize,
     pub name: String,
@@ -249,14 +251,16 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// What the scene's menu shows; `only` when it is the project's only scene.
-    pub fn menu(&self, only: bool) -> crate::interaction::menus::SceneMenu<'_> {
+    /// What the scene's menu shows, of `count` scenes; `picked` are the selected scenes when this
+    /// is one of them.
+    pub fn menu<'a>(&'a self, count: usize, picked: &'a [SceneId]) -> crate::interaction::menus::SceneMenu<'a> {
         crate::interaction::menus::SceneMenu {
             number: self.number,
             name: &self.name,
             tempo_bpm: self.tempo_bpm,
             time_signature: self.time_signature,
-            only,
+            count,
+            picked,
         }
     }
 }
@@ -458,6 +462,7 @@ impl TrackGrid {
                 let playing = !with_clips.is_empty()
                     && with_clips.iter().all(|c| c.slots.get(index).is_some_and(|s| s.state == SlotState::Playing));
                 Scene {
+                    id: scene.id,
                     number: index + 1,
                     name: scene.name.clone(),
                     tempo_bpm: scene.tempo_bpm,

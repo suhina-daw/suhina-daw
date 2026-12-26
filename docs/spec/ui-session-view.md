@@ -299,6 +299,14 @@ control bar shows the time signature playing, and its position counts bars in it
 scene can change it. Dragging or typing into the control bar's time signature changes the project's
 ([tempo map](tempo-map.md#editing-in-the-window)).
 
+**Suhina: several scenes at once.** Ctrl+click (Cmd on macOS) on a scene's button selects the scene or
+takes it out of the selection, and Shift+click selects the run from the scene clicked before; neither
+launches. Selected scenes are outlined as selected slots are. Delete, or **Delete 3 scenes** in the
+menu of one of them, deletes them all with the clips in their rows, in one undo step
+(`scene.delete {scenes}`). One scene always stays: with every scene selected the menu's entry is
+greyed out and the key says why. A plain click launches the scene as before and clears the
+selection, and so do Escape and selecting a slot or a track.
+
 ### Control surfaces
 
 A surface program reports the part of the Launcher it shows with `surface.setWindow`: its first
@@ -436,8 +444,9 @@ vertical channel strip under its slots, and the strip shows more the taller the 
 - **Resizing.** The line between the slots and the mixer is dragged up or down (the pointer shows
   a vertical resize); a double-click on it gives the default height back. The least height keeps
   the toggles and a compact volume; the mixer grows up to just under the stop buttons under the
-  last scene (the slots stay in view), and always at least to its default height, so a project
-  with many scenes still gets the whole strip while its slots scroll. The height is kept in
+  last scene (the slots stay in view), and always at least to its default height. With more than
+  the 8 scenes a new project has it grows as far as with 8, so adding scenes never makes it lower:
+  that many rows and the stop row stay in view, and the slots scroll. The height is kept in
   Settings (`session_mixer_height`) and is the same for every project.
 - **Width.** Returns are as wide as the tracks. Settings › Launcher and mixer › **FX track
   width** (`return_width`) makes them narrower, down to 84 points, in both views. In the Launcher,

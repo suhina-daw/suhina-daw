@@ -560,6 +560,13 @@ impl App {
                     }
                 }
             }
+            // The Launcher's selected scenes, with the clips in their rows. One scene stays: with all
+            // of them selected the command says so.
+            "selection.delete"
+                if self.shown == View::Session && !self.device_focus && !self.view.picked_scenes().is_empty() =>
+            {
+                actions.push(crate::interaction::menus::delete_scenes(self.view.picked_scenes()));
+            }
             "selection.copy" | "selection.cut" | "selection.duplicate" | "selection.delete" => {
                 // Points selected on an automation lane are deleted before any clip.
                 if action == "selection.delete"

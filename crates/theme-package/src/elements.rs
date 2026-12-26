@@ -337,9 +337,9 @@ pub const ELEMENTS: &[Element] = &[
         .attributes(&["color", "selected", "muted"])
         .settings(&["track-artwork"]),
     element("scene-column", Part, "The column of scenes at the Launcher view's side."),
-    element("scene", Control, "A scene's launch button; the Stop all button under the scenes is `scene[kind=\"stop-all\"]`.")
+    element("scene", Control, "A scene's launch button; `[selected]` while Delete would take it; the Stop all button under the scenes is `scene[kind=\"stop-all\"]`.")
         .parts(&["label"])
-        .attributes(&["playing", "kind"]),
+        .attributes(&["playing", "selected", "kind"]),
     element("slot", Control, "A clip slot in the Launcher view; a track's stop button under the last scene is `slot[kind=\"stop\"]`, `[queued]` while its stop waits.")
         .parts(&["clip", "slot-mark", "slot-record"])
         .attributes(&["selected", "queued", "kind"])

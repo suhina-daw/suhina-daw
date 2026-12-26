@@ -11,7 +11,7 @@ use suhina_model::{
 };
 
 /// Scenes a blank project has.
-const SCENES: usize = 8;
+pub const BLANK_SCENES: usize = 8;
 
 /// A blank project with the FX tracks A and B.
 pub fn blank_project() -> Project {
@@ -69,7 +69,10 @@ pub fn blank_project_with(fx: usize) -> Project {
         });
         project.channels.push(channel(ChannelId(id), name, ChannelRole::Regular, Some(main)));
         lanes.push(ArrangementLane { name: name.into(), track: Some(TrackId(id)), ..ArrangementLane::default() });
-        columns.push(LauncherColumn { track: TrackId(id), slots: vec![Slot { clip: None, has_stop: true }; SCENES] });
+        columns.push(LauncherColumn {
+            track: TrackId(id),
+            slots: vec![Slot { clip: None, has_stop: true }; BLANK_SCENES],
+        });
     }
     for (offset, (id, name)) in returns.into_iter().enumerate() {
         let track = TrackId(10 + offset as u32);
@@ -93,8 +96,10 @@ pub fn blank_project_with(fx: usize) -> Project {
     }
     project.channels.push(channel(main, "Main", ChannelRole::Master, None));
     project.arrangement = Arrangement { lanes, markers: Default::default(), takes: Vec::new() };
-    project.launcher =
-        Launcher { scenes: (1..=SCENES).map(|n| Scene { name: n.to_string(), ..Scene::default() }).collect(), columns };
+    project.launcher = Launcher {
+        scenes: (1..=BLANK_SCENES).map(|n| Scene { name: n.to_string(), ..Scene::default() }).collect(),
+        columns,
+    };
     // Its lanes and scenes get ids in order; a handful of objects cannot use up the counter.
     let _ = project.assign_ids();
     project.fill_track_colors();
@@ -108,7 +113,7 @@ pub(crate) fn give_empty_scenes(project: &mut Project) {
     if !project.launcher.scenes.is_empty() {
         return;
     }
-    project.launcher.scenes = (1..=SCENES).map(|n| Scene { name: n.to_string(), ..Scene::default() }).collect();
+    project.launcher.scenes = (1..=BLANK_SCENES).map(|n| Scene { name: n.to_string(), ..Scene::default() }).collect();
     columns_for_every_track(project);
     // The new scenes get ids after the project's own.
     let _ = project.assign_ids();
@@ -147,7 +152,7 @@ mod tests {
         let mut project = blank_project();
         project.launcher = Launcher::default();
         give_empty_scenes(&mut project);
-        assert_eq!(project.launcher.scenes.len(), SCENES);
+        assert_eq!(project.launcher.scenes.len(), BLANK_SCENES);
         let regular: Vec<TrackId> = project.tracks.iter().map(|t| t.id).filter(|t| t.0 < 10).collect();
         let columns: Vec<TrackId> = project.launcher.columns.iter().map(|c| c.track).collect();
         assert_eq!(columns, regular, "every track but the returns");
@@ -156,7 +161,7 @@ mod tests {
                 .launcher
                 .columns
                 .iter()
-                .all(|c| c.slots.len() == SCENES && c.slots.iter().all(|s| s.clip.is_none()))
+                .all(|c| c.slots.len() == BLANK_SCENES && c.slots.iter().all(|s| s.clip.is_none()))
         );
         assert!(project.launcher.scenes.iter().all(|s| s.id.0 != 0), "the new scenes have ids");
         assert_eq!(project.validate(), Ok(()));
@@ -175,7 +180,7 @@ mod tests {
         let project = blank_project();
         assert_eq!(project.validate(), Ok(()));
         assert_eq!(project.tracks.len(), 6);
-        assert_eq!(project.launcher.scenes.len(), SCENES);
+        assert_eq!(project.launcher.scenes.len(), BLANK_SCENES);
         assert!(project.contents.is_empty());
     }
 

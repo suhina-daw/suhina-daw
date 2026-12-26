@@ -503,3 +503,32 @@ fn a_block_counts_across_the_columns_given() {
     assert!(run(&mut session, "clip.copy", json!({ "slots": column, "columns": [9] })).is_err(), "an unknown track");
     assert!(run(&mut session, "clip.copy", json!({ "slots": column, "columns": 1 })).is_err(), "not a list");
 }
+
+/// Several scenes are deleted with their rows in one undo step, by number or id in any order; one
+/// scene always stays.
+#[test]
+fn several_scenes_are_deleted_at_once() {
+    let mut session = Session::new(suhina_session::demo_project());
+    let names = |s: &Session| s.project().launcher.scenes.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    let slots = |s: &Session| s.project().launcher.columns[0].slots.clone();
+    assert_eq!(names(&session), ["Intro", "Groove", "Build", "Break", "Drop", "Outro"]);
+    let (before, rows) = (session.project().clone(), slots(&session));
+    let build = before.launcher.scenes[2].id.0;
+    let deleted = run(&mut session, "scene.delete", json!({ "scenes": [4, { "id": build }, 0, 2] })).unwrap();
+    assert_eq!(deleted["deleted"], json!([0, 2, 4]), "each once");
+    assert_eq!(names(&session), ["Groove", "Break", "Outro"]);
+    assert_eq!(slots(&session), [rows[1].clone(), rows[3].clone(), rows[5].clone()]);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(names(&session).len(), 6, "one undo step");
+    assert_eq!(session.project().launcher, before.launcher);
+    for params in [
+        json!({ "scenes": [0, 1, 2, 3, 4, 5] }),
+        json!({ "scenes": [] }),
+        json!({ "scenes": [1, 6] }),
+        json!({ "scene": 0, "scenes": [1] }),
+        json!({}),
+    ] {
+        assert!(run(&mut session, "scene.delete", params.clone()).is_err(), "{params}");
+        assert_eq!(names(&session).len(), 6, "{params}");
+    }
+}

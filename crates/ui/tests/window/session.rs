@@ -1622,3 +1622,84 @@ fn a_carried_clip_is_drawn_as_a_shadow_where_it_would_land() {
     );
     assert_eq!(shadows(&harness), 1, "the carried clip's shadow in it");
 }
+
+/// The names of the scenes the shown project has.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn scene_names(harness: &Harness<'static, App>) -> Vec<String> {
+    harness.state().session().unwrap().project().launcher.scenes.iter().map(|s| s.name.clone()).collect()
+}
+
+/// Ctrl and Shift clicks on the scenes' buttons select them without launching, and Delete deletes
+/// them all in one undo step; the menu of one of them does too.
+#[test]
+fn several_scenes_are_selected_and_deleted() {
+    let mut harness = window(demo_app());
+    let click = |h: &mut Harness<'static, App>, label: &str, modifiers| {
+        h.get_by_label(label).click_modifiers(modifiers);
+        h.run_steps(3);
+    };
+    click(&mut harness, "Launch scene 2 Groove", Modifiers::COMMAND);
+    click(&mut harness, "Launch scene 4 Break", Modifiers::SHIFT);
+    click(&mut harness, "Launch scene 3 Build", Modifiers::COMMAND);
+    assert!(harness.query_by_label("Stop scene 2 Groove").is_none(), "selecting launches nothing");
+    harness.key_press(Key::Delete);
+    harness.run_steps(4);
+    assert_eq!(scene_names(&harness), ["Intro", "Build", "Drop", "Outro"]);
+    harness.key_press(Key::Delete);
+    harness.run_steps(4);
+    assert_eq!(scene_names(&harness).len(), 4, "nothing is selected any more");
+    harness.state_mut().projects_mut().execute("edit.undo", &json!({})).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run_steps(4);
+    assert_eq!(scene_names(&harness).len(), 6);
+
+    // The menu of one of those selected is for them all; of another, for that one alone.
+    click(&mut harness, "Launch scene 5 Drop", Modifiers::COMMAND);
+    click(&mut harness, "Launch scene 6 Outro", Modifiers::SHIFT);
+    harness.get_by_label("Launch scene 5 Drop").click_secondary();
+    harness.run_steps(3);
+    let entry = harness.get_by_label("Delete 2 scenes").rect();
+    assert!(entry.width() <= 210.0, "the menu is as wide as its words need, not the window: {entry:?}");
+    harness.get_by_label("Delete 2 scenes").click();
+    harness.run_steps(4);
+    assert_eq!(scene_names(&harness), ["Intro", "Groove", "Build", "Break"]);
+    click(&mut harness, "Launch scene 1 Intro", Modifiers::COMMAND);
+    click(&mut harness, "Launch scene 2 Groove", Modifiers::SHIFT);
+    harness.get_by_label("Launch scene 4 Break").click_secondary();
+    harness.run_steps(3);
+    harness.get_by_label("Delete scene").click();
+    harness.run_steps(4);
+    assert_eq!(scene_names(&harness), ["Intro", "Groove", "Build"]);
+}
+
+/// A track's strip, a slot, a plain click or Escape ends the selection of scenes, so Delete never takes
+/// scenes the user has moved on from; and one scene always stays.
+#[test]
+fn delete_takes_no_scenes_once_something_else_is_selected() {
+    let select = |h: &mut Harness<'static, App>, label: &str, modifiers| {
+        h.get_by_label(label).click_modifiers(modifiers);
+        h.run_steps(3);
+    };
+    let delete = |h: &mut Harness<'static, App>| {
+        h.key_press(Key::Delete);
+        h.run_steps(4);
+        scene_names(h).len()
+    };
+    let mut harness = window(demo_app());
+    for label in ["Escape", "Select Beat A on Drums (scene 2)", "Launch scene 1 Intro", "Drums channel strip"] {
+        select(&mut harness, "Launch scene 5 Drop", Modifiers::COMMAND);
+        if label == "Escape" {
+            harness.key_press(Key::Escape);
+        } else {
+            harness.get_by_label(label).click();
+        }
+        harness.run_steps(4);
+        assert_eq!(delete(&mut harness), 6, "{label}");
+    }
+    let mut harness = window(demo_app());
+    select(&mut harness, "Launch scene 1 Intro", Modifiers::COMMAND);
+    select(&mut harness, "Launch scene 6 Outro", Modifiers::SHIFT);
+    assert_eq!(delete(&mut harness), 6, "all of them: refused");
+    select(&mut harness, "Launch scene 1 Intro", Modifiers::COMMAND);
+    assert_eq!(delete(&mut harness), 1, "all but one");
+}

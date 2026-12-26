@@ -624,6 +624,7 @@ pub fn show(
     if strip.clicked() && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
         state.selected = Some(column.track);
         state.selected_tracks = vec![column.track];
+        state.selected_scenes.clear();
         state.devices_clicked = true;
         if state.selected_slot.is_some_and(|(track, _)| track != column.track) {
             state.selected_slot = None;
@@ -925,6 +926,7 @@ fn pick_device(state: &mut SessionViewState, track: TrackId, index: usize, (add,
         state.selected_tracks = vec![track];
     }
     state.selected_slot = None;
+    state.selected_scenes.clear();
     state.shown_device = Some((track, index));
     state.open_detail = true;
     state.device_event = Some(crate::session::session_view::DeviceEvent::Pick { track, index, add, run });

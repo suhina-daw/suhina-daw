@@ -6,7 +6,7 @@
 use egui::{Id, Key, Ui, Vec2};
 use serde_json::json;
 use suhina_engine::model::{
-    AudioInput, ClipId, InputChannels, MidiInput, MidiPort, Monitor, Rgb, TimeSignature, TrackId,
+    AudioInput, ClipId, InputChannels, MidiInput, MidiPort, Monitor, Rgb, SceneId, TimeSignature, TrackId,
 };
 
 use crate::interaction::color_picker;
@@ -971,14 +971,17 @@ pub struct SceneMenu<'a> {
     pub name: &'a str,
     pub tempo_bpm: Option<f64>,
     pub time_signature: Option<TimeSignature>,
-    /// The scene is the only one, so it cannot be deleted.
-    pub only: bool,
+    /// How many scenes there are: one stays, so they cannot all be deleted.
+    pub count: usize,
+    /// The selected scenes, when this is one of them: Delete is for them all.
+    pub picked: &'a [SceneId],
 }
 
 /// The menu of a scene's launch button: name, tempo, time signature, insert, duplicate, delete.
 pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) {
     let scene = menu.number;
-    ui.set_min_width(180.0);
+    // The text fields fill the menu, so it has a width of its own.
+    ui.set_width(200.0);
     let tempo = menu.tempo_bpm.map(|bpm| format!("{bpm}")).unwrap_or_default();
     let signature = menu.time_signature.map(|ts| format!("{}/{}", ts.numerator, ts.denominator)).unwrap_or_default();
     let fields = [
@@ -1012,10 +1015,23 @@ pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) 
         actions.push(Action::new("scene.duplicate", json!({ "scene": scene - 1 })));
         ui.close();
     }
-    if menu::entry(ui, "Delete scene", None, !menu.only).clicked() {
-        actions.push(Action::new("scene.delete", json!({ "scene": scene - 1 })));
+    let several = menu.picked.len() > 1;
+    let deleted = menu.picked.len().max(1);
+    let label = if several { format!("Delete {deleted} scenes") } else { "Delete scene".to_owned() };
+    if menu::entry(ui, &label, None, menu.count > deleted).clicked() {
+        actions.push(if several {
+            delete_scenes(menu.picked)
+        } else {
+            Action::new("scene.delete", json!({ "scene": scene - 1 }))
+        });
         ui.close();
     }
+}
+
+/// Deletes `scenes` with the clips in their rows, in one undo step.
+pub(crate) fn delete_scenes(scenes: &[SceneId]) -> Action {
+    let ids: Vec<_> = scenes.iter().map(|id| json!({ "id": id.0 })).collect();
+    Action::new("scene.delete", json!({ "scenes": ids }))
 }
 
 /// The command a scene menu field sends when its text is applied: a rename, a tempo or a time

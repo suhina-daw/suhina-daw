@@ -9,12 +9,12 @@ use std::collections::BTreeSet;
 
 use egui::{Align2, Color32, Id, Pos2, Rect, Response, Sense, StrokeKind, Ui, Vec2};
 use serde_json::json;
-use suhina_engine::model::{MappingTarget, TrackId};
+use suhina_engine::model::{MappingTarget, SceneId, TrackId};
 
 use crate::interaction::color_picker;
 use crate::interaction::drop::{DropProbe, DropTarget};
 use crate::interaction::empty_space::empty_space;
-use crate::interaction::grid::{Column, ColumnKind, SlotState, TrackGrid};
+use crate::interaction::grid::{Column, ColumnKind, Scene, SlotState, TrackGrid};
 use crate::interaction::menus::{self, TrackMenu};
 use crate::interaction::nesting::{self, Place};
 use crate::kit::element::{Checked, DROP_TARGET, Muted, Playing, Queued, Selected};
@@ -70,6 +70,11 @@ pub struct SessionViewState {
     /// or a click on an empty slot selected it. The detail area shows its clip; Ctrl+C and Ctrl+V
     /// act on it.
     pub selected_slot: Option<(TrackId, usize)>,
+    /// The scenes selected (Ctrl adds one or takes it out, Shift takes the run from the one
+    /// clicked before): what Delete deletes. Selecting a slot or a track clears them.
+    pub selected_scenes: Vec<SceneId>,
+    /// The scene clicked last, which a Shift+click selects from.
+    scene_anchor: Option<SceneId>,
     /// Several clip slots selected at once (#1317): Ctrl adds a slot or takes it out, Shift takes
     /// the rectangle from the slot clicked before, and a drag from an empty slot draws one. Empty
     /// slots inside are part of it, so a block keeps its shape. Empty when one slot (or none) is
@@ -224,6 +229,35 @@ impl SessionViewState {
         self.slot_anchor = Some((track, scene));
         self.selected = Some(track);
         self.selected_tracks = vec![track];
+    }
+
+    /// The scenes selected, unless a slot or a track's header was picked since.
+    pub fn picked_scenes(&self) -> &[SceneId] {
+        if self.selected_slot.is_some() || self.track_focus { &[] } else { &self.selected_scenes }
+    }
+
+    /// A click on the button of `scene`, one of `scenes` from the top down, with Ctrl (Cmd), which
+    /// adds it to the scenes selected or takes it out, or with Shift, which selects the run from
+    /// the scene clicked before it.
+    fn click_scene(&mut self, scenes: &[Scene], scene: SceneId, modifiers: egui::Modifiers) {
+        let place = |id: SceneId| scenes.iter().position(|s| s.id == id);
+        if modifiers.shift {
+            let from = self.scene_anchor.and_then(place);
+            let Some(to) = place(scene) else { return };
+            let from = from.unwrap_or(to);
+            self.selected_scenes = scenes[from.min(to)..=from.max(to)].iter().map(|s| s.id).collect();
+            self.scene_anchor.get_or_insert(scene);
+        } else {
+            match self.selected_scenes.iter().position(|id| *id == scene) {
+                Some(at) => {
+                    self.selected_scenes.remove(at);
+                }
+                None => self.selected_scenes.push(scene),
+            }
+            self.scene_anchor = Some(scene);
+        }
+        self.clear_slots();
+        self.track_focus = false;
     }
 
     /// The slots selected: several (Ctrl, Shift, a rectangle), else the one selected slot.
@@ -587,8 +621,16 @@ pub fn show(
     if state.slot_rect.is_some() && !ui.input(|i| i.pointer.primary_down()) {
         state.slot_rect = None;
     }
-    if state.selected_slots.len() > 1 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if state.picked_scenes().is_empty() {
+        state.selected_scenes.clear();
+    } else {
+        // Those deleted since, and those an undo took away, are selected no more.
+        state.selected_scenes.retain(|id| grid.scenes.iter().any(|s| s.id == *id));
+    }
+    let several = state.selected_slots.len() > 1 || !state.selected_scenes.is_empty();
+    if several && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         state.clear_slots();
+        state.selected_scenes.clear();
     }
     for (index, column) in grid.columns.iter().enumerate() {
         let width = column_width(column, state.return_width);
@@ -814,7 +856,7 @@ pub fn show(
         scene_span,
         bands.top,
         grid,
-        &mut state.launch_keys,
+        state,
         bands.lines,
         actions,
     );
@@ -867,6 +909,7 @@ pub(super) fn main_areas(ui: &Ui, header: Rect, strip: Rect, name: &str, state: 
             state.selected = Some(TrackId::MAIN);
             state.selected_tracks = vec![TrackId::MAIN];
             state.selected_slot = None;
+            state.selected_scenes.clear();
             state.track_focus = false;
             state.devices_clicked = true;
         }
@@ -1064,12 +1107,14 @@ fn mixer_height(state: &SessionViewState, view_height: f32, scenes: usize, rows_
 }
 
 /// The least and the most height the mixer may have: up to just under the stop row under the
-/// last scene, and always up to the default height (up to [`IO_MIXER_HEIGHT`] while the I/O
+/// last scene, or, with more scenes than a new project has, under as many as that, so adding
+/// scenes never makes it lower (the slots scroll); and always up to the default height (up to [`IO_MIXER_HEIGHT`] while the I/O
 /// sections show, over the slots if need be); never over the header.
 pub fn mixer_bounds(view_height: f32, scenes: usize, rows_insets: f32, io: bool) -> (f32, f32) {
     let (least, default, _) = crate::settings::view_settings::MIXER_HEIGHTS;
     let (least, default) = (least as f32, default as f32);
     let default = if io { default.max(IO_MIXER_HEIGHT) } else { default };
+    let scenes = scenes.min(suhina_session::BLANK_SCENES);
     let under_slots = view_height - header_height() - 1.0 - (scenes as f32 + 1.0) * slot_pitch() - rows_insets - 1.0;
     (least, under_slots.max(default).min(view_height - header_height() - 1.0).max(least))
 }
@@ -2192,7 +2237,7 @@ fn scene_column(
     span: egui::Rangef,
     top: f32,
     grid: &TrackGrid,
-    keys: &mut crate::session::launch_keys::LaunchKeys,
+    state: &mut SessionViewState,
     lines: Lines,
     actions: &mut Vec<Action>,
 ) {
@@ -2212,19 +2257,32 @@ fn scene_column(
         let response = widgets::button_area(ui, rect.intersect(clip), Id::unique(("scene", scene.number)), label);
         let target = MappingTarget::Scene { scene: scene.number.saturating_sub(1) };
         if response.clicked() {
-            if keys.mode.on {
-                keys.pick(target);
+            let modifiers = ui.input(|i| i.modifiers);
+            if state.launch_keys.mode.on {
+                state.launch_keys.pick(target);
+            } else if modifiers.command || modifiers.shift {
+                state.click_scene(&grid.scenes, scene.id, modifiers);
             } else if scene.playing {
                 // A playing row's click stops its clips; anything else launches.
                 actions.push(Action::new("scene.stop", json!({ "scene": scene.number - 1 })));
             } else {
                 actions.push(Action::new("scene.launch", json!({ "scene": scene.number - 1 })));
             }
+            if !(state.launch_keys.mode.on || modifiers.command || modifiers.shift) {
+                state.selected_scenes.clear();
+                state.scene_anchor = Some(scene.id);
+            }
         }
+        // The menu of a scene that is not selected is for that scene alone.
+        if response.secondary_clicked() && !state.selected_scenes.contains(&scene.id) {
+            state.selected_scenes.clear();
+        }
+        let picked = state.picked_scenes().contains(&scene.id);
+        let with = if picked { state.picked_scenes() } else { &[] };
         // A click in the menu's text fields keeps it open; its buttons close it.
         egui::Popup::context_menu(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| menus::scene_menu(ui, &scene.menu(grid.scenes.len() == 1), actions));
+            .show(|ui| menus::scene_menu(ui, &scene.menu(grid.scenes.len(), with), actions));
         // The scene's button `scene#scene-N`, `[playing]` while its row plays: its fill a step
         // brighter under the pointer and the playing one faded in, its glyph's ink likewise.
         // The name's ink, read outside the button, whose own `color` a label inside it would inherit.
@@ -2232,7 +2290,7 @@ fn scene_column(
         let crate::kit::widgets::Lit { el, toggle, lit: playing } = crate::kit::widgets::lit_toggle_state(
             ui,
             &response,
-            crate::kit::element::SCENE.id(&format!("scene-{}", scene.number)),
+            crate::kit::element::SCENE.id(&format!("scene-{}", scene.number)).attr(Selected, picked),
             &[Playing],
             scene.playing,
         );
@@ -2274,12 +2332,16 @@ fn scene_column(
             theme::ui_font(theme::TEXT),
             el.color_or(name_ink),
         );
-        if keys.mode.on {
+        // A selected scene is outlined as a selected slot is.
+        if picked {
+            painter.rect_stroke(rect, 0.0, egui::Stroke::new(2.0, el.border()), StrokeKind::Inside);
+        }
+        if state.launch_keys.mode.on {
             crate::session::launch_keys::overlay(
                 painter,
                 rect,
                 grid.mapped_to(target),
-                keys.mode.selected == Some(target),
+                state.launch_keys.mode.selected == Some(target),
                 18.0,
             );
         }

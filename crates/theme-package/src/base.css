@@ -188,6 +188,7 @@ divider { color: var(--accent); }
    track's empty slot, the clips' states, the tint of the key mapping and Main's header. */
 scene { background-color: var(--control-background); color: var(--text-secondary); }
 scene:hover { background-color: var(--control-hoverBackground); color: var(--text-primary); }
+scene[selected] { border-color: var(--text-primary); }
 scene[playing] { background-color: var(--control-playingBackground); color: var(--text-primary); }
 scene[kind="stop-all"] { background-color: var(--panel-background); color: var(--text-secondary); }
 scene[kind="stop-all"]:hover { background-color: var(--panel-hoverBackground); }
