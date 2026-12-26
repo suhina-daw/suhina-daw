@@ -231,6 +231,22 @@ fn emit_delta(mapping: &Mapping, slots: &mut [DeviceSlot], lanes: &mut DeviceLan
     }
 }
 
+/// Sets the normalized delta the panel's live feedback shows for `mapping` without sending
+/// anything to its target. While stopped this follows the scope's display-only waveform while
+/// the target keeps the LFO's last output. Never allocates.
+fn set_feedback(mapping: &Mapping, slots: &mut [DeviceSlot], lanes: &mut DeviceLanes, delta: f64) {
+    match mapping.target {
+        MappingTarget::Native { param } => {
+            lanes.set_modulation_feedback(mapping.slot, param, delta);
+        }
+        MappingTarget::Plugin { id } => {
+            if let Some(DeviceSlot::Plugin(plugin)) = slots.get_mut(mapping.slot) {
+                plugin.params.set_modulation_feedback(id, delta);
+            }
+        }
+    }
+}
+
 /// The LFO modulation plan of one chain: its sources and its target mappings.
 pub(crate) struct Modulation {
     sources: Vec<Source>,
@@ -470,7 +486,9 @@ impl Modulation {
     /// Plans the block's modulation deltas into `lanes` and the target plug-in slots: each
     /// source LFO advances across its transport spans, its own automation changes and each
     /// mapping's target transport spans, and each mapping gets a normalized delta at the target
-    /// input beat's frame grid (or its held delta while stopped). Never allocates.
+    /// input beat's frame grid. While a target's transport is stopped it keeps the LFO's held
+    /// output, while the monitor's live feedback follows the display-only stopped waveform.
+    /// Never allocates.
     pub(crate) fn plan(
         &mut self,
         lanes: &mut DeviceLanes,
@@ -576,6 +594,9 @@ impl Modulation {
                         source.visual_held = None;
                         stopped_settings.output_at(source.visual_cycles, 1.0)
                     };
+                    // The real target keeps the LFO's last running output while its transport is
+                    // stopped; the stopped display waveform only feeds the monitor's live feedback.
+                    let held_output = source.lfo.value();
                     let mut target_playing_tail = false;
                     for mapping_index in 0..mappings.len() {
                         let Some(mapping) = mappings.get_mut(mapping_index) else { continue };
@@ -590,10 +611,18 @@ impl Modulation {
                             sample_rate,
                         );
                         if !target_context.playing {
-                            let delta = mapping.delta(stopped_output);
-                            if delta != mapping.last && emit_delta(mapping, slots, lanes, global_start, delta) {
-                                mapping.last = delta;
+                            // A running mapping keeps the exact last delta it sent (including
+                            // through a latency tail); a new or range-edited mapping starts
+                            // from the LFO's held output and is sent once.
+                            if mapping.last.is_nan() {
+                                let delta = mapping.delta(held_output);
+                                if emit_delta(mapping, slots, lanes, global_start, delta) {
+                                    mapping.last = delta;
+                                }
                             }
+                            let feedback =
+                                if !span_context.playing { mapping.delta(stopped_output) } else { mapping.last };
+                            set_feedback(mapping, slots, lanes, feedback);
                             mapping.expected_beat = None;
                             continue;
                         }
@@ -645,6 +674,9 @@ impl Modulation {
                         }
                         mapping.expected_beat =
                             Some(target_beat + piece_frames as f64 * target_tempo / (60.0 * sample_rate));
+                        if mapping.last.is_finite() {
+                            set_feedback(mapping, slots, lanes, mapping.last);
+                        }
                     }
                     if span_context.playing {
                         source.visual_held = source.lfo.settings().hold.then(|| source.lfo.value());

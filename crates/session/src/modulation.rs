@@ -242,9 +242,24 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
             )
             .into());
         }
-        // The fresh listing can carry the value an automation lane or modulation is currently
-        // playing; keep the stable listed base the rack merged from the plug-in's first list.
-        let base = session.plugins.param_base(key, id).unwrap_or(spec.value);
+        // The fresh listing can carry the value an enabled automation lane or an existing mapping
+        // is currently playing; only then keep the stable listed base the rack merged from the
+        // plug-in's first list. An undriven parameter takes the fresh value, so a preset loaded
+        // in the plug-in (or its own editor) becomes the mapping's base.
+        let lane_drives = session
+            .project
+            .channel_of_track(track)
+            .and_then(|channel| device_at(&channel.devices, &target_path))
+            .is_some_and(|device| {
+                device.automation.iter().any(|lane| {
+                    lane.enabled && !lane.points.is_empty() && suhina_engine::param_id(&lane.param) == Some(id)
+                })
+            });
+        let base = if already_mapped || lane_drives {
+            session.plugins.param_base(key, id).unwrap_or(spec.value)
+        } else {
+            spec.value
+        };
         plugin_base = Some((id, base));
     }
     let replaced: Vec<ModulationMapping> = session

@@ -281,8 +281,8 @@ fn synced_hold_release_keeps_phase_changes_and_retrigger() {
     assert!((jumped.phase - 0.75).abs() < 1e-9, "{jumped:?}");
 }
 
-/// A synced Hold retriggered while stopped keeps its frozen cycle when Hold is released before
-/// playback resumes at a different beat.
+/// A synced Hold retriggered while stopped keeps its frozen cycle when playback resumes under
+/// Hold and Hold is released later while playing.
 #[test]
 fn synced_hold_retrigger_while_stopped_keeps_the_frozen_cycle_on_release() {
     let base = LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, ..LfoSettings::default() };
@@ -292,11 +292,36 @@ fn synced_hold_retrigger_while_stopped_keeps_the_frozen_cycle_on_release() {
     lfo.advance(120.0, 0.0, false, 480, 48_000.0);
     lfo.retrigger(0.5);
     lfo.advance(120.0, 0.5, false, 480, 48_000.0);
-    lfo.set_settings(base);
+    // Playback starts while Hold is still on, then Hold is released at a different beat.
     lfo.begin_block(3.0, true);
-    let resumed = lfo.sample(120.0, 3.0, true, 0, 48_000.0);
+    lfo.advance(120.0, 3.0, true, 480, 48_000.0);
+    lfo.set_settings(base);
+    lfo.begin_block(3.0 + 480.0 * 120.0 / 60.0 / 48_000.0, true);
+    let resumed = lfo.sample(120.0, 3.0 + 480.0 * 120.0 / 60.0 / 48_000.0, true, 0, 48_000.0);
     assert!((resumed.cycles - frozen).abs() < 1e-9, "retriggered stopped Hold keeps cycle {frozen}: {resumed:?}");
     assert!((resumed.phase - frozen.rem_euclid(1.0)).abs() < 1e-9, "{resumed:?}");
+}
+
+/// A synced retrigger or hold-release offset does not outlive a stop: starting playback again
+/// with Hold off follows the song's beat like a new LFO.
+#[test]
+fn a_synced_offset_clears_when_playback_starts_again_from_a_stop() {
+    let settings = LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(settings);
+    lfo.begin_block(0.25, true);
+    lfo.advance(120.0, 0.25, true, 6_000, 48_000.0);
+    // Retrigger off the beat while playing: half a beat later the cycle reads 0.5.
+    lfo.retrigger(1.5);
+    lfo.advance(120.0, 1.5, true, 12_000, 48_000.0);
+    assert!((lfo.phase() - 0.5).abs() < 0.001, "the retrigger offset moves the cycle: {}", lfo.phase());
+    lfo.advance(120.0, 1.5, false, 12_000, 48_000.0);
+    lfo.begin_block(0.0, true);
+    lfo.advance(120.0, 0.0, true, 12_000, 48_000.0);
+    let mut fresh = Lfo::new(settings);
+    fresh.begin_block(0.0, true);
+    fresh.advance(120.0, 0.0, true, 12_000, 48_000.0);
+    assert!((lfo.phase() - 0.5).abs() < 0.001, "start at beat 0 is back on the song's beat: {}", lfo.phase());
+    assert_eq!(lfo, fresh);
 }
 
 #[test]

@@ -373,7 +373,7 @@ fn a_failed_listing_is_tried_again_as_seldom_as_a_good_one() {
     instance.listing = true;
     assert!(!instance.list_due(now + LIST_EVERY * 3), "one is under way");
     // The plug-in did not answer: nothing is listed, and it is not asked again at once.
-    instance.list_done(None, now);
+    instance.list_done(None, now, &Default::default());
     assert!(!instance.listing && instance.listed.is_none());
     assert!(!instance.list_due(now), "not on the next frame");
     assert!(!instance.list_due(now + LIST_EVERY - Duration::from_millis(1)));
@@ -395,11 +395,11 @@ fn a_failed_listing_is_tried_again_as_seldom_as_a_good_one() {
         hidden: false,
     };
     let later = now + LIST_EVERY;
-    instance.list_done(Some(vec![param]), later);
+    instance.list_done(Some(vec![param]), later, &Default::default());
     assert_eq!(instance.ranges, Some(vec![(7, 0.0, 1.0)]));
     assert!(!instance.list_due(later) && instance.list_due(later + LIST_EVERY));
     // A failure afterwards keeps the list it had.
-    instance.list_done(None, later + LIST_EVERY);
+    instance.list_done(None, later + LIST_EVERY, &Default::default());
     assert!(instance.listed.is_some());
     // A plug-in that does not run is not asked.
     instance.status = PluginStatus::Loading;
@@ -504,7 +504,7 @@ fn only_switches_and_lists_hold_their_lanes_values() {
     // The knobs listed with steps move in them: their step, for a rounded report to match.
     assert_eq!(step_sizes(&list), [(2, 1.0 / 1024.0), (5, 1.0 / 3.0)]);
     let mut instance = Instance::new(PluginStatus::Running, None, 0);
-    instance.list_done(Some(list.to_vec()), Instant::now());
+    instance.list_done(Some(list.to_vec()), Instant::now(), &Default::default());
     assert_eq!(instance.steps.as_deref(), Some(&[3, 4][..]));
 }
 
@@ -721,13 +721,17 @@ fn imported_lanes_wait_until_a_listing_has_their_parameters() {
     assert!(again.is_empty(), "the same lanes are not named again: {again:?}");
     // A later listing has Gain under its id, not Mix: Gain's lane plays.
     let listed = vec![param(0, "Gain"), param(1, "Width")];
-    rack.instances.get_mut(&1).unwrap().list_done(Some(listed), Instant::now());
+    rack.instances.get_mut(&1).unwrap().list_done(Some(listed), Instant::now(), &Default::default());
     let mut notices = Vec::new();
     let held = rack.held_map(|_| &lanes, &mut notices);
     assert_eq!(&held[&1][..], [(1, None)]);
     assert!(notices.len() == 1 && notices[0].contains("Mix") && !notices[0].contains("Gain"), "{notices:?}");
     // One that has both: nothing waits, and nothing is said.
-    rack.instances.get_mut(&1).unwrap().list_done(Some(vec![param(0, "Gain"), param(1, "Mix")]), Instant::now());
+    rack.instances.get_mut(&1).unwrap().list_done(
+        Some(vec![param(0, "Gain"), param(1, "Mix")]),
+        Instant::now(),
+        &Default::default(),
+    );
     let mut notices = Vec::new();
     assert!(rack.held_map(|_| &lanes, &mut notices).is_empty());
     assert!(notices.is_empty(), "{notices:?}");
@@ -737,7 +741,11 @@ fn imported_lanes_wait_until_a_listing_has_their_parameters() {
     rack.instances.get_mut(&1).unwrap().status = PluginStatus::Running;
     let mut notices = Vec::new();
     assert_eq!(&rack.held_map(|_| &lanes, &mut notices)[&1][..], [(0, mark), (1, None)]);
-    rack.instances.get_mut(&1).unwrap().keep_list(vec![param(0, "Gain"), param(1, "Mix")], Instant::now());
+    rack.instances.get_mut(&1).unwrap().keep_list(
+        vec![param(0, "Gain"), param(1, "Mix")],
+        Instant::now(),
+        &Default::default(),
+    );
     let mut notices = Vec::new();
     assert!(rack.held_map(|_| &lanes, &mut notices).is_empty(), "the command's list released them");
     assert!(notices.is_empty(), "{notices:?}");
@@ -954,8 +962,8 @@ fn clip_host_only_takes_over_playback_while_running() {
     assert!(!rack.slot_info().contains_key(&1));
 }
 
-/// A live parameter listing keeps the first listed value as the stable base fallback, and marks
-/// which parameters an LFO may drive.
+/// A live parameter listing keeps the first listed value as the stable base fallback for a
+/// driven parameter, refreshes it for an undriven one, and drops non-modulatable parameters.
 #[test]
 fn a_live_listing_keeps_a_parameters_stable_base_and_drops_non_modulatable_ones() {
     let param = |id: u32, value: f64, hidden: bool, steps: u32| suhina_plugins::ParamInfo {
@@ -976,8 +984,24 @@ fn a_live_listing_keeps_a_parameters_stable_base_and_drops_non_modulatable_ones(
     let first = param_info(&[param(7, 0.25, false, 0), param(8, 0.5, true, 0), param(9, 0.5, false, 1)]);
     assert_eq!(first.len(), 1, "hidden parameters and switches are not modulation targets");
     assert_eq!(first[0].id, 7);
-    let merged = merged_param_info(Some(&first), &[param(7, 0.75, false, 0), param(8, 0.6, true, 0)]);
-    assert_eq!(merged[0].value, 0.25, "the live effective value does not replace the base fallback");
+    let driven: std::collections::HashSet<u32> = [7].into_iter().collect();
+    let merged = merged_param_info(
+        Some(&first),
+        &[param(7, 0.75, false, 0), param(8, 0.6, true, 0), param(10, 0.6, false, 0)],
+        &driven,
+    );
+    assert_eq!(
+        merged.iter().find(|p| p.id == 7).map(|p| p.value),
+        Some(0.25),
+        "the live effective value of a driven parameter does not replace its base fallback"
+    );
+    assert_eq!(
+        merged.iter().find(|p| p.id == 10).map(|p| p.value),
+        Some(0.6),
+        "an undriven parameter takes the fresh listed value"
+    );
+    let undriven = merged_param_info(Some(&first), &[param(7, 0.75, false, 0)], &Default::default());
+    assert_eq!(undriven[0].value, 0.75, "a preset or editor change refreshes an undriven base");
 }
 
 /// A mapped plug-in parameter without a stored project base reports its stable first listed
@@ -1047,6 +1071,11 @@ fn mapping_a_plugin_parameter_uses_the_stable_base_not_a_live_automated_value() 
     let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
     project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
     project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices[0].automation.push(suhina_model::AutomationLane {
+        param: "7".into(),
+        points: vec![suhina_model::AutomationPoint::new(0.0, 0.5)].into(),
+        enabled: true,
+    });
     let project = suhina_test_support::with_ids(project);
     let mut session = crate::Session::new(project);
     let key = plugin_devices(session.project())[0].key;
@@ -1089,6 +1118,49 @@ fn mapping_a_plugin_parameter_uses_the_stable_base_not_a_live_automated_value() 
     assert_eq!(stored, Some(0.25), "remapping records the missing stable base");
 }
 
+/// A plug-in parameter with no lane or mapping takes the fresh listing value as its base, so
+/// mapping after a preset changed in the plug-in does not bring back the pre-preset value.
+#[test]
+fn mapping_a_plugin_parameter_after_a_preset_uses_the_fresh_listed_value() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.75,
+        text: "0.75".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listing = true;
+    instance.listed = Some((Arc::from([listed]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+
+    session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect("map plug-in parameter after a preset change");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.75), "the preset's fresh value becomes the stored base");
+}
+
 /// A mapping edit is allowed on a frozen track even when recording the plug-in's missing base
 /// value adds a parameter to the locked device; the edit makes the freeze stale.
 #[test]
@@ -1100,6 +1172,11 @@ fn mapping_a_plugin_parameter_on_a_frozen_track_records_its_base() {
     let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
     project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
     project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices[0].automation.push(suhina_model::AutomationLane {
+        param: "7".into(),
+        points: vec![suhina_model::AutomationPoint::new(0.0, 0.5)].into(),
+        enabled: true,
+    });
     let project = suhina_test_support::with_ids(project);
     let mut session = crate::Session::new(project);
     let key = plugin_devices(session.project())[0].key;

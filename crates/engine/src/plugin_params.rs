@@ -71,6 +71,9 @@ struct ModulatedParam {
     start_delta: f64,
     /// The delta after the last change pushed into this block.
     delta: f64,
+    /// The delta shown by the panel's live feedback: the same as `delta` while playing, and the
+    /// display-only waveform's delta while stopped.
+    feedback_delta: f64,
     /// This block's delta changes, in block frames, in frame order.
     changes: Vec<(usize, f64)>,
     /// The effective value last published for the panel.
@@ -198,6 +201,7 @@ impl SlotParams {
             fallback,
             start_delta: 0.0,
             delta: 0.0,
+            feedback_delta: 0.0,
             changes: Vec::with_capacity(MAX_MOD_CHANGES),
             live,
             clamped,
@@ -222,9 +226,23 @@ impl SlotParams {
         if m.changes.len() < m.changes.capacity().min(MAX_MOD_CHANGES) {
             m.changes.push((frame, delta));
             m.delta = delta;
+            m.feedback_delta = delta;
             true
         } else {
             false
+        }
+    }
+
+    /// Sets the normalized delta shown by the panel's live feedback without changing the delta
+    /// sent to the plug-in. Used while stopped so the display-only waveform sweeps the feedback
+    /// while the plug-in keeps the LFO's last output. Never allocates.
+    pub(crate) fn set_modulation_feedback(&mut self, id: u32, delta: f64) -> bool {
+        match self.modulated.iter_mut().find(|m| m.id == id) {
+            Some(m) => {
+                m.feedback_delta = delta;
+                true
+            }
+            None => false,
         }
     }
 
@@ -233,7 +251,7 @@ impl SlotParams {
     /// decimal id.
     pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8)) {
         for m in &self.modulated {
-            visit(m.device_id, m.id as usize, m.live as f32, m.delta as f32, m.clamped);
+            visit(m.device_id, m.id as usize, m.live as f32, m.feedback_delta as f32, m.clamped);
         }
     }
 
@@ -586,7 +604,8 @@ impl SlotParams {
                 // Stopped: each lane's value where the transport stands, once, so the plug-in and
                 // its editor show what plays there (#1205); a processor that just started keeps its
                 // state until the transport moves. A modulated parameter follows its base and the
-                // stopped LFO display at once, including over a loaded state.
+                // LFO's held output at once, including over a loaded state, while its live
+                // feedback follows the stopped display waveform.
                 None => {
                     if !fresh && (starts || boundary_end.is_some()) {
                         for lane in lanes.iter() {
@@ -622,9 +641,11 @@ impl SlotParams {
                                 break;
                             }
                         }
-                        let (mut effective, mut clamped) = modulated_value(m.shape, base_at_parked, delta);
-                        m.live = effective;
-                        m.clamped = clamped;
+                        let (mut effective, _) = modulated_value(m.shape, base_at_parked, delta);
+                        let (feedback_live, feedback_clamped) =
+                            modulated_value(m.shape, base_at_parked, m.feedback_delta);
+                        m.live = feedback_live;
+                        m.clamped = feedback_clamped;
                         let send_start = starts || fresh;
                         let mut next_change =
                             m.changes.get(change_index).copied().filter(|&(frame, _)| frame < span_end);
@@ -645,11 +666,8 @@ impl SlotParams {
                                     continue;
                                 }
                                 delta = value;
-                                let (value_effective, value_clamped) = modulated_value(m.shape, base_at_parked, delta);
+                                let (value_effective, _) = modulated_value(m.shape, base_at_parked, delta);
                                 effective = value_effective;
-                                clamped = value_clamped;
-                                m.live = effective;
-                                m.clamped = clamped;
                                 let boundary = Some(frame - span.offset) == boundary_end;
                                 if effective != last_emitted || boundary {
                                     let kind = if boundary { Slot::Boundary } else { Slot::Extra };

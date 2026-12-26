@@ -4972,3 +4972,25 @@ fn escape_cancels_map_mode_before_closing_the_expanded_panel() {
     harness.run();
     assert!(detail_view::expanded(&harness.ctx).is_none(), "the next Escape closes the panel");
 }
+
+/// The non-blocking recovery offer owns Escape ahead of Map mode but does not hold the
+/// keymap's shortcuts and window actions; loading and audio-preparation dialogs behave the same.
+#[test]
+fn the_recovery_offer_owns_escape_without_holding_shortcut_actions() {
+    let leftover = suhina_session::backup::Leftover {
+        backup: PathBuf::from("/tmp/Song.suhina~"),
+        file: None,
+        written: std::time::SystemTime::UNIX_EPOCH,
+    };
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.recovery_open = Some(leftover.clone());
+    assert!(!app.dialog_holds_actions(), "the recovery offer lets shortcuts and window actions run");
+    assert!(app.dialog_owns_escape(), "Escape closes the recovery offer before Map mode");
+    app.recovery_open = None;
+    app.recovery.push(leftover);
+    assert!(!app.dialog_holds_actions(), "the recovery offer list lets shortcuts run");
+    assert!(app.dialog_owns_escape(), "Escape closes the offered backup before Map mode");
+    app.recovery.clear();
+    assert!(!app.dialog_owns_escape());
+}

@@ -4553,7 +4553,7 @@ impl App {
             let audio_reset_was_shown = self.audio_reset_shown;
             self.audio_reset_shown = false;
             crate::detail::lfo_modulation::set_project(ui.ctx(), self.projects.active().map(|project| project.0));
-            let modal_open = self.dialog_holds_actions()
+            let modal_open = self.dialog_owns_escape()
                 || audio_reset_was_shown
                 || prompt_was_open
                 || self.settings_open

@@ -439,14 +439,21 @@ impl Lfo {
 
     /// Notes the block's song position before sampling it: entering hold records that the phase
     /// stopped, and leaving it shifts synced phase so playback resumes at the frozen absolute
-    /// cycle position, whatever beat the frozen phase came from. Calling it more than once for
-    /// the same block is harmless. Never allocates.
+    /// cycle position, whatever beat the frozen phase came from. A playback start from a stop
+    /// clears a synced retrigger/hold-release offset unless Hold is still on, so the next run
+    /// returns to the song's beat. Calling it more than once for the same block is harmless.
+    /// Never allocates.
     pub fn begin_block(&mut self, beat: f64, playing: bool) {
         if !playing || !beat.is_finite() {
             return;
         }
         if self.settings.hold {
             self.held = true;
+            return;
+        }
+        if !self.was_playing {
+            self.sync_offset = 0.0;
+            self.held = false;
         } else if std::mem::take(&mut self.held) && self.settings.synced {
             // Put this beat's cycle at the frozen absolute position: cycles = (beat +
             // sync_offset) / cycle_beats + phase.

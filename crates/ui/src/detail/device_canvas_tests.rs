@@ -5701,14 +5701,14 @@ fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
     harness.run_steps(2);
     // Start is at 0.5 in the 200 px control: the waveform field is inset 6 px each side, so its
     // marker sits at x = 6 + 0.5 * 188, near the top of the field.
-    let centre = Pos2::new(100., 10.);
-    harness.hover_at(centre);
+    let center = Pos2::new(100., 10.);
+    harness.hover_at(center);
     harness.run();
-    harness.drag_at(centre);
+    harness.drag_at(center);
     harness.run();
-    harness.hover_at(centre + Vec2::new(18., 0.));
+    harness.hover_at(center + Vec2::new(18., 0.));
     harness.run();
-    harness.drop_at(centre + Vec2::new(18., 0.));
+    harness.drop_at(center + Vec2::new(18., 0.));
     harness.run();
     assert!(
         !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "start"),
@@ -5716,11 +5716,11 @@ fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
         harness.state()
     );
     harness.state_mut().clear();
-    harness.hover_at(centre);
+    harness.hover_at(center);
     harness.run();
     for pressed in [true, false] {
         harness.event(egui::Event::PointerButton {
-            pos: centre,
+            pos: center,
             button: egui::PointerButton::Secondary,
             pressed,
             modifiers: egui::Modifiers::default(),

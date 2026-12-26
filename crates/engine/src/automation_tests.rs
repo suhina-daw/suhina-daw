@@ -419,3 +419,39 @@ fn a_chain_plays_every_lane_of_three_migrated_eqs() {
         }
     }
 }
+
+/// A display-only feedback delta moves the published live value without sending a change to the
+/// device, while the target keeps its actual modulation delta.
+#[test]
+fn display_feedback_moves_without_sending_a_device_change() {
+    let device = suhina_device_registry::create("utility", 48_000.0).unwrap();
+    let info = device.info();
+    let param = info.param_index("balance").unwrap();
+    let shape = info.params[param].shape();
+    let mut lanes = DeviceLanes::none();
+    lanes.add_modulated(0, param, DeviceId(1), shape, 0.0);
+    lanes.reserve_modulation(4);
+    lanes.clear_modulation();
+    assert!(lanes.push_modulation(0, 0, param, 0.1));
+    lanes.resolve_modulation();
+    let sent = lanes.changes(0, 0, 512).filter(|c| c.param == param).count();
+    assert_eq!(sent, 1, "the actual delta reached the device");
+    lanes.clear_modulation();
+    assert!(lanes.set_modulation_feedback(0, param, 0.2));
+    lanes.resolve_modulation();
+    assert_eq!(
+        lanes.changes(0, 0, 512).filter(|c| c.param == param).count(),
+        0,
+        "a display-only delta sends no device change"
+    );
+    let mut feedback = None;
+    lanes.modulation_values(&mut |_, p, value, delta, clamped| {
+        if p == param {
+            feedback = Some((value, delta, clamped));
+        }
+    });
+    let (value, delta, clamped) = feedback.expect("feedback");
+    assert!((delta - 0.2).abs() < 1e-5, "the display delta is published: {delta}");
+    assert_eq!(clamped, 0);
+    assert!(value.is_finite());
+}

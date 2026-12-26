@@ -4699,7 +4699,7 @@ pub(crate) fn load_preset(session: &mut Session, params: &Value) -> Result<Value
             return Err(format!("only {} reads a .{} file, not this device", own.plugin, own.extension).into());
         }
         if let Some(state) = own_preset_state(own, &kind, &path)? {
-            session.plugins.load_state(key, state)?;
+            session.plugins.load_state(&session.project, key, state)?;
             return Ok(json!({
                 "device": path_value(&at), "path": path.display().to_string(), "read_as": "serumpreset",
             }));
@@ -4711,7 +4711,7 @@ pub(crate) fn load_preset(session: &mut Session, params: &Value) -> Result<Value
     }
     let file = read_preset_file(&path)?;
     let (state, read_as) = preset_state(&kind, &file)?;
-    session.plugins.load_state(key, state)?;
+    session.plugins.load_state(&session.project, key, state)?;
     Ok(json!({ "device": path_value(&at), "path": path.display().to_string(), "read_as": read_as }))
 }
 

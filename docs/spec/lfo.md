@@ -70,7 +70,10 @@ position: in synced mode an offset makes the beat continue where it stopped.
 
 A rising edge of `retrigger` jumps the current cycle to the `phase` setting (free cycles restart at
 zero; synced cycles get an offset so the current beat is at `phase`), keeping delay/attack time; the
-scope records the resulting step as a discontinuity.
+scope records the resulting step as a discontinuity. In synced mode the hold-release and retrigger
+offsets last only for the current playback run: starting playback again from a stop with Hold off
+clears the offset so the LFO follows the song's beat again. Starting under Hold keeps the frozen
+phase until Hold is released.
 
 The device publishes its output, phase and gate, absolute cycle position, cycles per second,
 seconds played since the last start, and whether the transport is playing as readouts (`#r0` output,
@@ -195,8 +198,12 @@ each modulated plug-in parameter's delta buffer), with room reserved for a block
 audio callback does no allocation, blocking locks or logging. During a latency-split transport
 transition, a stopped source span whose target still plays its input-time tail keeps the LFO's
 delay/attack clock and free-running phase continuous across pieces and blocks instead of
-restarting them per block. Stopped Hold caches the held modulation value with the scope so phase
-and retrigger edits do not move feedback off the held level. Adopting a running chain after an edit
+restarting them per block. Stopped Hold caches the held display value with the scope so phase and
+retrigger edits do not move live feedback off the held level. While a target's transport is stopped,
+the plan sends it no per-block modulation: devices and plug-ins keep the LFO's last playing output
+(or a newly built graph's first gated sample), so stopped blocks do not step actual parameters and
+delay/attack shape that held output rather than the display-only feedback; the free-running display
+phase carries only the scope and feedback preview. Adopting a running chain after an edit
 keeps each surviving modulation source's LFO phase, free-running cycle count, delay/attack clock, hold
 state and retrigger edge, so free LFOs and fade-ins continue across graph swaps. Adopting a running
 plug-in slot swaps its modulation target list, queues the stored base value for a parameter that is
@@ -219,9 +226,9 @@ modulation delta and its clamp state (in bounds, at minimum, at maximum) through
 `MeterMonitor::modulation_value`, `MeterMonitor::modulation_state` and
 `MeterMonitor::modulation_feedback`, updated each block, including while stopped: the stopped
 modulation plan evaluates the same live display waveform the scope shows so mapped knob indicators
-sweep in real time without touching the stored base or automation. Editing Phase or Retrigger while
-stopped moves both the stopped scope and modulation feedback at once, and a held gated output stays
-held in both. The monitor key packs the device id and parameter key into one nonzero `u64`: a
+sweep in real time without touching the stored base or automation, while real target parameters keep
+the LFO's last output and receive no display sweep. Editing Phase or Retrigger while stopped moves
+both the stopped scope and modulation feedback at once, and a held gated output stays held in both. The monitor key packs the device id and parameter key into one nonzero `u64`: a
 built-in/`.sd` parameter index or the full decimal parameter id for a plug-in. The same
 `GraphParameter` feedback fields (`ParamModulation { effective, delta, normalized_delta, clamped }`)
 drive native built-in, `.sd` and hosted plug-in panels, so a modulated parameter shows live
@@ -269,8 +276,8 @@ placeholders carry no runnable parameters yet (see Mappings).
 The audio thread samples the scope at 120 Hz (`scope::SAMPLE_HZ`), above the Nyquist frequency of
 the 20 Hz maximum LFO rate. While the transport plays it records the actual LFO output; while
 stopped it runs a live display waveform from the same settings and rate/cycle length so the sine
-keeps scrolling leftward in real time, and the mapping plan uses that same phase for its effective
-knob feedback. Hold freezes the scope at its held level and flatlines new samples only while active;
+keeps scrolling leftward in real time, and the mapping plan uses that same phase for its display-only
+knob feedback while real targets hold the LFO's last output. Hold freezes the scope at its held level and flatlines new samples only while active;
 releasing Hold resumes the live display from the frozen phase. Fast-rate drawing averages the ring samples in each
 graph column; if the graph is narrower than the ring the trace is decimated for display only and
 never feeds back into DSP modulation math. A retrigger step is shown as a discontinuity because each
@@ -334,7 +341,8 @@ validation checks slots, ranges, device pairs and duplicates.
 ## Tests
 
 - `devices/lfo/src/tests.rs` and `crates/dsp/src/lfo.rs` tests: waveforms, pass-through, synced and free
-  transport, delay/attack, depth/shape, smooth/jitter, hold, retrigger and scope sample batches.
+  transport, delay/attack, depth/shape, smooth/jitter, hold, retrigger, synced hold/retrigger offsets
+  clearing when playback restarts from a stop with Hold off, and scope sample batches.
 - `crates/engine/src/modulation_tests.rs`, `plugin_params_tests.rs`, `scope_tests.rs` and inline
   `meters.rs` tests: mapped sound, block-size independence with two mappings on one device,
   additive automation with untouched base/lane, source-LFO parameter automation, bipolar and
@@ -344,15 +352,18 @@ validation checks slots, ranges, device pairs and duplicates.
   plug-in modulation adding to an automated base without mutating the stored base or lane, target
   input-time span alignment across a delayed loop boundary for native and hosted targets, stopped
   hosted plug-in frame-0 modulation changes, latency-split stop tails keeping continuous
-  modulation across block sizes, stopped Hold retaining its cached display value, modulated VST3
+  modulation across block sizes and block-size-independent after the stop, stopped targets holding
+  the LFO's last gated output while display-only feedback sweeps, stopped Hold retaining its cached
+  display value, modulated VST3
   span closing and full change-list retry, and live base drags shifting the effective window with
   clamps for native and hosted targets while Map Matrix range edits stay in step.
 - `crates/session/tests/modulation.rs` and session unit tests: mapping, slots, ranges and polarity,
   manual base edits staying allowed, automation lanes staying active, mapped drag gestures and Map
   Matrix range edits staying in sync without rewriting automation points, `.sd` graph mapping
   through commands and rendering, plug-in parameter listing requirement, the `MAX_MODULATIONS`
-  limit, pruning and undo, stable plug-in listed bases and report adjustment, and sample-rate
-  reconfigure keeping plug-in parameter metadata. `devices_tests.rs` covers ignoring a mapped
+  limit, pruning and undo, stable plug-in listed bases for driven parameters and fresh bases for
+  undriven ones after a preset change, report adjustment, and sample-rate reconfigure keeping
+  plug-in parameter metadata. `devices_tests.rs` covers ignoring a mapped
   plug-in's echo of its live effective value, echo-history refresh while an old graph winds down,
   and expiry of remembered echoes so manual edits are kept. `rack_tests.rs` covers resting
   listings surviving syncs and the background listing probe for frozen tracks.
@@ -364,5 +375,6 @@ validation checks slots, ranges, device pairs and duplicates.
   inspection/unmap without remapping, dragging mapped canvas and generated-list knobs into base
   edits, mapping list and unmap popup, separate press/release vertical-slider clicks, live
   readout layout beside base values (including stacked dual-axis and short number-field
-  readouts), widget-less drawn knob arcs, live EQ selection ordering, and modal Escape ownership.
+  readouts), widget-less drawn knob arcs, live EQ selection ordering, modal Escape ownership, and
+  non-blocking loading/recovery dialogs leaving shortcut actions running while owning Escape.
 - `crates/project-file/src/tests.rs`: version 30 round trip, bipolar default, unipolar serialization and malformed mappings.

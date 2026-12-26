@@ -1578,11 +1578,11 @@ fn latency_split_stop_tail_keeps_the_modulation_continuous_across_block_sizes() 
     };
     let small = render(16);
     let large = render(512);
-    // Compare the latency tail after the stop at frame 2048 (overdrive's 31 frames), before the
-    // stopped live-display updates per block differ with block size by design.
-    let tail = 2_048 * 2..(2_048 + 31) * 2;
-    let diff = max_diff(&small[tail.clone()], &large[tail]);
-    assert!(diff < 1e-4, "block 16 vs 512 stop tail differs by {diff}");
+    // Compare everything after the stop at frame 2048: the stopped targets hold the LFO's last
+    // output independent of block size, through the latency tail and after it.
+    let stopped = 2_048 * 2..small.len().min(large.len());
+    let diff = max_diff(&small[stopped.clone()], &large[stopped]);
+    assert!(diff < 1e-4, "block 16 vs 512 after the stop differs by {diff}");
 }
 
 /// A synced LFO is sampled at its device's input time, matching its scope and readout after latency.
@@ -2236,4 +2236,88 @@ fn hosted_plugin_parameter_ids_keep_their_high_bit() {
     let seen = seen.lock().unwrap().clone();
     assert!(seen.iter().any(|&(_, id, _)| id == 7), "id 7 reached the plug-in");
     assert!(seen.iter().any(|&(_, id, _)| id == high), "the high-bit id reached the plug-in");
+}
+
+/// A stopped target keeps the LFO's last running output (delay and attack included) while the
+/// monitor's live feedback keeps sweeping the display-only stopped waveform.
+#[test]
+fn a_stopped_target_keeps_the_lfos_last_output_while_feedback_sweeps() {
+    use crate::{PluginParamInfo, PluginSlotInfo, Plugins};
+    use std::sync::{Arc, Mutex};
+
+    type Seen = Arc<Mutex<Vec<(usize, u32, f64)>>>;
+    let mut project = project(
+        vec![note(0.0, 4.0, 60)],
+        4.0,
+        vec![
+            lfo(&[
+                ("wave", 0.0),
+                ("sync", 0.0),
+                ("rate", 1.0),
+                ("depth", 1.0),
+                ("phase", 0.25),
+                ("delay", 1.0),
+                ("attack", 1.0),
+            ]),
+            Device {
+                params: vec![DeviceParam::new("7", 2.0)],
+                ..Device::new("Plug", DeviceKind::Clap { id: "org.suhina.test.probe".into() })
+            },
+        ],
+    );
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.1,
+        bipolar: false,
+    });
+    let found = crate::plugin_devices(&project)[0].key;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut plugins = Plugins::new();
+    plugins
+        .set_param_info(found, Arc::from([PluginParamInfo { id: 7, min: 0.0, max: 10.0, default: 4.0, value: 2.0 }]));
+    plugins.insert(
+        found,
+        PluginSlotInfo::default(),
+        Box::new(Probe { seen: Arc::clone(&seen), pending: Vec::new(), frames: 0 }),
+    );
+    let mut renderer = Renderer::build(
+        &project,
+        crate::RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+        SR,
+        RenderOptions::STOPPED,
+    )
+    .unwrap();
+    let monitor = renderer.meter_monitor().clone();
+    let mut block = vec![0.0f32; 2_400 * 2];
+    renderer.process(&mut block);
+    let values_for = |seen: &Seen| -> Vec<f64> {
+        seen.lock().unwrap().iter().filter(|&&(_, id, _)| id == 7).map(|&(_, _, value)| value).collect()
+    };
+    let first = values_for(&seen);
+    assert!(
+        first.last().is_some_and(|&value| (value - 2.5).abs() < 1e-3),
+        "delay and attack gate the stopped target's held output: {first:?}"
+    );
+    let count_after_first = seen.lock().unwrap().len();
+    let mut feedback = Vec::new();
+    for _ in 0..20 {
+        renderer.process(&mut block);
+        feedback.push(monitor.modulation_value(TrackId(1), target, 7).expect("live feedback"));
+    }
+    assert_eq!(seen.lock().unwrap().len(), count_after_first, "the stopped display sends no target events");
+    let values = values_for(&seen);
+    assert!(
+        values.iter().all(|&value| (value - 2.5).abs() < 1e-3),
+        "the stopped display waveform does not drive the real target: {values:?}"
+    );
+    let lo = feedback.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = feedback.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(hi - lo > 0.2, "the display-only feedback still sweeps: {feedback:?}");
 }

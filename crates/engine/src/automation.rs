@@ -335,6 +335,9 @@ pub(crate) struct ModulatedParam {
     pub(crate) base: f64,
     /// The normalized modulation delta applied on top of `base`.
     pub(crate) delta: f64,
+    /// The normalized delta for the panel's live feedback. It equals `delta` while playing,
+    /// and follows the display-only waveform while the transport is stopped.
+    pub(crate) feedback_delta: f64,
     /// The last effective value sent to the device, `NaN` before the first.
     pub(crate) last: f64,
     /// The last effective value in the parameter's own unit, for the panel.
@@ -420,6 +423,7 @@ impl DeviceLanes {
             shape,
             base,
             delta: 0.0,
+            feedback_delta: 0.0,
             last: f64::NAN,
             live,
             clamped: 0,
@@ -472,9 +476,25 @@ impl DeviceLanes {
     pub(crate) fn push_modulation(&mut self, frame: usize, slot: usize, param: usize, delta: f64) -> bool {
         if self.modulation.len() < self.modulation.capacity() {
             self.modulation.push(DeviceChange { frame, slot, param, value: delta });
+            if let Some(target) = self.modulated.iter_mut().find(|m| m.slot == slot && m.param == param) {
+                target.feedback_delta = delta;
+            }
             true
         } else {
             false
+        }
+    }
+
+    /// Sets the normalized delta the panel's live feedback shows without sending anything to the
+    /// device. Used while stopped, where the scope's display waveform sweeps the feedback while
+    /// the device keeps the LFO's last output. Never allocates.
+    pub(crate) fn set_modulation_feedback(&mut self, slot: usize, param: usize, delta: f64) -> bool {
+        match self.modulated.iter_mut().find(|m| m.slot == slot && m.param == param) {
+            Some(target) => {
+                target.feedback_delta = delta;
+                true
+            }
+            None => false,
         }
     }
 
@@ -509,8 +529,9 @@ impl DeviceLanes {
                 continue;
             }
             target.base = value;
-            let (effective, clamped) = modulated_value(target.shape, target.base, target.delta);
-            target.live = effective;
+            let (effective, _) = modulated_value(target.shape, target.base, target.delta);
+            let (live, clamped) = modulated_value(target.shape, target.base, target.feedback_delta);
+            target.live = live;
             target.clamped = clamped;
             if effective != target.last && self.resolved.len() < room {
                 target.last = effective;
@@ -553,8 +574,9 @@ impl DeviceLanes {
                 } else {
                     target.delta = change.value;
                 }
-                let (effective, clamped) = modulated_value(target.shape, target.base, target.delta);
-                target.live = effective;
+                let (effective, _) = modulated_value(target.shape, target.base, target.delta);
+                let (live, clamped) = modulated_value(target.shape, target.base, target.feedback_delta);
+                target.live = live;
                 target.clamped = clamped;
                 if effective != target.last && self.resolved.len() < room {
                     target.last = effective;
@@ -568,6 +590,13 @@ impl DeviceLanes {
             } else if take_automation && self.resolved.len() < room {
                 self.resolved.push(change);
             }
+        }
+        // Live feedback can move without a target change (the display-only stopped sweep), so
+        // refresh every modulated target from its base and feedback delta.
+        for target in &mut self.modulated {
+            let (live, clamped) = modulated_value(target.shape, target.base, target.feedback_delta);
+            target.live = live;
+            target.clamped = clamped;
         }
         self.resolved_ready = true;
     }
@@ -620,7 +649,7 @@ impl DeviceLanes {
     /// value, normalized modulation delta and clamp state (0 none, 1 minimum, 2 maximum).
     pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8)) {
         for target in &self.modulated {
-            visit(target.device_id, target.param, target.live as f32, target.delta as f32, target.clamped);
+            visit(target.device_id, target.param, target.live as f32, target.feedback_delta as f32, target.clamped);
         }
     }
 

@@ -99,6 +99,13 @@ impl App {
             || self.source_editor.is_some()
             || !self.agent_asks.is_empty()
             || self.updates.open
+    }
+
+    /// Whether a dialog or overlay owns Escape ahead of Map mode: everything that holds the
+    /// keymap's actions, plus the non-blocking loading, audio-preparation and recovery dialogs
+    /// that leave shortcuts working meanwhile.
+    pub(super) fn dialog_owns_escape(&self) -> bool {
+        self.dialog_holds_actions()
             || self.recovery_open.is_some()
             || !self.recovery.is_empty()
             || (!self.audio_preparation_hidden && self.session().is_some_and(Session::audio_preparing))

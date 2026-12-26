@@ -365,7 +365,7 @@ fn a_stopped_modulated_plugin_parameter_sends_changes_after_frame_zero() {
 }
 
 /// A parked stopped plug-in (after its first block) still sends a modulation delta that changes
-/// at frame 0, as a moving stopped LFO display or a range edit produces.
+/// at frame 0, as a range edit or a held output change produces.
 #[test]
 fn a_parked_stopped_modulated_plugin_parameter_sends_frame_zero_changes() {
     let mut plug = device("plug-in", &[]);

@@ -11,7 +11,7 @@
 //! installed is *missing*: the device stays in the project with its state untouched, and the
 //! engine passes the sound through it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -412,11 +412,13 @@ fn param_info(list: &[suhina_plugins::ParamInfo]) -> std::sync::Arc<[suhina_engi
         .collect()
 }
 
-/// Like [`param_info`], keeping the first listed value of each already-known parameter as its
-/// stable base fallback; live values change while automation or modulation plays.
+/// Like [`param_info`], keeping the first listed value of each parameter that an enabled
+/// automation lane or a modulation mapping drives as its stable base fallback; a fresh listing
+/// updates every other parameter's base (a preset change or a manual edit reaches it).
 fn merged_param_info(
     previous: Option<&[suhina_engine::PluginParamInfo]>,
     list: &[suhina_plugins::ParamInfo],
+    driven: &HashSet<u32>,
 ) -> std::sync::Arc<[suhina_engine::PluginParamInfo]> {
     let fresh = param_info(list);
     let Some(previous) = previous else { return fresh };
@@ -427,10 +429,70 @@ fn merged_param_info(
     fresh
         .iter()
         .map(|param| {
-            let value = known.get(&param.id).copied().unwrap_or(param.value);
+            let value = if driven.contains(&param.id) {
+                known.get(&param.id).copied().unwrap_or(param.value)
+            } else {
+                param.value
+            };
             suhina_engine::PluginParamInfo { value, ..*param }
         })
         .collect()
+}
+
+/// The parameters of the plug-in `device` driven by an enabled automation lane or a modulation
+/// mapping: their live listed values are effective values, not a base to refresh.
+fn driven_params_of(project: &Project, device: &Device, out: &mut HashSet<u32>) {
+    for lane in &device.automation {
+        if lane.enabled
+            && !lane.points.is_empty()
+            && let Some(id) = suhina_engine::param_id(&lane.param)
+        {
+            out.insert(id);
+        }
+    }
+    for mapping in &project.modulations {
+        if mapping.target == device.id
+            && let Some(id) = suhina_engine::param_id(&mapping.param)
+        {
+            out.insert(id);
+        }
+    }
+}
+
+fn device_of_key(project: &Project, key: u64) -> Option<&Device> {
+    let found = plugin_devices(project).into_iter().find(|d| d.key == key)?;
+    project
+        .channels
+        .iter()
+        .find(|channel| channel.id == found.channel)
+        .and_then(|channel| suhina_model::device_at(&channel.devices, &found.path))
+}
+
+/// The driven parameters of one plug-in device, from the across-project question `project`.
+fn driven_param_set(project: &Project, key: u64) -> HashSet<u32> {
+    let mut driven = HashSet::new();
+    if let Some(device) = device_of_key(project, key) {
+        driven_params_of(project, device, &mut driven);
+    }
+    driven
+}
+
+/// The driven parameters of every plug-in device in `project`, by channel key, for a full sync.
+fn driven_param_map(project: &Project, devices: &[suhina_engine::PluginDevice]) -> HashMap<u64, HashSet<u32>> {
+    let mut map = HashMap::with_capacity(devices.len());
+    for found in devices {
+        let mut driven = HashSet::new();
+        if let Some(device) = project
+            .channels
+            .iter()
+            .find(|channel| channel.id == found.channel)
+            .and_then(|channel| suhina_model::device_at(&channel.devices, &found.path))
+        {
+            driven_params_of(project, device, &mut driven);
+        }
+        map.insert(found.key, driven);
+    }
+    map
 }
 
 /// How long a clip's edits wait for the other track's plug-in to run with the clip.
@@ -646,20 +708,20 @@ impl Instance {
 
     /// A listing for the panel ended at `now` with `list`, or with nothing when the plug-in did
     /// not answer in time; the old list stays then.
-    fn list_done(&mut self, list: Option<Vec<suhina_plugins::ParamInfo>>, now: Instant) {
+    fn list_done(&mut self, list: Option<Vec<suhina_plugins::ParamInfo>>, now: Instant, driven: &HashSet<u32>) {
         self.listing = false;
         self.list_tried = Some(now);
         if let Some(list) = list {
-            self.keep_list(list, now);
+            self.keep_list(list, now, driven);
         }
     }
 
     /// The list it gave, from the panel's listing or from one a command asked for
     /// ([`Rack::params`]): the values keep their ranges and steps, the panel shows it, and the
     /// imported lanes of parameters it does not have wait for a later one (#1810).
-    fn keep_list(&mut self, list: Vec<suhina_plugins::ParamInfo>, now: Instant) {
+    fn keep_list(&mut self, list: Vec<suhina_plugins::ParamInfo>, now: Instant, driven: &HashSet<u32>) {
         self.ranges = Some(ranges(&list));
-        self.param_info = Some(merged_param_info(self.param_info.as_deref(), &list));
+        self.param_info = Some(merged_param_info(self.param_info.as_deref(), &list, driven));
         self.steps = Some(steps(&list));
         self.step_sizes = Some(step_sizes(&list));
         self.grids = Some(grids(&list));
@@ -940,6 +1002,9 @@ pub struct Rack {
     /// The last listing of plug-ins whose host is not running (a resting frozen track's), by
     /// device key, for parameter metadata while the plug-in is unloaded.
     resting_listings: HashMap<u64, CachedListing>,
+    /// Parameters of each running plug-in device driven by an enabled automation lane or a
+    /// modulation mapping, whose fresh listed values must not replace the stable base.
+    driven: HashMap<u64, HashSet<u32>>,
     /// Clips' edits on their way to another track's plug-in ([`Rack::carry`]).
     carries: Vec<Carry>,
     next_carry: u64,
@@ -992,6 +1057,7 @@ impl Default for Rack {
             ara_notes: HashMap::new(),
             ara_notes_hidden: std::collections::HashSet::new(),
             resting_listings: HashMap::new(),
+            driven: HashMap::new(),
             ara_document: next_ara_document(),
             ara_plugins: std::collections::HashSet::new(),
             ara_awaited: std::collections::HashSet::new(),
@@ -1502,6 +1568,7 @@ impl Rack {
                 _ => {}
             }
             let Some(control) = control else { continue };
+            let driven = self.driven.get(&key).cloned().unwrap_or_default();
             let mut reopen = false;
             let mut fall_back = false;
             match self.instances.get_mut(&key).filter(|i| i.generation == generation && i.control.is_none()) {
@@ -1543,7 +1610,7 @@ impl Rack {
                             ));
                             instance.ara_failed = true;
                         }
-                        Done::Listed(list) => instance.list_done(list, Instant::now()),
+                        Done::Listed(list) => instance.list_done(list, Instant::now(), &driven),
                         Done::Texts(id, values, texts) => instance.texts_done(id, &values, texts),
                         Done::Saved(Some(state)) => {
                             self.edits.read(key, &state);
@@ -1947,6 +2014,7 @@ impl Rack {
             self.sample_rate = sample_rate;
         }
         let mut devices = plugin_devices(project);
+        self.driven = driven_param_map(project, &devices);
         self.resting_listings.retain(|key, _| devices.iter().any(|d| d.key == *key));
         // A preset file waits only for a device that is still in the project.
         self.files.retain(|key, _| devices.iter().any(|d| d.key == *key));
@@ -2423,6 +2491,7 @@ impl Rack {
         let mut reopen = Vec::new();
         let mut running = Vec::new();
         while let Ok(started) = self.receiver.try_recv() {
+            let driven = self.driven.get(&started.key).cloned().unwrap_or_default();
             let Some(instance) = self.instances.get_mut(&started.key) else {
                 retire_started(started);
                 continue;
@@ -2436,7 +2505,7 @@ impl Rack {
                 instance.last_state = Some(state);
             }
             if let Some(list) = started.listed {
-                instance.list_done(Some(list), Instant::now());
+                instance.list_done(Some(list), Instant::now(), &driven);
             }
             let name = instance.plugin.as_ref().map_or_else(String::new, |p| p.0.clone());
             match started.result {
@@ -2833,10 +2902,11 @@ impl Rack {
             return Ok(cached.listed.to_vec());
         }
         let list = self.running(key)?.params().map_err(|e| CommandError::new(e.to_string()))?;
+        let driven = self.driven.get(&key).cloned().unwrap_or_default();
         if let Some(instance) = self.instances.get_mut(&key) {
             // The list it just gave is as good as the panel's: the lanes it has stop waiting, and
             // a listing already under way keeps its own and replaces this one when it ends.
-            instance.keep_list(list.clone(), Instant::now());
+            instance.keep_list(list.clone(), Instant::now(), &driven);
         }
         Ok(list)
     }
@@ -2891,6 +2961,7 @@ impl Rack {
         project: &Project,
         key: u64,
     ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+        self.driven.insert(key, driven_param_set(project, key));
         if !self.instances.contains_key(&key)
             && !self.resting_listings.contains_key(&key)
             && self.only.is_none_or(|only| only == key)
@@ -2972,10 +3043,25 @@ impl Rack {
     }
 
     /// Hands `state` to the running plug-in device `key`, as a preset file gives it
-    /// (`device.loadPreset`), waiting for its answer. The plug-in keeps the state it had when it
-    /// does not take the new one, and the error says so.
-    pub fn load_state(&mut self, key: u64, state: SavedState) -> Result<(), CommandError> {
-        self.running(key)?.load_state(state).map_err(|e| CommandError::new(e.to_string()))
+    /// (`device.loadPreset`), waiting for its answer, then lists its parameters again so the
+    /// kept bases follow the preset for every parameter no lane or mapping drives. The plug-in
+    /// keeps the state it had when it does not take the new one, and the error says so.
+    pub(crate) fn load_state(&mut self, project: &Project, key: u64, state: SavedState) -> Result<(), CommandError> {
+        self.driven.insert(key, driven_param_set(project, key));
+        let driven = self.driven.get(&key).cloned().unwrap_or_default();
+        let (result, listed) = {
+            let plugin = self.running(key)?;
+            let result = plugin.load_state(state).map_err(|e| CommandError::new(e.to_string()));
+            let listed = result.as_ref().ok().and_then(|()| plugin.params_within(LIST_TIMEOUT).ok());
+            (result, listed)
+        };
+        result?;
+        if let Some(list) = listed
+            && let Some(instance) = self.instances.get_mut(&key)
+        {
+            instance.keep_list(list, Instant::now(), &driven);
+        }
+        Ok(())
     }
 
     /// Hands the preset file at `path`, one only the plug-in itself reads, to the plug-in device
