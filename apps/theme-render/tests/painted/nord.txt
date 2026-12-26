@@ -7,7 +7,7 @@ arrangement-scrolled nord e2e62a3163686510
 browser nord 51f4fea840b9a8b4
 browser-plug-ins nord 9ce0f55d220ec84f
 browser-search nord 8efdb401afba41c9
-clip-audio nord 188fbd94bf855699
+clip-audio nord d8861405a5ef5e3e
 clip-midi nord 3fdca37f0070aa74
 color-menu-saved nord ac93a28439f4034b
 color-picker nord 84c6ad71bea6e081
@@ -54,7 +54,7 @@ settings-appearance nord 0d87ffd659320905
 settings-audio nord baead9de956f8d1b
 settings-browser nord 3ed3c358024f838c
 settings-devices nord e8f029e5afa14d29
-settings-keys nord e199e47716e98c7f
+settings-keys nord 3c4545c714adec47
 settings-launcher nord 45c3cf289e37aae7
 settings-menu nord a092034f854aa368
 settings-midi nord 103e29b784200fa2

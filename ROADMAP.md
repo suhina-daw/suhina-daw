@@ -784,6 +784,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   vocals. Warp modes other than re-pitch share one stretcher today; separate algorithms per mode,
   and Rubber Band for a high-quality mode if a listening test shows it is worth it.
 
+- Reverse an audio clip from its menu in the Arrangement or the clip panel's Reverse switch, and
+  again to play it forwards.
+
 ### M6 Plug-ins (in progress)
 - CLAP and VST3 plug-ins run in `suhina-plugin-host` processes, never in Suhina's: by
   default one process per plug-in file, or per vendor, or one per instance

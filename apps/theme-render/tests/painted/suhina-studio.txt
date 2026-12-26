@@ -7,7 +7,7 @@ arrangement-scrolled suhina-studio 2038ef3834f3775f
 browser suhina-studio ab03bac253456162
 browser-plug-ins suhina-studio b0141f25d59e6920
 browser-search suhina-studio 527628c8653a720c
-clip-audio suhina-studio ee5f821cf8320508
+clip-audio suhina-studio eaef00783921b2e9
 clip-midi suhina-studio 8314ab042097fee4
 color-menu-saved suhina-studio 88c4bface0abf3ea
 color-picker suhina-studio 099bcd9deb0071a1
@@ -54,7 +54,7 @@ settings-appearance suhina-studio 66752146fd78e4d4
 settings-audio suhina-studio 3f28f8d1f115ef50
 settings-browser suhina-studio b93676d4ed2c0f16
 settings-devices suhina-studio 9adec4adadc9375c
-settings-keys suhina-studio 854a5f99508fed9e
+settings-keys suhina-studio a1d320c3c618dffe
 settings-launcher suhina-studio 1d9f2ebf34341942
 settings-menu suhina-studio 43f0f8ffe86a7488
 settings-midi suhina-studio a6e186214cd4972d
