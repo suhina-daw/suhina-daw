@@ -1008,24 +1008,34 @@ fn words_in(harness: &Harness<'static, App>, rect: egui::Rect) -> Vec<String> {
         .collect()
 }
 
-/// A track's on switch shows its number on and off, and marks a track its mute silences with a red
-/// edge, in both views; soloed, the track is heard, so the mark goes.
+/// The color of the crossed-out speaker drawn inside `rect`, if one is: its cone.
+fn speaker_in(harness: &Harness<'static, App>, rect: egui::Rect) -> Option<egui::Color32> {
+    harness.output().shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Path(path) if path.closed && path.points.iter().all(|p| rect.contains(*p)) => Some(path.fill),
+        _ => None,
+    })
+}
+
+/// A track's on switch shows its number on and off, and marks a track its mute silences with a
+/// crossed-out speaker in both views: on a strip in red with a red edge, in an Arrangement header, gray
+/// already, with no red. Soloed, the track is heard, so the mark goes.
 #[test]
 fn a_muted_track_keeps_its_number_and_is_marked_silent_in_both_views() {
     let red = suhina_ui::kit::theme::default_color("recording").unwrap();
-    for mut harness in [window(demo_app()), arrangement_app()] {
+    for (mut harness, strip) in [(window(demo_app()), true), (arrangement_app(), false)] {
         let on = harness.get_by_label("Turn Keys off").rect();
         assert_eq!(words_in(&harness, on), ["3"]);
-        assert!(!edges_at(&harness, on).contains(&red), "a track that is on has no mark");
+        assert_eq!(speaker_in(&harness, on), None, "a track that is on has no mark");
         harness.get_by_label("Turn Keys off").click();
         harness.run();
         let off = harness.get_by_label("Turn Keys on").rect();
         assert_eq!(words_in(&harness, off), ["3"], "its number stays");
-        assert!(edges_at(&harness, off).contains(&red), "a muted track is marked");
+        let speaker = speaker_in(&harness, off).expect("a muted track is marked");
+        assert_eq!((speaker == red, edges_at(&harness, off).contains(&red)), (strip, strip));
         harness.get_by_label("Solo Keys").click();
         harness.run();
         let soloed = harness.get_by_label("Turn Keys on").rect();
-        assert!(!edges_at(&harness, soloed).contains(&red), "a solo makes it heard");
+        assert_eq!(speaker_in(&harness, soloed), None, "a solo makes it heard");
     }
 }
 

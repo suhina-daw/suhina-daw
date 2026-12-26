@@ -175,6 +175,8 @@ pub(crate) struct Chain {
     pub(crate) cue: Option<(f32, f32)>,
     /// The returns this chain sends to (see `sends`), each after its devices.
     pub(crate) sends: Vec<SendOut>,
+    /// What the sends an edit took away left at this chain's input, faded out ([`crate::sends::join`]).
+    pub(crate) leaving: crate::sends::Leaving,
     /// What a send reads through its delay line; empty without sends.
     pub(crate) scratch: Vec<f32>,
     pub(crate) buffer: Vec<f32>,
@@ -694,6 +696,7 @@ impl Chain {
             staged: crate::sends::Staged::new(),
             cue: None,
             sends: Vec::new(),
+            leaving: crate::sends::Leaving::default(),
             scratch: Vec::new(),
             buffer: vec![0.0; MAX_BLOCK * 2],
             pending: Vec::with_capacity(MAX_PENDING * 2),
@@ -765,6 +768,7 @@ impl Chain {
             staged: crate::sends::Staged::new(),
             cue: None,
             sends: Vec::new(),
+            leaving: crate::sends::Leaving::default(),
             scratch: Vec::new(),
             buffer: vec![0.0; MAX_BLOCK * 2],
             pending: Vec::new(),
@@ -2791,6 +2795,11 @@ pub(crate) fn pan_factors(pan: f64) -> (f32, f32) {
 }
 
 impl LiveVolume {
+    /// A factor that comes up from silence to 1.
+    pub(crate) fn rising() -> Self {
+        Self { target: 1.0, now: 0.0, from: 0.0, to: 0.0, frames: 1 }
+    }
+
     /// A factor at `value`, not moving.
     pub(crate) fn fixed(value: f32) -> Self {
         Self { target: value, now: value, from: value, to: value, frames: 1 }

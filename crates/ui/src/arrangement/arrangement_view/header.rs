@@ -684,7 +684,7 @@ pub(super) fn track_header(
         if !crate::kit::skin::paint_as(&el, painter, toggle, "track-on", state, text) {
             // As in the mixer: a soloed track is heard whatever its own mute.
             let silent = lane.mute && !lane.solo;
-            let room = if silent { widgets::mute_mark(painter, toggle) } else { toggle };
+            let room = if silent { widgets::mute_mark(painter, toggle, Some(fill)) } else { toggle };
             widgets::track_number_text(painter, room, &number, (fill, text), rgb(lane.color), lane.mute);
         }
     }

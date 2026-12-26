@@ -532,23 +532,30 @@ pub fn track_number_text(
     text_in(painter, rect, Align2::CENTER_CENTER, number, theme::mono_font(size), ink);
 }
 
-/// The mark on a track's on switch in `rect` while its mute silences the track: a red edge, and a
-/// crossed-out speaker before the number where both fit. An armed track's button is red too, so
-/// the edge is never the only sign. Returns the room left for the number.
-pub fn mute_mark(painter: &Painter, rect: Rect) -> Rect {
+/// The mark on a track's on switch in `rect` while its mute silences the track: a crossed-out speaker
+/// before the number where both fit. On a mixer strip (`fill` `None`) it is red with a red edge; in a
+/// track header, whose whole row is grayed already, it is in what reads on the button's `fill`, with
+/// an edge only where the speaker does not fit. Returns the room left for the number.
+pub fn mute_mark(painter: &Painter, rect: Rect, fill: Option<Color32>) -> Rect {
     const ICON: Vec2 = Vec2::new(9.0, 8.0);
-    let red = super::element::METER_CLIP.look().background();
-    painter.rect_stroke(rect, 3.0, Stroke::new(1.5, red), egui::StrokeKind::Inside);
-    if rect.width() < 24.0 || rect.height() < ICON.y {
+    let ink = fill.map_or_else(
+        || super::element::METER_CLIP.look().background(),
+        |fill| motion::mix(fill, theme::text_on(fill), 0.85),
+    );
+    let fits = rect.width() >= 24.0 && rect.height() >= ICON.y;
+    if fill.is_none() || !fits {
+        painter.rect_stroke(rect, 3.0, Stroke::new(1.5, ink), egui::StrokeKind::Inside);
+    }
+    if !fits {
         return rect;
     }
     let at = Pos2::new(rect.left() + 3.0, rect.center().y - ICON.y / 2.0);
     let point = |x: f32, y: f32| at + Vec2::new(x, y);
     // The speaker's box, then its cone.
-    painter.rect_filled(Rect::from_min_max(point(0.0, 2.5), point(2.0, 5.5)), 0.0, red);
+    painter.rect_filled(Rect::from_min_max(point(0.0, 2.5), point(2.0, 5.5)), 0.0, ink);
     let cone = vec![point(1.5, 2.5), point(4.5, 0.0), point(4.5, 8.0), point(1.5, 5.5)];
-    painter.add(egui::Shape::convex_polygon(cone, red, Stroke::NONE));
-    let cross = Stroke::new(1.2, red);
+    painter.add(egui::Shape::convex_polygon(cone, ink, Stroke::NONE));
+    let cross = Stroke::new(1.2, ink);
     painter.line_segment([point(6.0, 2.5), point(9.0, 5.5)], cross);
     painter.line_segment([point(6.0, 5.5), point(9.0, 2.5)], cross);
     Rect::from_min_max(Pos2::new(at.x + ICON.x, rect.top()), rect.max)

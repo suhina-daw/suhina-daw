@@ -2395,7 +2395,7 @@ fn toggles(
     if !crate::kit::skin::paint(painter, toggle, "track-on", state, text, 0.0) {
         // A solo outranks the track's own mute: it is heard, so nothing says it is silent.
         let silent = column.mute && !column.solo;
-        let room = if silent { widgets::mute_mark(painter, toggle) } else { toggle };
+        let room = if silent { widgets::mute_mark(painter, toggle, None) } else { toggle };
         let color = egui::Color32::from_rgb(column.color.0, column.color.1, column.color.2);
         widgets::track_number_text(painter, room, &number, (fill, text), color, column.mute);
     }

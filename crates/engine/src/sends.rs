@@ -54,6 +54,81 @@ pub(crate) struct SendOut {
     pub(crate) live: LiveVolume,
     /// What it adds to its return this block, staged when its chain is done ([`Chain::stage`]).
     pub(crate) staged: Vec<f32>,
+    /// The last frame it added and the step to it from the one before, which fade out when an edit
+    /// takes the send away.
+    last: [[f32; 2]; 2],
+}
+
+/// How long the last frame of a send that was taken away takes to fade out, in seconds.
+const LEAVE_SECONDS: f64 = 0.01;
+
+/// How long the way the sound was going at that frame is followed, in seconds.
+const FOLLOW_SECONDS: f64 = 0.0005;
+
+/// The end of the sends an edit took away while they were heard: their last frame, going on the way
+/// it went for a moment and falling to silence at the input of the chain they played into, so it
+/// neither stops with a click nor turns with a tick.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Leaving {
+    from: [f32; 2],
+    step: [f32; 2],
+    left: u32,
+    frames: u32,
+    follow: f32,
+}
+
+impl Leaving {
+    /// Takes a send's last frame and step too, from the next block on.
+    fn take(&mut self, [last, step]: [[f32; 2]; 2], sample_rate: f64) {
+        self.frames = (sample_rate * LEAVE_SECONDS).ceil().max(1.0) as u32;
+        self.left = self.frames;
+        self.follow = (sample_rate * FOLLOW_SECONDS).max(1.0) as f32;
+        self.from = [self.from[0] + last[0], self.from[1] + last[1]];
+        self.step = [self.step[0] + step[0], self.step[1] + step[1]];
+    }
+
+    /// Adds what is left of it to `input`. Never allocates.
+    fn add_to(&mut self, input: &mut [f32]) {
+        for frame in input.as_chunks_mut::<2>().0.iter_mut().take(self.left as usize) {
+            let t = self.left as f32 / self.frames as f32;
+            let gain = t * t * (3.0 - 2.0 * t);
+            let on = (self.frames - self.left + 1) as f32;
+            let way = on * (-on / self.follow).exp() * gain;
+            frame[0] += self.from[0] * gain + self.step[0] * way;
+            frame[1] += self.from[1] * gain + self.step[1] * way;
+            self.left -= 1;
+        }
+        if self.left == 0 {
+            *self = Self::default();
+        }
+    }
+}
+
+/// Joins the sends of the graph swapped in, `new`, to those of `old` while they play: one that was
+/// not there comes up from silence, as a fader turned up does, and one that is gone fades out
+/// ([`Leaving`]). A send in both plays on. Never allocates.
+pub(crate) fn join(new: &mut [Chain], old: &[Chain]) {
+    let has = |chains: &[Chain], from: TrackId, to: TrackId| {
+        chains.iter().any(|c| c.track == from && c.sends.iter().any(|s| s.track == to))
+    };
+    for chain in new.iter_mut() {
+        for send in &mut chain.sends {
+            if !has(old, chain.track, send.track) {
+                send.live = LiveVolume::rising();
+            }
+        }
+    }
+    for chain in old {
+        for send in chain.sends.iter().filter(|s| s.last != [[0.0; 2]; 2]) {
+            if has(new, chain.track, send.track) {
+                continue;
+            }
+            if let Some(into) = new.iter_mut().find(|c| c.track == send.track) {
+                let sample_rate = into.sample_rate;
+                into.leaving.take(send.last, sample_rate);
+            }
+        }
+    }
 }
 
 impl SendOut {
@@ -75,6 +150,7 @@ impl SendOut {
             level,
             live: LiveVolume::default(),
             staged: vec![0.0; MAX_BLOCK * 2],
+            last: [[0.0; 2]; 2],
         }
     }
 }
@@ -516,6 +592,11 @@ fn start(
             add(chain.input(frames), &feeder.staged.post);
         }
     }
+    if chain.leaving.left > 0 {
+        let mut leaving = std::mem::take(&mut chain.leaving);
+        leaving.add_to(chain.input(frames));
+        chain.leaving = leaving;
+    }
     chain.turn.started = true;
     // Its signal before its devices, for a key that reads it, and the keys it reads.
     chain.keep_pre_fx(frames);
@@ -720,6 +801,10 @@ impl Chain {
             part.fill(-0.0);
             self.send(k, part, frames);
             if let Some(send) = self.sends.get_mut(k) {
+                let frames = staged.get(..end).unwrap_or_default().as_chunks::<2>().0;
+                if let [.., before, last] = frames {
+                    send.last = [*last, [last[0] - before[0], last[1] - before[1]]];
+                }
                 send.staged = staged;
             }
         }

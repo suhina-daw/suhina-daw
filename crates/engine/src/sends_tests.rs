@@ -480,3 +480,41 @@ fn a_groups_post_fader_send_uses_its_pan_but_a_pre_fader_send_does_not() {
         assert!(pre.as_chunks::<2>().0.iter().any(|frame| frame[1].abs() > 0.1));
     }
 }
+
+/// A send added or taken away while its track sounds comes in and goes without a click: the output
+/// never jumps from one sample to the next as it does when the send starts or stops at its full level.
+#[test]
+fn a_send_added_or_taken_away_while_it_is_heard_does_not_click() {
+    let with = sending(1.0, false, vec![]);
+    let mut without = with.clone();
+    without.channels[0].sends.clear();
+    // How sharply a signal bends at its sharpest: a jump of `v` shows as about `v`.
+    let bend = |out: &[f32]| {
+        let left = left(out);
+        left.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f32::max)
+    };
+    let level = |out: &[f32]| peak(&out[out.len() - 9_600..]);
+    // Away from the note's start and end, whose own fades are not what is heard here.
+    let heard = |from: &Project, to: Option<&Project>, before: usize| {
+        let inputs = crate::RenderInputs::from_audio(&crate::AudioPool::new(), suhina_device_registry::factory());
+        let mut renderer = Renderer::build(from, inputs, SR, crate::RenderOptions::PLAYING).unwrap();
+        let mut controller = renderer.controller();
+        let mut out = blocks(&mut renderer, before, 97);
+        if let Some(to) = to {
+            controller.update(to).unwrap();
+        }
+        out.extend(blocks(&mut renderer, 150, 97));
+        out.split_off(20 * 97 * 2)
+    };
+    let (dry, wet) = (heard(&without, None, 60), heard(&with, None, 60));
+    assert!(level(&wet) > 1.9 * level(&dry), "the send is heard");
+    let steady = bend(&wet);
+    // Wherever in the wave the edit falls.
+    for before in 50..62 {
+        for (from, to, after) in [(&without, &with, &wet), (&with, &without, &dry)] {
+            let out = heard(from, Some(to), before);
+            assert!((level(&out) - level(after)).abs() < 0.01 * level(after), "it plays as the edited project does");
+            assert!(bend(&out) < 2.5 * steady, "{} against {steady}, after {before} blocks", bend(&out));
+        }
+    }
+}
