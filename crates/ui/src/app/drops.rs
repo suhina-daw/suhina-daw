@@ -636,22 +636,25 @@ impl App {
             session.map_or_else(String::new, |s| s.project().shown_track_name(track))
         };
         // Several picked, and one of them taken hold of: they all go. By the list's heading, all it
-        // lists: not a clip host, which belongs to the track's clips.
+        // lists, or its effects alone where no notes play.
         let whole = index == drop::WHOLE_CHAIN;
         let picks: Vec<detail_view::DeviceAt> = if whole {
-            let devices = session.and_then(|s| s.project().channel_of_track(from)).map_or(&[][..], |c| &c.devices);
-            let listed = devices.iter().enumerate().filter(|(_, d)| !d.clip_host);
-            listed.map(|(at, _)| detail_view::DeviceAt::at(at)).collect()
+            let goes = session.map(|s| s.chain_that_goes(from, to.unwrap_or(from))).unwrap_or_default();
+            goes.into_iter().map(detail_view::DeviceAt::at).collect()
         } else {
             self.device_picks().into_iter().map(|(_, at)| at).collect()
         };
+        // An instrument or MIDI effects stay behind: the label says so.
+        let effects = whole
+            && to.zip(session).is_some_and(|(to, s)| s.chain_that_goes(from, from).len() > picks.len() && to != from);
         let many = whole
             || picks.len() > 1
                 && self.selected_device.as_ref().is_some_and(|(track, _)| *track == from)
                 && picks.contains(&detail_view::DeviceAt::at(index));
         let listed: Vec<serde_json::Value> = picks.iter().map(detail_view::DeviceAt::value).collect();
         let device = if many {
-            format!("{} device{}", picks.len(), if picks.len() == 1 { "" } else { "s" })
+            let what = if effects { "effect" } else { "device" };
+            format!("{} {what}{}", picks.len(), if picks.len() == 1 { "" } else { "s" })
         } else {
             session
                 .and_then(|s| {
@@ -660,6 +663,9 @@ impl App {
                 })
                 .unwrap_or_default()
         };
+        let nothing = to
+            .filter(|_| whole && picks.is_empty())
+            .map(|to| format!("{} has no effects for {}; an instrument goes on a MIDI track", name(from), name(to)));
         // Over its own chain: the place under the pointer along it.
         let along = pointer
             .and_then(|p| drop::device_slots_under(ui.ctx(), from, p).and_then(|list| list.at_from(p, index)))
@@ -671,11 +677,12 @@ impl App {
             }
             if let Some(pointer) = pointer {
                 let text = match to {
+                    Some(to) if nothing.is_some() => format!("No effects for {}", name(to)),
                     Some(to) if copy => format!("Copy {device} to {}", name(to)),
                     Some(to) => format!("Move {device} to {}", name(to)),
                     None => device.clone(),
                 };
-                drag_label(ui.ctx(), pointer, &text, to.is_some());
+                drag_label(ui.ctx(), pointer, &text, to.is_some() && nothing.is_none());
             }
             return;
         }
@@ -698,6 +705,10 @@ impl App {
             return;
         }
         if let Some(to) = to {
+            if let Some(nothing) = nothing {
+                self.status = Status::Hint(nothing);
+                return;
+            }
             if !copy {
                 self.selected_device = None;
                 self.device_picks.clear();

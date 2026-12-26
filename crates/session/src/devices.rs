@@ -1972,6 +1972,38 @@ pub(crate) fn duplicate_many(session: &mut Session, params: &Value) -> Result<Va
     Ok(made)
 }
 
+/// Whether `device` is an instrument, and whether it is a MIDI effect: the two that only go on a
+/// track that plays notes. A group is what its branches start with (`kind_of`); a single device is
+/// its own role, or a plug-in's in the catalog.
+fn needs_notes(session: &Session, device: &Device) -> (bool, bool) {
+    let grouped = crate::device_groups::kind_of(session, device);
+    let role = chain_role(device);
+    let instrument = grouped == crate::device_groups::Kind::Instrument
+        || match role {
+            Some(role) => role == Role::Instrument,
+            None => session
+                .plugins
+                .env()
+                .and_then(|env| crate::device_plugin(&env.catalog, device))
+                .is_some_and(|(found, _)| crate::is_instrument(found.plugin)),
+        };
+    let midi_effect =
+        !instrument && (grouped == crate::device_groups::Kind::MidiEffect || role == Some(Role::MidiEffect));
+    (instrument, midi_effect)
+}
+
+impl Session {
+    /// The devices of `from` that go when its whole chain is taken to `to`, by their places in it:
+    /// all but a clip host, which belongs to the track's clips, and, when `to` plays no notes, but
+    /// the instrument and the MIDI effects too.
+    pub fn chain_that_goes(&self, from: suhina_model::TrackId, to: suhina_model::TrackId) -> Vec<usize> {
+        let notes = self.project.track(to).is_some_and(|t| t.content.notes);
+        let devices = self.project.channel_of_track(from).map_or(&[][..], |c| &c.devices);
+        let goes = |d: &Device| !d.clip_host && (notes || needs_notes(self, d) == (false, false));
+        devices.iter().enumerate().filter(|(_, d)| goes(d)).map(|(at, _)| at).collect()
+    }
+}
+
 /// `device.moveToTrack {track, device, to_track, copy?}`: a device (a group with everything in
 /// it) dragged onto another track (#688): moved there, or with `copy` copied, as one undo step.
 /// It goes where its kind goes on that track: an instrument or a MIDI effect after the MIDI
@@ -2001,20 +2033,7 @@ pub(crate) fn move_to_track(session: &mut Session, params: &Value) -> Result<Val
         .or_else(|| device_at(devices, &path))
         .cloned()
         .ok_or("the device is missing")?;
-    // A group is what its branches start with (`kind_of`); a single device is its own role, or a
-    // plug-in's in the catalog.
-    let grouped = crate::device_groups::kind_of(session, &device);
-    let instrument = grouped == crate::device_groups::Kind::Instrument
-        || match chain_role(&device) {
-            Some(role) => role == Role::Instrument,
-            None => session
-                .plugins
-                .env()
-                .and_then(|env| crate::device_plugin(&env.catalog, &device))
-                .is_some_and(|(found, _)| crate::is_instrument(found.plugin)),
-        };
-    let midi_effect = !instrument
-        && (grouped == crate::device_groups::Kind::MidiEffect || chain_role(&device) == Some(Role::MidiEffect));
+    let (instrument, midi_effect) = needs_notes(session, &device);
     let plays_notes = session.project.track(to).is_some_and(|t| t.content.notes);
     if (instrument || midi_effect) && !plays_notes {
         let what = if instrument { "an instrument" } else { "a MIDI effect" };

@@ -1215,6 +1215,32 @@ fn a_dragged_pan_stops_in_the_middle_and_comes_loose() {
     }
 }
 
+/// Drags the Inserts heading of Bass to the strip of `to` with `modifiers` held, stopped with
+/// Escape when `escape`.
+#[allow(clippy::unwrap_used)] // a test helper outside #[test] functions
+fn drag_inserts_of_bass(h: &mut Harness<'static, App>, to: &str, modifiers: Modifiers, escape: bool) {
+    let from = h.get_by_label("Inserts of Bass").rect().center();
+    let to = h.get_by_label(&format!("{to} channel strip")).rect().center();
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(2);
+    for step in 1..=4 {
+        h.hover_at(from + (to - from) * (step as f32 / 4.0));
+        h.run_steps(1);
+    }
+    if escape {
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+    }
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.drop_at(to);
+    h.run_steps(4);
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+}
+
 /// The Inserts heading dragged to another track's strip takes the whole chain: with Ctrl copied,
 /// folded devices as folded, otherwise moved; let go on its own strip or stopped with Escape, nothing.
 #[test]
@@ -1250,34 +1276,12 @@ fn the_inserts_heading_drags_every_device_to_another_track() {
             };
             p.channel_of_track(id).unwrap().devices.iter().map(shown).collect()
         };
-        let drag = |h: &mut Harness<'static, App>, to: &str, modifiers: Modifiers, escape: bool| {
-            let from = h.get_by_label("Inserts of Bass").rect().center();
-            let to = h.get_by_label(&format!("{to} channel strip")).rect().center();
-            h.event(egui::Event::ModifiersChanged(modifiers));
-            h.hover_at(from);
-            h.run_steps(2);
-            h.drag_at(from);
-            h.run_steps(2);
-            for step in 1..=4 {
-                h.hover_at(from + (to - from) * (step as f32 / 4.0));
-                h.run_steps(1);
-            }
-            if escape {
-                h.key_press(Key::Escape);
-                h.run_steps(2);
-            }
-            h.event(egui::Event::ModifiersChanged(modifiers));
-            h.drop_at(to);
-            h.run_steps(4);
-            h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
-            h.run_steps(2);
-        };
         let (bass, vox) = (chain(&harness, "Bass"), chain(&harness, "Vox"));
         assert!(bass.len() >= 2 && bass.last().unwrap().starts_with('['), "{bass:?}");
-        drag(&mut harness, "Bass", Modifiers::NONE, false);
-        drag(&mut harness, "Vox", Modifiers::COMMAND, true);
+        drag_inserts_of_bass(&mut harness, "Bass", Modifiers::NONE, false);
+        drag_inserts_of_bass(&mut harness, "Vox", Modifiers::COMMAND, true);
         assert_eq!((chain(&harness, "Bass"), chain(&harness, "Vox")), (bass.clone(), vox.clone()), "nothing yet");
-        drag(&mut harness, "Vox", Modifiers::COMMAND, false);
+        drag_inserts_of_bass(&mut harness, "Vox", Modifiers::COMMAND, false);
         assert_eq!(chain(&harness, "Bass"), bass, "copied, launcher {launcher}");
         let copied = chain(&harness, "Vox");
         assert!(bass.iter().all(|d| copied.contains(d)), "{bass:?} in {copied:?}");
@@ -1285,8 +1289,45 @@ fn the_inserts_heading_drags_every_device_to_another_track() {
         harness.state_mut().note_outside_change();
         harness.run_steps(4);
         assert_eq!(chain(&harness, "Vox"), vox, "one undo step");
-        drag(&mut harness, "Vox", Modifiers::NONE, false);
+        drag_inserts_of_bass(&mut harness, "Vox", Modifiers::NONE, false);
         assert!(chain(&harness, "Bass").is_empty(), "moved, launcher {launcher}");
         assert_eq!(chain(&harness, "Vox"), copied);
     }
+}
+
+/// Onto a bus only the effects go: the instrument stays where notes play, copied or moved.
+#[test]
+fn the_inserts_heading_takes_only_the_effects_to_a_bus() {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.mixer_height = 440;
+    app.set_settings(&egui::Context::default(), settings);
+    let names = |h: &Harness<'static, App>, track: &str| -> Vec<String> {
+        let p = h.state().session().unwrap().project();
+        let id = p.tracks.iter().find(|t| t.name == track).unwrap().id;
+        p.channel_of_track(id).unwrap().devices.iter().map(|d| d.name.clone()).collect()
+    };
+    if let Ok(session) = app.projects_mut().session_mut(None) {
+        let count = session.project().channels.iter().find(|c| c.name == "Bass").unwrap().devices.len();
+        for _ in 0..count {
+            session.execute("device.remove", &json!({ "track": "Bass", "device": 0 })).unwrap();
+        }
+        session.execute("device.add", &json!({ "track": "Bass", "id": "sampler" })).unwrap();
+        session.execute("bus.add", &json!({ "name": "Glue" })).unwrap();
+    }
+    let mut harness = window(app);
+    let instrument = names(&harness, "Bass");
+    assert_eq!(instrument.len(), 1);
+    drag_inserts_of_bass(&mut harness, "Glue", Modifiers::COMMAND, false);
+    assert!(names(&harness, "Glue").is_empty(), "nothing but an instrument");
+    for _ in 0..2 {
+        harness.state_mut().projects_mut().execute("device.add", &json!({ "track": "Bass", "id": "utility" })).unwrap();
+    }
+    harness.state_mut().note_outside_change();
+    harness.run_steps(4);
+    drag_inserts_of_bass(&mut harness, "Glue", Modifiers::COMMAND, false);
+    assert_eq!((names(&harness, "Bass").len(), names(&harness, "Glue").len()), (3, 2), "the effects copied");
+    drag_inserts_of_bass(&mut harness, "Glue", Modifiers::NONE, false);
+    assert_eq!(names(&harness, "Bass"), instrument, "moved, the instrument left");
+    assert_eq!(names(&harness, "Glue").len(), 4);
 }
