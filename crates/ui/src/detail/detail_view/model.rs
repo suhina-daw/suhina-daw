@@ -41,6 +41,11 @@ pub struct DeviceBox {
     /// A built-in effect, instrument or MIDI effect: its values one preset saves
     /// (`device.savePreset`, [docs/spec/nam-amp-and-cab.md] › Presets).
     pub is_builtin: bool,
+    /// A MIDI effect (built-in or `.sd`): it changes notes before the pad's instrument and a pad
+    /// shows the instrument's sound after it.
+    pub midi_effect: bool,
+    /// A Faust device: its `.dsp` source can be edited (`device.faustSource`).
+    pub faust: bool,
     /// For a device group: its settings and branches.
     pub group: Option<GroupBox>,
     pub name: String,
@@ -61,12 +66,33 @@ pub struct DeviceBox {
     pub list_tall: bool,
     /// The file's path, when the device runs one.
     pub file: Option<String>,
+    /// A Sampler with a source loaded; a Sampler without one is silent and says so on a pad.
+    pub has_sample: bool,
     pub graph: Option<GraphBox>,
     /// For a plug-in: where it stands, while the project plays.
     pub plugin: Option<PluginBox>,
     /// For a device on the track itself that reads a key (sidechain): its key and the tracks
     /// it can read one from (`docs/spec/sidechain.md` › Choosing a source).
     pub sidechain: Option<SidechainBox>,
+    /// For a plug-in on the track itself that edits clips over ARA: whether it is a clip host,
+    /// which its header's ARA button switches (`device.setAra`, ADR 0033 › Amendment: several ARA
+    /// plug-ins on a track), and whether it holds a saved state of its own, which does not carry
+    /// over to its ARA form.
+    pub ara: Option<AraSwitch>,
+    /// The dial-capable parameter ids of a built-in device that supports controller parameter
+    /// mapping, in its default panel order; empty for other devices.
+    pub map_candidates: Vec<String>,
+    /// The enabled controller-dial ids in the device's current mapped order (the panel's order
+    /// when it has no map yet); empty for devices without mapping.
+    pub mapped_dials: Vec<String>,
+    /// Named saved controller-dial configurations, in save order, each with its enabled ids.
+    pub map_configs: Vec<(String, Vec<String>)>,
+    /// The saved configuration currently chosen, when the current map belongs to one.
+    pub map_active: Option<String>,
+    /// The macros of the groups it sits in: which of its parameters they map, and the nearest
+    /// group's, which its parameters' menus offer (`docs/spec/device-groups.md` › The device
+    /// panel).
+    pub macros: crate::detail::macro_map::MacroTargets,
 }
 
 /// A device's sidechain choices: the key it reads, and the tracks that can give one.
@@ -97,6 +123,37 @@ pub struct GroupBox {
     pub mix: f64,
     pub gain_db: f64,
     pub branches: Vec<BranchBox>,
+    /// Its eight macros.
+    pub macros: Vec<MacroBox>,
+    /// A drum kit's shared effect returns, by index.
+    pub returns: Vec<ReturnBox>,
+    /// A drum kit: shown as a pad grid, each branch a pad with a key range and a choke group.
+    pub drum_kit: bool,
+}
+
+/// One macro of a device group: its name, its value (0 … 1) and how many parameters it maps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MacroBox {
+    pub name: String,
+    pub value: f64,
+    pub mappings: usize,
+}
+
+impl GroupBox {
+    /// Whether its panel shows the row of macro knobs: once any macro maps a parameter.
+    pub fn shows_macros(&self) -> bool {
+        self.macros.iter().any(|m| m.mappings > 0)
+    }
+}
+
+/// A shared effect return of a drum kit, as the kit's panel shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReturnBox {
+    pub name: String,
+    pub volume_db: f64,
+    pub mute: bool,
+    /// The names of the return's devices, for the row.
+    pub devices: Vec<String>,
 }
 
 /// One branch of a device group.
@@ -107,6 +164,18 @@ pub struct BranchBox {
     pub pan: f64,
     pub mute: bool,
     pub solo: bool,
+    pub key_low: u8,
+    pub key_high: u8,
+    pub velocity_low: u8,
+    pub velocity_high: u8,
+    pub choke: u8,
+    pub out_note: Option<u8>,
+    /// Post-fader sends into the kit's returns, by return index.
+    pub sends: Vec<f64>,
+    /// A fresh drum kit pad no user edit or sample has touched.
+    pub unused_pad: bool,
+    /// A cleared pad whose settings are still a fresh slot's: a pad gesture may use it.
+    pub empty_untouched_pad: bool,
     pub devices: Vec<DeviceBox>,
 }
 
@@ -237,6 +306,15 @@ pub struct PluginBox {
     /// The ids of the parameters whose lanes hold each value until the next point (a switch, a
     /// list of choices: `ParamInfo::holds`, #1482), from the list it gave last.
     pub held: Vec<u32>,
+    /// The full catalog for the Configure dialog, hidden parameters included, in the plug-in's
+    /// order: built only for the device whose dialog is open, so a panel does not pay for it.
+    pub parameters: std::sync::Arc<[GraphParameter]>,
+    /// Every parameter the plug-in listed while it runs, as its report gave them: the generated
+    /// panel's first [`suhina_device_sdk::MAX_PARAMETERS`] are built from it each frame, and
+    /// Configure's full catalog when it opens.
+    pub listed: Option<std::sync::Arc<[suhina_plugins::ParamInfo]>>,
+    /// The ids the project leaves out of the generated panel (`Device::hidden_params`).
+    pub hidden: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +337,9 @@ impl PluginBox {
                 embedded: None,
                 ara: false,
                 held: Vec::new(),
+                parameters: Vec::new().into(),
+                listed: None,
+                hidden: Vec::new(),
             };
         };
         let name = report.plugin.as_ref().map(|(name, vendor, _)| format!("{name} by {vendor}"));
@@ -287,7 +368,19 @@ impl PluginBox {
             PluginStatus::Failed(why) => (PluginState::Crashed, format!("Could not start: {why}")),
         };
         let held = report.params.as_deref().unwrap_or_default().iter().filter(|p| p.holds()).map(|p| p.id).collect();
-        Self { state, line, editor_open: report.editor_open, embedded: report.editor_embedded, ara: report.ara, held }
+        // Only a running plug-in's report is a catalog its panel and dialog can use.
+        let listed = if report.status == PluginStatus::Running { report.params.clone() } else { None };
+        Self {
+            state,
+            line,
+            editor_open: report.editor_open,
+            embedded: report.editor_embedded,
+            ara: report.ara,
+            held,
+            parameters: Vec::new().into(),
+            listed,
+            hidden: Vec::new(),
+        }
     }
 
     /// The size the embedded editor takes in the panel, in points.
@@ -295,6 +388,11 @@ impl PluginBox {
         let (width, height) = self.embedded?;
         let scale = pixels_per_point.max(0.01);
         Some(Vec2::new(width as f32 / scale, height as f32 / scale))
+    }
+
+    /// Whether it has parameters to choose from: its Configure button shows then.
+    pub(super) fn can_configure(&self) -> bool {
+        self.listed.as_deref().is_some_and(|list| list.iter().any(can_show_plugin_parameter))
     }
 
     /// What its button does: its label and the command it runs.
@@ -340,6 +438,8 @@ pub struct ClipInfo {
     pub gain_db: Option<f64>,
     /// An audio clip's warp switch, warp mode and transpose in semitones (`clip.setAudio`).
     pub warped: bool,
+    /// The clip plays a reversed copy of its file (`clip.reverse`).
+    pub reversed: bool,
     pub stretch: StretchMode,
     pub transpose: f64,
     /// The settings of the warp modes that have them (`clip.setAudio`'s slice, tail, envelope,
@@ -514,15 +614,27 @@ pub fn bars_beats(beats: f64, bar_beats: f64, from_one: u64) -> String {
     format!("{bar}.{beat}")
 }
 
+/// A plug-in's ARA switch ([`DeviceBox::ara`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AraSwitch {
+    /// Arrangement clip names with start beats to distinguish copies of the same take.
+    pub clips: Vec<String>,
+    /// It is one of the track's clip hosts.
+    pub host: bool,
+    /// It holds a saved state of its own.
+    pub has_state: bool,
+}
+
 /// A track's device chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chain {
     pub track: TrackId,
     pub name: String,
     pub devices: Vec<DeviceBox>,
-    /// The channel's clip host, the plug-in that edits its clips (#990): not among `devices`, as
-    /// it belongs to the clips, but its editor shows in the clip's place.
-    pub host: Option<DeviceBox>,
+    /// The channel's clip hosts, the plug-ins that edit its clips (#990, ADR 0033 › Amendment:
+    /// several ARA plug-ins on a track): not among `devices`, as they belong to the clips; their
+    /// editors show in the clip's place, and the area's ARA tab shows their panels.
+    pub hosts: Vec<DeviceBox>,
     /// The NAM panels' folders' files and a file's names and notes
     /// ([docs/spec/nam-amp-and-cab.md] › Folders).
     pub nam: crate::detail::device_widgets::Lists,
@@ -623,17 +735,23 @@ impl Detail {
                     // Evenly along the parameter's control, as the engine plays it and the lane
                     // draws it.
                     use crate::arrangement::automation_lanes::Scale;
+                    let scale_of = |p: &GraphParameter| {
+                        let mut sd = suhina_device_sdk::Parameter::new(&p.id, &p.name, (p.min, p.max), p.default);
+                        sd.control = p.control;
+                        Scale::Sd(Box::new(sd))
+                    };
                     let scale = match spec {
                         Some(spec) => Some(Scale::Device(spec.clone())),
                         None => device_box
                             .graph
                             .as_ref()
                             .and_then(|g| g.parameters.iter().find(|p| p.id == lane.param))
-                            .map(|p| {
-                                let mut sd =
-                                    suhina_device_sdk::Parameter::new(&p.id, &p.name, (p.min, p.max), p.default);
-                                sd.control = p.control;
-                                Scale::Sd(Box::new(sd))
+                            .map(scale_of)
+                            .or_else(|| {
+                                let id = suhina_engine::param_id(&lane.param)?;
+                                let plugin = device_box.plugin.as_ref()?;
+                                let info = plugin.listed.as_deref()?.iter().find(|p| p.id == id)?;
+                                Some(scale_of(&graph_parameter(device, info)))
                             }),
                     };
                     let Some(scale) = scale else { continue };
@@ -693,36 +811,58 @@ fn show_value(
     let mut ask = None;
     if let Some(graph) = device_box.graph.as_mut() {
         for parameter in graph.parameters.iter_mut().filter(|p| p.id == param) {
-            let mut value = value.clamp(parameter.min, parameter.max);
-            // A plug-in's parameter listed with steps plays on its nearest step, as the lane
-            // shows it; the plug-in names that step.
-            let step = parameter.ui.step;
-            if texts.is_some() && step > 0.0 && step.is_finite() {
-                value = (parameter.min + ((value - parameter.min) / step).round() * step)
-                    .clamp(parameter.min, parameter.max);
+            if let Some(wanted) = update_parameter(parameter, value, texts) {
+                ask = ask.or(Some(wanted));
             }
-            // A plug-in's listed text is for the value it listed, not the one played: the one
-            // played takes the plug-in's text for it, once the plug-in has given it. A value
-            // that did not move but has no text yet (the project keeps one the plug-in did not
-            // list) is looked up too; a listed text for the same value stays.
-            if value != parameter.value || (texts.is_some() && parameter.text.is_empty()) {
-                let id = suhina_engine::param_id(&parameter.id);
-                let known = texts.zip(id).map(|(texts, id)| {
-                    texts.lock().map(|kept| kept.get(&(id, value.to_bits())).cloned()).unwrap_or_default()
-                });
-                match known {
-                    // Asked before: its text, or the number when it gave none.
-                    Some(Some(text)) => parameter.text = if text.trim().is_empty() { String::new() } else { text },
-                    Some(None) => {
-                        parameter.text.clear();
-                        ask = Some(value);
-                    }
-                    None => parameter.text.clear(),
-                }
-            }
-            parameter.value = value;
         }
     }
+    // Configure lists the full catalog, hidden parameters included, while the generated panel
+    // holds the filtered copy: both follow the value automation plays.
+    if let Some(plugin) = device_box.plugin.as_mut() {
+        for parameter in std::sync::Arc::make_mut(&mut plugin.parameters).iter_mut().filter(|p| p.id == param) {
+            if let Some(wanted) = update_parameter(parameter, value, texts) {
+                ask = ask.or(Some(wanted));
+            }
+        }
+    }
+    ask
+}
+
+/// Shows `value` on `parameter`, whose text may come from `texts`; gives back the value whose
+/// text the plug-in is still to be asked about.
+fn update_parameter(
+    parameter: &mut GraphParameter,
+    value: f64,
+    texts: Option<&suhina_session::ParamTexts>,
+) -> Option<f64> {
+    let mut value = value.clamp(parameter.min, parameter.max);
+    // A plug-in's parameter listed with steps plays on its nearest step, as the lane shows it;
+    // the plug-in names that step.
+    let step = parameter.ui.step;
+    if texts.is_some() && step > 0.0 && step.is_finite() {
+        value = (parameter.min + ((value - parameter.min) / step).round() * step).clamp(parameter.min, parameter.max);
+    }
+    let mut ask = None;
+    // A plug-in's listed text is for the value it listed, not the one played: the one played
+    // takes the plug-in's text for it, once the plug-in has given it. A value that did not move
+    // but has no text yet (the project keeps one the plug-in did not list) is looked up too; a
+    // listed text for the same value stays.
+    if value != parameter.value || (texts.is_some() && parameter.text.is_empty()) {
+        let id = suhina_engine::param_id(&parameter.id);
+        let known = texts
+            .zip(id)
+            .map(|(texts, id)| texts.lock().map(|kept| kept.get(&(id, value.to_bits())).cloned()).unwrap_or_default());
+        match known {
+            // Asked before: its text, or the number when it gave none.
+            Some(Some(text)) => parameter.text = if text.trim().is_empty() { String::new() } else { text },
+            Some(None) => {
+                parameter.text.clear();
+                ask = Some(value);
+            }
+            None => parameter.text.clear(),
+        }
+    }
+    parameter.value = value;
     ask
 }
 
@@ -756,6 +896,19 @@ pub fn build_with(
     clip: Option<ClipRef>,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
     nam: crate::detail::device_widgets::Lists,
+) -> Detail {
+    build_with_configured(project, track, clip, plugins, nam, None)
+}
+
+/// [`build_with`], with the device whose Configure dialog is open (`track`, its place): only that
+/// device builds the dialog's full parameter catalog.
+pub fn build_with_configured(
+    project: &Project,
+    track: Option<TrackId>,
+    clip: Option<ClipRef>,
+    plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
+    nam: crate::detail::device_widgets::Lists,
+    configured: Option<(TrackId, DeviceAt)>,
 ) -> Detail {
     let bar = bar_beats(project);
     let meter = project.transport.meter();
@@ -806,6 +959,7 @@ pub fn build_with(
                 audio: audio.is_some(),
                 gain_db: audio.map(|_| gain_to_db(placed.audio.gain)),
                 warped: audio.is_some() && placed.audio.warped,
+                reversed: suhina_session::is_reversed(project, placed.content),
                 stretch: if audio.is_some() { placed.audio.stretch } else { Default::default() },
                 transpose: if audio.is_some() { placed.audio.transpose } else { 0.0 },
                 warp: placed.audio.warp,
@@ -838,10 +992,10 @@ pub fn build_with(
                     global_swing: project.transport.swing,
                 }),
             }),
-            chain(project, id, plugins, nam.clone()),
+            chain(project, id, plugins, nam.clone(), configured.clone()),
         );
     }
-    track.map_or(Detail::Nothing, |id| Detail::Devices(chain(project, id, plugins, nam.clone())))
+    track.map_or(Detail::Nothing, |id| Detail::Devices(chain(project, id, plugins, nam.clone(), configured)))
 }
 
 /// A track's devices as the detail area shows them.
@@ -850,6 +1004,7 @@ pub(super) fn chain(
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
     nam: crate::detail::device_widgets::Lists,
+    configured: Option<(TrackId, DeviceAt)>,
 ) -> Chain {
     // Main has no track: its name and devices are the main channel's (#687).
     let track_name = if id == TrackId::MAIN { "Main".to_string() } else { project.shown_track_name(id) };
@@ -861,13 +1016,30 @@ pub(super) fn chain(
                 .iter()
                 .enumerate()
                 .filter(|(_, d)| !d.clip_host)
-                .map(|(index, d)| device_box(d, &[index], id, plugins))
+                .map(|(index, d)| device_box(d, &[index], id, plugins, configured.clone()))
                 .collect()
         })
         .unwrap_or_default();
-    let host = channel.and_then(|c| {
-        c.devices.iter().enumerate().find(|(_, d)| d.clip_host).map(|(index, d)| device_box(d, &[index], id, plugins))
-    });
+    let mut hosts: Vec<DeviceBox> = channel
+        .map(|c| {
+            c.devices
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.clip_host)
+                .map(|(index, d)| device_box(d, &[index], id, plugins, configured.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !hosts.is_empty() {
+        for clip in project.arrangement.lanes.iter().filter(|l| l.track == Some(id)).flat_map(|l| &l.clips) {
+            let Some(at) = project.clip_host_of(id, clip) else { continue };
+            if let Some(switch) = hosts.iter_mut().find(|h| h.index == at).and_then(|h| h.ara.as_mut()) {
+                let name =
+                    project.content(clip.content).map(|c| c.name.as_str()).filter(|s| !s.is_empty()).unwrap_or("Clip");
+                switch.clips.push(format!("{name} (beat {})", clip.start));
+            }
+        }
+    }
     let mut devices: Vec<DeviceBox> = devices;
     if let Some(channel) = channel {
         let mut sources = None;
@@ -880,7 +1052,7 @@ pub(super) fn chain(
         }
     }
     let frozen = project.track(id).is_some_and(|t| t.frozen);
-    Chain { track: id, name: track_name, devices, host, nam, collapsed: project.collapsed_devices.clone(), frozen }
+    Chain { track: id, name: track_name, devices, hosts, nam, collapsed: project.collapsed_devices.clone(), frozen }
 }
 
 /// The tracks a device on `reader` can read a key from, in project order: each track with a
@@ -919,6 +1091,7 @@ pub(super) fn device_box(
     path: &[usize],
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
+    configured: Option<(TrackId, DeviceAt)>,
 ) -> DeviceBox {
     let report = matches!(
         d.kind,
@@ -927,18 +1100,66 @@ pub(super) fn device_box(
             | DeviceKind::Vst2 { .. }
             | DeviceKind::Au { .. }
             | DeviceKind::Au3 { .. }
+            | DeviceKind::Faust { .. }
     )
     .then(|| plugins(id, path));
+    // Its panel reads the parameters its plug-in listed while it runs (#679), building only the
+    // ones it draws; Configure's full catalog is built for its open dialog alone.
+    let listed = report
+        .as_ref()
+        .and_then(Option::as_ref)
+        .filter(|r| r.status == PluginStatus::Running)
+        .and_then(|r| r.params.as_deref());
+    let graph = listed.map(|list| plugin_graph(d, list));
+    let configure = configured.as_ref().is_some_and(|(track, at)| *track == id && *at == DeviceAt(path.to_vec()));
+    let (map_candidates, mapped_dials, map_configs, map_active) = match &d.kind {
+        DeviceKind::Builtin(id) if suhina_device_registry::parameter_map_supported(id) => {
+            let candidates = suhina_device_registry::dial_candidates(id);
+            let state = d.parameter_map_state();
+            let mapped = match &state {
+                Some(state) => suhina_device_registry::mapped_dials(&candidates, &state.current),
+                None => candidates.clone(),
+            };
+            let active = state.as_ref().and_then(|state| state.active.clone());
+            let configs = state
+                .map(|state| {
+                    state
+                        .configs
+                        .into_iter()
+                        .map(|(name, ids)| (name, suhina_device_registry::mapped_dials(&candidates, &ids)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (candidates, mapped, configs, active)
+        }
+        _ => (Vec::new(), Vec::new(), Vec::new(), None),
+    };
+    let midi_effect = match &d.kind {
+        DeviceKind::Builtin(id) => {
+            suhina_device_registry::info(id).is_some_and(|info| info.role == suhina_device_api::Role::MidiEffect)
+        }
+        DeviceKind::Sd => d
+            .state
+            .as_deref()
+            .and_then(|state| std::str::from_utf8(state).ok())
+            .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok())
+            .is_some_and(|graph| graph.role == suhina_device_sdk::DeviceRole::MidiEffect),
+        _ => false,
+    };
     DeviceBox {
         index: path.last().copied().unwrap_or(0),
         at: DeviceAt(path.to_vec()),
         id: d.id,
         is_builtin: matches!(d.kind, DeviceKind::Builtin(_)),
-        group: d.as_group().map(|g| group_box(g, d, path, id, plugins)),
+        midi_effect,
+        faust: matches!(d.kind, DeviceKind::Faust { .. }),
+        group: d.as_group().map(|g| group_box(g, d, path, id, plugins, configured)),
         name: device_display_name(d),
+        has_sample: d.sample_file().is_some(),
         theme_id: match &d.kind {
             DeviceKind::Builtin(id) => id.to_ascii_lowercase(),
             DeviceKind::Sd => "sd".into(),
+            DeviceKind::Faust { .. } => "faust".into(),
             DeviceKind::Clap { .. }
             | DeviceKind::Vst3 { .. }
             | DeviceKind::Vst2 { .. }
@@ -948,6 +1169,13 @@ pub(super) fn device_box(
         },
         kind: match &d.kind {
             DeviceKind::Builtin(_) => "Suhina".into(),
+            DeviceKind::Faust { .. } => {
+                if d.instrument {
+                    "Faust instrument".into()
+                } else {
+                    "Faust effect".into()
+                }
+            }
             DeviceKind::Sd => d
                 .state
                 .as_deref()
@@ -1030,51 +1258,96 @@ pub(super) fn device_box(
                     parameters: graph_parameters(&graph.parameters, d),
                 }
             }),
-            // A plug-in's generated list, from the parameters it listed (#679).
-            _ => report
-                .as_ref()
-                .and_then(Option::as_ref)
-                .filter(|r| r.status == PluginStatus::Running)
-                .and_then(|r| r.params.as_deref())
-                .map(|list| plugin_graph(d, list)),
+            // A plug-in's generated list, from the parameters it listed (#679), less the ones
+            // its project set leaves out (`device.setPluginParamShown`).
+            _ => graph,
         },
-        plugin: report.map(PluginBox::from_report),
+        ara: (path.len() == 1
+            && (d.clip_host || report.as_ref().and_then(Option::as_ref).is_some_and(|r| r.can_edit_clips)))
+        .then_some(AraSwitch { host: d.clip_host, has_state: d.state.is_some(), clips: Vec::new() }),
+        plugin: report.map(|report| {
+            let mut plugin = PluginBox::from_report(report);
+            plugin.hidden = d.hidden_params.clone();
+            if configure {
+                plugin.parameters = plugin_parameters(d, plugin.listed.as_deref().unwrap_or_default()).into();
+            }
+            plugin
+        }),
         sidechain: None,
+        map_candidates,
+        mapped_dials,
+        map_configs,
+        map_active,
+        macros: crate::detail::macro_map::MacroTargets::default(),
     }
 }
 
-/// A plug-in's parameters as its generated list draws them: every one it shows and lets be
-/// changed, in its order, with the value the project keeps for it or the one it listed, and its
-/// own text for that value. A switch is a toggle; a stepped parameter moves in its steps.
-pub(super) fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo]) -> GraphBox {
-    let parameters = list
-        .iter()
-        .filter(|p| !p.hidden && !p.read_only && p.min < p.max)
-        .take(suhina_device_sdk::MAX_PARAMETERS)
-        .map(|p| {
-            let id = p.id.to_string();
-            // The last value wins, as the engine reads a duplicate parameter id.
-            let stored = d.params.iter().rev().find(|v| suhina_engine::param_id(&v.id) == Some(p.id)).map(|v| v.value);
-            let toggle = p.steps == 1 && p.min == 0.0 && p.max == 1.0;
-            let mut ui = suhina_device_sdk::ParameterUi { group: p.group.clone(), decimals: 2, ..Default::default() };
-            if p.steps > 1 {
-                ui.step = (p.max - p.min) / f64::from(p.steps);
-            }
-            GraphParameter {
-                text: if stored.is_none_or(|v| v == p.value) { p.text.clone() } else { String::new() },
-                default: p.default.clamp(p.min, p.max),
-                ui,
-                control: if toggle { ParameterControl::Toggle } else { ParameterControl::Slider },
-                unit: String::new(),
-                name: if p.name.is_empty() { id.clone() } else { p.name.clone() },
-                id,
-                min: p.min,
-                max: p.max,
-                value: stored.unwrap_or(p.value).clamp(p.min, p.max),
-            }
-        })
-        .collect();
-    GraphBox { canvas: None, expanded: None, header: None, linear: false, nodes: vec![], parameters }
+/// Whether a plug-in's parameter can be shown on its panel: the plug-in does not hide it, it is
+/// not read-only, and it has a range.
+fn can_show_plugin_parameter(p: &suhina_plugins::ParamInfo) -> bool {
+    !p.hidden && !p.read_only && p.min < p.max
+}
+
+/// Every parameter a plug-in lists that its panel can show, hidden ones included, in its order:
+/// what Configure lists. Built only for the device whose dialog is open.
+fn plugin_parameters(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo]) -> Vec<GraphParameter> {
+    list.iter()
+        .filter(|p| can_show_plugin_parameter(p))
+        .take(suhina_plugins::protocol::MAX_PARAMS)
+        .map(|p| graph_parameter(d, p))
+        .collect()
+}
+
+/// A plug-in's generated panel as a graph: the first [`suhina_device_sdk::MAX_PARAMETERS`]
+/// parameters it lists that the panel can show, less the ids its project leaves out. Only these
+/// are built, so a plug-in that lists thousands costs its panel only what it draws.
+fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo]) -> GraphBox {
+    GraphBox {
+        canvas: None,
+        expanded: None,
+        header: None,
+        linear: false,
+        nodes: vec![],
+        parameters: list
+            .iter()
+            .filter(|p| can_show_plugin_parameter(p) && !d.hides_plugin_parameter(p.id))
+            .take(suhina_device_sdk::MAX_PARAMETERS)
+            .map(|p| graph_parameter(d, p))
+            .collect(),
+    }
+}
+
+/// One plug-in parameter as the device panel shows it, with the value the project keeps for it
+/// or the one the plug-in listed, and its own text for that value. A switch is a toggle; a
+/// stepped parameter moves in its steps.
+fn graph_parameter(d: &suhina_engine::model::Device, p: &suhina_plugins::ParamInfo) -> GraphParameter {
+    let id = p.id.to_string();
+    // The last value wins, as the engine reads a duplicate parameter id.
+    let stored = d.params.iter().rev().find(|v| suhina_engine::param_id(&v.id) == Some(p.id)).map(|v| v.value);
+    let toggle = p.steps == 1 && p.min == 0.0 && p.max == 1.0;
+    let mut ui = suhina_device_sdk::ParameterUi { group: p.group.clone(), decimals: 2, ..Default::default() };
+    if p.steps > 1 {
+        ui.step = (p.max - p.min) / f64::from(p.steps);
+    }
+    let control = if toggle {
+        ParameterControl::Toggle
+    } else if d.draws_plugin_parameter_as_knob(p.id) {
+        ParameterControl::Knob
+    } else {
+        ParameterControl::Slider
+    };
+    GraphParameter {
+        text: if stored.is_none_or(|v| v == p.value) { p.text.clone() } else { String::new() },
+        default: p.default.clamp(p.min, p.max),
+        ui,
+        control,
+        unit: String::new(),
+        name: if p.name.is_empty() { id.clone() } else { p.name.clone() },
+        id,
+        min: p.min,
+        max: p.max,
+        value: stored.unwrap_or(p.value).clamp(p.min, p.max),
+    }
 }
 
 /// A device group's settings and its branches with their devices.
@@ -1084,11 +1357,33 @@ pub(super) fn group_box(
     path: &[usize],
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
+    configured: Option<(TrackId, DeviceAt)>,
 ) -> GroupBox {
     let values = suhina_engine::group_param_values(&device.params);
-    GroupBox {
+    let mut boxed = GroupBox {
         mix: values.first().copied().unwrap_or(1.0),
         gain_db: values.get(1).copied().unwrap_or(0.0),
+        macros: group
+            .macros
+            .iter()
+            .enumerate()
+            .map(|(m, macro_)| MacroBox {
+                name: macro_.name.clone(),
+                value: values.get(m + 2).copied().unwrap_or(0.0),
+                mappings: macro_.mappings.len(),
+            })
+            .collect(),
+        drum_kit: group.drum_kit,
+        returns: group
+            .returns
+            .iter()
+            .map(|ret| ReturnBox {
+                name: ret.name.clone(),
+                volume_db: gain_to_db(ret.volume),
+                mute: ret.mute,
+                devices: ret.devices.iter().map(|d| d.name.clone()).collect(),
+            })
+            .collect(),
         branches: group
             .branches
             .iter()
@@ -1099,6 +1394,15 @@ pub(super) fn group_box(
                 pan: branch.pan,
                 mute: branch.mute,
                 solo: branch.solo,
+                key_low: branch.key_low,
+                key_high: branch.key_high,
+                velocity_low: branch.velocity_low,
+                velocity_high: branch.velocity_high,
+                choke: branch.choke,
+                out_note: branch.out_note,
+                sends: (0..group.returns.len()).map(|r| branch.sends.get(r).copied().unwrap_or(0.0)).collect(),
+                unused_pad: branch.is_unused_pad(b),
+                empty_untouched_pad: branch.is_empty_untouched_pad(b),
                 devices: branch
                     .devices
                     .iter()
@@ -1106,11 +1410,74 @@ pub(super) fn group_box(
                     .map(|(i, inner)| {
                         let mut at = path.to_vec();
                         at.extend([b, i]);
-                        device_box(inner, &at, id, plugins)
+                        device_box(inner, &at, id, plugins, configured.clone())
                     })
                     .collect(),
             })
             .collect(),
+    };
+    give_macro_targets(&mut boxed, group, path);
+    boxed
+}
+
+/// Tells the devices inside a group about its macros: its own devices which group their
+/// parameters' menus map to, and every mapped device, at any depth, which of its parameters
+/// follow a macro.
+fn give_macro_targets(boxed: &mut GroupBox, group: &suhina_engine::model::DeviceGroup, path: &[usize]) {
+    use crate::detail::macro_map::Mapped;
+    fn find<'a>(devices: &'a mut [DeviceBox], at: &[usize]) -> Option<&'a mut DeviceBox> {
+        for device in devices {
+            if device.at.0 == at {
+                return Some(device);
+            }
+            if at.starts_with(&device.at.0)
+                && let Some(group) = &mut device.group
+                && let Some(found) = group.branches.iter_mut().find_map(|b| find(&mut b.devices, at))
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+    let here = DeviceAt(path.to_vec()).value();
+    let names: Vec<String> = group.macros.iter().map(|m| m.name.clone()).collect();
+    for (b, branch) in boxed.branches.iter_mut().enumerate() {
+        for (i, device) in branch.devices.iter_mut().enumerate() {
+            device.macros.group = Some((here.clone(), format!("{b}/{i}"), names.clone()));
+        }
+    }
+    for (m, macro_) in group.macros.iter().enumerate() {
+        for mapping in &macro_.mappings {
+            let Some(relative) = group.mapped_path(mapping.device) else { continue };
+            let mut at = path.to_vec();
+            at.extend(relative.iter().map(|&i| i as usize));
+            let Some(device) = boxed.branches.iter_mut().find_map(|b| find(&mut b.devices, &at)) else { continue };
+            // A plug-in parameter id is a number, so its canonical text is what its controls
+            // name: the session and the model treat "7" and "07" as the same parameter.
+            let plugin = group.device_at(&relative).is_some_and(|d| {
+                matches!(
+                    d.kind,
+                    DeviceKind::Clap { .. }
+                        | DeviceKind::Vst3 { .. }
+                        | DeviceKind::Vst2 { .. }
+                        | DeviceKind::Au { .. }
+                        | DeviceKind::Au3 { .. }
+                        | DeviceKind::Faust { .. }
+                )
+            });
+            let param = if plugin {
+                suhina_engine::param_id(&mapping.param).map_or_else(|| mapping.param.clone(), |id| id.to_string())
+            } else {
+                mapping.param.clone()
+            };
+            device.macros.mapped.push(Mapped {
+                param,
+                group: here.clone(),
+                target: relative.iter().map(ToString::to_string).collect::<Vec<_>>().join("/"),
+                number: m + 1,
+                name: macro_.name.clone(),
+            });
+        }
     }
 }
 

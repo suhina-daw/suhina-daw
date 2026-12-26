@@ -110,11 +110,21 @@ impl BandDynamics {
         self.set_detectors(coefficients, SvfCoefficients::IDENTITY);
     }
 
-    /// The detector's two filters in a row: a free range's high pass, then its low pass.
+    /// The detector's two filters in a row: a free range's high pass, then its low pass. A stage
+    /// set to [`SvfCoefficients::IDENTITY`] is cleared, so it starts from silence if a later
+    /// detector makes it filter again.
     pub fn set_detectors(&mut self, first: SvfCoefficients, second: SvfCoefficients) {
+        let (first_identity, second_identity) =
+            (first == SvfCoefficients::IDENTITY, second == SvfCoefficients::IDENTITY);
         for [one, two] in &mut self.detectors {
             one.set(first);
+            if first_identity {
+                one.reset();
+            }
             two.set(second);
+            if second_identity {
+                two.reset();
+            }
         }
     }
 
@@ -347,6 +357,27 @@ mod tests {
         };
         let (short, long) = (release_after(960), release_after(96_000));
         assert!(short < long, "a 20 ms burst lets go in {short} frames, two seconds held in {long}");
+    }
+
+    /// The identity stage of a single-filter detector is cleared while it is bypassed, so
+    /// returning to a free detector starts its low-pass from silence instead of stale state.
+    #[test]
+    fn returning_to_a_free_detector_starts_with_a_clear_second_stage() {
+        let free =
+            (SvfCoefficients::highpass(48_000.0, 4_000.0, 0.707), SvfCoefficients::lowpass(48_000.0, 9_000.0, 0.707));
+        let band = SvfCoefficients::bandpass(48_000.0, 1_000.0, 2.0);
+        let mut dynamics = BandDynamics::new();
+        dynamics.set_detectors(free.0, free.1);
+        for n in 0..1_000 {
+            dynamics.process([tone(0.5, 6_000.0, n); 2], [true, true], -30.0, -10.0);
+        }
+        dynamics.set_detector(band);
+        for n in 0..1_000 {
+            dynamics.process([tone(0.5, 1_000.0, n); 2], [true, true], -30.0, -10.0);
+        }
+        dynamics.set_detectors(free.0, free.1);
+        assert_eq!(dynamics.detectors[0][1], Svf::new(free.1));
+        assert_eq!(dynamics.detectors[1][1], Svf::new(free.1));
     }
 
     /// A free detector hears its own range: a high pass then a low pass (#1746).

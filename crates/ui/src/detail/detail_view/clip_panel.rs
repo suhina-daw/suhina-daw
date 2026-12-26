@@ -104,6 +104,26 @@ fn tempo_places(text: &str) -> Vec<(usize, usize, f64)> {
     out
 }
 
+/// The places of a value's text with a unit after it ("12 %", "-0.45 st"), as the tempo's are: the
+/// whole part (with its sign) 1, each decimal a tenth of the one before; the unit is no place.
+pub(super) fn value_places(text: &str) -> Vec<(usize, usize, f64)> {
+    let chars: Vec<char> = text.chars().collect();
+    let signed = usize::from(chars.first().is_some_and(|c| matches!(c, '-' | '+')));
+    let whole = signed + chars.iter().skip(signed).take_while(|c| c.is_ascii_digit()).count();
+    if whole == signed {
+        return Vec::new();
+    }
+    let mut out = vec![(0, whole, 1.0)];
+    if chars.get(whole) == Some(&'.') {
+        let mut step = 1.0;
+        for (i, _) in chars.iter().enumerate().skip(whole + 1).take_while(|(_, c)| c.is_ascii_digit()) {
+            step /= 10.0;
+            out.push((i, i + 1, step));
+        }
+    }
+    out
+}
+
 /// A number typed, with a unit after it ("96 BPM", "-6 dB") left off.
 pub(super) fn plain_number(text: &str) -> Option<f64> {
     let number: String =
@@ -185,11 +205,7 @@ pub(super) struct Field {
     /// In whole semitones: Shift with an arrow key steps an octave, not a tenth
     /// ([`widgets::drag_semitones`]).
     pub semitones: bool,
-    /// Typed into as the control bar's tempo is, with no text field: clicked, it takes the keys,
-    /// a number typed shows over it and Enter sets it, the arrows step it; a double-click puts it
-    /// at `reset`.
-    pub typed_over: bool,
-    /// What a double-click sets, for a field typed over (`None`: a double-click does nothing).
+    /// What a double-click sets (`None`: a double-click does nothing).
     pub reset: Option<f64>,
 }
 
@@ -280,8 +296,9 @@ pub(super) struct Text<'a> {
 }
 
 /// A number field in `rect`: dragged up and down (the value follows while it moves, in one undo
-/// step), and on a click a text field with the number selected (Enter sets it, Escape or a click
-/// elsewhere leaves it; the arrows step it while it is open). Named "`name`: `shown`".
+/// step), and typed over as the control bar's tempo is: a click takes the keys, with no text
+/// field, a number typed shows over it and Enter sets it, the arrows step it, Escape or a click
+/// elsewhere lets it go. Named "`name`: `shown`".
 #[allow(clippy::too_many_arguments)]
 pub(super) fn number_field(
     ui: &mut Ui,
@@ -293,92 +310,20 @@ pub(super) fn number_field(
     text: Text<'_>,
     field: Field,
 ) -> Option<Change> {
-    let edit_id = id.with("typing");
-    // The text the field itself last put in the box: while the box still holds it, it is the
-    // value's, not the user's, and follows the value as it is applied.
-    let written_id = id.with("written");
-    let short =
-        |v: f64| (text.shown)(v).split_whitespace().next().unwrap_or_default().trim_start_matches('+').to_string();
-    if let Some(mut typed) = ui.data(|d| d.get_temp::<String>(edit_id)) {
-        let unedited = ui.data(|d| d.get_temp::<String>(written_id)).is_some_and(|w| w == typed);
-        if unedited && typed != short(value) {
-            typed = short(value);
-            ui.data_mut(|d| {
-                d.insert_temp(edit_id, typed.clone());
-                d.insert_temp(written_id, typed.clone());
-            });
-        }
-        // The arrows step the value while the text field is open, as they step every value
-        // control (#707): taken before the field moves its cursor with them.
-        let steps = ui.input_mut(|i| {
-            let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
-                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
-            let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-                || i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
-            i32::from(up) - i32::from(down)
-        });
-        // A step keeps the box drawn this frame, so it keeps the keyboard: a widget with the focus
-        // that is not drawn for a frame loses it, and the box would close after one step.
-        let mut stepped = None;
-        if steps != 0 {
-            // Shift steps finer, except in whole semitones, where it steps an octave as the
-            // field does when it is not open (`widgets::drag_semitones`).
-            let step = match (ui.input(|i| i.modifiers.shift), field.semitones) {
-                (true, true) => widgets::OCTAVE,
-                (true, false) => field.per_tick * 0.1,
-                (false, _) => field.per_tick,
-            };
-            // From the value as applied while the box holds the field's own text, so a step adds
-            // exactly its interval; from the number typed when the user typed one.
-            let from = if unedited { value } else { (text.parse)(&typed).unwrap_or(value) };
-            let next = (field.snap)(from + f64::from(steps) * step).clamp(field.range.0, field.range.1);
-            typed = short(next);
-            ui.data_mut(|d| d.insert_temp(written_id, typed.clone()));
-            stepped = Some(Change { value: next, more: false });
-        }
-        let edit = egui::TextEdit::singleline(&mut typed)
-            .id(id.with("text"))
-            .font(theme::mono_font(theme::TEXT_SMALL))
-            .align(egui::Align2::RIGHT_CENTER);
-        let response = widgets::text_input_at(ui, rect, edit);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("{name} value")));
-        if ui.data(|d| d.get_temp::<bool>(id.with("started"))).is_none() {
-            response.request_focus();
-            // The number is selected, so typing replaces it.
-            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
-                let all = egui::text::CCursorRange::two(
-                    egui::text::CCursor::new(0),
-                    egui::text::CCursor::new(typed.chars().count()),
-                );
-                state.cursor.set_char_range(Some(all));
-                state.store(ui.ctx(), response.id);
-            }
-            ui.data_mut(|d| d.insert_temp(id.with("started"), true));
-        }
-        let entered = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if response.lost_focus() || entered || escaped {
-            ui.data_mut(|d| {
-                d.remove::<String>(edit_id);
-                d.remove::<String>(written_id);
-                d.remove::<bool>(id.with("started"));
-            });
-            if entered && !escaped {
-                return (text.parse)(&typed)
-                    .map(|n| Change { value: n.clamp(field.range.0, field.range.1), more: false });
-            }
-            return None;
-        }
-        ui.data_mut(|d| d.insert_temp(edit_id, typed));
-        return stepped;
-    }
     let preview_id = id.with("preview");
     let grab_id = id.with("grab");
     let mut preview = ui.data(|d| d.get_temp::<f64>(preview_id));
     let grab = ui.data(|d| d.get_temp::<(f64, f64)>(grab_id));
-    // A value dragged by a place snaps to that place's steps from where the drag began.
+    // A value dragged by a place snaps to that place's steps from where the drag began; with
+    // Shift to a tenth of them where the field holds them, so a whole number shown ("1 st") can
+    // still be dragged by its decimals.
+    let shift = ui.input(|i| i.modifiers.shift);
     let snapped = |v: f64| match grab {
-        Some((step, from)) if step > 0.0 => thousandth(from + ((v - from) / step).round() * step),
+        Some((step, from)) if step > 0.0 => {
+            let fine = step / 10.0;
+            let step = if shift && (field.snap)(from + fine) != (field.snap)(from) { fine } else { step };
+            thousandth(from + ((v - from) / step).round() * step)
+        }
         _ => (field.snap)(v),
     };
     let shown = (text.shown)(preview.map_or(value, snapped));
@@ -394,18 +339,6 @@ pub(super) fn number_field(
     let mono = theme::mono_font(theme::TEXT_SMALL);
     let ink = if field.dim { super::hint_ink() } else { field_ink };
     widgets::text_in(painter, text_area, field.align, &shown, mono.clone(), ink);
-    // One click opens the text field (a drag moves the value instead): a double-click was
-    // needed before, and a click that only took the keys was easy to miss.
-    if response.clicked() && !field.typed_over {
-        let start = short(value);
-        ui.data_mut(|d| {
-            d.insert_temp(written_id, start.clone());
-            d.insert_temp(edit_id, start);
-            d.remove::<f64>(preview_id);
-            d.remove::<(f64, f64)>(grab_id);
-        });
-        return None;
-    }
     if !value.is_finite() {
         return None;
     }
@@ -445,24 +378,23 @@ pub(super) fn number_field(
         Some(step) if !places.is_empty() => (step / 4.0, step),
         _ => (field.per_point, field.per_tick),
     };
-    // Typed over: clicked, it takes the keys as every value control does, with no text field; a
-    // number typed shows over it and Enter sets it (read by the field's own `parse`), the arrows
-    // step it (the place under the pointer's step), Shift a tenth, or an octave in semitones.
-    if field.typed_over {
-        let (steps, shift, typed) = widgets::value_keys(ui, &response);
-        if let Some(number) = typed.as_deref().and_then(|t| (text.parse)(t)) {
-            return Some(Change { value: (field.snap)(number).clamp(field.range.0, field.range.1), more: false });
-        }
-        if steps != 0 {
-            let fine = (field.snap)(value + per_tick * 0.1) != (field.snap)(value);
-            let step = match (shift, field.semitones) {
-                (true, true) => widgets::OCTAVE,
-                (true, false) if fine => per_tick * 0.1,
-                _ => per_tick,
-            };
-            let next = (field.snap)(value + f64::from(steps) * step).clamp(field.range.0, field.range.1);
-            return Some(Change { value: next, more: false });
-        }
+    // Typed over, as the control bar's tempo is: clicked, it takes the keys as every value control
+    // does, with no text field; a number typed shows over it and Enter sets it (read by the
+    // field's own `parse`), the arrows step it (the place under the pointer's step), Shift a
+    // tenth, or an octave in semitones.
+    let (steps, shift, typed) = widgets::value_keys(ui, &response);
+    if let Some(number) = typed.as_deref().and_then(|t| (text.parse)(t)) {
+        return Some(Change { value: (field.snap)(number).clamp(field.range.0, field.range.1), more: false });
+    }
+    if steps != 0 {
+        let fine = (field.snap)(value + per_tick * 0.1) != (field.snap)(value);
+        let step = match (shift, field.semitones) {
+            (true, true) => widgets::OCTAVE,
+            (true, false) if fine => per_tick * 0.1,
+            _ => per_tick,
+        };
+        let next = (field.snap)(value + f64::from(steps) * step).clamp(field.range.0, field.range.1);
+        return Some(Change { value: next, more: false });
     }
     let drag = if field.semitones && places.is_empty() {
         widgets::drag_semitones(
@@ -1041,7 +973,6 @@ pub(super) fn clip_part(
         align: Align2::RIGHT_CENTER,
         dim: false,
         semitones: false,
-        typed_over: false,
         reset: None,
     };
     let position = |v: f64| bars_text(v, bar, true);
@@ -1250,8 +1181,25 @@ fn audio_part(
     let clip = panel.clip;
     let row = |y: f32, height: f32| Rect::from_min_size(Pos2::new(part.left(), y), Vec2::new(part.width(), height));
     let mut y = part.top();
-    if toggle(ui, painter, row(y, TOGGLE), "Warp", "Warp", info.warped) {
+    // Warp and Reverse side by side.
+    let half = (part.width() - 4.0) / 2.0;
+    let warp = Rect::from_min_size(Pos2::new(part.left(), y), Vec2::new(half, TOGGLE));
+    let reverse = Rect::from_min_size(Pos2::new(part.left() + half + 4.0, y), Vec2::new(half, TOGGLE));
+    if toggle(ui, painter, warp, "Warp", "Warp", info.warped) {
         actions.push(Action::new("clip.setAudio", on_clip(at, json!({ "warp": !info.warped }))));
+    }
+    if toggle(ui, painter, reverse, "Reverse", "Reverse", info.reversed) {
+        // Several audio clips picked: all of them end up the same way, in one undo step.
+        let turned = json!({ "reversed": !info.reversed });
+        let params = match at {
+            ClipRef::Arrangement(_, id) if !info.audio_others.is_empty() => {
+                let ids = std::iter::once(id.0).chain(info.audio_others.iter().copied());
+                let clips: Vec<_> = ids.map(|id| json!({ "clip": id })).collect();
+                json!({ "clips": clips, "reversed": !info.reversed })
+            }
+            _ => on_clip(at, turned),
+        };
+        actions.push(Action::new("clip.reverse", params));
     }
     y += TOGGLE + GAP;
     // The warp mode: a list of the six under the field.
@@ -1323,7 +1271,6 @@ fn audio_part(
         dim: false,
         semitones: false,
         // Typed over as the control bar's tempo is; no tempo to put it back to on a double-click.
-        typed_over: true,
         reset: None,
     };
     let id = Id::unique(("clip-panel-field", "Tempo", clip.0));
@@ -1459,7 +1406,6 @@ fn warp_part(
             align: Align2::RIGHT_CENTER,
             dim: false,
             semitones: false,
-            typed_over: false,
             reset: None,
         };
         let shown = move |v: f64| format!("{v:.0} {unit}");
@@ -1641,7 +1587,6 @@ fn gain_part(
         dim: false,
         semitones: false,
         // Typed over as the control bar's tempo is; a double-click puts it at 0 dB.
-        typed_over: true,
         reset: Some(0.0),
     };
     let text = Text { shown: &gain_text, parse: &plain_number, places: None };
@@ -1747,7 +1692,6 @@ fn pitch_part(
         align: Align2::CENTER_CENTER,
         dim: false,
         semitones,
-        typed_over: true,
         reset: Some(reset),
     };
     let text = Text { shown: &signed, parse: &plain_number, places: None };

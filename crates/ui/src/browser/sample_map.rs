@@ -1114,7 +1114,7 @@ fn draw_points(
             DensityPlan::Keep => {}
         }
         if let Some(density) = view.cache.density.as_ref() {
-            let drawn = Rect::from_min_size(density.area.min, density.texture.size_vec2() * crowd::BIN);
+            let drawn = Rect::from_min_size(density.area.min, density.texture.resolution_vec2() * crowd::BIN);
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             painter.image(density.texture.id(), moved(drawn, density.transform, transform), uv, Color32::WHITE);
         }

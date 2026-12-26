@@ -3,7 +3,7 @@ description: How Suhina uses an optional component it does not ship — the mani
 read_when: extension, add-on, optional component, extension manifest, extension.json, model weights, licence shown to the user, extensions.add, extensions.list, missing extension, inference runtime, surface script, Lua runner
 type: spec
 status: planned
-last_verified: 2026-11-29
+last_verified: 2026-12-26
 ---
 
 # Extensions
@@ -23,8 +23,8 @@ behaves.
   MIDI router (a running program's claimed ports and its send-backs), and the programs'
   commands, reads and subscriptions are built (`crates/session/src/extensions.rs`,
   `crates/session/src/extensions/`, the claim pass in `crates/session/src/midi.rs`); the
-  Settings › Extensions panel is not. First user: stem separation, and a controller script for
-  the Akai APC40 MkII.
+  Settings › Extensions panel is not. First users: stem separation, and controller scripts for
+  the Akai APC40 MkII and the Launchkey 61 MK4.
 
 ## Terms
 
@@ -91,10 +91,11 @@ Commands, the same from the UI, the CLI and MCP ([ADR 0002](../decisions/0002-co
 - `extensions.remove` refuses while a job of that extension runs, and names the job. A surface
   program is not a job: remove stops the program (the supervisor's bounded stop) and forgets the
   extension.
-- Extensions are kept in `<settings>/extensions/<id>/`, in the settings folder the library's index
-  and the sample map's cache also live under; `SUHINA_EXTENSIONS` names another folder instead, for
-  development, and wins over the folder whatever front end names one. A front end that keeps no
-  settings folder gives the store the system's settings folder's `extensions/`.
+- Extensions are kept in `<settings>/extensions/<id>/`, where `<settings>` is Suhina's data folder
+  (Settings › Projects and backups › Settings folder), which the library's index and the sample
+  map's cache also live under. The app, `suhina-cli` and its standalone MCP server read the same
+  one. `SUHINA_EXTENSIONS` names another folder instead, for development, and wins over the folder
+  whatever front end names one.
 
 ## What the user sees
 
@@ -154,8 +155,8 @@ Commands, the same from the UI, the CLI and MCP ([ADR 0002](../decisions/0002-co
   rather than through commands.
 - Commands of an extension's own outside the namespace its manifest declares.
 - Extensions that Suhina ships itself: what ships stays built from this tree and GPL-compatible.
-  A surface program's script is the first kind that rides this way: the Akai APC40 MkII's is
-  unpacked into the library's `Scripts/MIDI/` folder and installed into the extensions store at
-  start, so the port scan runs it for the device without the user adding anything
-  ([shipped scripts](shipped-scripts.md)). The runner a surface script names is a shipped
-  program, not an extension (see *Running one*).
+  A surface program's script is the first kind that rides this way: the Akai APC40 MkII's and
+  the Launchkey 61 MK4's are unpacked into the library's `Scripts/MIDI/` folder and installed
+  into the extensions store at start, so the port scan runs each for the device without the
+  user adding anything ([shipped scripts](shipped-scripts.md)). The runner a surface script
+  names is a shipped program, not an extension (see *Running one*).

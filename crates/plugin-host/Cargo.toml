@@ -22,7 +22,11 @@ vst2 = []
 device-exports = ["dep:suhina-device-api", "dep:suhina-device-registry", "clack-extensions/note-ports"]
 
 [dependencies]
+# Faust devices (ADR 0043): the compiler and interpreter, pinned to the revision the ADR
+# measured, out of process in this host and never in the engine.
+faust = { git = "https://github.com/grame-cncm/faust-rs", rev = "10e58b71237de279d195ed77ab36e51dece8c669" }  # LGPL-2.1-or-later
 suhina-ipc.workspace = true
+suhina-fs.workspace = true
 suhina-plugins.workspace = true
 interprocess = "2.4"  # 0BSD OR Apache-2.0
 clack-host = { version = "0.2", features = ["clack-plugin"] }  # MIT OR Apache-2.0
@@ -41,8 +45,11 @@ suhina-device-api = { workspace = true, optional = true }
 suhina-device-registry = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# A preset file handed to an editor as a drop on its window: OLE's drop target and the shell's
+# data object, whose interfaces windows-sys does not describe.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell"] }  # MIT OR Apache-2.0
 # The window a plug-in's editor is attached to.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }  # MIT OR Apache-2.0
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }  # MIT OR Apache-2.0
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The window a plug-in's editor is attached to (X11), and polling the descriptors plug-ins wait on.
@@ -53,7 +60,8 @@ libc = "0.2"  # MIT OR Apache-2.0
 winresource.workspace = true
 
 [dev-dependencies]
-# Plug-ins in the engine's track chains, run through a session (tests/engine.rs).
+# Notes and expression for the engine's track chains, run through a session (tests/engine.rs).
+suhina-device-api.workspace = true
 suhina-engine.workspace = true
 suhina-media.workspace = true
 suhina-model.workspace = true
@@ -65,8 +73,11 @@ serde_json.workspace = true
 x11rb = "0.14"  # MIT OR Apache-2.0
 
 [target.'cfg(windows)'.dev-dependencies]
+# A drop target of the tests' own (`implement` names this crate) and the memory a drag comes in.
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_Com_StructuredStorage"] }  # MIT OR Apache-2.0
+windows-core = "0.62"  # MIT OR Apache-2.0
 # Closing an editor's window from a test, as a user would.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }  # MIT OR Apache-2.0
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }  # MIT OR Apache-2.0
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The editors' windows (AppKit): one NSWindow per open editor, its content view the plug-in's

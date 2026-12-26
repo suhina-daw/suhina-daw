@@ -76,11 +76,14 @@ impl Project {
     /// take's clips: a split take has several) the clip starts in.
     pub fn comp_piece(&self, track: TrackId, clip: &Clip) -> Option<(usize, usize)> {
         let end = clip.start + clip.length;
-        let aligned = clip.offset - clip.start;
+        let rate = content_rate(self, clip);
+        let aligned = clip.offset - clip.start * rate;
         self.arrangement.takes.iter().enumerate().filter(|(_, take)| take.track == track).find_map(|(index, take)| {
             let matches = |t: &Clip| {
+                let piece_rate = content_rate(self, t);
                 t.content == clip.content
-                    && (t.offset - t.start - aligned).abs() < ALIGNED
+                    && (piece_rate - rate).abs() <= ALIGNED
+                    && (t.offset - t.start * piece_rate - aligned).abs() < ALIGNED
                     && t.start < end
                     && clip.start < t.start + t.length
             };
@@ -109,9 +112,21 @@ impl Project {
     }
 }
 
+/// Content beats a clip moves through per song beat: a transposed, unwarped audio clip reads its
+/// file faster or slower; every other content plays at the song's rate.
+fn content_rate(p: &Project, clip: &Clip) -> f64 {
+    let audio =
+        p.content(clip.content).is_some_and(|c| c.lanes.iter().any(|l| matches!(l.data, crate::LaneData::Audio(_))));
+    if !audio || clip.audio.warped {
+        return 1.0;
+    }
+    let rate = 2f64.powf(clip.audio.transpose / 12.0);
+    if rate.is_finite() && rate > 0.0 { rate } else { 1.0 }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::{ArrangementLane, Clip, ContentId, LaneId, Project, TakeLane, TrackId};
+    use crate::{ArrangementLane, Clip, ClipAudio, ContentId, LaneId, Project, TakeLane, TrackId};
 
     #[test]
     fn a_comped_part_is_found_by_its_content_and_alignment() {
@@ -135,5 +150,37 @@ mod tests {
         assert_eq!(p.comp_source(track, &other), None);
         assert_eq!(p.comp_used(1), [(2.0, 4.0)]);
         assert!(p.comp_used(0).is_empty());
+    }
+
+    #[test]
+    fn a_transposed_comp_is_found_by_its_rate_aware_alignment() {
+        let track = TrackId(1);
+        let audio = ClipAudio { warped: false, transpose: 12.0, ..Default::default() };
+        let mut p = Project::default();
+        p.contents.push(crate::ClipContent {
+            id: ContentId(5),
+            name: "Take".into(),
+            length: 16.0,
+            lanes: vec![crate::ContentLane {
+                target: None,
+                data: crate::LaneData::Audio(crate::AudioRegion::new("take.wav")),
+            }]
+            .into(),
+            extensions: Default::default(),
+            scale: None,
+            linked: false,
+        });
+        p.arrangement.takes = vec![TakeLane {
+            track,
+            name: "Take 1".into(),
+            clips: vec![Clip { audio: audio.clone(), ..Clip::new(ContentId(5), 0.0, 4.0) }],
+            color: None,
+        }];
+        // At +12 the take reads two content beats per song beat: beat 2 starts at content 4.
+        let part = Clip { offset: 4.0, audio, ..Clip::new(ContentId(5), 2.0, 2.0) };
+        p.arrangement.lanes =
+            vec![ArrangementLane { id: LaneId(1), name: String::new(), track: Some(track), clips: vec![part.clone()] }];
+        assert_eq!(p.comp_source(track, &part), Some(0));
+        assert_eq!(p.comp_used(0), [(2.0, 4.0)]);
     }
 }

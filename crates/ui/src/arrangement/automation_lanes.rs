@@ -678,7 +678,8 @@ impl Params {
                     | DeviceKind::Vst3 { .. }
                     | DeviceKind::Vst2 { .. }
                     | DeviceKind::Au { .. }
-                    | DeviceKind::Au3 { .. } => {
+                    | DeviceKind::Au3 { .. }
+                    | DeviceKind::Faust { .. } => {
                         params.extend(plugin_params(track, index, device, &plugins));
                     }
                     _ => {}

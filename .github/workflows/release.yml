@@ -6,8 +6,9 @@ name: Release
 # release under the tag `nightly` that each new one replaces, so people can try the current state,
 # and kept for NIGHTLY_KEEP_DAYS as its own pre-release `nightly-YYYYMMDD`, so a tester can go back
 # to an earlier night. The workflow has no schedule: the nightly is started from outside, by hand
-# or by a scheduled agent, and a second agent rewrites its notes and posts it to Discord. See
-# docs/releasing.md.
+# or by a scheduled agent, and a second agent rewrites its notes and posts it to Discord. A
+# nightly is published without macOS when that build did not succeed, and release-macos-retry.yml
+# starts the build again when GitHub had no machine for it. See docs/releasing.md.
 # The binaries are not signed yet (ROADMAP, M8): macOS Gatekeeper and Windows SmartScreen warn
 # about them.
 
@@ -51,7 +52,7 @@ jobs:
       name: ${{ steps.version.outputs.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
       - name: Read the version and check the tag
         id: version
         shell: bash
@@ -121,6 +122,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      NAME: ${{ needs.version.outputs.name }}
       PACKAGE: suhina-${{ needs.version.outputs.name }}-${{ matrix.name }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -128,7 +130,7 @@ jobs:
       - name: Install ALSA headers (cpal)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/rust
         with:
           targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -205,6 +207,10 @@ jobs:
                 cp "target/x86_64-unknown-linux-gnu/release/$bin" "dist/$PACKAGE/"
               done ;;
           esac
+          # The Faust libraries the host imports (docs/spec/faust-devices.md).
+          if [ "$RUNNER_OS" != "macOS" ]; then
+            cp -R third_party/faust-libraries "dist/$PACKAGE/faust"
+          fi
           cp LICENSE NOTICE README.md ATTRIBUTION.md "dist/$PACKAGE/"
           # Licences of the code ported from other projects: the FM synth (Apache-2.0) and the
           # time stretcher (MIT).
@@ -228,6 +234,12 @@ jobs:
             jq -e '.hosts | any(.name == "ASIO")' audio-devices.json
             # The 32-bit host loads its built-in VST2 test plug-in.
             "dist/$PACKAGE/$HOST-32.exe" --scan test:vst2 | grep -q '^SUHINA-SCAN {"plugins"'
+          fi
+          # The Faust libraries travel in the package (the app's Resources on macOS).
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            test -f "dist/$PACKAGE/Suhina.app/Contents/Resources/faust/stdfaust.lib"
+          else
+            test -f "dist/$PACKAGE/faust/stdfaust.lib"
           fi
           output=$("$exe" --version)
           echo "$output"
@@ -264,23 +276,115 @@ jobs:
             esac
           done
 
+      # The installers (docs/releasing.md › Installers, ADR 0042), made from the package folder
+      # and each installed and checked here: Windows' setup and macOS's disk image. Linux's come
+      # from the package in a job of their own (linux-installers).
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          # Inno Setup 7.1.1, pinned with GitHub's digest of the release's asset.
+          INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe
+          INNO_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest -Uri $env:INNO_URL -OutFile $setup
+          $hash = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
+          if ($hash -ne $env:INNO_SHA256) { throw "Inno Setup's checksum is $hash, not $env:INNO_SHA256" }
+          $dir = Join-Path $env:RUNNER_TEMP 'inno'
+          Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=`"$dir`""
+          if (-not (Test-Path (Join-Path $dir 'ISCC.exe'))) { throw "Inno Setup did not install" }
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Four numbers for the setup's own version information: 0.1.0.0 of 0.1.0-rc.1.
+          $numeric = ($env:VERSION -split '[-+]')[0] + '.0'
+          & (Join-Path $env:RUNNER_TEMP 'inno\ISCC.exe') /Q "/DAppVersion=$env:VERSION" "/DNumericVersion=$numeric" `
+            "/DPackageDir=$PWD\dist\$env:PACKAGE" "/DOutputDir=$PWD\dist" "/DOutputBaseName=$env:PACKAGE-setup" `
+            packaging\windows\suhina.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # A folder name with a space, as most install folders have. Start-Process joins the
+          # arguments with spaces and quotes none, so the quotes Inno Setup needs are written in.
+          $dir = Join-Path $env:RUNNER_TEMP 'Suhina installed'
+          Start-Process -Wait -FilePath "dist\$env:PACKAGE-setup.exe" `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"", '/TASKS=fileassoc'
+          foreach ($exe in 'suhina.exe', 'suhina-cli.exe', 'suhina-plugin-host.exe', 'suhina-plugin-host-32.exe', 'suhina-lua-runner.exe') {
+            if (-not (Test-Path (Join-Path $dir $exe))) { throw "$exe was not installed" }
+          }
+          if (-not (Test-Path (Join-Path $dir 'faust\stdfaust.lib'))) { throw "the Faust libraries were not installed" }
+          $version = & (Join-Path $dir 'suhina-cli.exe') --version
+          if ($version -ne "suhina-cli $env:VERSION") { throw "the installed CLI says '$version'" }
+          # The .suhina file type, for the current user: Suhina opens it, with Suhina's icon.
+          $type = (Get-Item 'HKCU:\Software\Classes\.suhina').GetValue('')
+          if ($type -ne 'Suhina.Project') { throw ".suhina is '$type', not Suhina.Project" }
+          $open = (Get-Item 'HKCU:\Software\Classes\Suhina.Project\shell\open\command').GetValue('')
+          if ($open -ne "`"$dir\suhina.exe`" `"%1`"") { throw "Suhina.Project opens with '$open'" }
+          # What the in-app updater leaves goes with the uninstall, and the folder with it.
+          Set-Content (Join-Path $dir 'suhina.exe.old') 'old'
+          New-Item -ItemType Directory (Join-Path $dir '.suhina-update') | Out-Null
+          Start-Process -Wait -FilePath (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if (Test-Path $dir) { Get-ChildItem -Force -Recurse $dir; throw "the uninstall left $dir" }
+          if (Test-Path 'HKCU:\Software\Classes\Suhina.Project') { throw "the uninstall left the file type" }
+          # For all users (the runner is an administrator): Program Files and the machine's file
+          # type. Then the setup again over it, as Suhina's updater runs it (crates/update/src/setup.rs)
+          # but without /RELAUNCH=1, which would leave a Suhina window open here.
+          $all = Join-Path $env:ProgramFiles 'Suhina installer check'
+          foreach ($round in 'install', 'update') {
+            $setup = Start-Process -Wait -PassThru -FilePath "dist\$env:PACKAGE-setup.exe" `
+              -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/DIR=`"$all`"", '/TASKS=fileassoc'
+            if ($setup.ExitCode) { throw "the $round for all users ended with $($setup.ExitCode)" }
+            $version = & (Join-Path $all 'suhina-cli.exe') --version
+            if ($version -ne "suhina-cli $env:VERSION") { throw "after the $round the CLI says '$version'" }
+          }
+          $open = (Get-Item 'HKLM:\Software\Classes\Suhina.Project\shell\open\command').GetValue('')
+          if ($open -ne "`"$all\suhina.exe`" `"%1`"") { throw "for all users Suhina.Project opens with '$open'" }
+          if (Test-Path 'HKCU:\Software\Classes\Suhina.Project') { throw "an install for all users wrote the user's file type" }
+          $entries = @(Get-ChildItem 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Where-Object { $_.GetValue('DisplayName') -eq 'Suhina' })
+          if ($entries.Count -ne 1) { throw "there are $($entries.Count) uninstall entries after the update, not 1" }
+          Start-Process -Wait -FilePath (Join-Path $all 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if (Test-Path $all) { Get-ChildItem -Force -Recurse $all; throw "the uninstall left $all" }
+          if (Test-Path 'HKLM:\Software\Classes\Suhina.Project') { throw "the uninstall left the machine's file type" }
+      - name: macOS disk image
+        if: runner.os == 'macOS'
+        run: |
+          image="dist/Suhina-$NAME-macos-universal.dmg"
+          scripts/macos_dmg.sh "dist/$PACKAGE" "$image"
+          mount=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$image"
+          test -L "$mount/Applications"
+          codesign --verify --strict "$mount/Suhina.app"
+          # The bundle declares the .suhina type and opens it.
+          plist="$mount/Suhina.app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UTExportedTypeDeclarations:0:UTTypeTagSpecification:public.filename-extension:0' "$plist")" = suhina
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes:0' "$plist")" = io.github.suhina-daw.suhina.project
+          test "$("$mount/Suhina.app/Contents/MacOS/suhina-cli" --version)" = "$BIN $VERSION"
+          hdiutil detach "$mount"
+
       - name: Archive
         shell: bash
         run: |
           cd dist
           if [ "$RUNNER_OS" = "Windows" ]; then
             7z a -tzip "$PACKAGE.zip" "$PACKAGE" > /dev/null
-            archive="$PACKAGE.zip"
           else
             tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
-            archive="$PACKAGE.tar.gz"
           fi
-          if command -v sha256sum > /dev/null; then
-            sha256sum "$archive" > "$archive.sha256"
-          else
-            shasum -a 256 "$archive" > "$archive.sha256"
-          fi
-          cat "$archive.sha256"
+          # A checksum beside the package and beside each installer.
+          for file in *.zip *.tar.gz *.exe *.dmg; do
+            [ -f "$file" ] || continue
+            if command -v sha256sum > /dev/null; then
+              sha256sum "$file" > "$file.sha256"
+            else
+              shasum -a 256 "$file" > "$file.sha256"
+            fi
+            cat "$file.sha256"
+          done
 
       # The packages reach the publishing job through this artifact, and the release keeps them
       # after that; a run by hand has a week to download them, as a test build does.
@@ -290,13 +394,108 @@ jobs:
           path: |
             dist/*.zip
             dist/*.tar.gz
+            dist/*.exe
+            dist/*.dmg
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  # Linux's installers, from the Linux package (scripts/linux_packages.sh): the deb, the AppImage
+  # and the Flatpak, each installed and checked. On a newer Ubuntu than the build, for a Flatpak
+  # that runs the runtime the manifest names; the deb's check there covers the renamed ALSA
+  # library (libasound2t64) as well.
+  linux-installers:
+    name: build (linux installers)
+    needs: [version, build]
+    # Also when another system's build did not succeed: a nightly goes out without macOS. Without
+    # the Linux package the download below fails.
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      NAME: ${{ needs.version.outputs.name }}
+      PACKAGE: suhina-${{ needs.version.outputs.name }}-linux-x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: suhina-${{ needs.version.outputs.name }}-linux-x86_64
+          path: package
+      - name: Install the packaging tools
+        env:
+          # Pinned with GitHub's digests of the releases' assets.
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder dbus desktop-file-utils appstream
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          runtime=$(sed -n "s/^runtime-version: '\(.*\)'$/\1/p" packaging/flatpak/io.github.suhina_daw.Suhina.yml)
+          flatpak install --user -y --noninteractive flathub "org.freedesktop.Platform//$runtime" "org.freedesktop.Sdk//$runtime"
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" "$APPIMAGETOOL_URL"
+          curl -fsSL -o "$RUNNER_TEMP/runtime-x86_64" "$RUNTIME_URL"
+          printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$RUNNER_TEMP/appimagetool" "$RUNTIME_SHA256" "$RUNNER_TEMP/runtime-x86_64" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          {
+            echo "APPIMAGETOOL=$RUNNER_TEMP/appimagetool"
+            echo "APPIMAGE_RUNTIME=$RUNNER_TEMP/runtime-x86_64"
+          } >> "$GITHUB_ENV"
+      - name: Build the installers
+        run: |
+          tar -xzf "package/$PACKAGE.tar.gz" -C package
+          scripts/linux_packages.sh "package/$PACKAGE" "$VERSION" "$NAME" dist
+      - name: Check the deb
+        run: |
+          sudo apt-get install -y "./dist/suhina_${NAME}_amd64.deb"
+          test "$(suhina-cli --version)" = "suhina-cli $VERSION"
+          # The plug-in host is found beside the CLI, past the link in /usr/bin.
+          suhina-cli plugin run test:vst3 - deb.wav --seconds 0.1 --tail 0
+          test -s deb.wav
+          test "$(cat /usr/lib/suhina/package-manager)" = deb
+          test -f /usr/lib/suhina/faust/stdfaust.lib
+          grep -q 'application/x-suhina-project' /usr/share/mime/globs2
+          test -f /usr/share/icons/hicolor/256x256/apps/io.github.suhina_daw.Suhina.png
+          desktop-file-validate /usr/share/applications/io.github.suhina_daw.Suhina.desktop
+          appstreamcli validate --no-net /usr/share/metainfo/io.github.suhina_daw.Suhina.metainfo.xml
+          sudo apt-get remove -y suhina
+          test ! -e /usr/lib/suhina
+      - name: Check the AppImage
+        run: |
+          image="$PWD/dist/Suhina-$NAME-x86_64.AppImage"
+          test -x "$image"
+          cd "$RUNNER_TEMP"
+          "$image" --appimage-extract > /dev/null
+          test "$(ARGV0=suhina-cli squashfs-root/AppRun --version)" = "suhina-cli $VERSION"
+          test ! -e squashfs-root/usr/lib/suhina/package-manager
+          test -f squashfs-root/io.github.suhina_daw.Suhina.desktop
+      - name: Check the Flatpak
+        run: |
+          flatpak install --user -y --noninteractive "dist/Suhina-$NAME-x86_64.flatpak"
+          test "$(dbus-run-session -- flatpak run --command=suhina-cli io.github.suhina_daw.Suhina --version)" = "suhina-cli $VERSION"
+          flatpak uninstall --user -y --noninteractive io.github.suhina_daw.Suhina
+      - name: Checksums
+        run: |
+          cd dist
+          for file in *.deb *.AppImage *.flatpak; do
+            sha256sum "$file" > "$file.sha256"
+            cat "$file.sha256"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suhina-${{ needs.version.outputs.name }}-linux-x86_64-installers
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.flatpak
             dist/*.sha256
           if-no-files-found: error
           retention-days: 7
 
   release:
     name: draft release
-    needs: [version, build]
+    needs: [version, build, linux-installers]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -316,14 +515,15 @@ jobs:
       - name: Check that every platform's package is here
         env:
           NAME: ${{ needs.version.outputs.name }}
-        run: scripts/release_packages_check.sh dist "$NAME"
+        run: scripts/release_packages_check.sh dist "$NAME" > "$RUNNER_TEMP/release-files"
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
-          ls -l dist
+          mapfile -t assets < "$RUNNER_TEMP/release-files"
+          (( ${#assets[@]} == 16 )) || exit 1
           # The release the notes count from: for a candidate the tag before it, for a release the
           # previous release (its candidates' changes belong to it). None for the first.
           previous=$(git tag --merged "$GITHUB_SHA^" --list 'v*' --sort=-v:refname \
@@ -342,7 +542,7 @@ jobs:
           flags=()
           # A pre-release never becomes the "latest" release on the repository page.
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease --latest=false); fi
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
             "${flags[@]}" \
@@ -350,17 +550,29 @@ jobs:
             --notes "$notes"
 
   # Replaces the previous nightly: its release and its tag go, and the new one is published at once
-  # (no draft), on the commit it was built from.
+  # (no draft), on the commit it was built from. It needs Linux and Windows. Without macOS it is
+  # published with a paragraph saying why, and when the macOS build is started again and succeeds,
+  # this job adds the package to the nightly already published (docs/releasing.md › A nightly
+  # without macOS).
   nightly:
     name: nightly
-    needs: [version, build]
-    if: needs.version.outputs.nightly == 'true'
+    needs: [version, build, linux-installers]
+    if: ${{ !cancelled() && needs.version.outputs.nightly == 'true' && needs.linux-installers.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # The run's jobs, for what became of the macOS build.
+      actions: read
+    outputs:
+      macos: ${{ steps.macos.outputs.state }}
+    # Shared with nightly-notes.yml's job, which writes the same releases' notes: one of the two
+    # runs at a time, so neither writes over what the other just wrote. `queue: max` lets every
+    # waiting job keep its place; without it a newer waiting job cancels an older one, and a notes
+    # run could cancel a waiting nightly.
     concurrency:
       group: nightly
       cancel-in-progress: false
+      queue: max
     steps:
       # The whole history, for the list of changes (scripts/release_notes.py).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -371,12 +583,26 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: See what became of the macOS build
+        id: macos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          state=$(python3 scripts/nightly_macos.py state)
+          echo "macOS: $state"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          # An earlier attempt's package may still be among the artifacts.
+          if [ "$state" != built ]; then rm -f dist/*-macos-universal.*; fi
       # Before the previous nightly is deleted: a build re-run after the others' artifacts expired
       # (7 days) would bring only its own package.
-      - name: Check that every platform's package is here
+      - name: Check that the packages are here
         env:
           NAME: ${{ needs.version.outputs.name }}
-        run: scripts/release_packages_check.sh dist "$NAME"
+          MACOS: ${{ steps.macos.outputs.state }}
+        run: |
+          if [ "$MACOS" = built ]; then without=(); else without=(--without-macos); fi
+          scripts/release_packages_check.sh dist "$NAME" "${without[@]}" > "$RUNNER_TEMP/release-files"
       # The commit of the nightly being replaced; the changes are counted from it.
       - name: Note the previous nightly
         id: previous
@@ -391,14 +617,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           PREVIOUS: ${{ steps.previous.outputs.sha }}
+          MACOS: ${{ steps.macos.outputs.state }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          ls -l dist
+          mapfile -t assets < "$RUNNER_TEMP/release-files"
+          # Eight packages and installers with their checksums, or six without macOS.
+          if [ "$MACOS" = built ]; then verified=16; else verified=12; fi
+          (( ${#assets[@]} == verified )) || exit 1
+          # Why macOS is missing, as a paragraph of its own; empty when it is not.
+          macos_note=$(python3 scripts/nightly_macos.py note "$MACOS")
+          if [ -n "$macos_note" ]; then macos_note+=$'\n\n'; fi
           changes=$(python3 scripts/release_notes.py --repo "$GITHUB_REPOSITORY" \
             --base "$PREVIOUS" --head "$GITHUB_SHA" --style nightly)
           notes=$(cat <<EOF
           **A development build, not a release.** Built from \`$GITHUB_REF_NAME\` at $GITHUB_SHA: whatever works there today, unfinished parts and bugs included. Projects saved with it may not open in later builds.
 
-          The desktop app is \`$APP\`; \`$BIN\` is the command-line tool, and \`$HOST\` is the process plug-ins run in, kept in the same folder. The binaries are not signed: macOS and Windows warn before running them. On Linux they need the ALSA library (\`libasound2\`).
+          ${macos_note}The desktop app is \`$APP\`; \`$BIN\` is the command-line tool, and \`$HOST\` is the process plug-ins run in, kept in the same folder. The binaries are not signed: macOS and Windows warn before running them. On Linux they need the ALSA library (\`libasound2\`).
 
           Talk about it on Discord: https://discord.com/invite/e5JAZYMU. Bugs and ideas: https://github.com/$GITHUB_REPOSITORY/issues (say which nightly: \`$VERSION\`).
 
@@ -423,6 +657,17 @@ jobs:
           }
           tags=$(grep -E "^nightly-$day(-[0-9]+)? " <<<"$tags" || true)
           replaced=$(grep " $GITHUB_SHA\$" <<<"$tags" | head -n 1 | cut -d' ' -f1 || true)
+          # This build is out already, without macOS, and the macOS build was started again: its
+          # package is added, or the reason it is missing brought up to date. The rest stays.
+          # Asked in an assignment, so a question GitHub did not answer fails the job here, with
+          # everything as it was.
+          if [ -n "$replaced" ]; then
+            lacks=$(python3 scripts/nightly_macos.py lacks "$replaced")
+            if [ "$lacks" = yes ]; then
+              python3 scripts/nightly_macos.py settle "$replaced" dist "$MACOS"
+              exit 0
+            fi
+          fi
           dated=$replaced
           if [ -z "$dated" ]; then
             names=$(cut -d' ' -f1 <<<"$tags")
@@ -441,7 +686,7 @@ jobs:
           if [ "$releases" = "0" ]; then flags=(--latest); else flags=(--prerelease --latest=false); fi
           echo "Releases of Suhina's own: $releases; nightly published with ${flags[*]}"
           gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
-          gh release create nightly dist/* \
+          gh release create nightly "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             "${flags[@]}" \
@@ -455,7 +700,7 @@ jobs:
           else
             echo "Publishing $dated"
           fi
-          gh release create "$dated" dist/* \
+          gh release create "$dated" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
@@ -483,21 +728,22 @@ jobs:
               done
 
   # Once `next` is the default branch, the pull requests merge there and main follows the nightly:
-  # when every system's nightly is published, main moves to the commit it was built from, so main
-  # holds only code that built and packaged on Linux, Windows and macOS (docs/releasing.md › The
-  # next branch). A fast-forward only: if main is not an ancestor of that commit, GitHub refuses
-  # and main stays where it was. A build or publish that failed never gets here, and main waits
-  # for the next night. The docs bot's app pushes it, since main's ruleset lets only it bypass.
+  # when the nightly is published, main moves to the commit it was built from, so main holds only
+  # code that built and packaged on Linux and Windows, and on macOS unless GitHub had no machine
+  # for it (docs/releasing.md › The next branch). A fast-forward only: if main is not an ancestor
+  # of that commit, GitHub refuses and main stays where it was. A build that broke, macOS included,
+  # or a publish that failed never gets here, and main waits for the next night. The docs bot's
+  # app pushes it, since main's ruleset lets only it bypass.
   promote:
     name: main to the nightly
     needs: [version, nightly]
-    if: needs.version.outputs.nightly == 'true' && github.ref != 'refs/heads/main'
+    if: ${{ !cancelled() && needs.nightly.result == 'success' && needs.nightly.outputs.macos != 'failed' && github.ref != 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: docs-bot
     steps:
       - name: Token of the docs bot app
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.DOCS_BOT_CLIENT_ID }}
           private-key: ${{ secrets.DOCS_BOT_PRIVATE_KEY }}
@@ -510,6 +756,14 @@ jobs:
           before=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [ "$before" = "$GITHUB_SHA" ]; then
             echo "main is already at ${GITHUB_SHA::7}."
+            exit 0
+          fi
+          # A macOS build started again days later finds main past its commit (docs/releasing.md ›
+          # A nightly without macOS): there is nothing to move. An unanswered question leaves the
+          # move below to GitHub, which refuses anything but a fast-forward.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$before" --jq .status || true)
+          if [ "$status" = ahead ]; then
+            echo "main is already past ${GITHUB_SHA::7}."
             exit 0
           fi
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" \

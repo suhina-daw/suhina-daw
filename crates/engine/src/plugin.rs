@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use suhina_device_api::NoteEvent;
+use suhina_device_api::{NoteEvent, NoteInstanceEvent, NoteInstanceId};
 use suhina_model::{ChannelId, DeviceId, DeviceKind, Project, TrackId, walk_devices};
 
 use crate::plugin_params::{ParamEvent, SlotParams};
@@ -548,10 +548,15 @@ impl LateFollowers {
 }
 
 /// What the engine needs to know about a plug-in device to place it in a chain: whether it
-/// plays notes and the delay it adds, in frames (0 until it has loaded and said so).
+/// plays notes, whether it takes identified notes (ADR 0039) and the delay it adds, in frames
+/// (0 until it has loaded and said so).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PluginSlotInfo {
     pub instrument: bool,
+    /// It takes `NoteEvent::Instance` as it comes, with the occurrence id and its expression,
+    /// instead of ordinary-note compatibility. A format adapter that has not been taught to
+    /// preserve occurrences leaves this false (#927).
+    pub note_instances: bool,
     pub latency: u32,
 }
 
@@ -585,6 +590,7 @@ pub fn plugin_key(channel: ChannelId, kind: &DeviceKind, device: DeviceId, nth: 
         DeviceKind::Vst2 { id } => (3, id.to_string()),
         DeviceKind::Au { id } => (4, id.clone()),
         DeviceKind::Au3 { id } => (5, id.clone()),
+        DeviceKind::Faust { path } => (6, path.clone()),
         DeviceKind::Builtin(_) | DeviceKind::Sd | DeviceKind::Foreign { .. } | DeviceKind::Group(_) => return None,
     };
     // FNV-1a: stable across runs and builds, unlike the standard library's hasher.
@@ -651,6 +657,9 @@ pub struct Plugins {
     /// its plug-in listed them: their lanes hold each value until the next point, as they are
     /// drawn (#1205). A knob listed with steps moves along the line (#1482).
     pub(crate) steps: PluginSteps,
+    /// The imported lanes of each plug-in device that wait for their plug-in
+    /// ([`PluginHeld`]): the graphs leave them out, and the device's set values play.
+    pub(crate) held: PluginHeld,
     pub(crate) processors: HashMap<u64, Box<dyn PluginProcessor>>,
     /// Processors retained from a closed renderer can still hold its sounding notes.
     pub(crate) carried: bool,
@@ -693,6 +702,12 @@ impl Plugins {
         self.steps.insert(key, ids);
     }
 
+    /// The imported lanes of the plug-in device `key` that its plug-in is not to play
+    /// ([`PluginHeld`]).
+    pub fn set_held(&mut self, key: u64, lanes: std::sync::Arc<[HeldLane]>) {
+        self.held.insert(key, lanes);
+    }
+
     /// The plug-in device `key`, running in `processor`.
     pub fn insert(&mut self, key: u64, info: PluginSlotInfo, processor: Box<dyn PluginProcessor>) {
         self.info.insert(key, info);
@@ -702,17 +717,64 @@ impl Plugins {
     pub fn info(&self) -> &HashMap<u64, PluginSlotInfo> {
         &self.info
     }
+
+    /// The imported lanes each plug-in device's graphs leave out ([`PluginHeld`]), as they stand
+    /// in the renderer they came from; a controller's newest go over them with
+    /// [`crate::Controller::carry_over`].
+    pub fn held(&self) -> &PluginHeld {
+        &self.held
+    }
 }
 
 /// The parameters of each plug-in device whose lanes hold each value until the next point (a
 /// switch, a list of choices), by the device's key and the parameters' ids ([`Plugins::steps`]).
 pub type PluginSteps = HashMap<u64, std::sync::Arc<[u32]>>;
 
+/// The most events a block hands a plug-in: a chain's span holds as many, and so does a group
+/// branch's.
+const SLOT_EVENTS: usize = 512;
+
+/// An imported lane that waits for its plug-in: the parameter's id and the
+/// [`suhina_model::AutomationLane::fingerprint`] of the lane as it was imported, `None` for any
+/// lane of that parameter. A lane of that id with other points (drawn or edited since) plays.
+pub type HeldLane = (u32, Option<u64>);
+
+/// Holds back every lane of a device, for one with more imported lanes than are checked one by
+/// one. Its id is no parameter's: VST3 (`kNoParamId`) and CLAP (`CLAP_INVALID_ID`) reserve it.
+pub const EVERY_LANE: HeldLane = (u32::MAX, None);
+
+/// The imported lanes of each plug-in device that are not played, by the device's key: those of
+/// parameters that the plug-in standing in for the one the file named has not listed as the
+/// same (`docs/spec/als-format.md` › Plug-in parameters). Its set values and other lanes of the
+/// same parameter still play.
+pub type PluginHeld = HashMap<u64, std::sync::Arc<[HeldLane]>>;
+
+/// Looks up which of a device's lanes are held back ([`HeldLane`]).
+pub struct HeldBack(std::collections::HashSet<HeldLane>);
+
+impl HeldBack {
+    pub fn new(held: &[HeldLane]) -> Self {
+        Self(held.iter().copied().collect())
+    }
+
+    /// Whether `lane` is one of them: the lane as it was imported, not one drawn or edited since.
+    pub fn contains(&self, lane: &suhina_model::AutomationLane) -> bool {
+        !self.0.is_empty()
+            && crate::param_id(&lane.param).is_some_and(|id| {
+                self.0.contains(&EVERY_LANE)
+                    || self.0.contains(&(id, None))
+                    || self.0.contains(&(id, Some(lane.fingerprint())))
+            })
+    }
+}
+
 /// A plug-in device's place in a chain.
 pub(crate) struct PluginSlot {
     pub(crate) key: u64,
     pub(crate) processor: Option<Box<dyn PluginProcessor>>,
     pub(crate) instrument: bool,
+    /// It takes identified notes and their expression (ADR 0039).
+    pub(crate) note_instances: bool,
     pub(crate) latency: u32,
     pub(crate) enabled: bool,
     /// Round trips it did not answer in time or refused; tests read it.
@@ -737,15 +799,262 @@ pub(crate) struct PluginSlot {
     /// song position it is told is moved back by this and the chain's input delay, so a plug-in
     /// that follows the song (a tempo-synced shape, an arpeggio) lines up with what it hears.
     pub(crate) song_delay: u32,
+    /// It was switched off, or kept in a switched-off group, and is on again: it heard none of
+    /// the note offs meanwhile, so the next blocks it runs start by releasing what it may still
+    /// hold ([`Sounding`]), and a note that ended while it was off does not sound on.
+    pub(crate) release: bool,
+    /// The keys and pedals it may hold from the events it has been handed since any release
+    /// began; notes that start in the first blocks back stay tracked here, not in the release.
+    pub(crate) sounding: Sounding,
+    /// What it held when it was switched off, released a batch of [`RELEASE_EVENTS`] per block
+    /// until this is empty. Never allocates once the slot is made.
+    pub(crate) pending_release: Sounding,
+    /// That block's events, the releases first; made with the slot, with room for
+    /// [`RELEASE_EVENTS`] and [`SLOT_EVENTS`] after them, so the audio thread only fills it.
+    pub(crate) released: Vec<(usize, NoteEvent)>,
+}
+
+/// The most events the releases at the start of a slot's first block back take: a note-off and
+/// its channel for each held key or identified occurrence, and the pedal of each channel.
+const RELEASE_EVENTS: usize = 512;
+
+/// The most identified notes one slot tracks: the most a host's note ids or a chain's live
+/// instances hold at once.
+const SOUNDING_INSTANCES: usize = 256;
+
+/// One identified note the plug-in was handed and has not ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeldInstance {
+    id: NoteInstanceId,
+    key: u8,
+    channel: u8,
+}
+
+/// The keys and identified notes a plug-in was handed a note-on for and no note-off since, and
+/// the sustain pedals it was last handed down, per MIDI channel: what it may still hold. It errs
+/// on the side of a note held, since a note-off too many does no harm. `hear` and the release
+/// never allocate.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Sounding {
+    /// Bit `k` of channel `c`: key `k` on channel `c`.
+    keys: [u128; 16],
+    /// Bit `c`: the pedal of channel `c` is down.
+    pedals: u16,
+    /// Identified occurrences still held, by id. Room for [`SOUNDING_INSTANCES`] is reserved
+    /// when the slot is made.
+    instances: Vec<HeldInstance>,
+}
+
+impl Default for Sounding {
+    fn default() -> Self {
+        Self { keys: [0; 16], pedals: 0, instances: Vec::with_capacity(SOUNDING_INSTANCES) }
+    }
+}
+
+impl Sounding {
+    /// Follows the events of a block handed to the plug-in. When it may not have got them
+    /// (`delivered` false), only keys and pedals going down count, so nothing it may hold is
+    /// forgotten. A [`NoteEvent::Channel`] sets the channel of the one next event at its frame,
+    /// as the plug-in host reads it.
+    pub(crate) fn hear(&mut self, events: &[(usize, NoteEvent)], delivered: bool) {
+        let mut channel: Option<(usize, u8)> = None;
+        for &(frame, event) in events {
+            if let NoteEvent::Channel(c) = event {
+                channel = Some((frame, c.min(15)));
+                continue;
+            }
+            let c = channel.take().filter(|&(at, _)| at == frame).map_or(0, |(_, c)| c);
+            let index = usize::from(c);
+            let bit = |key: u8| 1u128.checked_shl(u32::from(key)).unwrap_or(0);
+            match event {
+                NoteEvent::On { key, velocity } if velocity > 0.0 => {
+                    if let Some(keys) = self.keys.get_mut(index) {
+                        *keys |= bit(key);
+                    }
+                }
+                NoteEvent::On { key, .. } | NoteEvent::Off { key, .. } if delivered => {
+                    if let Some(keys) = self.keys.get_mut(index) {
+                        *keys &= !bit(key);
+                    }
+                }
+                NoteEvent::Instance { id, event: NoteInstanceEvent::On { key, .. } } if key < 128 => {
+                    self.hold_instance(id, key, c);
+                }
+                NoteEvent::Instance { id, event: NoteInstanceEvent::Off { .. } | NoteInstanceEvent::Choke { .. } }
+                    if delivered =>
+                {
+                    self.drop_instance(id);
+                }
+                NoteEvent::Controller { number: SUSTAIN_PEDAL, value } if value >= 0.5 => self.pedals |= 1 << c,
+                NoteEvent::Controller { number: SUSTAIN_PEDAL, .. } if delivered => self.pedals &= !(1 << c),
+                NoteEvent::AllNotesOff if delivered => {
+                    if let Some(keys) = self.keys.get_mut(index) {
+                        *keys = 0;
+                    }
+                    self.pedals &= !(1 << c);
+                    // A host frees every identified note's id with an all-notes-off.
+                    self.instances.clear();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Remembers identified occurrence `id` at `key` on `channel`; one already remembered is
+    /// just updated. With no room left, falls back to a key release.
+    fn hold_instance(&mut self, id: NoteInstanceId, key: u8, channel: u8) {
+        if let Some(held) = self.instances.iter_mut().find(|held| held.id == id) {
+            held.key = key;
+            held.channel = channel;
+            return;
+        }
+        if self.instances.len() < self.instances.capacity() {
+            self.instances.push(HeldInstance { id, key, channel });
+        } else if let Some(keys) = self.keys.get_mut(usize::from(channel)) {
+            *keys |= 1u128.checked_shl(u32::from(key)).unwrap_or(0);
+        }
+    }
+
+    /// Forgets identified occurrence `id`, which ended or was choked.
+    fn drop_instance(&mut self, id: NoteInstanceId) {
+        if let Some(index) = self.instances.iter().position(|held| held.id == id) {
+            self.instances.remove(index);
+        }
+    }
+
+    /// Moves everything `other` holds into this one without allocating: keys and pedals are
+    /// united, and identified occurrences are added when not already here.
+    fn absorb(&mut self, other: &mut Sounding) {
+        for (keys, other_keys) in self.keys.iter_mut().zip(&mut other.keys) {
+            *keys |= *other_keys;
+            *other_keys = 0;
+        }
+        self.pedals |= other.pedals;
+        other.pedals = 0;
+        for held in other.instances.drain(..) {
+            if self.instances.iter().any(|own| own.id == held.id) {
+                continue;
+            }
+            if self.instances.len() < self.instances.capacity() {
+                self.instances.push(held);
+            } else if let Some(keys) = self.keys.get_mut(usize::from(held.channel)) {
+                *keys |= 1u128.checked_shl(u32::from(held.key)).unwrap_or(0);
+            }
+        }
+    }
+
+    /// Forgets held state that `events`, delivered after a release prefix, supersede: a key a
+    /// note on or off addresses, a pedal a sustain controller addresses, identified occurrences
+    /// an on, off or choke addresses, and all keys or occurrences an all-notes-off addresses.
+    /// Never adds held state and never allocates.
+    pub(crate) fn retire(&mut self, events: &[(usize, NoteEvent)]) {
+        let mut channel: Option<(usize, u8)> = None;
+        for &(frame, event) in events {
+            if let NoteEvent::Channel(c) = event {
+                channel = Some((frame, c.min(15)));
+                continue;
+            }
+            let c = channel.take().filter(|&(at, _)| at == frame).map_or(0, |(_, c)| c);
+            let index = usize::from(c);
+            let bit = |key: u8| 1u128.checked_shl(u32::from(key)).unwrap_or(0);
+            match event {
+                NoteEvent::On { key, .. } | NoteEvent::Off { key, .. } => {
+                    if let Some(keys) = self.keys.get_mut(index) {
+                        *keys &= !bit(key);
+                    }
+                }
+                NoteEvent::Instance {
+                    id,
+                    event:
+                        NoteInstanceEvent::On { .. } | NoteInstanceEvent::Off { .. } | NoteInstanceEvent::Choke { .. },
+                } => self.drop_instance(id),
+                NoteEvent::Controller { number: SUSTAIN_PEDAL, .. } => self.pedals &= !(1 << c),
+                NoteEvent::AllNotesOff => {
+                    if let Some(keys) = self.keys.get_mut(index) {
+                        *keys = 0;
+                    }
+                    self.pedals &= !(1 << c);
+                    self.instances.clear();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether this holds no key, pedal or identified occurrence.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pedals == 0 && self.instances.is_empty() && self.keys.iter().all(|&keys| keys == 0)
+    }
+}
+
+/// The MIDI controller of the sustain pedal.
+const SUSTAIN_PEDAL: u8 = 64;
+
+/// `events`, after a batch of the release of what `pending` says the plug-in still holds when
+/// `release` (copied into `released`, which has the room): the pedal up, a note-off for each
+/// key, and an identified note-off for each occurrence, on its own channel, at frame 0, at most
+/// [`RELEASE_EVENTS`] entries. Also returns how many events at the front are releases. No
+/// all-notes-off: many plug-ins ignore it, and many apply it to the whole block, which would
+/// silence the notes that start in this one. Never allocates.
+pub(crate) fn released<'a>(
+    released: &'a mut Vec<(usize, NoteEvent)>,
+    release: bool,
+    pending: &Sounding,
+    events: &'a [(usize, NoteEvent)],
+) -> (&'a [(usize, NoteEvent)], usize) {
+    if !release {
+        return (events, 0);
+    }
+    released.clear();
+    let mut push = |c: u8, event: NoteEvent| {
+        if released.len() + 2 > RELEASE_EVENTS {
+            return;
+        }
+        if c != 0 {
+            released.push((0, NoteEvent::Channel(c)));
+        }
+        released.push((0, event));
+    };
+    for (c, keys) in (0..16u8).zip(pending.keys) {
+        if pending.pedals & (1 << c) != 0 {
+            push(c, NoteEvent::Controller { number: SUSTAIN_PEDAL, value: 0.0 });
+        }
+        for key in (0..128u8).filter(|&key| keys & (1u128 << key) != 0) {
+            push(c, NoteEvent::Off { key, velocity: 0.5 });
+        }
+    }
+    for &HeldInstance { id, key, channel } in &pending.instances {
+        push(channel, NoteEvent::Instance { id, event: NoteInstanceEvent::Off { key, velocity: 0.5 } });
+    }
+    let prefix = released.len();
+    let room = released.capacity().saturating_sub(released.len());
+    released.extend_from_slice(events.get(..room).unwrap_or(events));
+    (released, prefix)
 }
 
 impl PluginSlot {
+    /// Starts, or extends, a release: everything `sounding` holds becomes pending release events
+    /// and `sounding` starts empty for the notes that begin from now on. Never allocates.
+    pub(crate) fn begin_release(&mut self) {
+        self.pending_release.absorb(&mut self.sounding);
+        self.release = true;
+    }
+
+    /// An empty [`PluginSlot::released`], with its room. Allocates.
+    pub(crate) fn released_events() -> Vec<(usize, NoteEvent)> {
+        Vec::with_capacity(RELEASE_EVENTS + SLOT_EVENTS)
+    }
+
     /// Takes the settings of `fresh`, the slot built for the same plug-in after an edit, and its
     /// processor when one reached it (a restart), which then gets the set values again. Never
     /// allocates.
     pub(crate) fn adopt(&mut self, fresh: &mut PluginSlot) {
+        if !self.enabled && fresh.enabled {
+            self.begin_release();
+        }
         self.enabled = fresh.enabled;
         self.instrument = fresh.instrument;
+        self.note_instances = fresh.note_instances;
         self.latency = fresh.latency;
         // The devices before it may report another latency now (a plug-in tells its own once it
         // has loaded): it hears the song as late as the new graph says.
@@ -783,10 +1092,21 @@ impl PluginSlot {
         }
         let timeout = deadline.map_or(OFFLINE_TIMEOUT, |d| d.saturating_duration_since(crate::clock::now()));
         let started = crate::clock::now();
+        let (events, prefix) = released(&mut self.released, self.release, &self.pending_release, events);
         let answered = match self.processor.as_mut() {
             Some(processor) => processor.process(span, events, timeout),
             None => false,
         };
+        if self.release {
+            if answered {
+                self.pending_release.hear(&events[..prefix], true);
+                self.pending_release.retire(&events[prefix..]);
+                self.release = !self.pending_release.is_empty();
+            }
+            self.sounding.hear(&events[prefix..], answered);
+        } else {
+            self.sounding.hear(events, answered);
+        }
         if deadline.is_some() && answered {
             self.longest_us = self.longest_us.max(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
         }
@@ -813,7 +1133,19 @@ impl PluginSlot {
         }
         let Some(processor) = self.processor.as_mut() else { return Sent::Unsupported };
         let patience = if deadline.is_some() { Duration::ZERO } else { OFFLINE_TIMEOUT };
+        let (events, prefix) = released(&mut self.released, self.release, &self.pending_release, events);
         let sent = processor.send(span, events, patience);
+        let delivered = sent == Sent::Out;
+        if self.release {
+            if delivered {
+                self.pending_release.hear(&events[..prefix], true);
+                self.pending_release.retire(&events[prefix..]);
+                self.release = !self.pending_release.is_empty();
+            }
+            self.sounding.hear(&events[prefix..], delivered);
+        } else {
+            self.sounding.hear(events, delivered);
+        }
         if deadline.is_some() {
             self.sent_at = match sent {
                 Sent::Out => Some(crate::clock::now()),
@@ -893,7 +1225,9 @@ impl PluginSlot {
 
     /// Where the plug-in runs, when it is enabled and can take part in a joint round trip now.
     pub(crate) fn joint(&self) -> Option<Joint> {
-        if !self.enabled || self.keyed {
+        // A block that starts with releases is this plug-in's alone: a joint block carries the
+        // same events to every plug-in in it.
+        if !self.enabled || self.keyed || self.release {
             return None;
         }
         self.processor.as_ref()?.joint()
@@ -915,6 +1249,9 @@ impl PluginSlot {
         let Some(processor) = self.processor.as_mut() else { return Sent::Unsupported };
         let patience = if deadline.is_some() { Duration::ZERO } else { OFFLINE_TIMEOUT };
         let sent = processor.send_joint(span, events, followers, patience);
+        if sent != Sent::Unsupported {
+            self.sounding.hear(events, sent == Sent::Out);
+        }
         // The lead slot's round trip is recorded as a plain one's is: the wait that follows is
         // timed (`finish`), and a refused one counts as busy.
         if deadline.is_some() {
@@ -940,6 +1277,7 @@ impl PluginSlot {
     /// it too, so the sound passes it, or it is silent for an instrument, as when every plug-in
     /// of the joint block misses on its own.
     pub(crate) fn followed(&mut self, span: &mut [f32], events: &[(usize, NoteEvent)], how: Followed) {
+        self.sounding.hear(events, how != Followed::Refused);
         if let Some(processor) = self.processor.as_mut() {
             processor.followed(events, how);
         }

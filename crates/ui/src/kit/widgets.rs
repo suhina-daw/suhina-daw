@@ -909,6 +909,14 @@ pub fn text_input(ui: &mut Ui, edit: egui::TextEdit<'_>) -> Response {
     response
 }
 
+/// A multiline text edit, styled like [`text_input`] without the single line's underline.
+pub fn text_area(ui: &mut Ui, edit: egui::TextEdit<'_>) -> Response {
+    let el = TEXT_INPUT.enter();
+    let mut styled_ui = el.ui(ui);
+    let ui = &mut *styled_ui;
+    ui.add(edit.frame(input_frame()))
+}
+
 /// The fixed-rectangle counterpart used by browser rows and project dialogs.
 pub fn text_input_at(ui: &mut Ui, rect: Rect, edit: egui::TextEdit<'_>) -> Response {
     let el = TEXT_INPUT.enter();
@@ -1407,6 +1415,15 @@ fn value_keys_with(
     }
     let active = ctx.data(|d| d.get_temp::<(egui::Id, u64)>(key)).is_some_and(|(id, _)| id == response.id);
     if !active {
+        return (0, false, None);
+    }
+    // A control that became disabled while it held the keys (a parameter a macro now maps) lets
+    // them go: it takes no keys, as it takes no clicks.
+    if !ui.is_enabled() {
+        ctx.data_mut(|d| {
+            d.remove::<(egui::Id, u64)>(key);
+            d.remove::<String>(typed_id);
+        });
         return (0, false, None);
     }
     // A press anywhere else lets it go.

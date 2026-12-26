@@ -390,3 +390,27 @@ fn a_split_segment_plays_as_the_whole_did() {
         (None, None, None)
     );
 }
+
+#[test]
+fn a_lane_fingerprint_follows_its_points() {
+    let mut lane = AutomationLane::new("1");
+    lane.insert(AutomationPoint::new(0.0, 0.25));
+    lane.insert(AutomationPoint::new(4.0, 0.75));
+    let mark = lane.fingerprint();
+    let mut near = lane.clone();
+    near.points[1].value += 1e-12;
+    assert_eq!(near.fingerprint(), mark, "a value read back a hair apart is the same lane");
+    let mut moved = lane.clone();
+    moved.points[1].beat = 5.0;
+    assert_ne!(moved.fingerprint(), mark);
+    let mut bent = lane.clone();
+    bent.points[0].curve = curve([0.2, 0.8, 0.5, 1.0]);
+    assert_ne!(bent.fingerprint(), mark);
+    let mut more = lane.clone();
+    more.insert(AutomationPoint::new(8.0, 0.0));
+    assert_ne!(more.fingerprint(), mark);
+    let mut off = lane.clone();
+    off.enabled = false;
+    assert_eq!(off.fingerprint(), mark, "turning a lane off leaves its points as they were");
+    assert_ne!(AutomationLane::new("1").fingerprint(), mark);
+}

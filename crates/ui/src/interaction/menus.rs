@@ -570,6 +570,10 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
             midi_output_choices(ui, menu.track, to, actions);
         });
     }
+    if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
+        actions.push(Action::new("ui.addFaust", json!({ "track": track })));
+        ui.close();
+    }
     // The devices on other tracks that can read this track as their key (sidechain): a pick
     // sets it, a picked one clears it again; the device's own Sidechain choice is the same.
     let readers: Vec<&KeyReader> =
@@ -756,8 +760,10 @@ pub struct ClipLinks {
 /// is on, so their copies leave the clips they land on as they are. `clips` is the selection the
 /// click fell in, or the one clip it fell on; `enabled` is whether the clicked clip plays now, and
 /// `links` what it offers of linking ([`ClipLinks`]).
+#[allow(clippy::too_many_arguments)]
 pub fn clip_menu(
     ui: &mut Ui,
+    track: TrackId,
     clips: &[(TrackId, ClipId)],
     stack: bool,
     enabled: bool,
@@ -839,6 +845,11 @@ pub fn clip_menu(
         actions.push(Action::new("clip.setEnabled", json!({ "clips": list.clone(), "enabled": !enabled })));
         ui.close();
     }
+    menu::separator(ui);
+    if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
+        actions.push(Action::new("ui.addFaust", json!({ "track": track.0 })));
+        ui.close();
+    }
     if menu::entry(ui, "Delete", Some("Del"), true).clicked() {
         actions.push(Action::new("clip.delete", json!({ "clips": list })));
         ui.close();
@@ -873,20 +884,74 @@ pub fn clip_edit_menu(
     }
 }
 
-/// The part of an audio clip's menu on a track whose plug-in edits clips (ARA): open the clip
-/// in that plug-in's editor (`view.araEditor`, which the window does).
-pub fn ara_menu(ui: &mut Ui, track: TrackId, clip: ClipId, plugin: &str, edited: bool, actions: &mut Vec<Action>) {
+/// An audio clip's **Reverse audio**: `clips`, the audio clips the menu acts on, play backwards,
+/// or forwards again when they are reversed, in one undo step.
+pub fn reverse_item(ui: &mut Ui, clips: &[ClipId], actions: &mut Vec<Action>) {
+    if menu::entry(ui, "Reverse audio", None, !clips.is_empty()).clicked() {
+        let list: Vec<_> = clips.iter().map(|clip| json!({ "clip": clip.0 })).collect();
+        actions.push(Action::new("clip.reverse", json!({ "clips": list })));
+        ui.close();
+    }
+}
+
+/// The part of an audio clip's menu for its ARA plug-in (ADR 0033 › Amendment: several ARA
+/// plug-ins on a track): **ARA ›** lists the installed plug-ins that edit clips (`plugins`, by name
+/// and spec), the one the clip plays through (`edited`, its display name and spec) checked;
+/// picking one opens the clip in it (`view.araEditor` with its spec, which the window does: the
+/// clip plays through it from then on). An edited clip also has **Open in** and **Stop editing
+/// with** its plug-in.
+pub fn ara_menu(
+    ui: &mut Ui,
+    track: TrackId,
+    clip: ClipId,
+    plugins: &[(String, String)],
+    in_use: &[(TrackId, String)],
+    edited: Option<(&str, Option<&str>)>,
+    actions: &mut Vec<Action>,
+) {
+    let same_editor = |name: &str, spec: &str| match edited {
+        Some((_, Some(edited_spec))) => spec == edited_spec,
+        Some((edited_name, None)) => name == edited_name,
+        None => false,
+    };
     menu::separator(ui);
-    // The clip's own ARA plug-in (#990): it plays through it once edited with it.
-    let open = if edited { format!("Open in {plugin}") } else { format!("Edit with {plugin}") };
-    if menu::entry(ui, &open, Some("Alt+M"), true).clicked() {
-        actions.push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0 })));
-        ui.close();
+    if let Some((plugin, _)) = edited {
+        if menu::entry(ui, &format!("Open in {plugin}"), Some("Alt+M"), true).clicked() {
+            actions.push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0 })));
+            ui.close();
+        }
+        if plugins.iter().any(|(name, spec)| !same_editor(name, spec)) {
+            menu::submenu(ui, &format!("Render {plugin} into"), false, |ui| {
+                for (name, spec) in plugins.iter().filter(|(name, spec)| !same_editor(name, spec)) {
+                    if menu::item(ui, name, false).clicked() {
+                        actions.push(Action::new(
+                            "view.araEditor",
+                            json!({"track":track.0,"clip":clip.0,"plugin":spec,"render":true}),
+                        ));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if menu::entry(ui, &format!("Stop editing with {plugin}"), None, true).clicked() {
+            actions.push(Action::new("clip.setAra", json!({ "clips": [{ "clip": clip.0 }], "on": false })));
+            ui.close();
+        }
     }
-    if edited && menu::entry(ui, &format!("Stop editing with {plugin}"), None, true).clicked() {
-        actions.push(Action::new("clip.setAra", json!({ "clips": [{ "clip": clip.0 }], "on": false })));
-        ui.close();
-    }
+    menu::submenu(ui, "ARA", edited.is_some(), |ui| {
+        if plugins.is_empty() {
+            menu::hint(ui, "No ARA plug-in is installed; Settings › Plug-ins scans for them");
+        }
+        for (name, spec) in plugins {
+            let used = in_use.iter().any(|(t, s)| *t == track && s == spec);
+            let label = if used { format!("{name}  ·  In use") } else { name.clone() };
+            if menu::item(ui, &label, used || same_editor(name, spec)).clicked() {
+                actions
+                    .push(Action::new("view.araEditor", json!({ "track": track.0, "clip": clip.0, "plugin": spec })));
+                ui.close();
+            }
+        }
+    });
 }
 
 /// What a scene's menu needs to know.
@@ -1106,6 +1171,7 @@ pub fn device_menu(
     at: &crate::detail::detail_view::DeviceAt,
     branches: Option<usize>,
     is_builtin: bool,
+    faust: bool,
     name: &str,
     sidechain: Option<&crate::detail::detail_view::SidechainBox>,
     actions: &mut Vec<Action>,
@@ -1156,6 +1222,10 @@ pub fn device_menu(
             ui.ctx().data_mut(|d| d.remove::<String>(id));
             ui.close();
         }
+    }
+    if faust && menu::entry(ui, "Edit Faust source…", None, true).clicked() {
+        actions.push(Action::new("ui.editFaustSource", json!({ "track": track.0, "device": device })));
+        ui.close();
     }
     if menu::entry(ui, "Group", Some(&shown("Ctrl+G")), true).clicked() {
         actions.push(Action::new("device.group", json!({ "track": track.0, "device": device })));

@@ -592,6 +592,35 @@ fn a_track_added_with_a_plug_in_takes_its_name_by_any_of_its_names() {
 }
 
 #[test]
+fn effect_plugins_go_in_a_drum_kit_return_and_instrument_plugins_do_not() {
+    let mut session = Session::new(project());
+    session.rack_mut().set_env(plugin_env());
+    run(&mut session, "device.addDrumKit", json!({ "track": 1 })).unwrap();
+    run(&mut session, "pad.addReturn", json!({ "track": 1, "device": 0, "name": "Hall" })).unwrap();
+    let added =
+        run(&mut session, "device.addPlugin", json!({ "track": 1, "plugin": "Verb", "position": "0/128/0" })).unwrap();
+    assert_eq!(added["device"], "0/128/0");
+    assert_eq!(added["instrument"], false);
+    let listed = run(&mut session, "track.devices", json!({ "track": 1 })).unwrap();
+    assert_eq!(listed[0]["returns"][0]["devices"][0]["name"], "Verb");
+    assert_eq!(listed[0]["returns"][0]["devices"][0]["path"], "0/128/0");
+    let after = session.project().clone();
+    assert!(
+        run(
+            &mut session,
+            "device.addPlugin",
+            json!({ "track": 1, "plugin": "com.vendor.synth", "position": "0/128/1" })
+        )
+        .is_err(),
+        "an instrument plug-in stays out of a return"
+    );
+    assert_eq!(session.project(), &after);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    let listed = run(&mut session, "track.devices", json!({ "track": 1 })).unwrap();
+    assert!(listed[0]["returns"][0]["devices"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn installed_plug_ins_are_added_from_the_catalog() {
     let mut session = Session::new(project());
     // Without a catalog there is nothing to add from.
@@ -858,7 +887,7 @@ fn xy_gesture_groups_axes_and_ends_on_unchanged_value() {
 }
 
 #[path = "../../device-sdk/examples/delay.rs"]
-mod delay_panel_example;
+pub(crate) mod delay_panel_example;
 
 #[test]
 fn sdk_linked_delay_values_update_both_directions_and_undo_together() {
@@ -1414,6 +1443,7 @@ fn composed_sampler_persists_relocates_and_renders_through_the_project_chain() {
                     channel: 0,
                     muted: false,
                     velocity_range: 0,
+                    expression: None,
                 }]
                 .into(),
             ),
@@ -1439,7 +1469,7 @@ fn composed_sampler_persists_relocates_and_renders_through_the_project_chain() {
             follow_action: Default::default(),
             launch: Default::default(),
             color: None,
-            ara: false,
+            ara: None,
             audio: Default::default(),
             swing: Default::default(),
             extensions: Default::default(),
@@ -1601,6 +1631,167 @@ fn the_randomizer_refuses_what_it_cannot_do() {
     assert!(run(&mut session, "device.randomize", json!({ "track": 1, "device": 0, "amount": 2 })).is_err());
 }
 
+/// `device.setPluginParamShown`: a plug-in parameter leaves its generated panel and comes back,
+/// one undo step, keeping the device's values and automation; `device.showAllPluginParams` shows
+/// every one again.
+#[test]
+fn plug_in_parameters_are_hidden_and_shown_in_its_panel() {
+    let mut project = project_built();
+    let mut verb = Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() });
+    verb.params.push(DeviceParam::new("3", 0.5));
+    verb.automation.push(AutomationLane::new("3"));
+    project.channels[0].devices.push(verb);
+    let mut session = Session::new(suhina_test_support::with_ids(project));
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    let hidden = |s: &Session| s.project().channels[0].devices[0].hidden_params.clone();
+    let hide = |session: &mut Session, param: &str| {
+        run(
+            session,
+            "device.setPluginParamShown",
+            json!({ "track": "Keys", "device": 0, "param": param, "shown": false }),
+        )
+    };
+    hide(&mut session, "3").unwrap();
+    hide(&mut session, "1").unwrap();
+    assert_eq!(hidden(&session), [1, 3], "in id order");
+    let verb = &session.project().channels[0].devices[0];
+    assert!(verb.params.contains(&DeviceParam::new("3", 0.5)), "a hidden parameter keeps its value");
+    assert!(verb.automation.iter().any(|lane| lane.param == "3"), "and its automation");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(hidden(&session), [3], "one undo step each");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(hidden(&session), [1, 3]);
+    run(
+        &mut session,
+        "device.setPluginParamShown",
+        json!({ "track": "Keys", "device": 0, "param": "3", "shown": true }),
+    )
+    .unwrap();
+    assert_eq!(hidden(&session), [1], "shown again");
+    let out = run(&mut session, "device.showAllPluginParams", json!({ "track": "Keys", "device": 0 })).unwrap();
+    assert_eq!(out["shown"], 1);
+    assert!(hidden(&session).is_empty());
+    for bad in [
+        json!({ "track": "Keys", "device": 0, "param": "1" }),
+        json!({ "track": "Keys", "device": 0, "param": "x", "shown": false }),
+        json!({ "track": "Keys", "device": 0, "param": "99999999999", "shown": false }),
+        json!({ "track": "Keys", "device": 1, "param": "1", "shown": false }),
+        json!({ "track": "Keys", "device": 9, "param": "1", "shown": false }),
+    ] {
+        assert!(run(&mut session, "device.setPluginParamShown", bad.clone()).is_err(), "{bad}");
+    }
+    assert!(run(&mut session, "device.showAllPluginParams", json!({ "track": "Keys", "device": 1 })).is_err());
+}
+
+/// `device.setPluginParamsShown`: several plug-in parameters leave the generated panel or come
+/// back as one undo step.
+#[test]
+fn plug_in_parameters_are_hidden_and_shown_in_bulk() {
+    let mut project = project_built();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    let mut session = Session::new(suhina_test_support::with_ids(project));
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    let hidden = |s: &Session| s.project().channels[0].devices[0].hidden_params.clone();
+    let out = run(
+        &mut session,
+        "device.setPluginParamsShown",
+        json!({ "track": "Keys", "device": 0, "params": ["4", "1", "1"], "shown": false }),
+    )
+    .unwrap();
+    assert_eq!(out["params"], json!([1, 4]), "each once, in id order");
+    assert_eq!(hidden(&session), [1, 4]);
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert!(hidden(&session).is_empty(), "one undo step for the lot");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(hidden(&session), [1, 4]);
+    run(
+        &mut session,
+        "device.setPluginParamsShown",
+        json!({ "track": "Keys", "device": 0, "params": ["1", "4"], "shown": true }),
+    )
+    .unwrap();
+    assert!(hidden(&session).is_empty(), "shown again together");
+    for bad in [
+        json!({ "track": "Keys", "device": 0, "params": [], "shown": false }),
+        json!({ "track": "Keys", "device": 0, "params": ["x"], "shown": false }),
+        json!({ "track": "Keys", "device": 0, "params": ["1"] }),
+        json!({ "track": "Keys", "device": 1, "params": ["1"], "shown": false }),
+        json!({ "track": "Keys", "device": 9, "params": ["1"], "shown": false }),
+    ] {
+        assert!(run(&mut session, "device.setPluginParamsShown", bad.clone()).is_err(), "{bad}");
+    }
+}
+
+/// Hiding and showing more than the old 4096-parameter cap works in one command and one undo
+/// step, since a plug-in may list up to the protocol's 65,536 parameters (#1829).
+#[test]
+fn plug_in_parameters_hide_and_show_in_bulk_past_4096() {
+    let mut project = project_built();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    let mut session = Session::new(suhina_test_support::with_ids(project));
+    let ids: Vec<String> = (1..=4417).map(|id| id.to_string()).collect();
+    let ids_text: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let hidden = |s: &Session| s.project().channels[0].devices[0].hidden_params.clone();
+    let out = run(
+        &mut session,
+        "device.setPluginParamsShown",
+        json!({ "track": 1, "device": 0, "params": ids_text, "shown": false }),
+    )
+    .unwrap();
+    assert_eq!(out["params"].as_array().map(Vec::len), Some(4417), "every id is accepted");
+    let stored = hidden(&session);
+    assert_eq!(stored.len(), 4417);
+    assert_eq!((stored.first(), stored.last()), (Some(&1), Some(&4417)));
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert!(hidden(&session).is_empty(), "one undo step for all of them");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(hidden(&session).len(), 4417);
+    run(
+        &mut session,
+        "device.setPluginParamsShown",
+        json!({ "track": 1, "device": 0, "params": ids_text, "shown": true }),
+    )
+    .unwrap();
+    assert!(hidden(&session).is_empty(), "shown again together");
+}
+
+/// `device.setPluginParamControl`: a plug-in parameter is drawn as a knob or a slider again, one
+/// undo step, and a built-in or an unknown control is refused.
+#[test]
+fn plug_in_parameters_are_drawn_as_knobs_or_sliders() {
+    let mut project = project_built();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    let mut session = Session::new(suhina_test_support::with_ids(project));
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "utility" })).unwrap();
+    let knobs = |s: &Session| s.project().channels[0].devices[0].knob_params.clone();
+    let set = |session: &mut Session, param: &str, control: &str| {
+        run(
+            session,
+            "device.setPluginParamControl",
+            json!({ "track": "Keys", "device": 0, "param": param, "control": control }),
+        )
+    };
+    let out = set(&mut session, "2", "knob").unwrap();
+    assert_eq!((out["control"].clone(), knobs(&session)), (json!("knob"), vec![2]));
+    set(&mut session, "1", "knob").unwrap();
+    assert_eq!(knobs(&session), [1, 2], "in id order");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(knobs(&session), [2], "one undo step");
+    run(&mut session, "edit.redo", json!({})).unwrap();
+    assert_eq!(knobs(&session), [1, 2]);
+    set(&mut session, "2", "slider").unwrap();
+    assert_eq!(knobs(&session), [1], "a slider again");
+    for bad in [
+        json!({ "track": "Keys", "device": 0, "param": "1" }),
+        json!({ "track": "Keys", "device": 0, "param": "x", "control": "knob" }),
+        json!({ "track": "Keys", "device": 0, "param": "1", "control": "dial" }),
+        json!({ "track": "Keys", "device": 1, "param": "1", "control": "knob" }),
+        json!({ "track": "Keys", "device": 9, "param": "1", "control": "knob" }),
+    ] {
+        assert!(run(&mut session, "device.setPluginParamControl", bad.clone()).is_err(), "{bad}");
+    }
+}
+
 /// `device.setCollapsed` (#1082): a device folds to a strip and opens again, kept by its id in the
 /// project's `collapsed_devices`, one undo step that leaves the device as it was; malformed
 /// requests are refused.
@@ -1736,6 +1927,20 @@ fn a_grouped_eq_is_auditioned() {
     assert!(block.iter().all(|s| s.is_finite()));
 }
 
+/// `device.audition` owns the EQ's audition controls: none of them is offered as a switch a
+/// controller's encoder may turn, while the EQ's own switches still are.
+#[test]
+fn an_eqs_audition_controls_are_not_controller_switches() {
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": "Keys", "id": "eq" })).unwrap();
+    let read = run(&mut session, "device.read", json!({ "track": "Keys", "device": 0 })).unwrap();
+    let switches = read["switches"].as_array().unwrap_or_else(|| panic!("the switches: {read}"));
+    for name in ["audition", "auditionKind"] {
+        assert!(!switches.iter().any(|s| s == name), "{name} is not a switch: {switches:?}");
+    }
+    assert!(!switches.is_empty(), "the EQ still offers its own switches: {switches:?}");
+}
+
 /// `device.audition` reaches only the engine: the project keeps no audition value, so nothing is
 /// saved or undone; `device.setParam` cannot store one either (docs/spec/eq.md › Audition).
 #[test]
@@ -1792,4 +1997,251 @@ fn an_eqs_spectral_way_is_stored_and_has_no_lane() {
         );
         assert!(refused.is_err_and(|e| e.contains("cannot be automated")), "{param} has no lane");
     }
+}
+
+#[test]
+fn faust_effects_load_into_tracks_with_their_source() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    let added = run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    assert_eq!(added["name"], "gain");
+    assert_eq!(session.project().channels[0].devices[0].kind, DeviceKind::Faust { path: path.display().to_string() });
+    let listed = run(&mut session, "track.devices", json!({ "track": 1 })).unwrap();
+    assert_eq!(listed[0]["kind"], "faust");
+    let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();
+    assert_eq!(created["kind"], "audio");
+    assert_eq!(created["device"]["kind"], "faust");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn collect_and_save_copies_a_faust_source_into_the_project() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect", std::process::id()));
+    let outside = root.join("outside");
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&outside).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::create_dir_all(&project_folder).unwrap_or_else(|e| panic!("{e}"));
+    let source = outside.join("gain.dsp");
+    std::fs::write(&source, "process = _ * 0.5;\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    run(&mut session, "device.addFaust", json!({ "track": 1, "path": source })).unwrap();
+    let collected = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap();
+    let copy = project_folder.join("Samples").join("Collected").join("gain.dsp");
+    assert_eq!(collected["devices"], json!([copy.display().to_string()]));
+    assert!(copy.is_file(), "the source is in the project folder");
+    assert_eq!(session.project().channels[0].devices[0].kind, DeviceKind::Faust { path: copy.display().to_string() });
+    let saved = session.save(&project_folder.join("song.suhina"), false).unwrap();
+    let reread = suhina_project_file::read_file(&saved).unwrap();
+    assert_eq!(
+        reread.channels[0].devices[0].kind,
+        DeviceKind::Faust { path: "Samples/Collected/gain.dsp".into() },
+        "the saved project names the source inside its folder"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn collect_refuses_a_faust_path_that_is_not_a_dsp() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-ext", std::process::id()));
+    let outside = root.join("outside");
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&project_folder).unwrap();
+    let source = outside.join("model.bin");
+    std::fs::write(&source, b"not a dsp").unwrap();
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Not DSP", DeviceKind::Faust { path: source.display().to_string() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap_err();
+    assert!(error.contains(".dsp"), "{error:?}");
+    assert!(!project_folder.join("Samples").join("Collected").join("model.bin").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn collect_refuses_a_relative_faust_path_that_leaves_the_folder() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-parent", std::process::id()));
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&project_folder).unwrap();
+    std::fs::write(root.join("secret.dsp"), "process = _;\n").unwrap();
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Outside", DeviceKind::Faust { path: "../secret.dsp".into() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap_err();
+    assert!(error.contains("inside the project folder"), "{error:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_relative_faust_source_reports_the_device_missing() {
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Outside", DeviceKind::Faust { path: "../secret.dsp".into() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap_err();
+    assert!(error.contains("source path is relative"), "{error}");
+}
+
+#[test]
+fn collect_refuses_a_faust_source_over_one_mib() {
+    let root = std::env::temp_dir().join(format!("suhina-test-{}-faust-collect-big", std::process::id()));
+    let outside = root.join("outside");
+    let project_folder = root.join("project");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&project_folder).unwrap();
+    let source = outside.join("big.dsp");
+    std::fs::write(&source, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    let mut project = project();
+    project.channels[0].devices.push(Device::new("Big", DeviceKind::Faust { path: source.display().to_string() }));
+    let mut session = Session::new(project);
+    let error = run(&mut session, "project.collect", json!({ "folder": project_folder })).unwrap_err();
+    assert!(error.contains("1 MiB"), "{error:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_source_save_clears_every_device_that_names_the_same_file() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-shared", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap();
+    let mut project = project();
+    for _ in 0..2 {
+        project.channels[0].devices.push(Device {
+            state: Some(vec![1, 2, 3].into()),
+            ..Device::new("Gain", DeviceKind::Faust { path: path.display().to_string() })
+        });
+    }
+    let mut session = Session::new(project);
+    run(
+        &mut session,
+        "device.setFaustSource",
+        json!({
+            "track": 1, "device": 0, "source": "process = _ * 0.25;\n"
+        }),
+    )
+    .unwrap();
+    assert!(
+        session.project().channels[0].devices.iter().all(|device| device.state.is_none()),
+        "both devices lose the state of the old text"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "process = _ * 0.25;\n");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_faust_instrument_goes_after_midi_effects_and_needs_a_midi_track() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-synth", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("synth.dsp");
+    std::fs::write(
+        &path,
+        "declare role \"instrument\";\n\
+         freq = hslider(\"freq\", 440, 20, 20000, 0.01);\n\
+         gate = button(\"gate\");\n\
+         process = gate * 0.5 + freq * 1e-9;\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    run(&mut session, "device.add", json!({ "track": 1, "id": "pitch" })).unwrap();
+    let added = run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    assert_eq!(added["instrument"], true);
+    assert_eq!(added["device"], 1, "an instrument follows the MIDI effects");
+    assert!(session.project().channels[0].devices[1].instrument);
+    let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();
+    assert_eq!(created["kind"], "midi");
+    assert_eq!(created["device"]["instrument"], true);
+
+    let audio = suhina_test_support::ProjectBuilder::new().audio_track(1, "Audio").build_without_ids();
+    let mut audio = Session::new(suhina_test_support::with_ids(audio));
+    assert!(
+        run(&mut audio, "device.addFaust", json!({ "track": 1, "path": path })).is_err(),
+        "an instrument cannot go on an audio track"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_faust_source_reads_and_writes_and_its_role_stays() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-source", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("gain.dsp");
+    std::fs::write(&path, "process = _ * 0.5;\n").unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    let read = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap();
+    assert_eq!(read["path"], path.display().to_string());
+    assert_eq!(read["source"], "process = _ * 0.5;\n");
+    assert_eq!(read["metadata"]["role"], "effect");
+    let id = read["id"].as_u64().unwrap_or_else(|| panic!("the source names its device id"));
+    let written = "process = _ * 0.25;\n";
+    run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "id": id, "source": written }))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), written);
+    let same =
+        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "id": id, "source": written }))
+            .unwrap();
+    assert_eq!(
+        (same["saved"].as_bool(), same["restarted"].as_bool(), same["unchanged"].as_bool()),
+        (Some(false), Some(false), Some(true))
+    );
+    assert!(
+        run(
+            &mut session,
+            "device.setFaustSource",
+            json!({ "track": 1, "device": 0, "id": id + 1, "source": written }),
+        )
+        .is_err(),
+        "a stale editor cannot write a device that took the old device's place"
+    );
+    let role = "declare role \"instrument\";\nprocess = _ * 0.25;\n";
+    assert!(
+        run(&mut session, "device.setFaustSource", json!({ "track": 1, "device": 0, "id": id, "source": role }),)
+            .is_err(),
+        "a role change is refused"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), written, "the refused text is not written");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_faust_source_declares_its_name_author_version_license_and_description() {
+    let folder = std::env::temp_dir().join(format!("suhina-test-{}-faust-metadata", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let path = folder.join("ember.dsp");
+    std::fs::write(
+        &path,
+        "declare  name \"Ember Poly\";\n\
+         declare\tauthor \"A person\";\n\
+         declare version \"1.0.0\";\n\
+         declare license \"MIT\";\n\
+         declare copyright \"(c) A person\";\n\
+         declare description \"A two-oscillator polysynth.\";\n\
+         declare  role \"instrument\";\n\
+         freq = hslider(\"freq\", 440, 20, 20000, 0.01);\n\
+         gate = button(\"gate\");\n\
+         process = gate * 0.5 + freq * 1e-9;\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut session = Session::new(project());
+    let added = run(&mut session, "device.addFaust", json!({ "track": 1, "path": path })).unwrap();
+    assert_eq!(added["name"], "Ember Poly", "the declared name names the device");
+    assert_eq!(added["instrument"], true);
+    let read = run(&mut session, "device.faustSource", json!({ "track": 1, "device": 0 })).unwrap();
+    assert_eq!(read["name"], "Ember Poly");
+    assert_eq!(read["metadata"]["name"], "Ember Poly");
+    assert_eq!(read["metadata"]["author"], "A person");
+    assert_eq!(read["metadata"]["version"], "1.0.0");
+    assert_eq!(read["metadata"]["license"], "MIT");
+    assert_eq!(read["metadata"]["copyright"], "(c) A person");
+    assert_eq!(read["metadata"]["description"], "A two-oscillator polysynth.");
+    assert_eq!(read["metadata"]["role"], "instrument");
+    let created = run(&mut session, "track.add", json!({ "faust": path.display().to_string() })).unwrap();
+    assert_eq!(created["kind"], "midi", "a declared instrument makes a MIDI track");
+    assert_eq!(created["device"]["instrument"], true);
+    assert_eq!(created["device"]["name"], "Ember Poly");
+    let _ = std::fs::remove_dir_all(folder);
 }

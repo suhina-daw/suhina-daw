@@ -3,8 +3,9 @@ description: The MCP server for agents: tools, file roots, errors and how to run
 read_when: MCP, agents, attach, mcp --attach, agents in the app, live agent edits, allow agent, audio output, MIDI input, arm, record, recording, count-in, audio device, buffer size, ASIO, project_open, command_run, file roots, rmcp, suhina-cli mcp, several projects, project id, plug-in commands, device commands, library commands, add samples, track.add, clip.addFiles, preview, preview.noteOn, preview.noteOff, note.split, mute a note, note.setMuted, note.humanize, note.fitToScale, note.invert, note.reverse, note.legato, note.stretch, note.randomizeVelocity, note.rampVelocity, MIDI tools, note.setVelocityRange, velocity range, note.join, note.fitToTime, clip.crop, clip.setOrigin
 type: system
 status: current
-last_verified: 2026-12-08
+last_verified: 2026-12-26
 covers:
+  - crates/automation/src/server/knowledge.rs
   - crates/automation/src/server.rs
   - crates/automation/src/workspace.rs
   - crates/session/src/audio.rs
@@ -238,7 +239,10 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   track — a bar long by default, in an empty slot or at a beat
   ([arrangement editing](spec/arrangement-editing.md#making-an-empty-clip)).
   `clip.split {track, index, at}` cuts a clip in two at a song position (`ats` instead: at
-  several positions in one undo step, the result listing the parts' clip ids); `clip.consolidate
+  several positions in one undo step, the result listing the parts' clip ids);
+  `clip.splitAtTransients {clip}` cuts an audio clip at every note start of its file that plays
+  inside it, and `clip.transients` and `clip.warpMarkers` read a clip's note starts and warp
+  markers without changing anything; `clip.consolidate
   {track, start, end}` turns a range of one track into one clip (audio is rendered to a file next
   to the project, which must have been saved).
 
@@ -396,8 +400,8 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   presets and projects in it, the built-in effects and instruments, and installed plug-ins; `library.list`,
   `library.info`, `library.folders`, `library.refresh`, `library.recent`, `library.pinned`,
   `library.tags` read it; `library.pin`, `library.unpin`, `library.tag`, `library.setTag` and
-  `library.removeTag` change pins and color tags. `library.addFolder` and
-  `library.removeFolder` are refused for agents: the user chooses the browser's folders. The
+  `library.removeTag` change pins and color tags. `library.addFolder`,
+  `library.setFolderContent` and `library.removeFolder` are refused for agents: the user chooses the browser's folders. The
   server reads `browser.json` once and writes it whole at each change, as the app does, so while
   the app is open an agent reaches the library through it with `--attach`: a standalone server
   and the app would each write over the pins, tags, recent items and trusted files the other saved.
@@ -444,12 +448,61 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   `device.duplicateMany {track, devices}` and `device.paste {track, position?}` refuse the edit and
   leave the project unchanged when the resulting chain would have a second instrument, a MIDI effect
   after an instrument or an audio effect, an instrument or MIDI effect on a track that plays no
-  notes, or a MIDI effect in a group.
+  notes, or a MIDI effect after an instrument or in an effect group.
   `branch.add`, `branch.remove`, `branch.duplicate`, `branch.rename`, `branch.setVolume {db}`,
   `branch.setPan`, `branch.setMute` and `branch.setSolo` take the group's path as `device` and the
   `branch` index. Each is one undo step. A group whose branches start with an instrument is the
   track's instrument and goes first; an effect group goes anywhere an effect can. Automation of a
   device inside a group is refused until the engine plays it.
+
+- **Macros.** A device group's eight macros are its parameters `macro.1` … `macro.8` (0 to 1),
+  set with `device.setParam` on the group ([spec](spec/device-groups.md) › Macros). `macro.map
+  {track, device, macro, target, param, min?, max?}` maps a parameter of a device inside the group
+  to macro 1 … 8: `device` is the group's path, `target` the device's path relative to the group
+  (`"0/1"`: branch 0, device 1) or `{"id": n}`, `param` its id as `device.setParam` takes it (a
+  nested group's `macro.N` too, or a running plug-in's number), and `min`/`max` the part of its
+  0..1 travel the macro sweeps (`min > max` inverts it). The parameter is set for the macro's value
+  at once and follows it from then on; `device.setParam` on it is refused with a message that names
+  the macro, and a second mapping of it is refused. Commands that rewrite a parameter directly
+  (loading a sample, changing a pad's note or retuning a pad) are refused when a parameter they
+  would overwrite is mapped. `macro.unmap {track, device, macro, target,
+  param}` frees it with its current value, `macro.rename {track, device, macro, name}` renames a
+  macro, and `macro.list {track, device}` reads each macro's name, value and mappings with the
+  targets' names and current values. Each edit is one undo step.
+
+- **Drum kits.** `device.addDrumKit {track, position?, name?}` adds a drum kit: a device group
+  (`drum_kit: true`) with 128 pads, one for each MIDI key from 0 up in eight banks of sixteen,
+  each a branch holding a Sampler at its note ([spec](spec/drum-kit.md)). `pad.setNote {track, device, pad, key}` moves a pad's note and
+  `pad.setChoke {track, device, pad, choke}` puts it in choke group 1 … 16 (0 is off); a pad's
+  `branch.rename`, `branch.setVolume`, `branch.setPan`, `branch.setMute` and `branch.setSolo` work
+  as for any branch. `track.devices` lists the kit's `branches` with `key_low`, `key_high`,
+  `velocity_low`, `velocity_high` and `choke`. A Sampler's sample is loaded with
+  `device.loadSample` at the pad's path (`"0/1/0"` is the second pad's Sampler), or with
+  `pad.loadSample {track, device, pad, path}`, which adds the Sampler on an empty pad and loads
+  it in one undo step. `pad.clear {track, device, pad}` removes a pad's devices;
+  `pad.move {track, device, pad, to, destinationKey?}`, `pad.copy {track, device, pad, to, destinationKey?}` and
+  `pad.swap {track, device, pad, to}` move, copy or swap its chain and settings (an untouched pad
+  is retuned to its key, and `destinationKey` retunes onto a cleared pad too; configured pads are
+  never overwritten by copy; a swap keeps each slot's key), and `pad.layer {track, device, pad, to}`
+  layers a pad's chain onto another in a nested `Layers` instrument group. A pad may lead with
+  MIDI effects before its instrument (`device.add` at `"0/pad/0"`), and `pad.setVelocityRange
+  {track, device, pad, low, high}` sets the velocities it plays. `pad.setOutNote {track, device,
+  pad, note?}` sets an optional per-pad outgoing note (pass-through when omitted). Shared effect
+  returns are managed with `pad.addReturn`, `pad.removeReturn`, `pad.renameReturn`,
+  `pad.setReturnVolume`, `pad.setReturnMute` and `pad.setSend {track, device, pad, return, amount}`
+  (up to four post-fader sends per pad; returns hold built-in, `.sd`, Faust and plug-in effects); a
+  return's devices use path branch `128 + return` such as `"0/128/0"`.
+  `pad.beginSampleReplace`, `pad.previewSample`, `pad.acceptSampleReplace`,
+  `pad.cancelSampleReplace` and `pad.sampleReplaceState` audition a replacement sample through the
+  chain, accept it as one undo step or cancel it without an undo entry; a token refuses stale
+  decodes. The panel also lets a sample be dropped on a pad, through `pad.loadSample` (or
+  `pad.previewSample` during replacement), and an instrument or effect dropped on a pad is routed
+  through `device.add` at the pad's path. Settings › MIDI has opt-in **Pad controller follows
+  bank** (notes 36–51 play the visible 16-pad bank) and **Follow MIDI notes** (a live MIDI note
+  selects and reveals its pad). `device.savePreset {track, device, name}` saves a kit
+  under `Presets/drum-kit/`; `device.add {preset}` or `track.add {preset}` brings it back, and the
+  result names any sample files it could not read. The preset's embedded sample, Faust and
+  file-backed device paths are confined to the agent's read root, like the preset file itself.
 
 - **Automation.** `automation.addPoint`, `automation.movePoint`, `automation.deletePoint`,
   `automation.movePoints`, `automation.deletePoints` (several points of one lane in one undo
@@ -528,7 +581,40 @@ Commands are defined once in `suhina-session` (ADR 0002); the MCP server, the CL
 desktop app all run the same ones. [`commands.md`](commands.md) lists every command with its
 parameters; it is generated from the registry, so a new command needs no edit there.
 
+## Music guides and patterns
+
+The read-only `agent_knowledge` tool works both attached and standalone. Call
+it with `{}` for the guide and pattern index, `{"id":"core"}` for a guide,
+`{"query":"house drums"}` to search pattern records or `{"id":"house.drums.basic"}`
+for a single pattern. The guides and draft patterns ship in the executable
+from [the knowledge pack](../packs/agent-knowledge/README.md). These calls
+read no project files and send no audio.
+
 ## Attached to the app
+
+With **Share audio over MCP** enabled, an approved client can request `audio_listen`.
+For what just played, call it with `{"recent":true,"seconds":4}`. This reads the
+active project's stereo main output from memory without rendering. Sharing keeps up
+to 30 seconds of playback, including monitored inputs routed to main. Stop playback
+to hold the end still and add `"before":4` for the preceding four seconds. Frame
+numbers count captured playback across loops and seeks. Turning off sharing or
+changing the player invalidates the history.
+
+For isolated sources or specific song positions, call the offline path with e.g.
+`{"track":"Bass","start":12,"seconds":2}`. This can load plug-ins again and process
+the song from the beginning. The text block
+reports the source, actual range, warnings and `next_start`. The next block contains
+a stereo PCM16 WAV. Follow `next_start` until null for longer selections. Check
+that each `start_frame` matches the previous exclusive `end_frame`. A non-null
+`missing_tail` reports a requested interval beyond the source end. Each request
+uses the project as it sounds at that call. To compare synth settings, request the
+same MIDI clip and range before and after the edit. The client handles model support.
+
+Use `command_run` with `{"id":"audio.analyze","params":{"clip":42}}` to measure
+locally with audio sharing off. Both operations accept one of `track` (including
+groups), `clip`, `sample` or `reference` (files under read roots), or the mix by
+default. The optional `start` and `seconds` are relative to that source. See
+[audio previews and measurements](spec/mcp-audio.md) for units and limits.
 
 `suhina-cli mcp --attach` works on the projects open in the running desktop app instead of
 projects of its own ([ADR 0028](decisions/0028-mcp-in-the-running-app.md)): the person sees each
@@ -547,7 +633,11 @@ suhina-cli mcp --attach
 - **The person lets agents in.** Nothing listens until **Settings › Agents and updates › Agents › Let agents
   work on open projects** is on. Each connection then waits: the window asks whether to allow the
   client (by the name it gives at `initialize`), and tool calls wait for the answer; Deny ends the
-  connection. The control bar shows each agent let in with a **Disconnect** button.
+  connection. Tick **Remember decision** with Allow or Deny to give that answer to later
+  connections without asking again, until the last open project closes or is replaced, the person
+  clicks **Disconnect**, turns agents off or quits Suhina; it is not saved and is not tied to the
+  name. When a remembered Allow ends with the last project, connected agents ask again before their
+  next call. The control bar shows each agent let in with a **Disconnect** button.
 - **Tabs.** The agent works on the window's tabs: `project.list`, `project.switch` and the
   `project` argument act on them. `project_open` is refused (the person opens projects), and so is
   `project.close`: closing loses a tab's unsaved changes and its undo history.
@@ -561,7 +651,7 @@ suhina-cli mcp --attach
   operations and exports still gathering state; it does not cancel a render already started.
 - **Settings.** Commands that change the app's settings or the person's library rather than a
   project are refused: `audio.setOutput`, `audio.setTrackInput`, `output.setCuePair`, `output.setCueVolume`,
-  `midi.setInput`, `plugin.setHosting`, `library.setPluginsView`, `library.pin`, `library.unpin`,
+  `midi.setInput`, `plugin.setHosting`, `plugin.setPresetPlugin`, `library.setPluginsView`, `library.pin`, `library.unpin`,
   `library.tag`, `library.setTag`, `library.removeTag`, `soundmap.setKind`, and
   `project.autosave` with `interval` or `cleanUp`. Transport commands play on the window's output.
 - **Plug-ins.** `plugin.setEnabled`, `plugin.setOwned` and `plugin.setFolderEnabled` change the
@@ -633,7 +723,9 @@ uses the same read-root confinement and undo path as the built-in sampler.
 read-root confinement. `project.collect` writes below the write root: its `folder` (made if it
 is new, inside an existing folder of the root) or, without one, the folder of the project's own
 file; a blank `folder` is refused, and so is a `Samples` or `Samples/Collected` in it that leads
-outside. Which parameters are places on disk is their type (`ParamType::Path`, with what the command
+outside. `clip.reverse` writes its audio into `Reversed` beside the project's file, so that folder
+is below the write root, as is a `Reversed` that is already there; a project with no file is
+refused. Which parameters are places on disk is their type (`ParamType::Path`, with what the command
 does with it: reads a file, files or a folder, writes one, a library item or place), and
 `confine()` checks every one by that type; the files commands write have each their own rule. A
 test gives every `Path` parameter a path outside the roots and fails when `confine()` lets it

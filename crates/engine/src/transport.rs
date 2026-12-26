@@ -173,6 +173,9 @@ impl Renderer {
                 chain.release_held(frame);
             }
         }
+        if everything {
+            self.live.forget_instances();
+        }
         self.active_audio_count = 0;
     }
 
@@ -204,7 +207,9 @@ impl Renderer {
         // for processors that do not provide that contract.
         let mut has_instrument = false;
         let mut needs_guard = false;
-        for slot in self.graph.chains.iter_mut().flat_map(|chain| chain.plugin_slots()).filter(|s| s.instrument) {
+        for slot in
+            self.graph.chains.iter_mut().flat_map(|chain| chain.plugin_slots()).filter(|s| s.instrument && s.enabled)
+        {
             has_instrument = true;
             needs_guard |= !slot.processor.as_ref().is_some_and(|p| p.smooth_transport_stop());
         }

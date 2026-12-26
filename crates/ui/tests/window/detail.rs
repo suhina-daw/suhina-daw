@@ -129,6 +129,8 @@ fn clicking_a_second_device_moves_the_selection_so_delete_takes_it() {
         enabled: true,
         state: None,
         params: vec![DeviceParam::new("gain", -3.5)],
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         clip_host: false,
         extensions: Extensions::default(),
@@ -176,6 +178,8 @@ fn a_removals_undo_puts_the_selection_back_on_its_device() {
         enabled: true,
         state: None,
         params: vec![DeviceParam::new("gain", -3.5)],
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         clip_host: false,
         extensions: Extensions::default(),
@@ -524,6 +528,8 @@ fn delete_picks_the_device_beside_the_one_removed() {
             enabled: true,
             state: None,
             params: vec![DeviceParam::new("gain", -3.5)],
+            hidden_params: Vec::new(),
+            knob_params: Vec::new(),
             automation: Vec::new(),
             clip_host: false,
             extensions: Extensions::default(),
@@ -579,6 +585,8 @@ fn a_cut_picks_the_device_beside_once_it_has_run() {
             enabled: true,
             state: None,
             params: vec![DeviceParam::new("gain", -3.5)],
+            hidden_params: Vec::new(),
+            knob_params: Vec::new(),
             automation: Vec::new(),
             clip_host: false,
             extensions: Extensions::default(),
@@ -619,6 +627,8 @@ fn removing_a_device_below_the_selected_one_moves_the_selection_with_it() {
         enabled: true,
         state: None,
         params: vec![DeviceParam::new("gain", -3.5)],
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         clip_host: false,
         extensions: Extensions::default(),
@@ -1303,4 +1313,149 @@ fn the_duplicate_key_duplicates_a_device_picked_by_its_panel_or_a_control_on_it(
         harness.run();
         assert_eq!(device_count(&harness), 1, "{preset:?}: one undo step");
     }
+}
+
+#[test]
+fn a_drum_kit_shows_a_pad_grid_and_a_click_picks_its_chain() {
+    let dir = std::env::temp_dir().join(format!("suhina-ui-kit-preset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut session = Session::new(project_with_a_device());
+    session.set_library_base(dir.clone());
+    let track = session.project().tracks.iter().find(|t| t.name == "Drums").map(|t| t.id).unwrap();
+    session.execute("device.addDrumKit", &serde_json::json!({ "track": track.0, "position": 0 })).unwrap();
+    // The pad's sound names it in the grid, and its chain shows once the pad is picked.
+    session
+        .execute("device.rename", &serde_json::json!({ "track": track.0, "device": "0/1/0", "name": "Kick" }))
+        .unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run_steps(8);
+    assert!(harness.query_by_label("Device Drum Kit").is_some());
+    assert!(harness.query_by_label("Pad 1 C-2 (Drop a sample)").is_some());
+    assert!(harness.query_by_label("Pad 16 D#-1 (Drop a sample)").is_some());
+    // The group's header answers a right-click with the device menu, its preset field included.
+    let header = harness.get_by_label("Device Drum Kit").rect();
+    let at = egui::pos2(header.center().x, header.top() + 12.0);
+    harness.hover_at(at);
+    harness.step();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::default(),
+        });
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label("Preset name for Drum Kit").is_some());
+    assert!(harness.query_by_label("Save as preset…").is_some());
+    assert!(harness.query_by_label("Add branch").is_none(), "a kit's pads are fixed");
+    // Clicking the name's field leaves the menu open, so the name can be typed there.
+    harness.get_by_label("Preset name for Drum Kit").click();
+    harness.run();
+    assert!(harness.query_by_label("Preset name for Drum Kit").is_some(), "the field's click keeps the menu");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness.get_by_label("Preset name for Drum Kit").type_text("Kit A");
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(
+        dir.join("Presets/drum-kit/Kit A.drum-kit.preset.suhina").exists(),
+        "the kit preset saved into the library, but the status bar says {:?}",
+        harness.state().status()
+    );
+    assert!(matches!(harness.state().status(), Status::Hint(text) if text.contains("saved into the library")));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(harness.query_by_label("Add a branch to Drum Kit").is_none(), "a kit has its 128 pads");
+    // Pad 2 holds the Sampler renamed Kick; picking it shows that chain.
+    harness.get_by_label("Pad 2 C#-2 (Drop a sample)").click();
+    harness.run();
+    assert!(harness.query_by_label("Device Kick").is_some());
+}
+
+#[test]
+fn a_drum_kit_scrolls_to_the_later_banks() {
+    let mut session = Session::new(project_with_a_device());
+    let track = session.project().tracks.iter().find(|t| t.name == "Drums").map(|t| t.id).unwrap();
+    session.execute("device.addDrumKit", &serde_json::json!({ "track": track.0, "position": 0 })).unwrap();
+    let mut app = App::new();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Track Drums").click();
+    harness.run_steps(8);
+    let pad = harness.get_by_label("Pad 1 C-2 (Drop a sample)").rect();
+    harness.hover_at(pad.center());
+    harness.step();
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -136.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run_steps(8);
+    assert!(harness.query_by_label("Pad 17 E-1 (Drop a sample)").is_some(), "the next bank shows");
+    assert!(harness.query_by_label("Pad 1 C-2 (Drop a sample)").is_none(), "the first bank scrolled away");
+}
+
+/// [`audio_window`] on a saved project with the loop's audio decoded, as reversing needs both:
+/// the reversed copy is written next to the project.
+#[allow(clippy::unwrap_used)]
+fn saved_audio_window(name: &str) -> (Harness<'static, App>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("suhina-ui-reverse-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (project, waveforms) = super::project_with_audio();
+    let mut session = Session::new(project);
+    let mut pool = suhina_engine::AudioPool::new();
+    let samples = (0..16_000).map(|i| i as f32 / 16_000.0).collect();
+    let data = suhina_engine::AudioData { sample_rate: 8000, channels: 1, samples };
+    pool.files.insert("loop.wav".into(), std::sync::Arc::new(data));
+    session.set_audio(pool);
+    session.save(&dir.join("song.suhina"), false).unwrap();
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    app.set_waveforms(waveforms);
+    let mut harness = window_with_step(app, 1.0 / 60.0);
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    (harness, dir)
+}
+
+/// The clip panel's Reverse switch turns the clip round and back.
+#[test]
+fn the_clip_panels_reverse_switch_turns_the_clip_round_and_back() {
+    let (mut harness, dir) = saved_audio_window("panel");
+    let at = harness.get_by_label("Clip Loop on Loop at bar 1").rect().center();
+    double_click_at(&mut harness, at);
+    harness.run();
+    harness.get_by_label("Reverse: Off").click();
+    harness.run();
+    assert!(dir.join("Reversed").join("loop reversed.wav").is_file());
+    harness.get_by_label("Reverse: On").click();
+    harness.run();
+    assert!(harness.query_by_label("Reverse: Off").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An audio clip's menu in the Arrangement reverses it.
+#[test]
+fn an_audio_clips_menu_reverses_it() {
+    let (mut harness, dir) = saved_audio_window("menu");
+    harness.get_by_label("Clip Loop on Loop at bar 1").click_secondary();
+    harness.run();
+    harness.get_by_label("Reverse audio").click();
+    harness.run();
+    assert!(dir.join("Reversed").join("loop reversed.wav").is_file());
+    // The clip plays it: its panel's switch reads on.
+    let at = harness.get_by_label("Clip Loop on Loop at bar 1").rect().center();
+    double_click_at(&mut harness, at);
+    harness.run();
+    harness.get_by_label("Reverse: On");
+    let _ = std::fs::remove_dir_all(&dir);
 }

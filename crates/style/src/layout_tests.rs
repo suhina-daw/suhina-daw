@@ -260,3 +260,56 @@ fn the_user_agent_sheet_s_flex_lays_out_as_a_theme_s_does() {
     assert_eq!(rects[2].unwrap().width, 320.0);
     assert_eq!(rects[3].unwrap().x, 360.0);
 }
+#[test]
+fn a_wrapping_flex_row_starts_a_new_line_and_stretches_items_to_their_line() {
+    let css = "bar { display: flex; flex-wrap: wrap; width: 100px; } item { width: 60px; } #a { height: 20px; } #b { height: 30px; } #c { width: 30px; }";
+    let tree = vec![
+        Element::new("window", None),
+        Element::new("bar", Some(0)),
+        Element::new("item", Some(1)).with_id("a"),
+        Element::new("item", Some(1)).with_id("b"),
+        Element::new("item", Some(1)).with_id("c"),
+    ];
+    let rects = layout(css, tree.clone(), 800.0);
+    let [a, b, c] = [rects[2].unwrap(), rects[3].unwrap(), rects[4].unwrap()];
+    assert_eq!((a.x, a.y), (0.0, 0.0));
+    assert_eq!((b.x, b.y), (0.0, 20.0), "60 + 60 does not fit in 100: the second item starts a line");
+    assert_eq!((c.x, c.y), (60.0, 20.0), "the third fits beside the second");
+    assert_eq!(c.height, 30.0, "an item without a height stretches to its own line, not to the row");
+    assert_eq!(rects[1].unwrap().height, 50.0, "the row is as tall as its lines");
+    // Without `wrap` the same items stay on one line and shrink to fit.
+    let one_line = layout(&css.replace("flex-wrap: wrap; ", ""), tree, 800.0);
+    assert_eq!(one_line[3].unwrap().y, 0.0);
+    assert_eq!(one_line[1].unwrap().height, 30.0);
+}
+#[test]
+fn a_flex_basis_is_the_size_free_space_is_shared_from() {
+    let css = "bar { display: flex; width: 300px; height: 20px; } #a { width: 20px; flex-basis: 100px; } #b { flex-basis: 50px; flex-grow: 1; }";
+    let tree = vec![
+        Element::new("window", None),
+        Element::new("bar", Some(0)),
+        Element::new("item", Some(1)).with_id("a"),
+        Element::new("item", Some(1)).with_id("b"),
+    ];
+    let rects = layout(css, tree, 800.0);
+    assert_eq!(rects[2].unwrap().width, 100.0, "the basis wins over the width along the row");
+    assert_eq!(rects[3].unwrap().x, 100.0);
+    assert_eq!(rects[3].unwrap().width, 200.0, "its basis and all of the 150 left");
+}
+#[test]
+fn shares_under_one_leave_room_and_take_the_gap_off_once() {
+    let elements = vec![
+        Element::new("device-panel", None),
+        Element::new("knob", Some(0)).with_id("cutoff"),
+        Element::new("knob", Some(0)).with_id("resonance"),
+    ];
+    let rects = layout(
+        "device-panel { layout: row; gap: 10px; } #cutoff { width: 0.25fr; } #resonance { width: 0.25fr; }",
+        elements,
+        500.0,
+    );
+    // 490 is left beside the gap, and the two shares take half of it between them.
+    assert_eq!(rects[1].unwrap().width, 122.5);
+    assert_eq!(rects[2].unwrap().x, 132.5);
+    assert_eq!(rects[2].unwrap().width, 122.5);
+}

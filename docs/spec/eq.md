@@ -3,7 +3,7 @@ description: The built-in parametric EQ of up to 24 bands - its parameters, the 
 read_when: eq, equaliser, equalizer, parametric eq, 24 bands, cut slope, band slots, placement, mid/side, tilt, bell, shelf, notch, cut, adaptive q, svf, EQ Eight import, Eq8, eq panel, band column, band list, expanded strip, analyser
 type: spec
 status: current
-last_verified: 2026-12-07
+last_verified: 2026-12-21
 covers:
   - devices/eq/**
   - crates/dsp/src/svf.rs
@@ -258,9 +258,8 @@ block of `crates/dsp` (`band_dynamics::BandDynamics`, AGENTS.md rule 8):
     the powers rather than of the dB, so the dips between close tones (a dense mix, a rich
     harmonic series) do not pull it down and make every tone over them stand out; the bin and
     the two next to it on each side (a tone's main lobe) left out. The reference is the mean of
-    the two sides, or where they differ by more than 12 dB (a cliff in the spectrum) the louder
-    side less 12 dB, so a steep slope never reads as a peak. At a spectrum's edge the one side
-    there is decides.
+    the two sides, but held no more than 12 dB below the louder side (a cliff in the spectrum),
+    so a steep slope never reads as a peak. At a spectrum's edge the one side there is decides.
   - *Threshold* is the band's own level, not a bin's: the power of the bins of its placement (or
     of the key), each weighed by how much of it the band holds (or, with a free detector, by how
     much of it the free range hears: a 2nd-order high pass's power at Detector Low times a
@@ -930,8 +929,9 @@ within 1e-6 with the files in `devices/eq/tests/golden`, whose README lists them
 each stock preset. `crates/dsp/src/band_dynamics.rs` and `spectral_dynamics_tests.rs` test the
 detector, the automatic threshold and times, the free range, Soft, the tilt, the ways' delays
 and windows, how soon the filter ways cut a resonance that starts, a band's level read alike in
-every way,
-the bells fitted to a cut and a band's Delta. `crates/dsp/src/svf.rs` tests the
+every way, the 12 dB cliff, the usable-frequency edge, left/right-before-mid/side ordering, a
+band switched off before its analysis, the fitted-bell counter, the bells fitted to a cut and a
+band's Delta. `crates/dsp/src/svf.rs` tests the
 filter against the cookbook biquads and under fast modulation; `crates/als/src/devices_tests.rs`
 tests the import, and `crates/model/src/eq_slots.rs` the move of a two-curve EQ onto the slots.
 `devices/eq/src/panel.rs` tests the layout and the strip; `crates/ui/tests/detail_eq_panel.rs` the

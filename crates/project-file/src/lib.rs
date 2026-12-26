@@ -27,13 +27,17 @@ use suhina_model::{
     ContentLane, ControllerMapping, CrossfadeAssign, Crossfader, Device, DeviceGroup, DeviceId, DeviceInput,
     DeviceKind, DeviceParam, Extension, Extensions, FadeCurve, FadeShape, FollowAction, FollowKind, GAIN_POINT_RANGE,
     GainPoint, InputChannels, LaneData, LaneId, LaunchMode, LaunchQuantization, LaunchSettings, Launcher,
-    LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_INPUT_CHANNEL, MAX_MAPPINGS, MAX_TEMPO_CHANGES,
-    MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource, MappingTarget, Marker, MidiInput,
-    MidiOutput, MidiPort, MidiTarget, Monitor, Note, Project, Rgb, SWING_RANGE, Scale, ScaleMode, Scene, SceneId, Send,
-    SignalPoint, Slot, StretchMode, TakeLane, TapPoint, TempoPoint, TempoSource, TimeSignature, TimeSignatureChange,
-    Track, TrackId, Transport, WarpMarker, automation, max_clip_gain, valid_bpm,
+    LauncherColumn, LoopRange, MAX_CHANGE_BEAT, MAX_GAIN_POINTS, MAX_HIDDEN_PARAMS, MAX_INPUT_CHANNEL, MAX_KNOB_PARAMS,
+    MAX_MAPPINGS, MAX_TEMPO_CHANGES, MAX_TIME_SIGNATURE_CHANGES, Macro, MacroMapping, MappedDevice, MappingSource,
+    MappingTarget, Marker, MidiInput, MidiOutput, MidiPort, MidiTarget, Monitor, Note, Project, Rgb, SWING_RANGE,
+    Scale, ScaleMode, Scene, SceneId, Send, SignalPoint, Slot, StretchMode, TakeLane, TapPoint, TempoPoint,
+    TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation, max_clip_gain,
+    valid_bpm,
 };
 use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
+use suhina_model::{
+    ExpressionKind, ExpressionPoint, MAX_CONTENT_EXPRESSION_POINTS, MAX_CURVE_POINTS, NoteExpression, Shared,
+};
 use suhina_model::{LaneGroup, LaneLayout, LaneRef, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
 
 /// The file extension, without the dot.
@@ -44,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 23;
+pub const VERSION: u64 = 29;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -117,12 +121,17 @@ pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
         return Err(format!("the project is version {version}; this Suhina reads up to version {VERSION}").into());
     }
     let project = read_project(root.get("project").ok_or("the project is missing")?, version)?;
+    check_project_returns(&project)?;
     project.validate().map_err(|errors| {
         let list: Vec<String> = errors.iter().take(5).map(ToString::to_string).collect();
         format!("the project does not hold together: {}", list.join("; "))
     })?;
     Ok(project)
 }
+
+/// The format and key of a content's extension that names the file its audio is the reverse of
+/// (`clip.reverse`): JSON with `file` and `absoluteFile`, which [`rebase_audio`] moves.
+pub const REVERSED_FROM: (&str, &str) = ("suhina", "reversedFrom");
 
 /// Where a project's audio file was read from, for [`rebase_audio`]: given the path a clip or
 /// device names (relative to the folder it is moved from) and its absolute path, the file that
@@ -170,6 +179,23 @@ pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundA
         }
     }
     for content in &mut project.contents {
+        // The file a reversed clip came from is moved as a clip's file is, so that an opened
+        // project still finds it under the name its audio is decoded by.
+        for extension in &mut content.extensions.0 {
+            if (extension.format.as_str(), extension.key.as_str()) != REVERSED_FROM {
+                continue;
+            }
+            let Ok(mut value) = serde_json::from_slice::<Value>(&extension.data) else { continue };
+            let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+            let Some(source) = text("file").filter(|f| !f.is_empty()) else { continue };
+            let (file, absolute) = place(&source, text("absoluteFile").as_deref());
+            let Some(object) = value.as_object_mut() else { continue };
+            if let Some(relative) = relative_to(&file, &to) {
+                object.insert("file".into(), slashes(&relative).into());
+            }
+            object.insert("absoluteFile".into(), absolute.unwrap_or_else(|| file.display().to_string()).into());
+            extension.data = value.to_string().into_bytes();
+        }
         for lane in &mut content.lanes {
             let LaneData::Audio(region) = &mut lane.data else { continue };
             // An empty audio clip has no file yet: nothing to move.
@@ -181,6 +207,60 @@ pub fn rebase_audio(project: &mut Project, from: &Path, to: &Path, found: FoundA
                 region.file = slashes(&relative);
             }
             region.absolute_file = Some(absolute.unwrap_or_else(|| file.display().to_string()));
+        }
+    }
+}
+
+/// The paths of the Faust devices in `channel`, depth-first, for [`rebase_faust`] and
+/// [`resolve_faust`].
+fn faust_paths(channel: &Channel) -> Vec<Vec<usize>> {
+    suhina_model::walk_devices(&channel.devices)
+        .into_iter()
+        .filter(|(_, device)| matches!(device.kind, DeviceKind::Faust { .. }))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Writes a Faust device's source path as the project is saved into `to`: an absolute path under
+/// that folder becomes relative to it, so a moved or shared folder still finds it; a source
+/// outside the folder stays absolute. The reverse is [`resolve_faust`].
+pub fn rebase_faust(project: &mut Project, to: &Path) {
+    let to = normalize(&std::path::absolute(to).unwrap_or_else(|_| to.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = normalize(Path::new(source));
+            if !file.is_absolute() {
+                continue;
+            }
+            if file.starts_with(&to)
+                && let Some(relative) = relative_to(&file, &to)
+            {
+                *source = slashes(&relative);
+            }
+        }
+    }
+}
+
+/// Resolves a Faust device's relative source path against `folder` as a project opens; an
+/// absolute path stays as the file has it. A relative path that climbs out of `folder` stays as
+/// the file wrote it: the project opens, the device reports its source missing, and Collect
+/// refuses to follow it. The reverse is [`rebase_faust`].
+pub fn resolve_faust(project: &mut Project, folder: &Path) {
+    let folder = normalize(&std::path::absolute(folder).unwrap_or_else(|_| folder.into()));
+    for channel in &mut project.channels {
+        for path in faust_paths(channel) {
+            let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &path) else { continue };
+            let DeviceKind::Faust { path: source } = &mut device.kind else { continue };
+            let file = Path::new(source);
+            if file.is_absolute() {
+                continue;
+            }
+            let joined = normalize(&folder.join(file));
+            if joined.starts_with(&folder) {
+                *source = joined.display().to_string();
+            }
         }
     }
 }
@@ -523,6 +603,7 @@ fn device_value(d: &Device) -> Value {
     let kind = match &d.kind {
         DeviceKind::Builtin(id) => json!({ "type": "builtin", "id": id }),
         DeviceKind::Sd => json!({ "type": "sd" }),
+        DeviceKind::Faust { path } => json!({ "type": "faust", "path": path }),
         DeviceKind::Clap { id } => json!({ "type": "clap", "id": id }),
         DeviceKind::Vst3 { id } => json!({ "type": "vst3", "id": id }),
         DeviceKind::Vst2 { id } => json!({ "type": "vst2", "id": id }),
@@ -553,6 +634,17 @@ fn device_value(d: &Device) -> Value {
         // Only an instrument whatever its plug-in is now says so (#1416).
         if d.instrument {
             map.insert("instrument".into(), json!(true));
+        }
+        // From version 29: the plug-in parameters its panel leaves out, and those it draws as
+        // knobs, in order, each once; left out when it has none, so every other device keeps its
+        // shape.
+        for (key, ids) in [("hidden_params", &d.hidden_params), ("knob_params", &d.knob_params)] {
+            if !ids.is_empty() {
+                let mut ids = ids.clone();
+                ids.sort_unstable();
+                ids.dedup();
+                map.insert(key.into(), json!(ids));
+            }
         }
         // Only a device with a key (sidechain) says so, so other devices keep their shape.
         if !d.inputs.is_empty() {
@@ -592,7 +684,28 @@ fn group_value(g: &DeviceGroup) -> Value {
                 "solo": b.solo,
                 "devices": b.devices.iter().map(device_value).collect::<Vec<_>>(),
             });
+            // From version 27; left out at the defaults every earlier file has.
+            let defaults =
+                (b.key_low == 0, b.key_high == 127, b.velocity_low == 1, b.velocity_high == 127, b.choke == 0);
+            let (key_low, key_high, velocity_low, velocity_high, choke) = defaults;
             if let Some(map) = out.as_object_mut() {
+                for (key, value, is_default) in [
+                    ("key_low", b.key_low, key_low),
+                    ("key_high", b.key_high, key_high),
+                    ("velocity_low", b.velocity_low, velocity_low),
+                    ("velocity_high", b.velocity_high, velocity_high),
+                    ("choke", b.choke, choke),
+                ] {
+                    if !is_default {
+                        map.insert(key.into(), json!(value));
+                    }
+                }
+                if let Some(note) = b.out_note {
+                    map.insert("out_note".into(), json!(note));
+                }
+                if b.sends.iter().any(|s| *s != 0.0) {
+                    map.insert("sends".into(), json!(b.sends));
+                }
                 with_extensions(map, &b.extensions);
             }
             out
@@ -626,7 +739,252 @@ fn group_value(g: &DeviceGroup) -> Value {
             json!({ "name": m.name, "mappings": mappings })
         })
         .collect();
-    json!({ "type": "group", "branches": branches, "macros": macros })
+    let mut out = json!({ "type": "group", "branches": branches, "macros": macros });
+    if !g.returns.is_empty()
+        && let Some(map) = out.as_object_mut()
+    {
+        let returns: Vec<Value> = g
+            .returns
+            .iter()
+            .map(|r| {
+                let mut map = json!({
+                    "name": r.name,
+                    "volume": number(r.volume),
+                    "mute": r.mute,
+                    "devices": r.devices.iter().map(device_value).collect::<Vec<_>>(),
+                });
+                if let Some(m) = map.as_object_mut() {
+                    with_extensions(m, &r.extensions);
+                }
+                map
+            })
+            .collect();
+        map.insert("returns".into(), Value::Array(returns));
+    }
+    // From version 27: a drum kit; left out for an ordinary group, as every earlier file is.
+    if g.drum_kit
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("drum_kit".into(), Value::Bool(true));
+    }
+    out
+}
+
+/// Refuses any device in a channel that is not an effect inside a drum kit's return.
+fn check_project_returns(project: &Project) -> Result<(), ProjectFileError> {
+    for channel in &project.channels {
+        for (position, device) in channel.devices.iter().enumerate() {
+            check_returns(device, &format!("channel {} device {position}", channel.id.0))?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses non-effect devices inside the returns of any group in `device`, including nested
+/// groups. The session checks the same roles before playback; project files and presets need it
+/// while reading because returns allow effects, effect groups and effect plug-ins only.
+fn check_returns(device: &Device, at: &str) -> Result<(), ProjectFileError> {
+    let Some(group) = device.as_group() else { return Ok(()) };
+    for (r, ret) in group.returns.iter().enumerate() {
+        for (i, inner) in ret.devices.iter().enumerate() {
+            let path = format!("{at}.returns[{r}].devices[{i}]");
+            if !return_device_is_effect(inner) {
+                return Err(format!(
+                    "{path}: a drum kit return holds effects only; instruments and MIDI effects stay on pads or the track"
+                )
+                .into());
+            }
+            check_returns(inner, &path)?;
+        }
+    }
+    for (b, branch) in group.branches.iter().enumerate() {
+        for (i, inner) in branch.devices.iter().enumerate() {
+            check_returns(inner, &format!("{at}.branches[{b}].devices[{i}]"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `device` is an effect a return may hold: a built-in effect, an `.sd` effect, an
+/// effect group, a foreign placeholder, a Faust effect or a hosted effect plug-in; instruments
+/// and MIDI effects are refused.
+fn return_device_is_effect(device: &Device) -> bool {
+    match &device.kind {
+        DeviceKind::Builtin(id) => {
+            suhina_device_registry::info(id).is_none_or(|info| info.role == suhina_device_api::Role::Effect)
+        }
+        DeviceKind::Sd => {
+            let graph = device
+                .state
+                .as_deref()
+                .and_then(|state| std::str::from_utf8(state).ok())
+                .and_then(|text| suhina_device_sdk::DeviceGraph::from_sd(text).ok());
+            graph.is_none_or(|graph| graph.role == suhina_device_sdk::DeviceRole::Effect)
+        }
+        DeviceKind::Group(group) => {
+            !group.drum_kit
+                && group.returns.is_empty()
+                && group.branches.iter().flat_map(|b| &b.devices).all(return_device_is_effect)
+        }
+        DeviceKind::Foreign { .. }
+        | DeviceKind::Faust { .. }
+        | DeviceKind::Clap { .. }
+        | DeviceKind::Vst3 { .. }
+        | DeviceKind::Vst2 { .. }
+        | DeviceKind::Au { .. }
+        | DeviceKind::Au3 { .. } => !device.instrument,
+    }
+}
+
+/// The format of a drum kit preset ([device groups](device-groups.md) › Presets): the group's
+/// device as a project file writes it, with the kit's name outside it.
+pub const GROUP_PRESET_FORMAT: &str = "suhina-device-group";
+/// Most a drum kit preset may hold: the group preset cap ([device groups](device-groups.md) ›
+/// Presets), large enough for 128 pads and their effects, plug-in state included.
+pub const MAX_GROUP_PRESET_BYTES: usize = 16 * 1024 * 1024;
+
+/// A drum kit as a preset file: `{ format, version: 1, name, author, tags, device }`, the device
+/// written as a project writes it and without the source's ids, so loading it gives the kit new
+/// ones. Only a drum kit is written today; an ordinary group keeps its project place.
+pub fn group_preset_json(device: &Device, name: &str) -> Result<Vec<u8>, ProjectFileError> {
+    let Some(group) = device.as_group().filter(|group| group.drum_kit) else {
+        return Err("a group preset is saved from a drum kit".into());
+    };
+    if group.branches.len() != suhina_model::MAX_DRUM_PADS {
+        return Err("a drum kit preset has 128 pads".into());
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a preset has a name".into());
+    }
+    let mut device = device.copied();
+    // A sidechain key names a channel of the source project; it does not travel between projects.
+    suhina_model::visit_devices_mut(std::slice::from_mut(&mut device), &mut |inner| inner.inputs.clear());
+    // The states' base64 alone can be larger than the whole preset. Refuse them before building
+    // those strings, rather than after a second oversized allocation.
+    let mut encoded_states = 0usize;
+    for (_, inner) in suhina_model::walk_devices(std::slice::from_ref(&device)) {
+        let Some(state) = &inner.state else { continue };
+        let encoded = state
+            .len()
+            .checked_add(2)
+            .and_then(|n| n.checked_div(3))
+            .and_then(|n| n.checked_mul(4))
+            .unwrap_or(usize::MAX);
+        encoded_states = encoded_states.saturating_add(encoded);
+        if encoded_states > MAX_GROUP_PRESET_BYTES {
+            return Err(ProjectFileError(preset_size_error()));
+        }
+    }
+    let root = json!({
+        "format": GROUP_PRESET_FORMAT,
+        "version": 1,
+        "name": name,
+        "author": "",
+        "tags": [],
+        "device": device_value(&device),
+    });
+    let mut out = CappedWriter::new(MAX_GROUP_PRESET_BYTES);
+    serde_json::to_writer_pretty(&mut out, &root).map_err(|e| {
+        if out.over {
+            ProjectFileError(preset_size_error())
+        } else {
+            ProjectFileError(format!("the preset could not be written: {e}"))
+        }
+    })?;
+    if out.bytes.len() > MAX_GROUP_PRESET_BYTES {
+        return Err(ProjectFileError(preset_size_error()));
+    }
+    Ok(out.bytes)
+}
+
+fn preset_size_error() -> String {
+    format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024))
+}
+
+/// A writer that refuses the byte that would take a preset past [`MAX_GROUP_PRESET_BYTES`],
+/// so serializing a large value never grows a second buffer past the cap.
+struct CappedWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+    over: bool,
+}
+
+impl CappedWriter {
+    fn new(limit: usize) -> Self {
+        Self { bytes: Vec::new(), limit, over: false }
+    }
+}
+
+impl std::io::Write for CappedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(data.len()) > self.limit {
+            self.over = true;
+            return Err(std::io::Error::other("preset too large"));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A drum kit preset read from a file: its root name and its device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupPreset {
+    /// The preset's own name, which names a track a new one is added on.
+    pub name: String,
+    pub device: Device,
+}
+
+/// The drum kit preset in a file, or `None` when the file is another preset: a DX7 voice bank, a
+/// device preset, or anything that is not JSON. A malformed or oversized file that names the
+/// group format is refused; the device is checked as a channel's device is.
+pub fn read_group_preset(data: &[u8]) -> Result<Option<GroupPreset>, ProjectFileError> {
+    let json = data.iter().find(|byte| !byte.is_ascii_whitespace()).is_some_and(|byte| *byte == b'{');
+    if !json {
+        return Ok(None);
+    }
+    if data.len() > MAX_GROUP_PRESET_BYTES {
+        return Err(format!("a drum kit preset is limited to {} MiB", MAX_GROUP_PRESET_BYTES / (1024 * 1024)).into());
+    }
+    let root: Value =
+        serde_json::from_slice(data).map_err(|e| ProjectFileError(format!("the preset is not JSON: {e}")))?;
+    if root.get("format").and_then(Value::as_str) != Some(GROUP_PRESET_FORMAT) {
+        return Ok(None);
+    }
+    match root.get("version").and_then(Value::as_u64) {
+        Some(1) => {}
+        Some(version) => {
+            return Err(format!("the preset is version {version}; this Suhina reads up to version 1").into());
+        }
+        None => return Err("the preset's version is missing".into()),
+    }
+    let name = root
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or("the preset has no name")?;
+    let value = root.get("device").ok_or("the preset's device is missing")?;
+    let mut device = read_device(value, "device")?;
+    // A sidechain key names a channel of the source project; a preset carries none.
+    suhina_model::visit_devices_mut(std::slice::from_mut(&mut device), &mut |inner| inner.inputs.clear());
+    if !device.as_group().is_some_and(|group| group.drum_kit) {
+        return Err("the preset's device is not a drum kit".into());
+    }
+    check_returns(&device, "device")?;
+    // The model rules the project file checks: 128 pads, eight macros, ranges and mappings.
+    let mut channel = Channel::new(ChannelId(1), "Preset");
+    channel.devices.push(device.clone());
+    let project = Project { channels: vec![channel], ..Project::default() };
+    project.validate().map_err(|errors| {
+        let text = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+        ProjectFileError(format!("the preset does not hold together: {text}"))
+    })?;
+    Ok(Some(GroupPreset { name: name.to_owned(), device }))
 }
 
 fn content_value(c: &ClipContent) -> Value {
@@ -684,6 +1042,12 @@ fn clip_audio_value(a: &ClipAudio) -> Value {
         "warp_markers": a.warp_markers.iter().map(|m| json!({ "time": number(m.time), "audio_time": number(m.audio_time) })).collect::<Vec<_>>(),
     });
     if let Some(map) = out.as_object_mut() {
+        if !a.ara_stages.is_empty() {
+            map.insert("ara_stages".into(),Value::Array(a.ara_stages.iter().map(|stage|json!({
+                "host":stage.host.0, "input":stage.input.0,"stale":stage.stale,
+                "passes":stage.passes.iter().map(|[from,length,offset]|json!({"from":from,"length":length,"offset":offset})).collect::<Vec<_>>()
+            })).collect()));
+        }
         if !a.gain_envelope.is_empty() {
             let points = a.gain_envelope.iter().map(|p| {
                 let mut point = json!({ "beat": number(p.beat), "db": number(p.db) });
@@ -759,8 +1123,9 @@ fn read_warp_settings(a: &Map<String, Value>, at: &str) -> Result<WarpSettings, 
     })
 }
 
-/// One note as the file writes it. `muted` is written only on a muted note and `velocity_range`
-/// only on a note with one, so a project without them is written as before they existed.
+/// One note as the file writes it. `muted` is written only on a muted note, `velocity_range`
+/// only on a note with one and `expression` only on a note with a curve, so a project without
+/// them is written as before they existed.
 fn note_value(n: &Note) -> Value {
     let mut out = json!({
         "time": number(n.time),
@@ -780,7 +1145,172 @@ fn note_value(n: &Note) -> Value {
     {
         map.insert("velocity_range".into(), json!(n.velocity_range));
     }
+    if let Some(expression) = n.expression()
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("expression".into(), expression_value(expression));
+    }
     out
+}
+
+/// A note's curves: `{ "pitch": [[offset, value], …], … }`, each curve only when it has points
+/// (ADR 0039 › 6).
+fn expression_value(expression: &NoteExpression) -> Value {
+    let mut map = Map::new();
+    for kind in ExpressionKind::ALL {
+        let curve = expression.curve(kind);
+        if !curve.is_empty() {
+            // A straight segment writes two numbers, a curved one its curvature as a third.
+            let points = curve
+                .iter()
+                .map(|p| match p.curve {
+                    0.0 => json!([number(p.offset), number(p.value)]),
+                    curve => json!([number(p.offset), number(p.value), number(curve)]),
+                })
+                .collect();
+            map.insert(kind.name().into(), Value::Array(points));
+        }
+    }
+    if !expression.lfos.is_empty() {
+        map.insert("lfos".into(), Value::Array(expression.lfos.iter().map(lfo_value).collect()));
+    }
+    Value::Object(map)
+}
+
+/// One LFO a note keeps: its curve's kind, its stretch, what cuts took off it (only when
+/// something did) and its settings.
+fn lfo_value(lfo: &suhina_model::NoteLfo) -> Value {
+    let mut out = json!({
+        "kind": lfo.kind.name(),
+        "from": number(lfo.from),
+        "to": number(lfo.to),
+        "wave": lfo.lfo.wave.name(),
+        "shape": number(lfo.lfo.shape),
+        "period": number(lfo.lfo.period),
+        "shift": number(lfo.lfo.shift),
+        "amount": number(lfo.lfo.amount),
+        "attack": number(lfo.lfo.attack),
+        "decay": number(lfo.lfo.decay),
+        "seed": lfo.lfo.seed,
+    });
+    if let Some(map) = out.as_object_mut() {
+        if lfo.lead != 0.0 {
+            map.insert("lead".into(), json!(number(lfo.lead)));
+        }
+        if lfo.tail != 0.0 {
+            map.insert("tail".into(), json!(number(lfo.tail)));
+        }
+    }
+    out
+}
+
+/// A note's kept LFOs (`expression.lfos`, from version 25): at most
+/// [`suhina_model::MAX_NOTE_LFOS`], each checked against the note `duration` beats long.
+fn read_lfos(e: &Obj, duration: f64, at: &str) -> Result<Vec<suhina_model::NoteLfo>, ProjectFileError> {
+    let items = list(e, "lfos", at)?;
+    if items.len() > suhina_model::MAX_NOTE_LFOS {
+        return Err(format!("{at}.lfos: {} LFOs, more than {}", items.len(), suhina_model::MAX_NOTE_LFOS).into());
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let at = format!("{at}.lfos[{i}]");
+        let o = object(item, &at)?;
+        let kind_name = required_text(o, "kind", &at)?;
+        let kind = ExpressionKind::from_name(&kind_name)
+            .ok_or_else(|| ProjectFileError(format!("{at}.kind: unknown curve {kind_name:?}")))?;
+        let wave_name = required_text(o, "wave", &at)?;
+        let wave = suhina_model::LfoWave::from_name(&wave_name)
+            .ok_or_else(|| ProjectFileError(format!("{at}.wave: unknown wave {wave_name:?}")))?;
+        let lfo = suhina_model::NoteLfo {
+            kind,
+            from: float(o, "from", &at)?,
+            to: float(o, "to", &at)?,
+            lead: float_or(o, "lead", 0.0, &at)?,
+            tail: float_or(o, "tail", 0.0, &at)?,
+            lfo: suhina_model::Lfo {
+                wave,
+                shape: float_or(o, "shape", 0.0, &at)?,
+                period: float(o, "period", &at)?,
+                shift: float_or(o, "shift", 0.0, &at)?,
+                amount: float(o, "amount", &at)?,
+                base: kind.neutral(),
+                attack: float_or(o, "attack", 0.0, &at)?,
+                decay: float_or(o, "decay", 0.0, &at)?,
+                seed: optional_whole(o, "seed", &at)?.unwrap_or(1),
+            },
+        };
+        lfo.check(duration).map_err(|why| ProjectFileError(format!("{at}: {why}")))?;
+        out.push(lfo);
+    }
+    Ok(out)
+}
+
+/// A note's `expression` (from version 25; missing in an earlier file, so no curves). Each
+/// curve's length in the parsed document and the content's running total `points` are checked
+/// against the limits before that curve's points are converted or stored. The JSON is parsed
+/// whole before this runs: `read_file` caps the file's size first, while `from_json` parses
+/// whatever text it is given. Every point must be two finite numbers,
+/// its offset inside the note (0 to `duration`) and after the one before it, and its value inside
+/// the kind's range.
+fn read_expression(
+    n: &Obj,
+    duration: f64,
+    points: &mut usize,
+    at: &str,
+) -> Result<Option<Shared<NoteExpression>>, ProjectFileError> {
+    let at = format!("{at}.expression");
+    let e = match n.get("expression") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => object(value, &at)?,
+    };
+    let mut expression = NoteExpression::default();
+    for kind in ExpressionKind::ALL {
+        let name = kind.name();
+        let items = list(e, name, &at)?;
+        if items.len() > MAX_CURVE_POINTS {
+            return Err(format!("{at}.{name}: {} points, more than {MAX_CURVE_POINTS}", items.len()).into());
+        }
+        *points = points.saturating_add(items.len());
+        if *points > MAX_CONTENT_EXPRESSION_POINTS {
+            return Err(format!(
+                "{at}.{name}: the content's notes have more than {MAX_CONTENT_EXPRESSION_POINTS} expression points"
+            )
+            .into());
+        }
+        let (low, high) = kind.range();
+        let mut curve = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            let at = format!("{at}.{name}[{i}]");
+            let point = match item.as_array().map(Vec::as_slice) {
+                Some([offset, value]) => offset.as_f64().zip(value.as_f64()).map(|(o, v)| (o, v, 0.0)),
+                Some([offset, value, curve]) => {
+                    offset.as_f64().zip(value.as_f64()).zip(curve.as_f64()).map(|((o, v), c)| (o, v, c))
+                }
+                _ => None,
+            };
+            let Some((offset, value, curve_of)) =
+                point.filter(|(o, v, c)| o.is_finite() && v.is_finite() && c.is_finite())
+            else {
+                return Err(format!("{at}: expected [offset, value] or [offset, value, curvature], numbers").into());
+            };
+            if !(-1.0..=1.0).contains(&curve_of) {
+                return Err(format!("{at}: curvature {curve_of} is outside -1 to 1").into());
+            }
+            if !(0.0..=duration).contains(&offset) {
+                return Err(format!("{at}: offset {offset} is outside the note (0 to {duration})").into());
+            }
+            if !(low..=high).contains(&value) {
+                return Err(format!("{at}: {name} {value} is outside {low} to {high}").into());
+            }
+            if curve.last().is_some_and(|last: &ExpressionPoint| offset <= last.offset) {
+                return Err(format!("{at}: offset {offset} is not after the point before it").into());
+            }
+            curve.push(ExpressionPoint::curved(offset, value, curve_of));
+        }
+        *expression.curve_mut(kind) = curve;
+    }
+    expression.lfos = read_lfos(e, duration, &at)?;
+    Ok((!expression.is_empty()).then(|| Shared::new(expression)))
 }
 
 /// A note's `velocity_range`: a whole number from -127 to 127, 0 when left out (a file from before
@@ -825,9 +1355,16 @@ fn clip_value(c: &Clip) -> Value {
         if let Some(Rgb(r, g, b)) = c.color {
             map.insert("color".into(), json!(format!("#{r:02X}{g:02X}{b:02X}")));
         }
-        // Only a clip edited by its channel's ARA plug-in says so (#990).
-        if c.ara {
-            map.insert("ara".into(), json!(true));
+        // Only a clip edited by an ARA plug-in names it: its clip host's device id (#990, version
+        // 17), or `true` for a clip from before clips named one, its channel's first clip host.
+        match c.ara {
+            Some(id) if id.is_some() => {
+                map.insert("ara".into(), json!(id.0));
+            }
+            Some(_) => {
+                map.insert("ara".into(), json!(true));
+            }
+            None => {}
         }
         // Only a clip whose audio state is not the starting one carries it: a clip of notes
         // never does.
@@ -936,6 +1473,21 @@ fn optional_whole<T: TryFrom<u64>>(o: &Obj, key: &str, at: &str) -> Result<Optio
     match o.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => whole(o, key, at).map(Some),
+    }
+}
+
+/// A clip's `ara`: the device id of the clip host it plays through (version 28), `true` for its
+/// channel's first clip host (a file from before clips named theirs), or none.
+fn read_ara(c: &Obj, at: &str) -> Result<Option<DeviceId>, ProjectFileError> {
+    match c.get("ara") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(DeviceId::NONE)),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n != 0 && n != u32::MAX)
+            .map(|n| Some(DeviceId(n)))
+            .ok_or_else(|| ProjectFileError(format!("{at}.ara: expected a device id or true"))),
     }
 }
 
@@ -1356,6 +1908,27 @@ fn read_collapsed_devices(p: &Obj) -> Result<Vec<DeviceId>, ProjectFileError> {
         .collect()
 }
 
+/// A device's `hidden_params` or `knob_params` (version 29 on): plug-in parameter ids, whole
+/// numbers within `max`.
+fn read_plugin_param_ids(d: &Obj, at: &str, key: &str, max: usize) -> Result<Vec<u32>, ProjectFileError> {
+    let listed = list(d, key, at)?;
+    if listed.len() > max {
+        return Err(format!("{at}.{key}: at most {max} parameters").into());
+    }
+    let mut ids: Vec<u32> = listed
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| ProjectFileError(format!("{at}.{key}[{i}]: expected a parameter id")))
+        })
+        .collect::<Result<_, _>>()?;
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
 /// The project's `lane_layouts` (version 11 on): each whole, within its limits.
 fn read_lane_layouts(p: &Obj) -> Result<Vec<LaneLayout>, ProjectFileError> {
     let listed = list(p, "lane_layouts", "project")?;
@@ -1671,6 +2244,7 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
     let kind = match k.get("type").and_then(Value::as_str) {
         Some("builtin") => DeviceKind::Builtin(required_text(k, "id", &kind_at)?),
         Some("sd") => DeviceKind::Sd,
+        Some("faust") => DeviceKind::Faust { path: required_text(k, "path", &kind_at)? },
         Some("clap") => DeviceKind::Clap { id: required_text(k, "id", &kind_at)? },
         Some("vst3") => DeviceKind::Vst3 { id: required_text(k, "id", &kind_at)? },
         Some("vst2") => DeviceKind::Vst2 { id: whole(k, "id", &kind_at)? },
@@ -1741,6 +2315,8 @@ fn read_device(value: &Value, at: &str) -> Result<Device, ProjectFileError> {
         enabled: flag(d, "enabled", true, at)?,
         state: bytes(d, "state", at)?.map(Into::into),
         params,
+        hidden_params: read_plugin_param_ids(d, at, "hidden_params", MAX_HIDDEN_PARAMS)?,
+        knob_params: read_plugin_param_ids(d, at, "knob_params", MAX_KNOB_PARAMS)?,
         automation,
         clip_host: flag(d, "clip_host", false, at)?,
         extensions,
@@ -1766,22 +2342,68 @@ fn read_group(k: &Obj, at: &str) -> Result<DeviceGroup, ProjectFileError> {
         for (j, d) in list(b, "devices", &at)?.iter().enumerate() {
             devices.push(read_device(d, &format!("{at}.devices[{j}]"))?);
         }
+        let whole_or = |key: &str, default: u8| match b.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(_) => whole::<u8>(b, key, &at),
+        };
         branches.push(Branch {
             name: text(b, "name", &at)?,
             volume: float_or(b, "volume", 1.0, &at)?,
             pan: float_or(b, "pan", 0.0, &at)?,
             mute: flag(b, "mute", false, &at)?,
             solo: flag(b, "solo", false, &at)?,
+            // From version 27; earlier files play every key and velocity with no choke.
+            key_low: whole_or("key_low", 0)?,
+            key_high: whole_or("key_high", 127)?,
+            velocity_low: whole_or("velocity_low", 1)?,
+            velocity_high: whole_or("velocity_high", 127)?,
+            choke: whole_or("choke", 0)?,
+            out_note: match b.get("out_note") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(whole::<u8>(b, "out_note", &at)?),
+            },
+            sends: match b.get("sends") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|v| {
+                        v.as_f64()
+                            .filter(|n| n.is_finite())
+                            .ok_or_else(|| ProjectFileError(format!("{at}.sends: expected finite numbers")))
+                    })
+                    .collect::<Result<Vec<f64>, _>>()?,
+                Some(_) => return Err(format!("{at}.sends: expected a list").into()),
+            },
             devices,
             extensions: extensions(b, &at)?,
         });
     }
-    let mut group = DeviceGroup { branches, macros: Vec::new() };
+    let mut returns = Vec::new();
+    for (i, v) in list(k, "returns", at)?.iter().enumerate() {
+        let at = format!("{at}.returns[{i}]");
+        let r = object(v, &at)?;
+        let mut devices = Vec::new();
+        for (j, d) in list(r, "devices", &at)?.iter().enumerate() {
+            devices.push(read_device(d, &format!("{at}.devices[{j}]"))?);
+        }
+        returns.push(suhina_model::ReturnChain {
+            name: text(r, "name", &at)?,
+            volume: float_or(r, "volume", 1.0, &at)?,
+            mute: flag(r, "mute", false, &at)?,
+            devices,
+            extensions: extensions(r, &at)?,
+        });
+    }
+    let mut group = DeviceGroup { branches, returns, macros: Vec::new(), drum_kit: flag(k, "drum_kit", false, at)? };
     for (i, v) in list(k, "macros", at)?.iter().enumerate() {
         let at = format!("{at}.macros[{i}]");
         let m = object(v, &at)?;
+        let entries = list(m, "mappings", &at)?;
+        if entries.len() > suhina_model::MAX_MACRO_MAPPINGS {
+            return Err(format!("{at}.mappings: at most {} mappings a macro", suhina_model::MAX_MACRO_MAPPINGS).into());
+        }
         let mut mappings = Vec::new();
-        for (j, v) in list(m, "mappings", &at)?.iter().enumerate() {
+        for (j, v) in entries.iter().enumerate() {
             let at = format!("{at}.mappings[{j}]");
             let x = object(v, &at)?;
             mappings.push(MacroMapping {
@@ -1822,6 +2444,8 @@ fn read_content(value: &Value, at: &str) -> Result<(ClipContent, Option<ClipAudi
     let c = object(value, at)?;
     let mut lanes = Vec::new();
     let mut legacy = None;
+    // Expression points in all the content's notes, against MAX_CONTENT_EXPRESSION_POINTS.
+    let mut expression_points = 0;
     for (i, v) in list(c, "lanes", at)?.iter().enumerate() {
         let at = format!("{at}.lanes[{i}]");
         let lane = object(v, &at)?;
@@ -1837,9 +2461,11 @@ fn read_content(value: &Value, at: &str) -> Result<(ClipContent, Option<ClipAudi
                     if key > 127 || channel > 15 {
                         return Err(format!("{at}: key must be 0 to 127 and channel 0 to 15").into());
                     }
+                    let time = float(n, "time", &at)?;
+                    let duration = float(n, "duration", &at)?;
                     notes.push(Note {
-                        time: float(n, "time", &at)?,
-                        duration: float(n, "duration", &at)?,
+                        time,
+                        duration,
                         key,
                         velocity: float_or(n, "velocity", 1.0, &at)?.clamp(0.0, 1.0) as f32,
                         release_velocity: float_or(n, "release_velocity", 0.0, &at)?.clamp(0.0, 1.0) as f32,
@@ -1847,6 +2473,7 @@ fn read_content(value: &Value, at: &str) -> Result<(ClipContent, Option<ClipAudi
                         // A file from before muted notes reads every note as unmuted.
                         muted: flag(n, "muted", false, &at)?,
                         velocity_range: velocity_range(n, &at)?,
+                        expression: read_expression(n, duration, &mut expression_points, &at)?,
                     });
                 }
                 LaneData::Notes(notes.into())
@@ -1953,7 +2580,23 @@ fn read_clip_audio(a: &Map<String, Value>, at: &str) -> Result<ClipAudio, Projec
     if !(gain >= 0.0 && gain <= max_clip_gain() * (1.0 + 1e-9)) {
         return Err(format!("{at}.gain: {gain} is outside 0 to {} (+{CLIP_GAIN_MAX_DB} dB)", max_clip_gain()).into());
     }
-    Ok(ClipAudio {
+    let mut ara_stages = Vec::new();
+    for stage in list(a, "ara_stages", at)? {
+        let stage = object(stage, at)?;
+        let mut passes = Vec::new();
+        for pass in list(stage, "passes", at)? {
+            let pass = object(pass, at)?;
+            passes.push([float(pass, "from", at)?, float(pass, "length", at)?, float(pass, "offset", at)?]);
+        }
+        ara_stages.push(suhina_model::AraStage {
+            host: DeviceId(whole(stage, "host", at)?),
+            input: ContentId(whole(stage, "input", at)?),
+            stale: flag(stage, "stale", false, at)?,
+            passes,
+        });
+    }
+    let audio = ClipAudio {
+        ara_stages,
         gain,
         gain_envelope,
         transpose: float_or(a, "transpose", 0.0, at)?,
@@ -1962,7 +2605,11 @@ fn read_clip_audio(a: &Map<String, Value>, at: &str) -> Result<ClipAudio, Projec
         warp_markers,
         tempo_source,
         warp: read_warp_settings(a, at)?,
-    })
+    };
+    if !audio.ara_stages.is_empty() && !audio.is_valid() {
+        return Err(format!("{at}: invalid ARA stages").into());
+    }
+    Ok(audio)
 }
 
 /// Most warp markers the clips of a file before version 10 are given in all, copied from their
@@ -2029,7 +2676,7 @@ fn read_clip(value: &Value, at: &str, legacy: &Legacy) -> Result<Clip, ProjectFi
         follow_action: read_follow(c, at)?,
         launch: read_launch(c, at)?,
         color: read_color(c.get("color"), at)?,
-        ara: flag(c, "ara", false, at)?,
+        ara: read_ara(c, at)?,
         audio,
         swing: read_swing(c, at)?,
         extensions: extensions(c, at)?,

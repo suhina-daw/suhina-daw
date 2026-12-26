@@ -32,6 +32,8 @@ fn eq_device() -> Device {
         enabled: true,
         state: None,
         params,
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         extensions: Extensions::default(),
     }
@@ -177,6 +179,8 @@ fn grouped_eq_project() -> Project {
         enabled: true,
         state: None,
         params: suhina_engine::GROUP_PARAMS.iter().map(|&(id, _, _, default)| DeviceParam::new(id, default)).collect(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         extensions: Extensions::default(),
     };
@@ -722,6 +726,37 @@ fn escape_closes_another_eqs_menu_before_the_strip() {
     harness.key_press(Key::Escape);
     harness.run();
     assert!(harness.query_by_label("Close expanded panel").is_none(), "a second Escape closes the strip");
+}
+
+/// The header's expand button closes the strip too, without drawing the compact display and the
+/// strip's display in the same frame (the same widget id in two layers, #1745).
+#[test]
+fn closing_the_expanded_eq_from_its_header_keeps_one_display() {
+    let mut harness = window();
+    let compact = harness.get_by_label("EQ response display").rect();
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    let strip = harness.get_by_label("EQ response display").rect();
+    assert!(strip.width() > compact.width() + 100.0, "the strip's display is wider: {compact:?} to {strip:?}");
+    assert_eq!(harness.query_all_by_label("EQ response display").count(), 1);
+    harness.get_by_label("Close EQ's expanded panel").click();
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_none(), "the strip closed");
+    assert_eq!(harness.query_all_by_label("EQ response display").count(), 1, "the compact display is back");
+    let back = harness.get_by_label("EQ response display").rect();
+    assert!((back.width() - compact.width()).abs() < 1.0, "the compact display draws again: {back:?}");
+    // The compact display still edits a band after the strip closes.
+    let before = parameter(&harness, "a3Frequency");
+    drag_dot(&mut harness, vec2(72.0, 0.0), Modifiers::NONE);
+    assert!(parameter(&harness, "a3Frequency") > before * 1.05, "the compact display's dot dragged");
+    // And reopening the strip draws its display alone and edits there too.
+    harness.get_by_label("Expand EQ").click();
+    harness.run();
+    assert!(harness.query_by_label("Close expanded panel").is_some(), "the strip reopened");
+    assert_eq!(harness.query_all_by_label("EQ response display").count(), 1);
+    let before = parameter(&harness, "a3Gain");
+    drag_dot(&mut harness, vec2(0.0, 24.0), Modifiers::NONE);
+    assert!(parameter(&harness, "a3Gain") < before - 1.0, "the strip's dot dragged");
 }
 
 /// Escape while a value of the strip's card is typed into cancels the typing, not the strip.
@@ -1797,7 +1832,7 @@ fn a_playing_eqs_panel_draws_within_its_budget() {
             .filter(|p| display.contains_rect(p.clip_rect))
             .map(|p| match &p.primitive {
                 egui::epaint::Primitive::Mesh(mesh) => mesh.indices.len(),
-                egui::epaint::Primitive::Callback(_) => 0,
+                egui::epaint::Primitive::Callback(_) | egui::epaint::Primitive::Clear(_) => 0,
             })
             .sum();
         most = most.max(indices);

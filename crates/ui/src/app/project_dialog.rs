@@ -670,8 +670,8 @@ fn draw_ara_edits(
     let painter = ui.painter_at(area);
     let (first, rest) = (name_ink(), caption_ink());
     for (i, line) in [
-        format!("Keep the {plugin} edits on the track the clips go to?"),
-        format!("Keep edits puts {plugin} on that track when it has none."),
+        "Keep ARA edits on the destination track?".to_string(),
+        format!("Add missing clip editors as needed: {plugin}"),
     ]
     .iter()
     .enumerate()
@@ -680,6 +680,11 @@ fn draw_ara_edits(
             Rect::from_min_size(Pos2::new(panel.left(), panel.top() + i as f32 * LINE), Vec2::new(panel.width(), LINE));
         let color = if i == 0 { first } else { rest };
         widgets::text_in(&painter, at, Align2::LEFT_CENTER, line, theme::ui_font(theme::TEXT), color);
+        if i == 1 {
+            let label = ui.interact(at, Id::unique("ara-move-plugins"), Sense::hover());
+            label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, line));
+            label.on_hover_text(plugin);
+        }
     }
     let clicked = dialog::actions(
         ui,
@@ -792,8 +797,8 @@ pub enum AgentChoice {
 }
 
 /// Asks whether to let `client`, an agent that has just connected, work on the open projects,
-/// over `area`.
-pub fn show_agent(ui: &Ui, area: Rect, client: &str) -> Option<AgentChoice> {
+/// over `area`; `remember` is the Remember decision box.
+pub fn show_agent(ui: &Ui, area: Rect, client: &str, remember: &mut bool) -> Option<AgentChoice> {
     let style_class = dialog::enter("agent");
     crate::kit::floating::area(ui.ctx(), Id::unique("agent-prompt"), crate::kit::floating::Kind::Own)
         .order(egui::Order::Foreground)
@@ -803,14 +808,20 @@ pub fn show_agent(ui: &Ui, area: Rect, client: &str) -> Option<AgentChoice> {
             let mut styled_ui = style_class.ui(ui);
             let ui = &mut *styled_ui;
             ui.set_min_size(area.size());
-            draw_agent(ui, &style_class, area, client)
+            draw_agent(ui, &style_class, area, client, remember)
         })
         .inner
 }
 
-fn draw_agent(ui: &mut Ui, dialog: &crate::kit::element::Entered, area: Rect, client: &str) -> Option<AgentChoice> {
+fn draw_agent(
+    ui: &mut Ui,
+    dialog: &crate::kit::element::Entered,
+    area: Rect,
+    client: &str,
+    remember: &mut bool,
+) -> Option<AgentChoice> {
     let mut closed: Option<AgentChoice> = None;
-    let size = Vec2::new(RECOVERY_WIDTH, 3.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
+    let size = Vec2::new(RECOVERY_WIDTH, 4.0 * LINE + PAD + dialog::BUTTON_HEIGHT);
     let panel = panel(ui, dialog, area, size, "An agent wants to connect", &mut closed);
     let painter = ui.painter_at(area);
     let lines = [
@@ -824,6 +835,12 @@ fn draw_agent(ui: &mut Ui, dialog: &crate::kit::element::Entered, area: Rect, cl
             Rect::from_min_size(Pos2::new(panel.left(), panel.top() + n as f32 * LINE), Vec2::new(panel.width(), LINE));
         let color = if n == 0 { first } else { rest };
         widgets::text_in(&painter, text, Align2::LEFT_CENTER, line, theme::ui_font(theme::TEXT), color);
+    }
+    let check = Rect::from_min_size(Pos2::new(panel.left(), panel.top() + 3.0 * LINE), Vec2::new(panel.width(), LINE));
+    let response =
+        widgets::check_box(ui, &painter, check, Id::unique("agent-remember"), "Remember decision", *remember);
+    if response.clicked() {
+        *remember = !*remember;
     }
     let (deny, allow) = (format!("Deny {client}"), format!("Allow {client}"));
     let clicked = dialog::actions(

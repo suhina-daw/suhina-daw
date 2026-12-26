@@ -305,7 +305,7 @@
   "Midi/Expression/midi_mpe": {
     "sourceFingerprint": "2d6d83858caefd82c0d13265ce49982acecbc0e7ad63f063569bb2f0f835357f",
     "summary": "Choose independent note expression and pitch ranges for each MIDI input.",
-    "description": "MPE lets different held notes bend, swell and change brightness independently. Choose a mode for each physical input. FM Synth and Sampler support independent expression; direct SDK voice-group instruments expose it as per-voice signals. Other instruments, plug-ins, layered graphs and chains with unsupported MIDI effects use ordinary-note compatibility. Pressure increases each voice's level; timbre changes its enabled filter. Timbre has no effect while that filter is off.\n\nOff preserves ordinary MIDI, including mono and legato behavior. Automatic and Manual enable independent note occurrences and poly key pressure on ordinary channels; Off does not consume poly key pressure. Automatic follows the controller's MPE zone messages. Manual shows lower and upper zone member counts and separate member and manager bend ranges. The lower manager is channel 1 and the upper manager is channel 16. Counts exclude the manager. Changing one manual zone makes room by shortening the other. Match the controller's bend settings: defaults are 48 semitones for members and 2 for managers; supported values are 0 to 96.\n\nChanging the mode or manual configuration ends that input's old notes and reopens it. These settings persist across restarts. Automatic zone messages are runtime state, not saved manual choices. FM Synth keeps its existing 64-frame internal response quantum. Expression recording and piano-roll curves are separate work; this setting enables live playing.",
+    "description": "MPE lets different held notes bend, swell and change brightness independently. Choose a mode for each physical input. FM Synth and Sampler support independent expression; direct SDK voice-group instruments expose it as per-voice signals, and Faust instruments map it to their declared voice parameters. Other instruments, plug-ins, layered graphs and chains with unsupported MIDI effects use ordinary-note compatibility. In FM Synth and Sampler, pressure increases each voice's level and timbre changes its enabled filter; timbre has no effect while that filter is off.\n\nOff preserves ordinary MIDI, including mono and legato behavior. Automatic and Manual enable independent note occurrences and poly key pressure on ordinary channels; Off does not consume poly key pressure. Automatic follows the controller's MPE zone messages. Manual shows lower and upper zone member counts and separate member and manager bend ranges. The lower manager is channel 1 and the upper manager is channel 16. Counts exclude the manager. Changing one manual zone makes room by shortening the other. Match the controller's bend settings: defaults are 48 semitones for members and 2 for managers; supported values are 0 to 96.\n\nChanging the mode or manual configuration ends that input's old notes and reopens it. These settings persist across restarts. Automatic zone messages are runtime state, not saved manual choices. FM Synth keeps its existing 64-frame internal response quantum. Expression recording and piano-roll curves are separate work; this setting enables live playing.",
     "options": [
       { "name": "Off", "description": "Use ordinary channel MIDI without activating MPE zones from the controller." },
       { "name": "Automatic", "description": "Follow valid MPE configuration and pitch-sensitivity messages from the controller." },
@@ -364,6 +364,53 @@
       "crates/ui/src/app.rs",
       "crates/ui/src/settings/settings_rows.rs",
       "crates/ui/tests/auto_arm.rs"
+    ]
+  },
+  "Midi/Drum pads/pad_controller_sync": {
+    "sourceFingerprint": "c8723368b4e48752fc3b0dc689e9c4b8c226da5d6401c368f4bdef62e38cce42",
+    "summary": "Make a 4 by 4 pad controller play the sixteen drum pads in the bank on screen.",
+    "description": "This maps MIDI notes 36 to 51 from a connected MIDI controller to the sixteen drum pads of the bank currently shown in a drum kit panel, in reading order. With bank 1 shown, notes 36 to 51 play keys 0 to 15; with bank 8 shown they play keys 112 to 127. Scrolling the grid by a row or changing the bank changes the mapped keys to the ones on screen. Notes outside 36 to 51 and notes from the computer keyboard keep their own pitches.\n\nIf a pad is held while the bank changes, window focus is lost, the kit panel closes, the setting is turned off or the MIDI port goes away, the held mapped notes are released so nothing sticks. A controller that sends another note range keeps its own settings.",
+    "options": [
+      {
+        "name": "On",
+        "description": "Notes 36 to 51 from a MIDI controller play the keys in the visible bank of the drum kit panel."
+      },
+      {
+        "name": "Off",
+        "description": "MIDI notes keep their own key numbers, including notes 36 to 51."
+      }
+    ],
+    "whenToChange": "Turn this on for a 4 by 4 pad controller that sends notes 36 to 51 and you want its pads to follow the drum pad bank on screen. Leave it off to play drum kits from the controller's own note numbers.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings.rs",
+      "crates/ui/src/app/pad_controller.rs",
+      "crates/session/src/midi.rs",
+      "docs/spec/drum-kit.md"
+    ]
+  },
+  "Midi/Drum pads/pad_follow_midi": {
+    "sourceFingerprint": "bff0fd4965a5406be26bf5608d2296786ac05e1f2563de8e6535007c7444c8a0",
+    "summary": "Select and reveal the drum pad a live MIDI note plays.",
+    "description": "When this is on, a live MIDI note-on chooses the drum pad that would play it: it selects the track and kit, selects the pad so its chain is shown, and scrolls the pad grid to that pad's bank. The note is not played a second time. When several pads are layered on the same key and velocity range, the lowest-numbered pad is selected; pads' velocity ranges are respected, and a key no pad plays leaves the selection unchanged.\n\nOnly notes from MIDI inputs or live playing are followed; playback and previewing notes in the panel never move the selection. Note-off events do nothing, and turning the setting off leaves the current selection where it is.",
+    "options": [
+      {
+        "name": "On",
+        "description": "A live MIDI note selects its drum pad and shows its bank without playing the note again."
+      },
+      {
+        "name": "Off",
+        "description": "Live MIDI notes play the kit without changing the selected track, kit, pad or bank."
+      }
+    ],
+    "whenToChange": "Turn this on when playing a drum kit from a MIDI controller and you want the panel to show the pad you just hit. Leave it off to keep the current selection while playing live.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings.rs",
+      "crates/ui/src/app/pad_controller.rs",
+      "crates/session/src/midi.rs",
+      "crates/engine/src/lib.rs",
+      "docs/spec/drum-kit.md"
     ]
   },
   "Plugins/Actions/Plug-in actions": {
@@ -454,7 +501,7 @@
   "Plugins/Editors/plugin_editor_on_add": {
     "sourceFingerprint": "8174d7c3343cbd373c86419a6f860400ea8174acbdf66fecbc979c1f348ad503",
     "summary": "Open a plug-in’s editor as soon as you add the plug-in.",
-    "description": "When this is on, adding a plug-in to a track (from the browser, the quick-add palette or a drop) opens its editor by itself once the plug-in has loaded, where Plug-in editors open in says. Built-in devices are not affected.\n\nA plug-in that fails to load, or takes more than about ten seconds, opens no editor; open it with the P key or the device panel's button.",
+    "description": "When this is on, adding a plug-in to a track (from the browser, the quick-add palette or a drop) opens its editor by itself once the plug-in has loaded, where Plug-in editors open in says. Built-in devices are not affected. A plug-in added by dropping one of its preset files opens its editor whether this is on or off.\n\nA plug-in that fails to load, or takes more than about ten seconds, opens no editor; open it with the P key or the device panel's button.",
     "options": [
       {
         "name": "On",
@@ -1890,6 +1937,54 @@
       "docs/spec/ui-clip-editor.md"
     ]
   },
+  "ClipEditor/MPE/piano_bent_notes": {
+    "sourceFingerprint": "db4442a7d5fd338ea0ba783ff2584acc84a1063dadcc3d8629e4700efe9293dd",
+    "summary": "Choose how a note whose pitch bends is drawn in the piano roll.",
+    "description": "A note can carry its own pitch curve, made with the piano roll's MPE editing or by the MPE LFO, that slides it up or down while it plays.\n\nWith Bent notes, such a note is drawn as a band that follows its curve, as tall as a row, and the row it starts in stays faint behind it. The band is the note: a press on it selects the note, dragging it moves the note with its bend, and its ends resize it. With MPE on and the note selected, its points are handles on the band, a double-click on the band adds a point, and each bend has a handle in its middle that curves it when dragged.\n\nWith Lines, the note stays in its row and its curve is drawn as a thin line over it while MPE is on; a click on the line adds a point and a drag on it curves it.\n\nThe same choice is in the piano roll's right-click menu while MPE is on (Draw bends as lines, Draw bends as bent notes).",
+    "options": [
+      {
+        "name": "Bent notes",
+        "description": "A bending note is drawn and edited as a band along its curve. This is the default."
+      },
+      {
+        "name": "Lines",
+        "description": "A bending note stays in its row, its curve a line over it."
+      }
+    ],
+    "whenToChange": "Choose Lines for close work on dense curves, such as a fast vibrato, where a thin line is easier to read than a band.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings.rs",
+      "crates/ui/src/detail/piano_roll/drawing.rs",
+      "crates/ui/src/detail/piano_roll/expression.rs",
+      "crates/ui/src/detail/piano_roll/layout.rs"
+    ]
+  },
+  "ClipEditor/MPE/piano_bent_width": {
+    "sourceFingerprint": "084522999fd344fe454bf037e440bffef7687a10458b17a3e3640282e6c9e941",
+    "summary": "Choose how thick a bent note is drawn in the piano roll.",
+    "description": "With Pitch bends drawn as set to Bent notes, a note whose pitch bends is drawn as a band along its curve. This sets how much of a row's height the band takes, up to a set width, so on rows zoomed very tall it stays a line you can read rather than a block.\n\nA thinner band leaves the rows around it, and the notes in them, easier to see while a note bends across them; a full one reads most like a note. The band is pressed as the note at any thickness: a thin one is still easy to grab.",
+    "options": [
+      {
+        "name": "Thin",
+        "description": "The band takes 30 % of a row."
+      },
+      {
+        "name": "Medium",
+        "description": "The band takes half a row. This is the default."
+      },
+      {
+        "name": "Full row",
+        "description": "The band is as tall as a row, less the gap between rows."
+      }
+    ],
+    "whenToChange": "Choose Thin when bends cross many notes, Full row when you want bent notes to look like the others.",
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings.rs",
+      "crates/ui/src/detail/piano_roll/expression.rs"
+    ]
+  },
   "ClipEditor/Advanced/covered_notes": {
     "sourceFingerprint": "5bf26e891d1fbefa9c68fac5756e1648cb2a1a11d13b8bd4ceb361f1d79271fc",
     "summary": "Choose what happens to a note that a note placed over it covers from its start.",
@@ -2329,6 +2424,27 @@
       "docs/spec/ui-settings.md"
     ]
   },
+  "Appearance/Window/view_switch": {
+    "sourceFingerprint": "a879176db238156fc31423cc8b2e6d984d32595bb6cc4cbeb32718ff1b6f1bf8",
+    "description": "Choose how the control bar shows Launcher and Arrangement. Text is the default. Tab switches views with either choice.",
+    "whenToChange": "Choose Icons to leave more room for other controls on a narrow screen. Choose Text to keep both view names visible.",
+    "options": [
+      {
+        "name": "Text",
+        "description": "Show the Launcher and Arrangement labels."
+      },
+      {
+        "name": "Icons",
+        "description": "Show a grid for Launcher and staggered clips for Arrangement. Hover over either icon to see its name."
+      }
+    ],
+    "references": [
+      "crates/ui/src/settings/settings_rows.rs",
+      "crates/ui/src/settings/view_settings.rs",
+      "crates/ui/src/app/control_bar.rs",
+      "docs/spec/ui-settings.md"
+    ]
+  },
   "Appearance/Waveforms/waveform_scale": {
     "sourceFingerprint": "a71903cd82a5e3e93583145832836758038280ecabf9daa2c7e4588eac516d19",
     "summary": "Draw waveform levels linearly or emphasize quiet details with a decibel scale.",
@@ -2617,7 +2733,7 @@
   "Agents/Agents/agents": {
     "sourceFingerprint": "370ce8a26f0f5ae015c2e4b71977ab779dd10395c21e858fcd24be7fad3cd388",
     "summary": "Allow an attached AI agent to request access to open projects.",
-    "description": "An agent is an external tool that can inspect and edit a project through Suhina’s command interface. Turning this on enables attachment with suhina-cli mcp --attach. Each connection still requires your approval in Suhina. Approved changes appear in the open projects and project edits can be undone. Turning the setting off disconnects attached agents.",
+    "description": "An agent is an external tool that can inspect and edit a project through Suhina’s command interface. Turning this on enables attachment with suhina-cli mcp --attach. Each connection requires your approval in Suhina, and one Allow covers every edit on that connection. If you tick Remember decision when you answer it, the same Allow or Deny answer is given to connections already waiting and later ones without asking, until the last open project closes or is replaced, you disconnect an agent, turn this setting off or quit Suhina. When a remembered Allow ends with the last project, connected agents ask again before their next call. Approved changes appear in the open projects and project edits can be undone. Turning the setting off disconnects attached agents.",
     "options": [
       {
         "name": "On",
@@ -2628,13 +2744,23 @@
         "description": "Refuse agent attachment and disconnect existing agents. This is the default."
       }
     ],
-    "whenToChange": "Turn this on when you want an assistant to work in the project you are viewing, then approve the intended connection in Suhina.",
+    "whenToChange": "Turn this on when you want an assistant to work in the project you are viewing, then approve the intended connection in Suhina. One Allow lasts for that connection. Tick Remember decision only when connections already waiting and later ones should receive the same Allow or Deny answer without a prompt.",
     "references": [
       "crates/ui/src/settings/settings_rows.rs",
       "crates/ui/src/settings.rs",
       "docs/decisions/0028-mcp-in-the-running-app.md",
       "apps/suhina/src/main.rs"
     ]
+  },
+  "Agents/Agents/mcp_audio": {
+    "sourceFingerprint": "f0567b405b90cf59e57357e7a409bce21b085f91e11c81806e0c034e48245eec",
+    "description": "An approved AI client can request samples, clips, individual tracks, groups, references or the mix in short sections. While sharing is on, Suhina keeps up to 30 seconds of the active project’s main output in memory during playback. This includes any monitored input audible in that mix. An approved client can request recent playback even after you stop. Turning sharing off clears access to that history. With a model that supports audio, you can compare two synth sounds or ask how clearly the bass comes through in the chorus.\n\nYou choose the client, configure its MCP connection and select the model. Suhina runs locally and returns audio directly to the connected client. Your client may forward it to an external AI service. Check how that service uses and stores audio.\n\nFor example, you could export a drum track as a WAV file and upload it in Firefox. With sharing enabled, your client can request the track directly through MCP. Suhina does not check sample licences or ask for confirmation for each excerpt. Check that you have permission to share the material with your chosen service. A licence to use a sample in a song may have different terms for sharing the isolated sample.",
+    "options": [
+      {"name": "On", "description": "Allow approved clients to request audio from open projects and permitted files."},
+      {"name": "Off", "description": "Block new audio responses and cancel pending previews. This is the default. Copies already received stay with the client."}
+    ],
+    "whenToChange": "Turn this on when you want an approved client to hear audio. Local measurements work with sharing off.",
+    "references": ["crates/ui/src/settings/settings_rows.rs", "crates/automation/src/server/listen.rs", "docs/spec/mcp-audio.md"]
   },
   "Agents/MCP write permissions/mcp_project_folder": {
     "sourceFingerprint": "3962619501af94dbaf019079e073ee55b8f3774e71205bfebe6a2d727ad801b7",
@@ -2926,9 +3052,9 @@
     ]
   },
   "ClipEditor/Piano roll/default_scale_root,default_scale_mode": {
-    "sourceFingerprint": "45eb441da68bbb009599572a68618d2cfe3ae11b2689876f24d0bdea74019cee",
+    "sourceFingerprint": "15dc9bad881f3849550195e171f76b8ab2ae8be9c49a1566ecd79c3f924eb489",
     "summary": "Choose the scale a clip's Scale switch turns on when the clip has none of its own.",
-    "description": "A MIDI clip's scale is set in its clip panel: a switch, the root and the mode. While a clip has no scale, the root and the mode there show this scale, and the switch, or a pick of either, turns it on for the clip. Turning a clip's scale off and on again brings back the scale it had, while Suhina is open.\n\nThis only chooses what a clip starts from: clips that have a scale keep it, and nothing is changed in the project until a clip's switch is used.",
+    "description": "A MIDI clip's scale is set in its clip panel: a switch, the root and the mode. While a clip has no scale, the root and the mode there show this scale, and the switch, or a pick of either, turns it on for the clip. Turning a clip's scale off and on again brings back the scale it had, while Suhina is open.\n\nThis only chooses what a clip starts from: clips that have a scale keep it, and nothing is changed in the project until a clip's switch is used. The project's default scale, which new MIDI clips take and control surfaces sync to, is apart from this: the control bar's Scale field sets it.",
     "options": [
       {
         "name": "Root",

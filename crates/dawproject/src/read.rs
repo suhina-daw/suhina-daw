@@ -743,6 +743,8 @@ impl<'c> Reader<'c> {
             enabled,
             state,
             params: Vec::new(),
+            hidden_params: Vec::new(),
+            knob_params: Vec::new(),
             automation: Vec::new(),
             clip_host: false,
             inputs: Vec::new(),
@@ -1231,6 +1233,7 @@ impl<'c> Reader<'c> {
                 channel,
                 muted: false,
                 velocity_range: 0,
+                expression: None,
             });
         }
         if skipped > 0 {
@@ -1256,11 +1259,7 @@ impl<'c> Reader<'c> {
         let path = file.attribute("path").filter(|p| !p.is_empty())?;
         let external = file.attribute("external").and_then(xml_bool) == Some(true);
         let (file_path, absolute) = if external {
-            let absolute = self.container.external(path);
-            if absolute.is_none() {
-                self.warn(format!("audio file {path:?} was not found; the clip plays silence"));
-            }
-            (path.to_string(), absolute)
+            (path.to_string(), Some(self.container.external(path)))
         } else {
             // An embedded file is the package's own: its identity is the extracted path, so a
             // same-named file beside the package is never mistaken for it.

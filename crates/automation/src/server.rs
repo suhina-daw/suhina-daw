@@ -42,8 +42,12 @@ const MAX_BATCH_STEPS: usize = 256;
 
 #[cfg(test)]
 mod export_tests;
+#[cfg(test)]
+mod preset_confine_tests;
 
 mod audio;
+mod knowledge;
+mod listen;
 mod policy;
 
 use audio::{audio_snapshot, play_active, start_audio};
@@ -79,7 +83,13 @@ command ids and parameters with command_list, and change projects with command_r
 project.switch and the `project` argument act on the window's tabs. Tool calls wait until the person allows the \
 connection. You cannot open projects from disk or close tabs, and you cannot change the app's settings. You may write \
 inside folders allowed by the person in Settings > Agents and updates (by default the project's folder), and read the project's folder and the \
-browser's library folders. Transport commands play on the window's audio output.";
+browser's library folders. Before choosing sounds, look at what the person has: library.search finds their samples, \
+presets and installed plug-ins, library.folders lists the folders they added and what each is kept for (samples, presets or all files), library.recent and library.pinned what \
+they use, and soundmap.layout gives each analysed sample's kind (kick, snare, hat). Use their instruments and \
+samples before built-in stand-ins; device.addPlugin adds a plug-in and device.loadPreset loads a preset file into \
+it. When library.folders is empty, say in passing that no sample library is added to the browser and carry on with \
+what there is; the person adds folders themselves. Use agent_knowledge for music guides and patterns. \
+Transport commands play on the window's audio output.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -342,6 +352,24 @@ impl SuhinaMcp {
 #[tool_router]
 impl SuhinaMcp {
     #[tool(
+        description = "Browse the built-in music guides and draft patterns. Omit arguments for the index, give an id to read a guide or pattern, or query to search patterns by words."
+    )]
+    async fn agent_knowledge(&self, Parameters(p): Parameters<knowledge::Lookup>) -> Result<CallToolResult, McpError> {
+        Ok(match knowledge::lookup(p) {
+            Ok(value) => ok_json(&value),
+            Err(message) => fail(message),
+        })
+    }
+
+    #[tool(
+        name = "audio_listen",
+        description = "Request a stereo WAV from an approved desktop connection with audio sharing enabled. For what just played, prefer recent=true (active main output, last 30 seconds, optional before in seconds, no start or other source, no render). Offline: choose one clip, track/group, sample or reference file, or omit all for the mix. start and seconds are source-relative seconds. Up to four seconds per call. Continue at next_start until null. For local measurements use command_run audio.analyze."
+    )]
+    async fn audio_listen(&self, Parameters(p): Parameters<listen::ListenParams>) -> Result<CallToolResult, McpError> {
+        Ok(self.listen(p).await.unwrap_or_else(fail))
+    }
+
+    #[tool(
         description = "Open a Suhina project (.suhina) or a Live Set (.als) below the read root and make it the active project. Returns a summary and the warnings from reading it (unsupported content is skipped, not fatal)."
     )]
     async fn project_open(&self, Parameters(p): Parameters<OpenParams>) -> Result<CallToolResult, McpError> {
@@ -424,6 +452,16 @@ impl SuhinaMcp {
         if let Some(why) = refused(&p.id, p.params.as_ref(), attached) {
             return Err(why);
         }
+        if p.id == "audio.analyze"
+            && let Host::App(app) = &self.host
+        {
+            let (data, params) = listen::prepare(app, p.project, p.params.unwrap_or_else(|| json!({})), None).await?;
+            return tokio::task::spawn_blocking(move || {
+                suhina_session::excerpt::analyze(data, &params).map_err(String::from)
+            })
+            .await
+            .map_err(|e| format!("analysis worker failed: {e}"))?;
+        }
         if p.id == "project.export"
             && let Host::App(app) = &self.host
         {
@@ -453,7 +491,9 @@ impl SuhinaMcp {
             return Ok(fail(format!("a batch may have at most {MAX_BATCH_STEPS} steps, got {}", p.steps.len())));
         }
         let stop_on_error = p.stop_on_error.unwrap_or(true);
-        if self.is_attached() && p.steps.iter().any(|step| step.id == "project.export") {
+        if self.is_attached()
+            && p.steps.iter().any(|step| matches!(step.id.as_str(), "project.export" | "audio.analyze"))
+        {
             let mut results = Vec::new();
             let mut failed = false;
             for step in p.steps {
@@ -641,6 +681,10 @@ impl ExportRequest {
         let workspace = Files::PerProject.workspace(projects, Some(id));
         // Permission changes during preparation apply before any worker can write.
         self.params = confine(&workspace, "project.export", self.params.clone(), None)?;
+        self.gather(projects, id)
+    }
+
+    fn gather(&mut self, projects: &mut Projects, id: ProjectId) -> Result<Option<suhina_session::ExportData>, String> {
         let env = projects.plugin_env();
         let session = projects.get_mut(id).ok_or("the export's project was closed")?;
         session.rack_mut().set_env(env);
@@ -670,6 +714,20 @@ impl ExportRequest {
     }
 }
 
+/// Why an agent may not run `edit.undo` or `edit.redo`: the next history step would change a
+/// library file outside the project, which only the person may undo or redo.
+fn history_disk_refusal(projects: &mut Projects, target: Option<ProjectId>, id: &str) -> Option<String> {
+    let path = match id {
+        "edit.undo" => projects.session_mut(target).ok()?.undo_disk_file()?,
+        "edit.redo" => projects.session_mut(target).ok()?.redo_disk_file()?,
+        _ => return None,
+    };
+    Some(format!(
+        "{id} would change {} in the user's library; agents cannot change library files (the user can run this step)",
+        path.display()
+    ))
+}
+
 /// One step of `command_run` or `command_batch`, on the projects, once the agent may run it:
 /// its paths confined to the agent's roots, the command run, and a project it switched to started
 /// playing, which the result names as `audio_output`.
@@ -684,6 +742,10 @@ fn run_step(
     let workspace = files.workspace(projects, target);
     let source = save_source(projects, target, id);
     let params = confine(&workspace, id, params.unwrap_or_else(|| json!({})), source.as_deref())?;
+    confine_preset_device_files(&workspace, projects, target, id, &params)?;
+    if let Some(why) = history_disk_refusal(projects, target, id) {
+        return Err(why);
+    }
     let mut value = projects.execute_in(target, id, &params).map_err(String::from)?;
     if let Some(audio_output) = play_active(projects, id, output)
         && let Some(object) = value.as_object_mut()
@@ -693,12 +755,35 @@ fn run_step(
     Ok(value)
 }
 
+/// A kit preset's file-backed built-in devices (NAM models and cab IRs) name files outside its
+/// sample list; resolve them as `Session::sync_device_files` will and confine them to the same
+/// read root. Another preset names no such file.
+fn confine_preset_device_files(
+    workspace: &Workspace,
+    projects: &mut Projects,
+    target: Option<ProjectId>,
+    id: &str,
+    params: &Value,
+) -> Result<(), String> {
+    if !matches!(id, "device.add" | "track.add") {
+        return Ok(());
+    }
+    let Some(preset) = params.get("preset").and_then(Value::as_str) else { return Ok(()) };
+    let Ok(session) = projects.session_mut(target) else { return Ok(()) };
+    for file in session.group_preset_device_files(Path::new(preset)).map_err(|e| e.to_string())? {
+        if file.exists() {
+            workspace.readable(&file.display().to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Adds a title and behavior hints to each tool, and closes its schema to unknown arguments.
 fn annotated(mut tool: Tool) -> Tool {
     let words = tool.name.replace('_', " ");
     let mut chars = words.chars();
     let title = chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default();
-    let read_only = matches!(tool.name.as_ref(), "project_inspect" | "command_list");
+    let read_only = matches!(tool.name.as_ref(), "project_inspect" | "command_list" | "agent_knowledge");
     // Opening replaces the session's project; commands and renders change the project or files.
     let destructive = matches!(tool.name.as_ref(), "project_open" | "command_run" | "command_batch" | "project_render");
     tool.title = Some(title.clone());
@@ -769,7 +854,9 @@ mod refused_tests {
             "audio.setTrackInput",
             "midi.setInput",
             "plugin.setHosting",
+            "plugin.setPresetPlugin",
             "plugin.setEnabled",
+            "plugin.setAraEnabled",
             "plugin.setOwned",
             "plugin.setFolderEnabled",
             "plugin.scan",
@@ -949,6 +1036,121 @@ mod library_base_tests {
         assert!(!std::path::Path::new(&path).is_absolute(), "stored relative to the library: {path}");
         assert!(session.device_asset(&path).is_some(), "the model runs");
         assert_eq!(session.device_asset_note(&path), None, "with no note");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod history_disk_tests {
+    use super::*;
+    use suhina_session::{Session, blank_project};
+
+    /// An agent attached or standalone may undo ordinary project steps, but editing history
+    /// steps that would change the user's library file are refused in direct and batched calls,
+    /// before the step moves, and the file and history keep their state.
+    #[test]
+    fn an_agent_cannot_undo_or_redo_a_map_save_but_can_undo_other_edits() {
+        let dir = std::env::temp_dir().join(format!("suhina-mcp-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let base = dir.join("library");
+        std::fs::create_dir_all(&base).unwrap();
+        let server = SuhinaMcp::new(Workspace::new(Some(&dir), Some(&dir)).unwrap()).with_library_base(base.clone());
+        let file = base.join("Parameter Maps").join("subtractive.json");
+        {
+            let Host::Own(projects) = &server.host else { panic!("the standalone server has projects of its own") };
+            let mut projects = projects.lock().unwrap();
+            projects.add(Session::new(blank_project()), None).unwrap();
+            let session = projects.session_mut(None).unwrap();
+            session.execute("device.add", &json!({ "track": 1, "id": "subtractive" })).unwrap();
+            session.execute("device.saveParameterMap", &json!({ "track": 1, "device": 0, "name": "Live" })).unwrap();
+            // A later ordinary project step sits on top of the library-file step.
+            session.execute("track.setMute", &json!({ "tracks": [1], "mute": true })).unwrap();
+        }
+        let saved_file = std::fs::read(&file).unwrap();
+        let muted = |server: &SuhinaMcp| -> bool {
+            let Host::Own(projects) = &server.host else { panic!("standalone") };
+            let projects = projects.lock().unwrap();
+            projects.get(ProjectId(1)).unwrap().project().channels[0].mute
+        };
+        let history = |server: &SuhinaMcp| -> (bool, bool) {
+            let Host::Own(projects) = &server.host else { panic!("standalone") };
+            let projects = projects.lock().unwrap();
+            let session = projects.get(ProjectId(1)).unwrap();
+            (session.can_undo(), session.can_redo())
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let run = |id: &str| {
+            runtime.block_on(server.command_run(Parameters(RunParams {
+                id: id.into(),
+                params: Some(json!({})),
+                project: None,
+            })))
+        };
+
+        // Direct undo of the ordinary mute step succeeds.
+        let ok = run("edit.undo").unwrap();
+        assert_ne!(ok.is_error, Some(true), "{ok:?}");
+        assert!(!muted(&server), "ordinary undo did not revert the mute");
+        assert_eq!(history(&server), (true, true));
+        assert_eq!(std::fs::read(&file).unwrap(), saved_file);
+
+        // Direct undo now targets the map save: refused, before history or the file moves.
+        let refused = run("edit.undo").unwrap();
+        assert_eq!(refused.is_error, Some(true), "{refused:?}");
+        assert!(!muted(&server));
+        assert_eq!(history(&server), (true, true), "refused undo moved the history");
+        assert_eq!(std::fs::read(&file).unwrap(), saved_file, "refused undo changed the library file");
+
+        // Batch redo of the ordinary step succeeds, then a batch whose second undo reaches the
+        // map save fails on that step and leaves the file and the history step intact.
+        let redo = runtime
+            .block_on(server.command_batch(Parameters(BatchParams {
+                steps: vec![StepParams { id: "edit.redo".into(), params: Some(json!({})) }],
+                stop_on_error: Some(true),
+                project: None,
+            })))
+            .unwrap();
+        assert_ne!(redo.is_error, Some(true), "{redo:?}");
+        assert!(muted(&server), "ordinary redo did not restore the mute");
+        let batch = runtime
+            .block_on(server.command_batch(Parameters(BatchParams {
+                steps: vec![
+                    StepParams { id: "edit.undo".into(), params: Some(json!({})) },
+                    StepParams { id: "edit.undo".into(), params: Some(json!({})) },
+                ],
+                stop_on_error: Some(true),
+                project: None,
+            })))
+            .unwrap();
+        assert_eq!(batch.is_error, Some(true), "{batch:?}");
+        assert!(!muted(&server), "the ordinary undo before the refused step did not run");
+        assert_eq!(history(&server), (true, true), "the refused batched step moved the history");
+        assert_eq!(std::fs::read(&file).unwrap(), saved_file, "a batched refusal changed the library file");
+
+        // Put the library step on the redo stack as the user can; both direct and batched agent
+        // redo attempts must refuse and keep the file gone.
+        {
+            let Host::Own(projects) = &server.host else { panic!("standalone") };
+            let mut projects = projects.lock().unwrap();
+            let session = projects.session_mut(None).unwrap();
+            session.execute("edit.undo", &json!({})).unwrap();
+            assert!(!file.exists(), "the user's undo of the map save did not remove its file");
+            assert!(session.can_redo());
+        }
+        let direct_redo = run("edit.redo").unwrap();
+        assert_eq!(direct_redo.is_error, Some(true), "{direct_redo:?}");
+        assert!(!file.exists(), "a refused direct redo recreated the library file");
+        assert_eq!(history(&server), (true, true));
+        let batch_redo = runtime
+            .block_on(server.command_batch(Parameters(BatchParams {
+                steps: vec![StepParams { id: "edit.redo".into(), params: Some(json!({})) }],
+                stop_on_error: Some(true),
+                project: None,
+            })))
+            .unwrap();
+        assert_eq!(batch_redo.is_error, Some(true), "{batch_redo:?}");
+        assert!(!file.exists(), "a refused batched redo recreated the library file");
+        assert_eq!(history(&server), (true, true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

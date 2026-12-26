@@ -11,6 +11,13 @@
 /// Most frames a line holds (about 44 s at 384 kHz); longer requests are cut to this.
 pub const MAX_FRAMES: usize = 1 << 24;
 
+/// The frames `seconds` asks for at `sample_rate`, capped at [`MAX_FRAMES`]; an overflowing
+/// positive finite request still reaches the cap instead of falling back to a one-frame line.
+fn frames_for_seconds(seconds: f64, sample_rate: f64) -> usize {
+    let frames = seconds * crate::usable_sample_rate(sample_rate);
+    if seconds.is_finite() && frames > 0.0 { frames.min(MAX_FRAMES as f64).ceil() as usize } else { 0 }
+}
+
 /// Samples below this (about -600 dB) are written as zero, so a decaying tail never reaches
 /// subnormal numbers.
 pub const SAMPLE_FLOOR: f32 = 1e-30;
@@ -43,9 +50,7 @@ impl DelayLine {
 
     /// A line for delays up to `seconds` at `sample_rate` (allocates).
     pub fn for_seconds(seconds: f64, sample_rate: f64) -> Self {
-        let frames = seconds * crate::usable_sample_rate(sample_rate);
-        let frames = if frames.is_finite() && frames > 0.0 { frames.min(MAX_FRAMES as f64).ceil() as usize } else { 0 };
-        Self::new(frames)
+        Self::new(frames_for_seconds(seconds, sample_rate))
     }
 
     /// Longest delay [`read_linear`](Self::read_linear) and [`read_hermite`](Self::read_hermite)
@@ -248,6 +253,9 @@ mod tests {
         }
         assert!(DelayLine::for_seconds(f64::NAN, 48_000.0).capacity() >= 1.0);
         assert!(DelayLine::for_seconds(1.0, 48_000.0).capacity() >= 48_000.0);
+        assert_eq!(frames_for_seconds(f64::MAX, 48_000.0), MAX_FRAMES);
+        assert_eq!(frames_for_seconds(1e305, 48_000.0), MAX_FRAMES);
+        assert_eq!(frames_for_seconds(f64::INFINITY, 48_000.0), 0);
         line.push(1.0);
         line.clear();
         assert_eq!(line.read(1), 0.0);

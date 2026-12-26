@@ -144,7 +144,7 @@ fn binary(path: &Path) -> Result<PathBuf, String> {
         let folder = if cfg!(target_arch = "x86") { "x86-win" } else { "x86_64-win" };
         contents.join(folder).join(name)
     } else if cfg!(target_os = "linux") {
-        contents.join("x86_64-linux").join(stem).with_extension("so")
+        contents.join(suhina_plugins::arch::LINUX_BUNDLE_FOLDER).join(stem).with_extension("so")
     } else {
         return macos_binary(&contents.join("MacOS"), stem)
             .ok_or_else(|| format!("no executable in {}/MacOS in the bundle", contents.display()));
@@ -280,11 +280,11 @@ impl ModuleFile {
         })
     }
 
-    fn test(mix: bool, gate: bool) -> Self {
+    fn test(spec: &str) -> Self {
         Self {
             #[cfg(target_os = "macos")]
             _bundle: None,
-            factory: crate::test_vst3::factory(mix, gate),
+            factory: crate::test_vst3::factory(spec),
             library: None,
         }
     }
@@ -467,11 +467,15 @@ fn shared_module(key: PathBuf, open: impl FnOnce() -> Result<ModuleFile, String>
     Ok(module)
 }
 
+/// Whether `spec` names a VST3 plug-in built into the host for tests.
+pub(crate) fn is_test(spec: &str) -> bool {
+    matches!(spec, "test:vst3" | "test:vst3-mix" | "test:vst3-gate" | "test:vst3-late")
+}
+
 /// The module and class a plug-in name points at.
 fn open(spec: &str) -> Result<(Module, Option<TUID>), String> {
-    if spec == "test:vst3" || spec == "test:vst3-mix" || spec == "test:vst3-gate" {
-        let (mix, gate) = (spec == "test:vst3-mix", spec == "test:vst3-gate");
-        return Ok((shared_module(PathBuf::from(spec), || Ok(ModuleFile::test(mix, gate)))?, None));
+    if is_test(spec) {
+        return Ok((shared_module(PathBuf::from(spec), || Ok(ModuleFile::test(spec)))?, None));
     }
     let file = spec.strip_prefix("vst3:").ok_or_else(|| format!("not a VST3 plug-in: {spec:?}"))?;
     let (path, cid) = match file.rsplit_once('#') {
@@ -779,6 +783,12 @@ impl Vst3Plugin {
         // holds no ARA plug-in (#1673).
         let audio_names: Vec<String> = classes.iter().map(|(_, info)| info.name.clone()).collect();
         let may_edit_clips = suhina_plugins::scan::may_edit_clips(&name, &audio_names, &module.ara_classes());
+
+        // A saved clip host or an explicit command may request a document even when
+        // this class is no longer offered. A shell must identify the exact processor.
+        if ara.is_some() && audio_names.len() > 1 && !may_edit_clips {
+            return Err(format!("{name} has no matching ARA factory in this VST3 module"));
+        }
 
         let component = module.create::<IComponent>(&cid).ok_or("could not make the plug-in's component")?;
         let host = ComWrapper::new(HostApplication);
@@ -1289,6 +1299,10 @@ impl Vst3Plugin {
         );
     }
 
+    pub(crate) fn take_ara_changed(&self) -> bool {
+        self.ara.as_ref().is_some_and(|ara| ara.take_changed())
+    }
+
     /// How far the analysis of a bound ARA document's track has come, when it changed.
     pub(crate) fn take_ara_analysis(&self) -> Option<Option<f32>> {
         self.ara.as_ref().and_then(|ara| ara.take_analysis())
@@ -1367,6 +1381,11 @@ impl Vst3Plugin {
                 ara.view_placed(placement.clip_width > 0 && placement.clip_height > 0);
             }
         }
+    }
+
+    /// The window the open editor is in.
+    pub(crate) fn editor_window(&self) -> Option<crate::window::WindowId> {
+        self.editor.as_ref().map(|editor| editor.window_id())
     }
 
     pub(crate) fn close_editor(&mut self) {

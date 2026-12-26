@@ -123,6 +123,7 @@ impl Row {
 /// ([`spectrum::Spectrum`], docs/spec/eq.md › The panel › The analyser).
 #[derive(Debug)]
 pub struct MeterMonitor {
+    pub(crate) history: std::sync::OnceLock<crate::history::Ring>,
     main: Row,
     tracks: Box<[Row]>,
     /// Shared with the graph's chains, which capture their watched devices' output into it on
@@ -134,7 +135,12 @@ impl Default for MeterMonitor {
     fn default() -> Self {
         let tracks: Box<[Row]> =
             (0..MAX_METERED_TRACKS).map(|_| Row { track: AtomicU32::new(NO_TRACK), ..Row::default() }).collect();
-        Self { main: Row::default(), tracks, spectrum: std::sync::Arc::new(spectrum::Spectrum::new()) }
+        Self {
+            history: Default::default(),
+            main: Row::default(),
+            tracks,
+            spectrum: std::sync::Arc::new(spectrum::Spectrum::new()),
+        }
     }
 }
 
@@ -499,17 +505,7 @@ impl MeterWriter {
             self.peak_keep = 10f64.powf(-PEAK_FALL_DB_PER_SECOND * seconds / 20.0) as f32;
             self.rms_move = (1.0 - (-seconds / RMS_SECONDS).exp()) as f32;
         }
-        let mut peak = [0.0f32; 2];
-        let mut sum = [0.0f64; 2];
-        for frame in block.as_chunks::<2>().0 {
-            for (side, &sample) in frame.iter().enumerate() {
-                let magnitude = if sample.is_finite() { sample.abs() } else { 0.0 };
-                if let (Some(p), Some(s)) = (peak.get_mut(side), sum.get_mut(side)) {
-                    *p = p.max(magnitude);
-                    *s += f64::from(magnitude) * f64::from(magnitude);
-                }
-            }
-        }
+        let (peak, sum) = suhina_dsp::measurement::block_levels(block);
         let (state, row) = match meter {
             MeterTarget::Main => (&mut self.main, &self.monitor.main),
             MeterTarget::Track(slot) => match (self.tracks.get_mut(slot), self.monitor.tracks.get(slot)) {

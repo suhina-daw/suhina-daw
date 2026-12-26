@@ -15,7 +15,17 @@ const T0: u64 = 1_000_000;
 const BLOCK: usize = 64;
 
 fn note(time: f64, duration: f64, key: u8) -> Note {
-    Note { time, duration, key, velocity: 1.0, release_velocity: 0.5, channel: 0, muted: false, velocity_range: 0 }
+    Note {
+        time,
+        duration,
+        key,
+        velocity: 1.0,
+        release_velocity: 0.5,
+        channel: 0,
+        muted: false,
+        velocity_range: 0,
+        expression: None,
+    }
 }
 
 fn track(i: u32) -> Track {
@@ -88,7 +98,7 @@ fn project(notes: Vec<Note>, tracks: u32) -> Project {
                     follow_action: Default::default(),
                     launch: Default::default(),
                     color: None,
-                    ara: false,
+                    ara: None,
                     audio: Default::default(),
                     swing: Default::default(),
                     extensions: Extensions::default(),

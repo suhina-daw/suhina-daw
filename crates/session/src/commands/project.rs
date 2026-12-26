@@ -28,7 +28,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "project.info",
-        label: "Summarise the open project: tempo, time signature, counts of tracks, scenes, clips and markers, undo state",
+        label: "Summarise the open project: its id, tempo, time signature, counts of tracks, scenes, clips and markers, undo state, and the notes the MIDI inputs played that are waiting to be captured",
         params: &[],
         kind: CommandKind::READ,
         run: info,
@@ -36,7 +36,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "project.tracks",
-        label: "List tracks with id, name, volume (dB), pan, mute, whether armed, the MIDI and audio inputs it hears, and devices",
+        label: "List tracks with id, name, role (regular, group, return or master), volume (dB), pan, mute, whether armed, the MIDI and audio inputs it hears, and devices",
         params: &[],
         kind: CommandKind::READ,
         run: tracks,
@@ -132,7 +132,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "project.collect",
-        label: "Copy the audio the project plays from outside its folder into Samples/Collected there and point the clips at the copies, as one undo step; save afterwards to keep it (Collect and save)",
+        label: "Copy the audio the project plays and the Faust .dsp sources from outside its folder into Samples/Collected there and point the clips and devices at the copies, as one undo step; save afterwards to keep it (Collect and save)",
         params: &[optional(
             "folder",
             ParamType::Path(PathKind::WriteFolder),
@@ -221,6 +221,13 @@ fn launcher_grid(session: &mut Session, _: &Value) -> Result<Value, CommandError
                         "scene_id": scene_id(p, number as usize),
                         "id": clip.id.0,
                         "clip": p.content(clip.content).map(|c| c.name.as_str()),
+                        "kind": p.content(clip.content).map(|c| {
+                            if c.lanes.iter().any(|lane| matches!(&lane.data, suhina_model::LaneData::Notes(_))) {
+                                "notes"
+                            } else {
+                                "audio"
+                            }
+                        }),
                         "color": clip.color.or(track_color).map(rgb_text),
                         "length": clip.length,
                         "loop": clip.loop_range.is_some(),

@@ -62,8 +62,15 @@ fn saves_and_loads_and_refuses_another_folders_or_a_damaged_index() {
     let loaded = FolderIndex::load(&root, &file).unwrap();
     assert_eq!(loaded.files.keys().collect::<Vec<_>>(), ["y.wav"], "bad lines are skipped");
     let saved = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, saved.replacen(HEADER, OLD_HEADER, 1)).unwrap();
-    assert_eq!(FolderIndex::load(&root, &file), Some(loaded), "an index from before the rename");
+    // An index of an earlier version knows fewer kinds of files: it is not read, so its folder
+    // is scanned again.
+    let before_the_rename = "loopwerk-library-index 2"; // rename_suhina: keep
+    for old in ["suhina-library-index 2", before_the_rename] {
+        std::fs::write(&file, saved.replacen(HEADER, old, 1)).unwrap();
+        assert_eq!(FolderIndex::load(&root, &file), None, "{old}");
+    }
+    std::fs::write(&file, &saved).unwrap();
+    assert_eq!(FolderIndex::load(&root, &file), Some(loaded), "the version it was saved as");
     let _ = std::fs::remove_dir_all(&root);
 }
 

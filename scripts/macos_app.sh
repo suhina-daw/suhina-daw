@@ -13,7 +13,10 @@
 # whose parts are signed together opens after the usual warning about an unidentified developer
 # instead of being called damaged. Real signing and notarisation come with M8 (ROADMAP).
 #
-# The app's icon is made from assets/brand/suhina-icon.png at each size macOS asks for.
+# The app's icon is made from assets/brand/suhina-icon.png at each size macOS asks for. The same
+# icon marks `.suhina` files, a type the bundle declares (UTExportedTypeDeclarations) and opens
+# (CFBundleDocumentTypes): Finder hands a double-clicked project to Suhina as an Apple event,
+# which crates/mac-open receives (docs/decisions/0042-installers.md).
 #
 # Usage: scripts/macos_app.sh <package-folder> <version>
 set -euo pipefail
@@ -28,15 +31,28 @@ version=$2
 # The whole version stays in --version and Help › About Suhina.
 short=${version%%[-+]*}
 
-app="$package/Suhina.app"
-rm -rf "$app"
+if [[ -z "$package" || ! -d "$package" || -e "$package/Suhina.app" || -L "$package/Suhina.app" ]]; then
+  echo "Use a fresh package folder without an existing Suhina.app" >&2
+  exit 1
+fi
+work=$(mktemp -d "$package/.bundle.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+app="$work/Suhina.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 for bin in suhina suhina-cli suhina-plugin-host suhina-lua-runner; do
-  mv "$package/$bin" "$app/Contents/MacOS/$bin"
+  if [[ ! -s "$package/$bin" || ! -f "$package/$bin" || -L "$package/$bin" ]]; then
+    echo "Missing or invalid package input: $bin" >&2
+    exit 1
+  fi
+  cp "$package/$bin" "$app/Contents/MacOS/$bin"
 done
+# The Faust libraries the plug-in host imports (docs/spec/faust-devices.md). They sit in
+# Contents/Resources, not Contents/MacOS: the signature covers them as data, and a folder of text
+# files beside the signed executables is not a place for them.
+cp -R "$(dirname "$0")/../third_party/faust-libraries" "$app/Contents/Resources/faust"
 
 icon="$(dirname "$0")/../assets/brand/suhina-icon.png"
-iconset=$(mktemp -d)/Suhina.iconset
+iconset="$work/Suhina.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
   sips -s format png -z "$size" "$size" "$icon" --out "$iconset/icon_${size}x${size}.png" > /dev/null
@@ -44,7 +60,6 @@ for size in 16 32 128 256 512; do
   sips -s format png -z "$double" "$double" "$icon" --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
 done
 iconutil --convert icns --output "$app/Contents/Resources/Suhina.icns" "$iconset"
-rm -rf "$(dirname "$iconset")"
 
 # Suhina › About Suhina is macOS's own panel: the icon, the name, CFBundleShortVersionString and
 # NSHumanReadableCopyright, with this file between them. It carries the whole version, as Help ›
@@ -60,6 +75,23 @@ cat > "$app/Contents/Info.plist" <<EOF
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Suhina Project</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleTypeIconFile</key>
+			<string>Suhina</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>io.github.suhina-daw.suhina.project</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Suhina</string>
 	<key>CFBundleExecutable</key>
@@ -88,6 +120,29 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<string>© 2026 The Suhina contributors. GPL-3.0-or-later, free software.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Suhina records and monitors the audio inputs of its tracks.</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>io.github.suhina-daw.suhina.project</string>
+			<key>UTTypeDescription</key>
+			<string>Suhina Project</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>Suhina</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>suhina</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>
 EOF
@@ -101,4 +156,8 @@ codesign --force --sign - \
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=2 "$app"
 
-ln -s Suhina.app/Contents/MacOS/suhina-cli "$package/suhina-cli"
+# Only retire the loose binaries once a verified bundle is in place.
+ln -s Suhina.app/Contents/MacOS/suhina-cli "$work/suhina-cli"
+mv "$app" "$package/Suhina.app"
+mv -f "$work/suhina-cli" "$package/suhina-cli"
+rm "$package/suhina" "$package/suhina-plugin-host" "$package/suhina-lua-runner"

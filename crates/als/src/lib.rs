@@ -11,6 +11,7 @@
 
 mod automation;
 mod devices;
+mod expression;
 mod scale;
 
 use std::fmt;
@@ -585,6 +586,8 @@ impl Reader {
                 enabled,
                 state: None,
                 params,
+                hidden_params: Vec::new(),
+                knob_params: Vec::new(),
                 automation: Vec::new(),
                 clip_host: false,
                 extensions,
@@ -614,8 +617,8 @@ impl Reader {
         // sample file (docs/spec/als-format.md › Simpler and Sampler).
         if devices::plays_in_sampler(node) {
             let mut notes = Vec::new();
-            let filter_moves = devices::sampler_filter_moves(node, |element| self.is_automated(element));
-            let import = devices::sampler(node, filter_moves, &mut |w| notes.push(w));
+            let moves = devices::SamplerMoves::of(node, |element| self.is_automated(element));
+            let import = devices::sampler(node, moves, &mut |w| notes.push(w));
             for note in notes {
                 self.warn(format!("track {track_name}: {note}"));
             }
@@ -631,6 +634,8 @@ impl Reader {
                     enabled,
                     state: None,
                     params: import.params,
+                    hidden_params: Vec::new(),
+                    knob_params: Vec::new(),
                     automation: Vec::new(),
                     clip_host: false,
                     extensions,
@@ -656,6 +661,8 @@ impl Reader {
                 enabled,
                 state: None,
                 params: Vec::new(),
+                hidden_params: Vec::new(),
+                knob_params: Vec::new(),
                 automation: Vec::new(),
                 clip_host: false,
                 extensions,
@@ -735,6 +742,8 @@ impl Reader {
             enabled,
             state: state.map(Into::into),
             params: Vec::new(),
+            hidden_params: Vec::new(),
+            knob_params: Vec::new(),
             automation: Vec::new(),
             clip_host: false,
             extensions,
@@ -913,7 +922,7 @@ impl Reader {
             follow_action: Default::default(),
             launch: Default::default(),
             color: None,
-            ara: false,
+            ara: None,
             audio,
             swing: Default::default(),
             extensions: Extensions::default(),
@@ -1051,8 +1060,10 @@ impl Reader {
 
     fn notes(&mut self, clip: Node, clip_name: &str, track: &str) -> Vec<Note> {
         let mut notes = Vec::new();
+        let mut ids = Vec::new();
         let mut skipped = 0usize;
-        let Some(key_tracks) = path(clip, &["Notes", "KeyTracks"]) else { return notes };
+        let Some(notes_node) = child(clip, "Notes") else { return notes };
+        let Some(key_tracks) = child(notes_node, "KeyTracks") else { return notes };
         for key_track in key_tracks.children().filter(|n| n.has_tag_name("KeyTrack")) {
             let Some(key) = value(key_track, &["MidiKey"]).and_then(|k| k.parse::<u8>().ok()).filter(|k| *k <= 127)
             else {
@@ -1086,11 +1097,18 @@ impl Reader {
                     channel: 0,
                     muted,
                     velocity_range: range,
+                    expression: None,
                 });
+                ids.push(event.attribute("NoteId").and_then(expression::note_id));
             }
         }
         if skipped > 0 {
             self.warn(format!("track {track}: clip {clip_name:?}: {skipped} malformed notes skipped"));
+        }
+        let mut report = expression::Report::default();
+        expression::read(notes_node, &mut notes, &ids, &mut report);
+        for message in report.messages() {
+            self.warn(format!("track {track}: clip {clip_name:?}: {message}"));
         }
         notes.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.key.cmp(&b.key)));
         notes

@@ -22,6 +22,7 @@
 //! Only the first three promise that the saved state carries over; for the last two the state
 //! is handed over and the plug-in decides whether it reads it.
 
+use crate::preset_file::{self, OwnPreset, PresetType};
 use crate::scan::{Catalog, PluginInfo};
 
 /// How the installed plug-in was found, most certain first.
@@ -182,7 +183,56 @@ fn natives<'a>(candidates: impl Iterator<Item = &'a PluginInfo>) -> Vec<&'a Plug
     if native.is_empty() { all } else { native }
 }
 
+/// The VST2 id a VST3 class id is derived from ([`derived_from`]).
+fn vst2_id_in(class_id: &str) -> Option<u32> {
+    let id = class_id.get(6..14).filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let id = u32::from_str_radix(id, 16).ok()?;
+    derived_from(class_id, id).then_some(id)
+}
+
+/// The types of preset `plugin` may open: what [`Catalog::preset_openers`] finds it for.
+pub fn preset_types(plugin: &PluginInfo) -> Vec<PresetType> {
+    let mut types = Vec::new();
+    match plugin.format() {
+        "vst2" => types.extend(u32::from_str_radix(&plugin.id, 16).ok().map(PresetType::Vst2)),
+        "vst3" => {
+            for id in std::iter::once(&plugin.id).chain(&plugin.replaces).filter_map(|id| vst2_id_in(id)) {
+                if !types.contains(&PresetType::Vst2(id)) {
+                    types.push(PresetType::Vst2(id));
+                }
+            }
+        }
+        _ => {}
+    }
+    types.extend(preset_file::OWN.iter().filter(|own| opens_own(plugin, own)).map(PresetType::Own));
+    types
+}
+
+/// Whether `plugin` is the one `own` belongs to: by its class id, or by its name with the same
+/// version number or a later one.
+fn opens_own(plugin: &PluginInfo, own: &OwnPreset) -> bool {
+    if plugin.format() == "vst3" && plugin.id.eq_ignore_ascii_case(own.vst3) {
+        return true;
+    }
+    let (wanted, oldest) = versioned(&words(own.plugin));
+    let (name, version) = versioned(&product_words(&plugin.name, &plugin.vendor));
+    name == wanted && version >= oldest
+}
+
 impl Catalog {
+    /// The installed plug-ins that may open presets of `kind`, the one that does by default first:
+    /// a VST3 before the other formats. A VST3 stands in for a VST2 plug-in when it says so or its
+    /// class id is derived from that plug-in's id.
+    pub fn preset_openers(&self, kind: PresetType) -> Vec<&PluginInfo> {
+        let opens = |p: &&PluginInfo| preset_types(p).contains(&kind);
+        let mut list = natives(self.vst3_plugins().filter(opens));
+        if let PresetType::Own(own) = kind {
+            list.sort_by_key(|p| !p.id.eq_ignore_ascii_case(own.vst3));
+        }
+        list.extend(natives(self.plugins().filter(|p| p.format() != "vst3").filter(opens)));
+        list
+    }
+
     fn vst3_plugins(&self) -> impl Iterator<Item = &PluginInfo> {
         self.plugins().filter(|p| p.format() == "vst3")
     }

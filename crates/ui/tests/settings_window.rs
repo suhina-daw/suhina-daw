@@ -660,6 +660,26 @@ fn liquid_sliders_change_independent_saved_strengths_without_restarting() {
 }
 
 #[test]
+fn sharing_audio_is_separate_from_allowing_agent_connections() {
+    let mut harness = short_window();
+    assert!(!harness.state().settings().mcp_audio);
+    harness.get_by_label("Settings page: Agents and updates").click();
+    harness.run();
+    harness.get_by_label("Share audio over MCP").click();
+    harness.run();
+    let settings = harness.state().settings();
+    assert!(settings.mcp_audio);
+    assert!(!settings.agents);
+    assert!(suhina_ui::settings::Settings::from_text(&settings.to_text()).0.mcp_audio);
+    assert!(!suhina_ui::settings::Settings::from_text("agents = true\n").0.mcp_audio);
+    harness.get_by_label("Learn more").click();
+    harness.step();
+    assert!(harness.output().platform_output.commands.iter().any(|cmd| {
+        matches!(cmd, egui::OutputCommand::OpenUrl(target) if target.url == "https://suhina.org/settings/?category=Agents")
+    }));
+}
+
+#[test]
 fn export_permissions_are_added_by_picker_removed_and_saved() {
     use suhina_ui::interaction::pick::PickField;
     let mut harness = short_window();

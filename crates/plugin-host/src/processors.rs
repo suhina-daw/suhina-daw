@@ -16,6 +16,8 @@
 //!   (counting from 0) on delays it by `frames` (at most [`MAX_DELAY`]) and reports that as its
 //!   latency, like a plug-in whose lookahead changes while it runs. Stereo, as the engine's
 //!   links are.
+//! - `test:changing-latency`: passes audio through and reports another latency every time the
+//!   host asks it, so a latency settle never reaches a fixed value.
 //! - `test:busy:<µs>`: halves the sound, keeping its thread busy for `µs` microseconds (at most
 //!   one second) on every block, like a heavy plug-in.
 //! - `test:burst:<µs>`: an instrument that sounds a steady [`BURST_LEVEL`] on every block, and
@@ -84,6 +86,8 @@ pub(crate) fn create(plugin: &str, channels: u32) -> Result<std::sync::Arc<dyn P
             blocks: AtomicU32::new(0),
             line: Mutex::default(),
         }))
+    } else if plugin == "test:changing-latency" {
+        Ok(std::sync::Arc::new(ChangingLatency(AtomicU32::new(0))))
     } else if let Some(micros) = after("test:busy:") {
         Ok(std::sync::Arc::new(Busy(Duration::from_micros(u64::from(micros.min(1_000_000))))))
     } else if let Some(micros) = after("test:burst:") {
@@ -341,6 +345,28 @@ impl Processor for Failing {
 
 /// Longest delay a `test:delay-after` plug-in takes, in frames.
 const MAX_DELAY: u32 = 96_000;
+
+/// A `test:changing-latency` plug-in: passes audio through and reports a new latency every
+/// time it is asked, so settling never finds a fixed value.
+struct ChangingLatency(AtomicU32);
+
+impl Processor for ChangingLatency {
+    fn process(&self, input: &[f32], output: &mut [f32]) {
+        output.copy_from_slice(input);
+    }
+
+    fn latency(&self) -> u32 {
+        self.0.fetch_add(1, Ordering::AcqRel)
+    }
+
+    fn state(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn set_state(&self, _data: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 struct DelayAfter {
     after: u32,

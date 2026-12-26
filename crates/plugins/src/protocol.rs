@@ -26,7 +26,7 @@
 use serde_json::{Value, json};
 
 /// Bumped whenever a message or the audio-link layout changes; both sides refuse a different version.
-pub const VERSION: u64 = 21;
+pub const VERSION: u64 = 24;
 /// Longest line either side accepts; state blobs are hex, so this bounds them at 32 MiB.
 pub const MAX_LINE: usize = 64 * 1024 * 1024;
 
@@ -114,16 +114,20 @@ pub struct Placement {
     pub clip_y: i32,
     pub clip_width: u32,
     pub clip_height: u32,
+    /// Popup bounds relative to the clip, in pixels (left, top, right, bottom).
+    /// Empty entries are unused. The editor keeps its full layout behind menus.
+    pub menus: [[u16; 4]; 4],
 }
 
 impl Placement {
     /// Nowhere: the editor is hidden.
-    pub const HIDDEN: Self = Self { x: 0, y: 0, clip_x: 0, clip_y: 0, clip_width: 0, clip_height: 0 };
+    pub const HIDDEN: Self =
+        Self { x: 0, y: 0, clip_x: 0, clip_y: 0, clip_width: 0, clip_height: 0, menus: [[0; 4]; 4] };
 
     fn to_json(self) -> Value {
         json!({
             "x": self.x, "y": self.y, "clip_x": self.clip_x, "clip_y": self.clip_y,
-            "clip_width": self.clip_width, "clip_height": self.clip_height,
+            "clip_width": self.clip_width, "clip_height": self.clip_height, "menus": self.menus,
         })
     }
 
@@ -137,6 +141,7 @@ impl Placement {
             clip_y: signed("clip_y")?,
             clip_width: unsigned("clip_width")?,
             clip_height: unsigned("clip_height")?,
+            menus: serde_json::from_value(value.get("menus")?.clone()).ok()?,
         })
     }
 }
@@ -727,12 +732,25 @@ pub enum Message {
         notes: Vec<AraNote>,
         truncated: bool,
     },
+    /// An edit invalidated a speculative render of this ARA document.
+    AraChanged {
+        instance: u32,
+    },
     /// How far an ARA plug-in's analysis of the instance's track has come, 0 to 1 (the least
     /// done of its sources), or `None` once nothing is being analysed (unasked): sent when it
     /// moves by a percent, so its clips can say so.
     AraAnalysis {
         instance: u32,
         progress: Option<f32>,
+    },
+    /// Hand the file at `path` to the open editor as a file dropped on its window; answered
+    /// with `FileDropped` when the plug-in's window takes it, before the plug-in reads it.
+    DropFile {
+        instance: u32,
+        path: String,
+    },
+    FileDropped {
+        instance: u32,
     },
     CloseEditor {
         instance: u32,
@@ -785,7 +803,10 @@ impl Message {
             | Self::EditorResized { instance, .. }
             | Self::LatencyChanged { instance, .. }
             | Self::AraNotes { instance, .. }
+            | Self::AraChanged { instance }
             | Self::AraAnalysis { instance, .. }
+            | Self::DropFile { instance, .. }
+            | Self::FileDropped { instance }
             | Self::CloseEditor { instance }
             | Self::EditorClosed { instance } => Some(*instance),
             Self::Error { instance, .. } => *instance,
@@ -909,6 +930,7 @@ impl Message {
                 "op": "ara_notes", "instance": instance, "region": region, "truncated": truncated,
                 "notes": notes.iter().map(|n| n.to_json()).collect::<Vec<_>>(),
             }),
+            Self::AraChanged { instance } => json!({ "op": "ara_changed", "instance": instance }),
             Self::AraAnalysis { instance, progress } => {
                 json!({ "op": "ara_analysis", "instance": instance, "progress": progress })
             }
@@ -943,6 +965,10 @@ impl Message {
             Self::AraPlayback(AraPlayback::CycleOn(on)) => {
                 json!({ "op": "ara_playback", "request": "cycle_on", "on": on })
             }
+            Self::DropFile { instance, path } => {
+                json!({ "op": "drop_file", "instance": instance, "path": path })
+            }
+            Self::FileDropped { instance } => json!({ "op": "file_dropped", "instance": instance }),
             Self::CloseEditor { instance } => json!({ "op": "close_editor", "instance": instance }),
             Self::EditorClosed { instance } => json!({ "op": "editor_closed", "instance": instance }),
             Self::Quit => json!({ "op": "quit" }),
@@ -1145,6 +1171,7 @@ impl Message {
                     .collect::<Option<Vec<_>>>()?,
                 truncated: value.get("truncated")?.as_bool()?,
             },
+            "ara_changed" => Self::AraChanged { instance: instance()? },
             "ara_analysis" => Self::AraAnalysis {
                 instance: instance()?,
                 progress: match value.get("progress") {
@@ -1192,6 +1219,8 @@ impl Message {
                 "cycle_on" => AraPlayback::CycleOn(value.get("on").and_then(Value::as_bool)?),
                 _ => return None,
             }),
+            "drop_file" => Self::DropFile { instance: instance()?, path: value.get("path")?.as_str()?.to_string() },
+            "file_dropped" => Self::FileDropped { instance: instance()? },
             "close_editor" => Self::CloseEditor { instance: instance()? },
             "editor_closed" => Self::EditorClosed { instance: instance()? },
             "quit" => Self::Quit,

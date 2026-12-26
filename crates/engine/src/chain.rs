@@ -41,6 +41,8 @@ use crate::sends::SendOut;
 use crate::sine::{self, SineTones};
 use crate::spectrum;
 
+pub(crate) mod mpe;
+
 /// The most frames one block of a chain holds; the renderer splits longer blocks.
 pub(crate) const MAX_BLOCK: usize = 1024;
 /// Events a chain keeps for one block before it runs up to the frame it has reached.
@@ -90,6 +92,12 @@ pub(crate) struct Chain {
     /// The launcher column of the track, or `NO_COLUMN`.
     pub(crate) column: u32,
     slots: Vec<DeviceSlot>,
+    /// The slots of the plug-ins inside a switched-off group ([`SlotFactory::device`]), which
+    /// never run: a processor keeps its slot, with what it was sent, while the group is off, and
+    /// moves to its running slot once the group is on again, as from any other slot.
+    ///
+    /// [`SlotFactory::device`]: crate::slot_factory::SlotFactory::device
+    kept: Vec<DeviceSlot>,
     /// Each device's index among the channel's devices in the project (disabled built-in,
     /// unknown and missing devices have no place in the chain).
     positions: Vec<usize>,
@@ -210,14 +218,16 @@ pub(crate) struct Chain {
     arranged: u128,
     /// The scale last sent to the devices ([`Chain::set_scale`]); `None` before the first.
     scale: Option<Option<MusicalScale>>,
+    /// Its notes as MPE on member channels, for a plug-in instrument ([`mpe`]).
+    pub(crate) mpe: mpe::MpeOut,
     /// The meter monitor's spectrum rings, given when the graph is installed on the renderer
     /// that owns the monitor: the chain captures its watched devices' output into them on
     /// every path that runs its devices (`advance`, the event overflow's flush and
     /// `complete`'s rest). `None` while there is no monitor — a source render, a test.
     pub(crate) spectrum: Option<std::sync::Arc<spectrum::Spectrum>>,
-    /// When its first slot is the channel's clip host, the ARA plug-in its clips play through
-    /// (ADR 0033 › 2, #990): what scales the host's
-    /// output frame by frame and the other clips' sound, added after it.
+    /// When its first slots are the channel's clip hosts, the ARA plug-ins its clips play through
+    /// (ADR 0033 › 2, #990, amendment: several ARA plug-ins on a track): what scales each host's
+    /// output frame by frame, their sum, and the other clips' sound, added after them.
     pub(crate) ara: Option<AraHost>,
     /// The keys (sidechains) its devices read, each from a chain's tap point
     /// (`docs/spec/sidechain.md` › Engine); empty for almost every chain.
@@ -282,33 +292,113 @@ pub(crate) fn tap_index(tap: suhina_model::TapPoint) -> usize {
     }
 }
 
-/// A chain's clip host's buffers (#990): `env`, the gains its output takes frame by frame (the
-/// playing ARA clip's gain and fades; 1 where none plays), and `bypass`, the sound of the track's
-/// other clips, which do not go through it. Both interleaved stereo, a block long.
+/// A chain's clip hosts' buffers (#990, ADR 0033 › Amendment: several ARA plug-ins on a track):
+/// for each host, the chain's first slots in order, `env`, the gains its output takes frame by
+/// frame (its playing ARA clip's gain and fades; zero elsewhere during playback); `align`, the
+/// delay that lines its output up with the other hosts' parallel outputs; `sum`, the hosts'
+/// scaled, aligned outputs so far; and `bypass`, the sound of the track's other clips, which go
+/// through none of them, delayed to the same parallel stage latency (`bypass_delay`). All
+/// interleaved stereo, a block long.
 pub(crate) struct AraHost {
-    env: Vec<f32>,
+    env: Vec<Vec<f32>>,
+    sum: Vec<f32>,
     bypass: Vec<f32>,
+    align: Vec<Delay>,
+    bypass_delay: Delay,
+    /// The parallel stage latency, in frames: host output and bypass sound are this late.
+    latency: u32,
+    /// Each host's plug-in key and reported latency, in slot order: a graph swap keeps the
+    /// alignment delays only while this layout stays the same.
+    layout: Vec<(u64, u32)>,
 }
 
 impl AraHost {
-    fn new() -> Self {
-        Self { env: vec![1.0; MAX_BLOCK * 2], bypass: vec![0.0; MAX_BLOCK * 2] }
+    fn new(align: Vec<u32>, bypass_delay: usize, latency: u32, layout: Vec<(u64, u32)>) -> Self {
+        Self {
+            env: (0..align.len()).map(|_| vec![1.0; MAX_BLOCK * 2]).collect(),
+            sum: vec![0.0; MAX_BLOCK * 2],
+            bypass: vec![0.0; MAX_BLOCK * 2],
+            align: align.into_iter().map(|frames| Delay::new(frames as usize)).collect(),
+            bypass_delay: Delay::new(bypass_delay),
+            latency,
+            layout,
+        }
+    }
+
+    /// How many clip hosts lead the chain.
+    pub(crate) fn hosts(&self) -> usize {
+        self.env.len()
+    }
+
+    /// The parallel stage latency, in frames.
+    pub(crate) fn latency(&self) -> u32 {
+        self.latency
+    }
+
+    /// Takes the alignment delays of `old` when it has the same hosts, so a graph swap keeps
+    /// their buffered audio; a changed host layout or latency starts them afresh.
+    fn adopt(&mut self, old: &mut Self) {
+        if self.layout != old.layout {
+            return;
+        }
+        for (new, old) in self.align.iter_mut().zip(&mut old.align) {
+            new.adopt(old);
+        }
+        self.bypass_delay.adopt(&mut old.bypass_delay);
     }
 }
 
-/// After the clip host (the chain's first slot) has run over the block's frames `from..to`: its
-/// output scaled by the ARA clips' gains and fades, and the other clips' sound added (#990).
+/// How many of the chain's first slots are the channel's clip hosts that play its ARA clips (#990):
+/// plug-ins marked as clip hosts, leading the chain. A disabled host keeps its slot so the enabled
+/// hosts after it still run; [`Chain::host_slot`] leaves it out, so its clips play as they are. A
+/// missing plug-in has no slot.
+fn host_slots(devices: &[suhina_model::Device], positions: &[usize], slots: &[DeviceSlot]) -> usize {
+    slots
+        .iter()
+        .zip(positions)
+        .take_while(|(slot, position)| {
+            matches!(slot, DeviceSlot::Plugin(_)) && devices.get(**position).is_some_and(|d| d.clip_host)
+        })
+        .count()
+}
+
+/// Whether the chain's slot `index` is one of its clip hosts.
+fn is_host(ara: &Option<AraHost>, index: usize) -> bool {
+    ara.as_ref().is_some_and(|host| index < host.hosts())
+}
+
+/// After clip host `index` (the chain's slot `index`) has run over the block's frames `from..to`:
+/// its output, delayed by its share of the parallel hosts' latency and scaled by its ARA clips'
+/// gains and fades, is added to the hosts' sum, and the buffer is silent again for the next host,
+/// which renders only its own clips; after the last host the buffer is the sum with the other
+/// clips' sound, delayed to the same parallel latency, added (#990). Nothing for another slot.
 /// Never allocates.
-fn after_host(ara: &Option<AraHost>, buffer: &mut [f32], from: usize, to: usize) {
+fn after_host(ara: &mut Option<AraHost>, buffer: &mut [f32], from: usize, to: usize, index: usize) {
     let Some(host) = ara else { return };
+    let last = host.hosts().saturating_sub(1);
     let span = from * 2..to * 2;
-    let (Some(out), Some(env), Some(bypass)) =
-        (buffer.get_mut(span.clone()), host.env.get(span.clone()), host.bypass.get(span))
-    else {
+    let AraHost { env, sum, bypass, align, bypass_delay, .. } = host;
+    let (Some(out), Some(env), Some(sum), Some(bypass)) = (
+        buffer.get_mut(span.clone()),
+        env.get(index).and_then(|e| e.get(span.clone())),
+        sum.get_mut(span.clone()),
+        bypass.get_mut(span),
+    ) else {
         return;
     };
-    for ((sample, gain), dry) in out.iter_mut().zip(env).zip(bypass) {
-        *sample = *sample * gain + dry;
+    if let Some(delay) = align.get_mut(index) {
+        delay.run(out);
+    }
+    for ((sample, gain), total) in out.iter().zip(env).zip(sum.iter_mut()) {
+        *total += *sample * gain;
+    }
+    if index == last {
+        bypass_delay.run(bypass);
+        for ((sample, total), dry) in out.iter_mut().zip(sum.iter()).zip(bypass.iter()) {
+            *sample = *total + *dry;
+        }
+    } else {
+        out.fill(0.0);
     }
 }
 
@@ -366,9 +456,50 @@ pub(crate) fn device_identity(
 }
 
 impl Chain {
+    /// How many branch spans the groups in this chain have processed; test instrumentation.
+    #[cfg(test)]
+    pub(crate) fn processed_group_branches(&self) -> u64 {
+        fn count(slots: &[DeviceSlot]) -> u64 {
+            slots
+                .iter()
+                .map(|slot| match slot {
+                    DeviceSlot::Group(group) => {
+                        group.processed_branches()
+                            + group.branches.iter().map(|branch| count(&branch.slots)).sum::<u64>()
+                    }
+                    _ => 0,
+                })
+                .sum()
+        }
+        count(&self.slots)
+    }
+
+    /// How many active branches preparation visited; test instrumentation.
+    #[cfg(test)]
+    pub(crate) fn visited_group_branches(&self) -> u64 {
+        fn count(slots: &[DeviceSlot]) -> u64 {
+            slots
+                .iter()
+                .map(|slot| match slot {
+                    DeviceSlot::Group(group) => {
+                        group.visited_branches() + group.branches.iter().map(|branch| count(&branch.slots)).sum::<u64>()
+                    }
+                    _ => 0,
+                })
+                .sum()
+        }
+        count(&self.slots)
+    }
+
     /// Drops compensation audio left by the previous active period.
     pub(crate) fn clear_suspended_delays(&mut self) {
         self.delay.clear();
+        if let Some(host) = self.ara.as_mut() {
+            for delay in &mut host.align {
+                delay.clear();
+            }
+            host.bypass_delay.clear();
+        }
         for send in &mut self.sends {
             send.delay.clear();
         }
@@ -425,7 +556,7 @@ impl Chain {
         let mut ids = Vec::new();
         let mut device_ids = Vec::new();
         let mut params = Vec::new();
-        let mut latency = 0u32;
+        let mut latencies: Vec<u32> = Vec::new();
         let mut device_lanes = DeviceLanes::none();
         let mut factory = crate::slot_factory::SlotFactory {
             sample_rate,
@@ -436,21 +567,18 @@ impl Chain {
             keys: &keys,
             channel: channel.id,
             frames_per_beat,
+            kept: Vec::new(),
         };
         for (position, stored) in channel.devices.iter().enumerate() {
             let Some(built) = factory.device(stored, 0, &[position], (&mut device_lanes, slots.len())) else {
                 continue;
             };
-            let mut slot = built.slot;
-            // What the devices before it delay: its plug-ins are told the song that late.
-            set_song_delay(&mut slot, latency);
-            device_lanes.delay_slot(slots.len(), latency);
-            latency = latency.saturating_add(built.latency);
-            slots.push(slot);
+            slots.push(built.slot);
             positions.push(position);
             ids.push(built.id);
             device_ids.push(stored.id);
             params.push(built.values);
+            latencies.push(built.latency);
         }
         crate::group::number_groups(&mut slots, &positions, &channel.devices, &mut 0);
         let mut instrument = slots.iter().any(crate::group::is_instrument);
@@ -469,6 +597,7 @@ impl Chain {
             ids.insert(at, crate::midi_out::tap_identity());
             device_ids.insert(at, DeviceId::NONE);
             params.insert(at, Vec::new());
+            latencies.insert(at, 0);
             if !instrument {
                 device_lanes.insert_slot(at + 1);
                 slots.insert(at + 1, DeviceSlot::Device(Box::new(crate::midi_out::SilentInstrument)));
@@ -476,6 +605,7 @@ impl Chain {
                 ids.insert(at + 1, crate::midi_out::SILENT_INFO.id.to_string());
                 device_ids.insert(at + 1, DeviceId::NONE);
                 params.insert(at + 1, Vec::new());
+                latencies.insert(at + 1, 0);
                 instrument = true;
             }
             // Its own mute stops what it sends; a solo elsewhere does not (midi-output.md).
@@ -493,20 +623,47 @@ impl Chain {
             ids.insert(at, sine::INFO.id.to_string());
             device_ids.insert(at, DeviceId::NONE);
             params.insert(at, Vec::new());
+            latencies.insert(at, 0);
             instrument = true;
             implicit_tones = true;
         }
-        // The channel's clip host plays the ARA clips (#990): only while it is enabled and running
-        // as the first slot; otherwise the clips play as they are.
-        let ara = (channel.devices.first().is_some_and(|d| d.clip_host && d.enabled)
-            && positions.first() == Some(&0)
-            && matches!(slots.first(), Some(DeviceSlot::Plugin(_))))
-        .then(AraHost::new);
-        (!slots.is_empty()).then(|| Self {
+        // The channel's clip hosts lead the chain and render their clips in parallel (#990,
+        // ADR 0033 › Amendment: several ARA plug-ins on a track). A disabled host keeps its slot
+        // so the hosts after it still run; its own clips play as they are (`host_slot`). The
+        // hosts do not delay each other's song position or add up their latencies: their
+        // outputs are aligned to the longest one, and the rest of the chain hears that parallel
+        // latency once, as does the bypass signal for clips that go past the hosts.
+        let hosts = host_slots(&channel.devices, &positions, &slots);
+        let host_latencies: Vec<u32> = latencies.iter().take(hosts).copied().collect();
+        let host_layout: Vec<(u64, u32)> = slots
+            .iter()
+            .take(hosts)
+            .zip(&host_latencies)
+            .filter_map(|(slot, &latency)| match slot {
+                DeviceSlot::Plugin(plugin) => Some((plugin.key, latency)),
+                _ => None,
+            })
+            .collect();
+        let cap = sample_rate.saturating_mul(crate::MAX_LATENCY_SECONDS);
+        let (host_latency, host_align) = crate::group::compensation(host_latencies.iter().copied(), cap);
+        let mut latency = host_latency;
+        for (index, (slot, &slot_latency)) in slots.iter_mut().zip(&latencies).enumerate() {
+            let before = if index < hosts { 0 } else { latency };
+            set_song_delay(slot, before);
+            device_lanes.delay_slot(index, before);
+            if index >= hosts {
+                latency = latency.saturating_add(slot_latency);
+            }
+        }
+        let ara =
+            (hosts > 0).then(|| AraHost::new(host_align, host_latency.min(cap) as usize, host_latency, host_layout));
+        let kept = factory.kept;
+        (!slots.is_empty() || !kept.is_empty()).then(|| Self {
             ara,
             track,
             column,
             slots,
+            kept,
             sample_edits: positions
                 .iter()
                 .map(|&i| channel.devices.get(i).and_then(crate::assets::sample_edits))
@@ -559,6 +716,7 @@ impl Chain {
             next_off: NOT_HELD,
             arranged: 0,
             scale: None,
+            mpe: mpe::MpeOut::default(),
             spectrum: None,
             built_volume: None,
             built_pan: None,
@@ -584,6 +742,7 @@ impl Chain {
             track,
             column,
             slots: Vec::new(),
+            kept: Vec::new(),
             positions: Vec::new(),
             ids: Vec::new(),
             device_ids: Vec::new(),
@@ -629,6 +788,7 @@ impl Chain {
             next_off: NOT_HELD,
             arranged: 0,
             scale: None,
+            mpe: mpe::MpeOut::default(),
             spectrum: None,
             built_volume: None,
             built_pan: None,
@@ -832,11 +992,11 @@ impl Chain {
             buffer.fill(0.0);
         }
         if let Some(host) = self.ara.as_mut() {
-            if let Some(env) = host.env.get_mut(..frames.min(MAX_BLOCK) * 2) {
-                env.fill(1.0);
-            }
-            if let Some(bypass) = host.bypass.get_mut(..frames.min(MAX_BLOCK) * 2) {
-                bypass.fill(0.0);
+            let block = ..frames.min(MAX_BLOCK) * 2;
+            for buffer in [&mut host.sum, &mut host.bypass] {
+                if let Some(buffer) = buffer.get_mut(block) {
+                    buffer.fill(0.0);
+                }
             }
         }
         self.done = 0;
@@ -851,17 +1011,40 @@ impl Chain {
         self.deadline = deadline;
     }
 
+    /// Hands every running plug-in slot in this chain, including those in active group
+    /// branches, to `visit`. Never allocates.
+    fn visit_plugins_mut(&mut self, visit: &mut dyn FnMut(&mut PluginSlot)) {
+        for slot in &mut self.slots {
+            match slot {
+                DeviceSlot::Plugin(plugin) => visit(plugin),
+                DeviceSlot::Group(group) => group.visit_plugins_mut(visit),
+                _ => {}
+            }
+        }
+    }
+
+    /// [`Self::visit_plugins_mut`], sharing the slots for reading.
+    pub(crate) fn visit_plugins(&self, visit: &mut dyn FnMut(&PluginSlot)) {
+        for slot in &self.slots {
+            match slot {
+                DeviceSlot::Plugin(plugin) => visit(plugin),
+                DeviceSlot::Group(group) => group.visit_plugins(visit),
+                _ => {}
+            }
+        }
+    }
+
     /// Tells the chain's plug-ins where the song is as the block starts
     /// ([`PluginProcessor::transport`]): each the song of the sound it hears, as late as the
     /// chain's input and the devices before it, read from the blocks played
     /// ([`crate::plugin::SongHistory`]). Never allocates.
     pub(crate) fn transport(&mut self, songs: &crate::plugin::SongHistory) {
         let input = self.input_latency;
-        for slot in self.plugin_slots() {
+        self.visit_plugins_mut(&mut |slot| {
             if let Some(processor) = slot.processor.as_mut() {
                 processor.transport(&songs.heard(input.saturating_add(slot.song_delay)));
             }
-        }
+        });
     }
 
     /// Plans device automation at the time represented by each device's input audio. Call
@@ -869,7 +1052,9 @@ impl Chain {
     pub(crate) fn automate(&mut self, songs: &crate::plugin::SongHistory, frames: usize) {
         let frames = frames.min(MAX_BLOCK);
         let input = self.input_latency;
-        for slot in self.plugin_slots() {
+        // A switched-off plug-in (or one kept in a switched-off group) gets no block: its values
+        // wait, and go to it once it is on again, instead of being planned for blocks it never runs.
+        for slot in self.plugin_slots().filter(|slot| slot.enabled) {
             slot.params.plan_delayed(songs, input.saturating_add(slot.song_delay), frames);
         }
         self.device_lanes.plan_delayed(songs, input, frames);
@@ -934,7 +1119,6 @@ impl Chain {
             ..
         } = self;
         let from = (*done).min(to);
-        let alone = ara.is_some();
         while *stage < slots.len() {
             let notes_ended = notes_ended(slots, *stage);
             let Some(slot) = slots.get_mut(*stage) else { break };
@@ -961,23 +1145,24 @@ impl Chain {
                     *stage += 1;
                 }
                 DeviceSlot::Group(group) => {
-                    group.begin(
-                        buffer,
-                        pending,
-                        &crate::group::Span {
-                            from,
-                            to,
-                            context,
-                            sample_rate: *sample_rate,
-                            deadline: *deadline,
-                            capture: capture.as_ref(),
-                        },
-                    );
+                    let span = crate::group::Span {
+                        from,
+                        to,
+                        context,
+                        sample_rate: *sample_rate,
+                        deadline: *deadline,
+                        capture: capture.as_ref(),
+                    };
+                    group.begin(buffer, pending, &span);
                     if group.is_waiting() {
                         *waiting = Some(*stage);
                         return true;
                     }
-                    group.finish(buffer, from, to);
+                    group.finish(buffer, &span);
+                    if group.is_waiting() {
+                        *waiting = Some(*stage);
+                        return true;
+                    }
                     *stage += 1;
                 }
                 DeviceSlot::MidiDevice(device) => {
@@ -1011,7 +1196,7 @@ impl Chain {
                         *stage += 1;
                         continue;
                     };
-                    let host = alone && *stage == 0;
+                    let host = is_host(ara, *stage);
                     if let (Some(key), Some(DeviceSlot::Plugin(plugin))) = (key, slots.get_mut(*stage)) {
                         plugin.set_key(key.get(from * 2..to * 2).unwrap_or_default());
                     }
@@ -1032,7 +1217,7 @@ impl Chain {
                         }
                     }
                     if host {
-                        after_host(ara, buffer, from, to);
+                        after_host(ara, buffer, from, to, *stage);
                     }
                     *stage = next;
                 }
@@ -1113,19 +1298,24 @@ impl Chain {
                 spectrum,
                 running: self.context.playing,
             });
-            group.resume(&crate::group::Span {
+            let span = crate::group::Span {
                 from,
                 to,
                 context: &self.context,
                 sample_rate: self.sample_rate,
                 deadline: self.deadline,
                 capture: capture.as_ref(),
-            });
+            };
+            group.resume(&span);
             if group.is_waiting() {
                 self.waiting = Some(index);
             } else {
-                group.finish(&mut self.buffer, from, to);
-                self.stage = index + 1;
+                group.finish(&mut self.buffer, &span);
+                if group.is_waiting() {
+                    self.waiting = Some(index);
+                } else {
+                    self.stage = index + 1;
+                }
             }
             return;
         }
@@ -1145,13 +1335,30 @@ impl Chain {
             Some(span) => collect_plugins(slots, index, span, span_events, limit, joined),
             None => index + 1,
         };
-        if index == 0 {
-            after_host(ara, buffer, from, to);
+        if is_host(ara, index) {
+            after_host(ara, buffer, from, to, index);
         }
     }
 
-    /// Adds a frame of a clip that does not play through the clip host at `frame` of the block:
-    /// after the host when the chain has one, else as [`Chain::add`] (#990).
+    /// The slot of the clip host that is the channel's device `device` (its index in the chain),
+    /// when it runs enabled as one: the ARA clips that name it play through it (#990). A disabled
+    /// host has no slot here, so its clips play as they are.
+    pub(crate) fn host_slot(&self, device: usize) -> Option<usize> {
+        let hosts = self.ara.as_ref()?.hosts();
+        let slot = self.positions.iter().take(hosts).position(|&p| p == device)?;
+        match self.slots.get(slot) {
+            Some(DeviceSlot::Plugin(plugin)) if plugin.enabled => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// The parallel clip-host stage's latency in frames, 0 without clip hosts.
+    pub(crate) fn ara_stage_latency(&self) -> u32 {
+        self.ara.as_ref().map_or(0, AraHost::latency)
+    }
+
+    /// Adds a frame of a clip that does not play through a clip host at `frame` of the block:
+    /// after the hosts when the chain has any, else as [`Chain::add`] (#990).
     pub(crate) fn add_past_host(&mut self, frame: usize, left: f32, right: f32) {
         match self.ara.as_mut() {
             Some(host) => {
@@ -1166,12 +1373,28 @@ impl Chain {
         }
     }
 
-    /// The gains the clip host's output takes at `frame` of the block: the playing ARA clip's
-    /// (#990). Nothing without a host.
-    pub(crate) fn set_host_gain(&mut self, frame: usize, left: f32, right: f32) {
-        if let Some(host) = self.ara.as_mut()
-            && let Some([l, r]) =
-                host.env.get_mut(frame * 2..frame * 2 + 2).and_then(|s| <&mut [f32; 2]>::try_from(s).ok())
+    /// Some renderers keep playing after a clip moves to a different editor.
+    /// During playback only host_gains opens the assigned renderer for each frame.
+    /// While stopped, leave editor auditions audible.
+    pub(crate) fn prepare_host_gains(&mut self, frames: usize, running: bool) {
+        if let Some(host) = &mut self.ara {
+            for env in &mut host.env {
+                if let Some(block) = env.get_mut(..frames.min(MAX_BLOCK) * 2) {
+                    block.fill(if running { 0.0 } else { 1.0 });
+                }
+            }
+        }
+    }
+
+    /// The gains clip host `host` (its slot) takes at `frame` of the block: its playing ARA clip's
+    /// (#990). Nothing without such a host.
+    pub(crate) fn set_host_gain(&mut self, host: usize, frame: usize, left: f32, right: f32) {
+        if let Some(ara) = self.ara.as_mut()
+            && let Some([l, r]) = ara
+                .env
+                .get_mut(host)
+                .and_then(|env| env.get_mut(frame * 2..frame * 2 + 2))
+                .and_then(|s| <&mut [f32; 2]>::try_from(s).ok())
         {
             *l = left;
             *r = right;
@@ -1191,15 +1414,35 @@ impl Chain {
     /// Plays `key` from `frame` of the block (renderer frame `position`) until renderer frame
     /// `end`. A key that is already held is released first.
     pub(crate) fn note_on(&mut self, frame: usize, position: u64, key: u8, velocity: f32, end: u64) {
-        let Some(held) = self.held.get_mut(usize::from(key)) else { return };
-        if *held != NOT_HELD {
-            *held = NOT_HELD;
-            self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+        self.note_on_with(frame, position, key, velocity, end, None);
+    }
+
+    /// [`Chain::note_on`] for a note that may carry expression curves: a chain that plays MPE
+    /// starts it on a member channel with its curves ([`mpe`]); any other ignores them.
+    pub(crate) fn note_on_with(
+        &mut self,
+        frame: usize,
+        position: u64,
+        key: u8,
+        velocity: f32,
+        end: u64,
+        curve: Option<mpe::StartCurve<'_>>,
+    ) {
+        let Some(held) = self.held.get(usize::from(key)).copied() else { return };
+        if held != NOT_HELD {
+            if let Some(held) = self.held.get_mut(usize::from(key)) {
+                *held = NOT_HELD;
+            }
+            self.key_off(frame, key);
         }
         self.arranged &= !(1u128 << key.min(127));
         // A note of velocity 0 would be a release.
         let velocity = velocity.clamp(1.0 / 127.0, 1.0);
-        self.push(frame, NoteEvent::On { key, velocity });
+        if self.mpe.enabled {
+            self.mpe_note_on(frame, position, key, velocity, curve);
+        } else {
+            self.push(frame, NoteEvent::On { key, velocity });
+        }
         if let Some(held) = self.held.get_mut(usize::from(key)) {
             *held = end.max(position + 1);
         }
@@ -1238,6 +1481,10 @@ impl Chain {
                         break;
                     }
                     DeviceSlot::Device(_) => {}
+                    DeviceSlot::Plugin(plugin) => {
+                        native = plugin.instrument && plugin.note_instances;
+                        break;
+                    }
                     _ => break,
                 }
             }
@@ -1301,7 +1548,7 @@ impl Chain {
                 if let Some(held) = self.held.get_mut(usize::from(key)) {
                     *held = NOT_HELD;
                 }
-                self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+                self.key_off(frame, key);
             } else {
                 next = next.min(end);
             }
@@ -1354,7 +1601,7 @@ impl Chain {
                 None => {
                     *held = NOT_HELD;
                     self.arranged &= !(1u128 << key);
-                    self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+                    self.key_off(frame, key);
                 }
             }
         }
@@ -1366,7 +1613,7 @@ impl Chain {
             && *held != NOT_HELD
         {
             *held = NOT_HELD;
-            self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+            self.key_off(frame, key);
         }
     }
 
@@ -1379,8 +1626,13 @@ impl Chain {
         let channel = channel.min(15);
         let needs = 1 + usize::from(channel != 0);
         // In the frame-by-frame part of the block (nothing queued later than `frame`), a
-        // crowded block runs its devices up to here first, as [`Chain::push`] does.
-        if self.pending.len() + needs > MAX_PENDING && self.pending.last().is_none_or(|(f, _)| *f <= frame) {
+        // crowded block runs its devices up to here first, as [`Chain::push`] does, when there
+        // is a span to run: at the frame the block has run to, the events queue up to the
+        // queue's room instead, since a run of no frames would hand them to nothing.
+        if self.pending.len() + needs > MAX_PENDING
+            && frame > self.done
+            && self.pending.last().is_none_or(|(f, _)| *f <= frame)
+        {
             self.run(frame);
         }
         if self.pending.len() + needs > self.pending.capacity() {
@@ -1485,6 +1737,7 @@ impl Chain {
             return;
         }
         self.release_keys(frame);
+        self.mpe_all_off(frame);
         self.release_routed(frame, |_| true);
         for index in 0..self.live_instances.len() {
             if let Some(note) = self.live_instances[index] {
@@ -1511,7 +1764,7 @@ impl Chain {
     fn release_keys(&mut self, frame: usize) {
         for key in 0..=127u8 {
             if self.held.get(usize::from(key)).is_some_and(|&end| end != NOT_HELD) {
-                self.push(frame, NoteEvent::Off { key, velocity: 0.5 });
+                self.key_off(frame, key);
             }
         }
         self.held = [NOT_HELD; 128];
@@ -1528,12 +1781,15 @@ impl Chain {
         for key in 0..=127u8 {
             self.push(0, NoteEvent::Off { key, velocity: 0.5 });
         }
+        self.mpe_all_off(0);
         self.push(0, NoteEvent::AllNotesOff);
     }
 
     fn push(&mut self, frame: usize, event: NoteEvent) {
-        if self.pending.len() >= MAX_PENDING {
-            // Too many events in one block: run the devices up to here first.
+        if self.pending.len() >= MAX_PENDING && frame > self.done {
+            // Too many events in one block: run the devices up to here first. Not at the frame
+            // the block has run to: a run of no frames hands its events to nothing and drops
+            // them all, so there the new event is the one left out.
             self.run(frame);
         }
         if self.pending.len() < MAX_PENDING {
@@ -1568,7 +1824,6 @@ impl Chain {
             ..
         } = self;
         let from = (*done).min(to);
-        let alone = ara.is_some();
         let mut index = 0;
         while index < slots.len() {
             let notes_ended = notes_ended(slots, index);
@@ -1627,7 +1882,8 @@ impl Chain {
                         index += 1;
                         continue;
                     };
-                    let host = alone && index == 0;
+                    let host = is_host(ara, index);
+                    let at = index;
                     if let (Some(key), Some(DeviceSlot::Plugin(plugin))) = (key, slots.get_mut(index)) {
                         plugin.set_key(key.get(from * 2..to * 2).unwrap_or_default());
                     }
@@ -1644,7 +1900,7 @@ impl Chain {
                         }
                     };
                     if host {
-                        after_host(ara, buffer, from, to);
+                        after_host(ara, buffer, from, to, at);
                     }
                 }
             }
@@ -1716,10 +1972,12 @@ impl Chain {
             for (frame, ([l, r], [cl, cr])) in
                 cue.as_chunks_mut::<2>().0.iter_mut().zip(buffer.as_chunks::<2>().0).enumerate()
             {
+                // The cue hears the channel's lanes after its own devices, volume and pan.
+                let (lane_left, lane_right) = self.mix.as_ref().map_or((1.0, 1.0), |mix| mix.gains(frame));
                 // The pan is (1, 1) unless the chain applies it live.
                 let fader = live.at(frame);
-                *l += cl * cue_left * fader * pan.0.at(frame);
-                *r += cr * cue_right * fader * pan.1.at(frame);
+                *l += cl * cue_left * lane_left * fader * pan.0.at(frame);
+                *r += cr * cue_right * lane_right * fader * pan.1.at(frame);
             }
         }
     }
@@ -1752,6 +2010,14 @@ impl Chain {
     pub(crate) fn set_live_branch(&mut self, group: usize, branch: usize, what: crate::BranchValue, value: f64) {
         if let Some(group) = crate::group::find_group(&mut self.slots, group) {
             group.set_branch(branch, what, value);
+        }
+    }
+
+    /// Moves a drum kit pad's send to a return, as a [`crate::MIXER_PAD_SEND`] message does.
+    /// Never allocates.
+    pub(crate) fn set_live_pad_send(&mut self, group: usize, pad: usize, return_index: usize, value: f64) {
+        if let Some(group) = crate::group::find_group(&mut self.slots, group) {
+            group.set_pad_send(pad, return_index, value);
         }
     }
 
@@ -1844,7 +2110,11 @@ impl Chain {
         self.next_off = old.next_off;
         self.arranged = old.arranged;
         self.scale = old.scale;
+        self.mpe.adopt(&old.mpe);
         self.delay.adopt(&mut old.delay);
+        if let (Some(new), Some(old)) = (&mut self.ara, &mut old.ara) {
+            new.adopt(old);
+        }
         self.adopt_sends(old);
         true
     }
@@ -1901,7 +2171,13 @@ impl Chain {
         for position in 0..self.slots.len() {
             let (Some(&id), Some(what)) = (self.device_ids.get(position), self.ids.get(position)) else { continue };
             let j = if id.is_some() {
-                old.device_ids.iter().zip(&old.ids).position(|(&d, w)| d == id && w == what)
+                let is_group = |slots: &[DeviceSlot], at: usize| matches!(slots.get(at), Some(DeviceSlot::Group(_)));
+                let this_group = is_group(&self.slots, position);
+                old.device_ids
+                    .iter()
+                    .zip(&old.ids)
+                    .enumerate()
+                    .position(|(j, (&d, w))| d == id && (w == what || (this_group && is_group(&old.slots, j))))
             } else {
                 // A slot the chain adds itself (the sine tones after MIDI effects) has no id: it
                 // is the same one when it is in the same place.
@@ -1930,6 +2206,14 @@ impl Chain {
     /// Spectral decides its delay when it is built) gives its place to `fresh`, whose delay the
     /// chain was compensated for ([`keeps_latency`]). Never allocates.
     fn settle(&mut self, position: usize, fresh: &mut DeviceSlot) {
+        if let (Some(DeviceSlot::Group(running)), DeviceSlot::Group(new_group)) = (self.slots.get(position), &*fresh)
+            && !running.can_adopt(new_group)
+        {
+            if let Some(slot) = self.slots.get_mut(position) {
+                std::mem::swap(slot, fresh);
+            }
+            return;
+        }
         let lanes = &self.device_lanes;
         let (Some(slot), Some(values)) = (self.slots.get_mut(position), self.params.get(position)) else { return };
         match (&mut *slot, &mut *fresh) {
@@ -1958,10 +2242,10 @@ impl Chain {
         }
     }
 
-    /// The plug-in slots, inside device groups too, for processors to find theirs. Never
-    /// allocates.
+    /// The plug-in slots, inside device groups and the kept ones too, for processors to find
+    /// theirs. Never allocates.
     pub(crate) fn plugin_slots(&mut self) -> crate::group::PluginSlots<'_> {
-        crate::group::PluginSlots::new(&mut self.slots)
+        crate::group::PluginSlots::with_kept(&mut self.slots, &mut self.kept)
     }
 
     /// Puts `processor` into the slot of plug-in `key`, if this chain has it, and returns the
@@ -1977,8 +2261,10 @@ impl Chain {
     }
 
     /// Blocks its plug-ins did not answer in time, so far. Never allocates.
-    pub(crate) fn plugin_misses(&mut self) -> u64 {
-        self.plugin_slots().map(|slot| slot.missed).sum()
+    pub(crate) fn plugin_misses(&self) -> u64 {
+        let mut total = 0u64;
+        self.visit_plugins(&mut |slot| total += slot.missed);
+        total
     }
 
     /// Blocks its plug-ins did not answer in time, for tests.
@@ -2159,6 +2445,11 @@ fn send_plugins(
     late_follower_times(slots, at);
     // A clip host runs on its own: its output is scaled and mixed before the next plug-in (#990).
     if alone {
+        // Clip hosts skip find_joined, which normally delivers the lead slot's
+        // parameter events. They still need the same events before processing.
+        if let Some(DeviceSlot::Plugin(plugin)) = slots.get_mut(at) {
+            plugin.automate(from_to.0, from_to.1);
+        }
         joined.len = 0;
     } else {
         find_joined(slots, at, from_to, joined, &mut members);
@@ -2535,6 +2826,37 @@ impl LiveVolume {
 #[cfg(test)]
 #[path = "chain_wait_tests.rs"]
 mod wait_tests;
+
+#[cfg(test)]
+mod ara_adopt_tests {
+    use super::*;
+
+    /// Alignment tails move only between the same plug-in hosts in the same slots.
+    #[test]
+    fn adopt_keeps_alignment_only_for_the_same_host_layout() {
+        let make = |layout: Vec<(u64, u32)>| AraHost::new(vec![8, 8, 0], 8, 8, layout);
+        let fill = |host: &mut AraHost| {
+            let mut sound = [1.0f32; 16];
+            host.align[0].run(&mut sound);
+        };
+        let layout = vec![(1, 0), (2, 0), (3, 8)];
+        let mut old = make(layout.clone());
+        fill(&mut old);
+        let mut same = make(layout);
+        same.adopt(&mut old);
+        let mut out = [0.0f32; 2];
+        same.align[0].run(&mut out);
+        assert_eq!(out, [1.0, 1.0], "the same host layout keeps its buffered tail");
+
+        let mut old = make(vec![(1, 0), (2, 0), (3, 8)]);
+        fill(&mut old);
+        let mut reordered = make(vec![(2, 0), (1, 0), (3, 8)]);
+        reordered.adopt(&mut old);
+        let mut out = [0.0f32; 2];
+        reordered.align[0].run(&mut out);
+        assert_eq!(out, [0.0, 0.0], "reordered hosts start their alignment afresh");
+    }
+}
 
 #[cfg(test)]
 mod live_volume_tests {

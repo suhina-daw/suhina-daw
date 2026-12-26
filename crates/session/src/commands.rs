@@ -13,24 +13,31 @@ use suhina_model::{
     TrackId,
 };
 
-use crate::{CommandError, Session, device_groups, devices, editing, files, follow, launch, meters, note_tools, notes};
+use crate::{
+    CommandError, Session, device_groups, devices, editing, files, follow, launch, meters, note_expression, note_tools,
+    notes,
+};
 
 mod args;
 mod automation;
 mod branch;
 mod clip;
 mod device;
+mod effect_returns;
 mod history;
 mod launcher;
+mod macros;
 mod mapping;
 mod marker;
 mod mixer;
 mod note;
+mod pad;
 mod preview;
 mod project;
 mod range;
 mod registry;
 mod returns;
+mod sample_replace;
 mod scene;
 mod selection;
 mod slot_block;
@@ -115,6 +122,7 @@ impl ParamType {
             Self::AutomationValue => "automation value",
             Self::Curve => "curve",
             Self::Curves => "curves",
+            Self::Points => "points",
             Self::Text => "text",
             Self::Tracks => "tracks",
             Self::Texts => "texts",
@@ -152,6 +160,7 @@ impl ParamType {
             Self::AutomationValue => "a number, \"-inf\", or true or false",
             Self::Curve => "four numbers from -0.5 to 1.5 or one number from -1 to 1",
             Self::Curves => "a list of curves, each like curve or null",
+            Self::Points => "a list of [offset, value] or [offset, value, curvature] entries",
             Self::Text => "a text",
             Self::Tracks => "a list of track ids or names",
             Self::Texts | Self::Path(PathKind::Files) => "a list of texts",
@@ -193,6 +202,9 @@ impl ParamType {
             | Self::Path(PathKind::WriteFolder | PathKind::LibraryItem | PathKind::Place) => value.is_string(),
             Self::Tracks | Self::Texts | Self::Integers | Self::Notes | Self::Numbers | Self::Clips => value.is_array(),
             Self::Curves => value.is_array(),
+            Self::Points => value
+                .as_array()
+                .is_some_and(|l| l.iter().all(|p| p.as_array().is_some_and(|p| matches!(p.len(), 2 | 3)))),
             Self::Items => value.is_array(),
             Self::Path(PathKind::Files) => value.is_array(),
             Self::Range | Self::MappingTarget => value.is_object(),
@@ -254,6 +266,8 @@ pub enum ParamType {
     Notes,
     /// A list of numbers.
     Numbers,
+    /// A list of curve points, each `[offset, value]` (`note.setExpression`).
+    Points,
     /// A list of arrangement clips, each `{ "clip": id }` or (deprecated) `{ "track": …, "index": n }`.
     Clips,
     /// A range of beats, `{start, end}` from the arrangement's start.
@@ -338,6 +352,7 @@ const DEVICE: Param = param(
 );
 const GROUP: Param = param("device", ParamType::DevicePath, "a device group: its index or path, as in track.devices");
 const BRANCH: Param = param("branch", ParamType::Integer, "branch index in the group, from 0, as in track.devices");
+const PAD: Param = param("pad", ParamType::Integer, "pad index in the drum kit, from 0, as in track.devices");
 const POSITION: Param = optional(
     "position",
     ParamType::DevicePath,
@@ -519,10 +534,12 @@ pub enum After {
 pub enum Recent {
     /// The files of `paths` that were placed: samples, Stems and MIDI files.
     Files,
-    /// The built-in device, plug-in, `.sd` file or preset the command added (`id`, `device`,
-    /// `sd`, `preset`).
+    /// The built-in device, plug-in, `.sd` or `.dsp` file, or preset the command added (`id`,
+    /// `device`, `sd`, `faust`, `preset`).
     Device,
-    /// The `.sd` file at `path`.
+    /// The default drum kit, which `device.addDrumKit` adds.
+    Kit,
+    /// The `.sd` or `.dsp` file at `path`.
     SdFile,
     /// The plug-in named by `plugin`.
     Plugin,
@@ -566,6 +583,7 @@ impl<T> CommandSpec<T> {
                     | ParamType::Integers
                     | ParamType::Notes
                     | ParamType::Numbers
+                    | ParamType::Points
                     | ParamType::Clips
                     | ParamType::Path(PathKind::Files)
             ) {
@@ -584,6 +602,12 @@ impl<T> CommandSpec<T> {
                         "additionalProperties": false,
                     }),
                     ParamType::Numbers => json!({ "type": "number" }),
+                    ParamType::Points => json!({
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 2,
+                        "maxItems": 3,
+                    }),
                     ParamType::Clips => json!({
                         "type": "object",
                         "properties": {
@@ -604,6 +628,7 @@ impl<T> CommandSpec<T> {
                 | ParamType::Integers
                 | ParamType::Notes
                 | ParamType::Numbers
+                | ParamType::Points
                 | ParamType::Clips
                 | ParamType::Items
                 | ParamType::Curves
@@ -702,6 +727,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     time_signature::COMMANDS,
     track::COMMANDS,
     mixer::COMMANDS,
+    crate::excerpt::COMMANDS,
     range::COMMANDS,
     marker::COMMANDS,
     launcher::COMMANDS,
@@ -713,8 +739,12 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     device::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
+    macros::COMMANDS,
+    pad::COMMANDS,
     automation::COMMANDS,
     returns::COMMANDS,
+    effect_returns::COMMANDS,
+    sample_replace::COMMANDS,
     note::COMMANDS,
     take::COMMANDS,
     history::COMMANDS,
@@ -738,7 +768,10 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
     let p = session.project();
     let arrangement_clips: usize = p.arrangement.lanes.iter().map(|l| l.clips.len()).sum();
     let launcher_clips = p.launcher.columns.iter().flat_map(|c| &c.slots).filter(|s| s.clip.is_some()).count();
+    let last = session.capture.last();
+    let last_keys = last.as_ref().map(|(keys, _)| keys.clone()).unwrap_or_default();
     Ok(json!({
+        "project_id": session.identity,
         "source": session.source().map(|s| s.display().to_string()),
         "unsaved_changes": session.has_unsaved_changes(),
         "tempo_bpm": p.transport.tempo_bpm,
@@ -753,6 +786,12 @@ fn info(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
         "crossfader": p.crossfader.0,
         "can_undo": session.can_undo(),
         "can_redo": session.can_redo(),
+        "capture_notes": session.capture.notes(),
+        "last_keys": last_keys,
+        "last_key_at": last.as_ref().map(|(_, at)| *at).unwrap_or(0),
+        "view": if session.arrangement_shown { "arrangement" } else { "session" },
+        "zoom_h": session.arrangement_zoom.0,
+        "zoom_v": session.arrangement_zoom.1,
     }))
 }
 
@@ -780,7 +819,14 @@ fn tracks(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
                     "id": t.id.0,
                     "name": p.shown_track_name(t.id),
                     "written_name": t.name,
+                    "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.0, c.1, c.2)),
                     "plays": if t.content.notes { "notes" } else if t.content.audio { "audio" } else { "none" },
+                    "role": channel.map(|c| match c.role {
+                        ChannelRole::Regular => "regular",
+                        ChannelRole::Master => "master",
+                        ChannelRole::Effect => "return",
+                        ChannelRole::Submix => "group",
+                    }),
                     "volume_db": channel.map(|c| to_db(c.volume)),
                     "pan": channel.map(|c| c.pan),
                     "mute": channel.map(|c| c.mute),
@@ -1234,7 +1280,7 @@ pub(crate) fn midi_output_json(output: &suhina_model::MidiOutput) -> Value {
 /// first part keeps its fade-in and the second its fade-out; fades are fitted to what is left.
 /// The first part keeps the clip's id; the second is a new clip and gets an id when the command
 /// is done ([`Project::assign_ids`]).
-pub(crate) fn make_room(clips: &mut Vec<Clip>, from: f64, to: f64) {
+pub(crate) fn make_room(p: &Project, clips: &mut Vec<Clip>, from: f64, to: f64) {
     let mut kept = Vec::with_capacity(clips.len() + 1);
     for clip in clips.drain(..) {
         let (start, end) = (clip.start, clip.start + clip.length);
@@ -1252,7 +1298,7 @@ pub(crate) fn make_room(clips: &mut Vec<Clip>, from: f64, to: f64) {
             kept.push(first);
         }
         if end > to {
-            let offset = content_at(&clip, to - start, 1.0);
+            let offset = content_at(&clip, to - start, crate::editing::content_rate(p, &clip));
             let mut second = Clip { start: to, length: end - to, offset, ..clip };
             if start < from {
                 second.id = suhina_model::ClipId::NONE;
@@ -1448,7 +1494,7 @@ fn track_name(p: &Project, track: TrackId) -> String {
 }
 
 fn undo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
-    if session.undo() { Ok(json!({ "undone": true })) } else { Err("nothing to undo".into()) }
+    if session.undo()? { Ok(json!({ "undone": true })) } else { Err("nothing to undo".into()) }
 }
 
 /// Resolves `params.track`: a track id (number) or a name. Names match exactly first, then

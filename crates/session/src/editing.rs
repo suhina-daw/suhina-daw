@@ -13,7 +13,7 @@ use crate::commands::{Args, content_at, make_room, track_id};
 use crate::{CommandError, Session};
 
 /// How close to a clip's edge, in beats, a cut may be; closer would leave a part with no length.
-const MIN_PART: f64 = 1e-6;
+pub(crate) const MIN_PART: f64 = 1e-6;
 /// The sample rate a consolidated audio clip is rendered at when its sources do not say.
 const DEFAULT_RATE: u32 = 48_000;
 /// Files with the same name tried before giving up on finding a free one.
@@ -40,6 +40,13 @@ pub(crate) fn split_clip(session: &mut Session, params: &Value) -> Result<Value,
     for value in list {
         ats.push(value.as_f64().filter(|a| a.is_finite()).ok_or("each of ats must be a number of beats")?);
     }
+    split_at(session, params, ats)
+}
+
+/// The clip `params` names cut at each of the song positions `ats` (any order, each once), in one
+/// undo step: what `clip.split` with `ats` and `clip.splitAtTransients` both do. The caller caps
+/// how many there are.
+pub(crate) fn split_at(session: &mut Session, params: &Value, mut ats: Vec<f64>) -> Result<Value, CommandError> {
     ats.sort_by(|a, b| a.total_cmp(b));
     ats.dedup_by(|a, b| (*a - *b).abs() < MIN_PART);
     // Every cut must fall inside the clip as it is now, or none is made.
@@ -80,7 +87,7 @@ fn split_once(session: &mut Session, params: &Value) -> Result<Value, CommandErr
         return Err(format!("at must be inside the clip, between beats {} and {end}, got {at}", clip.start).into());
     }
     let rate = content_rate(p, &clip);
-    let (first, mut second) = split(&clip, at, rate);
+    let (first, mut second) = split_with(&clip, at, rate, p);
     // The first part is the clip, shortened; the second is a new clip.
     second.id = p.new_clip_id()?;
     let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
@@ -93,11 +100,12 @@ fn split_once(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let first = lane.clips.iter().position(|c| c.id == first_id).unwrap_or_default();
     let track = lane.track;
     // The track's take lanes are cut at the same beat, so they stay cut where the comp is (#989).
+    let tempo = p.transport.tempo_map(1.0);
     for take in p.arrangement.takes.iter_mut().filter(|t| Some(t.track) == track) {
         if let Some(i) = take.clips.iter().position(|c| at > c.start + MIN_PART && at < c.start + c.length - MIN_PART)
             && let Some(clip) = take.clips.get(i).cloned()
         {
-            let (head, tail) = split(&clip, at, 1.0);
+            let (head, tail) = split_with_map(&clip, at, 1.0, &tempo);
             if let Some(slot) = take.clips.get_mut(i) {
                 *slot = head;
             }
@@ -112,11 +120,16 @@ fn split_once(session: &mut Session, params: &Value) -> Result<Value, CommandErr
 
 /// The two parts of `clip` cut at song position `at` (inside it). The second part plays the
 /// content from where the clip was at the cut; the first keeps the fade-in, the second the
-/// fade-out, and the fades at the cut are none.
-pub(crate) fn split(clip: &Clip, at: f64, rate: f64) -> (Clip, Clip) {
+/// fade-out, and the fades at the cut are none. Printed ARA stages keep their input contents and
+/// each pass is cut to the part and its offset moved to where that part begins.
+pub(crate) fn split_with(clip: &Clip, at: f64, rate: f64, project: &Project) -> (Clip, Clip) {
+    let map = project.transport.tempo_map(1.0);
+    split_with_map(clip, at, rate, &map)
+}
+
+fn split_with_map(clip: &Clip, at: f64, rate: f64, map: &suhina_model::TempoMap) -> (Clip, Clip) {
     let before = at - clip.start;
     let mut first = Clip { length: before, fade_out: 0.0, fade_out_curve: Default::default(), ..clip.clone() };
-    first.fit_fades();
     let mut second = Clip {
         start: at,
         length: clip.length - before,
@@ -125,6 +138,30 @@ pub(crate) fn split(clip: &Clip, at: f64, rate: f64) -> (Clip, Clip) {
         fade_in_curve: Default::default(),
         ..clip.clone()
     };
+    if !clip.audio.ara_stages.is_empty() {
+        let cut = |stage: &suhina_model::AraStage, from: f64, to: f64, shift: f64| {
+            let passes: Vec<[f64; 3]> = stage
+                .passes
+                .iter()
+                .filter_map(|&[start, length, offset]| {
+                    let end = start + length;
+                    let lo = start.max(from);
+                    let hi = end.min(to);
+                    if hi <= lo + 1e-9 {
+                        return None;
+                    }
+                    let skipped = map.time_at(clip.start + lo) - map.time_at(clip.start + start);
+                    Some([lo - shift, hi - lo, offset + skipped.max(0.0)])
+                })
+                .collect();
+            (!passes.is_empty()).then(|| suhina_model::AraStage { passes, ..stage.clone() })
+        };
+        first.audio.ara_stages =
+            clip.audio.ara_stages.iter().filter_map(|stage| cut(stage, 0.0, before, 0.0)).collect();
+        second.audio.ara_stages =
+            clip.audio.ara_stages.iter().filter_map(|stage| cut(stage, before, clip.length, before)).collect();
+    }
+    first.fit_fades();
     second.fit_fades();
     (first, second)
 }
@@ -189,6 +226,17 @@ pub(crate) fn consolidate(session: &mut Session, params: &Value) -> Result<Value
             }
         }
     }
+    if audio {
+        let live_host = clips.iter().any(|clip| p.clip_host_of(track, clip).is_some());
+        let legacy_host = p.clip_hosts(track).is_empty()
+            && p.channel_of_track(track)
+                .is_some_and(|channel| channel.devices.iter().any(crate::ara::legacy_archive_bound));
+        if live_host || legacy_host {
+            return Err(
+                "a clip with a live ARA editor cannot be consolidated; render its ARA stage to audio first".into()
+            );
+        }
+    }
     let name = clips.first().and_then(|c| p.content(c.content)).map(|c| c.name.clone()).unwrap_or_default();
     // A MIDI clip keeps the scale of the first clip, as it keeps its name (ADR 0001 › clip scales).
     let scale = if notes { clips.first().and_then(|c| p.content(c.content)).and_then(|c| c.scale) } else { None };
@@ -228,15 +276,16 @@ pub(crate) fn consolidate(session: &mut Session, params: &Value) -> Result<Value
         follow_action: Default::default(),
         launch: Default::default(),
         color: None,
-        ara: false,
+        ara: None,
         audio: Default::default(),
         swing: Default::default(),
         extensions: Default::default(),
     };
-    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+    let mut lane_clips = std::mem::take(&mut p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?.clips);
     // Only the joined clips give way; others (another row of a stack) stay as they are.
-    let (mut joined, kept): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut lane.clips).into_iter().partition(chosen);
-    make_room(&mut joined, start, end);
+    let (mut joined, kept): (Vec<Clip>, Vec<Clip>) = lane_clips.drain(..).partition(chosen);
+    make_room(p, &mut joined, start, end);
+    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
     lane.clips = kept;
     lane.clips.extend(joined);
     lane.clips.push(clip.clone());
@@ -261,7 +310,9 @@ fn joined_notes(p: &Project, clips: &[Clip], start: f64, end: f64) -> Vec<Note> 
                     continue;
                 }
                 let stop = (at + note.duration.max(0.0)).min(clip.start + clip.length).min(end);
-                joined.push(Note { time: at - start, duration: stop - at, ..note });
+                let mut piece = Note { time: at - start, ..note };
+                crate::notes::set_duration_cropping(&mut piece, stop - at);
+                joined.push(piece);
             }
         }
     }
@@ -285,7 +336,7 @@ fn placed_notes(clip: &Clip, notes: &[Note]) -> Vec<(f64, Note)> {
             }
             let beat = clip.start + at + (note.time - from);
             if beat < clip_end {
-                placed.push((beat, *note));
+                placed.push((beat, note.clone()));
             }
         }
     };
@@ -389,7 +440,7 @@ pub(crate) fn sanitized(name: &str) -> String {
 }
 
 /// `<folder>/<name>.wav`, or with " 2", " 3" … after the name when that file exists.
-fn free_path(folder: &Path, name: &str) -> Result<PathBuf, CommandError> {
+pub(crate) fn free_path(folder: &Path, name: &str) -> Result<PathBuf, CommandError> {
     for n in 1..=MAX_NAME_TRIES {
         let file = if n == 1 { format!("{name}.wav") } else { format!("{name} {n}.wav") };
         let path = folder.join(file);

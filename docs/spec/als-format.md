@@ -1,14 +1,15 @@
 ---
 description: The Live Set (.als) format as observed: container, tracks, clips, notes, a clip's scale, audio, warp markers, devices and MIDI effects, automation envelopes, locators
-read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, plug-in automation, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation
+read_when: reading .als, importer, XML element, warp mode, WarpMode, automation envelope, plug-in automation, FloatEvent, CurveControl, MIDI effects, MidiChord, MidiArpeggiator, clip scale, ScaleInformation, warp markers, locators, arrangement markers, time signature, tempo envelope, tempo changes, devices, plug-in state, Utility, StereoGain, device parameters, muted note, deactivated note, IsEnabled, velocity range, VelocityDeviation, per-note expression, MPE, PerNoteEventStore, pitch bend per note
 type: spec
 status: current
-last_verified: 2026-12-09
+last_verified: 2026-12-25
 covers:
   - crates/als/src/lib.rs
   - crates/als/src/devices.rs
   - crates/als/src/automation.rs
   - crates/als/src/scale.rs
+  - crates/als/src/expression.rs
   - crates/plugins/src/vst2.rs
   - crates/als/tests/synthetic.rs
   - crates/als/tests/corpus.rs
@@ -202,6 +203,35 @@ plays the edge more often than in Live; the importer keeps the stored range as i
 
 Live names MIDI note 60 "C3" (so 64 is E3, 67 is G3). Notes drawn without changing anything got
 velocity 100 in one clip and 98 in another.
+
+### Per-note expression
+
+Observed in a Live 12 set saved by a user (not yet in our own corpus), with per-note pitch bends
+drawn in the clip. Beside `KeyTracks`, the clip's `Notes` holds
+`PerNoteEventStore/EventLists/PerNoteEventList`, one list per note and controller:
+
+| What | Where | Notes |
+|---|---|---|
+| Note | `PerNoteEventList@NoteId` | The `NoteId` of a `MidiNoteEvent` in the same clip |
+| Controller | `PerNoteEventList@CC` | `-2` pitch (observed); `-1` pressure and `74` slide **(hypothesis)** |
+| Points | `Events/PerNoteEvent@TimeOffset`, `@Value` | `TimeOffset` in beats from the note's start |
+
+- **Pitch** values are 170.65625 per semitone: 170.65625, 341.3125, 682.625, 1194.59375 and
+  2047.875 for 1, 2, 4, 7 and 12 semitones; 8191.5 (the 14-bit half range) is 48. Negative
+  values bend down. Two notes whose lists ended at 682.625 each glided onto a deactivated note
+  4 semitones above it, which confirms the unit.
+- Clips without per-note expression (in that set, clips without notes) store an empty
+  `PerNoteEventStore/EventLists`.
+- **Pressure and slide** are read as 0 … 127 until a corpus file shows them **(hypothesis)**.
+
+The importer turns the lists into the note's curves (`Note::expression`, [ADR
+0039](../decisions/0039-per-note-expression.md) › 6): pitch in semitones (value ÷ 170.65625),
+pressure and timbre 0 … 1 (value ÷ 127), each clamped into its range. Offsets are clamped into the
+note and sorted; of points at one offset the last in the file stays; points that are not numbers,
+lists for a `NoteId` the clip lacks, other `CC` values and a second list for the same note and
+controller are left out with a warning. A curve keeps its first 4,096 points and a clip at most
+262,144 over all its curves (the model's limits); the rest is left out with a warning. The curves
+are relative to the note, so the clip's loop and start markers do not touch them.
 
 ### Scale
 
@@ -503,13 +533,23 @@ in `<path>/Manual@Value`. A Sampler with more than one zone stays a placeholder 
 | `SimplerFilter/Freq`, `Res`, `Slope` | Hz: `22000`; `0`, `0.09`; `true` | `cutoff` (20 … 20 000); `resonance` = 0.707 · 14.14^Res (no resonance at 0, about 10 at 1); `filter_slope` 24 dB when true |
 | `SimplerFilter/Envelope/IsOn`, `Amount`, the times and sustain | semitones, ms | `filter_env` = Amount / 12 octaves; `filter_attack`, `filter_decay`, `filter_sustain`, `filter_release` |
 | `Pitch/Envelope/IsOn`; `…/SimplerPitchEnvelope/Amount`, `AttackTime`, `DecayTime` | `true`, `0`, ms | when on: `pitch_env` semitones, `pitch_attack`, `pitch_decay` |
-| `Lfo/IsOn` | `true` on the Simpler | not mapped yet (warning when on) |
+| `Lfo/IsOn` | `true` on an untouched Simpler, with every amount below at `0` | the LFO is read when it is on and an amount is above 0 or automated; otherwise it does nothing and is left out without a warning |
+| `Pitch/PitchLfoAmount` | `0` … `1`; its semitones are not measured | not mapped yet (warning when above 0) |
+| `SimplerFilter/ModByLfo` | `0` … `24` | `lfo_filter` = value / 12 octaves, semitones as the envelope's `Amount` **(hypothesis)**; a low-pass it moves is kept as a filter |
+| `VolumeAndPan/VolumeLfoAmount`, `PanoramaLfoAmount` | `0` … `1` | `lfo_volume`, `lfo_pan` **(hypothesis: the same depth)** |
+| `Lfo/Slot/Value/SimplerLfo/Type` | `0` … `5` | `lfo_shape`: Sine, Square, Triangle, Saw down, Saw up, Random, read off the automation lane and the menu in Live 12.4.7 |
+| `SimplerLfo/RateType`, `Frequency` | `0` Hz, `1` synced; `0.01` … `30` Hz | `lfo_rate_mode`; `lfo_rate`, at most 20 Hz (warning above) |
+| `SimplerLfo/BeatRate` | `0` … `21`, `4` untouched | `lfo_rate_mode` and `lfo_division`, shortest first: 1/64, 1/48, 1/32, 1/24, 1/16, 1/12, 1/8, 1/6, 3/16, 1/4, 5/16, 1/3, 3/8, 1/2, 3/4, then 1, 1.5, 2, 3, 4, 6, 8 bars. `0` … `20` were read off the automation lane in Live 12.4.7, `21` continues the list **(hypothesis)**; 6 and 8 bars are 4 bars, the sampler's longest, with a warning |
+| `SimplerLfo/Attack`, `FrequencyKeyScale`, `Retrigger` | ms: `0.1` … `20000`; `0` … `1`; `true` | not mapped yet (warning when the attack is above 1 ms, the scale above 0, the LFO retriggered): Suhina's LFO runs free, one for all voices |
+| `SimplerLfo/Offset` | `0` … `360` | not read: it is where a retriggered LFO starts |
+| `AuxLfos.0/IsOn`, `AuxLfos.1/IsOn` | `false` on the Simpler | not mapped yet (warning when on) |
 | `Globals/NumVoices@Value` | `5` with 6 voices shown | an index into 1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 20, 24, 32: `poly`; one voice is `voice_mode` Mono **(hypothesis beyond 5)** |
 | `Globals/RetriggerMode@Value` | `true` | `retrigger` |
 | `Globals/PortamentoMode`, `PortamentoTime` | `0`; ms | above 0: `glide` in seconds |
 
 Still open: Slicing's first note (Suhina uses the part's `RootKey`; whether Live starts slices at
-another key needs a set with a MIDI clip playing them), the Beat grid's values, the LFO's units,
+another key needs a set with a MIDI clip playing them), the Beat grid's values, the LFO's pitch
+amount and the hypotheses in its rows,
 and which of the stored onsets Live plays at a sensitivity (on the loop, at 100 % Live drew about
 50 of its 440).
 
@@ -517,8 +557,8 @@ and which of the stored onsets Live plays at a sensitivity (on the loop, at 100 
 
 Observed in the user's own 196 Live 12 sets (none committed): 419 Audio Effect Racks (270 with
 one chain, 97 with two, the rest more), 87 Instrument Racks and 168 Drum Racks. A rack becomes a
-Suhina device group ([device groups](device-groups.md)), each chain a branch; a Drum Rack stays a
-placeholder (its pads need the drum sampler). Every one of the 194 sets that open imports, with
+Suhina device group ([device groups](device-groups.md)), each chain a branch; a Drum Rack maps
+onto a drum kit ([drum kit](drum-kit.md)) once #101 maps its chains. Every one of the 194 sets that open imports, with
 506 groups among them.
 
 A rack's chains are `Branches/AudioEffectBranch` (effect rack) or `Branches/InstrumentBranch`;
@@ -535,12 +575,12 @@ state, Simpler, Reverb, racks inside racks).
 | chain `MixerDevice/Panorama/Manual` | -1 … 1: `-0.390625`, `0.390625` | the branch's `pan`, clamped |
 | chain `MixerDevice/Speaker/Manual` | `false` on a muted chain | the branch's `mute` = not `Speaker` |
 | chain `IsSoloed@Value` | `true` on a soloed chain | the branch's `solo` |
-| chain `ZoneSettings/KeyRange`, `VelocityRange` (Instrument Rack) | `0` … `127`, `1` … `127` in the sets seen | not mapped yet: every branch plays every note, with a warning when a zone is narrower |
+| chain `ZoneSettings/KeyRange`, `VelocityRange` (Instrument Rack) | `0` … `127`, `1` … `127` in the sets seen | the branch's `key_low`, `key_high`, `velocity_low` and `velocity_high` ([drum kit](drum-kit.md)); the mapping is #101's |
 | `MacroControls.0` … `.15/Manual` | 0 … 127: `71`, `63.5` | the first eight are `macro.1` … `macro.8` = value / 127; a later one moved or named gives a warning |
 | `MacroDisplayNames.0` … `.15@Value` | `Macro 1` … by default, `PUNCH`, `BODY` | the first eight macros' names |
 
 Limits, each with a warning: more than 16 chains keeps the first 16, a rack nested deeper than
-four groups is a placeholder, and a channel keeps its first 64 devices counted at every depth.
+four groups is a placeholder, and a channel keeps its first 512 devices counted at every depth.
 
 Still open: where Live stores which parameters a macro moves. The macro elements hold only their
 value, range and automation target, and no element in the sets names a macro by index except a
@@ -752,28 +792,50 @@ these parameters of a plug-in, by the names the file has for the plug-in and the
   decibels, and nothing beside its range says so. A guess would play wrong values, so there is no
   lane until the plug-in itself can be asked. In a contributor's own projects (copies counted, not
   committed) 122 of 218 automated plug-in parameters are of this kind, most of them by one maker;
-- one with no `ParameterId` (`-1`), and a second slot with an id that already has a lane.
+- one with no `ParameterId` (`-1`), and a second slot with an id that already has a lane;
+- one after the first 65,536 of a device that have a lane: the session reads the marks of that many
+  (below), and a lane without its mark could play on the wrong plug-in's parameter.
 
 A plug-in device with such lanes keeps their parameters' ids and names (extension `als`
-`ParameterIds`, a line of id, tab and name each), since the ids are that plug-in's. When another
-one stands in for it (a VST3 version of a VST2 plug-in, [ADR 0006](../decisions/0006-plug-in-hosting.md)
-decision 8), a lane is played on it only if it lists a parameter of the same id and name (letters
-and digits, in any case; a name of eight or more may be cut off). The others are kept, not sent,
-and named in a notice; lanes of other parameters play as ever
-(`unmatched_parameters` in `crates/session/src/rack/catalog.rs`). MUtility's VST3 version lists its
+`ParameterIds`, a line of id, tab, name, tab and a mark of the lane imported each: its
+`AutomationLane::fingerprint` in hex, from its points' beats, values and curves;
+a straight segment counts as `Curve::STRAIGHT`, which a saved project reads back), since the ids
+are that plug-in's. When another one stands in for it (a VST3 version of a VST2 plug-in,
+[ADR 0006](../decisions/0006-plug-in-hosting.md) decision 8), an imported lane is played on it
+only if it lists a parameter of the same id and name (letters and digits, in any case; a name of
+eight characters or more, spaces and punctuation counted, may be cut off). The others are kept,
+not sent, and named in a notice (`unmatched_parameters` in `crates/session/src/rack/catalog.rs`).
+What is held back is the imported lane, not the parameter: the parameter's set value plays in
+its place, a value set by hand is sent, and a lane drawn or edited in Suhina no longer has the
+mark, so it plays. An undo that brings the imported lane back brings its mark back with it. The
+lists are compared again each time the plug-in lists its parameters (as it starts, and later for
+its generated panel), so a plug-in that lists them only later plays the lanes it matches from
+then on, and the notice follows the result, naming only lanes that are still the ones imported; an
+offline render compares them with the list the plug-in gives once it has started, and asks once
+more when that is empty. Inserting empty time (`range.insertTime`) moves the imported lanes with
+the song and renews their marks, so they stay held. A line without a mark (a project saved before
+it was kept) holds back any lane of its parameter. A device with more than 65,536 such lines (a project saved by
+an import that had no limit, or edited by hand) is not checked past them: all its lanes wait while
+another plug-in stands in, and the notice says so. MUtility's VST3 version lists its
 Volume and Gain under the VST2 one's indices, `0` and `1`, and names.
 
 Simpler's and Sampler's filter is read as a filter while its switch, type, frequency, resonance,
-slope or envelope amount is automated, where an open or switched-off one is otherwise no filter at
-all.
+slope, envelope amount or LFO amount is automated, where an open or switched-off one is otherwise no
+filter at all. Its LFO is read while one of its amounts is automated, where one with every amount at
+zero is otherwise left out.
 
-Each point of a Simpler or Sampler lane is converted with the device's other values as stored.
-That is right only while two automated parameters act apart, so two that act on each other get
-no lanes and are named in the warning: two that move one of the sampler's parameters (the filter's
-switch and its type both set `filter`), or one that changes what the other converts to (the
-region's `SampleStart` and `SampleLength` together make its `end`). The importer finds such
-pairs by reading the device with both at test values and comparing that with each alone
-(`devices::interacting`).
+Each point of a Simpler or Sampler lane is converted with the device's other values as stored. That
+is right only while two automated parameters act apart, so two that act on each other get no lanes
+and are named in the warning: two that move one of the sampler's parameters (the filter's switch and
+its type both set `filter`), or one that changes what the other converts to (the region's
+`SampleStart` and `SampleLength` together make its `end`; the switch of the filter's envelope, the
+glide or the loop takes away what its amount, time or length sets). The importer finds such pairs by
+reading the device with both at test values and comparing that with each alone
+(`devices::interacting`). To bound this pairwise work, it checks at most 32 automated parameters on
+one sample player (about a second on a desktop, at 2 ms a pair). The count is the sample player's automation targets that have both a `Manual`
+value and a non-empty envelope; it includes targets the sampler mapping does not read. At 32 or
+fewer, pairs are still probed. Above 32, pair probing is skipped and every one of those lanes stays
+in the import warning.
 
 An event whose `Time` or `Value`
 is not a number, or of another kind, is left out with a warning; a curve whose numbers are not

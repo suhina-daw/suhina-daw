@@ -1,9 +1,9 @@
 ---
 description: Functional spec of the main window and the Launcher view: regions, clip slots, scenes, launch keys and their mapping mode, I/O, mixer, browser
-read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure
+read_when: Launcher view, main window layout, clip slot behaviour, scene launch, launch keys, mapping mode, Map button, Ctrl+M, mixer section, browser structure, device chain, plug-in Configure button
 type: spec
 status: draft
-last_verified: 2026-12-08
+last_verified: 2026-12-22
 covers:
   - crates/session/src/commands/surface.rs
   - crates/ui/src/session/session_view.rs
@@ -57,7 +57,11 @@ From top to bottom:
      places, picks the click's sound under **Sound** and a bar's first beat's under **Bar sound**,
      each in a submenu per family (the library's own folders among them), and where it plays
      under **Plays** ([metronome](metronome.md))
-   - key and scale
+   - key and scale. **Suhina:** the **Scale** field, after the time signature, shows the active
+     project's default scale (such as "C major", "F# blues" or *No scale*); a click opens the
+     **Root** and **Mode** submenus and **No scale**. Each pick runs `project.setDefaultScale`,
+     one undo step; new MIDI clips take it and control surfaces sync to it. Each project tab has
+     its own.
    - transport: arrangement position, play, stop, record, overdub, automation arm, loop region
      start, punch, loop, loop length. **Suhina:** play starts from the play start marker, or
      from the selected Arrangement clip as Settings › Arrangement › Time and play › Play from says, and stop
@@ -299,13 +303,18 @@ scene can change it. Dragging or typing into the control bar's time signature ch
 A surface program reports the part of the Launcher it shows with `surface.setWindow`: its first
 track and scene, and the tracks and scenes it has room for. Its track numbers count Launcher
 columns, so the outline follows the tracks by identity through a reordered list, a presentation
-folder, or a folded group. The view outlines those visible slots in a 2 px theme color — the
-first surface in the theme's recording red, the second in its accent, the third in its selection
-color — clipped to the tracks and scenes there are, so the APC40 MkII's 8×5 box follows its Bank
-Select arrows. A reordered track or presentation folder between two of the window's columns breaks
-the outline into separate visible runs; it never encloses a track the surface does not control. At most 16 surfaces report a window; a seventeenth is refused. It is not saved and
-records no undo step. It draws nothing while a surface has not reported a window, after the
-surface clears it with `surface.clearWindow` because its device left, or when its program stops.
+folder, or a folded group. The view outlines those visible slots with a 2 px `control-surface`
+line, colored by the surface's place among the surfaces: red for the first, yellow for the
+second, blue for the third, green for the fourth, pink for the fifth and orange for the sixth,
+repeating after the sixth. Each color is a base-sheet variable (`--control-surface-1` to
+`--control-surface-6`) or a `control-surface[kind]` rule, which a theme may change. The outline is
+clipped to the tracks and scenes there are, so the APC40 MkII's 8×5 box follows its Bank Select
+arrows and the Launchkey 61 MK4's 8×2 box follows its Pad Bank. A reordered track or presentation
+folder between two of the window's columns breaks the outline into separate visible runs; it never
+encloses a track the surface does not control. At most 16 surfaces report a window; a seventeenth
+is refused. It is not saved and records no undo step. It draws nothing while a surface has not
+reported a window, after the surface clears it with `surface.clearWindow` because its device left,
+or when its program stops.
 The Clip/Dev and Detail View actions queue for the window's next frame, at most eight at a
 time; a further action is refused rather than silently lost.
 
@@ -536,11 +545,17 @@ time or a chance is planned, as for every value field.
 ## Detail area: device chain
 
 Devices left to right in chain order. Each device has a header (on/off switch, name, fold,
-options) and its controls. Instruments come first on MIDI tracks; effects follow. An empty
-area at the end accepts dropped devices. Plug-ins show their name and an option to open their
-own window. Suhina shows where the plug-in stands (loading, running, missing, crashed) and a
-button that opens or closes its editor, or restarts it after a crash
-([components](../design/components.md) › Device panel). With the setting Plug-ins › Editors ›
+options) and its controls. Instruments come first on MIDI tracks; effects follow. After the last
+panel, a narrow **+** slot scrolls with the chain at the panels' height: a click opens quick add
+for that track with devices only (instruments, effects, MIDI effects and presets, no samples or
+MIDI files: [browser](browser.md) › Quick add), and a drop on it or anywhere in the empty area
+at the end adds the device to the chain in its usual place: audio effects at the end, instruments
+and MIDI effects among their roles. An empty chain keeps its hint and accepts drops.
+Plug-ins show their name and an option to open their own window. Suhina shows where the plug-in
+stands (loading, running, missing, crashed) and a
+button that opens or closes its editor, or restarts it after a crash, and a **Configure** button
+that opens its parameter manager: which parameters its panel shows, and whether each continuous
+one is a slider or a knob ([components](../design/components.md) › Device panel). With the setting Plug-ins › Editors ›
 Device view, the editor opens inside the panel under that line: in a row the device grows as wide as the
 editor and the panel as tall as the tallest open editor; stacked, the device grows as tall as
 its editor, which is cut off at the column's right edge; what does not fit is cut off at the
@@ -560,7 +575,7 @@ bar scrolls the chain, and does not pick the device panel under it.
 ## Shortcuts (to observe and list)
 
 Tab (Launcher/Arrangement), Ctrl+D (duplicate), Ctrl+T / Ctrl+Shift+T / Ctrl+Alt+T (insert audio /
-MIDI / return track), Ctrl+I (insert scene), Ctrl+Shift+I (capture and insert scene), Space
+MIDI / return track), Ctrl+Shift+F (add a Faust device), Ctrl+I (insert scene), Ctrl+Shift+I (capture and insert scene), Space
 (play/stop), Enter (launch selected), arrow keys (move selection), 0 (deactivate) **(to observe:
 full list)**.
 

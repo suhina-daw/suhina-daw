@@ -381,13 +381,21 @@ pub struct BrowserState {
     /// Open nodes: folders by path, headings and vendors by name.
     pub open: HashSet<String>,
     pub selected: Vec<BrowserItem>,
-    /// The row last clicked, for Shift+click.
-    pub anchor: Option<usize>,
+    /// The node of the row last clicked, for Shift+click. A node, not an index: opening a folder
+    /// rebuilds the rows and keeps the folder's place as the anchor, and a nested copy of the
+    /// same item keeps its own place (`Row::node`).
+    pub anchor: Option<String>,
     /// Only items carrying any of these tags' ids ([#1254]: items and filters carry ids).
     pub tag_filter: Vec<u32>,
     /// The tag whose Remove is armed in the tag's right-click menus: the second click removes
     /// it.
     pub(crate) tag_remove_confirm: Option<String>,
+    /// The user preset whose Delete is armed in its row's right-click menu: the second click
+    /// moves it to the Trash, and leaving the menu cancels.
+    pub(crate) preset_delete_confirm: Option<String>,
+    /// The row menu open in the last results frame, so a menu opened afresh starts unarmed
+    /// even if its row was not drawn when the previous one closed.
+    pub(crate) open_row_menu: Option<egui::Id>,
     /// How many items carry each tag, counted when the library's tags last changed (the
     /// sidebar's rows share the cache).
     pub(crate) tag_counts: Arc<HashMap<u32, usize>>,
@@ -410,6 +418,9 @@ pub struct BrowserState {
     pub stop_preview: bool,
     /// The sidebar's field for a folder to add, while it shows.
     pub new_folder: Option<String>,
+    /// What the folder being added is kept for, chosen under the field; the system's dialog
+    /// adds its folder for the same.
+    pub new_folder_content: suhina_library::FolderContent,
     /// The tag row under the pointer while items are dragged, which a drop tags (#1196); set
     /// as the sidebar's rows are drawn.
     pub drop_tag: Option<String>,
@@ -484,6 +495,9 @@ pub struct BrowserState {
     pub scroll: f32,
     rows: Vec<Row>,
     rows_key: Option<String>,
+    /// The query and filters `rows` were built for: when these change, a rebuilt list forgets
+    /// the Shift anchor; opening a folder keeps it.
+    rows_scope: Option<String>,
     /// The search whose rows are still to come; the rows before it stay until they do.
     search_job: Option<SearchJob>,
     /// How many files a search looks through on the window's thread.
@@ -514,6 +528,8 @@ impl Default for BrowserState {
             anchor: None,
             tag_filter: Vec::new(),
             tag_remove_confirm: None,
+            preset_delete_confirm: None,
+            open_row_menu: None,
             tag_counts: Arc::new(HashMap::new()),
             tag_counts_revision: None,
             plugin_sort: (0, false),
@@ -523,6 +539,7 @@ impl Default for BrowserState {
             list_focused: false,
             stop_preview: false,
             new_folder: None,
+            new_folder_content: suhina_library::FolderContent::All,
             drop_tag: None,
             drag_tag: None,
             drag_tag_id: None,
@@ -549,6 +566,7 @@ impl Default for BrowserState {
             scroll: 0.0,
             rows: Vec::new(),
             rows_key: None,
+            rows_scope: None,
             search_job: None,
             search_inline_files: SEARCH_ON_THE_WINDOW_THREAD,
             listings: HashMap::new(),
@@ -567,7 +585,7 @@ fn item_kind(found: &Found) -> ItemKind {
     match found.kind {
         "sample" | "stems" => ItemKind::Sample,
         "midi" => ItemKind::Midi,
-        "preset" => ItemKind::Preset,
+        "preset" | "plugin_preset" => ItemKind::Preset,
         "project" => ItemKind::Project,
         "instrument" => ItemKind::Instrument,
         "effect" => ItemKind::Effect,
@@ -582,7 +600,7 @@ fn file_kind_item(kind: FileKind) -> ItemKind {
     match kind {
         FileKind::Sample | FileKind::Stems => ItemKind::Sample,
         FileKind::Midi => ItemKind::Midi,
-        FileKind::Preset => ItemKind::Preset,
+        FileKind::Preset | FileKind::PluginPreset => ItemKind::Preset,
         FileKind::Project => ItemKind::Project,
         FileKind::Effect => ItemKind::AudioEffect,
     }
@@ -613,7 +631,20 @@ impl BrowserState {
     /// browser's tree reads them when it builds rows.
     pub fn set_library(&mut self, base: Option<PathBuf>) {
         self.library = base;
+        self.preset_delete_confirm = None;
+        self.open_row_menu = None;
         self.rows_key = None;
+    }
+
+    /// The user preset `item` is, when it is one the library's Presets folder carries and the
+    /// browser may therefore delete (`device.deletePreset`); stock presets, banks and files in
+    /// other folders are none.
+    pub(crate) fn user_preset(&self, item: &BrowserItem) -> Option<suhina_session::UserPreset> {
+        if item.kind != ItemKind::Preset {
+            return None;
+        }
+        let Item::File(path) = item.item()? else { return None };
+        suhina_session::user_preset(self.library.as_deref()?, &path).ok()
     }
 
     /// The rows build again after a user's own preset saved into the library.
@@ -681,6 +712,8 @@ impl BrowserState {
         self.drag_section = None;
         self.drop_section = None;
         self.tag_remove_confirm = None;
+        self.preset_delete_confirm = None;
+        self.open_row_menu = None;
         self.reveal_tag_row = None;
         self.tag_epoch = self.tag_epoch.wrapping_add(1);
         self.relist();
@@ -748,19 +781,26 @@ impl BrowserState {
         // elsewhere, as the sample map's, [#1196]) rebuilds them with the revision.
         let tag_revision = projects.file_library_mut().tag_revision();
         let plugins_view = projects.file_library_mut().plugins_view();
-        let key = format!(
-            "{}\u{1}{:?}\u{1}{:?}\u{1}{:?}\u{1}{revision}\u{1}{tag_revision}\u{1}{}\u{1}{}\u{1}{:?}",
+        let scope = format!(
+            "{}\u{1}{:?}\u{1}{:?}\u{1}{:?}\u{1}{}\u{1}{:?}",
             self.search,
             self.category,
             self.place,
             self.tag_filter,
-            self.generation,
             plugins_view.name(),
             self.plugin_sort
         );
+        let key = format!("{scope}\u{1}{revision}\u{1}{tag_revision}\u{1}{}", self.generation);
         if self.rows_key.as_deref() == Some(key.as_str()) {
             self.take_search_answer(false);
             return Ok(());
+        }
+        // A search, category, place, tag filter or view change is a rebuilt list: it starts a
+        // new Shift range, even when the old anchor's row is still among its rows. Opening a
+        // folder changes nothing here, so its anchor stays.
+        if self.rows_scope.as_deref() != Some(scope.as_str()) {
+            self.rows_scope = Some(scope);
+            self.anchor = None;
         }
         self.rows_key = Some(key);
         if let Some(stale) = self.search_job.take() {
@@ -838,6 +878,12 @@ impl BrowserState {
         self.rows = rows;
         // What is no longer listed is no longer selected.
         let listed: HashSet<&str> = self.rows.iter().map(|r| r.item.key.as_str()).collect();
+        // A rebuilt list may still hold the anchor's row (opening a folder keeps it); one that
+        // does not must not stretch a Shift-click into an unrelated row. Match the row's node,
+        // so one copy of an item listed twice never stands in for the other.
+        if self.anchor.as_deref().is_some_and(|node| !self.rows.iter().any(|row| row.node() == node)) {
+            self.anchor = None;
+        }
         let before = self.selected.len();
         self.selected.retain(|s| listed.contains(s.key.as_str()));
         if before != self.selected.len() {
@@ -922,6 +968,23 @@ impl BrowserState {
             Role::Effect => ItemKind::Effect,
             Role::MidiEffect => ItemKind::MidiEffect,
         };
+        // A drum kit is a device group with a pad grid, not a registry entry: its row runs
+        // `device.addDrumKit` on the track it lands on.
+        if role == Role::Instrument {
+            let item = BrowserItem {
+                key: "device:drum-kit".into(),
+                name: "Drum Kit".into(),
+                kind: ItemKind::Instrument,
+                plugin: false,
+            };
+            let has_presets = user.get("drum-kit").is_some_and(|presets| !presets.is_empty());
+            let open = has_presets && self.open.contains(&item.key);
+            let parent = item.key.clone();
+            rows.push(Row { item, depth: 1, opens: has_presets, open, context: None, columns: None, node: None });
+            if open {
+                stock_rows_of("drum-kit", &parent, 2, user, rows);
+            }
+        }
         for info in suhina_device_registry::DEVICES.iter().filter(|info| info.role == role) {
             let item =
                 BrowserItem { key: format!("device:{}", info.id), name: info.name.to_string(), kind, plugin: false };

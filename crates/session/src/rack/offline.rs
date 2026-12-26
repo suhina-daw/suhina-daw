@@ -48,7 +48,7 @@ pub struct OfflineDevice {
     /// Whether imported parameter ids match the installed plug-in.
     pub parameter_identity_matches: bool,
     /// The imported lanes' parameters to look for in a plug-in that stands in.
-    imported: Vec<(u32, String)>,
+    imported: Vec<super::catalog::ImportedParam>,
     /// Why the plug-in did not take the state the project saved, if it did not; it runs with
     /// its own defaults then.
     pub refused: Option<String>,
@@ -76,12 +76,13 @@ pub(crate) fn start_offline_without(
     // The render's ARA plug-ins share documents as the playing ones do, so it sounds as heard;
     // a key of its own keeps them apart from the playing ones in the same host process.
     let ara_document = next_ara_document();
+    let mut analyzing = Vec::new();
     for found in plugin_devices(project) {
         if found.track.is_some_and(|track| without.contains(&track)) {
             continue;
         }
         let Some(device) = device_of(project, &found) else { continue };
-        match start_one(project, audio, env, &found, sample_rate, &ara_document, None) {
+        match start_one(project, audio, env, &found, sample_rate, &ara_document, OfflineSetup::default()) {
             Ok(Some(mut started)) => {
                 if let Some(why) = started.refused.take() {
                     offline.notices.push(format!("{} did not take its saved settings ({why})", device.name));
@@ -89,22 +90,49 @@ pub(crate) fn start_offline_without(
                 if !started.parameter_identity_matches && !device.automation.is_empty() {
                     offline.notices.push(format!("{}: imported automation is not played because the replacement has a different parameter identity.", device.name));
                 }
-                let info = PluginSlotInfo { instrument: started.instrument, latency: started.control.latency() };
                 // Its stepped parameters' lanes hold their values, as they do while playing.
-                let list = started.control.params().ok();
+                let mut list = started.control.params().ok();
+                // A stand-in that gave no list is asked once more, as there is no later listing in
+                // a render: without one all its imported lanes would wait (#1810).
+                if !started.imported.is_empty() && list.as_ref().is_none_or(Vec::is_empty) {
+                    list = started.control.params_within(super::LIST_TIMEOUT).ok().or(list);
+                }
                 if let Some(list) = &list {
                     offline.plugins.set_steps(found.key, super::steps(list));
                 }
-                let unmatched = unmatched_parameters(started.imported, list.as_deref());
-                offline.notices.extend(unmatched_notice(&device.name, &unmatched));
+                // Its imported lanes of parameters that list does not have are left out (#1810).
+                let unmatched = unmatched_parameters(&started.imported, list.as_deref());
+                offline.notices.extend(unmatched_notice(&device.name, &unmatched, &device.automation));
+                if !unmatched.is_empty() {
+                    offline.plugins.set_held(found.key, held_lanes(&unmatched));
+                }
+                // Its latency with its saved settings, which it may report only after taking them:
+                // the render's graph is built once, and does not follow a later change.
+                let latency = started.control.settle_latency().unwrap_or_else(|| {
+                    offline.notices.push(format!(
+                        "{}: its latency could not be confirmed, so the export may start late",
+                        device.name
+                    ));
+                    started.control.latency()
+                });
+                let info = PluginSlotInfo {
+                    instrument: started.instrument,
+                    note_instances: started.instrument && matches!(&device.kind, DeviceKind::Faust { .. }),
+                    latency,
+                };
                 let hosted = Hosted::new(started.audio)
                     .with_parameter_identity(started.parameter_identity_matches)
-                    .without_parameters(&unmatched)
                     .with_instrument_transport(started.instrument, sample_rate);
                 offline.plugins.insert(found.key, info, Box::new(hosted));
+                if !started._ara_sources.is_empty() {
+                    analyzing.push((offline.controls.len(), false));
+                }
                 offline.controls.push(started.control);
                 offline._ara_sources.extend(started._ara_sources);
             }
+            Ok(None)
+                if device.clip_host
+                    && find(&env.catalog, device).is_some_and(|(m, _)| !env.catalog.ara_enabled(&m.plugin.spec())) => {}
             Ok(None) => missing.push(device.name.clone()),
             Err(e) => offline.notices.push(format!("{} could not start: {e}", device.name)),
         }
@@ -112,7 +140,40 @@ pub(crate) fn start_offline_without(
     if !missing.is_empty() {
         offline.notices.push(format!("not installed, passed through: {}", missing.join(", ")));
     }
+    if !analyzing.is_empty() && !wait_for_analysis(&mut offline.controls, &mut analyzing, None) {
+        offline.notices.push("ARA analysis was still running when the render started".into());
+    }
     offline
+}
+
+/// An offline render can outrun an editor that reads the source in the background.
+/// Give all editors one model update (250 ms plus scheduling room) together. Only
+/// those reporting progress need a longer wait. Never block live audio or wait forever.
+fn wait_for_analysis(
+    controls: &mut [Plugin],
+    pending: &mut Vec<(usize, bool)>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> bool {
+    let start = Instant::now();
+    loop {
+        let initial = start.elapsed() < Duration::from_millis(400);
+        pending.retain_mut(|(index, active)| {
+            let Some(control) = controls.get_mut(*index) else { return false };
+            if let Some(progress) = control.take_ara_analysis() {
+                *active = progress.is_some();
+            }
+            initial || *active
+        });
+        if pending.is_empty() {
+            return true;
+        }
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+            || start.elapsed() >= Duration::from_secs(30)
+        {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Starts the one plug-in device `key` of `project` as [`start_offline`] starts each: the same
@@ -127,11 +188,38 @@ pub fn start_offline_device(
     sample_rate: u32,
     state: Option<SavedState>,
 ) -> Result<Option<OfflineDevice>, PluginError> {
-    let Some(found) = plugin_devices(project).into_iter().find(|d| d.key == key) else { return Ok(None) };
-    start_one(project, audio, env, &found, sample_rate, &next_ara_document(), state)
+    start_single(project, audio, env, key, sample_rate, OfflineSetup { state, ..OfflineSetup::default() })
 }
 
-fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginDevice) -> Option<&'a Device> {
+#[derive(Default)]
+pub(crate) struct OfflineSetup {
+    pub state: Option<SavedState>,
+    /// A single ARA stage reads its document and needs only a stereo return.
+    pub stage_frames: Option<u32>,
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+pub(crate) fn start_single(
+    project: &Project,
+    audio: &AudioPool,
+    env: &PluginEnv,
+    key: u64,
+    sample_rate: u32,
+    setup: OfflineSetup,
+) -> Result<Option<OfflineDevice>, PluginError> {
+    let Some(found) = plugin_devices(project).into_iter().find(|d| d.key == key) else { return Ok(None) };
+    let cancel = setup.cancel.clone();
+    let mut device = start_one(project, audio, env, &found, sample_rate, &next_ara_document(), setup)?;
+    if let Some(started) = &mut device
+        && !started._ara_sources.is_empty()
+        && !wait_for_analysis(std::slice::from_mut(&mut started.control), &mut vec![(0, false)], cancel.as_deref())
+    {
+        return Err(PluginError::Timeout("ARA analysis"));
+    }
+    Ok(device)
+}
+
+pub(super) fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginDevice) -> Option<&'a Device> {
     project
         .channels
         .iter()
@@ -140,7 +228,7 @@ fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginDevice) -> O
 }
 
 /// Starts the plug-in device `found` for an offline render, in the ARA document
-/// `ara_document`, with `state` or else the state the project saved; `Ok(None)` when it is not
+/// `ara_document`, with the supplied state or else the state the project saved; `Ok(None)` when it is not
 /// installed.
 fn start_one(
     project: &Project,
@@ -149,17 +237,36 @@ fn start_one(
     found: &suhina_engine::PluginDevice,
     sample_rate: u32,
     ara_document: &str,
-    state: Option<SavedState>,
+    setup: OfflineSetup,
 ) -> Result<Option<OfflineDevice>, PluginError> {
     let Some(device) = device_of(project, found) else { return Ok(None) };
-    let Some((matched, instrument)) = find(&env.catalog, device) else { return Ok(None) };
-    let state = state.or_else(|| saved_state(device));
+    let (spec, instrument, group, parameter_identity_matches, imported) = match &device.kind {
+        // A Faust device has no catalog entry: its source is the spec.
+        DeviceKind::Faust { path } => {
+            let spec = format!("faust:{path}");
+            (spec.clone(), device.instrument, Some(spec), true, Vec::new())
+        }
+        _ => {
+            let Some((matched, instrument)) = find(&env.catalog, device) else { return Ok(None) };
+            (
+                matched.plugin.spec(),
+                instrument,
+                env.launch_group(&matched),
+                parameter_identity_matches(device, matched.plugin),
+                imported_parameters(device, matched.plugin),
+            )
+        }
+    };
+    if device.clip_host && !env.catalog.ara_enabled(&spec) {
+        return Ok(None);
+    }
+    let state = setup.state.or_else(|| saved_state(device));
     let mut ara_sources = Vec::new();
     // Bound to its clips as the live rack binds it ([`crate::ara::binds_clips`]).
     let ara = found
         .track
-        .filter(|_| crate::ara::binds_clips(device, state.as_ref()))
-        .and_then(|t| crate::ara::Layout::of(project, audio, t).document(audio));
+        .filter(|_| env.catalog.ara_enabled(&spec) && crate::ara::binds_clips(device, state.as_ref()))
+        .and_then(|t| crate::ara::Layout::of(project, audio, t, found.position).document(audio));
     let ara = ara.map(|(mut document, sources)| {
         ara_sources = sources;
         ara_document.clone_into(&mut document.document);
@@ -167,21 +274,22 @@ fn start_one(
     });
     let launch = Launch {
         host: env.host.clone(),
-        plugin: matched.plugin.spec(),
-        channels: 4,
-        max_frames: MAX_BLOCK_FRAMES as u32,
+        plugin: spec,
+        channels: if setup.stage_frames.is_some() { 2 } else { 4 },
+        max_frames: setup.stage_frames.unwrap_or(MAX_BLOCK_FRAMES as u32),
         sample_rate: f64::from(sample_rate),
         timeout: START_TIMEOUT,
-        group: env.launch_group(&matched),
+        group,
         ara,
     };
-    let (control, audio, refused) = start(launch, state)?;
+    let rendering_ara = launch.ara.is_some();
+    let (control, audio, refused) = start(launch, state, rendering_ara, setup.cancel.is_some())?;
     Ok(Some(OfflineDevice {
         control,
         audio,
         instrument,
-        parameter_identity_matches: parameter_identity_matches(device, matched.plugin),
-        imported: imported_parameters(device, matched.plugin),
+        parameter_identity_matches,
+        imported,
         refused,
         _ara_sources: ara_sources,
     }))

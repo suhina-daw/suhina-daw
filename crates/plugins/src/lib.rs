@@ -39,12 +39,15 @@ pub mod bridge;
 pub mod library;
 pub mod matching;
 pub mod offline;
+pub mod preset_file;
 pub mod protocol;
 pub mod scan;
 pub mod scan_pool;
+pub mod serum_preset;
 pub mod surface;
 pub mod trace;
 pub mod vst2;
+pub mod vstpreset;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -82,6 +85,22 @@ const UNLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Editor closings (and sizes, and latencies) remembered for instances that have not asked yet.
 const MAX_CLOSED_EDITORS: usize = 4096;
+
+/// The highest sample rate a plug-in is started or reconfigured at, in Hz.
+const MAX_SAMPLE_RATE: f64 = 768_000.0;
+
+/// Refuses a sample rate that is no number, not positive or over [`MAX_SAMPLE_RATE`].
+fn check_sample_rate(sample_rate: f64) -> Result<(), PluginError> {
+    if !sample_rate.is_finite() || sample_rate <= 0.0 || sample_rate > MAX_SAMPLE_RATE {
+        return Err(PluginError::Protocol("invalid sample rate".into()));
+    }
+    Ok(())
+}
+
+/// Most times [`Plugin::settle_latency`] asks a host whose plug-in keeps reporting new latencies.
+const SETTLE_ROUNDS: usize = 8;
+/// How long a cancellable wait checks the cancellation before going back to waiting.
+const CANCEL_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Debug)]
 pub enum PluginError {
@@ -209,9 +228,7 @@ impl PluginAudio {
     /// renderer has stopped and before the new one starts. The control half may stay on
     /// its session thread, including while an editor is open.
     pub fn reconfigure(&mut self, sample_rate: f64, timeout: Duration) -> Result<u32, PluginError> {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 || sample_rate > 768_000.0 {
-            return Err(PluginError::Protocol("invalid sample rate".into()));
-        }
+        check_sample_rate(sample_rate)?;
         let shared = self.group.upgrade().ok_or_else(|| PluginError::Protocol("the plug-in was unloaded".into()))?;
         let deadline = Instant::now() + timeout;
         let mut group = lock_until(&shared, deadline).ok_or(PluginError::Timeout("reconfigure"))?;
@@ -488,6 +505,19 @@ fn lock_until<T>(mutex: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, T
     }
 }
 
+/// `mutex`, waiting for it until `cancelled` holds, giving up after that.
+fn lock_while<T>(mutex: &Mutex<T>, mut cancelled: impl FnMut() -> bool) -> Option<MutexGuard<'_, T>> {
+    loop {
+        if cancelled() {
+            return None;
+        }
+        if let Some(guard) = try_lock(mutex) {
+            return (!cancelled()).then_some(guard);
+        }
+        thread::sleep(CANCEL_POLL);
+    }
+}
+
 /// `mutex` if nobody holds it now.
 fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     match mutex.try_lock() {
@@ -589,14 +619,21 @@ impl EditorPlacer {
 
 impl HostProcess {
     /// Starts `launch.host` and says hello.
-    fn start(launch: &Launch) -> Result<Self, PluginError> {
+    fn start(launch: &Launch, background: bool) -> Result<Self, PluginError> {
         let (address, name) = control_name()?;
         let listener = ListenerOptions::new().name(name).nonblocking(ListenerNonblockingMode::Accept).create_sync()?;
-        let mut child = host_command(&launch.host)
-            .args(["--control", &address])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()?;
+        let mut command = host_command(&launch.host);
+        if background {
+            command.env("SUHINA_NO_REALTIME", "1");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // Keep CREATE_NO_WINDOW and lower only this private process.
+                const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+                command.creation_flags(0x0800_0000 | BELOW_NORMAL_PRIORITY_CLASS);
+            }
+        }
+        let mut child = command.args(["--control", &address]).stdin(Stdio::null()).stdout(Stdio::null()).spawn()?;
         let began = Instant::now();
         crate::trace!("host process started");
         let deadline = Instant::now() + launch.timeout;
@@ -687,6 +724,8 @@ struct Group {
     ara_notes: Vec<(u32, String, Vec<protocol::AraNote>)>,
     /// How far each ARA instance's analysis has come, as last said, not yet taken in.
     ara_analysis: Vec<(u32, Option<f32>)>,
+    ara_revision: u64,
+    background: bool,
     /// What is read of the process without the group's lock ([`HostReport`]). Shared with the
     /// register and the group's instances, so the control bar and the trace read it while a
     /// request holds the group ([`host_processes`]).
@@ -709,6 +748,8 @@ impl Group {
             latencies: Vec::new(),
             ara_notes: Vec::new(),
             ara_analysis: Vec::new(),
+            ara_revision: 0,
+            background: false,
             report: Arc::default(),
             next_ping: 0,
             look_sent: None,
@@ -770,7 +811,7 @@ impl Group {
     fn spawn(&mut self, launch: &Launch) -> Result<(), PluginError> {
         self.end();
         self.generation = next_generation();
-        let process = HostProcess::start(launch)?;
+        let process = HostProcess::start(launch, self.background)?;
         self.report.id.store(process.child.id(), Ordering::Relaxed);
         self.process = Some(process);
         let hello = self.request(None, &Message::Hello { version: VERSION }, "hello", launch.timeout, |m| {
@@ -815,6 +856,8 @@ impl Group {
                     self.ara_notes.push((*instance, region.clone(), notes.clone()));
                 }
             }
+            // Several instances can share one document in this process.
+            Message::AraChanged { .. } => self.ara_revision = self.ara_revision.wrapping_add(1),
             Message::AraAnalysis { instance, progress } => {
                 self.ara_analysis.retain(|(i, _)| i != instance);
                 if self.ara_analysis.len() < MAX_CLOSED_EDITORS {
@@ -902,13 +945,34 @@ impl Group {
         timeout: Duration,
         wanted: impl Fn(&Message) -> bool,
     ) -> Result<Message, PluginError> {
+        self.request_while(instance, message, what, timeout, wanted, None)
+    }
+
+    /// [`Self::request`] as `cancelled` says to stop waiting for the answer.
+    fn request_while(
+        &mut self,
+        instance: Option<u32>,
+        message: &Message,
+        what: &'static str,
+        timeout: Duration,
+        wanted: impl Fn(&Message) -> bool,
+        mut cancelled: Option<&mut dyn FnMut() -> bool>,
+    ) -> Result<Message, PluginError> {
+        let watch = cancelled.is_some();
+        if cancelled.as_deref_mut().is_some_and(|c| c()) {
+            return Err(PluginError::Protocol("cancelled".into()));
+        }
         let process = self.process.as_mut().ok_or_else(|| PluginError::Protocol("the host is not running".into()))?;
         process.send(message)?;
         let deadline = Instant::now() + timeout;
         loop {
+            if cancelled.as_deref_mut().is_some_and(|c| c()) {
+                return Err(PluginError::Protocol("cancelled".into()));
+            }
             let left = deadline.saturating_duration_since(Instant::now());
+            let wait = if watch { left.min(CANCEL_POLL) } else { left };
             let received = match &self.process {
-                Some(process) => process.replies.recv_timeout(left),
+                Some(process) => process.replies.recv_timeout(wait),
                 None => Err(RecvTimeoutError::Disconnected),
             };
             match received {
@@ -917,6 +981,7 @@ impl Group {
                 }
                 Ok(message) if wanted(&message) => return Ok(message),
                 Ok(other) => self.note(&other),
+                Err(RecvTimeoutError::Timeout) if watch && Instant::now() < deadline => continue,
                 Err(RecvTimeoutError::Timeout) => return Err(PluginError::Timeout(what)),
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(PluginError::Protocol("the host closed the control connection".into()));
@@ -930,6 +995,21 @@ impl Group {
         self.next_ping += 1;
         let id = self.next_ping;
         self.request(None, &Message::Ping { id }, "ping", timeout, |m| *m == Message::Pong { id }).is_ok()
+    }
+
+    /// [`Self::ping`], giving up while `cancelled` holds.
+    fn ping_while(&mut self, timeout: Duration, cancelled: &mut dyn FnMut() -> bool) -> bool {
+        self.next_ping += 1;
+        let id = self.next_ping;
+        self.request_while(
+            None,
+            &Message::Ping { id },
+            "ping",
+            timeout,
+            |m| *m == Message::Pong { id },
+            Some(cancelled),
+        )
+        .is_ok()
     }
 
     /// Loads `instance` as `launch` says into the group's process, starting one if none runs.
@@ -1031,6 +1111,50 @@ fn next_instance() -> u32 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Reads the live state on a worker without taking the editor's control half.
+pub struct RenderReader {
+    group: std::sync::Weak<Mutex<Group>>,
+    instance: u32,
+    generation: u64,
+    timeout: Duration,
+}
+
+impl RenderReader {
+    pub fn snapshot(&self) -> Option<(SavedState, Vec<ParamInfo>)> {
+        let group = self.group.upgrade()?;
+        let mut group = try_lock(&group)?;
+        if group.generation != self.generation {
+            return None;
+        }
+        let instance = self.instance;
+        let Message::State { data, controller, .. } = group
+            .request(
+                Some(instance),
+                &Message::GetState { instance },
+                "state",
+                self.timeout,
+                |m| matches!(m, Message::State { instance: i, .. } if *i == instance),
+            )
+            .ok()?
+        else {
+            return None;
+        };
+        let Message::Params { params, .. } = group
+            .request(
+                Some(instance),
+                &Message::GetParams { instance },
+                "params",
+                self.timeout,
+                |m| matches!(m, Message::Params { instance: i, .. } if *i == instance),
+            )
+            .ok()?
+        else {
+            return None;
+        };
+        Some((SavedState { data, controller }, params))
+    }
+}
+
 /// The control half: one plug-in instance in a host process.
 pub struct Plugin {
     /// Shared with the retained audio half so a later crash restart uses its current rate.
@@ -1068,7 +1192,18 @@ impl Plugin {
     /// Loads the plug-in into a host process and returns both halves: into the running process
     /// of its group ([`Launch::group`]), or a new one when the group has none running or the
     /// instance has no group.
-    pub fn start(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+    pub fn start(launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        Self::start_with_priority(launch, false)
+    }
+
+    /// Never change a live group's priority or run speculative work on its editor thread.
+    pub fn start_background(mut launch: Launch) -> Result<(Self, PluginAudio), PluginError> {
+        launch.group = None;
+        Self::start_with_priority(launch, true)
+    }
+
+    fn start_with_priority(mut launch: Launch, background: bool) -> Result<(Self, PluginAudio), PluginError> {
+        check_sample_rate(launch.sample_rate)?;
         // A 32-bit plug-in runs in the 32-bit host beside this one, when it is there; its group
         // is then that host's ([`bridge`]).
         launch.host = bridge::host_for_spec(&launch.host, &launch.plugin);
@@ -1076,6 +1211,7 @@ impl Plugin {
         let instance = next_instance();
         let (generation, latency, edits_clips, link, edits, report) = {
             let mut locked = lock(&group);
+            locked.background = background;
             let (generation, latency, edits_clips, link) = locked.load(&launch, instance)?;
             (generation, latency, edits_clips, link, locked.edit_inbox(), Arc::clone(&locked.report))
         };
@@ -1132,6 +1268,37 @@ impl Plugin {
             }
         }
         self.latency
+    }
+
+    /// The latency the plug-in has once the host has served what it asked for, for a render that
+    /// is planned with it once and cannot follow it later. A plug-in given its saved settings may
+    /// say only then that its latency changed. The host tells the engine so between two messages,
+    /// before it answers the next one, so a ping's answer comes after every change asked for by
+    /// then. Asked again while there is news, as a restart for a new latency may bring another, at
+    /// most [`SETTLE_ROUNDS`] times. `None` when it could not be confirmed: the host did not
+    /// answer, went away, or still had news after the last round. [`Plugin::latency`] is then
+    /// the last one known, which may be lower than the plug-in's.
+    pub fn settle_latency(&mut self) -> Option<u32> {
+        self.settle_latency_while(|| false)
+    }
+
+    /// [`Plugin::settle_latency`], giving up while `cancelled` holds, as for a render worker
+    /// that can be stopped. `None` then also leaves the last known latency in [`Plugin::latency`].
+    pub fn settle_latency_while(&mut self, mut cancelled: impl FnMut() -> bool) -> Option<u32> {
+        for _ in 0..SETTLE_ROUNDS {
+            let mut group = lock_while(&self.group, &mut cancelled)?;
+            if cancelled() {
+                return None;
+            }
+            if group.generation != self.generation || !group.ping_while(self.launch.timeout, &mut cancelled) {
+                return None;
+            }
+            match group.take_latency(self.instance) {
+                Some(latency) if latency != self.latency => self.latency = latency,
+                _ => return Some(self.latency),
+            }
+        }
+        None
     }
 
     /// What the user moved in the plug-in's editor since the last call, as (id, value) pairs
@@ -1271,9 +1438,33 @@ impl Plugin {
         reply
     }
 
+    /// Nonblocking document revision, shared by the process's ARA instances.
+    pub fn ara_revision(&self) -> Option<u64> {
+        let mut group = try_lock(&self.group)?;
+        group.drain();
+        (group.generation == self.generation).then_some(group.ara_revision)
+    }
+
+    /// A read-only handle for speculative work. It cannot change restart state.
+    pub fn render_reader(&self) -> RenderReader {
+        RenderReader {
+            group: Arc::downgrade(&self.group),
+            instance: self.instance,
+            generation: self.generation,
+            timeout: self.launch.timeout,
+        }
+    }
+
     /// The state last read from or given to the plug-in, without asking it.
     pub fn last_state(&self) -> Option<&SavedState> {
         self.kept.get()
+    }
+
+    /// Forgets the state kept for a restart, and the parameters set since it: for a Faust
+    /// device whose source changed, where the old state no longer belongs to the program.
+    pub fn forget_state(&mut self) {
+        self.kept = KeptState::default();
+        lock(&self.params_since).clear();
     }
 
     /// Reads the plug-in's state and keeps it for a restart. Right after it was given a state, a
@@ -1307,11 +1498,20 @@ impl Plugin {
     /// Hands `state` to the plug-in (and keeps it for a restart). A plug-in that does not take
     /// it answers with an error and keeps the state it had.
     pub fn load_state(&mut self, state: impl Into<SavedState>) -> Result<(), PluginError> {
-        let state = state.into();
+        self.apply_state(state.into(), true)
+    }
+
+    /// One-shot renders never save or restart the instance. Skip the costly archive
+    /// of its empty document used only to detect delayed restore on a later save.
+    pub fn load_render_state(&mut self, state: SavedState) -> Result<(), PluginError> {
+        self.apply_state(state, false)
+    }
+
+    fn apply_state(&mut self, state: SavedState, remember: bool) -> Result<(), PluginError> {
         let instance = self.instance;
         // What it reports before it is given the state: one that answers the load with exactly
         // that has not applied the state yet ([`KeptState`]). A read that fails leaves it unknown.
-        let before = self.read_state().ok();
+        let before = if remember { self.read_state().ok() } else { None };
         let message = Message::SetState { instance, data: state.data.clone(), controller: state.controller.clone() };
         let reply =
             self.request(&message, "set_state", |m| matches!(m, Message::State { instance: i, .. } if *i == instance))?;
@@ -1320,7 +1520,9 @@ impl Plugin {
             Message::State { data, controller, .. } => SavedState { data, controller },
             _ => state.clone(),
         };
-        self.kept.given(state, reply, before);
+        if remember {
+            self.kept.given(state, reply, before);
+        }
         lock(&self.params_since).clear();
         Ok(())
     }
@@ -1333,9 +1535,7 @@ impl Plugin {
     /// Changes the audio rate without replacing the instance or its editor. The caller
     /// must stop submitting audio first. A failed request requires explicit recovery.
     pub fn reconfigure(&mut self, sample_rate: f64, timeout: Duration) -> Result<u32, PluginError> {
-        if !sample_rate.is_finite() || sample_rate <= 0.0 || sample_rate > 768_000.0 {
-            return Err(PluginError::Protocol("invalid sample rate".into()));
-        }
+        check_sample_rate(sample_rate)?;
         let instance = self.instance;
         let reply = self.request_within(
             timeout,
@@ -1562,6 +1762,20 @@ impl Plugin {
         let process = group.process.as_mut().ok_or_else(|| PluginError::Protocol("the host is not running".into()))?;
         process.send(&Message::AraSelect { instance: self.instance, region: region.map(str::to_string) })?;
         Ok(true)
+    }
+
+    /// Hands the file at `path` to the open editor as a file dropped on its window, for a preset
+    /// only the plug-in reads. Fails when the window does not take it; one that does reads it
+    /// after this returns, so its state changes a moment later.
+    pub fn drop_file(&mut self, path: &std::path::Path) -> Result<(), PluginError> {
+        let instance = self.instance;
+        let path = path.to_str().ok_or_else(|| PluginError::Host("the file's path is not Unicode".into()))?;
+        self.request(
+            &Message::DropFile { instance, path: path.to_string() },
+            "drop_file",
+            |m| matches!(m, Message::FileDropped { instance: i } if *i == instance),
+        )?;
+        Ok(())
     }
 
     /// Closes the plug-in's editor, if it is open.
@@ -2024,6 +2238,7 @@ fn read_lines_into(stream: Stream, edits: Option<EditInbox>) -> Receiver<Message
                                 | Message::ShortcutsToggled { .. }
                                 | Message::AraPlayback(_)
                                 | Message::AraNotes { .. }
+                                | Message::AraChanged { .. }
                                 | Message::AraAnalysis { .. }
                                 | Message::EditorClosed { .. }
                                 | Message::ParamChanged { .. }

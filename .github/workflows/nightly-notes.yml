@@ -33,10 +33,13 @@ jobs:
       deployment: false
     permissions:
       contents: write
-    # One run per nightly at a time, so a nightly is never posted twice.
+    # One run at a time, so a nightly is never posted twice, and in the group of release.yml's
+    # nightly job, which adds a macOS build to the same releases and rewrites its paragraph: neither
+    # writes over what the other just wrote. `queue: max` lets every waiting job keep its place.
     concurrency:
-      group: nightly-notes-${{ inputs.tag }}
+      group: nightly
       cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

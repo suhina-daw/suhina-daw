@@ -153,6 +153,7 @@ fn au_project() -> Project {
         channel: 0,
         muted: false,
         velocity_range: 0,
+        expression: None,
     };
     let device = Device {
         instrument: false,
@@ -163,6 +164,8 @@ fn au_project() -> Project {
         enabled: true,
         state: None,
         params: Vec::new(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         clip_host: false,
         extensions: Extensions::default(),
@@ -227,7 +230,7 @@ fn au_project() -> Project {
                     follow_action: Default::default(),
                     launch: Default::default(),
                     color: None,
-                    ara: false,
+                    ara: None,
                     audio: Default::default(),
                     swing: Default::default(),
                     extensions: Extensions::default(),

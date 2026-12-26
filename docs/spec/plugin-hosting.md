@@ -1,9 +1,9 @@
 ---
-description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats including Audio Units, VST2 projects, scanning, editors, plug-ins in groups, latency, output changes and stopping instruments
-read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3
+description: How Suhina hosts plug-ins in detail - host processes and instances, joint round trips, events in a block, the deadline and real-time priority, state, formats including Audio Units, VST2 projects, scanning, editors, the generated parameter panel and its Configure dialog, plug-ins in groups, latency, output changes and stopping instruments
+read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3, preset file, fxp, SerumPreset, drop a preset
 type: spec
 status: current
-last_verified: 2026-12-09
+last_verified: 2026-12-25
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -12,6 +12,10 @@ covers:
   - crates/engine/src/plugin_params.rs
   - crates/session/src/rack.rs
   - crates/session/src/rack/offline.rs
+  - crates/session/src/devices.rs
+  - crates/ui/src/detail/detail_view/model.rs
+  - crates/ui/src/detail/detail_view/configure.rs
+  - crates/ui/src/app/plugin_configure_dialog.rs
   - apps/suhina-cli/src/cmd/plugin.rs
 ---
 
@@ -92,8 +96,13 @@ The output is the same, sample for sample, as one round trip each.
 ## Events in a block
 
 each block carries up to 1024 events (note on and off, MIDI controller, pitch
-bend, channel pressure, parameter value) as fixed 16-byte records with their frame
-(`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above); the host reads them into a list made beforehand, so neither side allocates.
+bend, channel pressure, identified-note expression, parameter value) as fixed 16-byte records
+with their frame (`crates/ipc/src/events.rs`; the block's followers too, *One round trip* above);
+the host reads them into a list made beforehand, so neither side allocates.
+An `Expression` event carries one dimension of an identified note (pitch in semitones,
+pressure or timbre 0 to 1), and the record's note field is the host note id its note-on was
+given, so a voice can be addressed among several on a key. The Faust host applies it to that
+voice; the VST3, CLAP, AU and VST2 hosts ignore it until their note-expression adapters (#927).
 Two more kinds carry the song: `Transport` (playing, position in samples) and `Tempo`, sent
 with every block to a plug-in that follows the song (one loaded with an ARA document,
 [ADR 0033](../decisions/0033-ara-hosting.md)), which a VST3 host puts in the block's process context.
@@ -114,8 +123,11 @@ storage bound and failed-update behaviour. While the transport is stopped the po
 moved.
 A VST3 host hands notes to `process` as an `IEventList` on event bus 0, and controllers,
 pitch bend and channel pressure (aftertouch, #812) as parameter changes at their frame
-through the plug-in's `IMidiMapping` (asked for the first MIDI channel only: some plug-ins
-crash when asked about the second), and gives the latest value of each to the edit
+through the plug-in's `IMidiMapping` for the event's own channel (the other fifteen channels
+are asked, when the plug-in is started, only of a plug-in that maps pitch bend on the first, so
+a plug-in that takes no MIDI controllers is never asked about another channel; a channel it maps
+nothing for moves nothing, never the first channel's parameter, as one note's bend would
+otherwise bend every note: [MPE › Plug-in boundaries](mpe.md#plug-in-boundaries)), and gives the latest value of each to the edit
 controller as well (`setParamNormalized`, on the main thread between messages), so the
 plug-in's editor shows a wheel moved on the hardware; a CLAP host sends note events to note port 0 and
 controllers, bend and channel pressure as MIDI messages, and gives a plug-in without audio
@@ -387,6 +399,117 @@ state read also names the plug-in before falling back. These warnings travel wit
 export result, even when another tab is active. Attached MCP exports use the same frame
 gather, including exports in batches; only one gather can own a project's reads at a time.
 
+### Preset files
+
+`device.loadPreset` (`track`, `device`, `path`) hands a preset file to a running plug-in as its
+state. Which files a device reads follows its format:
+
+| Device | File | What is handed over |
+|---|---|---|
+| VST3 | `.vstpreset` | the file's component state, and its controller state when it has one |
+| VST3 | a VST2 bank (`.fxb`) | the bank, as a VST3 that stands in for a VST2 plug-in reads it (*Handing over the state*) |
+| VST3 | a VST2 program (`.fxp`) | a program's chunk as a bank of that one program, with the plug-in's id and version kept; a program of values as it is |
+| VST2 | a program (`.fxp`) or a bank (`.fxb`) | the file as it is |
+| CLAP | | refused: CLAP has no preset file Suhina reads yet |
+| VST3 | `.SerumPreset` for the Serum 2 instrument | component and controller state (*Serum 2 presets*, below) |
+| other matches | a plug-in-specific file | the file itself, to the editor's window on Windows |
+
+- **A `.vstpreset` file** is the VST3 SDK's preset file (`vstpresetfile.h`, MIT), little-endian:
+  `VST3`, the format version, the plug-in's class id as 32 ASCII hex digits, the offset of the
+  chunk list; the chunks' bytes; then the list: `List`, the number of entries (at most 64 are
+  read) and for each its four-byte id, its offset and its size. `Comp` is the component's state,
+  `Cont` the controller's; `Prog` and `Info` are not read. A file whose class id is not the
+  device's is refused before the plug-in hears of it: a preset saved from another plug-in.
+- **What kind a file is** is read from its first bytes, never from its name.
+- **The plug-in decides.** One that does not take the state keeps the one it had, and the
+  command fails with what the host said (a VST3 plug-in given a VST2 program chunk, for one).
+- **Limits:** a file of at most 64 MiB; the device must be running (one that is loading, crashed
+  or missing is refused with that reason); a frozen track's devices are not changed.
+- **As a new device.** `device.add` and `track.add` take such a file as their `preset`: they
+  add the installed plug-in the file is for with the file's state as the state it starts on, in
+  one undo step; an instrument replaces the track's instrument, as `device.addPlugin` does.
+  Dragging the file from the browser or the system's file manager to a track does this, and the
+  desktop app then opens the plug-in's editor once it runs, whatever *Open editor when added* says
+  (except for the instrument described under *Serum 2 presets*). A preset
+  of a plug-in that is not installed is refused with its format and id.
+- **Which plug-in opens it.** A `.vstpreset` opens in the VST3 with its class id. A VST2 program
+  or bank opens in a VST3 that stands in for that VST2 plug-in (it names the id in
+  `IPluginCompatibility`, or its class id is derived from it) and, where there is none, in the
+  VST2 itself; a program of plain parameter values goes to the VST2 first, since its numbers
+  follow that plug-in's own parameter list. When more than one installed plug-in opens a type,
+  the person chooses ([plug-in manager](plugin-manager.md) › Which plug-in opens a preset).
+- **Loading is not an undo step.** The plug-in's state changes as it does when the person turns a knob in
+  its editor: the project becomes unsaved, and the state is saved with the project.
+- **Finding the files** is the browser's job: `.fxp`, `.fxb` and `.vstpreset` files in a folder
+  the person added are listed under Presets ([browser](browser.md)), and `library.info` reads
+  from a file's first 48 bytes which plug-in it was saved from, as the id `plugin.list` gives.
+  Over MCP `path` must be inside the server's read roots ([`mcp.md`](../mcp.md)).
+- **Not built:** dropping a file onto a plug-in's device to load it there, choosing one
+  program of a bank, listing a plug-in's own preset browser (no format lets a host read it),
+  CLAP's preset-load extension, saving a preset file.
+
+#### Serum 2 presets
+
+For the Serum 2 VST3 instrument class in `suhina_plugins::preset_file::OWN`, convert
+`.SerumPreset` to a pair of VST3 states before adding a device or changing a running one.
+The browser, desktop and MCP use the same commands. Loading needs no editor, file drop or
+pointer movement. The normal desktop preference for opening an added instrument still applies.
+An invalid file fails before changing the project. A refusal from a running instrument is
+reported by `device.loadPreset`. A new device reports a refusal through `device.plugin`.
+
+- The container starts with `XferJson` and a zero byte, then a little-endian 64-bit length
+  and that many bytes of JSON metadata. Next come two little-endian 32-bit words (decoded
+  length and encoding 2) and one Zstandard frame containing a definite-length CBOR map.
+  Check the file type, lengths, encoding and optional MD5 checksum of the compressed data.
+  Limit the header to 1 MiB, decoded data and decoder window to 64 MiB each, nesting to
+  32 levels and a map to 4096 entries.
+- Keep the preset's versions for the plug-in's own migration. In the processor map set
+  `component` to `processor`, omit browser and panel fields, start the arpeggiator on clip
+  zero if unspecified and replace a module's default parameter marker with an empty map.
+  Preserve encoded sound values, including their floating-point widths and binary data.
+- Give the controller its own `component`, product and version fields, preset name, author,
+  description and macro and clip names. Leave out local paths, FX proxy assignments and
+  MIDI controller mappings. Recompute lengths and checksums for both states.
+- Sources: [container and state descriptions in serum2-preset-loader, README.md](https://github.com/wiillownet/serum2-preset-loader/blob/1603b40f12638322192238c5d680664d3095c2ca/README.md),
+  [CBOR, RFC 8949](https://www.rfc-editor.org/rfc/rfc8949), and observation with Serum
+  2.1.4 VST3 on Windows through the Suhina plug-in host. Passing the file unchanged or
+  changing just its JSON header was refused. With separate processor and controller maps
+  the instrument changed parameters and reported the selected name. Switching back to the
+  first of three sounds reproduced its parameter values. Tests use synthetic data.
+
+#### Presets only the plug-in reads
+
+For other matches, including a different plug-in class chosen to open the extension,
+Suhina hands the file to the plug-in as if dragged onto its window.
+
+- **One step for the person.** `device.add` or `track.add` with the file as `preset`, which is
+  what a drop on a track runs, adds the plug-in; as soon as it runs its editor opens and the file
+  is handed over. `device.loadPreset` does the same for a running device, opening its editor when
+  it is closed. The file waits in the rack by device (`Rack::hand_file`) and is forgotten when the
+  device is removed, or the plug-in or its editor does not start.
+- **How it is handed over** (`drop_file`, [protocol](plugin-protocol.md) version 24;
+  `crates/plugin-host/src/window/file_drop.rs`). In the plug-in's own process the host finds the
+  OLE drop target the view registered for its window, or for a window inside it, and calls it as
+  a drag from the file manager does: `DragEnter` and `DragOver` with the shell's data object for
+  the file, at the window's middle and then near its top, and `Drop` when the view answers that it
+  takes it. No other window is involved. A refused file ends with `DragLeave`.
+- **The pointer.** Those calls say where the file is, yet some views ask Windows where the pointer
+  is instead and refuse the file while it is outside their window (seen with Serum 2: taken every
+  time with the window under the pointer, refused every time with it elsewhere, 2026-12-23; the
+  open-source VSTGUI library's `CDropTarget` works this way). When every view has refused the file,
+  the host asks again with the pointer put on the window, and repeats that for the drop. The pointer
+  is there only for as long as each call takes and then goes back, by as much as the person moved it
+  meanwhile. A view that goes by the place it is given never has the pointer moved.
+- **Windows only.** Windows has no documented call that returns a window's drop target; the host
+  reads the window property OLE keeps it in (`OleDropTargetInterface`). Should that change, the
+  plug-in is reported as taking no files and nothing else is affected. Elsewhere the commands say
+  that the file is loaded in the plug-in's own window.
+- **What is reported.** A window that takes no files, or not this one, is told in the status line;
+  the plug-in stays on the track as it was. After a drop the plug-in reads the file on its own, and
+  its new state is saved with the project like a change made in its editor. Suhina cannot see
+  whether the plug-in could read the file.
+- **`library.info`** gives such a file `format: "own"` with the plug-in's class id and name.
+
 ## Formats
 
 CLAP first, then VST3, on the same boundary. CLAP goes through `clack-host`:
@@ -416,7 +539,9 @@ state; the host makes the messages and attribute lists they send each other,
 some plug-ins crash as soon as they are connected and others when given a state), `setProcessing` and `process` on the audio thread, the link on the main buses (by the rule above) and
 silent buffers for any other bus. A plug-in is named `vst3:<bundle or file>[#<class id>]`;
 in a bundle, the executable is looked up per system: `Contents/<arch>-win/<name>` on Windows,
-`Contents/x86_64-linux/<stem>.so` on Linux, and on macOS in `Contents/MacOS` (the file named
+`Contents/<arch>-linux/<stem>.so` on Linux (`aarch64-linux` on 64-bit Arm, `x86_64-linux`
+otherwise; `arch::LINUX_BUNDLE_FOLDER`; a bundle with code only in the other processor's
+folder is read there, never loaded, and settled as built for that processor), and on macOS in `Contents/MacOS` (the file named
 after the bundle without the extension, or else the first non-hidden file in the folder, as
 the bundle format lets the executable be named anything). The module's entry is called the
 same way per system, and it is optional: `InitDll`/`ExitDll` on Windows,
@@ -435,7 +560,7 @@ answering a class query before the entry has run crashes them (a null dereferenc
 module), which a scan would then report as a crash while loading.
 
 the state handed to the engine is the component's. `test:vst3`, a gain with a separate
-controller built into the host, plays the part of `test:clap`; `test:vst3-gate` is the same plug-in whose state reads alone honour the tests' state-read gate (`SUHINA_TEST_PLUGIN_STATE_GATE`), so a test that holds reads runs it in a host process of its own and no other test's reads are held. **Class ids** are written as
+controller built into the host, plays the part of `test:clap`; `test:vst3-gate` is the same plug-in whose state reads alone honour the tests' state-read gate (`SUHINA_TEST_PLUGIN_STATE_GATE`), so a test that holds reads runs it in a host process of its own and no other test's reads are held; `test:vst3-late` has no parameters the first time it is asked for them, like a plug-in that lists them late. **Class ids** are written as
 the SDK writes them (`moduleinfo.json`, the model): on Windows the first three fields of the
 COM GUID layout are turned back into numbers, so the text matches across scanning, the
 module's own description and imported projects.
@@ -483,6 +608,20 @@ An AUv3 state load reads the parameter tree again, since a unit may change the p
 its state, and stops its audio thread while the watch the block uses is replaced. Transport,
 tempo, beat, bar and loop are served through `kAudioUnitProperty_HostCallbacks` for AUv2 and
 the musical context and transport blocks for AUv3, and a latency change restarts it for PDC.
+
+Faust devices are a development tier of their own (ADR 0043, proposed): the host loads a `.dsp`
+named `faust:<path>` with the pinned `faust` crate, compiles it with the Cranelift JIT (the
+interpreter when the JIT refuses the program) when the instance loads (on the main thread, never
+in the engine), and runs its `Dsp` on the audio thread through the same main-channel rule as a
+plug-in. The program's UI tree becomes the instance's
+parameters: a slider or number entry keeps its range, a button is a one-step parameter, a
+bargraph is read-only. A parameter's id is a hash of its Faust path; the control thread writes
+values into atomics, and the audio thread applies them at the start of a block. The state is a
+versioned envelope of the source hash and the parameter values, so a state from another source is
+refused. A program that fails to compile is a load error; a non-finite output sample is replaced
+with zero. A program that declares `role "instrument"` runs one voice per note ([Faust
+devices](faust-devices.md)); the first version has no editor. faust-rs is pinned to the revision
+in `Cargo.toml`, and only `crates/plugin-host` depends on it.
 
 ## VST2 projects
 
@@ -565,7 +704,9 @@ factory and VST3's `moduleinfo.json` are read without instantiating plug-ins whe
 It looks in the system's standard folders (and, for CLAP, the folders in `CLAP_PATH`) plus
 folders the user adds, so no setting is needed to find installed plug-ins. Audio Units are the
 exception: macOS's registry is their source, and the standard Component folders are listed only
-to switch that registry scan on and off (ADR 0041). Implemented in
+to switch that registry scan on and off (ADR 0041). Inside the Flatpak the system's folders
+(`/usr/lib/clap`, `/usr/lib/vst3` and the others) are the runtime's, so the computer's own are
+read under `/run/host`, which the Flatpak opens read only (ADR 0042 › 5). Implemented in
 `suhina_plugins::scan` and `scan_pool` for CLAP and VST3:
 - A VST3 bundle with a `moduleinfo.json` (JSON5) is read from it without loading anything.
 Both ways note whether a plug-in supports ARA (an `ARA Main Factory Class` paired with it,
@@ -600,9 +741,12 @@ The exception is a 32-bit Windows plug-in when the 32-bit host is installed: it 
 by that host's workers and listed like any other ([32-bit plug-ins on Windows](#32-bit-plug-ins-on-windows)),
 and a file settled as `incompatible` before the 32-bit host was there is read again (and one
 read through it, once it is gone).
-The catalog (format 3) keeps when each file was last read; a catalog in format 2 is read
-as it is. A failure's reason is kept to its first line (a loader can list every path it
-tried).
+The catalog (format 6) keeps when each file was last read; a catalog in format 2 is read
+as it is. A catalog from before format 6 reads its `incompatible` VST3 entries again, so a
+Linux bundle cached as built for another processor is settled with the current processor's
+folder; format 5 clears the ambiguous VST3 ARA marks of format 4 and reads those files again;
+one from before format 4 reads its VST3 plug-in files again for ARA support. A failure's
+reason is kept to its first line (a loader can list every path it tried).
 - Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
   Suhina hosts, and any folder, standard or added, can be switched off without removing it; its
   plug-ins leave the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files
@@ -615,6 +759,8 @@ scan asks the registry, and when every one is off the next scan drops its Audio 
 stays in the catalog and in `plugin.list`, but sessions get the catalog without it: it is
 not offered in the browser, not found by name, and a project that uses it finds it
 missing, so it never loads.
+- **ARA clip editing** in the plug-in manager controls clip hosting separately for each class.
+  An ARA-disabled plug-in remains available as an insert and a scan cannot undo that choice.
 - Plug-ins can be marked as owned (`plugin.setOwned`, the plug-in manager): a mark only, listed
 by `plugin.list` (`owned`), that changes nothing a session offers or loads; the manager's
 **Turn off the rest** of a vendor switches off its plug-ins not marked
@@ -787,6 +933,42 @@ color (Windows 11). The window is as much taller as the title bar, 32 pixels at 
 with the monitor; the view under it is the editor's size, and a size the plug-in asks for or the
 user drags is the view's. An embedded editor has no title bar: its device panel is around it.
 
+## Choosing the parameters a panel shows
+
+A running plug-in's generated panel lists every parameter its plug-in shows and lets be changed,
+which is a lot for a synth or an effect with a hundred or more. In the panel's header, left of
+**Sidechain**, it has **Configure**, which opens the plug-in's parameter manager. It is laid out
+like the plug-in manager: a library sidebar (all, shown, hidden, and the parameter groups with
+their counts), a searchable table of every parameter the plug-in lists in its order (a check box,
+name, group, value, control and shown/hidden state), and a panel for the parameter picked last
+with its id, range, default and value. A check box leaves that parameter out of the panel, or
+shows it again; the choice is `device.setPluginParamShown` (`shown` false leaves it out), one
+undo step, and **Show all** sends `device.showAllPluginParams`. The check box in the table's
+heading does the same for every row the search and sidebar leave — showing each one, or hiding
+each one, as one undo step through `device.setPluginParamsShown`. The Control column draws a
+continuous parameter as a **Slider** (the default) or the generated panel's native **Knob**; the
+word switches it, as `device.setPluginParamControl` does, one undo step. The dialog's title row
+drags it about the window, and it closes with **Done**, Escape or its Close button; it stays open
+while a choice is made. The Configure button
+shows only while the plug-in has listed parameters; while the project is stopped its panel has
+none to offer.
+
+Hiding a parameter changes only its panel. Its value stays in the project (`Device::params`), its
+automation lane still plays, and the plug-in's sound is untouched; the generated panel and the
+parameter manager know which ids to leave out from the device's `hidden_params`, and which to
+draw as knobs from its `knob_params`, both saved and read with the project
+([file format](suhina-format.md) › `device`, version 29). An earlier project hides none and draws
+every continuous parameter as a slider, so its panel shows every parameter its plug-in lists. A
+parameter the plug-in itself marks hidden or read-only never appears, whether it is in
+`hidden_params` or not.
+
+`hidden_params` and `knob_params` each hold at most 65,536 ids — as many parameters as a plug-in
+may list (`MAX_PARAMS` in the plug-in protocol) — so the heading check box hides or shows every
+matching row in one undo step and every listed parameter can be drawn as a knob. An id the
+plug-in no longer lists stays in its list, unused, and counts toward the cap: the parameter
+manager notes the limit in its status line when `hidden_params` is full, and a command that
+would add another id is refused with the window's error status.
+
 ## Plug-ins inside device groups
 
 A plug-in inside a group still runs out of
@@ -813,7 +995,14 @@ leaves the sound as it was (an effect) or silent (an instrument) and counts the 
 next block goes on. A block that is not sent at all (the host still busy with the one
 before) keeps its releases (note-offs, the sustain pedal, all notes off) for the next block
 that is, so no note is left hanging; stopping releases each held key on its own before the
-all-notes-off, which many plug-ins ignore. Offline (`Renderer::set_offline`, every
+all-notes-off, which many plug-ins ignore. A plug-in switched off, or kept in a switched-off
+group, hears no notes meanwhile; its slot remembers the keys it was handed a note-on for and
+no note-off since, the sustain pedals left down, per MIDI channel, and each identified note it
+was handed a note-on for and no off or choke since. Its first blocks back start by releasing
+what it held, a batch of up to 512 events at a time: the pedal up, a note-off for each held
+key on its own channel, an identified note-off for each held occurrence, and no
+all-notes-off, which many plug-ins ignore or apply to the whole block, silencing the notes
+that start in it. Offline (`Renderer::set_offline`, every
 `render_*` function, the CLI's and MCP's WAV renders) each block waits up to 10 s for a
 host still busy with the block before, and up to 10 s for its own answer, through the same
 round trips as playback, so no block of a render is lost to a slow plug-in.

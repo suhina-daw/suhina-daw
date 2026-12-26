@@ -171,6 +171,8 @@ fn later_hides_only_the_offer_it_was_pressed_on() {
     assert!(updates.bar_shows_for(&Phase::InstallFailed { build: build(), reason: "no space".into() }));
     assert!(updates.bar_shows_for(&Phase::Installed(build())));
     assert!(!updates.bar_shows_for(&Phase::Checked { newer: None, builds: vec![build()] }));
+    // A nightly without a build for this system has nothing to offer.
+    assert!(!updates.bar_shows_for(&Phase::NoPackage { version: build().version }));
     assert!(!updates.bar_shows_for(&Phase::Idle));
 }
 
