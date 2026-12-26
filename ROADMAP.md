@@ -594,7 +594,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   instrument and effect drops, edit their trigger note and velocity range in the pad menu, clear
   in one step, send post-fader to up to four shared effect returns (`pad.addReturn`, `pad.setSend`)
   that hold built-in, `.sd`, Faust and plug-in effects,
-  and are mixed in a collapsible pad mixer with names, levels, pan, mute, solo and sends. A pad
+  and are mixed in a pad mixer that opens beside the pads, with names, levels, pan, mute, solo and
+  sends; the panel keeps every device's height, and each pad has a play button that sounds it
+  without picking it. A pad
   can audition a replacement sample before accepting it as one undo step, and empty pads are
   skipped by the audio engine. A kit saves as a preset from its panel and comes back from the
   browser under **Instruments › Drum Kit**, samples, returns, sends and outgoing notes all; the
