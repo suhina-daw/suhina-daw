@@ -831,7 +831,7 @@ pub fn show(ui: &mut Ui, area: Rect, plugins: &mut PluginsView) -> ManagerOut {
     top_bar(ui, &painter, parts.top, plugins, &counts, &mut out);
     if let Some(sidebar) = parts.sidebar {
         let shown = Counts::shown(&all, plugins, &plugins.manager);
-        library(ui, &painter, sidebar.shrink(PAD * 1.5), plugins, &shown);
+        library(ui, &painter, sidebar.shrink(PAD * 1.5), plugins, &shown, counts.attention() > 0);
     }
     let lines = lines_of(all_lines(plugins), plugins, &plugins.manager);
     if plugins.manager.locations {
@@ -891,8 +891,16 @@ fn top_bar(ui: &Ui, painter: &egui::Painter, rect: Rect, plugins: &PluginsView, 
 }
 
 /// The library sidebar: the shelves with their counts, the type, format and vendor filters, then
-/// Scan locations and Reset filters at the bottom.
-fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut PluginsView, counts: &Counts) {
+/// Scan locations and Reset filters at the bottom. `attention` is whether any file needs
+/// attention, whatever the filters keep.
+fn library(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    plugins: &mut PluginsView,
+    counts: &Counts,
+    attention: bool,
+) {
     // The vendor list is made from every plug-in found, whatever the filters keep.
     let names = vendors(plugins);
     let folders = plugins.folders.iter().filter(|f| f.enabled).count();
@@ -920,8 +928,9 @@ fn library(ui: &mut Ui, painter: &egui::Painter, rect: Rect, plugins: &mut Plugi
             state.locations = false;
         }
     }
-    // The two kinds of file that need attention, under it.
-    if counts.attention() > 0 {
+    // The two kinds of file that need attention, under it: also when the filters hide them all, so
+    // the lines below stay where they are (#1496).
+    if attention {
         for (shelf, text, count) in
             [(Shelf::Failed, "Failed", counts.failed), (Shelf::Incompatible, "Other processor", counts.incompatible)]
         {

@@ -401,6 +401,35 @@ fn the_shelves_count_what_the_other_filters_leave() {
     assert_eq!(Counts::shown(&all, &plugins, &searched).incompatible, 1);
 }
 
+/// The sidebar keeps its layout while filters hide every file that needs attention, so the next
+/// click lands where it was aimed (#1496); without such a file the two lines are left out.
+#[test]
+fn the_sidebar_keeps_its_place_when_filters_hide_the_files_that_need_attention() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let open = |plugins: PluginsView| {
+        let mut harness =
+            Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1600.0, 800.0)).build_ui_state(
+                |ui, plugins: &mut PluginsView| {
+                    crate::kit::theme::install(ui.ctx());
+                    let area = ui.max_rect();
+                    show(ui, area, plugins);
+                },
+                plugins,
+            );
+        harness.run();
+        harness
+    };
+    let mut harness = open(view());
+    let before = harness.get_by_label("Show All types").rect();
+    harness.get_by_label("Show Instruments").click();
+    harness.run();
+    assert_eq!(harness.get_by_label("Show All types").rect(), before, "nothing below moves");
+    assert!(harness.query_by_label("Show Failed (0)").is_some());
+    assert!(harness.query_by_label("Show Other processor (0)").is_some());
+    let clean = open(PluginsView { failed: Vec::new(), incompatible: Vec::new(), ..view() });
+    assert!(clean.query_by_label("Show Failed (0)").is_none(), "no such file: no line");
+}
+
 /// A row's menu chooses how the plug-ins' instances share host processes (`plugin.setHosting`):
 /// the choice every picked one has is ticked; an ARA plug-in cannot have a process of its own.
 #[test]
