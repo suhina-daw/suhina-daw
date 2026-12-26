@@ -699,6 +699,10 @@ fn swap_frame(blocks: usize) -> usize {
     blocks * 480 + (0.08 * f64::from(SR)) as usize
 }
 
+/// Frames a volume or pan that an edit changes while playing takes to be where it goes: 40 ms, over
+/// six times the time constant of a fader's smoothing.
+const LEVEL_GLIDE: usize = 1_920;
+
 #[test]
 fn an_edit_is_heard_from_the_frame_it_takes_over() {
     // Read directly (re-pitch), and stretched.
@@ -719,7 +723,9 @@ fn an_edit_is_heard_from_the_frame_it_takes_over() {
         out.extend(blocks(&mut renderer, 100, 480, |_| {}));
         // Read directly, there are no stretch voices to prepare: the edit takes the next block.
         let at = if mode == StretchMode::Repitch { 50 * 480 } else { swap_frame(50) };
-        let ratio = rms(&out, at, at + 9_600) / rms(&out, at - 9_600, at);
+        // It moves there as a fader does, from that frame on.
+        let there = at + LEVEL_GLIDE;
+        let ratio = rms(&out, there, there + 9_600) / rms(&out, at - 9_600, at);
         assert!((ratio - 0.5).abs() < 0.01, "{mode:?}: level changed by {ratio}");
         let mut original = Renderer::build(
             &project,
@@ -740,9 +746,9 @@ fn an_edit_is_heard_from_the_frame_it_takes_over() {
             )
             .unwrap();
             let reference = blocks(&mut reference, 150, 480, |_| {});
-            // Sample for sample once the step the edit made has been eased away.
-            let eased = (at + crate::DECLICK_FRAMES) * 2;
-            assert_eq!(max_diff(&out[eased..], &reference[eased..]), 0.0);
+            // Sample for sample once the level has settled where the edit put it.
+            let settled = (at + 3 * LEVEL_GLIDE) * 2;
+            assert_eq!(max_diff(&out[settled..], &reference[settled..]), 0.0);
         }
     }
 }
@@ -1259,7 +1265,7 @@ fn edits_sent_together_all_take_the_next_block() {
     controller.update(&quarter).unwrap();
     // One long block: both graphs are taken at its first frame, the second one winning.
     let next = blocks(&mut renderer, 1, 24_000, |_| {});
-    let ratio = rms(&next, 0, 24_000) / rms(&first, 4_800, 9_600);
+    let ratio = rms(&next, LEVEL_GLIDE, 24_000) / rms(&first, 4_800, 9_600);
     assert!((ratio - 0.25).abs() < 0.01, "{ratio}");
 }
 
@@ -1367,7 +1373,8 @@ fn a_mix_edit_reaches_a_sounding_note_at_the_next_block() {
             (s.iter().map(|x| x * x).sum::<f64>() / s.len() as f64).sqrt()
         };
         for (right, want) in [(0, expected.0), (1, expected.1)] {
-            let ratio = side(&after, right) / side(&before[4_800 * 2..], right);
+            // Once it has glided there from the next block on.
+            let ratio = side(&after[LEVEL_GLIDE * 2..], right) / side(&before[4_800 * 2..], right);
             assert!((ratio - want).abs() < 0.01, "{edit:?} side {right}: {ratio}");
         }
     }

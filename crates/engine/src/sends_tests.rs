@@ -518,3 +518,57 @@ fn a_send_added_or_taken_away_while_it_is_heard_does_not_click() {
         }
     }
 }
+
+/// A volume, a pan, a send's level, a bus's or Main's volume that an edit changes with a new graph, as
+/// an undo does, glides from where it stands and ends where a render of the edited project is.
+#[test]
+fn levels_changed_by_an_undo_glide_like_a_fader() {
+    let before = sending(0.8, false, vec![]);
+    type Edit = fn(&mut Project);
+    let edits: [(&str, Edit); 6] = [
+        ("volume", |p| p.channels[0].volume = 0.4),
+        ("pan", |p| p.channels[0].pan = -0.7),
+        ("send", |p| p.channels[0].sends[0].level = 0.3),
+        ("fx volume", |p| p.channels[1].volume = 0.3),
+        ("bus volume", |p| p.channels[2].volume = 0.4),
+        ("main volume", |p| p.channels[3].volume = 0.4),
+    ];
+    for (name, edit) in edits {
+        let mut from = before.clone();
+        from.channels.push(channel(9, ChannelRole::Master, vec![]));
+        if name == "bus volume" {
+            from.channels[2].role = ChannelRole::Submix;
+            from.channels[0].output = Some(ChannelId(3));
+        }
+        let mut to = from.clone();
+        edit(&mut to);
+        let render = |first: &Project, then: Option<&Project>, at: usize| {
+            let inputs = crate::RenderInputs::from_audio(&crate::AudioPool::new(), suhina_device_registry::factory());
+            let mut renderer = Renderer::build(first, inputs, SR, crate::RenderOptions::PLAYING).unwrap();
+            let mut controller = renderer.controller();
+            let mut out = blocks(&mut renderer, at, 97);
+            if let Some(then) = then {
+                controller.update(then).unwrap();
+            }
+            out.extend(blocks(&mut renderer, 150, 97));
+            out.split_off(20 * 97 * 2)
+        };
+        let bend = |out: &[f32]| {
+            let bent = |side: usize| {
+                let one: Vec<f32> = out.iter().skip(side).step_by(2).copied().collect();
+                one.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f32::max)
+            };
+            bent(0).max(bent(1))
+        };
+        for (first, then) in [(&from, &to), (&to, &from)] {
+            let steady = bend(&render(first, None, 60)).max(bend(&render(then, None, 60)));
+            for at in 50..58 {
+                let out = render(first, Some(then), at);
+                assert!(bend(&out) < 2.0 * steady, "{name}: {} against {steady}", bend(&out));
+                let (end, edited) = (&out[out.len() - 9_600..], render(then, None, at));
+                let apart = max_diff(end, &edited[edited.len() - 9_600..]);
+                assert!(apart < 1e-3, "{name} ends {apart} from the edited project");
+            }
+        }
+    }
+}
