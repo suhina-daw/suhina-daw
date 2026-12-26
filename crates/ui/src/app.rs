@@ -945,6 +945,9 @@ pub struct App {
     browser_part: f32,
     /// The hosts' reader threads wake this window ([`suhina_plugins::set_waker`]).
     waker_set: bool,
+    /// The arrow keys on a track's volume or pan: when the last one came and which run of presses it
+    /// was in, each run one undo step.
+    mixer_key_run: (f64, u32),
     /// The selection a fader or a send is moving, as it was when the drag began.
     selection_drag: Option<actions::SelectionDrag>,
     /// The gesture the window's last drag frame named (#1146): the window ends it once no mouse
@@ -1170,6 +1173,7 @@ impl App {
             editor_keys_sent: None,
             browser_part: 1.0,
             waker_set: false,
+            mixer_key_run: (f64::NEG_INFINITY, 0),
             selection_drag: None,
             open_gesture: None,
             switch_hover: None,

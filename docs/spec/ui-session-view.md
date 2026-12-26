@@ -191,8 +191,8 @@ Settings › Launcher and mixer › **Select on launch** (On by default, saved a
 `select_on_launch`). Enter is the action `selection.launch`; the arrows are `selection.up`,
 `selection.down`, `selection.left` and `selection.right` (all rebindable,
 [shortcuts](../shortcuts.md)); left and right move to the next track with clip slots (groups and
-return tracks are skipped) and keep the scene, up and down stay in the track. They act in the
-Launcher view only, and only while a clip slot is selected.
+return tracks are skipped) and keep the scene, up and down stay in the track. With no slot
+selected and a track picked they are [its volume and pan](arrangement-editing.md#the-arrow-keys-on-a-track).
 
 **Several slots** (#1317). Ctrl-click (Cmd) adds a slot to the selection or takes it out,
 Shift-click selects the rectangle from the slot clicked before it to the clicked one, across the
@@ -458,7 +458,8 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   selection as it is.
 - **Always shown**, at every height: the track on button (showing the track number, or the
   return's letter, lit while the track is on; a muted track's has a red edge and a crossed-out
-  speaker, unless a solo makes the track heard), solo, cue, arm (on tracks that play notes or audio), and a volume control. At
+  speaker, unless a solo makes the track heard; an Arrangement header, gray while muted, has the
+  speaker without the red), solo, cue, arm (on tracks that play notes or audio), and a volume control. At
   the least height the volume is a compact value across the strip, dragged up or down.
 - **As it grows**, it adds in this order: a vertical **volume fader** with the track's level meter
   beside it and its dB value over it (the fader replaces the compact value); the full-width **pan** field
@@ -495,7 +496,9 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   picked takes them all along, in their order, `device.moveMany`), and that track
   is selected with its chain shown, so the editor opened next is the moved or copied device's.
   The **Inserts** heading dragged onto another track, or its strip, takes every device of the list
-  there the same way: moved, or with Ctrl copied, in one undo step.
+  there the same way: moved, or with Ctrl copied, in one undo step. Onto a track that plays no notes
+  (an audio track, a bus, a group, an FX track or Main) only the effects go; the instrument and the
+  MIDI effects stay, and the label beside the pointer counts the effects.
   Main's list behaves the same: its wheel, clicks, double-clicks and drags act on the main
   channel's devices (`track: "main"`), and Delete removes the picked ones (#683, #690).
 - **A double-click on the strip** itself (its background or its name, not a fader, knob,

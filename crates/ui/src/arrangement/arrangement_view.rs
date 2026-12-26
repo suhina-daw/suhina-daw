@@ -1391,14 +1391,6 @@ fn show_lanes(
         grid: arrangement_grid(state.grid, state.beat_width, bar_beats),
     };
     let lanes_painter = painter.with_clip_rect(lanes_area);
-    let mut track_number = 0;
-    // The track the editor pulled to the top edits keeps the number it has in the whole view.
-    let focus_number = focus.and_then(|f| {
-        drawn_lanes(&timeline.lanes, &state.folds)
-            .iter()
-            .position(|d| timeline.lanes.get(d.lane).is_some_and(|l| l.track == f))
-            .map(|i| i + 1)
-    });
     // A drop drawn last frame on its new track has been moved by now.
     state.landing = None;
     // A press anywhere but on a take lane's header lets go of the lanes picked there.
@@ -1417,7 +1409,6 @@ fn show_lanes(
         // A folded group's row draws the clips of the track it stands in for, and that track's
         // color with them, while its header stays the group's.
         let Some(clips_lane) = timeline.lanes.get(shown.clips) else { continue };
-        track_number = focus_number.unwrap_or(track_number + 1);
         let Some(row) = row_of(lane.track) else { continue };
         let lane_rect = Rect::from_x_y_ranges(area.x_range(), row.time.y_range());
         let below = state.below(lane.track, timeline);
@@ -1701,7 +1692,7 @@ fn show_lanes(
             header,
             lanes_area,
             lane,
-            track_number,
+            lane.number,
             &nest,
             &order,
             timeline,

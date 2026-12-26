@@ -151,10 +151,14 @@ These keys work in the Launcher view when a clip slot is selected.
 | Key | Action | Where | What it does |
 |---|---|---|---|
 | Enter | `selection.launch` | Launcher slot | Launches the clip in the selected slot: it starts playing at the next launch point. |
-| Up | `selection.up` | Launcher slot | Selects the slot above. |
-| Down | `selection.down` | Launcher slot | Selects the slot below. |
-| Left | `selection.left` | Launcher slot | Selects the slot in the track to the left. |
-| Right | `selection.right` | Launcher slot | Selects the slot in the track to the right. |
+| Up | `selection.up` | Selected track, or Launcher slot | Turns the track up 1 dB, or selects the slot above. |
+| Down | `selection.down` | Selected track, or Launcher slot | Turns the track down 1 dB, or selects the slot below. |
+| Left | `selection.left` | Selected track, or Launcher slot | Pans the track left, or selects the slot in the track to the left. |
+| Right | `selection.right` | Selected track, or Launcher slot | Pans the track right, or selects the slot in the track to the right. |
+| Shift+Up | `selection.upFine` | Selected track | Turns the track up 0.1 dB. |
+| Shift+Down | `selection.downFine` | Selected track | Turns the track down 0.1 dB. |
+| Ctrl+Up | `selection.previousTrack` | Tracks | Selects the track before the selected one. |
+| Ctrl+Down | `selection.nextTrack` | Tracks | Selects the track after the selected one. |
 
 ## Piano roll
 

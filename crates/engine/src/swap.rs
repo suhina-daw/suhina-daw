@@ -467,6 +467,8 @@ impl Renderer {
                 }
             }
         }
+        // A send added or taken away while it is heard comes in and goes without a click.
+        crate::sends::join(&mut self.graph.chains, &old.chains);
         // A MIDI output that changed lets go of what it held where it went (midi-output.md).
         self.midi_routes_changed(&old);
         // Running plug-ins carry over to their slots in the new graph wherever the chain around

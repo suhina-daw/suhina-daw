@@ -185,3 +185,62 @@ fn a_send_is_added_from_the_list_under_a_track() {
     let add = harness.get_by_label("Add a send to Bass").rect();
     assert!((add.top() - list.bottom()).abs() < 6.0, "the row under it: {list:?} {add:?}");
 }
+
+/// A track has the same number on its on switch in its row's header as on its strip, with an FX
+/// track before it and after a folded group.
+#[test]
+fn a_track_has_one_number_in_every_view() {
+    // What is written on each on switch of `track`: its row's, then its strip's.
+    let written = |h: &Harness<'static, App>, track: &str| -> Vec<String> {
+        let mut switches: Vec<egui::Rect> =
+            h.query_all_by_label(&format!("Turn {track} off")).map(|n| n.rect()).collect();
+        switches.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        let on = |at: egui::Rect| {
+            h.output().shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if at.contains(t.visual_bounding_rect().center()) => {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+        };
+        switches.into_iter().filter_map(on).collect()
+    };
+    let act = |h: &mut Harness<'static, App>, id: &str, params: serde_json::Value| {
+        h.state_mut().projects_mut().execute(id, &params).unwrap();
+        h.state_mut().note_outside_change();
+        h.run_steps(6);
+    };
+    let mut harness = mixer();
+    act(&mut harness, "track.move", json!({ "track": "B Delay", "to": 0 }));
+    assert_eq!(order(&harness)[0], "B Delay");
+    assert_eq!(written(&harness, "Drums"), ["1", "1"]);
+    assert_eq!(written(&harness, "Bass"), ["2", "2"]);
+    // Drums and Bass in a folded group: Keys is still the fourth, after the group and those two.
+    act(&mut harness, "track.group", json!({ "tracks": ["Drums", "Bass"] }));
+    assert_eq!(written(&harness, "Keys"), ["4", "4"]);
+    harness.get_all_by_label("Fold Group").next().unwrap().click();
+    harness.run_steps(6);
+    assert!(written(&harness, "Bass").is_empty(), "folded");
+    assert_eq!(written(&harness, "Keys"), ["4", "4"]);
+}
+
+/// A low FX track's volume and pan are as wide as the tracks' and in their columns, whatever its name.
+#[test]
+fn a_low_fx_tracks_volume_and_pan_are_the_tracks_own_size() {
+    for names in [["A FX", "B FX"], ["A Long hall reverb", "B Delay"]] {
+        let mut app = demo_app();
+        for (from, to) in ["A Reverb", "B Delay"].into_iter().zip(names) {
+            app.projects_mut().execute("track.rename", &json!({ "track": from, "name": to })).unwrap();
+        }
+        let mut harness = window(app);
+        harness.get_by_label("Arrangement view").click();
+        harness.run_steps(6);
+        for field in ["volume", "pan"] {
+            let at = |track: &str| harness.get_by_label(&format!("{track} {field}")).rect().x_range();
+            for track in names.into_iter().chain(["Bass", "Keys", "Vox"]) {
+                let (found, drums) = (at(track), at("Drums"));
+                assert!((found.min - drums.min).abs() < 0.6 && (found.max - drums.max).abs() < 0.6, "{track} {field}");
+            }
+        }
+    }
+}

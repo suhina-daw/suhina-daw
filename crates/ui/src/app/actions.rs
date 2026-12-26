@@ -1097,6 +1097,16 @@ impl App {
                     actions.push(nudge);
                 }
             }
+            // A track picked, and nothing on it: its volume and pan, those of every selected track by as
+            // much (#707, #1131). A device pressed last keeps the arrows for its controls (#1153).
+            "selection.up" | "selection.down" | "selection.left" | "selection.right" | "selection.upFine"
+            | "selection.downFine"
+                if !self.mixer_key_tracks().is_empty() =>
+            {
+                actions.extend(self.mixer_key(action));
+            }
+            "selection.upFine" | "selection.downFine" => {}
+            "selection.previousTrack" | "selection.nextTrack" => self.step_track(action == "selection.nextTrack"),
             "selection.up" | "selection.down" | "selection.left" | "selection.right" => {
                 let (View::Session, Some(from)) = (self.shown, self.view.selected_slot) else { return };
                 let step = match action {
@@ -1125,6 +1135,108 @@ impl App {
             }
             command => actions.push(Action::new_owned(command, json!({}))),
         }
+    }
+
+    /// The tracks the arrow keys turn up, down, left and right: those whose header or strip was
+    /// clicked last, with no clip, slot, scene, time selection or device picked after it. Main and
+    /// folders are not among them.
+    fn mixer_key_tracks(&self) -> Vec<TrackId> {
+        if self.device_focus {
+            return Vec::new();
+        }
+        let tracks = if self.track_keys_on() {
+            self.focused_tracks()
+        } else {
+            match self.shown {
+                View::Arrangement
+                    if self.arrangement.selected_clips().is_empty()
+                        && self.arrangement.time_selection().is_none()
+                        && self.arrangement.take_lanes_picked.is_empty() =>
+                {
+                    self.arrangement.selected_tracks.clone()
+                }
+                View::Session if self.view.selected_slot.is_none() && self.view.picked_scenes().is_empty() => {
+                    self.view.header_tracks()
+                }
+                _ => Vec::new(),
+            }
+        };
+        let Some(project) = self.session().map(Session::project) else { return Vec::new() };
+        tracks.into_iter().filter(|t| *t != TrackId::MAIN && project.channel_of_track(*t).is_some()).collect()
+    }
+
+    /// An arrow key on [`Self::mixer_key_tracks`]: 1 dB, a tenth with Shift, or one step of the pan.
+    /// Presses that follow each other within a second, a held key's repeats among them, are one undo
+    /// step.
+    fn mixer_key(&mut self, action: &str) -> Option<Action> {
+        const RUN_SECONDS: f64 = 1.0;
+        let tracks = self.mixer_key_tracks();
+        let (control, step) = match action {
+            "selection.up" => ("volume", 1.0),
+            "selection.down" => ("volume", -1.0),
+            "selection.upFine" => ("volume", 0.1),
+            "selection.downFine" => ("volume", -0.1),
+            "selection.left" => ("pan", -0.02),
+            _ => ("pan", 0.02),
+        };
+        let project = self.session()?.project();
+        let (floor, top) = VOLUME_RANGE;
+        let values: Vec<f64> = tracks
+            .iter()
+            .map(|t| {
+                let was = mixer_value(project, *t, control, None, floor).unwrap_or(0.0);
+                match control {
+                    "pan" => ((was + step).clamp(-1.0, 1.0) * 100.0).round() / 100.0,
+                    _ if was + step <= floor => SILENCE_DB,
+                    _ => ((was + step).min(top) * 10.0).round() / 10.0,
+                }
+            })
+            .collect();
+        let now = self.frame_ctx.as_ref().map_or(0.0, |ctx| ctx.input(|i| i.time));
+        let (last, run) = self.mixer_key_run;
+        let run = if now - last < RUN_SECONDS { run } else { run.wrapping_add(1) };
+        self.mixer_key_run = (now, run);
+        let ids: Vec<u32> = tracks.iter().map(|t| t.0).collect();
+        let gesture = crate::interaction::commands::gesture(format_args!("{KEY_GESTURE}{control}:{run}"));
+        let params = json!({ "tracks": ids, "control": control, "values": values, "gesture": gesture });
+        Some(Action::new("track.setMixerValues", params))
+    }
+
+    /// Selects the track after the selected ones, or before them, as the view shows them: not one in
+    /// a folded group nor in rows that are hidden. At the end of the list it stays.
+    fn step_track(&mut self, next: bool) {
+        let Some(project) = self.session().map(Session::project) else { return };
+        let grid = TrackGrid::build(project, None);
+        let arrangement = self.shown == View::Arrangement;
+        let folded = if arrangement { self.arrangement.folds.groups() } else { self.view.folded.clone() };
+        let hidden = crate::interaction::nesting::hidden(&session_view::track_places(&grid), &folded);
+        let rows = &self.settings.view;
+        let shown: Vec<TrackId> = grid
+            .columns
+            .iter()
+            .filter(|c| !hidden.contains(&c.track))
+            .filter(|c| {
+                let away = (rows.returns_hidden && c.kind == crate::interaction::grid::ColumnKind::Return)
+                    || (rows.buses_hidden && c.kind == crate::interaction::grid::ColumnKind::Bus);
+                !(arrangement && away)
+            })
+            .map(|c| c.track)
+            .collect();
+        let selected = if arrangement { self.arrangement.selected_tracks.clone() } else { self.view.header_tracks() };
+        let places: Vec<usize> =
+            shown.iter().enumerate().filter(|(_, t)| selected.contains(t)).map(|(at, _)| at).collect();
+        let to = match (places.first(), places.last(), next) {
+            (_, Some(last), true) => last + 1,
+            (Some(first), _, false) => first.wrapping_sub(1),
+            (_, _, true) => 0,
+            (_, _, false) => shown.len().wrapping_sub(1),
+        };
+        let Some(&track) = shown.get(to) else { return };
+        // As a click on its header: the detail area leaves another track's clip.
+        self.arrangement.clear_selected_clip();
+        self.view.selected_scenes.clear();
+        self.device_focus = false;
+        self.select_tracks(vec![track]);
     }
 
     /// The X on one of several picked devices removes every picked device, as Delete does
@@ -1391,7 +1503,8 @@ impl App {
     /// Ends the window's open gesture once no mouse button is down, so a drag is one undo step
     /// that closes on mouse up (#1146), and the next drag of a selection counts from where it
     /// stands then. A range tool's gesture ([`crate::arrangement::automation_lanes::RANGE_GESTURE`])
-    /// stays open: its next click joins it, and any other edit ends it.
+    /// stays open: its next click joins it, and any other edit ends it. So does a run of arrow keys
+    /// on a track ([`KEY_GESTURE`]).
     pub(super) fn end_gesture_on_release(&mut self, ctx: &egui::Context) {
         // A native color window has its own pointer state and ends its gesture itself.
         if self.open_gesture.as_deref() == Some(crate::interaction::color_picker::panel::GESTURE) {
@@ -1401,7 +1514,9 @@ impl App {
             return;
         }
         let range = crate::arrangement::automation_lanes::RANGE_GESTURE;
-        let Some(gesture) = self.open_gesture.take_if(|g| !g.starts_with(range)) else { return };
+        let Some(gesture) = self.open_gesture.take_if(|g| !g.starts_with(range) && !g.starts_with(KEY_GESTURE)) else {
+            return;
+        };
         self.selection_drag = None;
         if let Ok(session) = self.projects.session_mut(None) {
             // Ending a gesture that is no longer open (an edit ended it) does nothing.
@@ -1763,6 +1878,9 @@ impl App {
         (self.selected_track(), self.selected_device.clone(), self.window_clip(), self.window_slot(), self.shown)
     }
 }
+
+/// What the gestures of the arrow keys on a track's volume or pan start with.
+const KEY_GESTURE: &str = "mixer-key:";
 
 /// A selection moving together with one of its faders, pans or sends.
 pub(super) struct SelectionDrag {

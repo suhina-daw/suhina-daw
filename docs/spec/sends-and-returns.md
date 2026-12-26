@@ -39,6 +39,9 @@ moves the same send of those that have it.
 A project from where every track has a send to every return (a Suhina file from before version 30, a
 DAWproject) opens without the ones that are silent and after the fader, which nobody turned up.
 
+A send added while its track sounds comes up over some 30 ms, and one taken away fades out over 10 ms
+while the FX track's own tail rings on, so neither clicks.
+
 ## What a send takes
 
 - **After the fader (post, the default):** the track's sound after its devices, its own volume

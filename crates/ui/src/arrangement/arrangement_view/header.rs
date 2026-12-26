@@ -547,19 +547,32 @@ pub(super) fn track_header(
     }
     let name_visible = parts.name.is_some();
     let mut name = parts.name.unwrap_or(Rect::NOTHING);
-    // A compact return still has a pan field when its volume can spare the width.
+    // A one-row FX track has its volume and pan in the very columns the tracks' two-row headers have
+    // them in, whatever its name: every volume in the list is as wide as the others. A long name is
+    // cut, and shown whole by its tooltip.
     if lane.kind == ColumnKind::Return
         && parts.pan.is_none()
-        && let Some(volume) = &mut parts.volume
-        && volume.width() >= 60.0
+        && let Some(volume) = parts.volume.filter(|v| name_visible && v.left() >= name.left())
     {
-        let mut pan = *volume;
-        pan.min.x = pan.right() - 28.0;
-        let extra = (74.0 - volume.width()).max(0.0).min((name.width() - 72.0).max(0.0));
-        name.max.x -= extra;
-        volume.min.x -= extra;
-        volume.max.x = pan.left() - 3.0;
-        parts.pan = Some(pan);
+        let two_rows = super::header_layout::layout(
+            Some(&own),
+            Rect::from_min_size(rect.min, Vec2::new(rect.width(), 40.0)),
+            super::header_layout::Header {
+                headers_left: state.headers_left,
+                depth: lane.depth,
+                ancestors: ancestors.len(),
+                hidden: state.header_buttons.into(),
+                ..Default::default()
+            },
+        );
+        // Only a header too narrow for a name beside them keeps the one field it has.
+        if let (Some(field), Some(pan)) = (two_rows.volume, two_rows.pan)
+            && field.left() >= name.left() + 32.0
+        {
+            parts.volume = Some(Rect::from_x_y_ranges(field.x_range(), volume.y_range()));
+            parts.pan = Some(Rect::from_x_y_ranges(pan.x_range(), volume.y_range()));
+            name.max.x = field.left() - 2.0;
+        }
     }
     super::send_drawer::show(
         ui,
@@ -672,7 +685,7 @@ pub(super) fn track_header(
         if !crate::kit::skin::paint_as(&el, painter, toggle, "track-on", state, text) {
             // As in the mixer: a soloed track is heard whatever its own mute.
             let silent = lane.mute && !lane.solo;
-            let room = if silent { widgets::mute_mark(painter, toggle) } else { toggle };
+            let room = if silent { widgets::mute_mark(painter, toggle, Some(fill)) } else { toggle };
             widgets::track_number_text(painter, room, &number, (fill, text), rgb(lane.color), lane.mute);
         }
     }

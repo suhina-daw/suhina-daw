@@ -116,8 +116,7 @@ fn draw(
     let other = Rect::from_min_size(Pos2::new(left.left(), blank.bottom()), Vec2::new(half, LINE));
     let other_count = if returns > 0 { 0 } else { 2 };
     let other_detail = detail(other_count);
-    let other_name =
-        if returns > 0 { "New blank project without FX tracks" } else { "New blank project with FX tracks" };
+    let other_name = if returns > 0 { "Blank without FX tracks" } else { "Blank with FX tracks" };
     if row(ui, &painter, other, "other", (other_name, other_detail.as_str()), (other_name, note_ink)).clicked() {
         choice = Some(Choice::NewBlank { returns: other_count });
     }
