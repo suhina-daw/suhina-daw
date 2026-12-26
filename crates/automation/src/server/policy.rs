@@ -7,9 +7,10 @@
 use super::*;
 
 /// The file `project.save` without a path would write, and whose folder `project.autosave` and
-/// `project.collect` without a folder write into: the source of the project it runs in. `None` for every other command.
+/// `project.collect` without a folder write into, and `clip.reverse` beside: the source of the
+/// project it runs in. `None` for every other command.
 pub(super) fn save_source(projects: &mut Projects, target: Option<ProjectId>, id: &str) -> Option<PathBuf> {
-    if !matches!(id, "project.save" | "project.autosave" | "project.collect") {
+    if !matches!(id, "project.save" | "project.autosave" | "project.collect" | "clip.reverse") {
         return None;
     }
     projects.session_mut(target).ok()?.source().map(Path::to_path_buf)

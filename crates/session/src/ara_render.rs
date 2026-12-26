@@ -491,7 +491,7 @@ impl AraRenderJob {
         let map = self.project.transport.tempo_map(f64::from(self.rate));
         let start = map.time_at(self.clip.start).round();
         let frames = map.time_at(self.clip.start + self.clip.length).round() - start;
-        if !(start >= 0.0 && frames >= 1.0 && frames <= f64::from(self.rate) * 3600.0) {
+        if !(start >= 0.0 && frames >= 1.0 && frames <= f64::from(self.rate) * offline::MAX_RENDER_SECONDS) {
             return Err("The ARA render needs a clip up to one hour long".into());
         }
         let mut block = stage_frames(&self.project);
@@ -543,18 +543,23 @@ impl AraRenderJob {
                 }
             }
         }
-        let total = (frames as u32).checked_add(device.control.latency()).ok_or("ARA render is too long")?;
+        // The latency the settings bring, settled once before planning: the event span, frame
+        // count and skip all use that same latency, and the stage render does not ask again.
+        let plan = offline::plan_render_while(&mut device.control, 0, frames as usize, block, || {
+            cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+        })
+        .map_err(|e| {
+            if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                "The ARA render was cancelled".to_string()
+            } else {
+                e.to_string()
+            }
+        })?;
+        let total = u32::try_from(plan.total_frames()).map_err(|_| "ARA render is too long".to_string())?;
         let transport = events(&self.project, self.rate, start as u64, total, block);
-        let rendered = offline::render_cancellable(
-            &mut device.control,
-            &mut device.audio,
-            &[],
-            &transport,
-            frames as usize,
-            block,
-            progress,
-        )
-        .map_err(|e| e.to_string())?;
+        let rendered =
+            offline::render_cancellable(&mut device.control, &mut device.audio, &[], &transport, plan, progress)
+                .map_err(|e| e.to_string())?;
         let samples = rendered.samples;
         if !samples.iter().all(|s| s.is_finite()) || !samples.iter().any(|s| *s != 0.0) {
             return Err("The ARA editor returned no usable audio. The clip was left unchanged".into());

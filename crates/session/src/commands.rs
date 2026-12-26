@@ -27,6 +27,7 @@ mod device;
 mod effect_returns;
 mod history;
 mod launcher;
+mod macros;
 mod mapping;
 mod marker;
 mod mixer;
@@ -727,6 +728,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     time_signature::COMMANDS,
     track::COMMANDS,
     mixer::COMMANDS,
+    crate::excerpt::COMMANDS,
     range::COMMANDS,
     marker::COMMANDS,
     launcher::COMMANDS,
@@ -738,6 +740,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     device::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
+    macros::COMMANDS,
     pad::COMMANDS,
     automation::COMMANDS,
     returns::COMMANDS,

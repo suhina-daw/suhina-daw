@@ -3,7 +3,7 @@ description: What of ARA hosting is built and how it behaves - scanning, the cli
 read_when: ARA, ARA plug-in, clip host, Edit with, clip.setAra, araEdits, ara_update, ara_notes, ara_playback, ara_export, ara_import, test:ara, ARA archive, audio source region, suspended region, ARA editor
 type: spec
 status: draft
-last_verified: 2026-12-21
+last_verified: 2026-12-24
 covers:
   - crates/plugin-host/src/ara.rs
   - crates/session/src/ara.rs
@@ -234,7 +234,7 @@ can contribute at the clip's frames. A fully printed clip bypasses all clip host
 | --- | --- | --- |
 | Wrong editor appears | Class identity and the library ARA override | [Scanner](../../crates/plugins/src/scan.rs), [manager](../../crates/ui/src/settings/plugin_manager.rs) |
 | The wrong stage opens | Compare the selected tab with the live playback owner | [Detail area](../../crates/ui/src/app/detail_area.rs), [clip assignment](../../crates/session/src/clip_ara.rs) |
-| Printing fails | Check duration, previous file, stale predecessors, state capture and offline response. A clip must fit in one hour. | [Prepare, render and install](../../crates/session/src/ara_render.rs) |
+| Printing fails | Check duration, previous file, stale predecessors, state capture and offline response. A clip must fit in one hour, and with its plug-in's latency the stage render must fit the one-hour limit. An unconfirmed plug-in latency refuses the print. | [Prepare, render and install](../../crates/session/src/ara_render.rs) |
 | The next editor reads old audio | Compare WAV versions, source ID, mapping address and modification ID. Check the host update after installation. | [Layout](../../crates/session/src/ara.rs), [rack](../../crates/session/src/rack.rs), [sample access](../../crates/plugin-host/src/ara.rs) |
 | A voice doubles | Check playback masks even when an old renderer returns nonzero samples | [Host gains](../../crates/engine/src/lib.rs), [mix](../../crates/engine/src/chain.rs) |
 | State differs after reopen or undo | Compare ordered host/input IDs, passes, stale flags, live owner, plug-in archives and external WAVs | [Model](../../crates/model/src/clip_audio.rs), [project file](../../crates/project-file/src/lib.rs) |

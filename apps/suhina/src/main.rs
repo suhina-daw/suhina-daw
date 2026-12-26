@@ -715,6 +715,8 @@ impl Window {
     fn serve_agents(&mut self, ctx: &eframe::egui::Context) {
         let Some(agents) = self.agents.as_ref() else { return };
         agents.set_enabled(self.app.settings().agents);
+        let share = self.app.settings().agents && self.app.settings().mcp_audio;
+        self.app.projects_mut().set_mcp_audio(share);
         let include_project = self.app.settings().mcp_project_folder;
         let folders: Vec<PathBuf> = self.app.settings().mcp_write_folders.iter().map(PathBuf::from).collect();
         self.app.projects_mut().set_mcp_write_folders(include_project, &folders);

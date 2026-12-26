@@ -3,7 +3,7 @@ description: How the claim bot moves an issue's card on the project board, holds
 read_when: claim, /claim, /claim @user, claim for someone else, on behalf, /unclaim, /hold, /ready, claim bot, project board, PROJECT_TOKEN, status automation, good first issue, lapsed claim, duplicate pull request, feature not agreed, project sync, board out of date, cards missing from the board, Touches, overlapping work, overlap, blocked by, blocked, dependency, Depends on, stacked pull requests, merge order, trusted contributor, TRUSTED_CONTRIBUTORS, maintainer, who may claim, claim limit, too many claims
 type: howto
 status: current
-last_verified: 2026-11-18
+last_verified: 2026-12-25
 covers:
   - .github/workflows/trusted-requests.yml
   - scripts/test_trusted_requests.py
@@ -324,12 +324,14 @@ already assigned, on a held or taken card) and by a contributor, and for the mis
 `epic`, a status the field does not have, a missing token, a `/hold` written by someone who may not
 hold, a name that is not a GitHub login, assignees newer than the event), for an issue blocked by
 an open, a closed and another repository's issue, and for a `Touches:` line that overlaps an open
-pull request, another claim, a claim taken back, or nothing, and one whose paths are not plain. It needs Node.js on the
-PATH — the CI `docs` job runs it on every change — writes its two files under `target/claim-bot-test/`
-and removes them again.
+pull request, another claim, a claim taken back, or nothing, and one whose paths are not plain. It needs Node.js
+on the PATH. The CI `docs` job runs it on every change. Each run creates a private directory
+under `target/` for its two files and removes only that directory when it finishes.
 
 The second runs the Depends on check's script the same way, for each way of writing a dependency
-and each state it can be in, on a pull request and in the merge queue.
+and each state it can be in, on a pull request and in the merge queue. It also uses a separate
+directory for each run. Both scripts pass only tool paths, locale and temporary directory
+settings to Node. The tests supply their own simulated credentials.
 
 The third, which the CI `docs` job runs with the other script tests, runs the project sync against
 recorded GraphQL answers, with no network: every row of the table above, refused commands, paging,

@@ -264,6 +264,7 @@ fn a_nested_group_reports_its_latency_to_the_outer_one() {
         keys: &[],
         channel: ChannelId(1),
         frames_per_beat: 24_000.0,
+        kept: Vec::new(),
     };
     let nested = group(vec![branch(vec![group(vec![branch(vec![overdrive_dry(), overdrive_dry()])], &[])])], &[]);
     let built = nested.as_group().and_then(|g| builder.group(&nested, g, 0, &[0]));
@@ -449,6 +450,7 @@ fn a_file_device_in_a_group_is_known_by_its_file() {
             keys: &[],
             channel: ChannelId(1),
             frames_per_beat: 24_000.0,
+            kept: Vec::new(),
         };
         let built = outer.as_group().and_then(|g| builder.group(&outer, g, 0, &[0])).map(|b| b.id);
         (
@@ -508,6 +510,33 @@ fn a_branch_moves_while_the_group_plays_without_a_new_graph() {
     send(&mut controller, 0, BranchValue::Volume, 0.5);
     out.extend(blocks(&mut renderer, 10, 480));
     assert!((level_ratio(&out, &reference, 32 * 480..40 * 480) - 0.25).abs() < 0.01);
+}
+
+#[test]
+fn a_nested_groups_own_parameter_moves_while_it_plays() {
+    use crate::{MIXER_NESTED, group_param_index, nested_param};
+    let inner = || group(vec![branch(vec![device("utility", &[])])], &[]);
+    let devices = || vec![group(vec![branch(vec![inner()])], &[])];
+    let project = project(vec![note(0.0, 8.0, 69)], 8.0, devices());
+    let play = || {
+        crate::Renderer::build(
+            &project,
+            RenderInputs::new(suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap()
+    };
+    let reference = blocks(&mut play(), 30, 480);
+    let mut renderer = play();
+    let mut controller = renderer.controller();
+    let mut out = blocks(&mut renderer, 10, 480);
+    let gain = group_param_index("gain").unwrap();
+    // The inner group's gain (outer group 0, branch 0, inner group 0): half the sound once it
+    // has glided down, with no new graph.
+    controller.set_device_param(TrackId(1), MIXER_NESTED, nested_param(0, 0, 0, gain), HALF_DB).unwrap();
+    out.extend(blocks(&mut renderer, 20, 480));
+    assert!((level_ratio(&out, &reference, 22 * 480..30 * 480) - 0.5).abs() < 0.02);
 }
 
 /// A parameter of a device inside a group reaches the playing group as a message, from the next

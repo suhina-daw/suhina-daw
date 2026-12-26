@@ -225,6 +225,28 @@ fn project_autosave_writes_only_below_the_write_root_and_never_unasked() {
 }
 
 #[test]
+fn clip_reverse_writes_only_below_the_write_root() {
+    let (dir, read_only) = roots("reverse");
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    let workspace = Workspace::new(Some(&dir.join("inside")), Some(&dir.join("out"))).unwrap();
+    let params = json!({ "track": 1, "index": 0 });
+    let reverse = |w: &Workspace, source: Option<&Path>| confine(w, "clip.reverse", params.clone(), source);
+    let out = dir.join("out").join("song.suhina");
+
+    assert!(reverse(&workspace, None).is_err(), "no file of its own");
+    assert!(reverse(&workspace, Some(&dir.join("inside").join("song.suhina"))).is_err());
+    assert!(reverse(&read_only, Some(&out)).is_err(), "no write root");
+    assert_eq!(reverse(&workspace, Some(&out)).unwrap(), params);
+    #[cfg(unix)]
+    {
+        // A Reversed folder that leads outside is refused.
+        std::os::unix::fs::symlink(dir.join("outside"), dir.join("out").join("Reversed")).unwrap();
+        assert!(reverse(&workspace, Some(&out)).is_err());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn project_save_writes_only_below_the_write_root() {
     let (dir, read_only) = roots("save");
     std::fs::create_dir_all(dir.join("out")).unwrap();

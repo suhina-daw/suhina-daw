@@ -7,7 +7,7 @@ arrangement-scrolled suhina-blocks 25c71d58e1402c7f
 browser suhina-blocks d60f710aa5f6c1c1
 browser-plug-ins suhina-blocks 76b463bff12dfd93
 browser-search suhina-blocks 3a71fc40efac7526
-clip-audio suhina-blocks aea9db1bfb05d8ee
+clip-audio suhina-blocks f2b5a6d099f4131c
 clip-midi suhina-blocks 4c08e17d7da96417
 color-menu-saved suhina-blocks 002638e4c03b241d
 color-picker suhina-blocks 427c3a5ae8eb0b93
@@ -49,12 +49,12 @@ quick-add suhina-blocks a7aaa86d2b17b88a
 sample-map suhina-blocks 5c9686ff60af8ebd
 save-dialog suhina-blocks 15328e067c7e4b46
 settings suhina-blocks 60b1255a12e71b78
-settings-agents suhina-blocks b7f6083ac9eb6738
+settings-agents suhina-blocks b37f8a9c0fe28845
 settings-appearance suhina-blocks 250a8f59cc23c8f6
 settings-audio suhina-blocks 8c5c958eb13145c0
 settings-browser suhina-blocks 8a9d9ddf01c9b361
 settings-devices suhina-blocks 94ade6270eaf7347
-settings-keys suhina-blocks ff8a4ad3186d68ae
+settings-keys suhina-blocks 8fe453cb8ba4ee72
 settings-launcher suhina-blocks 1cef8d4e1d3ccc10
 settings-menu suhina-blocks dd38330e0eedca65
 settings-midi suhina-blocks 858f2166c007b589

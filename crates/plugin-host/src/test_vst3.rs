@@ -25,6 +25,9 @@
 //!
 //! `test:vst3-mix` is the same plug-in, except that its first output channel is the mean of the
 //! first two, so it shows whether its second input was filled.
+//!
+//! `test:vst3-late` is the same plug-in, except that it has no parameters the first time it is
+//! asked for them, like one that makes them after it has loaded.
 
 use std::ffi::{c_char, c_void};
 use std::sync::Arc;
@@ -336,6 +339,8 @@ struct Controller {
     latency: std::sync::atomic::AtomicU64,
     /// The host's component handler, which edits go through.
     handler: Arc<std::sync::Mutex<Option<ComPtr<IComponentHandler>>>>,
+    /// It has no parameters the next time it is asked for them (`test:vst3-late`).
+    late: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Controller {
@@ -345,6 +350,7 @@ impl Default for Controller {
             gain: std::sync::atomic::AtomicU64::default(),
             latency: std::sync::atomic::AtomicU64::new((f64::from(LATENCY) / f64::from(MAX_LATENCY)).to_bits()),
             handler: Arc::default(),
+            late: std::sync::atomic::AtomicBool::default(),
         }
     }
 }
@@ -394,7 +400,7 @@ impl IEditControllerTrait for Controller {
     }
 
     unsafe fn getParameterCount(&self) -> i32 {
-        2
+        if self.late.swap(false, Ordering::Relaxed) { 0 } else { 2 }
     }
 
     unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
@@ -623,6 +629,8 @@ struct Factory {
     mix: bool,
     /// Whether it makes `test:vst3-gate`'s processor.
     gate: bool,
+    /// Whether it makes `test:vst3-late`'s controller.
+    late: bool,
 }
 
 impl Class for Factory {
@@ -668,7 +676,9 @@ impl IPluginFactoryTrait for Factory {
                 gate: self.gate,
             })
             .to_com_ptr::<FUnknown>(),
-            CONTROLLER_CID => ComWrapper::new(Controller::default()).to_com_ptr::<FUnknown>(),
+            CONTROLLER_CID => {
+                ComWrapper::new(Controller { late: self.late.into(), ..Controller::default() }).to_com_ptr::<FUnknown>()
+            }
             COMPATIBILITY_CID => ComWrapper::new(Compatibility).to_com_ptr::<FUnknown>(),
             _ => None,
         };
@@ -700,8 +710,8 @@ impl IPluginFactory2Trait for Factory {
     }
 }
 
-/// The factory, as a module's `GetPluginFactory` would give it; with `mix`, `test:vst3-mix`'s, with
-/// `gate`, `test:vst3-gate`'s.
-pub(crate) fn factory(mix: bool, gate: bool) -> Option<ComPtr<IPluginFactory>> {
-    ComWrapper::new(Factory { mix, gate }).to_com_ptr::<IPluginFactory>()
+/// The factory of the test plug-in `spec`, as a module's `GetPluginFactory` would give it.
+pub(crate) fn factory(spec: &str) -> Option<ComPtr<IPluginFactory>> {
+    let (mix, gate, late) = (spec == "test:vst3-mix", spec == "test:vst3-gate", spec == "test:vst3-late");
+    ComWrapper::new(Factory { mix, gate, late }).to_com_ptr::<IPluginFactory>()
 }

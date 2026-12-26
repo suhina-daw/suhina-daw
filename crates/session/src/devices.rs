@@ -100,6 +100,31 @@ pub(crate) fn load_sampler_sample(
     bpm
 }
 
+/// Refuses loading a sample into `device` at `path` when one of the parameters the load would
+/// rewrite is mapped to a macro.
+pub(crate) fn refuse_mapped_sample_load(
+    devices: &[Device],
+    path: &[usize],
+    device: &Device,
+) -> Result<(), CommandError> {
+    let DeviceKind::Builtin(id) = &device.kind else { return Ok(()) };
+    let mut ids: Vec<&str> = Vec::new();
+    match id.as_str() {
+        "sampler" => {
+            ids.extend(["warp_beats", "source_bpm", "warp_tempo"]);
+            for param in &device.params {
+                let slice = param.id.strip_prefix("slice_").is_some_and(|suffix| suffix.parse::<u8>().is_ok());
+                if (param.id == "first_beat" || slice) && !ids.contains(&param.id.as_str()) {
+                    ids.push(&param.id);
+                }
+            }
+        }
+        "instrument" => ids.push("source"),
+        _ => return Ok(()),
+    }
+    crate::macros::refuse_direct_write(devices, path, &ids, "loading a sample")
+}
+
 pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
     let path = crate::files::absolute(std::path::Path::new(path));
@@ -110,6 +135,9 @@ pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value
         let sdk = device.kind == DeviceKind::Sd && device.sample_file().is_some();
         if !sdk && !matches!(&device.kind, DeviceKind::Builtin(id) if matches!(id.as_str(), "sampler" | "instrument")) {
             return Err("loadSample needs a Sampler, Instrument or an SDK graph with a sample binding".into());
+        }
+        if !sdk {
+            refuse_mapped_sample_load(&channel.devices, &target, device)?;
         }
         (target, sdk)
     };
@@ -209,6 +237,14 @@ pub(crate) fn edit_sample_slice(session: &mut Session, params: &Value) -> Result
     };
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
+    // A slice edit switches playback to Slices (`mode` 2): a `mode` a macro maps keeps the
+    // macro's value, so the edit is refused unless the mode already is Slices.
+    if device_at(&channel.devices, &path).is_some_and(|d| {
+        matches!(&d.kind, DeviceKind::Builtin(id) if id == "sampler")
+            && d.params.iter().find(|p| p.id == "mode").is_none_or(|p| p.value != 2.)
+    }) {
+        crate::macros::refuse_direct_write(&channel.devices, &path, &["mode"], "device.editSampleSlice")?;
+    }
     let device = device_at_mut(&mut channel.devices, &path).ok_or("device is missing")?;
     if !matches!(&device.kind, DeviceKind::Builtin(id) if id == "sampler") {
         return Err("slice editing needs a Sampler instrument".into());
@@ -1054,6 +1090,13 @@ pub(crate) fn device_index(len: usize, params: &Value) -> Result<usize, CommandE
 }
 
 pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    // A plug-in's preset file adds the plug-in it was saved from, starting on that preset.
+    if let Some(path) = Args::new(params).value("preset").and_then(Value::as_str).map(std::path::Path::new)
+        && suhina_media::info::kind_of(path) == Some(suhina_media::info::FileKind::PluginPreset)
+    {
+        let preset = plugin_of_preset(session, path)?;
+        return add_plugin_preset(session, params, path, preset);
+    }
     // A drum kit preset is a device group, not one built-in device: it takes the group path and
     // its own chain rules.
     if let Some(path) = Args::new(params).value("preset").and_then(Value::as_str)
@@ -1723,6 +1766,7 @@ pub(crate) fn update_sd(session: &mut Session, params: &Value) -> Result<Value, 
     let channel = device_channel(session, params)?;
     let at = device_path(&channel.devices, params, "device")?;
     let index = path_value(&at);
+    let mapped = crate::macros::mapped_params(&channel.devices, &at);
     let device = device_at_mut(&mut channel.devices, &at).ok_or("the device is missing")?;
     if device.kind != DeviceKind::Sd {
         return Err("device.updateSd only updates .sd devices".into());
@@ -1739,6 +1783,25 @@ pub(crate) fn update_sd(session: &mut Session, params: &Value) -> Result<Value, 
     }
     let values = device.params.iter().map(|parameter| (parameter.id.clone(), parameter.value)).collect::<Vec<_>>();
     let migrated = newer.migrate_parameter_values(current.device_version, &values).map_err(|e| e.to_string())?;
+    // A parameter a macro maps has the macro as its one source: a migration that renames, drops
+    // or clamps it would take it from under its mapping, so the update is refused until it is
+    // unmapped.
+    for m in &mapped {
+        let before = values.iter().find(|(id, _)| *id == m.param).map(|(_, value)| *value);
+        let after = migrated.iter().find(|(id, _)| *id == m.param).map(|(_, value)| *value);
+        if before.is_some() && before != after {
+            return Err(format!(
+                "device.updateSd would {} {}, which follows macro {} ({:?}) of the device group {:?} at {}; macro.unmap frees it",
+                if after.is_some() { "change" } else { "remove" },
+                m.param,
+                m.number,
+                m.name,
+                m.group_name,
+                path_value(&m.group)
+            )
+            .into());
+        }
+    }
     let state = newer.to_sd().map_err(|e| e.to_string())?.into_bytes();
     let from_version = current.device_version;
     device.name = newer.name.clone();
@@ -2576,7 +2639,26 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     )
 }
 
+/// `device.setParam`: refused on a parameter a device group's macro maps, which follows the macro
+/// (docs/spec/device-groups.md › Macros); otherwise [`set_param_free`].
 pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    crate::macros::refuse_mapped(session, params)?;
+    set_param_free(session, params, None)
+}
+
+/// Sets a device's parameter as `device.setParam` does, a mapped one too: the path a macro sets
+/// the parameters it maps through. A group's `macro.N` sets those parameters in turn.
+///
+/// `by` is the macro setting the parameter (its group's path and number), `None` for
+/// `device.setParam`. An edit that also writes other parameters (a `.sd` device's linked pair, a
+/// sampler's tempo cleared by its beats) is refused when one of those is mapped; set by a macro,
+/// it sets its own parameter and leaves the mapped ones out, so each mapped parameter keeps
+/// following its own mapping.
+pub(crate) fn set_param_free(
+    session: &mut Session,
+    params: &Value,
+    by: Option<(&[usize], usize)>,
+) -> Result<Value, CommandError> {
     let param = Args::new(params).raw_str("param").ok_or("param must be a parameter id, from device.list")?;
     let mut value = Args::new(params).opt_f64("value")?;
     let normalized = Args::new(params).opt_f64("normalized")?;
@@ -2601,6 +2683,7 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
         };
         return set_plugin_param(session, params, track, &path, param, value);
     }
+    let mapped = crate::macros::mapped_params(&channel.devices, &path);
     let live = LiveDevice::of(&channel.devices, &path);
     let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
     let mut edits = Vec::new();
@@ -2688,6 +2771,30 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
     {
         edits.push((index, "warp_tempo".into(), 0.));
     }
+    // Every other parameter the edit writes must be free. Set by hand, an edit that would also
+    // write a mapped one is refused; set by a macro, it leaves each mapped one to its own mapping
+    // (the same macro's too, whose value for it comes from that mapping's range).
+    let mut refused = None;
+    let mut left_out = Vec::new();
+    edits.retain(|(index, id, _)| {
+        let Some(m) = (id != param).then(|| crate::macros::find_mapped(&mapped, id, false)).flatten() else {
+            return true;
+        };
+        left_out.push((*index, id.clone()));
+        if by.is_none() && refused.is_none() {
+            refused = Some(format!(
+                "setting {param} also sets {id}, which follows macro {} ({:?}) of the device group {:?} at {}; macro.unmap frees it",
+                m.number,
+                m.name,
+                m.group_name,
+                path_value(&m.group)
+            ));
+        }
+        false
+    });
+    if let Some(refused) = refused {
+        return Err(refused.into());
+    }
     let mut messages = Vec::new();
     let mut off = false;
     let mut all_live = true;
@@ -2704,6 +2811,25 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
             None => all_live = false,
         }
     }
+    // A mapped parameter left out of the edit is still written inside a running device: the
+    // sampler clears its source tempo itself when its beats change. Its stored value goes after
+    // the edit, so the device a playing engine runs keeps the value its mapping gave it, as the
+    // project does. A new graph sets every value in order and needs nothing more.
+    for (param_index, id) in left_out {
+        let stored = device.params.iter().rev().find(|p| p.id == id).map(|p| p.value);
+        let value = stored.or_else(|| match &device.kind {
+            DeviceKind::Builtin(kind) => {
+                suhina_device_registry::info(kind).and_then(|info| info.params.get(param_index)).map(|p| p.default)
+            }
+            _ => None,
+        });
+        if let Some(value) = value {
+            match live.and_then(|live| live.edit(track, param_index, value)) {
+                Some(edit) => messages.push(edit),
+                None => all_live = false,
+            }
+        }
+    }
     // A playing engine takes this as messages, without a new graph, a device inside a group too
     // (through its group's number, `MIXER_NESTED`), so a band moved while it is heard alone stays
     // heard alone; one that turned a lane off needs the new graph, which holds the values too.
@@ -2713,8 +2839,21 @@ pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, 
     let delay_may_change = matches!(&device.kind, DeviceKind::Builtin(id) if id == "eq")
         && (["Mode", "InUse", "Type"].iter().any(|field| param.ends_with(field))
             || matches!(param, "spectralWay" | "spectralResolution"));
-    if !off && !delay_may_change && all_live {
+    let applies_macro =
+        matches!(&device.kind, DeviceKind::Group(_)).then(|| crate::macros::macro_number(param)).flatten();
+    let live = !off && !delay_may_change && all_live;
+    if live {
         session.sync.param_edits = messages;
+    }
+    // A macro sets the parameters it maps; a playing engine takes them as messages with the
+    // macro's own when every one of them can be, else they all come in one new graph.
+    if let Some(number) = applies_macro {
+        let own = std::mem::take(&mut session.sync.param_edits);
+        let mapped = crate::macros::apply(session, params, &path, number, value)?;
+        session.sync.param_edits = match mapped {
+            Some(mapped) if live => own.into_iter().chain(mapped).collect(),
+            _ => Vec::new(),
+        };
     }
     Ok(with_override(json!({ "device": path_value(&path), "param": param, "value": value }), off))
 }
@@ -3133,7 +3272,7 @@ impl LiveDevice {
     /// parameter id past 16 bits, say), which then takes a new graph.
     fn edit(self, track: suhina_model::TrackId, param: usize, value: f64) -> Option<ParamEdit> {
         Some(match self {
-            Self::Top(device) => ParamEdit { track, device, param, value },
+            Self::Top(device) => ParamEdit { track, device, param, value, key: 0 },
             Self::Nested { group, branch, index }
                 if group >= 1 << 20 || branch >= 1 << 12 || index >= 1 << 12 || param >= 1 << 16 =>
             {
@@ -3144,6 +3283,7 @@ impl LiveDevice {
                 device: suhina_engine::MIXER_NESTED,
                 param: suhina_engine::nested_param(group, branch, index, param),
                 value,
+                key: 0,
             },
         })
     }
@@ -3189,7 +3329,7 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
     // its branch and its index there (`MIXER_NESTED`).
     let edit = |param: usize, value: f64| -> Result<ParamEdit, CommandError> {
         Ok(match path.as_slice() {
-            [index] => ParamEdit { track, device: *index, param, value },
+            [index] => ParamEdit { track, device: *index, param, value, key: 0 },
             [group @ .., branch, index] => {
                 let number = suhina_engine::group_number(&channel.devices, group).ok_or("the EQ's group is missing")?;
                 ParamEdit {
@@ -3197,6 +3337,7 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
                     device: suhina_engine::MIXER_NESTED,
                     param: suhina_engine::nested_param(number, *branch, *index, param),
                     value,
+                    key: 0,
                 }
             }
             [] => return Err("the device is missing".into()),
@@ -3224,24 +3365,65 @@ pub(crate) fn audition(session: &mut Session, params: &Value) -> Result<Value, C
 pub const VALUE_EDITS: [&str; 2] = ["device.setParam", "device.setParams"];
 
 /// What a [`VALUE_EDITS`] call may change: the named device's parameter values and its
-/// automation lanes.
-pub(crate) type DeviceValues = (Vec<DeviceParam>, Vec<AutomationLane>);
+/// automation lanes, and for a group macro the parameter values and automation lanes of the
+/// devices its mappings touch, by path.
+#[derive(Debug, PartialEq)]
+pub(crate) struct DeviceValues {
+    params: Vec<DeviceParam>,
+    lanes: Vec<AutomationLane>,
+    inside: Vec<(Vec<usize>, Vec<DeviceParam>, Vec<AutomationLane>)>,
+}
 
-/// The parameter values and automation lanes of the device `params` names.
+/// The parameter values and automation lanes of the device `params` names, and of the devices
+/// inside it that a group macro it sets can change.
 pub(crate) fn values_of(session: &mut Session, params: &Value) -> Result<DeviceValues, CommandError> {
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
-    Ok((device.params.clone(), device.automation.clone()))
+    // Only a group macro can change parameters of the devices inside it; a group's own Mix,
+    // Gain or other parameter needs only its own values kept. A macro edit touches just the
+    // devices its mappings reach, not the whole group: keeping those keeps a drag's later calls
+    // light on a large group.
+    let mut numbers = Vec::new();
+    if matches!(device.kind, DeviceKind::Group(_)) {
+        if let Some(number) = Args::new(params).raw_str("param").and_then(crate::macros::macro_number) {
+            numbers.push(number);
+        }
+        if let Some(ids) = Args::new(params).value("ids").and_then(Value::as_array) {
+            for number in ids.iter().filter_map(Value::as_str).filter_map(crate::macros::macro_number) {
+                if !numbers.contains(&number) {
+                    numbers.push(number);
+                }
+            }
+        }
+    }
+    let inside = if numbers.is_empty() {
+        Vec::new()
+    } else {
+        crate::macros::touched_paths(&channel.devices, &path, &numbers)
+            .into_iter()
+            .filter_map(|at| {
+                let device = device_at(&channel.devices, &at)?;
+                Some((at, device.params.clone(), device.automation.clone()))
+            })
+            .collect()
+    };
+    Ok(DeviceValues { params: device.params.clone(), lanes: device.automation.clone(), inside })
 }
 
 /// Puts back what [`values_of`] kept, after a call that failed part of the way.
-pub(crate) fn restore_values(session: &mut Session, params: &Value, (values, lanes): DeviceValues) {
+pub(crate) fn restore_values(session: &mut Session, params: &Value, kept: DeviceValues) {
     let Ok(channel) = device_channel(session, params) else { return };
     let Ok(path) = device_path(&channel.devices, params, "device") else { return };
     if let Some(device) = device_at_mut(&mut channel.devices, &path) {
-        device.params = values;
-        device.automation = lanes;
+        device.params = kept.params;
+        device.automation = kept.lanes;
+    }
+    for (at, params, lanes) in kept.inside {
+        if let Some(device) = device_at_mut(&mut channel.devices, &at) {
+            device.params = params;
+            device.automation = lanes;
+        }
     }
 }
 
@@ -3261,16 +3443,22 @@ pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, 
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let live = LiveDevice::of(&channel.devices, &path);
-    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    // A parameter a macro maps follows the macro alone: the randomizer leaves it as it is.
+    let free = |param: &str| crate::macros::mapped_by(&channel.devices, &path, param).is_none();
+    let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
     let DeviceKind::Builtin(id) = &device.kind else { return Err("this device has no randomizer".into()) };
-    let info = suhina_device_registry::info(id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
+    let id = id.clone();
+    let info = suhina_device_registry::info(&id).ok_or_else(|| format!("{id:?} is not a device this version knows"))?;
+    let held: Vec<bool> = info.params.iter().map(|p| !free(&p.id)).collect();
+    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
     let values: Vec<f64> = info
         .params
         .iter()
         .map(|p| device.params.iter().find(|stored| stored.id == p.id).map_or(p.default, |stored| stored.value))
         .collect();
-    let changes = suhina_device_registry::randomize(id, &values, seed, amount)
+    let mut changes = suhina_device_registry::randomize(&id, &values, seed, amount)
         .ok_or_else(|| format!("{} has no randomizer", info.name))?;
+    changes.retain(|(param_index, _)| !held.get(*param_index).copied().unwrap_or(false));
     let mut messages = Vec::new();
     let mut off = false;
     let mut all_live = true;
@@ -3319,7 +3507,14 @@ fn set_plugin_param(
     let off = crate::automation::override_lane(&mut device.automation, |l| param_id(&l.param) == Some(id));
     // A plug-in's parameter goes to the engine by its id.
     let param = usize::try_from(id).map_err(|_| "the parameter id is too large")?;
-    if !off && let Some(edit) = live.and_then(|live| live.edit(track, param, value)) {
+    // Inside a group, an id past a `MIXER_NESTED` message's 16 bits goes by the plug-in's key
+    // (`MIXER_PLUGIN`), so a macro dragging it plays without a new graph on every frame.
+    let edit = live.and_then(|live| live.edit(track, param, value)).or_else(|| {
+        live?;
+        let key = crate::plugin_key_at_path(&session.project, track, path)?;
+        Some(ParamEdit { track, device: suhina_engine::MIXER_PLUGIN, param, value, key })
+    });
+    if !off && let Some(edit) = edit {
         session.sync.param_edits = vec![edit];
     }
     Ok(with_override(json!({ "device": path_value(path), "param": id, "value": value }), off))
@@ -3353,6 +3548,8 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
             session.touched.push(touched);
         }
     }
+    // A move of a parameter a macro maps is not kept: the plug-in gets the macro's value back.
+    send_macro_restores(session, &edits, &stepped);
     let (changed, off) = take_in_param_edits(&mut session.project, &edits, at, &stepped);
     if changed || off {
         session.history.changes = session.history.changes.wrapping_add(1);
@@ -3506,6 +3703,10 @@ pub(crate) fn take_in_param_edits(
         let Some(channel) = project.channels.iter_mut().find(|c| c.id == device.channel) else {
             continue;
         };
+        // A parameter a macro maps keeps the macro's value (`macro_restores` sends it back).
+        if crate::macros::mapped_by(&channel.devices, &device.path, &id.to_string()).is_some() {
+            continue;
+        }
         let Some(device) = suhina_model::device_at_mut(&mut channel.devices, &device.path) else { continue };
         let echo = echo_of(stepped, *key, *id);
         let stored = stored_param_value(device, *id);
@@ -3528,6 +3729,109 @@ pub(crate) fn take_in_param_edits(
         }
     }
     (changed, off)
+}
+
+/// A move of a plug-in parameter a device group's macro maps away from the macro's value
+/// (`macro_restores`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MacroRestore {
+    /// The track whose chain holds the plug-in.
+    pub track: suhina_model::TrackId,
+    /// The plug-in.
+    pub key: u64,
+    /// The parameter.
+    pub id: u32,
+    /// The value the plug-in reported.
+    pub reported: f64,
+    /// The macro's value, which the project keeps.
+    pub stored: f64,
+    /// Whether the macro's value goes back to the plug-in now: not when the plug-in reports the
+    /// same value again while the macro's is the same, so a plug-in that keeps a value of its own
+    /// is not set every frame.
+    pub send: bool,
+}
+
+/// The edits of `edits` that moved a parameter a device group's macro maps away from the value
+/// the macro gave it (`docs/spec/device-groups.md` › Macros). A switch or a list of choices
+/// plays the step it rounds to, so a move in the editor is not one. A stepped knob's value is
+/// already rounded to its nearest step when the macro sets it, so a reported neighbour step is
+/// a move too; only the floating-point rounding of the stored value is not. `restored` holds the
+/// moves sent back before, as (plug-in, parameter, reported value, macro's value): the same move
+/// again is kept with `send` false, so the record lasts while the plug-in keeps that value and a
+/// new value, a moved macro or a removed mapping ends it.
+pub(crate) fn macro_restores(
+    project: &Project,
+    edits: &[(u64, u32, f64)],
+    stepped: &[(u64, u32, Echo)],
+    restored: &[(u64, u32, f64, f64)],
+) -> Vec<MacroRestore> {
+    let devices = suhina_engine::plugin_devices(project);
+    let mut restores = Vec::new();
+    for (key, id, value) in edits {
+        let Some(found) = devices.iter().find(|d| d.key == *key) else { continue };
+        let Some(track) = found.track else { continue };
+        let Some(channel) = project.channels.iter().find(|c| c.id == found.channel) else { continue };
+        if crate::macros::mapped_by(&channel.devices, &found.path, &id.to_string()).is_none() {
+            continue;
+        }
+        let Some(device) = device_at(&channel.devices, &found.path) else { continue };
+        let Some(stored) = device.params.iter().rev().find(|p| param_id(&p.id) == Some(*id)).map(|p| p.value) else {
+            continue;
+        };
+        if matches!(echo_of(stepped, *key, *id), Some(Echo::Holds)) {
+            continue;
+        }
+        if (stored - value).abs() <= 1e-6f64.max(stored.abs() * 1e-4) {
+            continue;
+        }
+        let send = !restored.iter().any(|&(k, i, v, s)| k == *key && i == *id && v == *value && s == stored);
+        restores.push(MacroRestore { track, key: *key, id: *id, reported: *value, stored, send });
+    }
+    restores
+}
+
+/// The record of moves sent back after a poll ([`macro_restores`]): the records of parameters
+/// the poll did not report stay, while their plug-in still has the parameter mapped, so a poll
+/// that only holds another parameter's move does not end them; a reported parameter takes its
+/// record from `restores`, or loses it. A command that maps or unmaps a parameter, and an undo
+/// or a redo, clear the whole record (`Session::macro_restored`).
+pub(crate) fn kept_restores(
+    project: &Project,
+    restored: &[(u64, u32, f64, f64)],
+    edits: &[(u64, u32, f64)],
+    restores: &[MacroRestore],
+) -> Vec<(u64, u32, f64, f64)> {
+    let devices = suhina_engine::plugin_devices(project);
+    let still_mapped = |key: u64, id: u32| {
+        devices.iter().find(|d| d.key == key).is_some_and(|found| {
+            project.channels.iter().find(|c| c.id == found.channel).is_some_and(|channel| {
+                crate::macros::mapped_by(&channel.devices, &found.path, &id.to_string()).is_some()
+            })
+        })
+    };
+    restored
+        .iter()
+        .filter(|&&(k, i, ..)| !edits.iter().any(|&(key, id, _)| key == k && id == i) && still_mapped(k, i))
+        .copied()
+        .chain(restores.iter().map(|r| (r.key, r.id, r.reported, r.stored)))
+        .collect()
+}
+
+/// Sends the macro's value back to each plug-in of `edits` (as [`keep_plugin_params_in_step`]
+/// takes them) that moved a parameter a macro maps ([`macro_restores`]), by the plug-in's key, so
+/// a plug-in inside a group gets any parameter id, without a new graph; keeps the record of what
+/// was sent. A message the engine does not take leaves no record, so the next report tries again.
+pub(crate) fn send_macro_restores(session: &mut Session, edits: &[(u64, u32, f64)], stepped: &[(u64, u32, Echo)]) {
+    let restores = macro_restores(&session.project, edits, stepped, &session.macro_restored);
+    let mut kept = kept_restores(&session.project, &session.macro_restored, edits, &restores);
+    if let Some(player) = session.sync.player.as_mut() {
+        for restore in restores.iter().filter(|r| r.send) {
+            if player.set_plugin_param(restore.track, restore.key, restore.id, restore.stored).is_err() {
+                kept.retain(|&(k, i, ..)| (k, i) != (restore.key, restore.id));
+            }
+        }
+    }
+    session.macro_restored = kept;
 }
 
 /// Most points one automation lane holds.
@@ -3747,6 +4051,118 @@ fn plugin_key(session: &Session, params: &Value) -> Result<u64, CommandError> {
 
 /// Adds an installed plug-in from the catalog to a track.
 pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    add_plugin_with(session, params, None)
+}
+
+/// Identify a plug-in-specific file. The chosen plug-in determines how it is loaded.
+fn own_preset(path: &std::path::Path) -> Result<Option<&'static suhina_plugins::preset_file::OwnPreset>, CommandError> {
+    use suhina_plugins::preset_file;
+    let Some(own) = preset_file::own(path) else { return Ok(None) };
+    if !path.is_file() {
+        return Err(format!("{}: no such file", path.display()).into());
+    }
+    Ok(Some(own))
+}
+
+/// The state representation is specific to one VST3 class. Another opener
+/// chosen in the manager still receives the original file in its window.
+fn own_preset_state(
+    own: &suhina_plugins::preset_file::OwnPreset,
+    kind: &DeviceKind,
+    path: &std::path::Path,
+) -> Result<Option<suhina_plugins::SavedState>, CommandError> {
+    if own.extension == "SerumPreset" && matches!(kind, DeviceKind::Vst3 { id } if id.eq_ignore_ascii_case(own.vst3)) {
+        let file = read_preset_file(path)?;
+        return Ok(Some(suhina_plugins::serum_preset::read(&file)?));
+    }
+    if !suhina_plugins::preset_file::HANDS_FILES {
+        return Err(format!(
+            "only {} reads a .{} file, and Suhina can hand it one on Windows only; load it in the plug-in's own window",
+            own.plugin, own.extension
+        )
+        .into());
+    }
+    Ok(None)
+}
+
+pub(crate) type PluginPreset = (suhina_plugins::scan::PluginInfo, Option<suhina_plugins::SavedState>);
+
+/// The installed plug-in that opens the preset file at `path`, and the state the file gives it
+/// (`docs/spec/plugin-hosting.md` › Preset files); `None` for a file only the plug-in itself
+/// reads, which is handed to its window ([`crate::rack::Rack::hand_file`]).
+pub(crate) fn plugin_of_preset(session: &Session, path: &std::path::Path) -> Result<PluginPreset, CommandError> {
+    use suhina_plugins::preset_file::PresetType;
+    use suhina_plugins::vst2;
+    const NO_CATALOG: &str = "no plug-in catalog is open; plugin.scan looks for installed ones";
+    if let Some(own) = own_preset(path)? {
+        let env = session.plugins.env().ok_or(NO_CATALOG)?;
+        let plugin = env.preset_plugin(PresetType::Own(own), false).ok_or_else(|| {
+            format!("the preset is for {}, which is not installed; plugin.list lists the installed ones", own.plugin)
+        })?;
+        let state = own_preset_state(own, &crate::rack::device_kind(plugin), path)?;
+        return Ok((plugin.clone(), state));
+    }
+    let file = read_preset_file(path)?;
+    let preset = suhina_plugins::preset_file::describe(&file)
+        .ok_or_else(|| format!("{}: not a VST2 program or bank or a VST3 preset", path.display()))?;
+    let env = session.plugins.env().ok_or(NO_CATALOG)?;
+    let found = if preset.format == "vst3" {
+        env.catalog.plugins().find(|p| p.format() == "vst3" && p.id.eq_ignore_ascii_case(&preset.plugin))
+    } else {
+        // Its own VST2, or a VST3 that stands in for it.
+        let values = vst2::program_values(&file).is_some();
+        let kind = u32::from_str_radix(&preset.plugin, 16).ok().map(PresetType::Vst2);
+        kind.and_then(|kind| env.preset_plugin(kind, values))
+    };
+    let plugin = found
+        .ok_or_else(|| {
+            format!(
+                "the preset is for a {} plug-in that is not installed (id {}); plugin.list lists the installed ones",
+                preset.format, preset.plugin
+            )
+        })?
+        .clone();
+    let (state, _) = preset_state(&crate::rack::device_kind(&plugin), &file)?;
+    Ok((plugin, Some(state)))
+}
+
+/// Adds the plug-in that opens a preset file, starting on that preset: `device.add` with a
+/// plug-in's preset file as its `preset`. A file only the plug-in reads is handed to its window,
+/// which opens for it as soon as the plug-in runs.
+pub(crate) fn add_plugin_preset(
+    session: &mut Session,
+    params: &Value,
+    path: &std::path::Path,
+    (plugin, state): PluginPreset,
+) -> Result<Value, CommandError> {
+    let mut inner = params.clone();
+    if let Some(map) = inner.as_object_mut() {
+        map.remove("preset");
+        map.remove("voice");
+        map.insert("plugin".into(), json!(plugin.spec()));
+    }
+    let hand_over = state.is_none();
+    let mut out = add_plugin_with(session, &inner, state)?;
+    out["preset"] = json!(path.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+    if hand_over {
+        // The running plug-in is known by the device's id, which it has only now.
+        session.project.assign_ids()?;
+        inner["device"] = out["device"].clone();
+        let key = plugin_key(session, &inner)?;
+        session.plugins.hand_file(key, crate::files::absolute(path))?;
+        out["preset_loads"] = json!("when the plug-in's window is open");
+    } else if suhina_plugins::preset_file::own(path).is_some() {
+        out["read_as"] = json!("serumpreset");
+    }
+    Ok(out)
+}
+
+/// [`add_plugin`], with the state the new device starts on when a preset file gives one.
+fn add_plugin_with(
+    session: &mut Session,
+    params: &Value,
+    state: Option<suhina_plugins::SavedState>,
+) -> Result<Value, CommandError> {
     let name = Args::new(params).raw_str("plugin").ok_or("plugin must be a plug-in name, id or file")?;
     let env = session.plugins.env().ok_or("no plug-in catalog is open; plugin.scan looks for installed ones")?;
     let plugin = env
@@ -3759,7 +4175,18 @@ pub(crate) fn add_plugin(session: &mut Session, params: &Value) -> Result<Value,
         return Err("ARA is disabled for this plug-in".into());
     }
     let instrument = crate::is_instrument(&plugin);
-    let device = Device { instrument, ..Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin)) };
+    let mut device = Device { instrument, ..Device::new(plugin.name.clone(), crate::rack::device_kind(&plugin)) };
+    if let Some(state) = state {
+        // As a project saves it: the plug-in starts with this state (`rack::saved_state`).
+        device.state = Some(state.data.as_slice().into());
+        if let Some(controller) = state.controller {
+            device.extensions.0.push(suhina_model::Extension {
+                format: "vst3".into(),
+                key: "Vst3ControllerState".into(),
+                data: controller,
+            });
+        }
+    }
     if let Some(value) = crate::device_groups::insert_into_group(session, params, device.clone())? {
         return Ok(json!({
             "device": value, "name": plugin.name, "vendor": plugin.vendor, "format": plugin.format(), "instrument": instrument,
@@ -3879,6 +4306,92 @@ pub(crate) fn close_editor(session: &mut Session, params: &Value) -> Result<Valu
     let key = plugin_key(session, params)?;
     session.plugins.close_editor(key)?;
     Ok(json!({ "editor_open": false }))
+}
+
+/// Most bytes of a preset file `device.loadPreset` reads.
+const MAX_PRESET_BYTES: u64 = 64 << 20;
+
+/// The state a preset file's bytes give a plug-in device of `kind`, and what the file was read as.
+fn preset_state(kind: &DeviceKind, file: &[u8]) -> Result<(suhina_plugins::SavedState, &'static str), CommandError> {
+    use suhina_plugins::{SavedState, vst2, vstpreset};
+    let vst2_shaped =
+        || vst2::chunk(file).is_some() || vst2::program(file).is_some() || vst2::single_program(file).is_some();
+    let whole = || SavedState { data: file.to_vec(), controller: None };
+    match kind {
+        DeviceKind::Vst3 { id } if vstpreset::preset_shaped(file) => {
+            let preset = vstpreset::read(file)?;
+            if !preset.is_for(id) {
+                return Err(format!(
+                    "the preset was saved from another plug-in (class id {}), not this one ({id})",
+                    preset.class_id
+                )
+                .into());
+            }
+            let controller = preset.controller.map(<[u8]>::to_vec);
+            Ok((SavedState { data: preset.component.to_vec(), controller }, "vstpreset"))
+        }
+        // A VST3 plug-in that stands in for a VST2 one reads its bank, so a program's chunk goes to
+        // it as a bank of one; the host says when it does not take it.
+        DeviceKind::Vst3 { .. } if vst2_shaped() => {
+            let data = vst2::bank_of_program(file).unwrap_or_else(|| file.to_vec());
+            Ok((SavedState { data, controller: None }, "vst2"))
+        }
+        DeviceKind::Vst3 { .. } => {
+            Err("a VST3 plug-in loads a .vstpreset file, or a VST2 program or bank (.fxp, .fxb)".into())
+        }
+        DeviceKind::Vst2 { .. } if vst2_shaped() => Ok((whole(), "vst2")),
+        DeviceKind::Vst2 { .. } => Err("a VST2 plug-in loads a program (.fxp) or a bank (.fxb)".into()),
+        DeviceKind::Clap { .. } => Err("CLAP plug-ins have no preset file Suhina reads yet".into()),
+        _ => Err("the device is not a plug-in".into()),
+    }
+}
+
+/// A plug-in's preset file, whole: at most [`MAX_PRESET_BYTES`].
+fn read_preset_file(path: &std::path::Path) -> Result<Vec<u8>, CommandError> {
+    use std::io::Read as _;
+    let mut file = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|opened| opened.take(MAX_PRESET_BYTES.saturating_add(1)).read_to_end(&mut file))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if u64::try_from(file.len()).is_ok_and(|size| size > MAX_PRESET_BYTES) {
+        return Err("the preset file is larger than 64 MiB".into());
+    }
+    Ok(file)
+}
+
+/// Loads a preset file into a running plug-in device (`docs/spec/plugin-hosting.md` › Preset files).
+pub(crate) fn load_preset(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let path = Args::new(params).raw_str("path").ok_or("path must be a preset file")?;
+    let path = crate::files::absolute(std::path::Path::new(path));
+    let track = track_or_main_id(&session.project, params)?;
+    crate::freeze_lock::refuse(&session.project, track, "devices")?;
+    let key = plugin_key(session, params)?;
+    let devices = &device_channel_read(session, params)?.devices;
+    let at = device_path(devices, params, "device")?;
+    let kind = device_at(devices, &at).ok_or("device is missing")?.kind.clone();
+    if let Some(own) = own_preset(&path)? {
+        let openers = session.plugins.env().map(|env| {
+            let kind = suhina_plugins::preset_file::PresetType::Own(own);
+            env.catalog.preset_openers(kind).into_iter().map(crate::rack::device_kind).collect::<Vec<_>>()
+        });
+        if !openers.is_some_and(|openers| openers.contains(&kind)) {
+            return Err(format!("only {} reads a .{} file, not this device", own.plugin, own.extension).into());
+        }
+        if let Some(state) = own_preset_state(own, &kind, &path)? {
+            session.plugins.load_state(key, state)?;
+            return Ok(json!({
+                "device": path_value(&at), "path": path.display().to_string(), "read_as": "serumpreset",
+            }));
+        }
+        session.plugins.load_file(key, path.clone())?;
+        return Ok(json!({
+            "device": path_value(&at), "path": path.display().to_string(), "read_as": "handed to the plug-in's window",
+        }));
+    }
+    let file = read_preset_file(&path)?;
+    let (state, read_as) = preset_state(&kind, &file)?;
+    session.plugins.load_state(key, state)?;
+    Ok(json!({ "device": path_value(&at), "path": path.display().to_string(), "read_as": read_as }))
 }
 
 pub(crate) fn restart(session: &mut Session, params: &Value) -> Result<Value, CommandError> {

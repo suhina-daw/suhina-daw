@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub use github::Build;
+pub use github::{Build, Nightly};
 pub use version::BuildKind;
 
 /// Where updates come from (Settings › Agents and updates › Updates › Channel).
@@ -46,6 +46,11 @@ pub enum Phase {
     Checked {
         newer: Option<Build>,
         builds: Vec<Build>,
+    },
+    /// The newest nightly, `version`, came out without a build for this system: there is nothing
+    /// to install yet.
+    NoPackage {
+        version: String,
     },
     /// A check failed: no connection, or an answer that could not be read.
     CheckFailed(String),
@@ -104,7 +109,7 @@ impl Updater {
         let (updater, current) = (self.clone(), current.to_string());
         let spawned = std::thread::Builder::new().name("update check".into()).spawn(move || {
             updater.set(match check(channel, &current) {
-                Ok((newer, builds)) => Phase::Checked { newer, builds },
+                Ok(found) => found,
                 Err(reason) => Phase::CheckFailed(reason),
             });
             done();
@@ -210,16 +215,14 @@ impl Updater {
     }
 }
 
-/// Reads the channel's builds and picks the one newer than `current`.
-fn check(channel: Channel, current: &str) -> Result<(Option<Build>, Vec<Build>), String> {
+/// Reads the channel's builds and picks the one newer than `current`: the phase the check ends in.
+fn check(channel: Channel, current: &str) -> Result<Phase, String> {
     let platform = github::platform().ok_or("there are no packages for this platform")?;
     let source = source();
     match channel {
         Channel::Nightly => {
             let file = github::nightly_file(platform, source);
-            let nightly = github::nightly(&net::get(github::NIGHTLY_URL, None)?, &file)?;
-            let newer = version::nightly_is_newer(current, &nightly.version).then(|| nightly.clone());
-            Ok((newer, vec![nightly]))
+            Ok(nightly_phase(current, github::nightly(&net::get(github::NIGHTLY_URL, None)?, &file)?))
         }
         Channel::TestBuilds if source == github::Source::AppImage => {
             Err("test builds come as packages, not AppImages: unpack one to try test builds".to_string())
@@ -231,8 +234,19 @@ fn check(channel: Channel, current: &str) -> Result<(Option<Build>, Vec<Build>),
         Channel::TestBuilds => {
             let builds =
                 github::test_builds(&net::get(github::ARTIFACTS_URL, None)?, platform, &version::core(current))?;
-            Ok((newer_test_build(current, &builds), builds))
+            Ok(Phase::Checked { newer: newer_test_build(current, &builds), builds })
         }
+    }
+}
+
+/// What the nightly release means for `current`.
+fn nightly_phase(current: &str, nightly: Nightly) -> Phase {
+    match nightly {
+        Nightly::Build(build) => {
+            let newer = version::nightly_is_newer(current, &build.version).then(|| build.clone());
+            Phase::Checked { newer, builds: vec![build] }
+        }
+        Nightly::NoPackage { version } => Phase::NoPackage { version },
     }
 }
 
@@ -339,6 +353,23 @@ mod tests {
         assert_eq!(newer_test_build("0.0.1-pr.663+10d7891", &builds), None);
         assert_eq!(newer_test_build("0.0.1-pr.700+10d7891", &builds), None);
         assert_eq!(newer_test_build("0.0.1-nightly.20261018+c176a33", &builds), None);
+    }
+
+    #[test]
+    fn a_nightly_without_a_build_for_this_system_offers_nothing() {
+        let version = "0.0.1-nightly.20261225+c923239".to_string();
+        let current = "0.0.1-nightly.20261223+058e2b3";
+        let missing = Nightly::NoPackage { version: version.clone() };
+        assert_eq!(nightly_phase(current, missing), Phase::NoPackage { version: version.clone() });
+        let build = Build { version, ..Build::default() };
+        assert_eq!(
+            nightly_phase(current, Nightly::Build(build.clone())),
+            Phase::Checked { newer: Some(build.clone()), builds: vec![build.clone()] }
+        );
+        assert_eq!(
+            nightly_phase(&build.version, Nightly::Build(build.clone())),
+            Phase::Checked { newer: None, builds: vec![build.clone()] }
+        );
     }
 
     #[test]

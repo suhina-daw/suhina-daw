@@ -119,6 +119,20 @@ fn single_programs_read_as_their_values_or_their_chunk() {
 /// A program of values that declares more than the most parameters, or more values than its
 /// declared size covers, is not read, even when the bytes follow.
 #[test]
+fn a_program_chunk_becomes_a_bank_of_that_one_program() {
+    let mut rest = 5u32.to_be_bytes().to_vec();
+    rest.extend_from_slice(b"chunk");
+    let program = fxp(b"FPCh", 3, &rest);
+    let bank = bank_of_program(&program).unwrap();
+    assert_eq!(&bank[8..12], b"FBCh");
+    assert_eq!(bank[16..24], program[16..24], "the plug-in's id and version stay");
+    assert_eq!(chunk(&bank), Some(&b"chunk"[..]));
+    assert_eq!(bank_of_program(&bank), None, "a bank already");
+    assert_eq!(bank_of_program(&program[..program.len() - 1]), None, "cut short");
+    assert_eq!(bank_of_program(b""), None);
+}
+
+#[test]
 fn a_program_of_values_that_lies_about_its_size_is_not_read() {
     let program = |count: u32, declared: u32, values: usize| {
         let mut out = b"CcnK".to_vec();

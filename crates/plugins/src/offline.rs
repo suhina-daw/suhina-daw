@@ -14,6 +14,14 @@ use crate::{Event, Health, Launch, Plugin, PluginError, SavedState};
 pub const BLOCK_FRAMES: u32 = 512;
 /// How long one block may take offline before the plug-in counts as stuck.
 pub const BLOCK_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest latency a render runs through, in seconds, as for a project's render: a plug-in
+/// reporting more is refused, so a hostile report cannot size the render's buffers.
+pub const MAX_LATENCY_SECONDS: f64 = 2.0;
+/// The longest render, in seconds, latency and tail included, as for a project's render: a longer
+/// one is refused before its buffer is sized.
+pub const MAX_RENDER_SECONDS: f64 = 60.0 * 60.0;
+/// The most bytes a render's samples take, as for a project's export.
+pub const MAX_RENDER_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
 /// What an offline run gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +34,28 @@ pub struct Rendered {
     /// Why the plug-in did not take the state it was given, if it did not; it ran with its own
     /// default settings then.
     pub state_refused: Option<String>,
+}
+
+/// A render's settled latency and checked frame counts, made before anything is allocated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderPlan {
+    latency: u32,
+    input_frames: usize,
+    wanted: usize,
+    total: usize,
+    block: usize,
+}
+
+impl RenderPlan {
+    /// The latency the render takes out from its start, in frames.
+    pub fn latency(&self) -> u32 {
+        self.latency
+    }
+
+    /// How many frames the render runs, latency included.
+    pub fn total_frames(&self) -> usize {
+        self.total
+    }
 }
 
 /// Runs interleaved stereo `input` through the plug-in `launch` names, then `tail_frames` of
@@ -93,35 +123,105 @@ pub fn render_with_progress(
     block_frames: u32,
     mut progress: impl FnMut(u8),
 ) -> Result<Rendered, PluginError> {
-    render_cancellable(plugin, audio, input, events, tail_frames, block_frames, |n| {
+    let plan = plan_render(plugin, input.len() / 2, tail_frames, block_frames)?;
+    render_cancellable(plugin, audio, input, events, plan, |n| {
         progress(n);
         true
     })
 }
 
-/// Returning false from the callback discards the incomplete output.
+/// Settles the plug-in's latency once and checks that a render of `input_frames` plus
+/// `tail_frames` fits its limits, before any buffer is sized. Refuses with an error when the
+/// host cannot confirm the latency.
+pub fn plan_render(
+    plugin: &mut Plugin,
+    input_frames: usize,
+    tail_frames: usize,
+    block_frames: u32,
+) -> Result<RenderPlan, PluginError> {
+    plan_render_while(plugin, input_frames, tail_frames, block_frames, || false)
+}
+
+/// [`plan_render`], giving up while `cancelled` holds, without waiting for the host's timeout.
+pub fn plan_render_while(
+    plugin: &mut Plugin,
+    input_frames: usize,
+    tail_frames: usize,
+    block_frames: u32,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<RenderPlan, PluginError> {
+    validate_block(plugin, block_frames)?;
+    let settled = plugin.settle_latency_while(&mut cancelled);
+    if cancelled() {
+        return Err(PluginError::Protocol("offline render cancelled".into()));
+    }
+    let Some(latency) = settled else {
+        return Err(PluginError::Host("the plug-in's latency could not be confirmed".into()));
+    };
+    plan_latency(plugin, latency, input_frames, tail_frames, block_frames)
+}
+
+fn validate_block(plugin: &Plugin, block_frames: u32) -> Result<(), PluginError> {
+    if block_frames == 0 || block_frames > plugin.launch.max_frames {
+        return Err(PluginError::Protocol("invalid offline block size".into()));
+    }
+    Ok(())
+}
+
+fn plan_latency(
+    plugin: &Plugin,
+    latency: u32,
+    input_frames: usize,
+    tail_frames: usize,
+    block_frames: u32,
+) -> Result<RenderPlan, PluginError> {
+    // A sample rate that is no number gives a limit of 0 frames.
+    let limit = (MAX_LATENCY_SECONDS * plugin.launch.sample_rate) as u64;
+    if u64::from(latency) > limit {
+        return Err(PluginError::Host(format!(
+            "the plug-in reports a latency of {latency} frames; the limit is {limit} frames ({MAX_LATENCY_SECONDS} seconds)"
+        )));
+    }
+    let wanted = input_frames.saturating_add(tail_frames);
+    // Run long enough that the delayed output covers what is wanted.
+    let total = wanted.saturating_add(latency as usize);
+    let most = (MAX_RENDER_SECONDS * plugin.launch.sample_rate) as usize;
+    if total > most {
+        return Err(PluginError::Host(format!(
+            "the render would be {total} frames; the limit is {most} frames ({MAX_RENDER_SECONDS} seconds)"
+        )));
+    }
+    let block = block_frames as usize;
+    let capacity = total.saturating_add(block).saturating_mul(2);
+    if capacity.saturating_mul(size_of::<f32>()) > MAX_RENDER_BYTES {
+        return Err(PluginError::Host(format!(
+            "the render would take more than {} GiB of samples",
+            MAX_RENDER_BYTES >> 30
+        )));
+    }
+    Ok(RenderPlan { latency, input_frames, wanted, total, block })
+}
+
+/// Returns false from the callback to discard the incomplete output. `plan` carries the
+/// latency settled and checked with [`plan_render`] or [`plan_render_while`]; the render uses
+/// that same latency for its frame count, event span and skip, and does not settle it again.
 pub fn render_cancellable(
     plugin: &mut Plugin,
     audio: &mut crate::PluginAudio,
     input: &[f32],
     events: &[Event],
-    tail_frames: usize,
-    block_frames: u32,
+    plan: RenderPlan,
     mut progress: impl FnMut(u8) -> bool,
 ) -> Result<Rendered, PluginError> {
-    if block_frames == 0 || block_frames > plugin.launch.max_frames {
-        return Err(PluginError::Protocol("invalid offline block size".into()));
+    if plan.input_frames != input.len() / 2 {
+        return Err(PluginError::Protocol("offline input does not match the render plan".into()));
     }
-    let latency = plugin.latency();
-    let input_frames = input.len() / 2;
-    let wanted = input_frames + tail_frames;
-    // Run long enough that the delayed output covers what is wanted.
-    let total = wanted + latency as usize;
-    let block = block_frames as usize;
+    let RenderPlan { latency, wanted, total, block, .. } = plan;
     // A link started as a project's plug-ins are carries a key (silence here) in its third and
     // fourth channels: the stereo sound goes in the first two, and comes back from them.
     let channels = (audio.channels() as usize).max(2);
-    let mut output = Vec::with_capacity(total * 2 + block * 2);
+    let capacity = total.saturating_add(block).saturating_mul(2);
+    let mut output = Vec::with_capacity(capacity);
     let mut chunk_in = vec![0.0f32; block * 2];
     let mut chunk_out = vec![0.0f32; block * 2];
     let mut link_in = vec![0.0f32; block * channels];

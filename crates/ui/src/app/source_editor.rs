@@ -55,11 +55,13 @@ pub(crate) struct SourceEditor {
     pub confirm_close: bool,
 }
 
-/// The device path a command carries (an index, or an index path for a device in a group).
+/// The device path a command carries or answers with: an index, or for a device in a group an index
+/// path, as a list or as the commands write it (`2/1/0`).
 pub(crate) fn device_path(value: &serde_json::Value) -> Option<Vec<usize>> {
     match value {
         serde_json::Value::Number(number) => usize::try_from(number.as_u64()?).ok().map(|index| vec![index]),
         serde_json::Value::Array(items) => items.iter().map(|item| usize::try_from(item.as_u64()?).ok()).collect(),
+        serde_json::Value::String(path) => path.split('/').map(|index| index.parse().ok()).collect(),
         _ => None,
     }
 }

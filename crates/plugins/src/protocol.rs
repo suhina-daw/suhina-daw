@@ -26,7 +26,7 @@
 use serde_json::{Value, json};
 
 /// Bumped whenever a message or the audio-link layout changes; both sides refuse a different version.
-pub const VERSION: u64 = 23;
+pub const VERSION: u64 = 24;
 /// Longest line either side accepts; state blobs are hex, so this bounds them at 32 MiB.
 pub const MAX_LINE: usize = 64 * 1024 * 1024;
 
@@ -743,6 +743,15 @@ pub enum Message {
         instance: u32,
         progress: Option<f32>,
     },
+    /// Hand the file at `path` to the open editor as a file dropped on its window; answered
+    /// with `FileDropped` when the plug-in's window takes it, before the plug-in reads it.
+    DropFile {
+        instance: u32,
+        path: String,
+    },
+    FileDropped {
+        instance: u32,
+    },
     CloseEditor {
         instance: u32,
     },
@@ -796,6 +805,8 @@ impl Message {
             | Self::AraNotes { instance, .. }
             | Self::AraChanged { instance }
             | Self::AraAnalysis { instance, .. }
+            | Self::DropFile { instance, .. }
+            | Self::FileDropped { instance }
             | Self::CloseEditor { instance }
             | Self::EditorClosed { instance } => Some(*instance),
             Self::Error { instance, .. } => *instance,
@@ -954,6 +965,10 @@ impl Message {
             Self::AraPlayback(AraPlayback::CycleOn(on)) => {
                 json!({ "op": "ara_playback", "request": "cycle_on", "on": on })
             }
+            Self::DropFile { instance, path } => {
+                json!({ "op": "drop_file", "instance": instance, "path": path })
+            }
+            Self::FileDropped { instance } => json!({ "op": "file_dropped", "instance": instance }),
             Self::CloseEditor { instance } => json!({ "op": "close_editor", "instance": instance }),
             Self::EditorClosed { instance } => json!({ "op": "editor_closed", "instance": instance }),
             Self::Quit => json!({ "op": "quit" }),
@@ -1204,6 +1219,8 @@ impl Message {
                 "cycle_on" => AraPlayback::CycleOn(value.get("on").and_then(Value::as_bool)?),
                 _ => return None,
             }),
+            "drop_file" => Self::DropFile { instance: instance()?, path: value.get("path")?.as_str()?.to_string() },
+            "file_dropped" => Self::FileDropped { instance: instance()? },
             "close_editor" => Self::CloseEditor { instance: instance()? },
             "editor_closed" => Self::EditorClosed { instance: instance()? },
             "quit" => Self::Quit,

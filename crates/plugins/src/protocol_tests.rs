@@ -79,7 +79,7 @@ fn gain() -> ParamInfo {
 
 #[test]
 fn every_message_round_trips() {
-    assert_eq!(VERSION, 23);
+    assert_eq!(VERSION, 24);
     let messages = [
         Message::Hello { version: VERSION },
         Message::AraChanged { instance: 7 },
@@ -166,6 +166,8 @@ fn every_message_round_trips() {
             },
         },
         Message::EditorTitle { instance: 6, title: "2 Serum 2".into() },
+        Message::DropFile { instance: 6, path: r"C:\Presets\Lead ä.preset".into() },
+        Message::FileDropped { instance: 6 },
         Message::AraSelect { instance: 6, region: Some("clip-7".into()) },
         Message::AraExport { instance: 6, modification: "content-3".into(), source: "C:\\a\\take.wav".into() },
         Message::AraExported { instance: 6, archive_id: "com.example.edits".into(), data: vec![1, 2, 0xff] },

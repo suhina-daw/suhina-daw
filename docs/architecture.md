@@ -3,7 +3,7 @@ description: How the crates, threads and commands fit together, from a file to t
 read_when: adding a crate or feature, where does code go, threads, audio thread, data flow, layers, player, controller
 type: system
 status: current
-last_verified: 2026-12-21
+last_verified: 2026-12-25
 covers:
   - crates/style/
   - apps/suhina/src/theme_io.rs
@@ -294,7 +294,7 @@ header, after a `#!` line when there is one, then an empty line:
 // SPDX-License-Identifier: GPL-3.0-or-later
 ```
 
-(`#` instead of `//` in scripts). Run `python scripts/license_header.py` after adding a file; it
+(`#` instead of `//` in scripts). Run `python scripts/license_header.py --apply` after adding a file. It
 adds the header where it is missing and nothing else, and CI runs it with `--check`. Ported code
 keeps its original notice and gets only the SPDX line of its own licence; the script's docstring
 lists those files and what else is left out (`third_party/`, fixtures, generated files).

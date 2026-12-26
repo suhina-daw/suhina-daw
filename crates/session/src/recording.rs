@@ -627,10 +627,13 @@ impl Session {
             if take.finished.as_ref().is_none_or(|(frames, _, _)| *frames < 2) {
                 return Err(format!("sample recording was empty: {}", path.display()).into());
             }
+            // A load refused now (a macro mapped one of the parameters it writes while the take
+            // ran) keeps the recording: the notice names its file, so the audio stays reachable.
             self.execute(
                 "device.loadSample",
                 &json!({"track": take.track.0, "device": {"id": device.0}, "path": path.display().to_string()}),
-            )?;
+            )
+            .map_err(|e| format!("{}; the recording is kept at {}", e.message, path.display()))?;
             return Ok(());
         }
         if take.target == Target::Arrangement {
@@ -1129,10 +1132,13 @@ pub(crate) fn record_clip(session: &mut Session, params: &Value) -> Result<Value
 pub(crate) fn record_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     session.player_mut()?;
     let track = track_id(session.project(), params)?;
-    let stored = {
+    let (stored, mapped) = {
         let channel = crate::commands::device_channel_read(session, params)?;
         let path = crate::device_groups::device_path(&channel.devices, params, "device")?;
-        suhina_model::device_at(&channel.devices, &path).ok_or("device is missing")?
+        let stored = suhina_model::device_at(&channel.devices, &path).ok_or("device is missing")?;
+        // The take ends in `device.loadSample`, which refuses to overwrite a parameter a macro
+        // maps: such a recording is refused before it starts, not after it is taken.
+        (stored, crate::devices::refuse_mapped_sample_load(&channel.devices, &path, stored))
     };
     let device = stored.id;
     let on = Args::new(params).value("on").and_then(Value::as_bool).ok_or("on must be a boolean")?;
@@ -1162,6 +1168,7 @@ pub(crate) fn record_sample(session: &mut Session, params: &Value) -> Result<Val
     if session.live.recording.take_on(track).is_some() {
         return Err("this track already has a recording in progress".into());
     }
+    mapped.map_err(|e| format!("recording a sample: {}", e.message))?;
     let start = if clock.running { clock.arrangement_beat } else { clock.start_marker };
     session.begin_takes(&[track], Target::Sampler { device }, start, clock.running)?;
     Ok(json!({"recording": true}))

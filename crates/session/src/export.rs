@@ -508,7 +508,7 @@ fn tail_beats(params: &Value) -> Result<f64, CommandError> {
 
 /// What the user should hear about: the audio files the project's clips name that cannot be
 /// found.
-fn missing_warnings(data: &ExportData) -> Vec<String> {
+pub(crate) fn missing_warnings(data: &ExportData) -> Vec<String> {
     crate::relink::missing_of(&data.project, data.folder.as_deref(), &data.audio, &data.trusted)
         .into_iter()
         .map(|missing| format!("{} is missing", missing.file))
@@ -518,7 +518,7 @@ fn missing_warnings(data: &ExportData) -> Vec<String> {
 /// The returns a node render's source subtree sends to, named for the result's warnings: a
 /// node render leaves the return chains out (`docs/spec/export.md` › Sources). The whole mix
 /// renders its sends, so without a source there is nothing to say.
-fn send_warnings(project: &suhina_engine::model::Project, source: Option<TrackId>) -> Vec<String> {
+pub(crate) fn send_warnings(project: &suhina_engine::model::Project, source: Option<TrackId>) -> Vec<String> {
     use suhina_engine::model::ChannelRole;
 
     let Some(source) = source else { return Vec::new() };

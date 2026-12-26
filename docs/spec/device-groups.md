@@ -3,7 +3,7 @@ description: Device groups - several devices on a track as one unit, with parall
 read_when: device group, group effects, group devices, parallel processing, parallel chain, branch, macro, macro control, mix, dry/wet, group preset, nested devices, layering instruments
 type: spec
 status: current
-last_verified: 2026-12-20
+last_verified: 2026-12-24
 covers:
   - crates/model/src/lib.rs
   - crates/model/src/groups.rs
@@ -12,6 +12,9 @@ covers:
   - crates/engine/src/group.rs
   - crates/session/src/devices.rs
   - crates/session/src/device_groups.rs
+  - crates/session/src/macros.rs
+  - crates/ui/src/detail/macro_map.rs
+  - crates/ui/src/detail/detail_view/group_panel.rs
   - crates/ui/src/detail/detail_view.rs
 ---
 
@@ -23,13 +26,14 @@ covers:
   ([ADR 0006](../decisions/0006-plug-in-hosting.md)) and the model
   ([ADR 0001](../decisions/0001-daw-neutral-model.md)). Nothing here is observed from another
   program.
-- **Status:** steps 1 to 6 of the *Implementation plan* are built (#147): the model and file,
-  groups in the engine with latency compensation, the commands, plug-ins inside groups and the
-  panel with Ctrl+G. A drum kit (a group with 128 pads, [drum kit](drum-kit.md)) builds on
-  them. Macros (7) are still planned; the model already keeps the eight macros and their
-  mappings. A drum kit can be saved and loaded as a preset (8); ordinary groups still wait. Key
-  and velocity ranges per branch (9) are built with the drum kit, for every group. The questions the maintainer decides are in
-  *Open questions*, answered by the defaults this document chose. Where this document had to
+- **Status:** steps 1 to 7 of the *Implementation plan* are built (#147, #1776): the model and
+  file, groups in the engine with latency compensation, the commands, plug-ins inside groups, the
+  panel with Ctrl+G, and macros. A drum kit (a group with 128 pads, [drum kit](drum-kit.md)) builds
+  on them. A drum kit can be saved and loaded as a preset (8); ordinary groups still wait. Key and
+  velocity ranges per branch (9) are built with the drum kit, for every group. A macro has no
+  automation lane yet: `device.setAutomation` refuses lanes on a group and on the devices inside
+  one. The questions the maintainer decides are in *Open questions*, answered by the defaults
+  this document chose. Where this document had to
   choose, it says so and why, so a different answer changes one place.
 
 ## What it is
@@ -81,7 +85,12 @@ are smoothed over 20 ms, as the utility smooths its gains (ADR 0004 › 5).
 A group that is switched off (`enabled: false`) passes `x` through unchanged if it contains
 only effects. An instrument group produces silence and still consumes the track's notes,
 so switching it off cannot start an implicit instrument. Stored device states are retained
-for switching the group back on.
+for switching the group back on. The plug-ins inside keep their instances, not run, while the group is
+off, as a switched-off plug-in does: switched on again, each goes on with its own state and the
+values it was sent (only values changed meanwhile go to it), and its first block starts by
+releasing what it may still hold, as a switched-off plug-in's does
+([plugin hosting](plugin-hosting.md)), so a note that ended while the group was off does not
+sound on. This includes plug-ins in a drum kit's pads and effect returns and Faust devices.
 
 ### Mute and solo
 
@@ -190,6 +199,20 @@ a device inside the group (at any depth) and a range on that parameter's travel:
   that names the macro. This keeps the value of every parameter defined by one source.
 - A macro in a nested group can be mapped by a macro of the outer group, as any other parameter,
   so a preset's controls stay usable after it is put inside another group.
+- Mapping a parameter sets it for the macro's value at once, so it follows the macro from the
+  start; unmapping it leaves it at the value it has. Chosen so the project never holds a mapped
+  parameter at a value its macro does not give it.
+- For the same reason a device's randomizer (`device.randomize`) leaves a mapped parameter as it
+  is, and a move of a mapped plug-in parameter in the plug-in's own editor is not kept: the
+  project keeps the macro's value and sends it back to the plug-in. A switch or a list of choices
+  moved in the editor keeps the plug-in's step until the macro moves, since the plug-in rounds
+  the macro's value to a step of its own.
+- Commands that write a device's parameters directly—loading a sample into a Sampler or
+  Instrument, starting a recording into a Sampler, editing a Sampler's slices (which switches its
+  playback to Slices), updating a `.sd` device whose migration renames, drops or clamps a
+  parameter, or changing a pad's note and moving, copying, layering or swapping a pad whose
+  Sampler root follows the note—are refused when a parameter they would overwrite is mapped,
+  naming the macro.
 
 Applying a macro:
 
@@ -203,7 +226,8 @@ Applying a macro:
   parameter events at their frames ([plug-in hosting](plugin-hosting.md) › Events in a block,
   #109), and a macro can take the same path once it is built. Mapping a plug-in parameter needs
   the plug-in running (its parameter list comes from `get_params`); a mapping to a plug-in that is
-  missing is kept and does nothing.
+  missing, or not running yet, is kept and does nothing. The macro's travel spans the plug-in's own
+  range linearly, as `device.pluginParams` lists it.
 
 ### Plug-ins and built-in devices inside a group
 
@@ -260,8 +284,16 @@ Selecting devices and pressing **Ctrl+G** (Cmd+G on macOS) groups them (those of
 branch, next to each other); **Ctrl+Shift+G**
 ungroups a group of one branch. The context menu of a device has **Group**, and of a group
 **Ungroup**, **Add branch**, **Save as preset…**. Dragging a device between branches or into and
-out of a group moves it. While a parameter is being mapped, right-clicking it offers **Map to
-macro ▸ Macro 1 … 8**. The visual design is settled with the UI issue, against the design brief.
+out of a group moves it. Right-clicking a parameter of a device inside a group offers **Map to
+macro ▸ Macro 1 … 8** of the group that holds the device; a mapped parameter shows a dot on its
+control, its own drags send nothing, and its right-click offers **Unmap from** its macro instead.
+In the parameter list a mapped parameter is drawn disabled at its macro's value. A control that
+moves two parameters (an X/Y pad) names each in its menu, so each is mapped and unmapped on its
+own; one that moves a mapped parameter with others (an EQ band's frequency and gain on the
+curve) moves the others alone. A nested group's Mix, Gain and macro knobs take the same menu,
+for the macros of the group around it.
+A macro knob is dragged up and down (finer with Shift) and goes back to 0 on a double-click; a
+macro that maps nothing is drawn dim. The visual design is settled with the UI issue, against the design brief.
 
 ## Model
 

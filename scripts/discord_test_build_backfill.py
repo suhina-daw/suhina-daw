@@ -37,7 +37,7 @@ GITHUB = "https://api.github.com"
 # A thread's latest messages that are searched for an earlier post of the same commit.
 HISTORY = 100
 
-COMMIT = re.compile(r"^Commit `([0-9a-f]{7,40})` merged with main(?:, kept until (\d{4}-\d{2}-\d{2}))?\. \[The run\]\((\S+)\)\.$")
+COMMIT = re.compile(r"^Commit `([0-9a-f]{7,40})` merged with (?:\S+|its base branch)(?:, kept until (\d{4}-\d{2}-\d{2}))?\. \[The run\]\((\S+)\)\.$")
 ARTIFACT = re.compile(r"^\[([^\]]+)\]\((\S+)\) \((\d+) MB\)$")
 STATE = re.compile(r"^(.*?)(?: \(\[log\]\((\S+)\)\))?$")
 
