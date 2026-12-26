@@ -11,6 +11,7 @@ use suhina_automation::{AppEndpoints, SuhinaMcp};
 use suhina_engine::model::*;
 use suhina_session::{Projects, Session};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::oneshot;
 
 fn song() -> Session {
     let mut project = Project {
@@ -43,12 +44,28 @@ fn song() -> Session {
     Session::new(project)
 }
 
-enum Event {
-    Work,
+/// What the app does between the client's requests.
+#[derive(Clone, Copy)]
+enum Step {
     Enable,
     Disable,
     Play,
+}
+
+enum Event {
+    Work,
+    /// A step, answered once the app has done it.
+    Do(Step, oneshot::Sender<()>),
     Done,
+}
+
+/// Has the app take `step`, and waits until it has. A request sent before that could be answered
+/// first: a wake left over from the last request runs whatever is queued when it comes up, ahead of a
+/// step sent after it.
+async fn take(events: &mpsc::Sender<Event>, step: Step) {
+    let (done, taken) = oneshot::channel();
+    events.send(Event::Do(step, done)).unwrap();
+    taken.await.unwrap();
 }
 
 async fn client(server: SuhinaMcp, events: mpsc::Sender<Event>) {
@@ -85,14 +102,14 @@ async fn client(server: SuhinaMcp, events: mpsc::Sender<Event>) {
     ];
     for (id, (method, params)) in requests.into_iter().enumerate() {
         if id == 13 {
-            events.send(Event::Play).unwrap();
+            take(&events, Step::Play).await;
         } else if id == 19 {
-            events.send(Event::Disable).unwrap();
-            events.send(Event::Enable).unwrap();
+            take(&events, Step::Disable).await;
+            take(&events, Step::Enable).await;
         } else if id == 4 {
-            events.send(Event::Enable).unwrap();
+            take(&events, Step::Enable).await;
         } else if id == 9 {
-            events.send(Event::Disable).unwrap();
+            take(&events, Step::Disable).await;
         }
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         write.write_all(format!("{request}\n").as_bytes()).await.unwrap();
@@ -189,16 +206,23 @@ fn approved_client_needs_a_separate_grant_and_gets_a_playable_excerpt() {
     });
     loop {
         match receiver.recv().unwrap() {
-            Event::Play => {
-                projects.get_mut(id).unwrap().attach_player(suhina_session::Player::new(engine.controller(), None));
-                projects.set_mcp_audio(true);
-                engine.process(&mut vec![0.0; 19200]);
-                engine.handle(suhina_engine::LaunchCommand::Stop);
-                engine.process(&mut [0.0; 512]);
-                projects.set_mcp_audio(true);
+            Event::Do(step, done) => {
+                match step {
+                    Step::Play => {
+                        let player = suhina_session::Player::new(engine.controller(), None);
+                        projects.get_mut(id).unwrap().attach_player(player);
+                        projects.set_mcp_audio(true);
+                        engine.process(&mut vec![0.0; 19200]);
+                        engine.handle(suhina_engine::LaunchCommand::Stop);
+                        engine.process(&mut [0.0; 512]);
+                        projects.set_mcp_audio(true);
+                    }
+                    Step::Enable => projects.set_mcp_audio(true),
+                    Step::Disable => projects.set_mcp_audio(false),
+                }
+                // Nobody waits any more when the client has failed; its panic is what is reported.
+                let _ = done.send(());
             }
-            Event::Enable => projects.set_mcp_audio(true),
-            Event::Disable => projects.set_mcp_audio(false),
             Event::Work => {
                 endpoints.run_jobs(&mut projects);
             }
