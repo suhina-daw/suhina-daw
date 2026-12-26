@@ -838,9 +838,9 @@ impl App {
                     let gap = (laid.top() - main.bottom()).max(0.0);
                     (area.height() - above.min(area.height() - least) - gap).max(least)
                 } else if track_devices {
-                    let panels = detail_view::shown_panel_height(ui.ctx());
-                    let around = insets.devices - shown_device;
-                    self.device_row_height().max(panels + around).min((area.height() - MIN_VIEW).max(least))
+                    // One height for every device, a maintainer's decision: no panel may ask for
+                    // more (`crates/ui/tests/window/detail_height.rs`).
+                    self.device_row_height().min((area.height() - MIN_VIEW).max(least))
                 } else {
                     self.detail_height
                 }

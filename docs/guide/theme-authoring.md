@@ -3,7 +3,7 @@ description: Guide for people and AI assistants writing or editing a Suhina them
 read_when: write a theme, edit a theme, theme author guide, theme.css, theme package, theme folder files, color tokens, quick controls, variants, AI theme edits
 type: howto
 status: current
-last_verified: 2026-12-22
+last_verified: 2026-12-26
 covers:
   - crates/ui/src/kit/theme.rs
 ---
@@ -737,6 +737,7 @@ Elements, by name:
 | `#control-device-on` | a device's on switch (`[checked]` while it runs): a rule for every `button` reaches it, as it does any button, so a theme with one states `#control-device-on[checked]` |
 | `button[kind="close"]`, `button[kind="more"]` | an expanded panel's × and the browser's more tags: buttons like any other, so a rule for every `button` reaches them too; the base sheet draws the … with no fill until the pointer is on it |
 | `device[kind="group"]`, `device-row` | a device group's panel, and its branches (`[selected]` while shown, `[muted]` while muted); its `+ Branch` is a push button, `#control-add-branch`; a device's `accent-color` outlines it while selected |
+| `button[kind="pad"]`, `button[kind="pad-play"]` | a drum kit's pad (`[selected]` while its chain shows, `[muted]` while muted), whose border sets it off from the pads around it, and the play button on it |
 | `icon[kind]` in the piano roll | its tool pointer (`pointer`, the ring its `background-color`) and the strip's magnifier (`magnifier`); a clip's color swatch is `icon[kind="swatch"]` |
 | `start-page`, `plugin-manager` | the page with no project open, the Plug-in manager |
 | `dialog-title`, `dialog-actions`, `list-row`, `theme-card` | a dialog's title row (`background-color`; its words `label[kind="title"]`); a dialog's row of buttons (a flex row: `justify-content`, `gap`); a row of a list a click picks, in a dialog, on the start page, in the quick-add and project switcher lists and the Plug-in manager (`[selected]` for the picked one); a theme's card in the picker (`[selected]` for the theme in use: `border-color`, `background-color` for its tint, `accent-color` for the word *Active*) |
