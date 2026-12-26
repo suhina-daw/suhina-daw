@@ -292,8 +292,9 @@ point (`scene.stop`); a track whose slot in the row is empty keeps playing.
 **Suhina:** the launch button shows a play glyph at its left — the stop square while the row
 plays — then the scene's name, its tempo and time signature when it has them (`Drop 128 3/4`),
 with the number on the right. Right-clicking it opens the scene menu:
-fields for the name, the tempo (empty for none) and the time signature (`3/4`, empty for none),
-each applied with Enter, then **Insert scene below**, **Duplicate scene** and **Delete scene**
+labeled fields for the name, tempo (BPM) and time signature (`3/4`). Empty tempo and meter
+fields show **No change**. The labels stay visible while editing. Each field is
+applied with Enter. The commands below are **Insert scene below**, **Duplicate scene** and **Delete scene**
 (greyed out for the only scene). Every entry is a `scene.*` command, undone with Ctrl+Z. The
 control bar shows the time signature playing, and its position counts bars in it; a launched
 scene can change it. Dragging or typing into the control bar's time signature changes the project's

@@ -1002,10 +1002,20 @@ the sample map's layouts and its list, quick add's filters, a device's radio par
 menu or of a drop-down's list is `list-row[kind="menu"]`, `[selected]` for the chosen one, which a
 rule for every `button` does not reach), and a button that removes or discards
 something has its words in `label[kind="error"]`'s `color`. Scope them to one place with its element: `settings button`, `dialog text-input`.
+
 `border-width: 0` removes egui's own outline. egui draws one outline all round, so sides of
 different widths (`border-width: 0 0 2px`) give these widgets only the `border-color`; the
 browser's search field and Settings' theme swatches draw each side. Settings' choices of several parts (Ask, Panel,
 On) are `button` parts too, the chosen one `[checked]`.
+
+The status bar mixer symbol uses `icon[kind="mixer"]` for its color and size,
+with `[checked]` when the mixer is visible.
+
+In context menus, `icon[kind="menu"]` sets the leading symbol’s `color` and `font-size`
+(13 px by default, up to 16 px within the row). Without a color it follows the row, including
+disabled text. Snap, Triplet and mixer visibility show their state in that column
+(`icon[kind="menu"][checked]` when on). The grid
+sizes still use `button[kind="entry"][checked]` for the chosen value.
 
 A rule that is not scoped reaches egui's own widgets everywhere, wherever a view draws one
 outside a style scope: `button` (`:hover`, `:active`) their states, `button[checked]`

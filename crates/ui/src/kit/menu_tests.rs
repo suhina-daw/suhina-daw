@@ -169,7 +169,7 @@ fn built() -> Harness<'static, (Vec<String>, f32)> {
                     }
                 };
                 click(ui, super::Entry::new("Wood").chosen(false).enabled(false).named("Sound: Wood"), "Wood");
-                click(ui, super::Entry::new("Snap").check(true).key(Some("Ctrl+4")), "Snap");
+                click(ui, super::Entry::new("Snap").checkbox(true).key(Some("Ctrl+4")), "Snap");
                 click(ui, super::Entry::new("Mode").value("Draw"), "Mode");
                 super::Entry::new("Recolor").enabled(false).submenu(ui, |ui| {
                     super::item(ui, "Red", false);
@@ -199,6 +199,7 @@ fn a_built_entry_reads_its_name_its_state_and_its_key() {
     assert!(wood.accesskit_node().is_disabled(), "a grayed choice");
     assert_eq!(wood.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
     let snap = harness.get_by_label("Snap");
+    assert_eq!(snap.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
     assert_eq!(snap.accesskit_node().role(), egui::accesskit::Role::CheckBox);
     assert_eq!(snap.accesskit_node().data().keyboard_shortcut(), Some("Ctrl+4"));
     let source = harness.get_by_label("Source").accesskit_node();
@@ -338,4 +339,18 @@ fn a_slider_in_a_menu_registers_the_step_it_draws() {
     assert_eq!(*harness.state(), 3.0);
     let node = harness.get_by_label_contains("Depth");
     assert_eq!(node.accesskit_node().numeric_value(), Some(3.0), "the registered value is the set one");
+}
+
+#[test]
+fn the_icon_column_fits_beside_the_name_and_shortcut() {
+    let mut harness = Harness::builder().build_ui(|ui| {
+        crate::kit::theme::install(ui.ctx());
+        let entry = super::Entry::new("Quantize").compact().key(Some("Ctrl+U"));
+        let width = entry.icon(super::icons::QUANTIZE).width(ui);
+        assert!(width >= entry.width(ui) + 16.0);
+        assert_eq!(width, entry.icon(super::icons::CHOP).enabled(false).width(ui));
+        assert_eq!(width, entry.checkbox(false).width(ui));
+        assert_eq!(width, entry.checkbox(true).width(ui));
+    });
+    harness.run();
 }

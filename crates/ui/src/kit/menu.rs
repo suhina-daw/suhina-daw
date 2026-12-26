@@ -10,6 +10,8 @@
 //! `egui::Popup::menu`); a submenu opens with egui's own [`egui::containers::menu::SubMenu`]
 //! from the kit's row, so the keyboard and the pointer move between them as in any menu.
 
+pub mod icons;
+
 use egui::{Align2, Pos2, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo};
 
 use crate::kit::element::{BUTTON, Checked, LABEL, LIST_ROW, SEPARATOR, Selected};
@@ -66,6 +68,8 @@ enum Mark {
     Choice(bool),
     /// A check box, on or off.
     Check(bool),
+    /// A check box drawn in the icon column instead of filling the row.
+    Boxed(bool),
 }
 
 /// An entry of a menu, set up step by step and drawn with [`Entry::show`] (or
@@ -79,6 +83,7 @@ pub struct Entry<'a> {
     name: Option<&'a str>,
     trailing: Option<(&'a str, bool)>,
     mark: Mark,
+    icon: Option<&'static str>,
     enabled: bool,
     small: bool,
     marked: bool,
@@ -93,6 +98,7 @@ impl<'a> Entry<'a> {
             name: None,
             trailing: None,
             mark: Mark::Action,
+            icon: None,
             enabled: true,
             small: false,
             marked: false,
@@ -116,6 +122,18 @@ impl<'a> Entry<'a> {
     /// One of a set of choices, filled while `chosen`.
     pub fn chosen(mut self, chosen: bool) -> Self {
         self.mark = Mark::Choice(chosen);
+        self
+    }
+
+    /// Artwork for the leading column. The label remains the accessible name.
+    pub fn icon(mut self, svg: &'static str) -> Self {
+        self.icon = Some(svg);
+        self
+    }
+
+    /// Show the state in the leading column, leaving the row background for hover.
+    pub fn checkbox(mut self, on: bool) -> Self {
+        self.mark = Mark::Boxed(on);
         self
     }
 
@@ -164,7 +182,7 @@ impl<'a> Entry<'a> {
         response.widget_info(|| match self.mark {
             Mark::Action => WidgetInfo::labeled(Role::Button, enabled, name),
             Mark::Choice(on) => WidgetInfo::selected(Role::Button, enabled, on, name),
-            Mark::Check(on) => WidgetInfo::selected(Role::CheckBox, enabled, on, name),
+            Mark::Check(on) | Mark::Boxed(on) => WidgetInfo::selected(Role::CheckBox, enabled, on, name),
         });
         // A screen reader says the key after the name, as it does for any menu entry.
         if let Some((key, true)) = self.trailing {
@@ -216,7 +234,19 @@ impl<'a> Entry<'a> {
     fn face(&self, ui: &Ui) -> Face<'a> {
         // A compact row is as tall as the menu's rows are set (lower than a full row).
         let height = if self.small { ui.spacing().interact_size.y.max(1.0) } else { theme::ROW };
-        Face { small: self.small, height, trailing: self.trailing, enabled: self.enabled }
+        let icon = match self.mark {
+            Mark::Boxed(true) => Some(icons::CHECKED),
+            Mark::Boxed(false) => Some(icons::UNCHECKED),
+            _ => self.icon,
+        };
+        Face {
+            icon,
+            checked: self.mark == Mark::Boxed(true),
+            small: self.small,
+            height,
+            trailing: self.trailing,
+            enabled: self.enabled,
+        }
     }
 }
 
@@ -291,11 +321,19 @@ fn across(ui: &Ui, width: f32) -> f32 {
 /// menu's, how tall, the key that does the same at its right end, and whether it takes a click.
 #[derive(Clone, Copy)]
 struct Face<'a> {
+    checked: bool,
+    icon: Option<&'static str>,
     small: bool,
     height: f32,
     /// What its right end shows: a key (`true`, in the mono font) or a value (in the menu's).
     trailing: Option<(&'a str, bool)>,
     enabled: bool,
+}
+
+impl Face<'_> {
+    fn gutter(self) -> f32 {
+        if self.icon.is_some() { 20.0 } else { 0.0 }
+    }
 }
 
 /// The room between a row's words and its key.
@@ -319,7 +357,18 @@ fn row(ui: &mut Ui, text: &str, checked: bool, extra: f32, face: Face<'_>) -> Re
         let key_ink = if face.enabled { hint } else { hint.gamma_multiply(0.6) };
         widgets::text_in(ui.painter(), inside, Align2::RIGHT_CENTER, key, key_font, key_ink);
     }
-    let words = Rect::from_min_max(inside.min, inside.max - Vec2::new(key_width, 0.0));
+    if let Some(svg) = face.icon {
+        let icon = crate::kit::element::ICON
+            .attribute("kind", "menu")
+            .attr(Checked, face.checked)
+            .pointer(hot && face.enabled, false, !face.enabled)
+            .enter();
+        let size = icon.font_size_or(13.0).clamp(1.0, face.height.min(16.0));
+        let center = inside.left_center() + Vec2::new(7.0, 0.0);
+        let bounds = Rect::from_center_size(center, Vec2::splat(size));
+        crate::kit::skin::paint_icon(ui.painter(), bounds, svg, icon.own_color_or(ink));
+    }
+    let words = Rect::from_min_max(inside.min + Vec2::new(face.gutter(), 0.0), inside.max - Vec2::new(key_width, 0.0));
     widgets::text_in(ui.painter(), words, Align2::LEFT_CENTER, text, font, ink);
     response
 }
@@ -371,7 +420,7 @@ fn natural_width(ui: &Ui, text: &str, extra: f32, face: Face<'_>) -> (f32, f32) 
     let font = theme::ui_font(if face.small { theme::TEXT_SMALL } else { theme::TEXT });
     let key_font = key_font(face, &font);
     let key_width = face.trailing.map_or(0.0, |(key, _)| widgets::text_width(ui, key, key_font) + KEY_GAP);
-    (widgets::text_width(ui, text, font) + key_width + 2.0 * INSET + extra, key_width)
+    (widgets::text_width(ui, text, font) + face.gutter() + key_width + 2.0 * INSET + extra, key_width)
 }
 
 /// One line of `text` in `ink` that takes no click, as wide as it needs.

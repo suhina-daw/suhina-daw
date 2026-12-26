@@ -44,7 +44,7 @@ than 920 px the two pictures are left out, so the messages keep their room.
   (`view.mixer`), and is lit while it is on. Each view has its own: the Arrangement view's is hidden
   until it is first shown (`arrangement_mixer`), the Launcher view's shows until it is hidden
   (`launcher_mixer`), and its slots have the room then.
-- The arrow beside it opens a menu of what the strips of both views show: **Inputs and outputs**
+- The arrow beside it opens a menu with check boxes for the mixer and the sections shown in both views: **Inputs and outputs**
   (`session_mixer_io`, as the I/O button over Main's strip), **Inserts** (`mixer_inserts`) and
   **Sends** (`mixer_sends`). The fader has the room of what is left out. The menu stays open while
   its boxes are ticked.

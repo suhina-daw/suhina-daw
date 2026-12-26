@@ -59,7 +59,7 @@ pub fn grid_entries(
             });
         }
     };
-    pick(ui, menu::Entry::new("Snap to grid").check(grid.snap).key(Some(&keys[0])), grid.toggle_snap());
+    pick(ui, menu::Entry::new("Snap to grid").checkbox(grid.snap).key(Some(&keys[0])), grid.toggle_snap());
     menu::separator(ui);
     let widths = Width::ALL
         .into_iter()
@@ -82,10 +82,10 @@ pub fn grid_entries(
         .collect();
     table(ui, "Fixed grid", 5, values);
     menu::separator(ui);
-    pick(ui, menu::Entry::new("Narrow grid").key(Some(&keys[1])), grid.narrower());
-    pick(ui, menu::Entry::new("Widen grid").key(Some(&keys[2])), grid.wider());
+    pick(ui, menu::Entry::new("Narrow grid").icon(menu::icons::NARROW).key(Some(&keys[1])), grid.narrower());
+    pick(ui, menu::Entry::new("Widen grid").icon(menu::icons::WIDEN).key(Some(&keys[2])), grid.wider());
     menu::separator(ui);
-    pick(ui, menu::Entry::new("Triplet grid").check(grid.triplet).key(Some(&keys[3])), grid.toggle_triplet());
+    pick(ui, menu::Entry::new("Triplet grid").checkbox(grid.triplet).key(Some(&keys[3])), grid.toggle_triplet());
     picked.get().filter(|p| *p != grid)
 }
 

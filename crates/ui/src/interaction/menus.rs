@@ -831,11 +831,11 @@ pub fn clip_menu(
         }
         menu::separator(ui);
     }
-    if menu::entry(ui, "Copy", Some(&shown("Ctrl+C")), true).clicked() {
+    if menu::Entry::new("Copy").icon(menu::icons::COPY).key(Some(&shown("Ctrl+C"))).show(ui).clicked() {
         actions.push(Action::new("clip.copy", json!({ "clips": list.clone() })));
         ui.close();
     }
-    if menu::entry(ui, "Duplicate", Some(&shown("Ctrl+D")), true).clicked() {
+    if menu::Entry::new("Duplicate").icon(menu::icons::DUPLICATE).key(Some(&shown("Ctrl+D"))).show(ui).clicked() {
         let mut params = json!({ "clips": list.clone() });
         if stack {
             params["stack"] = json!(true);
@@ -843,7 +843,7 @@ pub fn clip_menu(
         actions.push(Action::new("clip.duplicate", params));
         ui.close();
     }
-    if menu::entry(ui, "Duplicate linked", None, true).clicked() {
+    if menu::Entry::new("Duplicate linked").icon(menu::icons::LINKED_COPY).show(ui).clicked() {
         let mut params = json!({ "clips": list.clone(), "linked": true });
         if stack {
             params["stack"] = json!(true);
@@ -852,25 +852,31 @@ pub fn clip_menu(
         ui.close();
     }
     // Clips that play the same notes or audio, not yet linked: one content from now on.
-    if linkable && menu::entry(ui, "Link", None, true).clicked() {
+    if linkable && menu::Entry::new("Link").icon(menu::icons::LINK).show(ui).clicked() {
         actions.push(Action::new("clip.link", json!({ "clips": list.clone() })));
         ui.close();
     }
-    if linked && menu::entry(ui, "Unlink", None, true).clicked() {
+    if linked && menu::Entry::new("Unlink").icon(menu::icons::UNLINK).show(ui).clicked() {
         actions.push(Action::new("clip.unlink", json!({ "clips": list.clone() })));
         ui.close();
     }
     let mute = if enabled { "Mute" } else { "Unmute" };
-    if menu::entry(ui, mute, Some("0"), true).clicked() {
+    if menu::Entry::new(mute)
+        .icon(if enabled { menu::icons::MUTE } else { menu::icons::UNMUTE })
+        .key(Some("0"))
+        .show(ui)
+        .clicked()
+    {
         actions.push(Action::new("clip.setEnabled", json!({ "clips": list.clone(), "enabled": !enabled })));
         ui.close();
     }
     menu::separator(ui);
-    if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
+    if menu::Entry::new("Add Faust device…").icon(menu::icons::ADD).key(Some(&shown("Ctrl+Shift+F"))).show(ui).clicked()
+    {
         actions.push(Action::new("ui.addFaust", json!({ "track": track.0 })));
         ui.close();
     }
-    if menu::entry(ui, "Delete", Some("Del"), true).clicked() {
+    if menu::Entry::new("Delete").icon(menu::icons::DELETE).key(Some("Del")).show(ui).clicked() {
         actions.push(Action::new("clip.delete", json!({ "clips": list })));
         ui.close();
     }
@@ -892,13 +898,13 @@ pub fn clip_edit_menu(
     let (start, length) = span;
     menu::separator(ui);
     let inside = at.filter(|beat| *beat > start && *beat < start + length);
-    if menu::entry(ui, "Split here", None, inside.is_some()).clicked()
+    if menu::Entry::new("Split here").icon(menu::icons::SPLIT).enabled(inside.is_some()).show(ui).clicked()
         && let Some(beat) = inside
     {
         actions.push(Action::new("clip.split", json!({ "clip": clip.0, "at": beat })));
         ui.close();
     }
-    if menu::entry(ui, "Consolidate", Some(&shown("Ctrl+J")), true).clicked() {
+    if menu::Entry::new("Consolidate").icon(menu::icons::JOIN).key(Some(&shown("Ctrl+J"))).show(ui).clicked() {
         actions.push(Action::new("clip.consolidate", json!({ "track": track.0, "start": joined.0, "end": joined.1 })));
         ui.close();
     }
@@ -990,22 +996,35 @@ pub struct SceneMenu<'a> {
 /// The menu of a scene's launch button: name, tempo, time signature, insert, duplicate, delete.
 pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) {
     let scene = menu.number;
-    // The text fields fill the menu, so it has a width of its own.
-    ui.set_width(200.0);
+    // Bound the text edits even if the popup is offered the width of the window.
+    ui.set_width(232.0);
     let tempo = menu.tempo_bpm.map(|bpm| format!("{bpm}")).unwrap_or_default();
     let signature = menu.time_signature.map(|ts| format!("{}/{}", ts.numerator, ts.denominator)).unwrap_or_default();
     let fields = [
-        ("name", menu.name.to_string(), "Name"),
-        ("tempo", tempo, "Tempo (bpm), empty for none"),
-        ("signature", signature, "Time signature, such as 3/4"),
+        ("name", menu.name.to_string(), "Name", "Scene name", ""),
+        ("tempo", tempo, "Tempo (BPM)", "Scene tempo", "No change"),
+        ("signature", signature, "Time signature", "Scene time signature", "No change"),
     ];
-    for (key, current, hint) in fields {
+    for (key, current, label, name, hint) in fields {
         let id = Id::unique(("scene-field", key, scene));
         let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
-        let response = crate::kit::widgets::text_input(
-            ui,
-            egui::TextEdit::singleline(&mut text).hint_text(hint).desired_width(f32::INFINITY),
-        );
+        let response = ui
+            .horizontal(|ui| {
+                let start = ui.cursor().left();
+                let caption = crate::kit::controls::text(ui, label);
+                ui.add_space((start + 100.0 - ui.cursor().left()).max(0.0));
+                let edit =
+                    egui::TextEdit::singleline(&mut text).id(id).hint_text(hint).desired_width(ui.available_width());
+                let response = crate::kit::widgets::text_input(ui, edit).labelled_by(caption.id);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
+                response
+            })
+            .inner;
+        if key == "signature" {
+            response.clone().on_hover_text("For example, 3/4. Clear to leave the time signature unchanged on launch.");
+        } else if key == "tempo" {
+            response.clone().on_hover_text("Clear to leave the tempo unchanged on launch.");
+        }
         if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             if text.trim() != current {
                 actions.extend(scene_field_action(key, scene - 1, &text));
@@ -1017,18 +1036,18 @@ pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) 
         ui.data_mut(|d| d.insert_temp(id, text));
     }
     menu::separator(ui);
-    if menu::entry(ui, "Insert scene below", None, true).clicked() {
+    if menu::Entry::new("Insert scene below").icon(menu::icons::ADD).show(ui).clicked() {
         actions.push(Action::new("scene.insert", json!({ "scene": scene })));
         ui.close();
     }
-    if menu::entry(ui, "Duplicate scene", None, true).clicked() {
+    if menu::Entry::new("Duplicate scene").icon(menu::icons::DUPLICATE).show(ui).clicked() {
         actions.push(Action::new("scene.duplicate", json!({ "scene": scene - 1 })));
         ui.close();
     }
     let several = menu.picked.len() > 1;
     let deleted = menu.picked.len().max(1);
     let label = if several { format!("Delete {deleted} scenes") } else { "Delete scene".to_owned() };
-    if menu::entry(ui, &label, None, menu.count > deleted).clicked() {
+    if menu::Entry::new(&label).icon(menu::icons::DELETE).enabled(menu.count > deleted).show(ui).clicked() {
         actions.push(if several {
             delete_scenes(menu.picked)
         } else {
