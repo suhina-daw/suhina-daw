@@ -1181,7 +1181,7 @@ impl Lines {
 }
 
 /// The project's tracks, in track order, as their nesting goes.
-pub(super) fn track_places(grid: &TrackGrid) -> Vec<Place> {
+pub(crate) fn track_places(grid: &TrackGrid) -> Vec<Place> {
     grid.columns.iter().map(Column::place).collect()
 }
 

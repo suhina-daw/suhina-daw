@@ -191,8 +191,8 @@ Settings › Launcher and mixer › **Select on launch** (On by default, saved a
 `select_on_launch`). Enter is the action `selection.launch`; the arrows are `selection.up`,
 `selection.down`, `selection.left` and `selection.right` (all rebindable,
 [shortcuts](../shortcuts.md)); left and right move to the next track with clip slots (groups and
-return tracks are skipped) and keep the scene, up and down stay in the track. They act in the
-Launcher view only, and only while a clip slot is selected.
+return tracks are skipped) and keep the scene, up and down stay in the track. With no slot
+selected and a track picked they are [its volume and pan](arrangement-editing.md#the-arrow-keys-on-a-track).
 
 **Several slots** (#1317). Ctrl-click (Cmd) adds a slot to the selection or takes it out,
 Shift-click selects the rectangle from the slot clicked before it to the clicked one, across the

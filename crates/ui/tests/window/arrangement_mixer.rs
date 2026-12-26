@@ -373,6 +373,10 @@ fn send_panel_shares_the_send_with_the_return_and_inline_mode() {
     harness.run();
     let first = harness.get_by_label(send).rect();
     assert!(first.top() >= harness.get_by_label("Track Drums").rect().bottom());
+    // Its name takes the low row whole, and is what a click there selects; the row opened has the mark.
+    assert!(harness.query_by_label("From on A Reverb").is_none());
+    harness.get_by_label("Expand A Reverb").click();
+    harness.run();
     harness.get_by_label("From on A Reverb").click();
     harness.run();
     assert!(harness.get_by_label(send).rect().top() > first.top());
@@ -532,4 +536,84 @@ fn many_returns_leave_the_tracks_half_the_launcher() {
     let width = |name: &str| strip(&harness, name).unwrap().width();
     assert!((width("A Reverb") - 84.0).abs() < 0.5, "{}", width("A Reverb"));
     assert!(width("Drums") > 100.0);
+}
+
+/// With a track picked the arrows are its volume and pan, Shift finer, several tracks by as much
+/// each and a run of presses one undo step; Ctrl and an arrow steps from track to track.
+#[test]
+fn the_arrow_keys_mix_the_selected_track_and_step_between_tracks() {
+    let mixed = |h: &Harness<'static, App>, name: &str| -> (f64, f64) {
+        let p = h.state().session().unwrap().project();
+        let track = p.tracks.iter().find(|t| t.name == name).unwrap().id;
+        let channel = p.channel_of_track(track).unwrap();
+        ((200.0 * channel.volume.log10()).round() / 10.0, (channel.pan * 100.0).round() / 100.0)
+    };
+    let press = |h: &mut Harness<'static, App>, modifiers: Modifiers, keys: &[Key]| {
+        // Each press in one frame, a quarter of a second in a test: a run of them, as a person's.
+        for &key in keys {
+            h.input_mut().events.push(egui::Event::ModifiersChanged(modifiers));
+            for pressed in [true, false] {
+                let press = egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+                h.input_mut().events.push(press);
+            }
+            h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
+            h.step();
+        }
+        h.step();
+    };
+    let selected = |h: &Harness<'static, App>| {
+        let session = h.state().session().unwrap();
+        session.selected_track().map(|t| session.project().shown_track_name(t))
+    };
+    for arrangement in [true, false] {
+        let mut harness = window(demo_app());
+        if arrangement {
+            harness.get_by_label("Arrangement view").click();
+            harness.run_steps(4);
+        }
+        let (volume, pan) = mixed(&harness, "Bass");
+        let keys = mixed(&harness, "Keys");
+        harness.get_by_label("Track Bass").click();
+        harness.run_steps(4);
+        press(&mut harness, Modifiers::NONE, &[Key::ArrowDown, Key::ArrowDown, Key::ArrowUp]);
+        press(&mut harness, Modifiers::SHIFT, &[Key::ArrowDown]);
+        press(&mut harness, Modifiers::NONE, &[Key::ArrowRight, Key::ArrowRight]);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.051;
+        let now = mixed(&harness, "Bass");
+        assert!(near(now.0, volume - 1.1) && near(now.1, pan + 0.04), "{arrangement}: {now:?}");
+        assert_eq!(mixed(&harness, "Keys"), keys, "the others stay");
+        press(&mut harness, Modifiers::COMMAND, &[Key::Z]);
+        assert_eq!(mixed(&harness, "Bass").1, pan, "the pan's presses are one step");
+        press(&mut harness, Modifiers::COMMAND, &[Key::Z]);
+        assert_eq!(mixed(&harness, "Bass"), (volume, pan), "and the volume's");
+
+        press(&mut harness, Modifiers::COMMAND, &[Key::ArrowDown]);
+        assert_eq!(selected(&harness).as_deref(), Some("Keys"), "{arrangement}");
+        press(&mut harness, Modifiers::NONE, &[Key::ArrowDown]);
+        assert!(near(mixed(&harness, "Keys").0, keys.0 - 1.0), "the keys are the new track's");
+        press(&mut harness, Modifiers::COMMAND, &[Key::ArrowUp, Key::ArrowUp, Key::ArrowUp, Key::ArrowUp]);
+        assert_eq!(selected(&harness).as_deref(), Some("Drums"), "it stays at the first");
+        let (drums, bass) = (mixed(&harness, "Drums"), mixed(&harness, "Bass"));
+        harness.get_by_label("Track Bass").click_modifiers(Modifiers::COMMAND);
+        harness.run_steps(4);
+        press(&mut harness, Modifiers::NONE, &[Key::ArrowDown]);
+        assert!(near(mixed(&harness, "Drums").0, drums.0 - 1.0) && near(mixed(&harness, "Bass").0, bass.0 - 1.0));
+    }
+}
+
+/// The arrows leave the track alone when a clip on it, or a slot, was picked last.
+#[test]
+fn the_arrow_keys_leave_the_mixer_alone_with_a_clip_or_a_slot_picked() {
+    let channels = |h: &Harness<'static, App>| h.state().session().unwrap().project().channels.clone();
+    let mut harness = window(demo_app());
+    let before = channels(&harness);
+    harness.get_by_label("Track Bass").click();
+    harness.run_steps(4);
+    harness.get_by_label("Select Beat A on Drums (scene 2)").click();
+    harness.run_steps(4);
+    for key in [Key::ArrowDown, Key::ArrowUp, Key::ArrowRight, Key::ArrowLeft] {
+        harness.key_press(key);
+        harness.run_steps(2);
+    }
+    assert_eq!(channels(&harness), before, "the slot's selection moved instead");
 }

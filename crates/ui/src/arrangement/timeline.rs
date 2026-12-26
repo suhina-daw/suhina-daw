@@ -145,6 +145,9 @@ pub struct Lane {
     /// An FX track at the end of the list, a fixed row along the view's bottom
     /// ([`Timeline::dock`]).
     pub docked: bool,
+    /// Its number, as every view shows it ([`Project::track_number`]); 0 for an FX track, which has
+    /// a letter.
+    pub number: usize,
     /// Presentation-only parent: no audio controls or routing of its own.
     pub folder: bool,
     pub track: TrackId,
@@ -474,6 +477,7 @@ impl Timeline {
             let clips = sub_rows(clips, track.id, rows_before, &mut stack_rows);
             lanes.push(Lane {
                 docked: false,
+                number: if kind == ColumnKind::Return { 0 } else { number },
                 folder: track.is_folder(),
                 track: track.id,
                 // Its `#` read as its number (#946).

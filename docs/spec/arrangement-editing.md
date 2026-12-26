@@ -1229,6 +1229,26 @@ start at 0 dB. A dragged pan stops in the middle the same way, within two steps 
 
 A tall mixer strip draws its pan as a knob whichever Mixer controls is on.
 
+### The arrow keys on a track
+
+With a track picked by its header or its strip, and nothing picked on it since, the arrow keys are its
+mixer's without a click on the fader first, in both views:
+
+| Key | What it does |
+|---|---|
+| Up, Down | Volume 1 dB up or down; with Shift 0.1 dB (`selection.up`, `.down`, `.upFine`, `.downFine`) |
+| Left, Right | Pan one step to that side (`selection.left`, `.right`) |
+| Ctrl+Up, Ctrl+Down | Select the track before or after, as the view shows them (`selection.previousTrack`, `.nextTrack`) |
+
+Several selected tracks move by as much each, as a drag of one of their faders moves them (#707,
+#1131). Presses within a second of each other, a held key's repeats among them, are one undo step.
+Stepping leaves out the tracks in a folded group and hidden rows, and stays at the ends of the list.
+
+What was picked last has the arrows: selected automation points move, a clip slot's selection moves
+in the Launcher, notes move while the piano roll has the keyboard, and a device's control that was
+clicked is stepped (#1153). With an arrangement clip or a time selection picked they do nothing.
+With **Auto-arm the selected track** on, a track stepped to is armed as a clicked one is.
+
 ## Over other clips
 
 The moved clip covers `[start, start + length)` on its lane. Every other clip on that lane:
@@ -1302,6 +1322,9 @@ New regular tracks start at 40 px; return rows start at the compact 20 px height
 track or return toggles between that compact row and 40 px (or its last manually expanded
 height). Group arrows retain their existing child-folding behavior. Automation remains visible
 at the left and a compact volume field follows the name when the header has sufficient width.
+An FX track's compact row has its volume and pan as wide as the tracks' and in the same columns,
+whatever its name; a name with no room is cut, and its tooltip shows it whole. Where the name takes
+all the room, the mark that lists what sends to the track is there once the row is opened.
 Row height is view state, not an edit to the music project.
 
 ## Named row sizes

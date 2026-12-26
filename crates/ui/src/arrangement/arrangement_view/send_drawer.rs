@@ -9,6 +9,9 @@ const STEP: f32 = 23.0;
 const PAGE: usize = 3;
 /// The width of the mark that opens a list.
 const MARK: f32 = 28.0;
+
+/// How wide the mark is on an FX track that fewer than ten tracks send to: its row is short.
+const FX_MARK: f32 = 22.0;
 /// How far in a list's rows start, past the track's color and its meter.
 const INDENT: f32 = 24.0;
 
@@ -139,8 +142,10 @@ fn mark(
     painter.line_segment([tip, tip + Vec2::new(back.x, 0.0)], stroke);
     painter.line_segment([tip, tip + Vec2::new(0.0, back.y)], stroke);
     if count > 0 {
-        let text =
-            Rect::from_min_max(Pos2::new(center.x + 6.0, rect.top()), Pos2::new(rect.right() - 3.0, rect.bottom()));
+        let text = Rect::from_min_max(
+            Pos2::new(center.x + 6.0, rect.top()),
+            Pos2::new(rect.right() - if rect.width() < MARK { 1.0 } else { 3.0 }, rect.bottom()),
+        );
         let font = theme::mono_font(theme::TEXT_SMALL);
         widgets::text_in(painter, text, Align2::RIGHT_CENTER, &count.to_string(), font, ink);
     }
@@ -206,8 +211,15 @@ pub(super) fn show(
     // Reserve the editable text and any leading icons before taking a button slot.
     let type_icon = lane.kind == ColumnKind::Track && (lane.plays_notes || lane.plays_audio);
     let room = name.width() - 48.0 - 19.0 * (usize::from(type_icon) + usize::from(lane.frozen.is_some())) as f32;
-    if room >= 24.0 || (open && name.width() >= 46.0) {
-        let at = Rect::from_min_max(Pos2::new(name.right() - MARK, name.top()), name.max);
+    let width = if from && count < 10 { FX_MARK } else { MARK };
+    // On an FX track the mark is there when the whole name leaves it room: a low row's name comes first,
+    // whole and clicked to select the track, and the row opened with its arrow has both.
+    let fits = from && {
+        let text = painter.layout_no_wrap(lane.name.clone(), theme::ui_font(theme::TEXT), Color32::WHITE);
+        open || name.width() >= text.size().x + 3.0 + width
+    };
+    if fits || room >= 24.0 || (open && name.width() >= 46.0) {
+        let at = Rect::from_min_max(Pos2::new(name.right() - width, name.top()), name.max);
         name.max.x = at.left() - 3.0;
         if at.intersects(visible) && mark(ui, painter, at, visible, id, lane, title, count, open, fill) {
             state.send_drawer.requested = (!open).then_some(track);
