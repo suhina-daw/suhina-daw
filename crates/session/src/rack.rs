@@ -3027,7 +3027,30 @@ impl Rack {
         Ok(())
     }
 
-    /// The parameters of `key` for a project command or mapping edit. Cached listings answer at
+    /// Takes in completed background probes and adds their failures to the rack's notices.
+    fn receive_probed_listings(&mut self) {
+        let mut noticed = Vec::new();
+        self.receive_probes(&mut noticed);
+        self.notices.extend(noticed);
+    }
+
+    /// The parameters of `key` for an explicit `device.pluginParams` command: a running plug-in
+    /// is asked now and its answer waits; a frozen track's uncached resting plug-in still gets a
+    /// background probe, and a cached resting listing answers at once.
+    pub(crate) fn params_for_listing_command(
+        &mut self,
+        project: &Project,
+        key: u64,
+    ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+        self.driven.insert(key, driven_param_set(project, key));
+        self.receive_probed_listings();
+        if self.instances.contains_key(&key) {
+            return self.params(key);
+        }
+        self.resting_params_for_project(project, key)
+    }
+
+    /// The parameters of `key` for a mapping edit or project read. Cached listings answer at
     /// once and stale ones are refreshed in the background; a frozen track's uncached resting
     /// plug-in gets a background probe. Never waits for a host on the calling thread.
     pub(crate) fn params_for_project(
@@ -3036,9 +3059,7 @@ impl Rack {
         key: u64,
     ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
         self.driven.insert(key, driven_param_set(project, key));
-        let mut noticed = Vec::new();
-        self.receive_probes(&mut noticed);
-        self.notices.extend(noticed);
+        self.receive_probed_listings();
         if self.instances.contains_key(&key) {
             if let Some(list) = self.cached_params(key) {
                 if self.instances.get(&key).is_some_and(|instance| instance.list_due(Instant::now())) {
@@ -3051,6 +3072,16 @@ impl Rack {
                 "the plug-in is listing its parameters in the background; try again when it has answered".into()
             );
         }
+        self.resting_params_for_project(project, key)
+    }
+
+    /// Answers from a resting frozen track's plug-in listing, starting its background probe when
+    /// none is cached or reporting its remembered failure.
+    fn resting_params_for_project(
+        &mut self,
+        project: &Project,
+        key: u64,
+    ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
         if self.resting_listings.contains_key(&key) {
             return self.cached_params(key).ok_or_else(|| "the plug-in's parameters are missing".into());
         }

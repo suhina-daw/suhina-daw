@@ -1682,11 +1682,13 @@ fn a_frozen_faust_plug_in_probes_with_its_source_spec() {
     let mut rack = Rack::default();
     rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
     rack.sample_rate = 48_000;
-    let absolute = make("/tmp/gain.dsp");
+    let source = std::env::temp_dir().join("gain.dsp");
+    let absolute = make(&source.display().to_string());
     let key = plugin_devices(&absolute)[0].key;
     let (launch, _) = rack.resting_probe_launch(&absolute, key).expect("an absolute Faust source launches");
-    assert_eq!(launch.plugin, "faust:/tmp/gain.dsp");
-    assert_eq!(launch.group.as_deref(), Some("faust:/tmp/gain.dsp"), "the source groups its host process");
+    let spec = format!("faust:{}", source.display());
+    assert_eq!(launch.plugin, spec);
+    assert_eq!(launch.group.as_deref(), Some(spec.as_str()), "the source groups its host process");
     let relative = make("gain.dsp");
     let key = plugin_devices(&relative)[0].key;
     assert!(rack.resting_probe_launch(&relative, key).is_none(), "a relative Faust source is not launched");

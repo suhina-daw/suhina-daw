@@ -1758,6 +1758,16 @@ impl Session {
         self.plugins.params_for_project(&self.project, key)
     }
 
+    /// The parameters of the hosted plug-in device `key` for the explicit listing command,
+    /// waiting for a running plug-in's answer while a resting frozen one still probes in the
+    /// background.
+    pub(crate) fn plugin_params_for_listing_command(
+        &mut self,
+        key: u64,
+    ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+        self.plugins.params_for_listing_command(&self.project, key)
+    }
+
     /// The cached parameter listing of the plug-in device at `path` on `track`, without asking
     /// its host; used for mapping metadata while the device is not running or between listings.
     pub fn cached_plugin_params_at(

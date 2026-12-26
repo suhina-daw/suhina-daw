@@ -820,8 +820,8 @@ impl MeterWriter {
         self.assign_with_modulations(tracks, tracks);
     }
 
-    /// [`MeterWriter::assign`], also assigning the modulation tables of tracks after the metered
-    /// ones (the project's full track order).
+    /// Like `MeterWriter::assign`, also assigning the modulation tables of tracks after the
+    /// metered ones (the project's full track order).
     pub(crate) fn assign_with_modulations(&mut self, tracks: &[TrackId], modulation_tracks: &[TrackId]) {
         self.monitor.spectrum.clear();
         self.monitor.main_modulations.clear();

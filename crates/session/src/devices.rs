@@ -4315,7 +4315,7 @@ pub(crate) fn show_all_plugin_params(session: &mut Session, params: &Value) -> R
 /// The parameters of a running plug-in device, as its plug-in lists them.
 pub(crate) fn plugin_params(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let key = plugin_key(session, params)?;
-    let list = session.plugin_params_for(key)?;
+    let list = session.plugin_params_for_listing_command(key)?;
     Ok(Value::Array(
         list.iter()
             .filter(|p| !p.hidden)
