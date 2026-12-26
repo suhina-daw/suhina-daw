@@ -373,8 +373,6 @@ pub struct ArrangementViewState {
     /// The beat of that right-click as it was, not snapped to the grid: the bar line nearest it
     /// is the one its time-signature entries are for.
     pub(super) signature_menu_beat: f64,
-    /// The name being typed for a marker in its menu.
-    pub(super) marker_name: Option<(usize, String)>,
 }
 
 impl Default for ArrangementViewState {
@@ -470,7 +468,6 @@ impl Default for ArrangementViewState {
             automation: LanesState::default(),
             marker_menu_beat: 0.0,
             signature_menu_beat: 0.0,
-            marker_name: None,
         }
     }
 }
