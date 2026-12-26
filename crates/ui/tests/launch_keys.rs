@@ -141,7 +141,8 @@ fn pad(harness: &mut Harness<'static, App>, key: u8, down: bool) {
         suhina_engine::LiveEvent::NoteOff { key }
     };
     harness.state().projects().live_input().send_from(source, event);
-    harness.run();
+    // Playback keeps asking for frames: draw a fixed number, never wait for it to settle.
+    harness.run_steps(2);
 }
 
 #[test]
@@ -169,6 +170,32 @@ fn the_mapping_mode_maps_a_pad_that_then_launches_the_slot() {
     // A pad nothing maps is not taken: it plays the armed tracks as before.
     pad(&mut harness, 37, true);
     assert_eq!(harness.state().projects().live_input().held_mapped_notes(), 0);
+}
+
+#[test]
+fn a_pad_let_go_while_a_dialog_is_open_still_releases_its_gate_clip() {
+    use suhina_ui::kit::widgets::Action;
+
+    let mut project = demo_project();
+    let clip = project.launcher.columns[0].slots[0].clip.as_mut().unwrap();
+    clip.launch.mode = LaunchMode::Gate;
+    clip.launch.quantization = LaunchQuantization::None;
+    project.controller_mappings.push(ControllerMapping {
+        source: MappingSource::note(10, 36).unwrap(),
+        target: MappingTarget::Slot { track: TrackId(1), scene: 0 },
+    });
+    let (mut h, mut renderer) = window_with_project(project);
+    let mut samples = [0.0; 256];
+    pad(&mut h, 36, true);
+    renderer.process(&mut samples);
+    assert_eq!(renderer.monitor().column(0).unwrap().playing, Some(0));
+
+    // The About dialog holds the frame's actions; the pad's release is not one of them.
+    h.state_mut().run(&Action::new("help.about", serde_json::json!({})));
+    h.run_steps(2);
+    pad(&mut h, 36, false);
+    renderer.process(&mut samples);
+    assert_eq!(renderer.monitor().column(0).unwrap().playing, None);
 }
 
 #[test]

@@ -188,7 +188,73 @@ fn the_waker_is_called_for_each_press_and_release() {
 }
 
 #[test]
-fn the_queue_and_the_held_notes_are_capped() {
+fn a_held_note_stays_taken_after_its_mapping_is_removed() {
+    let input = LiveInput::default();
+    input.set_mapped_notes(notes(&[(1, 60)]), false);
+    input.send_from(pads(0), LiveEvent::NoteOn { key: 60, velocity: 0.8 });
+    input.set_mapped_notes(BTreeSet::new(), false);
+    // A second note on before the note off must not play: its note off is the held pad's, so
+    // a track that heard it would never hear it end.
+    input.send_from(pads(0), LiveEvent::NoteOn { key: 60, velocity: 0.8 });
+    assert_eq!(played(&input), 0);
+    input.send_from(pads(0), LiveEvent::NoteOff { key: 60 });
+    assert_eq!(input.drain_mapped(), [press(1, 60), release(1, 60)]);
+    assert_eq!(played(&input), 0);
+    // Let go, the note is unmapped and plays.
+    input.send_from(pads(0), LiveEvent::NoteOn { key: 60, velocity: 0.8 });
+    assert_eq!(played(&input), 1);
+}
+
+#[test]
+fn every_occurrence_of_a_held_pad_stays_taken_until_the_last_ends() {
+    let input = LiveInput::default();
+    input.set_mapped_notes(notes(&[(1, 60)]), false);
+    let id = |serial| NoteInstanceId::from_parts(1, serial).unwrap();
+    let on = NoteInstanceEvent::On { key: 60, velocity: 0.8, expression: NoteExpressionState::default() };
+    let off = NoteInstanceEvent::Off { key: 60, velocity: 0.0 };
+    let bend = NoteInstanceEvent::Expression { kind: NoteExpressionKind::Pitch, value: 1.0 };
+    // Two note ons of one key are two occurrences, which the port ends oldest first.
+    input.send_from(pads(0), LiveEvent::Instance { id: id(1), event: on });
+    input.send_from(pads(0), LiveEvent::Instance { id: id(2), event: on });
+    assert_eq!(input.drain_mapped(), [press(1, 60)], "one pad, one press");
+    input.send_from(pads(0), LiveEvent::Instance { id: id(1), event: bend });
+    input.send_from(pads(0), LiveEvent::Instance { id: id(1), event: off });
+    assert!(input.drain_mapped().is_empty(), "the pad is still down on its second occurrence");
+    input.send_from(pads(0), LiveEvent::Instance { id: id(2), event: bend });
+    input.send_from(pads(0), LiveEvent::Instance { id: id(2), event: off });
+    assert_eq!(input.drain_mapped(), [release(1, 60)]);
+    assert_eq!(played(&input), 0, "nothing of either occurrence reached the engine");
+    assert_eq!(input.held_mapped_notes(), 0);
+}
+
+#[test]
+fn a_full_queue_drops_presses_whole_and_never_a_release() {
+    let input = LiveInput::default();
+    input.set_mapped_notes(BTreeSet::new(), true);
+    // A pad goes down and the window runs its press; its release then waits in the queue.
+    input.send_from(pads(0), LiveEvent::NoteOn { key: 1, velocity: 0.8 });
+    assert_eq!(input.drain_mapped(), [press(1, 1)]);
+    input.send_from(pads(0), LiveEvent::NoteOff { key: 1 });
+    // Far more presses and releases than the queue holds arrive before the window draws.
+    for _ in 0..2 * QUEUE_CAP {
+        input.send_from(pads(0), LiveEvent::NoteOn { key: 2, velocity: 0.8 });
+        input.send_from(pads(0), LiveEvent::NoteOff { key: 2 });
+    }
+    let queued = input.drain_mapped();
+    assert_eq!(queued.first(), Some(&release(1, 1)), "the first pad's release is still there");
+    assert!(queued.len() <= QUEUE_CAP + 1, "{}", queued.len());
+    // What was queued is whole: every press has its release after it.
+    let (presses, releases) = queued.iter().skip(1).fold((0, 0), |(p, r), note| {
+        assert!(note.pressed || r < p, "a release without its press");
+        if note.pressed { (p + 1, r) } else { (p, r + 1) }
+    });
+    assert_eq!(presses, releases);
+    assert_eq!(played(&input), 0, "a dropped press is not played either");
+    assert_eq!(input.held_mapped_notes(), 0);
+}
+
+#[test]
+fn the_held_notes_are_capped() {
     let input = LiveInput::default();
     input.set_mapped_notes(BTreeSet::new(), true);
     for round in 0..3 {
@@ -199,9 +265,4 @@ fn the_queue_and_the_held_notes_are_capped() {
     assert_eq!(input.held_mapped_notes(), HELD_CAP);
     assert_eq!(input.drain_mapped().len(), HELD_CAP);
     assert_eq!(played(&input), 0, "a press past the cap is dropped, not played");
-    for _ in 0..QUEUE_CAP {
-        input.send_from(pads(0), LiveEvent::NoteOn { key: 0, velocity: 0.8 });
-        input.send_from(pads(0), LiveEvent::NoteOff { key: 0 });
-    }
-    assert_eq!(input.drain_mapped().len(), QUEUE_CAP);
 }

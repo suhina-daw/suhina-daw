@@ -10,7 +10,7 @@
 use serde_json::{Value, json};
 use suhina_engine::{AudioPool, Renderer};
 use suhina_model::*;
-use suhina_session::{MAX_MAPPINGS, MappedNote, Player, Projects, Session, mapped_command, mapped_note_commands};
+use suhina_session::{MAX_MAPPINGS, MappedNote, Player, Projects, Session, mapped_command};
 
 use crate::support::run;
 
@@ -374,28 +374,66 @@ fn a_held_key_plays_a_gate_clip_and_its_release_stops_it() {
     assert_eq!(state(&mut session)["tracks"][1]["playing"], Value::Null);
 }
 
+/// A press or release of note `note` on channel 10, as the live input queues it.
+fn pad(note: u8, pressed: bool) -> MappedNote {
+    MappedNote { channel: 10, note, pressed }
+}
+
+/// Runs a taken note the way the window does and names the command it ran.
+fn hit(session: &mut Session, note: MappedNote) -> Option<&'static str> {
+    let (id, params) = session.mapped_note(note)?;
+    run(session, id, params).unwrap();
+    Some(id)
+}
+
 #[test]
-fn taken_notes_run_the_commands_of_their_mappings_in_order() {
+fn taken_notes_run_the_commands_of_their_mappings() {
     let (mut session, _renderer) = playing();
     run(&mut session, "clip.setLaunchMode", json!({ "track": "Drums", "scene": 0, "mode": "gate" })).unwrap();
     let slot = json!({ "command": "clip.launch", "track": 1, "scene": 0 });
     run(&mut session, "mapping.add", json!({ "source": "note:10:36", "target": slot })).unwrap();
     let scene = json!({ "command": "scene.launch", "scene": 1 });
     run(&mut session, "mapping.add", json!({ "source": "note:10:37", "target": scene })).unwrap();
-    let note = |note, pressed| MappedNote { channel: 10, note, pressed };
+    assert_eq!(session.mapped_note(pad(36, true)), Some(("clip.launch", json!({ "track": 1, "scene": 0 }))));
     // An unmapped note, a channel out of range and a scene's release run nothing.
-    let notes = [
-        note(36, true),
-        note(40, true),
-        note(37, true),
-        MappedNote { channel: 0, note: 36, pressed: true },
-        note(37, false),
-        note(36, false),
-    ];
-    let commands = mapped_note_commands(session.project(), &notes);
-    let ids: Vec<&str> = commands.iter().map(|(id, _)| *id).collect();
-    assert_eq!(ids, ["clip.launch", "scene.launch", "clip.release"]);
-    assert_eq!(commands[0].1, json!({ "track": 1, "scene": 0 }));
+    assert_eq!(session.mapped_note(pad(40, true)), None);
+    assert_eq!(session.mapped_note(MappedNote { channel: 0, note: 36, pressed: true }), None);
+    assert_eq!(hit(&mut session, pad(37, true)), Some("scene.launch"));
+    assert_eq!(session.mapped_note(pad(37, false)), None);
+    assert_eq!(session.mapped_note(pad(36, false)), Some(("clip.release", json!({ "track": 1, "scene": 0 }))));
+    // A release with no press before it runs nothing.
+    assert_eq!(session.mapped_note(pad(36, false)), None);
+}
+
+#[test]
+fn a_pad_releases_the_clip_its_press_launched_when_its_mapping_changed_meanwhile() {
+    let (mut session, mut renderer) = playing();
+    for (track, scene) in [("Drums", 0), ("Bass", 1)] {
+        run(&mut session, "clip.setLaunchMode", json!({ "track": track, "scene": scene, "mode": "gate" })).unwrap();
+        run(&mut session, "clip.setQuantization", json!({ "track": track, "scene": scene, "value": "none" })).unwrap();
+    }
+    let drums = json!({ "command": "clip.launch", "track": 1, "scene": 0 });
+    let bass = json!({ "command": "clip.launch", "track": 2, "scene": 1 });
+    let playing = |session: &mut Session, track: usize| state(session)["tracks"][track]["playing"].clone();
+
+    // The mapping is removed while the pad is down: letting go still stops the gate clip.
+    run(&mut session, "mapping.add", json!({ "source": "note:10:36", "target": drums })).unwrap();
+    assert_eq!(hit(&mut session, pad(36, true)), Some("clip.launch"));
+    advance(&mut renderer, BEAT);
+    assert_eq!(playing(&mut session, 0)["scene"], 0);
+    run(&mut session, "mapping.remove", json!({ "source": "note:10:36" })).unwrap();
+    assert_eq!(hit(&mut session, pad(36, false)), Some("clip.release"));
+    advance(&mut renderer, 1);
+    assert_eq!(playing(&mut session, 0), Value::Null);
+
+    // The note is mapped elsewhere while the pad is down: the release is the first clip's.
+    run(&mut session, "mapping.add", json!({ "source": "note:10:36", "target": drums })).unwrap();
+    hit(&mut session, pad(36, true));
+    advance(&mut renderer, BEAT);
+    run(&mut session, "mapping.add", json!({ "source": "note:10:36", "target": bass })).unwrap();
+    assert_eq!(session.mapped_note(pad(36, false)), Some(("clip.release", json!({ "track": 1, "scene": 0 }))));
+    // The next press is the new mapping's.
+    assert_eq!(session.mapped_note(pad(36, true)), Some(("clip.launch", json!({ "track": 2, "scene": 1 }))));
 }
 
 #[test]
@@ -419,7 +457,8 @@ fn a_pad_held_when_another_project_becomes_active_is_released_in_its_own_project
     // The pad goes down and the window runs its press: the gate clip plays while it is held.
     let pads = suhina_engine::LiveSource { port: suhina_engine::port_id("Pads"), channel: 9 };
     live.send_from(pads, suhina_engine::LiveEvent::NoteOn { key: 36, velocity: 0.8 });
-    for (id, params) in mapped_note_commands(projects.get(first).unwrap().project(), &live.drain_mapped()) {
+    for note in live.drain_mapped() {
+        let (id, params) = projects.get_mut(first).unwrap().mapped_note(note).unwrap();
         projects.execute(id, &params).unwrap();
     }
     advance(&mut renderer, 256);

@@ -520,9 +520,6 @@ pub struct App {
     /// The project whose view state is in the fields below; others are in `stashes`.
     shown_project: Option<ProjectId>,
     stashes: HashMap<ProjectId, Stash>,
-    /// The project whose mapped MIDI notes the window last ran: when another becomes active,
-    /// the notes held in the view's launch keys are forgotten.
-    launch_notes_project: Option<ProjectId>,
     /// The live input was told how to wake the window for a mapped MIDI note.
     launch_notes_wake: bool,
     /// A dropped file waiting for the user to choose a new tab or replace.
@@ -977,7 +974,6 @@ impl App {
             background: background::Background::default(),
             shown_project: None,
             stashes: HashMap::new(),
-            launch_notes_project: None,
             launch_notes_wake: false,
             open_prompt: None,
             zip_prompt: None,
@@ -4202,7 +4198,7 @@ impl App {
         if !device_keyboard {
             self.launch_keys(ui, &mut actions);
         }
-        self.launch_notes(ui.ctx(), &mut actions);
+        self.launch_notes(ui.ctx());
         // A menu bar item chosen while a dialog asks something is passed over, as its key is.
         let queued = std::mem::take(&mut self.queued);
         let menu_items = std::mem::take(&mut self.queued_menu_items);

@@ -14,9 +14,10 @@ use std::sync::Arc;
 use suhina_device_api::{NoteInstanceEvent, NoteInstanceId};
 use suhina_engine::{LiveEvent, LiveSource};
 
-/// How many presses and releases wait for the window; older ones are dropped when more arrive.
+/// How many presses and releases wait for the window before a new press is dropped. A release
+/// is always queued, so the queue holds at most this and [`HELD_CAP`] more.
 const QUEUE_CAP: usize = 512;
-/// How many taken notes are held at once; a press past it plays nothing and is not taken.
+/// How many taken occurrences are held at once; a press past it is dropped, not played.
 const HELD_CAP: usize = 256;
 
 /// A press or a release of a MIDI note the mappings took: `channel` 1 to 16 and `note` 0 to
@@ -39,6 +40,9 @@ struct Held {
     source: LiveSource,
     key: u8,
     id: Option<NoteInstanceId>,
+    /// Its press was queued, so its release is owed. False for a press dropped at a full
+    /// queue: the note is still taken to its end, and nothing is run for it.
+    queued: bool,
 }
 
 /// The notes the mappings take, the ones held now and the presses and releases not yet run.
@@ -121,25 +125,37 @@ impl Taken {
     }
 
     fn press(&mut self, source: LiveSource, key: u8, id: Option<NoteInstanceId>) -> bool {
+        // A second note on without a note off between: the pad is still down. It stays the
+        // mapping's whatever the mappings say now, and it is one press. A port that resolves
+        // notes into occurrences ends them one by one, so each is kept for its own release.
+        if let Some(first) = self.held.iter().find(|held| held.source == source && held.key == key).copied() {
+            let known = self.held.iter().any(|held| held.source == source && held.key == key && held.id == id);
+            if id.is_some() && !known && self.held.len() < HELD_CAP {
+                self.held.push(Held { id, ..first });
+            }
+            return true;
+        }
         let channel = source.channel.saturating_add(1);
         if !(self.every || self.notes.contains(&(channel, key))) {
             return false;
         }
-        // A second note on without a note off between: the pad is still down, and the new
-        // occurrence takes over its release.
-        if let Some(held) = self.held.iter_mut().find(|held| held.source == source && held.key == key) {
-            held.id = id;
-            return true;
-        }
+        // More notes held than any controller has keys: the press is dropped and not played.
         if self.held.len() >= HELD_CAP {
             return true;
         }
-        self.held.push(Held { source, key, id });
-        self.push(MappedNote { channel, note: key, pressed: true });
+        // At a full queue the press is dropped whole: the note stays taken to its end, so its
+        // note off does not reach a track that never heard it, and no release is owed. A
+        // release is never dropped, and there are at most as many as notes held.
+        let queued = self.queue.len() < QUEUE_CAP;
+        self.held.push(Held { source, key, id, queued });
+        if queued {
+            self.push(MappedNote { channel, note: key, pressed: true });
+        }
         true
     }
 
-    /// Releases the held notes `which` picks; true when there was one.
+    /// Lets go of the held occurrences `which` picks; true when there was one. A pad is
+    /// released when the last occurrence of its key from its source ends.
     fn release(&mut self, which: impl Fn(&Held) -> bool) -> bool {
         let mut any = false;
         let mut index = 0;
@@ -149,16 +165,17 @@ impl Taken {
                 continue;
             }
             self.held.remove(index);
-            self.push(MappedNote { channel: held.source.channel.saturating_add(1), note: held.key, pressed: false });
             any = true;
+            let last = !self.held.iter().any(|other| other.source == held.source && other.key == held.key);
+            if last && held.queued {
+                let channel = held.source.channel.saturating_add(1);
+                self.push(MappedNote { channel, note: held.key, pressed: false });
+            }
         }
         any
     }
 
     fn push(&mut self, note: MappedNote) {
-        if self.queue.len() >= QUEUE_CAP {
-            self.queue.pop_front();
-        }
         self.queue.push_back(note);
         if let Some(waker) = self.waker.as_ref() {
             waker();

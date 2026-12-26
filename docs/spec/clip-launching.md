@@ -282,15 +282,21 @@ planned there; what a key or a note does stays as described here.
    - Unlike keys, notes count in either view and whether or not the window has the keyboard.
    - A note from any input port matches: a source names no port yet. The computer keyboard's
      typed notes are never taken.
-   - A second note on without a note off between is one press.
+   - A second note on without a note off between is one press, and the pad is let go when
+     the last of them ends.
+   - A release lets go of what its press launched: when the note is mapped elsewhere, or its
+     mapping removed, while the pad is down, the note stays taken to its end and its release
+     is the first target's. A note that went down before it was mapped keeps its note off.
    - A pad held when its port closes or sends all notes off, or when another project becomes
-     the active one, is released then, in the project it was pressed in. A note that went down
-     before it was mapped keeps its note off; a note held when its mapping is removed is still
-     taken to its end.
+     the active one, is released then, in the project it was pressed in.
+   - A dialog does not hold a pad's press or release back, and they run in the project that
+     was active when the window read them.
    - A mapped note is the mapping's even where the drum pad bank would play it
      ([drum kit](drum-kit.md)): the visible bank plays only the pads nothing maps.
    - The window runs the press in its next frame, which the note asks for at once; launching
-     while no window runs (the CLI, MCP hosts) is not built.
+     while no window runs (the CLI, MCP hosts) is not built. When the window draws no frame
+     for so long that 512 presses and releases wait, further presses are dropped, never a
+     release.
 
 **Commands.** `mapping.add {source, target}` maps a source to a target, `{ "command":
 "clip.launch", "track", "scene" }`, `{ "command": "scene.launch", "scene" }` or `{ "command":

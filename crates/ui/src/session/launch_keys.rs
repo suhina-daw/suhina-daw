@@ -10,9 +10,10 @@
 //!
 //! MIDI notes launch the same way (`docs/spec/clip-launching.md` › Launching from keys and
 //! notes): the live input takes the notes the project maps ([`mapped_notes`]) before they play,
-//! and [`LaunchKeys::handle_notes`] runs their presses and releases, in any view and whether or
-//! not the window has the keyboard. In the mapping mode it takes every note and maps the next
-//! one to the picked control.
+//! and the window runs their presses and releases through the project
+//! ([`suhina_session::Session::mapped_note`]), in any view and whether or not it has the
+//! keyboard. In the mapping mode the live input takes every note and the next one maps the
+//! picked control ([`LaunchKeys::learn_note`]).
 
 use egui::{Align2, Event, Key, Painter, Rect, StrokeKind};
 use serde_json::json;
@@ -37,8 +38,6 @@ pub struct MapMode {
 pub struct LaunchKeys {
     pub mode: MapMode,
     held: Vec<MappingSource>,
-    /// The MIDI notes whose press ran a command, so only those run a release.
-    held_notes: Vec<MappingSource>,
 }
 
 /// The MIDI notes `project` maps, as (channel 1 to 16, note): what the live input takes
@@ -130,38 +129,18 @@ impl LaunchKeys {
         }
     }
 
-    /// Handles the presses and releases of the MIDI notes the live input took, oldest first.
-    /// In the mapping mode a press maps the note to the picked control and launches nothing;
-    /// otherwise a press runs the mapped command and its release the release. A release runs
-    /// only for a note whose press ran here, so the note that was just learned, or one that
-    /// went down before its mapping existed, releases nothing.
-    pub fn handle_notes(&mut self, project: &Project, notes: &[MappedNote], actions: &mut Vec<Action>) {
-        for note in notes {
-            let Some(source) = MappingSource::note(note.channel, note.note) else { continue };
-            if !note.pressed {
-                let Some(at) = self.held_notes.iter().position(|s| *s == source) else { continue };
-                self.held_notes.remove(at);
-                if let Some((id, params)) = suhina_session::mapped_command(project, &source, false) {
-                    actions.push(Action::new(id, params));
-                }
-            } else if self.mode.on {
-                if let Some(target) = self.mode.selected {
-                    let params = json!({ "target": target_params(target), "source": source.name() });
-                    actions.push(Action::new("mapping.add", params));
-                }
-            } else if let Some((id, params)) = suhina_session::mapped_command(project, &source, true) {
-                actions.push(Action::new(id, params));
-                if !self.held_notes.contains(&source) {
-                    self.held_notes.push(source);
-                }
-            }
+    /// What a press of a taken MIDI note does in the mapping mode: with a control picked it
+    /// maps the note to it (`mapping.add`), and without one nothing. `None` outside the mode,
+    /// where the project runs the note's mapping
+    /// ([`suhina_session::Session::mapped_note`]); a release is never the mode's.
+    pub fn learn_note(&self, note: MappedNote) -> Option<Option<Action>> {
+        if !self.mode.on || !note.pressed {
+            return None;
         }
-    }
-
-    /// Forgets the notes held: the project they were pressed in is no longer the active one,
-    /// and it released them itself as it left.
-    pub fn forget_notes(&mut self) {
-        self.held_notes.clear();
+        let source = MappingSource::note(note.channel, note.note);
+        Some(self.mode.selected.zip(source).map(|(target, source)| {
+            Action::new("mapping.add", json!({ "target": target_params(target), "source": source.name() }))
+        }))
     }
 
     fn learn(&mut self, event: &KeyEvent, source: Option<MappingSource>, actions: &mut Vec<Action>) -> Outcome {

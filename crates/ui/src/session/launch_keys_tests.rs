@@ -115,43 +115,20 @@ fn the_projects_note_sources_are_what_the_live_input_takes() {
 }
 
 #[test]
-fn a_mapped_note_presses_and_releases() {
-    let project = project_with_pad(LaunchMode::Gate);
+fn the_mapping_mode_maps_the_next_note_to_the_picked_control() {
     let mut keys = LaunchKeys::default();
-    let mut actions = Vec::new();
-    keys.handle_notes(&project, &[note(36, true), note(36, false)], &mut actions);
-    assert_eq!(ids(&actions), ["clip.launch", "clip.release"]);
-    assert_eq!(actions[1].params, json!({ "track": 1, "scene": 0 }));
-    // A release with no press before it, and a note nothing maps, run nothing.
-    keys.handle_notes(&project, &[note(36, false), note(40, true), note(40, false)], &mut actions);
-    assert_eq!(actions.len(), 2);
-    // A note held when its project left is forgotten: its release runs nothing here.
-    keys.handle_notes(&project, &[note(36, true)], &mut actions);
-    keys.forget_notes();
-    keys.handle_notes(&project, &[note(36, false)], &mut actions);
-    assert_eq!(ids(&actions), ["clip.launch", "clip.release", "clip.launch"]);
-}
-
-#[test]
-fn the_mapping_mode_maps_the_next_note_to_the_picked_control_and_launches_nothing() {
-    let project = project_with_pad(LaunchMode::Gate);
-    let mut keys = LaunchKeys::default();
-    let mut actions = Vec::new();
+    // Outside the mode a note is the project's to run.
+    assert_eq!(keys.learn_note(note(36, true)), None);
     keys.toggle_mode();
-    // Nothing picked: a mapped pad does not launch, and nothing is mapped.
-    keys.handle_notes(&project, &[note(36, true), note(36, false)], &mut actions);
-    assert!(actions.is_empty());
+    // Nothing picked: the press is the mode's and does nothing. A release is never the mode's,
+    // so a pad that went down before the mode came on still lets go of its clip.
+    assert_eq!(keys.learn_note(note(36, true)), Some(None));
+    assert_eq!(keys.learn_note(note(36, false)), None);
     keys.pick(MappingTarget::Scene { scene: 0 });
-    keys.handle_notes(&project, &[note(37, true), note(37, false)], &mut actions);
-    assert_eq!(ids(&actions), ["mapping.add"]);
+    let action = keys.learn_note(note(37, true)).flatten().unwrap();
+    assert_eq!(action.id, "mapping.add");
     let target = json!({ "command": "scene.launch", "scene": 0 });
-    assert_eq!(actions[0].params, json!({ "target": target, "source": "note:10:37" }));
-    // A pad that went down before the mode came on still gets its release.
-    keys.toggle_mode();
-    keys.handle_notes(&project, &[note(36, true)], &mut actions);
-    keys.toggle_mode();
-    keys.handle_notes(&project, &[note(36, false)], &mut actions);
-    assert_eq!(ids(&actions), ["mapping.add", "clip.launch", "clip.release"]);
+    assert_eq!(action.params, json!({ "target": target, "source": "note:10:37" }));
 }
 
 #[test]

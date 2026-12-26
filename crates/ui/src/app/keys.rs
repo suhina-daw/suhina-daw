@@ -65,9 +65,12 @@ impl App {
     /// Launching from keys and notes): tells the live input which notes the active project maps,
     /// every note while the mapping mode is on, and runs the presses and releases it took since
     /// the last frame. Unlike mapped keys, pads launch in any view and without the keyboard.
-    pub(super) fn launch_notes(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    ///
+    /// Each command runs here, at once, not with the frame's other actions: those wait behind
+    /// a dialog and are dropped with it, and the active project can change before they run. A
+    /// release must reach the project its press ran in.
+    pub(super) fn launch_notes(&mut self, ctx: &egui::Context) {
         let live = self.projects.live_input();
-        let keys = &mut self.view.launch_keys;
         if !self.launch_notes_wake {
             // A note arrives on the MIDI driver's thread without an egui event: it asks for
             // the frame that runs it, so a launch does not wait for an idle window to repaint.
@@ -75,20 +78,22 @@ impl App {
             live.set_mapped_waker(Some(std::sync::Arc::new(move || ctx.request_repaint())));
             self.launch_notes_wake = true;
         }
-        let active = self.projects.active();
-        if self.launch_notes_project != active {
-            // The project that left released its held pads itself (`Projects` hands them off).
-            self.launch_notes_project = active;
-            keys.forget_notes();
-        }
-        let Some(project) = active.and_then(|id| self.projects.get(id)).map(Session::project) else {
+        let Some(active) = self.projects.active() else {
             live.set_mapped_notes(Default::default(), false);
             return;
         };
-        live.set_mapped_notes(crate::session::launch_keys::mapped_notes(project), keys.mode.on);
-        let notes = live.drain_mapped();
-        if !notes.is_empty() {
-            keys.handle_notes(project, &notes, actions);
+        let keys = &self.view.launch_keys;
+        let Some(session) = self.projects.get_mut(active) else { return };
+        live.set_mapped_notes(crate::session::launch_keys::mapped_notes(session.project()), keys.mode.on);
+        let mut run = Vec::new();
+        for note in live.drain_mapped() {
+            match keys.learn_note(note) {
+                Some(learned) => run.extend(learned),
+                None => run.extend(session.mapped_note(note).map(|(id, params)| Action::new(id, params))),
+            }
+        }
+        for action in &run {
+            self.run(action);
         }
     }
 
