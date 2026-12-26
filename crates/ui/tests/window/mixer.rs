@@ -191,6 +191,8 @@ fn a_pan_drag_is_heard_while_dragging_and_is_one_undo_step() {
     harness.run_steps(2);
     assert_eq!(pan(&harness), 0.0);
     assert!(harness.state().session().is_some_and(|s| !s.can_undo()));
+    // The sound glides there first, as the drag's did.
+    sides(&mut renderer);
     let (left, right) = sides(&mut renderer);
     assert!((left / right - 1.0).abs() < 0.01, "{left} {right}");
 
