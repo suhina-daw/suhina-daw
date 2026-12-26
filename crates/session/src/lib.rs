@@ -455,7 +455,7 @@ pub struct Session {
     pub(crate) live: live_input::LiveInput,
     /// The pads held on mapped MIDI notes, each with the target its press ran, so its release
     /// lets go of that target (`mapping.rs`). Not saved, not an undo step.
-    pub(crate) mapped_held: Vec<(suhina_model::MappingSource, suhina_model::MappingTarget)>,
+    pub(crate) mapped_held: Vec<mapping::HeldPad>,
     /// Temporary sample replacement on a drum kit pad (#1900); not saved, not an undo step.
     pub(crate) sample_audition: Option<sample_audition::SampleAudition>,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its

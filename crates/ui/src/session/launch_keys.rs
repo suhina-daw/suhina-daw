@@ -41,11 +41,13 @@ pub struct LaunchKeys {
 }
 
 /// The MIDI notes `project` maps, as (channel 1 to 16, note): what the live input takes
-/// instead of playing ([`suhina_session::LiveInput::set_mapped_notes`]).
+/// instead of playing ([`suhina_session::LiveInput::set_mapped_notes`]). A mapping whose target
+/// is gone (its track was deleted) is unused, so its note plays.
 pub fn mapped_notes(project: &Project) -> BTreeSet<(u8, u8)> {
     project
         .controller_mappings
         .iter()
+        .filter(|mapping| suhina_session::target_exists(project, &mapping.target))
         .filter_map(|mapping| match mapping.source {
             MappingSource::Note { channel, note } => Some((channel, note)),
             MappingSource::Key(_) => None,

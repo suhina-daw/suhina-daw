@@ -376,7 +376,12 @@ fn a_held_key_plays_a_gate_clip_and_its_release_stops_it() {
 
 /// A press or release of note `note` on channel 10, as the live input queues it.
 fn pad(note: u8, pressed: bool) -> MappedNote {
-    MappedNote { channel: 10, note, pressed }
+    pad_from(1, note, pressed)
+}
+
+/// [`pad`] from the input port `port`.
+fn pad_from(port: u64, note: u8, pressed: bool) -> MappedNote {
+    MappedNote { port, channel: 10, note, pressed }
 }
 
 /// Runs a taken note the way the window does and names the command it ran.
@@ -397,7 +402,7 @@ fn taken_notes_run_the_commands_of_their_mappings() {
     assert_eq!(session.mapped_note(pad(36, true)), Some(("clip.launch", json!({ "track": 1, "scene": 0 }))));
     // An unmapped note, a channel out of range and a scene's release run nothing.
     assert_eq!(session.mapped_note(pad(40, true)), None);
-    assert_eq!(session.mapped_note(MappedNote { channel: 0, note: 36, pressed: true }), None);
+    assert_eq!(session.mapped_note(MappedNote { port: 1, channel: 0, note: 36, pressed: true }), None);
     assert_eq!(hit(&mut session, pad(37, true)), Some("scene.launch"));
     assert_eq!(session.mapped_note(pad(37, false)), None);
     assert_eq!(session.mapped_note(pad(36, false)), Some(("clip.release", json!({ "track": 1, "scene": 0 }))));
@@ -434,6 +439,86 @@ fn a_pad_releases_the_clip_its_press_launched_when_its_mapping_changed_meanwhile
     assert_eq!(session.mapped_note(pad(36, false)), Some(("clip.release", json!({ "track": 1, "scene": 0 }))));
     // The next press is the new mapping's.
     assert_eq!(session.mapped_note(pad(36, true)), Some(("clip.launch", json!({ "track": 2, "scene": 1 }))));
+}
+
+/// [`playing`] with the clips of Drums in scene 1 and Bass in scene 2 in gate mode, launched at
+/// once, and the pad 36 mapped to Bass's.
+fn playing_gates() -> (Session, Renderer) {
+    let (mut session, renderer) = playing();
+    for (track, scene) in [("Drums", 0), ("Bass", 1)] {
+        run(&mut session, "clip.setLaunchMode", json!({ "track": track, "scene": scene, "mode": "gate" })).unwrap();
+        run(&mut session, "clip.setQuantization", json!({ "track": track, "scene": scene, "value": "none" })).unwrap();
+    }
+    map_pad(&mut session, 2, 1);
+    (session, renderer)
+}
+
+/// Maps the pad 36 to the slot of `track` in `scene`.
+fn map_pad(session: &mut Session, track: u32, scene: usize) {
+    let target = json!({ "command": "clip.launch", "track": track, "scene": scene });
+    run(session, "mapping.add", json!({ "source": "note:10:36", "target": target })).unwrap();
+}
+
+/// The scene the track at `track` plays, `null` for none.
+fn playing_scene(session: &mut Session, track: usize) -> Value {
+    state(session)["tracks"][track]["playing"]["scene"].clone()
+}
+
+#[test]
+fn a_held_pad_releases_its_clip_when_scenes_move_it_meanwhile() {
+    let (mut session, mut renderer) = playing_gates();
+    // Each edit moves Bass's clip to another row while the pad is down. The last one takes the
+    // deleted scene back.
+    let edits = [
+        ("scene.insert", json!({ "scene": 0 }), 2),
+        ("scene.duplicate", json!({ "scene": 1 }), 3),
+        ("scene.delete", json!({ "scene": 0 }), 2),
+        ("edit.undo", json!({}), 3),
+    ];
+    for (id, params, row) in edits {
+        assert_eq!(hit(&mut session, pad(36, true)), Some("clip.launch"), "{id}");
+        advance(&mut renderer, BEAT);
+        run(&mut session, id, params).unwrap();
+        advance(&mut renderer, 256);
+        assert_eq!(playing_scene(&mut session, 1), row, "{id}: the clip plays on in its new row");
+        assert_eq!(hit(&mut session, pad(36, false)), Some("clip.release"), "{id}");
+        advance(&mut renderer, 1);
+        assert_eq!(playing_scene(&mut session, 1), Value::Null, "{id}");
+    }
+    // Its own scene deleted: there is nothing left to let go of.
+    assert_eq!(hit(&mut session, pad(36, true)), Some("clip.launch"));
+    run(&mut session, "scene.delete", json!({ "scene": 3 })).unwrap();
+    assert_eq!(session.mapped_note(pad(36, false)), None);
+}
+
+#[test]
+fn a_note_down_on_two_ports_releases_what_each_ports_press_launched() {
+    let playing = |session: &mut Session| (playing_scene(session, 0), playing_scene(session, 1));
+    // Whichever port lets go first, its own clip stops and the other's plays on.
+    for (first, second, left) in [(1, 2, (json!(0), Value::Null)), (2, 1, (Value::Null, json!(1)))] {
+        let (mut session, mut renderer) = playing_gates();
+        hit(&mut session, pad_from(1, 36, true));
+        // The note is mapped to Drums's clip while the first port holds it.
+        map_pad(&mut session, 1, 0);
+        hit(&mut session, pad_from(2, 36, true));
+        advance(&mut renderer, BEAT);
+        assert_eq!(playing(&mut session), (json!(0), json!(1)));
+        assert_eq!(hit(&mut session, pad_from(first, 36, false)), Some("clip.release"));
+        advance(&mut renderer, 1);
+        assert_eq!(playing(&mut session), left, "port {first} let go");
+        assert_eq!(hit(&mut session, pad_from(second, 36, false)), Some("clip.release"));
+        advance(&mut renderer, 1);
+        assert_eq!(playing(&mut session), (Value::Null, Value::Null));
+    }
+    // On one target the clip is held until the last port lets go.
+    let (mut session, mut renderer) = playing_gates();
+    hit(&mut session, pad_from(1, 36, true));
+    hit(&mut session, pad_from(2, 36, true));
+    advance(&mut renderer, BEAT);
+    assert_eq!(session.mapped_note(pad_from(1, 36, false)), None);
+    assert_eq!(hit(&mut session, pad_from(2, 36, false)), Some("clip.release"));
+    advance(&mut renderer, 1);
+    assert_eq!(playing(&mut session), (Value::Null, Value::Null));
 }
 
 #[test]

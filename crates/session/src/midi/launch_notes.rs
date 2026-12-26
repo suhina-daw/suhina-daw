@@ -21,9 +21,12 @@ const QUEUE_CAP: usize = 512;
 const HELD_CAP: usize = 256;
 
 /// A press or a release of a MIDI note the mappings took: `channel` 1 to 16 and `note` 0 to
-/// 127, as a mapping's `note:<channel>:<note>` source names them.
+/// 127, as a mapping's `note:<channel>:<note>` source names them. `port` is the input port it
+/// came from ([`LiveSource::port`]): a source names none, but the release of a note that is down
+/// on two ports is that of its own port's press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MappedNote {
+    pub port: u64,
     pub channel: u8,
     pub note: u8,
     pub pressed: bool,
@@ -149,7 +152,7 @@ impl Taken {
         let queued = self.queue.len() < QUEUE_CAP;
         self.held.push(Held { source, key, id, queued });
         if queued {
-            self.push(MappedNote { channel, note: key, pressed: true });
+            self.push(MappedNote { port: source.port, channel, note: key, pressed: true });
         }
         true
     }
@@ -169,7 +172,7 @@ impl Taken {
             let last = !self.held.iter().any(|other| other.source == held.source && other.key == held.key);
             if last && held.queued {
                 let channel = held.source.channel.saturating_add(1);
-                self.push(MappedNote { channel, note: held.key, pressed: false });
+                self.push(MappedNote { port: held.source.port, channel, note: held.key, pressed: false });
             }
         }
         any

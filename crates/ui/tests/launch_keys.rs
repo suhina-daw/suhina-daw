@@ -173,6 +173,28 @@ fn the_mapping_mode_maps_a_pad_that_then_launches_the_slot() {
 }
 
 #[test]
+fn a_pad_whose_track_was_deleted_plays_until_an_undo_brings_the_track_back() {
+    use suhina_ui::kit::widgets::Action;
+
+    let mut project = demo_project();
+    project.controller_mappings.push(ControllerMapping {
+        source: MappingSource::note(10, 36).unwrap(),
+        target: MappingTarget::Slot { track: TrackId(1), scene: 0 },
+    });
+    let (mut h, _renderer) = window_with_project(project);
+    h.state_mut().run(&Action::new("track.delete", serde_json::json!({ "track": 1 })));
+    h.run_steps(2);
+    pad(&mut h, 36, true);
+    assert_eq!(h.state().projects().live_input().held_mapped_notes(), 0, "the note is not taken: it plays");
+    pad(&mut h, 36, false);
+    h.state_mut().run(&Action::new("edit.undo", serde_json::json!({})));
+    h.run_steps(2);
+    pad(&mut h, 36, true);
+    assert_eq!(h.state().projects().live_input().held_mapped_notes(), 1);
+    assert_eq!(status(&h), "Launched scene 1 on Drums");
+}
+
+#[test]
 fn a_pad_let_go_while_a_dialog_is_open_still_releases_its_gate_clip() {
     use suhina_ui::kit::widgets::Action;
 

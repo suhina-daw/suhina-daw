@@ -94,7 +94,7 @@ fn the_mapping_mode_maps_the_next_key_to_the_picked_control() {
 }
 
 fn note(note: u8, pressed: bool) -> MappedNote {
-    MappedNote { channel: 10, note, pressed }
+    MappedNote { port: 1, channel: 10, note, pressed }
 }
 
 /// [`project`] with the pad `note:10:36` mapped to the slot as well.
@@ -112,6 +112,19 @@ fn the_projects_note_sources_are_what_the_live_input_takes() {
     let project = project_with_pad(LaunchMode::Trigger);
     assert_eq!(mapped_notes(&project), [(10, 36)].into_iter().collect());
     assert!(mapped_notes(&super::tests::project(LaunchMode::Trigger)).is_empty(), "a key is not a note");
+}
+
+#[test]
+fn a_note_whose_track_is_gone_is_not_taken() {
+    let mut project = project_with_pad(LaunchMode::Trigger);
+    project.controller_mappings.push(ControllerMapping {
+        source: MappingSource::note(10, 37).unwrap(),
+        target: MappingTarget::Scene { scene: 0 },
+    });
+    let column = project.launcher.columns.pop().unwrap();
+    assert_eq!(mapped_notes(&project), [(10, 37)].into_iter().collect(), "the scene is still there");
+    project.launcher.columns.push(column);
+    assert_eq!(mapped_notes(&project), [(10, 36), (10, 37)].into_iter().collect());
 }
 
 #[test]

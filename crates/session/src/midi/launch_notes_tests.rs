@@ -21,11 +21,11 @@ fn notes(list: &[(u8, u8)]) -> BTreeSet<(u8, u8)> {
 }
 
 fn press(channel: u8, note: u8) -> MappedNote {
-    MappedNote { channel, note, pressed: true }
+    MappedNote { port: pads(0).port, channel, note, pressed: true }
 }
 
 fn release(channel: u8, note: u8) -> MappedNote {
-    MappedNote { channel, note, pressed: false }
+    MappedNote { port: pads(0).port, channel, note, pressed: false }
 }
 
 /// How many events went on to the engine's side since the last call.

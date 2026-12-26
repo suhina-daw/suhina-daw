@@ -267,7 +267,8 @@ planned there; what a key or a note does stays as described here.
    repeats is not pressed again; a toggle clip would otherwise start and stop.
 3. **Targets that are gone.** A mapping whose track was deleted (or whose track has no slots)
    stays in the project and does nothing; `mapping.list` reports it as `broken`, and an undo
-   that brings the track back makes it work again.
+   that brings the track back makes it work again. Its key or note is free meanwhile: the key
+   goes on to the shortcuts and the note plays.
 4. **Where keys count.** In the window a mapped key wins over a shortcut on the same key only
    while the Launcher view is shown and nothing else has the keyboard
    ([Launcher view](ui-session-view.md#launch-keys)).
@@ -286,7 +287,11 @@ planned there; what a key or a note does stays as described here.
      the last of them ends.
    - A release lets go of what its press launched: when the note is mapped elsewhere, or its
      mapping removed, while the pad is down, the note stays taken to its end and its release
-     is the first target's. A note that went down before it was mapped keeps its note off.
+     is the first target's. The target keeps to its scene when scenes are inserted, deleted or
+     brought back by an undo meanwhile. A note that went down before it was mapped keeps its
+     note off.
+   - The same note down on two ports is two presses, and each port's release is its own
+     press's. When both launched the same slot, it is let go with the last of them.
    - A pad held when its port closes or sends all notes off, or when another project becomes
      the active one, is released then, in the project it was pressed in.
    - A dialog does not hold a pad's press or release back, and they run in the project that
