@@ -1199,6 +1199,24 @@ pub fn build_with_configured(
     nam: crate::detail::device_widgets::Lists,
     configured: Option<(TrackId, DeviceAt)>,
 ) -> Detail {
+    build_with_plugin_params(project, track, clip, plugins, &mut |_, _| None, nam, configured)
+}
+
+/// Looks up cached plug-in parameter listings by track and device path for mapping metadata.
+type CachedPluginParams<'a> = &'a mut dyn FnMut(TrackId, &[usize]) -> Option<Vec<suhina_plugins::ParamInfo>>;
+
+/// [`build_with_configured`], with cached plug-in parameter listings from `plugin_params` (track,
+/// device path) for mapping metadata when the device has no running report.
+#[allow(clippy::too_many_arguments)]
+pub fn build_with_plugin_params(
+    project: &Project,
+    track: Option<TrackId>,
+    clip: Option<ClipRef>,
+    plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
+    plugin_params: CachedPluginParams<'_>,
+    nam: crate::detail::device_widgets::Lists,
+    configured: Option<(TrackId, DeviceAt)>,
+) -> Detail {
     let bar = bar_beats(project);
     let meter = project.transport.meter();
     let track_name = |id: TrackId| project.shown_track_name(id);
@@ -1281,10 +1299,12 @@ pub fn build_with_configured(
                     global_swing: project.transport.swing,
                 }),
             }),
-            chain(project, id, plugins, nam.clone(), configured.clone()),
+            chain(project, id, plugins, plugin_params, nam.clone(), configured.clone()),
         );
     }
-    track.map_or(Detail::Nothing, |id| Detail::Devices(chain(project, id, plugins, nam.clone(), configured)))
+    track.map_or(Detail::Nothing, |id| {
+        Detail::Devices(chain(project, id, plugins, plugin_params, nam.clone(), configured))
+    })
 }
 
 /// A track's devices as the detail area shows them.
@@ -1292,6 +1312,7 @@ pub(super) fn chain(
     project: &Project,
     id: TrackId,
     plugins: &mut dyn FnMut(TrackId, &[usize]) -> Option<PluginReport>,
+    plugin_params: CachedPluginParams<'_>,
     nam: crate::detail::device_widgets::Lists,
     configured: Option<(TrackId, DeviceAt)>,
 ) -> Chain {
@@ -1341,7 +1362,7 @@ pub(super) fn chain(
         }
     }
     if let Some(channel) = channel {
-        annotate_lfo(project, channel, &mut devices, &mut hosts);
+        annotate_lfo(project, id, channel, &mut devices, &mut hosts, plugin_params);
     }
     let frozen = project.track(id).is_some_and(|t| t.frozen);
     Chain { track: id, name: track_name, devices, hosts, nam, collapsed: project.collapsed_devices.clone(), frozen }
@@ -1360,14 +1381,49 @@ fn linear_shape(min: f64, max: f64) -> suhina_device_api::ParamShape {
     }
 }
 
+/// Adds metadata for a plug-in's mapped parameters from its full listed parameter list, when the
+/// panel's generated graph did not already carry them (hidden entries or not shown as controls).
+fn add_plugin_param_metas(params: &mut Vec<ParameterMeta>, needed: &[String], listed: &[suhina_plugins::ParamInfo]) {
+    let missing: Vec<u32> = needed
+        .iter()
+        .filter(|param| !params.iter().any(|(known, ..)| known == *param))
+        .filter_map(|param| suhina_engine::param_id(param))
+        .collect();
+    let mut unresolved = missing.len();
+    for p in listed {
+        if unresolved == 0 {
+            break;
+        }
+        if !missing.contains(&p.id) {
+            continue;
+        }
+        let id = p.id.to_string();
+        if params.iter().any(|(known, ..)| *known == id) {
+            continue;
+        }
+        let name = if p.name.is_empty() { id.clone() } else { p.name.clone() };
+        let shape = suhina_device_api::ParamShape {
+            kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+            min: p.min,
+            max: p.max,
+            default: p.default,
+            unit: suhina_device_api::Unit::None,
+        };
+        params.push((id, name, p.min, p.max, String::new(), shape, Some(p.id as usize)));
+        unresolved -= 1;
+    }
+}
+
 /// Marks each native or hosted-plug-in device with the parameter ids an LFO drives, and fills an
 /// LFO device's eight slots with the mappings that name it and a top-level target on the same
 /// channel.
 fn annotate_lfo(
     project: &Project,
+    track: TrackId,
     channel: &suhina_engine::model::Channel,
     devices: &mut [DeviceBox],
     hosts: &mut [DeviceBox],
+    plugin_params: CachedPluginParams<'_>,
 ) {
     // Parameter metadata from the built device panels, for plug-in and other generated lists
     // too: (id, name, min, max, unit, travel shape, monitor index). The `.sd` graph is already
@@ -1401,36 +1457,15 @@ fn annotate_lfo(
         // Configure can hide a listed parameter from the generated panel; a mapping still
         // targets it and needs its name, range and monitor key from the full plugin listing.
         // Resolve only the mapped ids the panel did not already carry, so an unmapped or huge
-        // catalog costs nothing per frame.
+        // catalog costs nothing per frame. When the device is not running (a resting frozen-track
+        // plug-in or a project without a player), use the session's cached listing as well.
         if let Some(listed) = b.plugin.as_ref().and_then(|p| p.listed.as_deref()) {
-            let missing: Vec<u32> = needed
-                .iter()
-                .filter(|param| !params.iter().any(|(known, ..)| known == *param))
-                .filter_map(|param| suhina_engine::param_id(param))
-                .collect();
-            let mut unresolved = missing.len();
-            for p in listed {
-                if unresolved == 0 {
-                    break;
-                }
-                if !missing.contains(&p.id) {
-                    continue;
-                }
-                let id = p.id.to_string();
-                if params.iter().any(|(known, ..)| *known == id) {
-                    continue;
-                }
-                let name = if p.name.is_empty() { id.clone() } else { p.name.clone() };
-                let shape = suhina_device_api::ParamShape {
-                    kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
-                    min: p.min,
-                    max: p.max,
-                    default: p.default,
-                    unit: suhina_device_api::Unit::None,
-                };
-                params.push((id, name, p.min, p.max, String::new(), shape, Some(p.id as usize)));
-                unresolved -= 1;
-            }
+            add_plugin_param_metas(&mut params, &needed, listed);
+        }
+        if needed.iter().any(|param| !params.iter().any(|(known, ..)| known == param))
+            && let Some(listed) = plugin_params(track, &b.at.0)
+        {
+            add_plugin_param_metas(&mut params, &needed, &listed);
         }
         if !params.is_empty() {
             metas.insert(b.id, params);

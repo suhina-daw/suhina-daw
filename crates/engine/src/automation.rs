@@ -645,11 +645,19 @@ impl DeviceLanes {
         }
     }
 
-    /// Calls `visit` with each modulated target's device id, parameter index, live effective
-    /// value, normalized modulation delta and clamp state (0 none, 1 minimum, 2 maximum).
-    pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8)) {
+    /// Calls `visit` with each modulated target's device id, parameter index, live displayed
+    /// value, normalized modulation delta, clamp state (0 none, 1 minimum, 2 maximum) and the
+    /// last effective value actually sent (for native targets, the same as the displayed value).
+    pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8, f64)) {
         for target in &self.modulated {
-            visit(target.device_id, target.param, target.live as f32, target.feedback_delta as f32, target.clamped);
+            visit(
+                target.device_id,
+                target.param,
+                target.live as f32,
+                target.feedback_delta as f32,
+                target.clamped,
+                target.live,
+            );
         }
     }
 

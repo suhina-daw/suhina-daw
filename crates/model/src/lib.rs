@@ -79,7 +79,7 @@ mod shared;
 mod swing;
 pub use launch::{LaunchMode, LaunchQuantization, LaunchSettings};
 pub use mapping::{ControllerMapping, KEY_NAME_MAX, MAX_MAPPINGS, MappingSource, MappingTarget};
-pub use modulation::{MAX_LFO_MAPPINGS, MAX_MODULATIONS, ModulationMapping};
+pub use modulation::{MAX_CHANNEL_MODULATIONS, MAX_LFO_MAPPINGS, MAX_MODULATIONS, ModulationMapping};
 pub use overlap::{AudioOverlap, AudioOverlaps, MAX_AUDIO_OVERLAPS, OverlapClip, TOUCH_TOLERANCE};
 pub use roll::{RollFor, RollPlace, note_roll, played_velocity};
 pub use scale::{ROOT_NAMES, Scale, ScaleMode};
@@ -1869,6 +1869,11 @@ pub enum ValidationError {
     },
     /// The project has more than [`MAX_MODULATIONS`] modulation mappings.
     TooManyModulations(usize),
+    /// Channel `channel` holds more mappings than one chain can play ([`MAX_CHANNEL_MODULATIONS`]).
+    TooManyChannelModulations {
+        channel: ChannelId,
+        count: usize,
+    },
     DuplicateDevice(DeviceId),
     /// Objects of two kinds (a clip, a lane, a scene) have this id; the kinds share one counter,
     /// so a value names at most one object.
@@ -2006,6 +2011,11 @@ impl fmt::Display for ValidationError {
             Self::TooManyModulations(n) => {
                 write!(f, "the project has {n} modulation mappings, at most {MAX_MODULATIONS} are kept")
             }
+            Self::TooManyChannelModulations { channel, count } => write!(
+                f,
+                "channel {} has {count} modulation mappings, at most {MAX_CHANNEL_MODULATIONS} play on one channel",
+                channel.0
+            ),
             Self::DuplicateDevice(id) => write!(f, "device id {id} is used twice"),
             Self::SharedId(id) => write!(f, "object id {id} is used by a clip, a lane or a scene at once"),
             Self::IdAhead(id) => write!(f, "object id {id} is not below the project's next id"),

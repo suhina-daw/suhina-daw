@@ -20,7 +20,7 @@ use crate::chain::{DeviceSlot, MAX_BLOCK};
 /// Frames between modulation values inside a block (about 0.67 ms at 48 kHz).
 pub(crate) const MOD_STEP: usize = 32;
 /// Most LFO modulation mappings one chain plays; mappings past this are left out.
-pub(crate) const MAX_CHAIN_MODULATIONS: usize = 64;
+pub(crate) const MAX_CHAIN_MODULATIONS: usize = suhina_model::MAX_CHANNEL_MODULATIONS;
 
 /// The LFO's own parameters by id, in the order [`Modulation`] reads them.
 const PARAM_IDS: [&str; 13] = [
@@ -171,6 +171,7 @@ impl Source {
     /// Prepares one transport span: a pending retrigger jumps the cycle to the phase setting
     /// before the span's first sample, then hold/continuity state notes the span's position.
     fn begin_span(&mut self, beat: f64, playing: bool) {
+        self.lfo.begin_block(beat, playing);
         if self.retrigger_pending {
             self.lfo.retrigger(beat);
             let settings = self.lfo.settings();
@@ -180,7 +181,6 @@ impl Source {
             }
             self.retrigger_pending = false;
         }
-        self.lfo.begin_block(beat, playing);
     }
 }
 
@@ -713,4 +713,38 @@ fn top_level(devices: &[suhina_model::Device], id: DeviceId) -> Option<(usize, &
 fn slot_for(positions: &[usize], slots: &[DeviceSlot], position: usize) -> Option<usize> {
     let slot = positions.iter().position(|&p| p == position)?;
     slots.get(slot).map(|_| slot)
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    /// A synced retrigger edge on the first playing block keeps its offset through the block's
+    /// begin_block calls instead of being cleared as a fresh playback start.
+    #[test]
+    fn a_synced_retrigger_at_playback_start_keeps_its_offset() {
+        let settings =
+            LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, phase: 0.25, ..LfoSettings::default() };
+        let mut source = Source {
+            position: 0,
+            device_id: DeviceId(1),
+            indices: [usize::MAX; PARAM_COUNT],
+            defaults: [0.0; PARAM_COUNT],
+            values: [0.0; PARAM_COUNT],
+            lfo: Lfo::new(settings),
+            visual_cycles: 0.0,
+            visual_held: None,
+            last_retrigger: true,
+            retrigger_pending: true,
+        };
+        source.begin_span(2.6, true);
+        let jumped = source.lfo.sample(120.0, 2.6, true, 0, 48_000.0);
+        assert!((jumped.phase - 0.25).abs() < 1e-9, "retrigger at playback start lands at phase: {jumped:?}");
+        source.lfo.advance(120.0, 2.6, true, 480, 48_000.0);
+        let after = source.lfo.sample(120.0, 2.6, true, 0, 48_000.0);
+        assert!(
+            (after.phase - 0.25).abs() < 1e-9,
+            "advance's begin_block keeps the retrigger offset through the block: {after:?}"
+        );
+    }
 }

@@ -79,10 +79,16 @@ struct ModulatedParam {
     /// The effective value last published for the panel.
     live: f64,
     clamped: u8,
+    /// The last effective value actually sent to the plug-in (`NaN` before the first), for echo
+    /// detection apart from the display-only stopped feedback.
+    sent: f64,
 }
 
 /// Delta capacity per modulated parameter for one block (a change at every control step).
 const MAX_MOD_CHANGES: usize = 64;
+/// Values a block's queue carries: manual sets plus room reserved for restorations when a
+/// mapping is removed.
+const QUEUE_CAPACITY: usize = MAX_QUEUED + MAX_MODULATED;
 
 /// The parameter values a plug-in slot sends: what the project sets, what is set while it
 /// plays, and its automation lanes.
@@ -179,7 +185,7 @@ impl SlotParams {
             base,
             base_sent: 0,
             lanes,
-            queued: Vec::with_capacity(MAX_QUEUED),
+            queued: Vec::with_capacity(QUEUE_CAPACITY),
             block: Vec::with_capacity(MAX_BLOCK_PARAMS),
             span: Vec::with_capacity(MAX_BLOCK_PARAMS),
             parked: Parked::Fresh,
@@ -205,6 +211,7 @@ impl SlotParams {
             changes: Vec::with_capacity(MAX_MOD_CHANGES),
             live,
             clamped,
+            sent: f64::NAN,
         });
     }
 
@@ -246,12 +253,12 @@ impl SlotParams {
         }
     }
 
-    /// Calls `visit` with each modulated parameter's device id, parameter key, live effective
-    /// value, normalized modulation delta and clamp state. The key is the plug-in parameter's full
-    /// decimal id.
-    pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8)) {
+    /// Calls `visit` with each modulated parameter's device id, parameter key, live displayed
+    /// value, normalized modulation delta, clamp state and the last effective value actually sent.
+    /// The key is the plug-in parameter's full decimal id.
+    pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8, f64)) {
         for m in &self.modulated {
-            visit(m.device_id, m.id as usize, m.live as f32, m.feedback_delta as f32, m.clamped);
+            visit(m.device_id, m.id as usize, m.live as f32, m.feedback_delta as f32, m.clamped, m.sent);
         }
     }
 
@@ -325,7 +332,9 @@ impl SlotParams {
         let same_lanes = self.lanes.len() == fresh.lanes.len()
             && self.lanes.iter().zip(&fresh.lanes).all(|(a, b)| a.id == b.id && a.envelope.same_line(&b.envelope));
         // A parameter that is no longer modulated goes back to its base (or its lane, if it has
-        // one) at the start of the next block. Its stored base lives in `fresh.base`.
+        // one) at the start of the next block. Its stored base lives in `fresh.base`. Restorations
+        // have their own room past manual set values, so a full queue cannot keep a removed
+        // mapping's last effective value on the plug-in.
         for old in &self.modulated {
             if fresh.modulated.iter().any(|m| m.id == old.id) {
                 continue;
@@ -334,9 +343,15 @@ impl SlotParams {
                 self.parked = Parked::Due;
             } else {
                 let value = fresh.base.iter().find(|(id, _)| *id == old.id).map_or(old.fallback, |(_, value)| *value);
-                if self.queued.len() < self.queued.capacity().min(MAX_QUEUED) {
+                if self.queued.len() < self.queued.capacity().min(QUEUE_CAPACITY) {
                     set_in(&mut self.queued, old.id, value);
                 }
+            }
+        }
+        // Keep the sent-value history of parameters that stay modulated across the swap.
+        for new in &mut fresh.modulated {
+            if let Some(old) = self.modulated.iter().find(|m| m.id == new.id && m.device_id == new.device_id) {
+                new.sent = old.sent;
             }
         }
         std::mem::swap(&mut self.base, &mut fresh.base);
@@ -434,18 +449,131 @@ impl SlotParams {
         let available = room.saturating_sub(block.len());
         let required = starts_total.saturating_add(boundaries_total);
         let extra_budget = available.saturating_sub(required.min(available));
-        let per_param_extra = extra_budget.checked_div(participants).unwrap_or(0);
-        // Intermediate events are shared fairly among the lanes and modulated parameters:
-        // without a per-parameter share, the first few parameters can fill the block's event
-        // list and starve every later parameter. Each parameter still gets its span-start
-        // events, which `starts_left` reserves above.
-        let mut extra_counts = [0usize; MAX_LANES + MAX_MODULATED];
-        let next_extra_at = |count: usize| -> f64 {
-            if per_param_extra == 0 {
-                f64::INFINITY
-            } else {
-                count as f64 * total_frames as f64 / per_param_extra as f64
+        // Intermediate events are shared fairly among the lanes and modulated parameters that
+        // can actually emit one in this block. Count each participant's potential extra events
+        // first and water-fill the available budget by that demand, so constant lanes or
+        // parameters do not reserve space away from moving ones and an active parameter can
+        // use room its neighbours do not need. Each parameter still gets its span-start and
+        // boundary events, which `starts_left` and `boundaries_left` reserve above.
+        let mut demand = [0usize; MAX_LANES + MAX_MODULATED];
+        if extra_budget > 0 && participants > 0 {
+            let mut demand_spans = spans.clone().peekable();
+            while let Some(span) = demand_spans.next() {
+                let Some(time) = span.time else { continue };
+                let boundary_end = span.frames.checked_sub(1).filter(|_| demand_spans.peek().is_some());
+                let frames = if span.advancing { span.frames } else { span.frames.min(1) };
+                if frames == 0 {
+                    continue;
+                }
+                for (lane_index, lane) in lanes.iter().enumerate() {
+                    if is_modulated(modulated, lane.id) {
+                        continue;
+                    }
+                    let mut count = 0usize;
+                    lane_events(&lane.envelope, time, frames, boundary_end, |frame, _| {
+                        if frame > 0 && boundary_end != Some(frame) {
+                            count = count.saturating_add(1);
+                        }
+                        true
+                    });
+                    if let Some(entry) = demand.get_mut(lane_index) {
+                        *entry = entry.saturating_add(count);
+                    }
+                }
+                for (modulated_index, m) in modulated.iter().enumerate() {
+                    let participant_index = lanes.len() + modulated_index;
+                    let mut candidates = [0u64; crate::chain::MAX_BLOCK.div_ceil(64)];
+                    let mut mark = |block_frame: usize| {
+                        if block_frame > span.offset
+                            && block_frame < span.offset.saturating_add(frames)
+                            && Some(block_frame - span.offset) != boundary_end
+                            && let Some(word) = candidates.get_mut((block_frame - span.offset) / 64)
+                        {
+                            *word |= 1u64 << ((block_frame - span.offset) % 64);
+                        }
+                    };
+                    let mut last_change = None;
+                    for &(frame, _) in &m.changes {
+                        if frame > span.offset
+                            && frame < span.offset.saturating_add(frames)
+                            && Some(frame) != last_change
+                        {
+                            last_change = Some(frame);
+                            mark(frame);
+                        }
+                    }
+                    if let Some(lane) = lanes.iter().find(|lane| lane.id == m.id) {
+                        let mut moving = 0usize;
+                        lane_events(&lane.envelope, time, frames, boundary_end, |frame, _| {
+                            if frame > 0 && boundary_end != Some(frame) {
+                                moving = moving.saturating_add(1);
+                            }
+                            true
+                        });
+                        if moving > 0 {
+                            let mut local = RAMP_STEP;
+                            while local < frames {
+                                mark(span.offset.saturating_add(local));
+                                local = local.saturating_add(RAMP_STEP);
+                            }
+                            let mut next_point = lane.envelope.first_after(time);
+                            while let Some(frame) = lane.envelope.frame(next_point) {
+                                let local = frame.saturating_sub(time);
+                                if local >= frames as u64 {
+                                    break;
+                                }
+                                if local > 0 {
+                                    mark(span.offset.saturating_add(local.min(usize::MAX as u64) as usize));
+                                }
+                                next_point += 1;
+                            }
+                        }
+                    }
+                    let count: usize = candidates.iter().map(|word| word.count_ones() as usize).sum::<usize>();
+                    if let Some(entry) = demand.get_mut(participant_index) {
+                        *entry = entry.saturating_add(count);
+                    }
+                }
             }
+        }
+        let mut extra_limits = [0usize; MAX_LANES + MAX_MODULATED];
+        let slots = lanes.len() + modulated.len();
+        let mut remaining = extra_budget;
+        loop {
+            let active = (0..slots).filter(|&index| extra_limits[index] < demand[index]).count();
+            if active == 0 || remaining == 0 {
+                break;
+            }
+            let share = remaining / active;
+            if share == 0 {
+                for index in 0..slots {
+                    if remaining == 0 {
+                        break;
+                    }
+                    if extra_limits[index] < demand[index] {
+                        extra_limits[index] += 1;
+                        remaining -= 1;
+                    }
+                }
+                break;
+            }
+            let mut used = 0usize;
+            for index in 0..slots {
+                if extra_limits[index] < demand[index] {
+                    let add = share.min(demand[index] - extra_limits[index]);
+                    extra_limits[index] += add;
+                    used = used.saturating_add(add);
+                }
+            }
+            if used == 0 {
+                break;
+            }
+            remaining = remaining.saturating_sub(used);
+        }
+        let share = extra_budget / participants.max(1);
+        let mut extra_counts = [0usize; MAX_LANES + MAX_MODULATED];
+        let next_extra_at = |count: usize, limit: usize| -> f64 {
+            if limit == 0 { f64::INFINITY } else { count as f64 * total_frames as f64 / limit as f64 }
         };
         while let Some(span) = spans.next() {
             // VST3 joins parameter points with straight lines. Close a historical span
@@ -482,16 +610,18 @@ impl SlotParams {
                             continue;
                         }
                         let mut extras = extra_counts.get(lane_index).copied().unwrap_or(0);
+                        let extra_limit = extra_limits.get(lane_index).copied().unwrap_or(0);
+                        let pace_limit = extra_limit.max(share);
                         lane_events(&lane.envelope, time, frames, boundary_end, |frame, value| {
                             if frame == 0 {
                                 return push(ParamEvent { frame: span.offset, id: lane.id, value }, Slot::Start);
                             }
                             let boundary = boundary_end == Some(frame);
                             if !boundary {
-                                if extras >= per_param_extra {
+                                if extras >= extra_limit {
                                     return false;
                                 }
-                                if ((span.offset + frame) as f64) < next_extra_at(extras) {
+                                if ((span.offset + frame) as f64) < next_extra_at(extras, pace_limit) {
                                     return false;
                                 }
                             }
@@ -514,6 +644,8 @@ impl SlotParams {
                         let lane = lanes.iter().find(|lane| lane.id == m.id).map(|lane| &lane.envelope);
                         let base_constant = base_value(base, m.fallback, m.id);
                         let participant_index = lanes.len() + modulated_index;
+                        let extra_limit = extra_limits.get(participant_index).copied().unwrap_or(0);
+                        let pace_limit = extra_limit.max(share);
                         let mut extras = extra_counts.get(participant_index).copied().unwrap_or(0);
                         let mut delta = m.start_delta;
                         let mut change_index = 0usize;
@@ -572,10 +704,11 @@ impl SlotParams {
                                     let allowed = if start || boundary {
                                         true
                                     } else {
-                                        extras < per_param_extra && global as f64 >= next_extra_at(extras)
+                                        extras < extra_limit && global as f64 >= next_extra_at(extras, pace_limit)
                                     };
                                     if allowed && push(ParamEvent { frame: global, id: m.id, value: effective }, kind) {
                                         last_emitted = effective;
+                                        m.sent = effective;
                                         if matches!(kind, Slot::Extra) {
                                             extras += 1;
                                         }
@@ -591,10 +724,12 @@ impl SlotParams {
                             && let Some(boundary) = boundary_end.filter(|&boundary| boundary >= frames)
                         {
                             let effective = m.live;
-                            let _ = push(
+                            if push(
                                 ParamEvent { frame: span.offset + boundary, id: m.id, value: effective },
                                 Slot::Boundary,
-                            );
+                            ) {
+                                m.sent = effective;
+                            }
                         }
                         if let Some(count) = extra_counts.get_mut(participant_index) {
                             *count = extras;
@@ -607,17 +742,20 @@ impl SlotParams {
                 // LFO's held output at once, including over a loaded state, while its live
                 // feedback follows the stopped display waveform.
                 None => {
+                    let mut retry = false;
                     if !fresh && (starts || boundary_end.is_some()) {
                         for lane in lanes.iter() {
                             if is_modulated(modulated, lane.id) {
                                 continue;
                             }
                             let value = lane.envelope.value_at(parked);
-                            if starts {
-                                push(ParamEvent { frame: span.offset, id: lane.id, value }, Slot::Start);
+                            if starts && !push(ParamEvent { frame: span.offset, id: lane.id, value }, Slot::Start) {
+                                retry = true;
                             }
-                            if let Some(frame) = boundary_end.filter(|&frame| frame > 0 || !starts) {
-                                push(ParamEvent { frame: span.offset + frame, id: lane.id, value }, Slot::Boundary);
+                            if let Some(frame) = boundary_end.filter(|&frame| frame > 0 || !starts)
+                                && !push(ParamEvent { frame: span.offset + frame, id: lane.id, value }, Slot::Boundary)
+                            {
+                                retry = true;
                             }
                         }
                     }
@@ -655,8 +793,12 @@ impl SlotParams {
                             let start_needed = send_start || start_changed;
                             if start_needed {
                                 let kind = if starts { Slot::Start } else { Slot::Extra };
-                                push(ParamEvent { frame: span.offset, id: m.id, value: effective }, kind);
-                                last_emitted = effective;
+                                if push(ParamEvent { frame: span.offset, id: m.id, value: effective }, kind) {
+                                    last_emitted = effective;
+                                    m.sent = effective;
+                                } else {
+                                    retry = true;
+                                }
                             }
                             let mut boundary_emitted = false;
                             while let Some((frame, value)) = next_change {
@@ -671,22 +813,30 @@ impl SlotParams {
                                 let boundary = Some(frame - span.offset) == boundary_end;
                                 if effective != last_emitted || boundary {
                                     let kind = if boundary { Slot::Boundary } else { Slot::Extra };
-                                    push(ParamEvent { frame, id: m.id, value: effective }, kind);
-                                    last_emitted = effective;
-                                    boundary_emitted |= boundary;
+                                    if push(ParamEvent { frame, id: m.id, value: effective }, kind) {
+                                        last_emitted = effective;
+                                        m.sent = effective;
+                                        boundary_emitted |= boundary;
+                                    } else {
+                                        retry = true;
+                                    }
                                 }
                                 change_index += 1;
                                 next_change = m.changes.get(change_index).copied().filter(|&(f, _)| f < span_end);
                             }
                             if let Some(frame) = boundary_end.filter(|&frame| frame > 0 || !send_start)
                                 && !boundary_emitted
-                            {
-                                push(
+                                && !push(
                                     ParamEvent { frame: span.offset + frame, id: m.id, value: effective },
                                     Slot::Boundary,
-                                );
+                                )
+                            {
+                                retry = true;
                             }
                         }
+                    }
+                    if retry {
+                        *parked_state = Parked::Due;
                     }
                 }
             }

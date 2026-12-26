@@ -156,7 +156,7 @@ fn hold_freezes_and_retrigger_jumps_the_phase() {
 fn scope_samples_move_scroll_and_flatline_under_hold() {
     let mut device = device(&[(param::RATE, 2.0), (param::DEPTH, 1.0), (param::SMOOTH, 0.0), (param::JITTER, 0.0)]);
     let mut out = [0.0f32; MAX_SCOPE_BATCH];
-    let mut block = vec![0.0f32; 4_800 * 2]; // 0.1 s at 48 kHz: 12 ticks at 120 Hz
+    let mut block = vec![0.0f32; 4_800 * 2]; // 0.1 s at 48 kHz: 30 ticks at 300 Hz
     device.process(&playing(0.0), &mut block);
     let n = device.take_scope(&mut out);
     assert!(n >= 10, "{n} ticks in a 0.1 s block");
@@ -181,7 +181,7 @@ fn stopped_scope_scrolls_live_and_hold_freezes_only_while_active() {
     let mut device = device(&[(param::SYNC, 0.0), (param::WAVE, 0.0), (param::RATE, 1.0), (param::DEPTH, 1.0)]);
     let stopped = ProcessContext { tempo: 120.0, beat: 0.0, playing: false };
     let mut out = [0.0f32; MAX_SCOPE_BATCH];
-    let mut block = vec![0.0f32; 4_800 * 2]; // 0.1 s: 12 ticks at 120 Hz
+    let mut block = vec![0.0f32; 4_800 * 2]; // 0.1 s: 30 ticks at 300 Hz
     let mut history = Vec::new();
     let mut blocks = Vec::new();
     for _ in 0..12 {
@@ -259,4 +259,68 @@ fn saved_hold_and_zero_length_blocks_keep_the_first_value() {
     held.process(&playing(0.5), &mut []);
     let after = held.readouts().expect("readouts");
     assert!((after[READOUT_VALUE] - 1.0).abs() < 1e-5, "a zero-length block keeps the output");
+}
+
+/// A block with more ticks than `MAX_SCOPE_BATCH` keeps the newest samples and leaves the
+/// sampling clock in step for the next block.
+#[test]
+fn scope_batch_over_flow_keeps_the_newest_samples_and_the_clock() {
+    let mut device = device(&[(param::WAVE, 2.0), (param::SYNC, 0.0), (param::RATE, 1.0), (param::DEPTH, 1.0)]);
+    let mut out = [0.0f32; MAX_SCOPE_BATCH];
+    let mut block = vec![0.0f32; 48_000 * 2]; // 1 s at 48 kHz: 300 ticks
+    device.process(&playing(0.0), &mut block);
+    let n = device.take_scope(&mut out);
+    assert_eq!(n, MAX_SCOPE_BATCH, "a full batch is kept");
+    assert!(
+        out[..n].iter().all(|&value| value < 0.01),
+        "the newest ticks (the low half of the square) are kept: {:?}",
+        &out[..n]
+    );
+    assert!(device.scope_clock.abs() < 1e-6, "the clock ends the block in step: {}", device.scope_clock);
+    let mut small = vec![0.0f32; 4_800 * 2]; // 0.1 s: 30 ticks at 300 Hz
+    device.process(&playing(0.0), &mut small);
+    let n = device.take_scope(&mut out);
+    assert_eq!(n, 30, "the clock keeps advancing after an overflowed block");
+}
+
+/// The scope tick stays above the Nyquist frequency of the fastest synced rate (1/32 at
+/// 999 BPM), and samples at 300 Hz across that rate's cycles.
+#[test]
+fn synced_scope_sampling_stays_above_the_fastest_rate_nyquist() {
+    let fastest = 999.0 / 60.0 / lfo_time_beats(15.0);
+    assert!(SCOPE_SAMPLE_HZ > 2.0 * fastest, "{SCOPE_SAMPLE_HZ} Hz against fastest {fastest} Hz");
+    let mut device = device(&[(param::SYNC, 1.0), (param::TIME, 15.0), (param::WAVE, 2.0), (param::DEPTH, 1.0)]);
+    let mut out = [0.0f32; MAX_SCOPE_BATCH];
+    let mut block = vec![0.0f32; 2_400 * 2]; // 0.05 s at 48 kHz: 15 ticks at 300 Hz
+    let context = ProcessContext { tempo: 999.0, beat: 0.0, playing: true };
+    device.process(&context, &mut block);
+    let n = device.take_scope(&mut out);
+    assert_eq!(n, 15, "0.05 s at 300 Hz gives 15 samples");
+    assert!(
+        out[..n].iter().any(|&v| v > 0.99) && out[..n].iter().any(|&v| v < 0.01),
+        "the fastest synced square shows both lobes: {:?}",
+        &out[..n]
+    );
+}
+
+/// A synced Retrigger pressed while stopped and consumed at playback start keeps its phase
+/// through the first block instead of being cleared by the playback-start reset.
+#[test]
+fn synced_retrigger_at_playback_start_keeps_its_phase() {
+    let mut device = device(&[
+        (param::SYNC, 1.0),
+        (param::TIME, DEFAULT_LFO_TIME as f64),
+        (param::PHASE, 0.25),
+        (param::DEPTH, 1.0),
+    ]);
+    device.set_param(param::RETRIGGER, 1.0);
+    let context = ProcessContext { tempo: 120.0, beat: 2.6, playing: true };
+    device.process(&context, &mut [0.0f32; 2 * 2]);
+    let values = device.readouts().expect("readouts");
+    assert!(
+        (values[READOUT_PHASE] - 0.25).abs() < 0.01,
+        "retrigger at playback start lands at phase 0.25: {}",
+        values[READOUT_PHASE]
+    );
+    assert!(values[READOUT_VALUE] > 0.99, "and plays the top of the sine: {}", values[READOUT_VALUE]);
 }

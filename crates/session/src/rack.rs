@@ -920,7 +920,20 @@ struct CachedListing {
     param_info: Arc<[suhina_engine::PluginParamInfo]>,
 }
 
-/// A background listing probe's answer, sent back to the rack's own thread.
+/// A resting frozen-track plug-in's kept listing with each parameter's value taken from its
+/// stable base when the list has one, so a modulated effective value listed at freeze time is
+/// not recorded as the parameter's base when mapping it later.
+fn stable_listing(cached: &CachedListing) -> Vec<suhina_plugins::ParamInfo> {
+    let mut list = cached.listed.to_vec();
+    for param in &mut list {
+        if let Some(stable) = cached.param_info.iter().find(|info| info.id == param.id) {
+            param.value = stable.value;
+        }
+    }
+    list
+}
+
+/// What a background listing probe's answer is sent back on.
 struct ProbedListing {
     key: u64,
     result: Result<CachedListing, String>,
@@ -950,6 +963,9 @@ pub struct Rack {
     probe_sender: Sender<ProbedListing>,
     probes: Receiver<ProbedListing>,
     probing: std::collections::HashSet<u64>,
+    /// The last failure of each resting plug-in's background listing probe, by key, so a failed
+    /// host is reported rather than started again on every retry.
+    probe_failures: HashMap<u64, String>,
     next_generation: u64,
     checked: Instant,
     /// Deadline and read rounds left for a nonblocking quit check.
@@ -1042,6 +1058,7 @@ impl Default for Rack {
             probe_sender,
             probes,
             probing: std::collections::HashSet::new(),
+            probe_failures: HashMap::new(),
             next_generation: 0,
             checked: Instant::now(),
             edit_check: None,
@@ -2002,12 +2019,13 @@ impl Rack {
     /// started and looks after their health. Returns what the user should hear about.
     pub fn sync(&mut self, project: &Project, audio: &AudioPool, player: Option<&mut Player>) -> Vec<String> {
         let mut notices = std::mem::take(&mut self.notices);
+        // Probe answers do not depend on a player; a headless session must still take them in.
+        self.receive_probes(&mut notices);
         let Some(player) = player else {
             self.stop_all();
             return notices;
         };
         let Some(env) = self.env.clone() else { return notices };
-        self.receive_probes(&mut notices);
         let sample_rate = player.sample_rate();
         if sample_rate != self.sample_rate {
             self.stop_all();
@@ -2016,6 +2034,7 @@ impl Rack {
         let mut devices = plugin_devices(project);
         self.driven = driven_param_map(project, &devices);
         self.resting_listings.retain(|key, _| devices.iter().any(|d| d.key == *key));
+        self.probe_failures.retain(|key, _| devices.iter().any(|d| d.key == *key));
         // A preset file waits only for a device that is still in the project.
         self.files.retain(|key, _| devices.iter().any(|d| d.key == *key));
         let mut changed = self.rest_plugins(&mut devices, player);
@@ -2040,6 +2059,7 @@ impl Rack {
                 changed = true;
             }
             self.resting_listings.remove(&key);
+            self.probe_failures.remove(&key);
         }
         changed |= self.follow_clips(project, audio, &devices);
         self.move_carries(&devices, &mut notices);
@@ -2063,6 +2083,7 @@ impl Rack {
             };
             changed = true;
             self.resting_listings.remove(&found.key);
+            self.probe_failures.remove(&found.key);
             let (spec, instrument, group, shown, parameter_identity, imported) = match &device.kind {
                 // A Faust device has no catalog entry: its source is the spec, and every instance
                 // of one source shares a host process.
@@ -2899,7 +2920,7 @@ impl Rack {
         if !self.instances.contains_key(&key)
             && let Some(cached) = self.resting_listings.get(&key)
         {
-            return Ok(cached.listed.to_vec());
+            return Ok(stable_listing(cached));
         }
         let list = self.running(key)?.params().map_err(|e| CommandError::new(e.to_string()))?;
         let driven = self.driven.get(&key).cloned().unwrap_or_default();
@@ -2922,8 +2943,17 @@ impl Rack {
         let env = self.env.as_ref()?;
         let channel = project.channels.iter().find(|c| c.id == found.channel)?;
         let device = suhina_model::device_at(&channel.devices, &found.path)?;
-        let (matched, _) = find(&env.catalog, device)?;
-        let spec = matched.plugin.spec();
+        let (spec, group) = match &device.kind {
+            DeviceKind::Faust { path } if std::path::Path::new(path).is_relative() => return None,
+            DeviceKind::Faust { path } => {
+                let spec = format!("faust:{path}");
+                (spec.clone(), Some(spec))
+            }
+            _ => {
+                let (matched, _) = find(&env.catalog, device)?;
+                (matched.plugin.spec(), env.launch_group(&matched))
+            }
+        };
         let launch = Launch {
             host: env.host.clone(),
             plugin: spec,
@@ -2931,40 +2961,103 @@ impl Rack {
             max_frames: MAX_BLOCK_FRAMES as u32,
             sample_rate: f64::from(if self.sample_rate > 0 { self.sample_rate } else { 48_000 }),
             timeout: LIST_START_TIMEOUT,
-            group: env.launch_group(&matched),
+            group,
             ara: None,
         };
         Some((launch, saved_state(device)))
     }
 
     /// Takes in completed background listing probes, caching a successful answer for its resting
-    /// frozen-track plug-in and reporting failures as notices.
+    /// frozen-track plug-in, remembering failures and reporting them as notices.
     fn receive_probes(&mut self, notices: &mut Vec<String>) {
         while let Ok(probed) = self.probes.try_recv() {
             self.probing.remove(&probed.key);
             match probed.result {
-                Ok(cached) if !self.instances.contains_key(&probed.key) => {
-                    self.resting_listings.insert(probed.key, cached);
+                Ok(cached) => {
+                    self.probe_failures.remove(&probed.key);
+                    if !self.instances.contains_key(&probed.key) {
+                        self.resting_listings.insert(probed.key, cached);
+                    }
                 }
-                Ok(_) => {}
-                Err(why) => notices.push(format!("the frozen track's plug-in could not list its parameters: {why}")),
+                Err(why) => {
+                    let why = format!("the frozen track's plug-in could not list its parameters: {why}");
+                    self.probe_failures.insert(probed.key, why.clone());
+                    notices.push(why);
+                }
             }
         }
     }
 
-    /// Like [`Rack::params`], but for a frozen track's plug-in after a project reopen with no
-    /// cached listing yet, starts a background host listing on the first request and asks the
-    /// caller to try again once the rack's next sync has taken the answer. Never waits for a host
-    /// on the calling thread.
+    /// Whether a background listing for `key` is in progress on a live instance or a resting
+    /// frozen-track probe, or its probe failed and is remembered.
+    pub(crate) fn listing_blocked(&self, key: u64) -> bool {
+        self.probing.contains(&key)
+            || self.probe_failures.contains_key(&key)
+            || self.instances.get(&key).is_some_and(|instance| instance.listing)
+    }
+
+    /// Whether a background listing probe for `key` is running.
+    pub fn listing_pending(&self, key: u64) -> bool {
+        self.probing.contains(&key)
+    }
+
+    /// A cached parameter listing for `key` that needs no host call: a running instance's last
+    /// listing, or a resting frozen-track plug-in's listing with its stable base values.
+    pub(crate) fn cached_params(&self, key: u64) -> Option<Vec<suhina_plugins::ParamInfo>> {
+        if let Some(instance) = self.instances.get(&key) {
+            return instance.listed.as_ref().map(|(list, _)| list.to_vec());
+        }
+        self.resting_listings.get(&key).map(stable_listing)
+    }
+
+    /// Starts a background listing for a running plug-in instance with no cached listing yet, so
+    /// a caller asking for its parameters never waits on the host.
+    fn start_listing(&mut self, key: u64) -> Result<(), CommandError> {
+        if self.instances.get(&key).is_some_and(|i| i.listing) {
+            return Ok(());
+        }
+        let _ = self.running(key)?;
+        if self.lend(key, |control| Done::Listed(control.params_within(LIST_TIMEOUT).ok())).is_err() {
+            return Err("the plug-in is busy; try again in a moment".into());
+        }
+        if let Some(instance) = self.instances.get_mut(&key) {
+            instance.listing = true;
+            instance.list_tried = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// The parameters of `key` for a project command or mapping edit. Cached listings answer at
+    /// once and stale ones are refreshed in the background; a frozen track's uncached resting
+    /// plug-in gets a background probe. Never waits for a host on the calling thread.
     pub(crate) fn params_for_project(
         &mut self,
         project: &Project,
         key: u64,
     ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
         self.driven.insert(key, driven_param_set(project, key));
-        if !self.instances.contains_key(&key)
-            && !self.resting_listings.contains_key(&key)
-            && self.only.is_none_or(|only| only == key)
+        let mut noticed = Vec::new();
+        self.receive_probes(&mut noticed);
+        self.notices.extend(noticed);
+        if self.instances.contains_key(&key) {
+            if let Some(list) = self.cached_params(key) {
+                if self.instances.get(&key).is_some_and(|instance| instance.list_due(Instant::now())) {
+                    self.list_params(key);
+                }
+                return Ok(list);
+            }
+            self.start_listing(key)?;
+            return Err(
+                "the plug-in is listing its parameters in the background; try again when it has answered".into()
+            );
+        }
+        if self.resting_listings.contains_key(&key) {
+            return self.cached_params(key).ok_or_else(|| "the plug-in's parameters are missing".into());
+        }
+        if let Some(why) = self.probe_failures.get(&key) {
+            return Err(why.clone().into());
+        }
+        if self.only.is_none_or(|only| only == key)
             && let Some((launch, state)) = self.resting_probe_launch(project, key)
         {
             if !self.probing.contains(&key) {
@@ -3124,7 +3217,7 @@ impl Rack {
             return None;
         }
         let cached = self.resting_listings.get(&key)?;
-        Some(cached.listed.iter().find(|p| p.id == id).map(|p| (p.min, p.max)))
+        Some(cached.listed.iter().find(|p| p.id == id).map(|p| (p.min.min(p.max), p.max.max(p.min))))
     }
 
     /// Opens the editor of the plug-in device `key`; returns the size of its inside. Over an

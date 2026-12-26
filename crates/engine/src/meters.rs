@@ -29,6 +29,9 @@ use crate::spectrum;
 
 /// Tracks that are metered; a project's tracks after these have no meter.
 pub const MAX_METERED_TRACKS: usize = 512;
+/// Most tracks whose LFO modulation feedback is published, including unmetered tracks.
+pub const MAX_MODULATION_TRACKS: usize = 1024;
+const EXTRA_MODULATION_TRACKS: usize = MAX_MODULATION_TRACKS - MAX_METERED_TRACKS;
 /// The meter slot of a source that is not metered (a track past `MAX_METERED_TRACKS`).
 pub(crate) const NO_METER: u32 = u32::MAX;
 /// How fast a peak falls once the sound is quieter, in dB per second.
@@ -96,7 +99,8 @@ const MODULATION_HISTORY: usize = 8;
 pub const MODULATION_RECENT: usize = MODULATION_HISTORY + 1;
 
 /// One LFO-modulated parameter's live feedback: its key (device id and parameter index), its
-/// effective value, and whether that value is clamped at the parameter's minimum or maximum.
+/// displayed effective value, and whether that value is clamped at the parameter's minimum or
+/// maximum. The last values actually sent to the target are kept apart for plug-in echo detection.
 #[derive(Debug)]
 struct ModulationEntry {
     key: AtomicU64,
@@ -104,8 +108,10 @@ struct ModulationEntry {
     /// The normalized modulation delta the engine applied.
     delta: AtomicU32,
     clamped: AtomicU32,
+    /// The last effective value actually sent to the target (`NaN` before the first).
+    sent: AtomicU64,
     history_keys: [AtomicU64; MODULATION_HISTORY],
-    history_values: [AtomicU32; MODULATION_HISTORY],
+    history_values: [AtomicU64; MODULATION_HISTORY],
     history_next: AtomicU32,
 }
 
@@ -116,26 +122,28 @@ impl Default for ModulationEntry {
             value: AtomicU32::new(0.0f32.to_bits()),
             delta: AtomicU32::new(0.0f32.to_bits()),
             clamped: AtomicU32::new(0),
+            sent: AtomicU64::new(f64::NAN.to_bits()),
             history_keys: std::array::from_fn(|_| AtomicU64::new(0)),
-            history_values: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            history_values: std::array::from_fn(|_| AtomicU64::new(f64::NAN.to_bits())),
             history_next: AtomicU32::new(0),
         }
     }
 }
 
 impl ModulationEntry {
-    fn publish(&self, key: u64, value: f32, delta: f32, clamped: u8) {
+    fn publish(&self, key: u64, value: f32, delta: f32, clamped: u8, sent: f64) {
         let previous_key = self.key.load(Ordering::Relaxed);
-        if previous_key != 0 {
-            let previous_value = self.value.load(Ordering::Relaxed);
+        let previous_sent = f64::from_bits(self.sent.load(Ordering::Relaxed));
+        if previous_key != 0 && previous_sent.is_finite() && (previous_key != key || previous_sent != sent) {
             let at = self.history_next.load(Ordering::Relaxed) as usize % MODULATION_HISTORY;
             self.history_keys[at].store(previous_key, Ordering::Relaxed);
-            self.history_values[at].store(previous_value, Ordering::Relaxed);
+            self.history_values[at].store(previous_sent.to_bits(), Ordering::Relaxed);
             self.history_next.store(u32::try_from((at + 1) % MODULATION_HISTORY).unwrap_or(0), Ordering::Relaxed);
         }
         self.value.store(value.to_bits(), Ordering::Relaxed);
         self.delta.store(delta.to_bits(), Ordering::Relaxed);
         self.clamped.store(u32::from(clamped.min(2)), Ordering::Relaxed);
+        self.sent.store(sent.to_bits(), Ordering::Relaxed);
         self.key.store(key, Ordering::Relaxed);
     }
 }
@@ -214,6 +222,10 @@ pub struct MeterMonitor {
     main: Row,
     main_modulations: ModulationEntries,
     tracks: Box<[Row]>,
+    /// Modulation feedback for tracks after [`MAX_METERED_TRACKS`], which have no meter row.
+    extra_modulations: Box<[ModulationEntries]>,
+    /// The track id of each [`Self::extra_modulations`] table, or [`NO_TRACK`].
+    extra_tracks: Box<[AtomicU32]>,
     /// Shared with the graph's chains, which capture their watched devices' output into it on
     /// every path that runs them.
     pub(crate) spectrum: std::sync::Arc<spectrum::Spectrum>,
@@ -225,11 +237,15 @@ impl Default for MeterMonitor {
     fn default() -> Self {
         let tracks: Box<[Row]> =
             (0..MAX_METERED_TRACKS).map(|_| Row { track: AtomicU32::new(NO_TRACK), ..Row::default() }).collect();
+        let extra_modulations = (0..EXTRA_MODULATION_TRACKS).map(|_| ModulationEntries::default()).collect();
+        let extra_tracks = (0..EXTRA_MODULATION_TRACKS).map(|_| AtomicU32::new(NO_TRACK)).collect();
         Self {
             history: Default::default(),
             main: Row::default(),
             main_modulations: ModulationEntries::default(),
             tracks,
+            extra_modulations,
+            extra_tracks,
             spectrum: std::sync::Arc::new(spectrum::Spectrum::new()),
             scope: std::sync::Arc::new(scope::ScopeMonitor::new()),
         }
@@ -295,14 +311,7 @@ impl MeterMonitor {
     /// to keep a report for the next frame instead of treating it as a manual edit.
     pub fn modulation_feedback_state(&self, track: TrackId, device: DeviceId, param: usize) -> ModulationFeedback {
         let Some(key) = modulation_key(device, param) else { return ModulationFeedback::Absent };
-        let table = if track == TrackId::MAIN {
-            &self.main_modulations
-        } else {
-            match self.row(track) {
-                Some(row) => &row.modulations,
-                None => return ModulationFeedback::Absent,
-            }
-        };
+        let Some(table) = self.modulation_table(track) else { return ModulationFeedback::Absent };
         table.state(key)
     }
 
@@ -311,14 +320,7 @@ impl MeterMonitor {
     /// absent entry from a table being rewritten use this instead of two separate reads.
     pub fn modulation_recent_state(&self, track: TrackId, device: DeviceId, param: usize) -> ModulationRecent {
         let Some(key) = modulation_key(device, param) else { return ModulationRecent::Absent };
-        let table = if track == TrackId::MAIN {
-            &self.main_modulations
-        } else {
-            match self.row(track) {
-                Some(row) => &row.modulations,
-                None => return ModulationRecent::Absent,
-            }
-        };
+        let Some(table) = self.modulation_table(track) else { return ModulationRecent::Absent };
         table.recent_state(key)
     }
 
@@ -329,7 +331,7 @@ impl MeterMonitor {
         track: TrackId,
         device: DeviceId,
         param: usize,
-    ) -> Option<([f32; MODULATION_RECENT], usize)> {
+    ) -> Option<([f64; MODULATION_RECENT], usize)> {
         match self.modulation_recent_state(track, device, param) {
             ModulationRecent::Values { values, count } => Some((values, count)),
             ModulationRecent::Absent | ModulationRecent::Busy => None,
@@ -389,6 +391,18 @@ impl MeterMonitor {
     fn row(&self, track: TrackId) -> Option<&Row> {
         self.tracks.iter().find(|row| row.track.load(Ordering::Relaxed) == track.0)
     }
+
+    /// The modulation feedback table of `track`, main included, or `None` when it has none.
+    fn modulation_table(&self, track: TrackId) -> Option<&ModulationEntries> {
+        if track == TrackId::MAIN {
+            return Some(&self.main_modulations);
+        }
+        if let Some(row) = self.row(track) {
+            return Some(&row.modulations);
+        }
+        let at = self.extra_tracks.iter().position(|id| id.load(Ordering::Relaxed) == track.0)?;
+        self.extra_modulations.get(at)
+    }
 }
 
 /// The result of reading one parameter's LFO modulation feedback from the monitor.
@@ -403,13 +417,13 @@ pub enum ModulationFeedback {
     Busy,
 }
 
-/// The current effective value and recent published values for one parameter, read coherently
-/// from the monitor's modulation table.
+/// The current value actually sent to the target and recent sent values for one parameter, read
+/// coherently from the monitor's modulation table. Display-only stopped feedback is not included.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ModulationRecent {
-    /// Current effective value first, then values published before it, newest first.
-    Values { values: [f32; MODULATION_RECENT], count: usize },
-    /// No feedback entry exists for this parameter (or the track has no monitor row).
+    /// Current sent value first, then values sent before it, newest first.
+    Values { values: [f64; MODULATION_RECENT], count: usize },
+    /// No sent value exists for this parameter (or the track has no monitor row).
     Absent,
     /// The audio thread was rewriting the table; ask again later instead of treating it as absent.
     Busy,
@@ -469,15 +483,23 @@ impl ModulationEntries {
             let published = self.published.load(Ordering::Relaxed) as usize;
             let settling = self.settling.load(Ordering::Relaxed);
             let entries = self.entries.get(..published.min(MAX_MODULATION_VALUES)).unwrap_or_default();
-            let mut values = [0.0f32; MODULATION_RECENT];
+            let mut values = [0.0f64; MODULATION_RECENT];
             let mut count = 0usize;
             if !settling && let Some(entry) = entries.iter().find(|entry| entry.key.load(Ordering::Relaxed) == key) {
-                values[0] = f32::from_bits(entry.value.load(Ordering::Relaxed));
-                count = 1;
-                for at in 0..MODULATION_HISTORY {
+                let sent = f64::from_bits(entry.sent.load(Ordering::Relaxed));
+                if sent.is_finite() {
+                    values[0] = sent;
+                    count = 1;
+                }
+                let next = entry.history_next.load(Ordering::Relaxed) as usize % MODULATION_HISTORY;
+                for age in 0..MODULATION_HISTORY {
+                    let at = (next + MODULATION_HISTORY - 1 - age) % MODULATION_HISTORY;
                     if entry.history_keys[at].load(Ordering::Relaxed) == key && count < MODULATION_RECENT {
-                        values[count] = f32::from_bits(entry.history_values[at].load(Ordering::Relaxed));
-                        count += 1;
+                        let value = f64::from_bits(entry.history_values[at].load(Ordering::Relaxed));
+                        if value.is_finite() {
+                            values[count] = value;
+                            count += 1;
+                        }
                     }
                 }
             }
@@ -506,10 +528,10 @@ impl ModulationEntries {
 fn publish_modulations(entries: &ModulationEntries, chain: &Chain) {
     let sequence = entries.begin_write();
     let mut index = 0;
-    chain.modulation_values(&mut |device, param, value, delta, clamped| {
+    chain.modulation_values(&mut |device, param, value, delta, clamped, sent| {
         let Some(key) = modulation_key(device, param) else { return };
         let Some(entry) = entries.entries.get(index) else { return };
-        entry.publish(key, value, delta, clamped);
+        entry.publish(key, value, delta, clamped, sent);
         index += 1;
     });
     entries.published.store(u32::try_from(index).unwrap_or(u32::MAX), Ordering::Relaxed);
@@ -534,6 +556,8 @@ pub(crate) fn meter_slot(project: &Project, track: TrackId) -> u32 {
 pub(crate) struct Levels {
     /// The track of each slot, in the project's order.
     tracks: Vec<TrackId>,
+    /// Every track whose modulation feedback is published, metered or not.
+    modulation_tracks: Vec<TrackId>,
     /// Per slot, the factor from a source's sound as mixed into the output (at the track's
     /// gains through every group and the main channel) to the track's own level.
     direct: Vec<(f32, f32)>,
@@ -544,8 +568,10 @@ pub(crate) struct Levels {
     parent: Vec<Option<(usize, f32)>>,
     /// Slots in the order their sums are passed on: every slot before the group it plays into.
     order: Vec<usize>,
-    /// Per chain, its track's slot.
+    /// Per chain, its track's meter slot.
     chain_slots: Vec<Option<usize>>,
+    /// Per chain, its track's modulation table slot.
+    chain_modulation_slots: Vec<Option<usize>>,
     /// `MAX_BLOCK` interleaved stereo frames per slot.
     buffer: Vec<f32>,
     /// Per slot, whether anything was added to it this block.
@@ -556,6 +582,7 @@ impl Levels {
     /// The meters of `project`'s tracks as the graph with `chains` plays them.
     pub(crate) fn build(project: &Project, chains: &[Chain]) -> Self {
         let tracks: Vec<TrackId> = project.tracks.iter().take(MAX_METERED_TRACKS).map(|t| t.id).collect();
+        let modulation_tracks: Vec<TrackId> = project.tracks.iter().take(MAX_MODULATION_TRACKS).map(|t| t.id).collect();
         let channel_of = |track: TrackId| {
             let id = project.track(track)?.channel?;
             project.channel(id)
@@ -612,21 +639,30 @@ impl Levels {
         let mut order: Vec<usize> = (0..tracks.len()).collect();
         order.sort_by_key(|&slot| std::cmp::Reverse(depth(slot)));
         let chain_slots = chains.iter().map(|c| tracks.iter().position(|&t| t == c.track)).collect();
+        let chain_modulation_slots =
+            chains.iter().map(|c| modulation_tracks.iter().position(|&t| t == c.track)).collect();
         Self {
             buffer: vec![0.0; tracks.len() * MAX_BLOCK * 2],
             touched: vec![false; tracks.len()],
             tracks,
+            modulation_tracks,
             direct,
             chained,
             parent,
             order,
             chain_slots,
+            chain_modulation_slots,
         }
     }
 
     /// The track of every slot.
     pub(crate) fn tracks(&self) -> &[TrackId] {
         &self.tracks
+    }
+
+    /// Every track whose modulation feedback the monitor publishes, metered or not.
+    pub(crate) fn modulation_tracks(&self) -> &[TrackId] {
+        &self.modulation_tracks
     }
 
     /// Adds a frame of sound that a source of slot `meter` mixed into the output at `frame` of
@@ -649,12 +685,20 @@ impl Levels {
     /// for the next block. Call it once the chains have finished the block. Never allocates.
     pub(crate) fn finish(&mut self, chains: &[Chain], frames: usize, writer: &mut MeterWriter) {
         let frames = frames.min(MAX_BLOCK);
-        for (chain, slot) in chains.iter().zip(&self.chain_slots) {
+        for ((chain, slot), modulation_slot) in chains.iter().zip(&self.chain_slots).zip(&self.chain_modulation_slots) {
             if chain.track == TrackId::MAIN {
                 publish_modulations(&writer.monitor.main_modulations, chain);
+            } else if let Some(modulation_slot) = modulation_slot {
+                let table = if *modulation_slot < MAX_METERED_TRACKS {
+                    writer.monitor.tracks.get(*modulation_slot).map(|row| &row.modulations)
+                } else {
+                    writer.monitor.extra_modulations.get(modulation_slot - MAX_METERED_TRACKS)
+                };
+                if let Some(table) = table {
+                    publish_modulations(table, chain);
+                }
             }
             if let Some(row) = slot.and_then(|slot| writer.monitor.tracks.get(slot)) {
-                publish_modulations(&row.modulations, chain);
                 let heads = chain.sample_positions();
                 let positions = heads.as_ref().map_or([None; 32], |(_, positions)| *positions);
                 for (slot, value) in row.voices.iter().zip(positions) {
@@ -771,7 +815,14 @@ impl MeterWriter {
     /// Shows the tracks of a new graph, slot by slot. A slot that now meters another track
     /// starts from silence with its clip indicator off, and no device is watched any more:
     /// the panels claim their rows again next frame. Never allocates.
+    #[cfg(test)]
     pub(crate) fn assign(&mut self, tracks: &[TrackId]) {
+        self.assign_with_modulations(tracks, tracks);
+    }
+
+    /// [`MeterWriter::assign`], also assigning the modulation tables of tracks after the metered
+    /// ones (the project's full track order).
+    pub(crate) fn assign_with_modulations(&mut self, tracks: &[TrackId], modulation_tracks: &[TrackId]) {
         self.monitor.spectrum.clear();
         self.monitor.main_modulations.clear();
         for (slot, row) in self.monitor.tracks.iter().enumerate() {
@@ -788,6 +839,11 @@ impl MeterWriter {
             if let Some(state) = self.tracks.get_mut(slot) {
                 *state = Ballistics::default();
             }
+        }
+        for (slot, entries) in self.monitor.extra_modulations.iter().enumerate() {
+            entries.clear();
+            let id = modulation_tracks.get(MAX_METERED_TRACKS + slot).map_or(NO_TRACK, |t| t.0);
+            self.monitor.extra_tracks[slot].store(id, Ordering::Relaxed);
         }
     }
 
@@ -843,138 +899,5 @@ impl MeterWriter {
 }
 
 #[cfg(test)]
-mod sample_position_tests {
-    use super::*;
-    #[test]
-    fn voice_positions_remain_independent_and_inactive_slots_are_absent() {
-        let mut writer = MeterWriter::new(48000);
-        writer.assign(&[TrackId(7)]);
-        let row = writer.monitor.row(TrackId(7)).unwrap();
-        for slot in &row.voices {
-            slot.store((-1f32).to_bits(), Ordering::Relaxed);
-        }
-        row.voices[0].store(0.25f32.to_bits(), Ordering::Relaxed);
-        row.voices[3].store(0.75f32.to_bits(), Ordering::Relaxed);
-        row.sample.store((3u64 << 32) | u64::from(0.25f32.to_bits()), Ordering::Release);
-        let positions = writer.monitor.sample_positions(TrackId(7), 2);
-        assert_eq!(positions[0], Some(0.25));
-        assert_eq!(positions[3], Some(0.75));
-        assert_eq!(positions.into_iter().flatten().count(), 2);
-        assert_eq!(writer.monitor.sample_positions(TrackId(7), 1), [None; 32]);
-        row.sample.store(0, Ordering::Release);
-        assert_eq!(writer.monitor.sample_positions(TrackId(7), 2), [None; 32]);
-    }
-
-    #[test]
-    fn read_head_is_scoped_to_track_and_device_and_cleared_on_graph_swap() {
-        let mut writer = MeterWriter::new(48000);
-        writer.assign(&[TrackId(7)]);
-        let row = writer.monitor.row(TrackId(7)).unwrap();
-        row.sample.store((3u64 << 32) | u64::from(0.25f32.to_bits()), Ordering::Relaxed);
-        assert_eq!(writer.monitor.sample_position(TrackId(7), 2), Some(0.25));
-        assert_eq!(writer.monitor.sample_position(TrackId(7), 1), None);
-        assert_eq!(writer.monitor.sample_position(TrackId(8), 2), None);
-        writer.assign(&[TrackId(7)]);
-        assert_eq!(writer.monitor.sample_position(TrackId(7), 2), None);
-    }
-
-    #[test]
-    fn modulation_values_belong_to_their_parameter_and_clear_on_graph_swap() {
-        let mut writer = MeterWriter::new(48000);
-        writer.assign(&[TrackId(7)]);
-        let row = writer.monitor.row(TrackId(7)).unwrap();
-        let key = modulation_key(DeviceId(4), 2).unwrap();
-        row.modulations.entries[0].value.store(1.5f32.to_bits(), Ordering::Relaxed);
-        row.modulations.entries[0].key.store(key, Ordering::Release);
-        row.modulations.published.store(1, Ordering::Release);
-        row.modulations.settling.store(false, Ordering::Relaxed);
-        assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 2), Some(1.5));
-        assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 3), None);
-        assert_eq!(writer.monitor.modulation_value(TrackId(8), DeviceId(4), 2), None);
-        writer.assign(&[TrackId(7)]);
-        assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 2), None);
-        assert_eq!(
-            writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), 2),
-            ModulationFeedback::Busy,
-            "a swap reports busy until the new graph publishes"
-        );
-        // The main channel has its own table.
-        let main_key = modulation_key(DeviceId(9), 1).unwrap();
-        writer.monitor.main_modulations.entries[0].value.store(0.25f32.to_bits(), Ordering::Relaxed);
-        writer.monitor.main_modulations.entries[0].key.store(main_key, Ordering::Release);
-        writer.monitor.main_modulations.published.store(1, Ordering::Release);
-        writer.monitor.main_modulations.settling.store(false, Ordering::Relaxed);
-        assert_eq!(writer.monitor.modulation_value(TrackId::MAIN, DeviceId(9), 1), Some(0.25));
-        writer.assign(&[TrackId(7)]);
-        assert_eq!(writer.monitor.modulation_value(TrackId::MAIN, DeviceId(9), 1), None);
-        assert_eq!(writer.monitor.modulation_feedback_state(TrackId::MAIN, DeviceId(9), 1), ModulationFeedback::Busy);
-    }
-
-    #[test]
-    fn modulation_keys_keep_full_plugin_parameter_ids_and_busy_reads_are_reported() {
-        assert_ne!(
-            modulation_key(DeviceId(4), 7),
-            modulation_key(DeviceId(4), (1usize << 31) | 7),
-            "a high-bit parameter id is distinct from the low id"
-        );
-        let mut writer = MeterWriter::new(48000);
-        writer.assign(&[TrackId(7)]);
-        let row = writer.monitor.row(TrackId(7)).unwrap();
-        let key = modulation_key(DeviceId(4), (1usize << 31) | 7).unwrap();
-        row.modulations.entries[0].value.store(1.5f32.to_bits(), Ordering::Relaxed);
-        row.modulations.entries[0].key.store(key, Ordering::Relaxed);
-        row.modulations.published.store(1, Ordering::Relaxed);
-        row.modulations.settling.store(false, Ordering::Relaxed);
-        assert_eq!(
-            writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), (1usize << 31) | 7),
-            ModulationFeedback::Value { value: 1.5, delta: 0.0, clamped: 0 }
-        );
-        assert_eq!(writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), 7), ModulationFeedback::Absent);
-        // An odd sequence (a publish in progress) is reported as Busy, not as an absent entry.
-        row.modulations.sequence.store(1, Ordering::Relaxed);
-        assert_eq!(
-            writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), (1usize << 31) | 7),
-            ModulationFeedback::Busy
-        );
-        row.modulations.sequence.store(0, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn recent_modulation_values_keep_a_few_published_before_the_current() {
-        let mut writer = MeterWriter::new(48000);
-        writer.assign(&[TrackId(7)]);
-        let row = writer.monitor.row(TrackId(7)).unwrap();
-        let key = modulation_key(DeviceId(4), 2).unwrap();
-        for value in [0.25f32, 0.5, 0.75] {
-            let sequence = row.modulations.begin_write();
-            row.modulations.entries[0].publish(key, value, 0.1, 1);
-            row.modulations.published.store(1, Ordering::Relaxed);
-            row.modulations.end_write(sequence);
-        }
-        row.modulations.settling.store(false, Ordering::Relaxed);
-        let (values, count) =
-            writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 2).expect("recent values");
-        assert_eq!(values[0], 0.75, "the current effective value comes first");
-        assert!(count >= 3 && values[..count].contains(&0.5) && values[..count].contains(&0.25));
-        assert_eq!(writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 3), None);
-        assert_eq!(writer.monitor.modulation_recent_state(TrackId(7), DeviceId(4), 3), ModulationRecent::Absent);
-        row.modulations.settling.store(true, Ordering::Relaxed);
-        assert_eq!(writer.monitor.modulation_recent_state(TrackId(7), DeviceId(4), 2), ModulationRecent::Busy);
-    }
-
-    #[test]
-    fn readouts_belong_to_their_device_and_clear_on_graph_swap() {
-        let mut writer = MeterWriter::new(48000);
-        writer.assign(&[TrackId(7)]);
-        let row = writer.monitor.row(TrackId(7)).unwrap();
-        assert_eq!(writer.monitor.readouts(TrackId(7), &[0]), None);
-        row.readouts[0].values[1].store((-4.5f32).to_bits(), Ordering::Relaxed);
-        row.readouts[0].device.store(readout_step(READOUT_PATH, 2), Ordering::Release);
-        assert_eq!(writer.monitor.readouts(TrackId(7), &[2]).map(|r| r[1]), Some(-4.5));
-        assert_eq!(writer.monitor.readouts(TrackId(7), &[1]), None);
-        assert_eq!(writer.monitor.readouts(TrackId(7), &[2, 0, 0]), None);
-        assert_eq!(writer.monitor.readouts(TrackId(8), &[2]), None);
-        writer.assign(&[TrackId(7)]);
-        assert_eq!(writer.monitor.readouts(TrackId(7), &[2]), None);
-    }
-}
+#[path = "meters_monitor_tests.rs"]
+mod sample_position_tests;

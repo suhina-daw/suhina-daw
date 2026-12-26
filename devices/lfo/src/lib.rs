@@ -62,10 +62,11 @@ pub const READOUT_RATE: usize = 4;
 pub const READOUT_ELAPSED: usize = 5;
 pub const READOUT_PLAYING: usize = 6;
 
-/// Rate of the scope's control-tick samples, in hertz. The LFO's maximum rate (20 Hz) stays
-/// below its 60 Hz Nyquist frequency, so samples themselves do not alias; drawing decimates the
-/// ring across the graph's width without changing the DSP output.
-pub const SCOPE_SAMPLE_HZ: f64 = 120.0;
+/// Rate of the scope's control-tick samples, in hertz. Above the Nyquist frequency of both the
+/// 20 Hz free-rate maximum and the fastest synced rate (1/32 at 999 BPM, about 133 Hz), so the
+/// stored history does not alias itself. Drawing decimates the ring across the graph's width
+/// without changing the DSP output.
+pub const SCOPE_SAMPLE_HZ: f64 = 300.0;
 
 pub struct LfoDevice {
     sample_rate: f64,
@@ -130,6 +131,18 @@ impl LfoDevice {
 
     fn settings(&self) -> LfoSettings {
         settings(&self.params)
+    }
+
+    /// Appends one scope sample, keeping the newest [`MAX_SCOPE_BATCH`] when the buffer is full.
+    fn push_scope(&mut self, value: f32) {
+        if self.scope_len >= MAX_SCOPE_BATCH {
+            self.scope_pending.copy_within(1..MAX_SCOPE_BATCH, 0);
+            self.scope_len = MAX_SCOPE_BATCH - 1;
+        }
+        if let Some(slot) = self.scope_pending.get_mut(self.scope_len) {
+            *slot = value;
+            self.scope_len += 1;
+        }
     }
 
     fn write_readouts(&mut self) {
@@ -213,6 +226,7 @@ impl Device for LfoDevice {
         self.playing = context.playing;
         let settings = self.settings();
         self.lfo.set_settings(settings);
+        self.lfo.begin_block(context.beat, context.playing);
         if self.retrigger_pending {
             self.lfo.retrigger(context.beat);
             self.retrigger_pending = false;
@@ -221,20 +235,16 @@ impl Device for LfoDevice {
                 self.scope_held = None;
             }
         }
-        self.lfo.begin_block(context.beat, context.playing);
         let tick = (self.sample_rate / SCOPE_SAMPLE_HZ).max(1.0);
         let mut at = self.scope_clock.max(0.0);
         let limit = frames as f64;
         if context.playing {
             // Playback records the actual modulated LFO output (and a held flat line under Hold).
-            while at < limit && self.scope_len < MAX_SCOPE_BATCH {
+            while at < limit {
                 let frame = (at.floor() as usize).min(frames.saturating_sub(1));
                 let sample = self.lfo.sample(self.tempo, context.beat, context.playing, frame, self.sample_rate);
                 let value = if sample.value.is_finite() { sample.value as f32 } else { 0.0 };
-                if let Some(slot) = self.scope_pending.get_mut(self.scope_len) {
-                    *slot = value;
-                    self.scope_len += 1;
-                }
+                self.push_scope(value);
                 at += tick;
             }
             self.scope_clock = if frames == 0 { at } else { at - limit };
@@ -243,11 +253,8 @@ impl Device for LfoDevice {
             // Hold freezes the live scope at its held level until released.
             let held = *self.scope_held.get_or_insert_with(|| settings.output_at(self.scope_cycles, 1.0));
             let value = if held.is_finite() { held as f32 } else { 0.0 };
-            while at < limit && self.scope_len < MAX_SCOPE_BATCH {
-                if let Some(slot) = self.scope_pending.get_mut(self.scope_len) {
-                    *slot = value;
-                    self.scope_len += 1;
-                }
+            while at < limit {
+                self.push_scope(value);
                 at += tick;
             }
             self.scope_clock = if frames == 0 { at } else { at - limit };
@@ -259,14 +266,11 @@ impl Device for LfoDevice {
             let rate = if settings.synced { self.tempo / 60.0 / settings.cycle_beats } else { settings.rate_hz };
             let rate = if rate.is_finite() && rate > 0.0 { rate } else { 1.0 };
             let start = self.scope_cycles;
-            while at < limit && self.scope_len < MAX_SCOPE_BATCH {
+            while at < limit {
                 let frame = (at.floor() as usize).min(frames.saturating_sub(1));
                 let cycles = start + frame as f64 / self.sample_rate * rate;
                 let value = settings.output_at(cycles, 1.0) as f32;
-                if let Some(slot) = self.scope_pending.get_mut(self.scope_len) {
-                    *slot = if value.is_finite() { value } else { 0.0 };
-                    self.scope_len += 1;
-                }
+                self.push_scope(if value.is_finite() { value } else { 0.0 });
                 at += tick;
             }
             self.scope_clock = if frames == 0 { at } else { at - limit };

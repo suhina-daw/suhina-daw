@@ -83,13 +83,14 @@ playing) for its panel and for current-state readouts.
 ### Scrolling history scope
 
 The scope is a fixed ring of 512 samples per watched device, filled by the audio thread at a
-120 Hz control tick (`scope::SAMPLE_HZ`) with the device's actual output after waveform, rate,
+300 Hz control tick (`scope::SAMPLE_HZ`) with the device's actual output after waveform, rate,
 phase, smoothing, jitter, depth and offset shaping. New samples enter at the right edge; older
 samples scroll left. Each sample is stored once, so changing `depth`, `offset`, `smooth` or
 `jitter` affects only samples appended afterwards and never morphs the history already scrolled
 left. `hold` flatlines newly appended samples at the held level; `retrigger` can step the trace.
 
-The audio thread samples at 120 Hz, above the Nyquist frequency of the LFO's 20 Hz maximum, and the
+The audio thread samples at 300 Hz, above the Nyquist frequency of the 20 Hz free-rate maximum
+and the fastest synced rate (1/32 at 999 BPM, about 133 Hz), and the
 host copies samples to the monitor with atomics; drawing averages the ring samples that fall into
 each graph column (decimation) and never changes the DSP math. The graph draws a horizontal baseline
 at the offset-shifted center and marks the newest sample with an accent dot at the right edge.
@@ -100,7 +101,8 @@ A project keeps `modulations`: each mapping names the LFO device (`source`), the
 (`target`) on the same channel, the LFO slot (1 to 8), the target parameter id, a `min`/`max` range
 on the parameter's 0 to 1 travel (both 0 to 1; `min > max` inverts) and a `bipolar` rule (default
 true). A parameter has at most one source: mapping it again moves the mapping. One slot holds one
-mapping; an LFO holds at most eight. Only continuous and whole-number parameters can be targets:
+mapping; an LFO holds at most eight, and a channel holds at most 64 mappings
+(`MAX_CHANNEL_MODULATIONS`). Only continuous and whole-number parameters can be targets:
 for built-ins (`ParamInfo::is_modulatable`), `.sd` graphs (a continuous, logarithmic, integer, knob
 or number `ParameterControl`) and hosted plug-ins (a listed, writable, non-hidden, non-toggle,
 non-choice parameter, `ParamInfo::holds() == false`) toggles, choices and buttons are refused. In
@@ -119,7 +121,10 @@ session refuses a plug-in whose parameters are unavailable, not running on a liv
 include a writable numeric parameter. A frozen track's resting plug-in answers from the listing
 remembered when it stopped; after a project reopen, when no listing is cached yet, the first
 mapping or listing request starts a background host probe and asks the caller to try again once
-the rack's next sync has taken the listing, without blocking the window or session thread. The host
+the rack's next sync has taken the listing, without blocking the window or session thread. An
+offline render asks a plug-in once more for its listing when the first one is missing or empty
+and a mapping or automation lane needs its metadata, so exported and frozen files match
+playback. The host
 sends each listed plug-in's parameter shapes and listed values to the engine through `PluginParams`,
 alongside `PluginSteps`; the first listed
 value of each parameter stays as its reported stable base when later live listings carry a
@@ -141,7 +146,7 @@ parameter's 0 to 1 travel, not absolute clamp bounds around the base: dragging a
 edits its base/center anchor (`device.setParam` in one pointer-drag gesture), leaving the
 mapping's `min`/`max` and every automation point as written. The effective window shifts with the
 dragged base because the normalized delta is added on top of it, and clamps at the parameter's
-bounds. The expanded LFO panel's Map Matrix `min`/`max` fields read and write those same mapping
+bounds. The expanded LFO panel's mapped range `min`/`max` fields read and write those same mapping
 values through `lfo.setRange`; neither a base drag nor a range edit rewrites the other. A manual
 base edit while an automation lane is enabled keeps the existing "Off: set by hand" convention:
 the lane is disabled, its points are kept, and the engine follows the dragged base. Reports a
@@ -168,8 +173,9 @@ maximum for all target kinds.
 
 Mapping refuses a source that is not an LFO, a nested target, another LFO, a toggle, choice or
 button parameter, an unknown parameter, a plugged-in target whose parameter list is unavailable or
-lacks a writable numeric parameter, a slot outside 1 to 8, a range outside 0 to 1 and a new mapping
-that would exceed the project's 1024-mapping limit (`MAX_MODULATIONS`). Canonical decimal plug-in
+lacks a writable numeric parameter, a slot outside 1 to 8, a range outside 0 to 1, a new mapping that would exceed the project's
+1024-mapping limit (`MAX_MODULATIONS`) and one that would exceed its channel's 64-mapping limit
+(`MAX_CHANNEL_MODULATIONS`). Canonical decimal plug-in
 parameter ids (`"07"` and `"7"`) name the same target when mappings are pruned and validated. Each
 edit is one undo step (and an `lfo.setRange` drag with one gesture id is one step), and the playing
 engine hears each edit.
@@ -191,8 +197,9 @@ changes into `SlotParams`; `SlotParams::plan_delayed` emits effective `ParamEven
 first frame, at automation lane points and `RAMP_STEP` frames, at every LFO delta change and at a
 historical span boundary, combining the lane/set base with the delta and clamping it with
 `automation::modulated_value`; within the slot's 512-event block cap, lanes and modulated
-parameters share intermediate events fairly (span starts and boundaries keep priority), and a full
-change list keeps the previous delta so the dropped change is retried in the next block. Base and automated values stay in their separate fields in both paths;
+parameters share intermediate events fairly by their demand in the block (span starts and
+boundaries keep priority, and unused shares are redistributed), and a full change list keeps
+the previous delta so the dropped change is retried in the next block. Base and automated values stay in their separate fields in both paths;
 only effective values reach devices or plug-ins. The plan allocates only at graph build (including
 each modulated plug-in parameter's delta buffer), with room reserved for a block's changes; the
 audio callback does no allocation, blocking locks or logging. During a latency-split transport
@@ -238,7 +245,9 @@ normalized delta rather than raw value units. The modulation tables use a sequen
 feedback read that races a publish returns `ModulationFeedback::Busy` instead of a mixed entry;
 the session defers classifying a plug-in editor report in that case rather than treating it as a
 manual edit, and a deferred report is matched against the current effective value and the recent
-values published before it so a moving LFO does not turn its echo into a manual edit. M4L import
+values published before it so a moving LFO does not turn its echo into a manual edit. That
+echo history keeps only values actually sent to the target, in double precision, and excludes
+the display-only stopped feedback sweep. M4L import
 placeholders carry no runnable parameters yet (see Mappings).
 
 ### Thread and buffer ownership
@@ -250,9 +259,11 @@ placeholders carry no runnable parameters yet (see Mappings).
   scope append uses a bounded CAS try-lock that never waits and drops that block's scope samples
   while an owner reset holds the ring's short fixed-size writer lock. The LFO's `take_scope` batch
   is copied into a fixed `[f32; MAX_SCOPE_BATCH]` buffer and drained into the ring through
-  atomics.
+  atomics; a block with more ticks keeps the newest batch and its sampling clock keeps
+  advancing.
 - **Monitor (`MeterMonitor`):** owns `ScopeMonitor` (16 watch rows, one fixed 512-sample atomic ring
-  each) and the modulation tables (64 entries per track). Rows are allocated by active
+  each) and the modulation tables (64 entries per track, for every project track up to 1024,
+  metered or not). Rows are allocated by active
   `(track, device id, path)` ownership: views of one device share a row, a replacement device at
   the same path resets the old owner's ring, and distinct devices get distinct rows even when their
   path keys collide. A row is released two frames after its panel stops watching it, and a full
@@ -273,8 +284,8 @@ placeholders carry no runnable parameters yet (see Mappings).
   lane readouts on the base/automated value. The scope panel only reads the monitor ring and
   decimates samples per graph column for drawing.
 
-The audio thread samples the scope at 120 Hz (`scope::SAMPLE_HZ`), above the Nyquist frequency of
-the 20 Hz maximum LFO rate. While the transport plays it records the actual LFO output; while
+The audio thread samples the scope at 300 Hz (`scope::SAMPLE_HZ`), above the Nyquist frequency of
+the 20 Hz free-rate maximum and the fastest synced rate (1/32 at 999 BPM, about 133 Hz). While the transport plays it records the actual LFO output; while
 stopped it runs a live display waveform from the same settings and rate/cycle length so the sine
 keeps scrolling leftward in real time, and the mapping plan uses that same phase for its display-only
 knob feedback while real targets hold the LFO's last output. Hold freezes the scope at its held level and flatlines new samples only while active;
@@ -330,7 +341,7 @@ handle edits its stored base value.
 
 ## Project file
 
-Version 30 writes `project.modulations` when non-empty:
+Version 31 writes `project.modulations` when non-empty:
 `[{ "source": id, "target": id, "slot": 1, "param": "gain", "min": 0.0, "max": 1.0 }]` (a plug-in
 target's `param` is its numeric plug-in id in decimal); a unipolar
 mapping adds `"bipolar": false` (the field is omitted for the default bipolar rule, and files
@@ -342,9 +353,11 @@ validation checks slots, ranges, device pairs and duplicates.
 
 - `devices/lfo/src/tests.rs` and `crates/dsp/src/lfo.rs` tests: waveforms, pass-through, synced and free
   transport, delay/attack, depth/shape, smooth/jitter, hold, retrigger, synced hold/retrigger offsets
-  clearing when playback restarts from a stop with Hold off, and scope sample batches.
+  clearing when playback restarts from a stop with Hold off, a synced retrigger at playback
+  start, the 300 Hz sample tick above the fastest synced rate, scope batches keeping the newest
+  samples and clock, and scope sample batches.
 - `crates/engine/src/modulation_tests.rs`, `plugin_params_tests.rs`, `scope_tests.rs` and inline
-  `meters.rs` tests: mapped sound, block-size independence with two mappings on one device,
+  `meters.rs` and `meters_monitor_tests.rs` tests: mapped sound, block-size independence with two mappings on one device,
   additive automation with untouched base/lane, source-LFO parameter automation, bipolar and
   unipolar rules, clamping and clamp state, hold flatline and retrigger step, scope history without
   retroactive morphing, scope capture, disabled LFO restoring the stored value, running free-LFO
@@ -356,17 +369,23 @@ validation checks slots, ranges, device pairs and duplicates.
   the LFO's last gated output while display-only feedback sweeps, stopped Hold retaining its cached
   display value, modulated VST3
   span closing and full change-list retry, and live base drags shifting the effective window with
-  clamps for native and hosted targets while Map Matrix range edits stay in step.
+  clamps for native and hosted targets while mapped range edits stay in step.
 - `crates/session/tests/modulation.rs` and session unit tests: mapping, slots, ranges and polarity,
-  manual base edits staying allowed, automation lanes staying active, mapped drag gestures and Map
-  Matrix range edits staying in sync without rewriting automation points, `.sd` graph mapping
+  manual base edits staying allowed, automation lanes staying active, mapped drag gestures and
+  mapped range edits staying in sync without rewriting automation points, `.sd` graph mapping
   through commands and rendering, plug-in parameter listing requirement, the `MAX_MODULATIONS`
   limit, pruning and undo, stable plug-in listed bases for driven parameters and fresh bases for
   undriven ones after a preset change, report adjustment, and sample-rate reconfigure keeping
   plug-in parameter metadata. `devices_tests.rs` covers ignoring a mapped
   plug-in's echo of its live effective value, echo-history refresh while an old graph winds down,
   and expiry of remembered echoes so manual edits are kept. `rack_tests.rs` covers resting
-  listings surviving syncs and the background listing probe for frozen tracks.
+  listings surviving syncs, the background listing probe for frozen tracks, failed probes
+  reported without retry, probes drained without a player, ordered cached bounds, and frozen
+  mapping/list retries propagated. `crates/model/src/modulation.rs` and
+  `crates/session/tests/modulation.rs` also cover the 64-mappings-per-channel limit and
+  validation. Engine fair-share tests cover constant lanes or modulated parameters leaving
+  budget to a moving parameter, and the rack tests cover the offline render retrying an empty
+  listing when a mapping or lane needs it.
 - `crates/ui/src/detail/detail_view_tests.rs`, `device_canvas_tests.rs`, `eq_curve_tests.rs`,
   `crates/ui/tests/detail_devices.rs` and `crates/ui/src/app_tests.rs`: map click action, slot
   display, plugin target arming and live effective feedback, scrolling ring scope, baseline
@@ -377,4 +396,4 @@ validation checks slots, ranges, device pairs and duplicates.
   readout layout beside base values (including stacked dual-axis and short number-field
   readouts), widget-less drawn knob arcs, live EQ selection ordering, modal Escape ownership, and
   non-blocking loading/recovery dialogs leaving shortcut actions running while owning Escape.
-- `crates/project-file/src/tests.rs`: version 30 round trip, bipolar default, unipolar serialization and malformed mappings.
+- `crates/project-file/src/tests.rs`: version 31 round trip, bipolar default, unipolar serialization and malformed mappings.

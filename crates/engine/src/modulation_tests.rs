@@ -1151,7 +1151,7 @@ fn dragging_a_mapped_base_still_clamps_to_the_parameter_bounds() {
         assert_eq!(
             (project.modulations[0].min, project.modulations[0].max),
             (0.0, 0.2),
-            "dragging the base leaves the mapping's min/max range as the Map Matrix holds it"
+            "dragging the base leaves the mapping's min/max range as the mapping holds it"
         );
         assert_eq!(
             project.channels[0].devices[1].params.iter().find(|p| p.id == "osc1_shape").map(|p| p.value),
@@ -1192,7 +1192,7 @@ fn map_range_edits_stay_in_step_with_a_dragged_base() {
     controller.set_device_param(TrackId(1), 1, index, 0.5).unwrap();
     renderer.process(&mut block);
     assert!((monitor.modulation_value(TrackId(1), target, index).unwrap() - 0.6).abs() < 1e-4);
-    // The same base and a Map Matrix range edit (max 0.4): the effective span follows both.
+    // The same base and a mapped range edit (max 0.4): the effective span follows both.
     let mut edited = project.clone();
     edited.channels[0].devices[1].params.iter_mut().find(|p| p.id == "osc1_shape").unwrap().value = 0.5;
     edited.modulations[0].max = 0.4;
@@ -2320,4 +2320,41 @@ fn a_stopped_target_keeps_the_lfos_last_output_while_feedback_sweeps() {
     let lo = feedback.iter().copied().fold(f32::INFINITY, f32::min);
     let hi = feedback.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     assert!(hi - lo > 0.2, "the display-only feedback still sweeps: {feedback:?}");
+    let (sent, sent_count) = monitor.modulation_recent_values(TrackId(1), target, 7).expect("recent sent values");
+    assert!(sent_count >= 1);
+    assert!(
+        sent[..sent_count].iter().all(|&value| (value - 2.5).abs() < 1e-3),
+        "the display-only sweep never enters the sent echo history: {:?}",
+        &sent[..sent_count]
+    );
+}
+
+/// A mapping on a track past the 512-track meter cap still publishes modulation feedback (and
+/// its sent echo history) through the monitor's extra modulation tables.
+#[test]
+fn a_mapping_past_the_meter_cap_publishes_feedback() {
+    let (mut project, _source, target, param_index) = modulated(
+        vec![
+            lfo(&[("wave", 0.0), ("sync", 1.0), ("time", DEFAULT_LFO_TIME as f64), ("depth", 1.0)]),
+            device("utility", &[("gain", 0.0)]),
+        ],
+        "gain",
+    );
+    let mut tracks: Vec<Track> =
+        (0..512).map(|index| Track::new(TrackId(1000 + index), format!("Unused {index}"))).collect();
+    tracks.append(&mut project.tracks);
+    project.tracks = tracks;
+    let mut renderer = Renderer::new(&project, SR, suhina_device_registry::factory()).unwrap();
+    let monitor = renderer.meter_monitor().clone();
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    assert!(monitor.track(TrackId(1)).is_none(), "track 1 is past the 512-track meter cap");
+    assert!(
+        monitor.modulation_value(TrackId(1), target, param_index).is_some(),
+        "the modulation feedback table still covers the track"
+    );
+    assert!(
+        monitor.modulation_recent_values(TrackId(1), target, param_index).is_some(),
+        "the sent echo history also covers the track"
+    );
 }

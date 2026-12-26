@@ -2011,9 +2011,10 @@ impl Chain {
     }
 
     /// Calls `visit` with each LFO-modulated target's device id, monitor parameter key, live
-    /// effective value in the parameter's own unit, normalized modulation delta and clamp state.
+    /// displayed value in the parameter's own unit, normalized modulation delta, clamp state and
+    /// last effective value actually sent.
     /// Never allocates.
-    pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8)) {
+    pub(crate) fn modulation_values(&self, visit: &mut dyn FnMut(DeviceId, usize, f32, f32, u8, f64)) {
         self.device_lanes.modulation_values(visit);
         for slot in &self.slots {
             if let DeviceSlot::Plugin(plugin) = slot {

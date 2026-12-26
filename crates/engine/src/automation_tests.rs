@@ -445,7 +445,7 @@ fn display_feedback_moves_without_sending_a_device_change() {
         "a display-only delta sends no device change"
     );
     let mut feedback = None;
-    lanes.modulation_values(&mut |_, p, value, delta, clamped| {
+    lanes.modulation_values(&mut |_, p, value, delta, clamped, _sent| {
         if p == param {
             feedback = Some((value, delta, clamped));
         }

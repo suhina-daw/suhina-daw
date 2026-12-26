@@ -1710,6 +1710,8 @@ fn cycling_scope(
     let start_id = response.id.with("cycling-start");
     if response.drag_started() {
         ui.data_mut(|data| data.insert_temp(start_id, (tilt.value, hold.value)));
+    } else if !ui.input(|i| i.pointer.primary_down()) {
+        ui.data_mut(|data| data.remove::<(f64, f64)>(start_id));
     }
     let start = ui.data(|data| data.get_temp::<(f64, f64)>(start_id)).unwrap_or((tilt.value, hold.value));
     let modulated = tilt.modulation.is_some_and(|m| m.effective.is_finite())

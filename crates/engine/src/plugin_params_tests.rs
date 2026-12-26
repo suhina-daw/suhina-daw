@@ -491,6 +491,108 @@ fn many_modulated_parameters_share_the_block_event_budget() {
     }
 }
 
+/// A modulated parameter that also has its own automation lane keeps its delta changes in the
+/// block: its participant slot follows the lane, not the compact participant count.
+#[test]
+fn a_modulated_parameter_with_its_own_lane_keeps_its_delta_changes() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    plug.automation = vec![AutomationLane {
+        param: "7".into(),
+        points: vec![AutomationPoint::new(0.0, 0.5), AutomationPoint::new(100.0, 0.6)].into(),
+        enabled: true,
+    }];
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    for frame in (0..1024).step_by(32) {
+        assert!(params.push_modulation(7, frame, 0.02 + frame as f64 * 1e-4));
+    }
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(
+        crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() },
+        1024,
+    );
+    params.plan_delayed(&songs, 0, 1024);
+    let frames: Vec<usize> = params.block().iter().filter(|e| e.id == 7).map(|e| e.frame).collect();
+    assert!(frames.len() >= 20, "the lane's modulation changes still span the block: {frames:?}");
+}
+
+/// Constant automation lanes take no intermediate events, so they do not reserve budget away
+/// from a modulated parameter that moves every 32 frames.
+#[test]
+fn constant_lanes_do_not_reserve_away_a_modulated_parameters_budget() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    plug.automation = (1..=20)
+        .map(|id| AutomationLane {
+            param: id.to_string(),
+            points: vec![AutomationPoint::new(0.0, 0.5), AutomationPoint::new(100.0, 0.5)].into(),
+            enabled: true,
+        })
+        .collect();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(100, shape, 0.5, DeviceId(1));
+    for frame in (0..1024).step_by(32) {
+        assert!(params.push_modulation(100, frame, 0.01 + frame as f64 * 1e-4));
+    }
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(
+        crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() },
+        1024,
+    );
+    params.plan_delayed(&songs, 0, 1024);
+    let frames: Vec<usize> = params.block().iter().filter(|e| e.id == 100).map(|e| e.frame).collect();
+    assert!(frames.len() >= 30, "the modulated parameter kept its changes: {frames:?}");
+    assert!(params.block().len() < crate::MAX_BLOCK_PARAMS, "with free block room still left");
+}
+
+/// Constant modulated parameters take no intermediate events, so a moving automation lane
+/// beside them gets the budget they do not use.
+#[test]
+fn constant_modulated_parameters_do_not_starve_a_moving_lane() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    plug.automation = vec![AutomationLane {
+        param: "1".into(),
+        points: vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(10.0, 1.0)].into(),
+        enabled: true,
+    }];
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        unit: suhina_device_api::Unit::None,
+    };
+    for id in 2..=65 {
+        params.add_modulated(id, shape, 0.5, DeviceId(1));
+    }
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs.record(
+        crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() },
+        1024,
+    );
+    params.plan_delayed(&songs, 0, 1024);
+    let lane: Vec<usize> = params.block().iter().filter(|e| e.id == 1).map(|e| e.frame).collect();
+    assert!(lane.len() > 10, "the moving lane kept its ramp events: {lane:?}");
+    assert!(params.block().len() < crate::MAX_BLOCK_PARAMS, "within the block cap");
+}
+
 fn unit_device(params: &[(&str, f64)], lanes: &[(&str, &[(f64, f64)])]) -> Device {
     Device {
         params: params.iter().map(|(id, v)| DeviceParam::new(*id, *v)).collect(),
@@ -662,4 +764,47 @@ fn a_rejected_lane_point_is_retried_at_the_next_eligible_frame() {
         .find(|event| event.id == 0 && event.frame == 128)
         .unwrap_or_else(|| panic!("the held value is retried at frame 128: {:?}", params.block()));
     assert_eq!(event.value, 2.0);
+}
+
+/// Stopped display-only feedback sweeps the monitor value without becoming the last value
+/// sent to the plug-in, so echo detection never sees the display waveform.
+#[test]
+fn stopped_modulation_feedback_stays_apart_from_the_sent_value() {
+    let mut plug = device("plug-in", &[]);
+    plug.kind = clap();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 100.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    params.add_modulated(7, shape, 0.5, DeviceId(1));
+    assert!(params.push_modulation(7, 0, 0.1));
+    assert!(params.set_modulation_feedback(7, 0.4));
+    params.plan(None, 0, 64);
+    let sampled = |params: &crate::plugin_params::SlotParams| {
+        let mut values = Vec::new();
+        params.modulation_values(&mut |_, id, value, delta, clamped, sent| {
+            if id == 7 {
+                values.push((value, delta, clamped, sent));
+            }
+        });
+        values
+    };
+    let values = sampled(&params);
+    assert_eq!(values.len(), 1);
+    let (value, delta, clamped, sent) = values[0];
+    assert!((f64::from(value) - 0.9).abs() < 1e-4, "display feedback uses feedback_delta: {value}");
+    assert!((f64::from(delta) - 0.4).abs() < 1e-4);
+    assert_eq!(clamped, 0);
+    assert!((sent - 0.6).abs() < 1e-9, "sent is the effective value pushed: {sent}");
+    params.begin_modulation_block();
+    assert!(params.set_modulation_feedback(7, 0.2));
+    params.plan(None, 0, 64);
+    let values = sampled(&params);
+    let (value, _, _, sent) = values[0];
+    assert!((f64::from(value) - 0.7).abs() < 1e-4, "the display-only wave moved: {value}");
+    assert!((sent - 0.6).abs() < 1e-9, "the sent value stayed at the last target value: {sent}");
 }

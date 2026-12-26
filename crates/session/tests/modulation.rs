@@ -371,7 +371,7 @@ fn mapping_a_plugin_parameter_requires_its_listed_parameters() {
 
 /// Dragging a mapped target edits its base through `device.setParam`; the mapping stays intact,
 /// manual edits keep their existing convention of turning an active automation lane off without
-/// rewriting its points, and a Map Matrix `lfo.setRange` edit and the dragged base stay in sync.
+/// rewriting its points, and a mapped range `lfo.setRange` edit and the dragged base stay in sync.
 #[test]
 fn dragging_a_mapped_base_and_editing_the_range_stay_in_sync() {
     let mut session = session();
@@ -414,7 +414,7 @@ fn dragging_a_mapped_base_and_editing_the_range_stay_in_sync() {
         "the automation lane's points are untouched; no modulation is baked into them"
     );
 
-    // Editing the mapping's min/max from the Map Matrix keeps the dragged base and updates the
+    // Editing the mapping's min/max from the expanded panel keeps the dragged base and updates the
     // mapping's relative travel window; no modulation delta is written onto the lane or base.
     run(
         &mut session,
@@ -439,7 +439,7 @@ fn dragging_a_mapped_base_and_editing_the_range_stay_in_sync() {
     .unwrap();
     assert_eq!(base(&session), Some(-3.0));
     let mapping = &session.project().modulations[0];
-    assert_eq!((mapping.min, mapping.max), (0.2, 0.8), "the dragged base never rewrites the Map Matrix range");
+    assert_eq!((mapping.min, mapping.max), (0.2, 0.8), "the dragged base never rewrites the mapping's range");
 }
 
 /// A project at the modulation mapping limit refuses another mapping instead of silently
@@ -479,6 +479,51 @@ fn mapping_refuses_more_than_the_project_limit() {
             .unwrap_err();
     assert!(error.contains("at most"), "{error}");
     assert_eq!(session.project().modulations.len(), suhina_model::MAX_MODULATIONS);
+}
+
+/// One channel plays at most 64 mappings: a new mapping past that is refused instead of being
+/// shown in `lfo.list` while the chain leaves it out, and replacing a slot at the limit works.
+#[test]
+fn mapping_refuses_more_than_the_channel_limit_but_replaces_at_it() {
+    use suhina_model::{DeviceId, ModulationMapping};
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    for _ in 0..9 {
+        project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    }
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    let project = suhina_test_support::with_ids(project);
+    let session = Session::new(project);
+    let ids: Vec<DeviceId> = session.project().channels[0].devices.iter().map(|d| d.id).collect();
+    let target = ids[9];
+    let mut mappings = Vec::new();
+    for (lfo, &source) in ids.iter().take(8).enumerate() {
+        for slot in 1..=8u8 {
+            mappings.push(ModulationMapping {
+                source,
+                target,
+                slot,
+                param: format!("p{lfo}_{slot}"),
+                min: 0.0,
+                max: 1.0,
+                bipolar: true,
+            });
+        }
+    }
+    let mut project = session.project().clone();
+    project.modulations = mappings;
+    let mut session = Session::new(project);
+    let error =
+        run(&mut session, "lfo.map", json!({ "track": 1, "device": 8, "slot": 1, "target": 9, "param": "gain" }))
+            .expect_err("the 65th mapping on the channel is refused");
+    assert!(error.contains("channel plays at most 64"), "{error}");
+    assert_eq!(session.project().modulations.len(), 64);
+    run(&mut session, "lfo.map", json!({ "track": 1, "device": 0, "slot": 1, "target": 9, "param": "gain" }))
+        .expect("replacing a mapping at the limit is allowed");
+    assert_eq!(session.project().modulations.len(), 64);
+    assert!(
+        session.project().modulations.iter().any(|m| m.source == ids[0] && m.slot == 1 && m.param == "gain"),
+        "the slot's old mapping was replaced"
+    );
 }
 
 /// `lfo.setRange` reaches a playing session's engine through the live mapping message, updating
@@ -551,8 +596,32 @@ fn mapping_refuses_a_bad_slot_before_probing_a_frozen_plugin() {
     project.channels.push(channel);
     project.assign_ids().unwrap();
     let mut session = Session::new(project);
+    let plugin = suhina_session::PluginEnv::new(
+        {
+            let mut catalog = suhina_plugins::scan::Catalog::default();
+            catalog.insert(
+                std::path::PathBuf::from("/Verb.vst3"),
+                vec![suhina_plugins::scan::PluginInfo {
+                    path: std::path::PathBuf::from("/Verb.vst3"),
+                    id: "ABC".into(),
+                    name: "Verb".into(),
+                    vendor: String::new(),
+                    version: String::new(),
+                    features: Vec::new(),
+                    replaces: Vec::new(),
+                    ara: false,
+                }],
+            );
+            catalog
+        },
+        "no-such-host".into(),
+    );
+    session.rack_mut().set_env(std::sync::Arc::new(plugin));
+    let key = suhina_engine::plugin_devices(session.project())[0].key;
     let error = run(&mut session, "lfo.map", json!({ "track": 1, "device": 1, "slot": 9, "target": 0, "param": "7" }))
         .expect_err("slot 9 is invalid");
     assert!(error.contains("slot must be from 1 to 8"), "{error}");
     assert!(session.project().modulations.is_empty());
+    assert!(!session.rack().listing_pending(key), "the invalid slot is refused before probing the frozen plug-in");
+    assert!(session.cached_plugin_params_at(TrackId(1), &[0]).is_none());
 }

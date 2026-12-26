@@ -1215,6 +1215,13 @@ fn mapping_a_plugin_parameter_on_a_frozen_track_records_its_base() {
     assert_eq!(session.history.changes, changes.wrapping_add(1), "the mapping edit makes the freeze stale");
     let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
     assert_eq!(stored, Some(0.25), "the stable listed base was recorded");
+    assert!(!session.rack().listing_pending(key), "the resting listing needs no background probe");
+    let listed = session.cached_plugin_params_at(suhina_model::TrackId(1), &[0]).expect("the resting listing answers");
+    assert_eq!(listed[0].value, 0.25, "the serving listing carries the stable base");
+    let list = session
+        .execute("lfo.list", &serde_json::json!({ "track": 1, "device": 1 }))
+        .expect("the frozen mapping lists from its kept listing");
+    assert_eq!(list["mappings"][0]["param_name"], "Gain");
 }
 
 /// A resting frozen-track plug-in's cached listing survives a rack sync (the resting device is
@@ -1361,6 +1368,193 @@ fn a_frozen_track_listing_probe_runs_in_the_background() {
     assert_eq!(params[0].id, 7);
 }
 
+/// A frozen-track probe answer that fails is reported as a notice and remembered, so later
+/// mapping or listing requests return the failure rather than starting the host again.
+#[test]
+fn a_failed_frozen_listing_probe_is_reported_and_not_retried() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let plugin = suhina_plugins::scan::PluginInfo {
+        path: PathBuf::from("/Verb.vst3"),
+        id: "ABC".into(),
+        name: "Verb".into(),
+        vendor: String::new(),
+        version: String::new(),
+        features: Vec::new(),
+        replaces: Vec::new(),
+        ara: false,
+    };
+    let mut catalog = Catalog::default();
+    catalog.insert(PathBuf::from("/Verb.vst3"), vec![plugin]);
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(catalog, PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    rack.probing.insert(key);
+    rack.probe_sender.send(ProbedListing { key, result: Err("the host refused".into()) }).unwrap();
+    let mut notices = Vec::new();
+    rack.receive_probes(&mut notices);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("the host refused"), "{notices:?}");
+    assert!(rack.probing.is_empty());
+    let error = rack.params_for_project(&project, key).expect_err("the failure is kept");
+    assert!(error.message.contains("the host refused"), "{}", error.message);
+    assert!(rack.listing_blocked(key), "the failure blocks another probe");
+    rack.params_for_project(&project, key).expect_err("the next request reports the failure too");
+    assert!(rack.probing.is_empty(), "the host is not started again");
+}
+
+/// A background probe answer is taken in and cached by a rack sync even without a player.
+#[test]
+fn a_probe_answer_is_drained_without_a_player() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut rack = Rack { sample_rate: 44_100, ..Rack::default() };
+    rack.probing.insert(key);
+    rack.probe_sender
+        .send(ProbedListing {
+            key,
+            result: Ok(CachedListing {
+                listed: Arc::from([listed]),
+                param_info: Arc::from([suhina_engine::PluginParamInfo {
+                    id: 7,
+                    min: 0.0,
+                    max: 1.0,
+                    default: 0.5,
+                    value: 0.25,
+                }]),
+            }),
+        })
+        .unwrap();
+    let notices = rack.sync(&project, &AudioPool::new(), None);
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(rack.resting_listings.contains_key(&key), "the answer is cached without a player");
+    assert!(!rack.listing_pending(key));
+}
+
+/// A cached listing with reversed bounds answers with ordered bounds instead of panicking when
+/// a later value is clamped to them.
+#[test]
+fn cached_parameter_ranges_keep_ordered_bounds() {
+    use suhina_plugins::ParamInfo;
+
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 5.0,
+        max: -2.0,
+        default: 0.0,
+        value: 0.0,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut rack = Rack::default();
+    rack.resting_listings.insert(1, CachedListing { listed: Arc::from([listed]), param_info: Arc::from([]) });
+    assert_eq!(rack.param_range(1, 7), Some(Some((-2.0, 5.0))));
+    assert_eq!(rack.param_range(1, 8), Some(None));
+}
+
+/// With a mapping to a frozen track's plug-in whose listing is not cached yet, `lfo.list`
+/// reports the background probe retry rather than a numeric parameter name; a failed probe is
+/// reported on the next request without starting another probe.
+#[test]
+fn lfo_list_surfaces_a_frozen_listing_retry_and_failure() {
+    use suhina_model::{Channel, ChannelId, ModulationMapping, Track, TrackId};
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    channel.devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    project.assign_ids().unwrap();
+    project.modulations.push(ModulationMapping {
+        source: project.channels[0].devices[1].id,
+        target: project.channels[0].devices[0].id,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let plugin = suhina_plugins::scan::PluginInfo {
+        path: PathBuf::from("/Verb.vst3"),
+        id: "ABC".into(),
+        name: "Verb".into(),
+        vendor: String::new(),
+        version: String::new(),
+        features: Vec::new(),
+        replaces: Vec::new(),
+        ara: false,
+    };
+    let mut catalog = Catalog::default();
+    catalog.insert(PathBuf::from("/Verb.vst3"), vec![plugin]);
+    let mut session = crate::Session::new(project);
+    session.rack_mut().set_env(Arc::new(PluginEnv::new(catalog, PathBuf::from("no-such-host"))));
+    let key = plugin_devices(session.project())[0].key;
+    session.rack_mut().probing.insert(key);
+    let error = session
+        .execute("lfo.list", &serde_json::json!({ "track": 1, "device": 1 }))
+        .expect_err("the listing is still pending");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    assert!(session.rack().listing_pending(key));
+    session.rack_mut().probe_sender.send(ProbedListing { key, result: Err("no host".into()) }).unwrap();
+    let error = session
+        .execute("lfo.list", &serde_json::json!({ "track": 1, "device": 1 }))
+        .expect_err("the failed probe stays reported");
+    assert!(error.message().contains("no host"), "{}", error.message());
+    assert!(!session.rack().listing_pending(key), "the failed probe is not started again");
+    let error = session
+        .execute("lfo.list", &serde_json::json!({ "track": 1, "device": 1 }))
+        .expect_err("the failure is remembered");
+    assert!(error.message().contains("no host"), "{}", error.message());
+    assert!(!session.rack().listing_pending(key), "no new probe");
+}
+
 /// A parameter map sent to the engine stays pending while its graph update fails as busy, and
 /// follows once an update succeeds.
 #[test]
@@ -1388,4 +1582,112 @@ fn plugin_parameter_maps_stay_pending_until_the_graph_update_succeeds() {
     renderer.process(&mut [0.0; 128]);
     rack.sync(&project, &AudioPool::new(), Some(&mut player));
     assert!(!rack.graph_due, "the graph follows once the queue has room");
+}
+
+/// An offline render asks a plug-in again for its parameter list when the first one was
+/// missing or empty and a mapping or automation lane needs the metadata, while leaving
+/// unrelated devices alone.
+#[test]
+fn an_offline_render_retries_a_missing_listing_when_a_mapping_or_lane_needs_it() {
+    use suhina_model::{AutomationLane, DeviceId, DeviceParam, ModulationMapping};
+    use suhina_plugins::ParamInfo;
+
+    let make = |mapped: bool, automated: bool| {
+        let mut device = Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() });
+        device.id = DeviceId(5);
+        if automated {
+            device.automation.push(AutomationLane::new("gain"));
+        }
+        device.params.push(DeviceParam::new("gain", 0.5));
+        let mut project = Project {
+            channels: vec![suhina_model::Channel::new(suhina_model::ChannelId(1), "C")],
+            ..Project::default()
+        };
+        project.channels[0].devices.push(device);
+        if mapped {
+            project.modulations.push(ModulationMapping {
+                source: DeviceId(1),
+                target: DeviceId(5),
+                slot: 1,
+                param: "gain".into(),
+                min: 0.0,
+                max: 1.0,
+                bipolar: true,
+            });
+        }
+        project
+    };
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.5,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let no = make(false, false);
+    let device = &no.channels[0].devices[0];
+    assert!(!super::offline::listing_needed_for_render(&no, device, false, None));
+    assert!(super::offline::listing_needed_for_render(&no, device, true, None), "imported lanes need it");
+    assert!(!super::offline::listing_needed_for_render(&no, device, false, Some(&[])), "nothing needs it");
+    let auto = make(false, true);
+    let device = &auto.channels[0].devices[0];
+    assert!(super::offline::listing_needed_for_render(&auto, device, false, None), "a lane needs it");
+    assert!(!super::offline::listing_needed_for_render(&auto, device, false, Some(std::slice::from_ref(&listed))));
+    let mapped = make(true, false);
+    let device = &mapped.channels[0].devices[0];
+    assert!(super::offline::listing_needed_for_render(&mapped, device, false, None), "a mapping needs it");
+    assert!(
+        super::offline::listing_needed_for_render(&mapped, device, false, Some(&[])),
+        "an empty list also retries for a mapping"
+    );
+    assert!(
+        !super::offline::listing_needed_for_render(&mapped, device, false, Some(&[listed])),
+        "a non-empty listing needs no retry"
+    );
+    let mut other = mapped.clone();
+    other.modulations[0].target = DeviceId(99);
+    let device = &other.channels[0].devices[0];
+    assert!(
+        !super::offline::listing_needed_for_render(&other, device, false, None),
+        "a mapping to another device does not trigger this one"
+    );
+}
+
+/// A frozen track's Faust plug-in has no catalog entry: its background listing probe launches
+/// the source spec in its own host group, while a relative path stays refused as it is live.
+#[test]
+fn a_frozen_faust_plug_in_probes_with_its_source_spec() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+
+    let make = |path: &str| {
+        let mut project = Project::default();
+        let mut track = Track::new(TrackId(1), "Keys");
+        track.content.notes = true;
+        track.channel = Some(ChannelId(1));
+        track.frozen = true;
+        let mut channel = Channel::new(ChannelId(1), "Keys");
+        channel.devices.push(Device::new("Faust", DeviceKind::Faust { path: path.into() }));
+        project.tracks.push(track);
+        project.channels.push(channel);
+        project
+    };
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 48_000;
+    let absolute = make("/tmp/gain.dsp");
+    let key = plugin_devices(&absolute)[0].key;
+    let (launch, _) = rack.resting_probe_launch(&absolute, key).expect("an absolute Faust source launches");
+    assert_eq!(launch.plugin, "faust:/tmp/gain.dsp");
+    assert_eq!(launch.group.as_deref(), Some("faust:/tmp/gain.dsp"), "the source groups its host process");
+    let relative = make("gain.dsp");
+    let key = plugin_devices(&relative)[0].key;
+    assert!(rack.resting_probe_launch(&relative, key).is_none(), "a relative Faust source is not launched");
 }

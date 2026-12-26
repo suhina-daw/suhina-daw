@@ -3456,6 +3456,7 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
             match status {
                 Some(true) => {}
                 Some(false) => {
+                    deferred.retain(|(k, i, _)| !(*k == key && *i == id));
                     ready.push((key, id, value));
                     manual.push((key, id));
                 }
@@ -3740,7 +3741,7 @@ pub(crate) fn remember_modulation_sent(
         {
             match monitor.modulation_recent_state(entry.track, entry.device, param) {
                 suhina_engine::ModulationRecent::Values { values, count } => {
-                    merge_sent_values(entry, values[..count].iter().map(|&value| f64::from(value)));
+                    merge_sent_values(entry, values[..count].iter().copied());
                     published = true;
                 }
                 suhina_engine::ModulationRecent::Busy => {}
@@ -3773,14 +3774,9 @@ pub(crate) fn remember_modulation_sent(
             let Some(monitor) = monitor else { continue };
             let Ok(param) = usize::try_from(id) else { continue };
             match monitor.modulation_recent_state(track, device.id, param) {
-                suhina_engine::ModulationRecent::Values { values, count } => remember_sent_entry(
-                    modulation_sent,
-                    key,
-                    id,
-                    track,
-                    device.id,
-                    values[..count].iter().map(|&value| f64::from(value)),
-                ),
+                suhina_engine::ModulationRecent::Values { values, count } => {
+                    remember_sent_entry(modulation_sent, key, id, track, device.id, values[..count].iter().copied())
+                }
                 suhina_engine::ModulationRecent::Busy => {
                     if let Some(entry) = modulation_sent.iter_mut().find(|entry| entry.key == key && entry.id == id) {
                         entry.idle = 0;
@@ -3810,14 +3806,9 @@ fn snapshot_mapping_echo(
     let Some(monitor) = monitor else { return };
     let Ok(param) = usize::try_from(id) else { return };
     match monitor.modulation_recent_state(track, mapping.target, param) {
-        suhina_engine::ModulationRecent::Values { values, count } => remember_sent_entry(
-            entries,
-            found.key,
-            id,
-            track,
-            mapping.target,
-            values[..count].iter().map(|&value| f64::from(value)),
-        ),
+        suhina_engine::ModulationRecent::Values { values, count } => {
+            remember_sent_entry(entries, found.key, id, track, mapping.target, values[..count].iter().copied())
+        }
         suhina_engine::ModulationRecent::Busy => {
             remember_sent_entry(entries, found.key, id, track, mapping.target, std::iter::empty());
         }
@@ -3893,7 +3884,7 @@ fn plugin_modulation_echo(
         let Ok(param) = usize::try_from(id) else { return Some(false) };
         match monitor.modulation_recent_state(track, device.id, param) {
             suhina_engine::ModulationRecent::Values { values, count } => {
-                effectives.extend(values[..count].iter().map(|&value| f64::from(value)));
+                effectives.extend(values[..count].iter().copied());
             }
             suhina_engine::ModulationRecent::Absent => {}
             suhina_engine::ModulationRecent::Busy => return None,
@@ -4356,7 +4347,7 @@ pub(crate) fn plugin_value(
 ) -> Result<f64, CommandError> {
     let key = crate::plugin_key_at_path(&session.project, track, path);
     match key.and_then(|key| session.plugins.param_range(key, id)) {
-        Some(Some((min, max))) => Ok(value.clamp(min, max)),
+        Some(Some((min, max))) => Ok(value.clamp(min.min(max), max.max(min))),
         Some(None) => Err(format!("the plug-in has no parameter {id}; device.pluginParams lists them").into()),
         None => Ok(value),
     }

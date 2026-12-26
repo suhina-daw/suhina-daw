@@ -912,7 +912,7 @@ impl Renderer {
         }
         graph.launcher.monitor.running.store(!options.stopped, std::sync::atomic::Ordering::Relaxed);
         let mut meters = meters::MeterWriter::new(sample_rate);
-        meters.assign(graph.levels.tracks());
+        meters.assign_with_modulations(graph.levels.tracks(), graph.levels.modulation_tracks());
         // Every chain captures its watched devices' output into the meter monitor's spectrum
         // rings, on every path that runs its devices (docs/spec/eq.md › The panel › The
         // analyser).

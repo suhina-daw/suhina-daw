@@ -879,7 +879,7 @@ pub(crate) fn show_mappings(
             toggle_arm(ui.ctx(), track, source_at, state.device, ordinal);
         }
 
-        // Map Matrix range fields and bipolar polarity in the expanded panel, percent of min and
+        // Mapped range fields and bipolar polarity in the expanded panel, percent of min and
         // max. These are the mapping's relative 0..1 travel bounds: dragging the mapped control
         // edits only its base anchor through `device.setParam` and never rewrites these fields,
         // while dragging here emits `lfo.setRange` and never touches the base. Both feed the
@@ -950,7 +950,8 @@ pub(crate) fn show_mappings(
                     }),
                 ));
             }
-            let bipolar_label = format!("LFO slot {ordinal} bipolar");
+            let polarity = if mapping.bipolar { "bipolar" } else { "unipolar" };
+            let bipolar_label = format!("LFO slot {ordinal} polarity: {polarity}");
             let response = widgets::button_area(
                 ui,
                 toggle_rect,

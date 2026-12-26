@@ -1753,6 +1753,17 @@ impl Session {
         self.plugins.params_for_project(&self.project, key)
     }
 
+    /// The cached parameter listing of the plug-in device at `path` on `track`, without asking
+    /// its host; used for mapping metadata while the device is not running or between listings.
+    pub fn cached_plugin_params_at(
+        &self,
+        track: suhina_model::TrackId,
+        path: &[usize],
+    ) -> Option<Vec<suhina_plugins::ParamInfo>> {
+        let key = plugin_key_at_path(&self.project, track, path)?;
+        self.plugins.cached_params(key)
+    }
+
     /// What is known about the plug-in device at `device` among `track`'s channel's devices;
     /// `None` for devices that are not plug-ins or while the project does not play.
     pub fn plugin_report(&mut self, track: suhina_model::TrackId, device: usize) -> Option<PluginReport> {

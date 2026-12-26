@@ -18,12 +18,13 @@ use suhina_model::{DeviceId, TrackId};
 /// How many devices can show a scope at once: rows are allocated by active `(track, device)`
 /// ownership and shared only between views of the same device.
 pub const ROWS: usize = 16;
-/// Samples the scrolling history holds: 512 at 120 Hz is about 4.3 seconds.
+/// Samples the scrolling history holds: 512 at 300 Hz is about 1.7 seconds.
 pub const RING: usize = 512;
-/// How often the LFO device samples its output for the scope, in hertz. The highest LFO rate
-/// (20 Hz) is below this tick rate's 60 Hz Nyquist frequency, so the stored history does not
-/// alias itself; drawing decimates it across a narrower graph without touching DSP math.
-pub const SAMPLE_HZ: u32 = 120;
+/// How often the LFO device samples its output for the scope, in hertz. Above the Nyquist
+/// frequency of the 20 Hz free-rate maximum and of the fastest synced rate (1/32 at 999 BPM,
+/// about 133 Hz), so the stored history does not alias itself; drawing decimates it across a
+/// narrower graph without touching DSP math.
+pub const SAMPLE_HZ: u32 = 300;
 
 #[derive(Debug)]
 struct Watch {

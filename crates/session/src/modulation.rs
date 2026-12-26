@@ -9,8 +9,8 @@
 use serde_json::{Value, json};
 use suhina_device_sdk::ParameterControl;
 use suhina_model::{
-    Channel, Device, DeviceId, DeviceKind, DeviceParam, MAX_LFO_MAPPINGS, MAX_MODULATIONS, ModulationMapping,
-    device_at, device_at_mut,
+    Channel, Device, DeviceId, DeviceKind, DeviceParam, MAX_CHANNEL_MODULATIONS, MAX_LFO_MAPPINGS, MAX_MODULATIONS,
+    ModulationMapping, device_at, device_at_mut,
 };
 
 use crate::commands::{Args, device_channel_read, track_or_main_id};
@@ -45,7 +45,11 @@ fn checked_travel(min: f64, max: f64) -> Result<(f64, f64), CommandError> {
     Ok((min, max))
 }
 
-fn mapping_json(session: &mut Session, track: suhina_model::TrackId, mapping: &ModulationMapping) -> Value {
+fn mapping_json(
+    session: &mut Session,
+    track: suhina_model::TrackId,
+    mapping: &ModulationMapping,
+) -> Result<Value, CommandError> {
     let (path, target_name, fallback_name, plugin_param) = {
         let channel = session.project.channel_of_track(track);
         let path = channel.and_then(|c| c.devices.iter().position(|d| d.id == mapping.target));
@@ -74,15 +78,16 @@ fn mapping_json(session: &mut Session, track: suhina_model::TrackId, mapping: &M
         );
         (path, target_name, param_name, plugin_param)
     };
-    let param_name = plugin_param
-        .and_then(|(key, id)| {
-            session
-                .plugin_params_for(key)
-                .ok()
-                .and_then(|list| list.iter().find(|p| p.id == id).map(|p| p.name.clone()))
-        })
-        .unwrap_or(fallback_name);
-    json!({
+    let param_name = if let Some((key, id)) = plugin_param {
+        match session.plugin_params_for(key) {
+            Ok(list) => list.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or(fallback_name),
+            Err(error) if session.plugins.listing_blocked(key) => return Err(error),
+            Err(_) => fallback_name,
+        }
+    } else {
+        fallback_name
+    };
+    Ok(json!({
         "slot": mapping.slot,
         "target": path.map_or(Value::Null, |index| json!(index)),
         "target_id": mapping.target.0,
@@ -92,7 +97,7 @@ fn mapping_json(session: &mut Session, track: suhina_model::TrackId, mapping: &M
         "min": mapping.min,
         "max": mapping.max,
         "bipolar": mapping.bipolar,
-    })
+    }))
 }
 
 fn native_control_modulatable(control: ParameterControl) -> bool {
@@ -126,7 +131,7 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
     let (min, max) = checked_travel(args.opt_f64("min")?.unwrap_or(0.0), args.opt_f64("max")?.unwrap_or(1.0))?;
     let bipolar = args.opt_bool("bipolar")?.unwrap_or(true);
     let requested_slot = args.opt_index("slot", "from 1 to 8")?;
-    let (source_path, source_id, target_path, target_id, plugin_target) = {
+    let (source_path, source_id, target_path, target_id, plugin_target, channel_id) = {
         let channel = device_channel_read(session, params)?;
         let (source_path, source) = source_device(channel, params)?;
         let target_path = device_path(&channel.devices, params, "target")?;
@@ -186,7 +191,7 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
                 return Err("the mapped parameter must belong to a built-in, .sd or hosted plug-in device".into());
             }
         };
-        (source_path.clone(), source.id, target_path, target.id, plugin_target)
+        (source_path.clone(), source.id, target_path, target.id, plugin_target, channel.id)
     };
     let mut param = requested_param;
     let plugin_info = if let Some((key, id, name)) = plugin_target {
@@ -228,6 +233,26 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
         already_mapped || session.project.modulations.iter().any(|m| m.source == source_id && m.slot == slot);
     if !replaces && session.project.modulations.len() >= MAX_MODULATIONS {
         return Err(format!("a project keeps at most {MAX_MODULATIONS} modulation mappings").into());
+    }
+    // Count the channel's resulting mappings before touching any host: a chain plays only
+    // MAX_CHANNEL_MODULATIONS, so accepting another would silently leave it out of the plan.
+    let on_channel = |m: &ModulationMapping| {
+        session
+            .project
+            .channels
+            .iter()
+            .find(|channel| channel.id == channel_id)
+            .is_some_and(|channel| channel.devices.iter().any(|d| d.id == m.source))
+    };
+    let channel_count = session.project.modulations.iter().filter(|m| on_channel(m)).count();
+    let replaced_on_channel = session
+        .project
+        .modulations
+        .iter()
+        .filter(|m| on_channel(m) && (same_param(m) || (m.source == source_id && m.slot == slot)))
+        .count();
+    if channel_count.saturating_sub(replaced_on_channel) + 1 > MAX_CHANNEL_MODULATIONS {
+        return Err(format!("a channel plays at most {MAX_CHANNEL_MODULATIONS} modulation mappings").into());
     }
     let mut plugin_base = None;
     if let Some((key, id, name)) = plugin_info.clone() {
@@ -367,7 +392,10 @@ pub(crate) fn list(session: &mut Session, params: &Value) -> Result<Value, Comma
         mappings.sort_by_key(|m| m.slot);
         (path.clone(), mappings)
     };
-    let listed: Vec<Value> = mappings.iter_mut().map(|m| mapping_json(session, track, m)).collect();
+    let listed: Vec<Value> = mappings
+        .iter_mut()
+        .map(|mapping| mapping_json(session, track, mapping))
+        .collect::<Result<Vec<_>, CommandError>>()?;
     Ok(json!({"track": track.0, "device": path_value(&path), "mappings": listed}))
 }
 

@@ -560,7 +560,7 @@ value anchored; graphs request panel repaints through the mapped-parameter feedb
 `WaveformPreview { shape }` draws a theme-aware oscillator preview. Its X binding controls rate (linear or logarithmic), and `shape` references a zero-based waveform parameter (0..5 or 0..6). It uses a Position gesture with no Y binding. The SDK owns the drawing; device authors only supply the widget and bindings.
 
 `LfoScope { wave, amount, offset }` draws the built-in LFO's scrolling history from the host's
-120 Hz scope ring, newest at the right edge, with a horizontal baseline at the offset-shifted
+300 Hz scope ring, newest at the right edge, with a horizontal baseline at the offset-shifted
 center and a live dot; the device shapes the samples with its waveform, depth (the JSON field is
 still `amount`), offset, delay, attack, smoothing and jitter before recording them, samples are
 stored once so past history does not morph when shaping controls change, and drawing averages ring

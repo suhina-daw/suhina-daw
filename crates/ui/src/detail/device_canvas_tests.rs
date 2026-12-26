@@ -4740,7 +4740,7 @@ fn the_lfo_scope_scrolls_its_history_and_marks_the_current_value_on_the_right() 
     let high = flat.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
     let low = flat.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
     assert!(low - high < 0.2, "a held LFO flatlines its trace: {low} .. {high}");
-    // A fast 20 Hz LFO at 120 Hz sampling stays finite and bounded after column decimation.
+    // A fast 20 Hz LFO at 300 Hz sampling stays finite and bounded after column decimation.
     let fast_monitor = Arc::new(suhina_engine::MeterMonitor::default());
     fast_monitor.scope().watch(TrackId(1), suhina_engine::model::DeviceId::NONE, 0);
     let fast: Vec<f32> = (0..512).map(|i| if (i as f32 / 6.0).fract() < 0.5 { 1.0 } else { 0.0 }).collect();
@@ -4816,13 +4816,15 @@ fn the_lfo_scope_repaints_updated_ring_samples_on_consecutive_frames() {
         }
         trace
     };
-    // Fill a full ring with a 2 Hz sine at the 120 Hz scope tick.
-    let samples: Vec<f32> = (0..512).map(|i| 0.5 + 0.45 * ((i as f32 / 60.0) * std::f32::consts::TAU).sin()).collect();
+    // Fill a full ring with a 2 Hz sine at the 300 Hz scope tick.
+    let samples: Vec<f32> =
+        (0..512).map(|i| 0.5 + 0.45 * ((i as f32 * 2.0 / 300.0) * std::f32::consts::TAU).sin()).collect();
     scope.push(TrackId(1), 0, &samples);
     let first = frame();
     let first_trace = first.first().expect("first live trace");
     // Advance the ring by one frame and draw again with the same egui context.
-    let newer: Vec<f32> = (512..524).map(|i| 0.5 + 0.45 * ((i as f32 / 60.0) * std::f32::consts::TAU).sin()).collect();
+    let newer: Vec<f32> =
+        (512..524).map(|i| 0.5 + 0.45 * ((i as f32 * 2.0 / 300.0) * std::f32::consts::TAU).sin()).collect();
     scope.push(TrackId(1), 0, &newer);
     let second = frame();
     let second_trace = second.first().expect("second live trace");
@@ -5449,6 +5451,7 @@ fn a_mapped_bordered_number_click_enters_typing_mode() {
         modifiers: Default::default(),
     }]);
     frame(Vec::new());
+    assert!(egui::Popup::is_any_open(&ctx), "the mapped click also opens the mapping menu, not only the typed field");
     let focused = ctx.memory(|m| m.focused()).expect("the mapped DragValue keeps focus to type");
     assert!(
         egui::text_edit::TextEditState::load(&ctx, focused).is_some(),
@@ -5644,6 +5647,115 @@ fn dragging_a_modulated_cycling_scope_edits_from_the_base_anchor() {
     assert!((tilt_base - (0.5 + 20.0 / 160.0)).abs() < 1e-6, "tilt base anchor: {tilt_base}");
     assert!((hold_base - (0.2 - 10.0 / 80.0)).abs() < 1e-6, "hold base anchor: {hold_base}");
 }
+/// After a mapped cycling-envelope drag is released, a plain click reads the current base as
+/// its anchor instead of the previous drag's stale start, so it writes no stale base value.
+#[test]
+fn a_mapped_cycling_scope_click_after_a_drag_writes_no_stale_base() {
+    let canvas = Arc::new(DeviceUi {
+        size: [160.0, 80.0],
+        controls: vec![CustomControl {
+            id: "cycling".into(),
+            name: "Cycling Envelope shape".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 160.0, 80.0],
+            widget: Some(Widget::CyclingScope { tilt: "tilt".into(), hold: "hold".into() }),
+            visible_when: None,
+            gesture: UiGesture::Position,
+            x: None,
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let mut tilt = GraphParameter::new(&suhina_device_sdk::Parameter::new("tilt", "Tilt", (0.0, 1.0), 0.5), 0.5);
+    let mut hold = GraphParameter::new(&suhina_device_sdk::Parameter::new("hold", "Hold", (0.0, 1.0), 0.5), 0.5);
+    for parameter in [&mut tilt, &mut hold] {
+        parameter.modulation = Some(crate::detail::detail_view::ParamModulation {
+            effective: 0.75,
+            delta: 0.25,
+            normalized_delta: 0.25,
+            clamped: 0,
+        });
+    }
+    let mut parameters = vec![tilt, hold];
+    let ctx = egui::Context::default();
+    let mut actions: Vec<Action> = Vec::new();
+    fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+    fn frame(
+        ctx: &egui::Context,
+        canvas: &Arc<DeviceUi>,
+        parameters: &mut [GraphParameter],
+        actions: &mut Vec<Action>,
+        events: Vec<egui::Event>,
+    ) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 80.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                let mut frame_actions = Vec::new();
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 80.0)),
+                    canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    parameters,
+                    TrackId(1),
+                    &crate::detail::detail_view::DeviceAt::at(0),
+                    &mut frame_actions,
+                );
+                for action in &frame_actions {
+                    if action.id == "device.setParam"
+                        && let (Some(param), Some(value)) =
+                            (action.params["param"].as_str(), action.params["value"].as_f64())
+                        && let Some(parameter) = parameters.iter_mut().find(|parameter| parameter.id == param)
+                    {
+                        parameter.value = value;
+                    }
+                }
+                actions.extend(frame_actions);
+            },
+        );
+        output.textures_delta.clear();
+    }
+    let press = Pos2::new(80.0, 40.0);
+    let release = Pos2::new(100.0, 50.0);
+    frame(&ctx, &canvas, &mut parameters, &mut actions, vec![egui::Event::PointerMoved(press)]);
+    frame(&ctx, &canvas, &mut parameters, &mut actions, vec![egui::Event::PointerMoved(press), button(press, true)]);
+    frame(&ctx, &canvas, &mut parameters, &mut actions, vec![egui::Event::PointerMoved(release)]);
+    frame(&ctx, &canvas, &mut parameters, &mut actions, vec![button(release, false)]);
+    frame(&ctx, &canvas, &mut parameters, &mut actions, vec![egui::Event::PointerMoved(release)]);
+    let tilt_after_drag = parameters.iter().find(|p| p.id == "tilt").unwrap().value;
+    let hold_after_drag = parameters.iter().find(|p| p.id == "hold").unwrap().value;
+    assert!((tilt_after_drag - (0.5 + 20.0 / 160.0)).abs() < 1e-6, "{tilt_after_drag}");
+    assert!((hold_after_drag - (0.5 - 10.0 / 80.0)).abs() < 1e-6, "{hold_after_drag}");
+
+    let edits_before = actions.iter().filter(|a| a.id == "device.setParam").count();
+    let click = Pos2::new(120.0, 60.0);
+    frame(&ctx, &canvas, &mut parameters, &mut actions, vec![egui::Event::PointerMoved(click)]);
+    frame(&ctx, &canvas, &mut parameters, &mut actions, vec![egui::Event::PointerMoved(click), button(click, true)]);
+    frame(&ctx, &canvas, &mut parameters, &mut actions, vec![egui::Event::PointerMoved(click), button(click, false)]);
+    frame(&ctx, &canvas, &mut parameters, &mut actions, vec![egui::Event::PointerMoved(click)]);
+    let later: Vec<_> = actions
+        .iter()
+        .filter(|a| a.id == "device.setParam")
+        .skip(edits_before)
+        .filter(|a| a.params["param"] == "tilt" || a.params["param"] == "hold")
+        .collect();
+    assert!(later.is_empty(), "a plain click after a drag writes no stale base: {later:?}");
+    assert!(
+        (parameters.iter().find(|p| p.id == "tilt").unwrap().value - tilt_after_drag).abs() < 1e-6
+            && (parameters.iter().find(|p| p.id == "hold").unwrap().value - hold_after_drag).abs() < 1e-6,
+        "the clicked base values stayed where the drag left them"
+    );
+}
+
 /// A Sampler waveform marker whose parameter a macro maps: the drag sends nothing, the marker
 /// has no own edit, and its right-click offers Unmap from the macro.
 #[test]

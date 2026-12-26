@@ -1073,3 +1073,15 @@ fn a_macro_on_a_samplers_beats_keeps_the_running_samplers_mapped_tempo() {
         assert_eq!(running.param(bpm), expected.param(bpm), "{name}: the running sampler keeps its mapped tempo");
     }
 }
+
+/// A listed range whose bounds are reversed is ordered before clamping, never passed to
+/// `f64::clamp` with `min > max` (which panics).
+#[test]
+fn plugin_values_clamp_to_ordered_bounds_when_a_listing_is_reversed() {
+    let mut session = Session::new(project());
+    let key = suhina_engine::plugin_devices(session.project())[0].key;
+    session.plugins.set_ranges_for_test(key, vec![(7, 10.0, 0.0)]);
+    assert_eq!(super::plugin_value(&session, TrackId(1), &[0], 7, 99.0), Ok(10.0));
+    assert_eq!(super::plugin_value(&session, TrackId(1), &[0], 7, -5.0), Ok(0.0));
+    assert_eq!(super::plugin_value(&session, TrackId(1), &[0], 7, 4.0), Ok(4.0));
+}

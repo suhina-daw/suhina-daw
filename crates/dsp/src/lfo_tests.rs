@@ -447,3 +447,30 @@ fn a_zero_frame_block_keeps_the_lfo_state() {
     lfo.advance(120.0, 0.5, true, 0, 48_000.0);
     assert_eq!((lfo.value(), lfo.phase(), lfo.gate(), lfo.cycles(), lfo.elapsed()), before);
 }
+
+/// A synced retrigger at the first playing block keeps its offset through the block.
+#[test]
+fn a_synced_retrigger_at_the_playback_start_keeps_its_offset() {
+    let settings =
+        LfoSettings { wave: LfoWave::Sine, synced: true, cycle_beats: 1.0, phase: 0.25, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(settings);
+    lfo.begin_block(2.6, true);
+    lfo.retrigger(2.6);
+    lfo.advance(120.0, 2.6, true, 480, 48_000.0);
+    let after = lfo.sample(120.0, 2.6, true, 0, 48_000.0);
+    assert!((after.phase - 0.25).abs() < 1e-9, "the retrigger phase stays through advance: {after:?}");
+}
+
+/// A zero-frame playing block does not count as playback starting, so the next real block
+/// still clears a stopped retrigger offset and follows the song's beat.
+#[test]
+fn a_zero_frame_block_does_not_start_playback() {
+    let settings = LfoSettings { synced: true, cycle_beats: 1.0, phase: 0.25, ..LfoSettings::default() };
+    let mut lfo = Lfo::new(settings);
+    lfo.begin_block(2.6, true);
+    lfo.retrigger(2.6);
+    lfo.advance(120.0, 2.6, true, 0, 48_000.0);
+    lfo.advance(120.0, 2.6, true, 480, 48_000.0);
+    let after = lfo.sample(120.0, 2.6, true, 0, 48_000.0);
+    assert!((after.phase - 0.85).abs() < 1e-9, "a real playback start follows the beat: {after:?}");
+}

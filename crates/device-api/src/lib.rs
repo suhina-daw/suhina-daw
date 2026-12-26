@@ -750,7 +750,7 @@ impl<const N: usize> ParamBank<N> {
 }
 
 /// Most scope samples a device hands its host after one block ([`Device::take_scope`]): at the
-/// 8 kHz minimum sample rate and a 120 Hz scope tick, a 1024-frame block holds at most 16.
+/// 8 kHz minimum sample rate and a 300 Hz scope tick, a 1024-frame block holds at most 39.
 pub const MAX_SCOPE_BATCH: usize = 64;
 
 /// Most live values a device hands its panel ([`Device::readouts`]): room for the EQ's 24 bands'

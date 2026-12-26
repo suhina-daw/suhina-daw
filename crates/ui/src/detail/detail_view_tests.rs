@@ -4618,6 +4618,78 @@ fn follow_modulation_clears_stale_clip_host_feedback() {
     assert!(parameter.modulation.is_none());
 }
 
+/// A mapped plug-in parameter without a running report (a resting frozen track, or no player)
+/// gets its name, bounds and monitor key from the session's cached listing, not numeric ID/0..1.
+#[test]
+fn a_mapped_plugin_parameter_without_a_report_uses_the_cached_listing_metadata() {
+    let (project, _, _) = lfo_plugin_project();
+    let listed = suhina_plugins::ParamInfo {
+        id: 1,
+        name: "Cutoff".into(),
+        group: String::new(),
+        min: 20.0,
+        max: 20_000.0,
+        default: 1_000.0,
+        value: 1_000.0,
+        text: "1000 Hz".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let detail = build_with_plugin_params(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| None,
+        &mut |track, path| (track == TrackId(1) && path == [1]).then(|| vec![listed.clone()]),
+        crate::detail::device_widgets::Lists::default(),
+        None,
+    );
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let plugin = &chain.devices[1];
+    assert_eq!(plugin.modulated_params.len(), 1);
+    let mapped = &plugin.modulated_params[0];
+    assert_eq!((mapped.min_bound, mapped.max_bound), (20.0, 20_000.0));
+    assert_eq!(mapped.monitor_index, Some(1));
+    let slot = chain.devices[0].lfo_slots.iter().find(|s| s.slot == 1).and_then(|s| s.mapping.as_ref()).unwrap();
+    assert_eq!(slot.param_name, "Cutoff");
+    assert_eq!((slot.min_bound, slot.max_bound), (20.0, 20_000.0));
+    assert_eq!(slot.monitor_index, Some(1));
+}
+
+/// The expanded panel's polarity toggle names its state for assistive readers and flips it.
+#[test]
+fn the_expanded_polarity_toggle_names_its_state_and_toggles() {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(true);
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!("expected the chain") };
+    let device = chain.devices[0].clone();
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1200.0, 600.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 600.0));
+                crate::detail::detail_view::show_expanded(ui, area, TrackId(1), &device, actions, false);
+            },
+            Vec::new(),
+        );
+    harness.run();
+    assert!(harness.query_by_label("LFO slot 1 polarity: bipolar").is_some());
+    harness.get_by_label("LFO slot 1 polarity: bipolar").click();
+    harness.run();
+    let action = harness
+        .state()
+        .iter()
+        .find(|action| action.id == "lfo.setRange" && action.params["bipolar"] == json!(false))
+        .unwrap_or_else(|| panic!("the polarity toggle emits lfo.setRange: {:?}", harness.state()));
+    assert_eq!((action.params["slot"].clone(), action.params["bipolar"].clone()), (json!(1), json!(false)));
+}
+
 /// The compact LFO panel carries the live scope, primary shape/timing/range controls, Hold and
 /// Retrigger and the mapping summary; the advanced fade-in and shaping dials belong to the
 /// expanded panel, where Smooth and Jitter stay available while Sync is on.

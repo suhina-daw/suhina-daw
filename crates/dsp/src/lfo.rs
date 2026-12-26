@@ -364,6 +364,8 @@ pub struct Lfo {
     cycles: f64,
     /// Whether hold was active while playing, so leaving it restores the frozen synced phase.
     held: bool,
+    /// Whether this playback run has already cleared a synced offset on its first block.
+    run_started: bool,
 }
 
 impl Lfo {
@@ -381,6 +383,7 @@ impl Lfo {
             gate: 0.0,
             cycles: settings.phase,
             held: false,
+            run_started: false,
         };
         // Hold freezes an LFO that is already running, but a new LFO still starts at its real
         // first sample instead of the center placeholder.
@@ -444,14 +447,18 @@ impl Lfo {
     /// returns to the song's beat. Calling it more than once for the same block is harmless.
     /// Never allocates.
     pub fn begin_block(&mut self, beat: f64, playing: bool) {
-        if !playing || !beat.is_finite() {
+        if !playing {
+            self.run_started = false;
+            return;
+        }
+        if !beat.is_finite() {
             return;
         }
         if self.settings.hold {
             self.held = true;
             return;
         }
-        if !self.was_playing {
+        if !self.was_playing && !self.run_started {
             self.sync_offset = 0.0;
             self.held = false;
         } else if std::mem::take(&mut self.held) && self.settings.synced {
@@ -459,6 +466,7 @@ impl Lfo {
             // sync_offset) / cycle_beats + phase.
             self.sync_offset = (self.cycles - self.settings.phase) * self.settings.cycle_beats - beat;
         }
+        self.run_started = true;
     }
 
     /// Jumps the current cycle to the `phase` setting: free cycles restart at zero and synced
@@ -526,9 +534,11 @@ impl Lfo {
     pub fn advance(&mut self, tempo: f64, beat: f64, playing: bool, frames: usize, sample_rate: f64) {
         if !playing {
             self.was_playing = false;
+            self.run_started = false;
             return;
         }
         if frames == 0 {
+            self.run_started = false;
             return;
         }
         self.begin_block(beat, playing);

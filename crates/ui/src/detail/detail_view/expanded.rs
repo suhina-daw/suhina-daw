@@ -127,7 +127,14 @@ fn popup_open(ctx: &egui::Context) -> bool {
 /// The close button and Escape close it.
 /// Returns whether the panel was pressed in this frame: a press on it picks the device as a press
 /// on its panel in the chain does, so the edit keys and the mute key act on it.
-pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox, actions: &mut Vec<Action>) -> bool {
+pub fn show_expanded(
+    ui: &mut Ui,
+    area: Rect,
+    track: TrackId,
+    device: &DeviceBox,
+    actions: &mut Vec<Action>,
+    escape_blocked: bool,
+) -> bool {
     crate::detail::macro_map::publish(ui.ctx(), track, &device.at, &device.macros);
     let Some((graph, canvas)) = device.graph.as_ref().and_then(|g| Some((g, g.expanded.as_ref()?))) else {
         return false;
@@ -256,7 +263,8 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 // what is typed into one of its values, before it closes the strip. A focused
                 // button or canvas control does not keep Escape from closing the panel; a modal
                 // dialog over the panel keeps it instead.
-                let escape = crate::detail::detail_view::configured(ui.ctx()).is_none()
+                let escape = !escape_blocked
+                    && crate::detail::detail_view::configured(ui.ctx()).is_none()
                     && !widgets::text_edit_owns_keyboard(ui.ctx())
                     && !popup_open(ui.ctx())
                     && !widgets::value_active(ui.ctx())

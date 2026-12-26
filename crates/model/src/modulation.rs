@@ -10,6 +10,9 @@ use crate::{Channel, Device, DeviceId, DeviceKind, Project};
 /// Most modulation mappings one project keeps.
 pub const MAX_MODULATIONS: usize = 1024;
 
+/// Most modulation mappings one channel plays (and therefore may hold).
+pub const MAX_CHANNEL_MODULATIONS: usize = 64;
+
 /// The most mappings one LFO device can hold (the eight mapping slots).
 pub const MAX_LFO_MAPPINGS: usize = 8;
 
@@ -154,6 +157,7 @@ pub(crate) fn validate_modulations(project: &Project) -> Vec<crate::ValidationEr
     }
     let mut slots = std::collections::HashSet::new();
     let mut targets = std::collections::HashSet::new();
+    let mut channels: std::collections::HashMap<crate::ChannelId, usize> = std::collections::HashMap::new();
     for (index, mapping) in project.modulations.iter().take(MAX_MODULATIONS).enumerate() {
         let source = top_level_device(project, mapping.source);
         let target = top_level_device(project, mapping.target);
@@ -167,6 +171,13 @@ pub(crate) fn validate_modulations(project: &Project) -> Vec<crate::ValidationEr
         if !valid_devices || !mapping.valid_slot() || !mapping.valid_range() || !mapping.valid_param() {
             errors.push(crate::ValidationError::BadModulation { index });
             continue;
+        }
+        if let Some((channel, _)) = source {
+            let count = channels.entry(channel.id).or_default();
+            *count += 1;
+            if *count == MAX_CHANNEL_MODULATIONS + 1 {
+                errors.push(crate::ValidationError::TooManyChannelModulations { channel: channel.id, count: *count });
+            }
         }
         if !slots.insert((mapping.source, mapping.slot)) {
             errors.push(crate::ValidationError::BadModulation { index });
@@ -224,6 +235,37 @@ mod tests {
             max: 1.0,
             bipolar: true,
         }
+    }
+
+    #[test]
+    fn one_channel_holds_at_most_64_modulation_mappings() {
+        let mut channel = channel();
+        channel.devices[1].id = DeviceId(10);
+        for id in 2..=9 {
+            let mut lfo = Device::new("LFO", DeviceKind::Builtin("lfo".into()));
+            lfo.id = DeviceId(id);
+            channel.devices.push(lfo);
+        }
+        let mut project = Project { channels: vec![channel], ..Project::default() };
+        let mapping = |slot_source: u32, slot: u8, param: String| ModulationMapping {
+            source: DeviceId(slot_source),
+            target: DeviceId(10),
+            slot,
+            param,
+            min: 0.0,
+            max: 1.0,
+            bipolar: true,
+        };
+        for index in 0..MAX_CHANNEL_MODULATIONS {
+            project.modulations.push(mapping(1 + (index / 8) as u32, (index % 8 + 1) as u8, format!("p{index}")));
+        }
+        assert_eq!(super::validate_modulations(&project), Vec::new(), "64 mappings on one channel validate");
+        project.modulations.push(mapping(9, 1, "p64".into()));
+        let errors = super::validate_modulations(&project);
+        assert!(
+            errors.contains(&crate::ValidationError::TooManyChannelModulations { channel: ChannelId(1), count: 65 }),
+            "{errors:?}"
+        );
     }
 
     #[test]
