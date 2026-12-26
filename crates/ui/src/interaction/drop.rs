@@ -53,6 +53,14 @@ pub fn start_device_carry(ctx: &egui::Context, track: suhina_engine::model::Trac
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(DEVICE_CARRY), (track, index)));
 }
 
+/// The index a carry started with [`start_chain_carry`] has in place of one device's.
+pub const WHOLE_CHAIN: usize = usize::MAX;
+
+/// Says that a drag of every device of `track` started this frame, by the heading of its list.
+pub fn start_chain_carry(ctx: &egui::Context, track: suhina_engine::model::TrackId) {
+    start_device_carry(ctx, track, WHOLE_CHAIN);
+}
+
 /// Where the shown chain's top-level devices are this frame: the track, the chain's area and
 /// each device's index and panel, left to right. A device carried and let go over it moves to
 /// the place under the pointer (`device.move`).

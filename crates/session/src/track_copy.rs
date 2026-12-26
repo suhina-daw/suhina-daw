@@ -41,6 +41,8 @@ pub(crate) struct TrackClipboard {
     /// The buses the copied tracks play or send into, and the groups a copied bus does, that were
     /// not copied: a paste keeps those routes while the channel is there (`docs/spec/buses.md`).
     left_behind: Vec<ChannelId>,
+    /// The copied tracks' devices that were folded to a strip, so the copies are too.
+    folded: Vec<suhina_model::DeviceId>,
 }
 
 impl TrackClipboard {
@@ -107,7 +109,7 @@ pub(crate) fn copy(p: &Project, tracks: &[TrackId]) -> Result<TrackClipboard, Co
     }
     let contents = p.contents.iter().filter(|c| used.contains(&c.id)).cloned().collect();
     let left_behind = left_behind(p, &copied);
-    Ok(TrackClipboard { tracks: copied, contents, left_behind })
+    Ok(TrackClipboard { tracks: copied, contents, left_behind, folded: p.collapsed_devices.clone() })
 }
 
 /// The channels [`TrackClipboard::left_behind`] names for `copied`, the tracks copied from `p`.
@@ -337,6 +339,18 @@ fn paste_at(
         }
     }
     p.assign_ids().map_err(|e| e.to_string())?;
+    let folded: Vec<suhina_model::DeviceId> = clipboard
+        .tracks
+        .iter()
+        .filter_map(|t| t.channel.as_ref())
+        .filter_map(|c| Some((c, p.channel(*channels.get(&c.id)?)?)))
+        .flat_map(|(old, new)| {
+            suhina_model::walk_devices(&old.devices).into_iter().zip(suhina_model::walk_devices(&new.devices))
+        })
+        .filter(|((_, old), _)| clipboard.folded.contains(&old.id))
+        .map(|(_, (_, new))| new.id)
+        .collect();
+    crate::devices::fold(p, folded);
     for (track, before) in &renamed {
         let now: Vec<suhina_model::DeviceId> =
             p.channel_of_track(*track).map(|c| c.devices.iter().map(|d| d.id).collect()).unwrap_or_default();

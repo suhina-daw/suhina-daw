@@ -955,6 +955,15 @@ fn inserts_heading(
         more => format!("Inserts menu of {name}, {more} more than fit"),
     });
     let add = Some(format!("Add a device to {name} from its strip"));
+    // Dragged by the heading, every device goes to the track it is let go on; Ctrl copies them.
+    // Under the heading's buttons, which keep their clicks.
+    if !devices.is_empty() {
+        let grip = ui.interact(rect.intersect(painter.clip_rect()), id.with("inserts-drag"), Sense::drag());
+        grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, format!("Inserts of {name}")));
+        if grip.drag_started_by(egui::PointerButton::Primary) {
+            crate::interaction::drop::start_chain_carry(ui.ctx(), track);
+        }
+    }
     let asked = heading(ui, painter, rect, "Inserts", id.with("inserts-heading"), power, (menu, more, add));
     if any && !asked.switched {
         // Devices are on again, by the switch or one by one: nothing is left to bring back.

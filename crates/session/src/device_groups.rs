@@ -619,8 +619,13 @@ pub(crate) fn duplicate(session: &mut Session, params: &Value) -> Result<Value, 
     // A running plug-in's state as it is now, as device.copy takes it.
     let (heard, _) = session.heard();
     let heard_devices = heard.channel_of_track(track).map(|c| c.devices.clone());
-    edit_chain(session, params, |devices| {
-        let path = device_path(devices, params, "device")?;
+    let channel = device_channel_read(session, params)?;
+    let (channel, path) = (channel.id, device_path(&channel.devices, params, "device")?);
+    let original = device_at(&device_channel_read(session, params)?.devices, &path).ok_or("the device is missing")?;
+    let folds = crate::devices::folds_of(&session.project, original);
+    let mut at = path.clone();
+    *at.last_mut().ok_or("the device path is empty")? += 1;
+    let made = edit_chain(session, params, |devices| {
         let copy = heard_devices
             .as_deref()
             .and_then(|heard| device_at(heard, &path))
@@ -630,10 +635,10 @@ pub(crate) fn duplicate(session: &mut Session, params: &Value) -> Result<Value, 
         let (&index, parent) = path.split_last().ok_or("the device path is empty")?;
         let list = container_mut(devices, parent).ok_or("the device is missing")?;
         list.insert(index + 1, copy);
-        let mut at = parent.to_vec();
-        at.push(index + 1);
         Ok(json!({ "device": path_value(&at) }))
-    })
+    })?;
+    crate::devices::fold_copies(&mut session.project, channel, &[at], &[folds])?;
+    Ok(made)
 }
 
 /// Runs `edit` on the group `params.device` names and its branch list.
@@ -691,9 +696,24 @@ pub(crate) fn branch_remove(session: &mut Session, params: &Value) -> Result<Val
     })
 }
 
+/// Folds the devices of the branch (or pad) `to` of the group `params.device` names as those of
+/// `from`, which it is a copy of, are folded.
+fn fold_branch_copy(session: &mut Session, params: &Value, from: usize, to: usize) -> Result<(), CommandError> {
+    session.project.assign_ids()?;
+    let devices = &device_channel_read(session, params)?.devices;
+    let path = group_path(devices, params)?;
+    let group = device_at(devices, &path).and_then(Device::as_group).ok_or("the device is not a device group")?;
+    let inside = |branch: usize| group.branches.get(branch).map_or(&[][..], |b| &b.devices);
+    let copies = suhina_model::walk_devices(inside(from)).into_iter().zip(suhina_model::walk_devices(inside(to)));
+    let folded = &session.project.collapsed_devices;
+    let ids = copies.filter(|((_, d), _)| folded.contains(&d.id)).map(|(_, (_, copy))| copy.id).collect();
+    crate::devices::fold(&mut session.project, ids);
+    Ok(())
+}
+
 /// `branch.duplicate {track, device, branch}`: a copy of a branch next to it.
 pub(crate) fn branch_duplicate(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    edit_group(session, params, |group| {
+    let (from, made) = edit_group(session, params, |group| {
         if group.drum_kit {
             return Err("a drum kit has 128 pads; branch.duplicate does not change them".into());
         }
@@ -703,8 +723,10 @@ pub(crate) fn branch_duplicate(session: &mut Session, params: &Value) -> Result<
         }
         let copy = group.branches.get(index).cloned().ok_or("the branch is missing")?;
         group.branches.insert(index + 1, copy);
-        Ok(json!({ "branch": index + 1 }))
-    })
+        Ok((index, json!({ "branch": index + 1 })))
+    })?;
+    fold_branch_copy(session, params, from, from + 1)?;
+    Ok(made)
 }
 
 /// `branch.rename {track, device, branch, name}`.
@@ -973,7 +995,7 @@ pub(crate) fn pad_move(session: &mut Session, params: &Value) -> Result<Value, C
 /// never overwritten.
 pub(crate) fn pad_copy(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let destination_key = Args::new(params).opt_bool("destinationKey")?.unwrap_or(false);
-    edit_group(session, params, |group| {
+    let (from, to, made) = edit_group(session, params, |group| {
         let index = pad_index(group, params)?;
         let to = pad_destination(group, params)?;
         if to == index {
@@ -996,8 +1018,10 @@ pub(crate) fn pad_copy(session: &mut Session, params: &Value) -> Result<Value, C
             device.forget_ids();
         }
         group.branches[to] = source;
-        Ok(json!({ "pad": index, "to": to }))
-    })
+        Ok((index, to, json!({ "pad": index, "to": to })))
+    })?;
+    fold_branch_copy(session, params, from, to)?;
+    Ok(made)
 }
 
 /// `pad.layer {track, device, pad, to}`: moves the source pad's device chain into a nested

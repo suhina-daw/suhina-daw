@@ -1214,3 +1214,79 @@ fn a_dragged_pan_stops_in_the_middle_and_comes_loose() {
         assert!(fine.iter().any(|pan| *pan != 0.0 && pan.abs() < 0.035), "Shift passes it by: {fine:?}");
     }
 }
+
+/// The Inserts heading dragged to another track's strip takes the whole chain: with Ctrl copied,
+/// folded devices as folded, otherwise moved; let go on its own strip or stopped with Escape, nothing.
+#[test]
+fn the_inserts_heading_drags_every_device_to_another_track() {
+    for launcher in [true, false] {
+        let mut app = demo_app();
+        let mut settings = app.settings().clone();
+        settings.view.mixer_height = 440;
+        settings.view.arrangement_mixer_height = 440;
+        app.set_settings(&egui::Context::default(), settings);
+        if let Ok(session) = app.projects_mut().session_mut(None) {
+            for _ in 0..2 {
+                session.execute("device.add", &json!({ "track": "Bass", "id": "utility" })).unwrap();
+            }
+            let last = session.project().channels.iter().find(|c| c.name == "Bass").unwrap().devices.len() - 1;
+            let fold = json!({ "track": "Bass", "device": last, "collapsed": true });
+            session.execute("device.setCollapsed", &fold).unwrap();
+        }
+        let mut harness = window(app);
+        if !launcher {
+            harness.get_by_label("Arrangement view").click();
+            harness.run_steps(4);
+            harness.key_press_modifiers(Modifiers::SHIFT, Key::M);
+            harness.run_steps(6);
+        }
+        // Each device's name on `track`, a folded one's in brackets.
+        let chain = |h: &Harness<'static, App>, track: &str| -> Vec<String> {
+            let p = h.state().session().unwrap().project();
+            let id = p.tracks.iter().find(|t| t.name == track).unwrap().id;
+            let shown = |d: &suhina_engine::model::Device| match p.collapsed_devices.contains(&d.id) {
+                true => format!("[{}]", d.name),
+                false => d.name.clone(),
+            };
+            p.channel_of_track(id).unwrap().devices.iter().map(shown).collect()
+        };
+        let drag = |h: &mut Harness<'static, App>, to: &str, modifiers: Modifiers, escape: bool| {
+            let from = h.get_by_label("Inserts of Bass").rect().center();
+            let to = h.get_by_label(&format!("{to} channel strip")).rect().center();
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.hover_at(from);
+            h.run_steps(2);
+            h.drag_at(from);
+            h.run_steps(2);
+            for step in 1..=4 {
+                h.hover_at(from + (to - from) * (step as f32 / 4.0));
+                h.run_steps(1);
+            }
+            if escape {
+                h.key_press(Key::Escape);
+                h.run_steps(2);
+            }
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.drop_at(to);
+            h.run_steps(4);
+            h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+            h.run_steps(2);
+        };
+        let (bass, vox) = (chain(&harness, "Bass"), chain(&harness, "Vox"));
+        assert!(bass.len() >= 2 && bass.last().unwrap().starts_with('['), "{bass:?}");
+        drag(&mut harness, "Bass", Modifiers::NONE, false);
+        drag(&mut harness, "Vox", Modifiers::COMMAND, true);
+        assert_eq!((chain(&harness, "Bass"), chain(&harness, "Vox")), (bass.clone(), vox.clone()), "nothing yet");
+        drag(&mut harness, "Vox", Modifiers::COMMAND, false);
+        assert_eq!(chain(&harness, "Bass"), bass, "copied, launcher {launcher}");
+        let copied = chain(&harness, "Vox");
+        assert!(bass.iter().all(|d| copied.contains(d)), "{bass:?} in {copied:?}");
+        harness.state_mut().projects_mut().execute("edit.undo", &json!({})).unwrap();
+        harness.state_mut().note_outside_change();
+        harness.run_steps(4);
+        assert_eq!(chain(&harness, "Vox"), vox, "one undo step");
+        drag(&mut harness, "Vox", Modifiers::NONE, false);
+        assert!(chain(&harness, "Bass").is_empty(), "moved, launcher {launcher}");
+        assert_eq!(chain(&harness, "Vox"), copied);
+    }
+}

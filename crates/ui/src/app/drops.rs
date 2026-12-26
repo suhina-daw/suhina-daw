@@ -603,7 +603,8 @@ impl App {
 
     /// While a device is carried from a chain or a strip's list: the label beside the pointer,
     /// Escape to stop, and on another track's column, header or lane when the button is let go
-    /// the device moves there, or with Ctrl held is copied (#688).
+    /// the device moves there, or with Ctrl held is copied (#688). Every device of the track, when
+    /// its list's heading was taken hold of.
     pub(super) fn device_drag(&mut self, ui: &Ui) {
         let Some((from, index)) = self.device_carry else { return };
         let (released, escape, copy, pointer) = ui.input(|i| {
@@ -634,14 +635,23 @@ impl App {
             }
             session.map_or_else(String::new, |s| s.project().shown_track_name(track))
         };
-        // Several picked, and one of them taken hold of: they all go.
-        let picks: Vec<detail_view::DeviceAt> = self.device_picks().into_iter().map(|(_, at)| at).collect();
-        let many = picks.len() > 1
-            && self.selected_device.as_ref().is_some_and(|(track, _)| *track == from)
-            && picks.contains(&detail_view::DeviceAt::at(index));
+        // Several picked, and one of them taken hold of: they all go. By the list's heading, all it
+        // lists: not a clip host, which belongs to the track's clips.
+        let whole = index == drop::WHOLE_CHAIN;
+        let picks: Vec<detail_view::DeviceAt> = if whole {
+            let devices = session.and_then(|s| s.project().channel_of_track(from)).map_or(&[][..], |c| &c.devices);
+            let listed = devices.iter().enumerate().filter(|(_, d)| !d.clip_host);
+            listed.map(|(at, _)| detail_view::DeviceAt::at(at)).collect()
+        } else {
+            self.device_picks().into_iter().map(|(_, at)| at).collect()
+        };
+        let many = whole
+            || picks.len() > 1
+                && self.selected_device.as_ref().is_some_and(|(track, _)| *track == from)
+                && picks.contains(&detail_view::DeviceAt::at(index));
         let listed: Vec<serde_json::Value> = picks.iter().map(detail_view::DeviceAt::value).collect();
         let device = if many {
-            format!("{} devices", picks.len())
+            format!("{} device{}", picks.len(), if picks.len() == 1 { "" } else { "s" })
         } else {
             session
                 .and_then(|s| {
@@ -653,9 +663,12 @@ impl App {
         // Over its own chain: the place under the pointer along it.
         let along = pointer
             .and_then(|p| drop::device_slots_under(ui.ctx(), from, p).and_then(|list| list.at_from(p, index)))
-            .filter(|to| *to != index && *to != index + 1);
+            .filter(|to| !whole && *to != index && *to != index + 1);
         if !released {
-            ui.ctx().data_mut(|d| d.insert_temp(Id::unique(drop::DEVICE_CARRYING), (from, index)));
+            // The whole chain has no other place along itself, so its list shows none.
+            if !whole {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::unique(drop::DEVICE_CARRYING), (from, index)));
+            }
             if let Some(pointer) = pointer {
                 let text = match to {
                     Some(to) if copy => format!("Copy {device} to {}", name(to)),
