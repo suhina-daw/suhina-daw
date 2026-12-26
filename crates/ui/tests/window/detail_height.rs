@@ -11,7 +11,7 @@
 //! to it, on its own initiative: when one fails, the device's panel is what has to change (make
 //! it wider, scroll it, or lay its parts out side by side). An exception needs a maintainer's
 //! decision and approval first, given for that exception, and the pull request that makes it
-//! links to that approval.
+//! links to that approval. `.github/CODEOWNERS` asks for the owner's review of this file.
 
 use super::*;
 
