@@ -3405,6 +3405,23 @@ fn the_eqs_canvas_grows_with_its_room() {
     assert_eq!(fitted_size(&strip, 600.0), Vec2::from(strip.size));
 }
 
+/// How low a strip's header drags it depends on what its canvas holds, not on its device (#1772).
+#[test]
+fn a_strip_with_a_display_has_a_readable_least_height() {
+    use crate::detail::detail_view::{STRIP_LEAST, STRIP_LOWEST, strip_least};
+    let strip = |device: &str| {
+        suhina_device_registry::layout(device)
+            .and_then(|l| l.as_ref().ok()?.expanded.clone())
+            .expect("an expanded strip")
+    };
+    assert_eq!(strip_least(&strip("eq")), STRIP_LEAST);
+    let mut multiband = strip("multiband");
+    let least = strip_least(&multiband);
+    assert!(least >= multiband.size[1] && least < STRIP_LEAST, "{least}");
+    multiband.controls.retain(|c| !matches!(c.widget, Some(Widget::Handle { .. })));
+    assert_eq!(strip_least(&multiband), STRIP_LOWEST, "nothing on it is dragged");
+}
+
 #[test]
 fn cycling_scope_pointer_mapping_sets_tilt_and_hold() {
     let tilt = GraphParameter::new(&suhina_device_sdk::Parameter::new("tilt", "Tilt", (0., 1.), 0.5), 0.5);
