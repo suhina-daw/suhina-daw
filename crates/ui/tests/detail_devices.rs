@@ -1185,11 +1185,10 @@ fn the_device_tokens_reach_the_panels_from_the_root_and_from_one_device() {
     assert_eq!(count(&expanded, display), count(&compact, display), "and none of the default");
 }
 
-/// A strip without a display (Multiband's) is not held at the EQ's readable height: it opens as
-/// tall as its canvas fits and its header drags it lower, so its stretched canvas is not
-/// distorted (#1745).
+/// Multiband's strip dragged down stops while its crossover display is as tall as it was drawn,
+/// so it can still be read and dragged on (#1772).
 #[test]
-fn a_strip_without_a_display_drags_lower_than_the_eqs_least() {
+fn multibands_strip_keeps_its_display_readable() {
     let mut project = project();
     let params = suhina_device_registry::info("multiband")
         .map(|info| info.params.iter().map(|p| DeviceParam::new(&*p.id, p.default)).collect())
@@ -1221,7 +1220,10 @@ fn a_strip_without_a_display_drags_lower_than_the_eqs_least() {
     harness.drop_at(header + vec2(0.0, 240.0));
     harness.run();
     let after = harness.get_by_label("Close expanded panel").rect();
-    assert!(after.top() - opened.top() > 100.0, "dragged down from {opened:?} to {after:?}");
+    assert!(after.top() > opened.top(), "the header still drags: {opened:?} to {after:?}");
+    let display =
+        harness.get_all_by_label("Low crossover").map(|handle| handle.rect().height()).fold(0.0_f32, f32::max);
+    assert!(display >= 159.0, "the display stays readable: {display} points tall");
 }
 
 /// The LFO panel's graph moves while the real engine renders and the window shows it.
