@@ -121,6 +121,21 @@ fn formant_keeping_keeps_the_spectral_envelope_where_it_was() {
 }
 
 #[test]
+fn formant_spacing_follows_the_vowels_fundamental() {
+    for f0 in [110.0f32, 147.0, 196.0, 220.0, 294.0, 330.0, 440.0] {
+        let input = vowel(f0, 96_000);
+        let mut output = vec![0.0; 96_000];
+        let mut stretch = Stretch::with_blocks(1, (SR * 0.2) as usize, (SR * 0.02) as usize);
+        stretch.set_transpose_semitones(7.0, 0.0);
+        stretch.set_formant_factor(1.0, true);
+        assert!(stretch.exact(&input, &mut output));
+        let spacing = f0 * stretch.stft.fft_size() as f32 / SR;
+        let estimated = stretch.freq_estimate + 0.5;
+        assert!((estimated - spacing).abs() <= 3.0, "f0 {f0}: estimated spacing {estimated}, true {spacing}");
+    }
+}
+
+#[test]
 fn a_formant_factor_moves_its_envelope_without_transposing() {
     let input = vowel(110.0, 96_000);
     let reference = spectral_centroid(&input);
@@ -132,6 +147,76 @@ fn a_formant_factor_moves_its_envelope_without_transposing() {
     assert!(moved > reference * 1.1, "formants should move up: {moved} from {reference}");
     let hz = fundamental(&output);
     assert!((hz - 110.0).abs() < 3.0, "the pitch stays: {hz} Hz");
+}
+
+fn vowel_envelope(f: f32) -> f32 {
+    0.03 + (-0.5 * ((f - 600.0) / 140.0).powi(2)).exp() + 0.65 * (-0.5 * ((f - 1_500.0) / 220.0).powi(2)).exp()
+}
+
+/// RMS dB error of harmonic levels from the intended envelope, in 250–2500 Hz, after fitting
+/// one overall gain. Each harmonic is the strongest bin within ±0.3 of a harmonic spacing.
+fn harmonic_level_error(output: &[f32], f0_out: f32) -> f32 {
+    use rustfft::FftPlanner;
+    const N: usize = 131_072;
+    let n = 48_000.min(output.len());
+    let start = (output.len() - n) / 2;
+    let mut buffer = vec![Complex::new(0.0, 0.0); N];
+    for (i, slot) in buffer.iter_mut().enumerate().take(n) {
+        let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (n - 1) as f32).cos();
+        *slot = Complex::new(output[start + i] * w, 0.0);
+    }
+    FftPlanner::<f32>::new().plan_fft_forward(N).process(&mut buffer);
+    let bin_hz = SR / N as f32;
+    let mut errors = Vec::new();
+    let mut k = 1;
+    loop {
+        let f = k as f32 * f0_out;
+        if f > 2_500.0 {
+            break;
+        }
+        if f >= 250.0 {
+            let half = 0.3 * f0_out;
+            let from = ((f - half).max(0.0) / bin_hz).floor() as usize;
+            let to = (((f + half).min(SR / 2.0) / bin_hz).ceil() as usize + 1).min(buffer.len() / 2);
+            let amp = buffer[from..to].iter().map(|c| c.norm()).fold(0.0f32, f32::max).max(1e-12);
+            errors.push(20.0 * amp.log10() - 20.0 * vowel_envelope(f).log10());
+        }
+        k += 1;
+    }
+    if errors.is_empty() {
+        return f32::NAN;
+    }
+    let mean = errors.iter().sum::<f32>() / errors.len() as f32;
+    (errors.iter().map(|e| (e - mean).powi(2)).sum::<f32>() / errors.len() as f32).sqrt()
+}
+
+/// Keeping formants should not just move the spectral centroid: every harmonic's level should
+/// follow the vowel's envelope at its transposed frequency. Before the autocorrelation f0
+/// estimate and the envelope through the harmonic peaks this was several dB off per harmonic
+/// (upstream Signalsmith Stretch issue 34).
+#[test]
+fn formants_keep_each_harmonic_close_to_the_envelope() {
+    let mut mean_error = 0.0f32;
+    let mut count = 0usize;
+    for semitones in [7.0f32, -7.0] {
+        for f0 in [80.0f32, 110.0, 147.0, 196.0, 220.0, 294.0, 330.0, 440.0] {
+            let input = vowel(f0, 96_000);
+            let mut output = vec![0.0; 96_000];
+            let mut stretch = Stretch::with_blocks(1, (SR * 0.2) as usize, (SR * 0.02) as usize);
+            stretch.set_transpose_semitones(semitones, 0.0);
+            stretch.set_formant_factor(1.0, true);
+            assert!(stretch.exact(&input, &mut output));
+            let error = harmonic_level_error(&output, f0 * 2f32.powf(semitones / 12.0));
+            assert!(error < 5.5, "{semitones} st at {f0} Hz: harmonic levels {error:.2} dB off");
+            mean_error += error;
+            count += 1;
+            if f0 == 110.0 && semitones > 0.0 {
+                assert!(harmonic_level_error(&input, f0) < 0.2, "the synthetic vowel follows its own envelope");
+            }
+        }
+    }
+    let mean = mean_error / count as f32;
+    assert!(mean < 2.5, "mean harmonic level error {mean:.2} dB");
 }
 
 #[test]
