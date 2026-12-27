@@ -95,6 +95,10 @@ struct DeviceReadouts {
 /// Recent effective values kept per modulated parameter so a deferred plug-in echo can be
 /// recognized after the LFO has moved on.
 const MODULATION_HISTORY: usize = 8;
+/// How long a previously sent value stays matchable in that history, in seconds, independent of
+/// whether the LFO is still changing it, so an idle or held mapping cannot suppress a manual edit
+/// indefinitely.
+const MODULATION_HISTORY_SECONDS: f64 = 0.25;
 /// Current effective value plus the recent history returned by one coherent read.
 pub const MODULATION_RECENT: usize = MODULATION_HISTORY + 1;
 
@@ -112,6 +116,7 @@ struct ModulationEntry {
     sent: AtomicU64,
     history_keys: [AtomicU64; MODULATION_HISTORY],
     history_values: [AtomicU64; MODULATION_HISTORY],
+    history_stamps: [AtomicU64; MODULATION_HISTORY],
     history_next: AtomicU32,
 }
 
@@ -125,20 +130,22 @@ impl Default for ModulationEntry {
             sent: AtomicU64::new(f64::NAN.to_bits()),
             history_keys: std::array::from_fn(|_| AtomicU64::new(0)),
             history_values: std::array::from_fn(|_| AtomicU64::new(f64::NAN.to_bits())),
+            history_stamps: std::array::from_fn(|_| AtomicU64::new(0)),
             history_next: AtomicU32::new(0),
         }
     }
 }
 
 impl ModulationEntry {
-    fn publish(&self, key: u64, value: f32, delta: f32, clamped: u8, sent: f64) {
+    fn publish(&self, key: u64, value: f32, delta: f32, clamped: u8, sent: f64, at: u64) {
         let previous_key = self.key.load(Ordering::Relaxed);
         let previous_sent = f64::from_bits(self.sent.load(Ordering::Relaxed));
         if previous_key != 0 && previous_sent.is_finite() && (previous_key != key || previous_sent != sent) {
-            let at = self.history_next.load(Ordering::Relaxed) as usize % MODULATION_HISTORY;
-            self.history_keys[at].store(previous_key, Ordering::Relaxed);
-            self.history_values[at].store(previous_sent.to_bits(), Ordering::Relaxed);
-            self.history_next.store(u32::try_from((at + 1) % MODULATION_HISTORY).unwrap_or(0), Ordering::Relaxed);
+            let index = self.history_next.load(Ordering::Relaxed) as usize % MODULATION_HISTORY;
+            self.history_keys[index].store(previous_key, Ordering::Relaxed);
+            self.history_values[index].store(previous_sent.to_bits(), Ordering::Relaxed);
+            self.history_stamps[index].store(at, Ordering::Relaxed);
+            self.history_next.store(u32::try_from((index + 1) % MODULATION_HISTORY).unwrap_or(0), Ordering::Relaxed);
         }
         self.value.store(value.to_bits(), Ordering::Relaxed);
         self.delta.store(delta.to_bits(), Ordering::Relaxed);
@@ -231,6 +238,10 @@ pub struct MeterMonitor {
     pub(crate) spectrum: std::sync::Arc<spectrum::Spectrum>,
     /// The scrolling LFO scope rings, written by the audio thread and read by the panels.
     pub(crate) scope: std::sync::Arc<scope::ScopeMonitor>,
+    /// Frames rendered so far, for expiring modulation echo history without waveform activity.
+    modulation_clock: AtomicU64,
+    /// How many rendered frames a modulation history entry stays valid.
+    modulation_history_frames: AtomicU64,
 }
 
 impl Default for MeterMonitor {
@@ -248,6 +259,8 @@ impl Default for MeterMonitor {
             extra_tracks,
             spectrum: std::sync::Arc::new(spectrum::Spectrum::new()),
             scope: std::sync::Arc::new(scope::ScopeMonitor::new()),
+            modulation_clock: AtomicU64::new(0),
+            modulation_history_frames: AtomicU64::new(0),
         }
     }
 }
@@ -321,7 +334,9 @@ impl MeterMonitor {
     pub fn modulation_recent_state(&self, track: TrackId, device: DeviceId, param: usize) -> ModulationRecent {
         let Some(key) = modulation_key(device, param) else { return ModulationRecent::Absent };
         let Some(table) = self.modulation_table(track) else { return ModulationRecent::Absent };
-        table.recent_state(key)
+        let now = self.modulation_clock.load(Ordering::Relaxed);
+        let max_age = self.modulation_history_frames.load(Ordering::Relaxed);
+        table.recent_state(key, now, max_age)
     }
 
     /// The live effective value and a few values published before it for parameter `param` of
@@ -473,7 +488,7 @@ impl ModulationEntries {
         ModulationFeedback::Busy
     }
 
-    fn recent_state(&self, key: u64) -> ModulationRecent {
+    fn recent_state(&self, key: u64, now: u64, max_age: u64) -> ModulationRecent {
         for _ in 0..64 {
             let before = self.sequence.load(Ordering::Acquire);
             if before & 1 != 0 {
@@ -494,7 +509,11 @@ impl ModulationEntries {
                 let next = entry.history_next.load(Ordering::Relaxed) as usize % MODULATION_HISTORY;
                 for age in 0..MODULATION_HISTORY {
                     let at = (next + MODULATION_HISTORY - 1 - age) % MODULATION_HISTORY;
-                    if entry.history_keys[at].load(Ordering::Relaxed) == key && count < MODULATION_RECENT {
+                    let stamp = entry.history_stamps[at].load(Ordering::Relaxed);
+                    if now.saturating_sub(stamp) <= max_age
+                        && entry.history_keys[at].load(Ordering::Relaxed) == key
+                        && count < MODULATION_RECENT
+                    {
                         let value = f64::from_bits(entry.history_values[at].load(Ordering::Relaxed));
                         if value.is_finite() {
                             values[count] = value;
@@ -523,15 +542,15 @@ impl ModulationEntries {
     }
 }
 
-/// Publishes a chain's LFO-modulated parameter values into `entries`, in mapping order. Never
-/// allocates.
-fn publish_modulations(entries: &ModulationEntries, chain: &Chain) {
+/// Publishes a chain's LFO-modulated parameter values into `entries`, in mapping order, at
+/// rendered-frame clock `at`. Never allocates.
+fn publish_modulations(entries: &ModulationEntries, chain: &Chain, at: u64) {
     let sequence = entries.begin_write();
     let mut index = 0;
     chain.modulation_values(&mut |device, param, value, delta, clamped, sent| {
         let Some(key) = modulation_key(device, param) else { return };
         let Some(entry) = entries.entries.get(index) else { return };
-        entry.publish(key, value, delta, clamped, sent);
+        entry.publish(key, value, delta, clamped, sent, at);
         index += 1;
     });
     entries.published.store(u32::try_from(index).unwrap_or(u32::MAX), Ordering::Relaxed);
@@ -685,9 +704,10 @@ impl Levels {
     /// for the next block. Call it once the chains have finished the block. Never allocates.
     pub(crate) fn finish(&mut self, chains: &[Chain], frames: usize, writer: &mut MeterWriter) {
         let frames = frames.min(MAX_BLOCK);
+        let modulation_clock = writer.advance_modulation_clock(frames);
         for ((chain, slot), modulation_slot) in chains.iter().zip(&self.chain_slots).zip(&self.chain_modulation_slots) {
             if chain.track == TrackId::MAIN {
-                publish_modulations(&writer.monitor.main_modulations, chain);
+                publish_modulations(&writer.monitor.main_modulations, chain, modulation_clock);
             } else if let Some(modulation_slot) = modulation_slot {
                 let table = if *modulation_slot < MAX_METERED_TRACKS {
                     writer.monitor.tracks.get(*modulation_slot).map(|row| &row.modulations)
@@ -695,7 +715,7 @@ impl Levels {
                     writer.monitor.extra_modulations.get(modulation_slot - MAX_METERED_TRACKS)
                 };
                 if let Some(table) = table {
-                    publish_modulations(table, chain);
+                    publish_modulations(table, chain, modulation_clock);
                 }
             }
             if let Some(row) = slot.and_then(|slot| writer.monitor.tracks.get(slot)) {
@@ -801,6 +821,8 @@ impl MeterWriter {
     pub(crate) fn new(sample_rate: u32) -> Self {
         let monitor = Arc::new(MeterMonitor::default());
         monitor.spectrum.set_rate(sample_rate);
+        let history_frames = (f64::from(sample_rate.max(1)) * MODULATION_HISTORY_SECONDS).round().max(1.0) as u64;
+        monitor.modulation_history_frames.store(history_frames, Ordering::Relaxed);
         Self {
             monitor,
             sample_rate: f64::from(sample_rate.max(1)),
@@ -845,6 +867,14 @@ impl MeterWriter {
             let id = modulation_tracks.get(MAX_METERED_TRACKS + slot).map_or(NO_TRACK, |t| t.0);
             self.monitor.extra_tracks[slot].store(id, Ordering::Relaxed);
         }
+    }
+
+    /// Advances the monitor's rendered-frame clock by one block and returns the new value.
+    /// Never allocates.
+    fn advance_modulation_clock(&mut self, frames: usize) -> u64 {
+        let clock = self.monitor.modulation_clock.load(Ordering::Relaxed).saturating_add(frames as u64);
+        self.monitor.modulation_clock.store(clock, Ordering::Relaxed);
+        clock
     }
 
     /// Measures `block` (interleaved stereo; empty for silence) of `frames` frames for `meter`

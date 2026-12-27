@@ -220,6 +220,35 @@ fn adopt_restores_a_removed_modulation_when_the_manual_queue_is_full() {
     );
 }
 
+/// A stopped automation-point drag preview on a mapped parameter replaces the committed lane
+/// base until the playhead moves or playback starts, so the plug-in follows the drag.
+#[test]
+fn a_stopped_preview_overrides_a_mapped_parameters_committed_lane() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let lane: &[(f64, f64)] = &[(0.0, 0.5), (100.0, 0.5)];
+    let mut params = SlotParams::new(&device(&[("7", 0.5)], &[("7", lane)]), 1.0, &[]);
+    params.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    params.plan(None, 50, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.5 }], "the lane at parked 50");
+    params.set(7, 0.9);
+    params.plan(None, 50, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.9 }], "the drag preview replaced the lane");
+    params.plan(None, 50, 64);
+    assert!(params.block().is_empty(), "the preview holds while the drag rests");
+    params.plan(None, 80, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.5 }], "moving the playhead returns to the lane");
+    params.set(7, 0.9);
+    params.plan(Some(80), 80, 64);
+    params.plan(None, 80, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.5 }], "playback clears the stopped preview");
+}
+
 /// A stopped span whose required start or boundary event does not fit in the block keeps the
 /// stopped state due, so the next block tries again instead of marking it sent.
 #[test]

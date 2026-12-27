@@ -740,15 +740,36 @@ fn hostile_lanes_stay_within_bounds() {
         assert!(params.block().iter().all(|e| e.frame < 1024 && e.value.is_finite()));
     }
 }
+/// An automation point is not delayed when every lane's events fit in the block's budget.
+#[test]
+fn automation_points_that_fit_the_block_budget_are_not_delayed() {
+    let points: &[(f64, f64)] = &[(0.0, 0.0), (8.0, 0.25), (16.0, 0.5), (512.0, 0.5)];
+    let mut plug = unit_device(&[], &[]);
+    plug.automation = (0..16)
+        .map(|id| AutomationLane {
+            param: id.to_string(),
+            points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+            enabled: true,
+        })
+        .collect();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 1.0, &[]);
+    params.plan(Some(0), 0, 512);
+    for lane in 0..16 {
+        let frames: Vec<usize> = params.block().iter().filter(|event| event.id == lane).map(|e| e.frame).collect();
+        assert_eq!(frames, [0, 8, 16], "lane {lane} kept its point at frame 16: {frames:?}");
+    }
+}
+
 /// A paced-out lane point keeps the previous emitted value, so the same value at the next
-/// eligible grid point is retried instead of being suppressed.
+/// eligible grid point is retried instead of being suppressed when demand exceeds the budget.
 #[test]
 fn a_rejected_lane_point_is_retried_at_the_next_eligible_frame() {
+    let busy: Vec<(f64, f64)> = (0..32).map(|n| (f64::from(n) * 32.0, f64::from(n % 2))).collect();
     let mut plug = unit_device(&[], &[]);
     plug.automation = (0..32)
         .map(|id| {
-            let points: &[(f64, f64)] =
-                if id == 0 { &[(0.0, 0.0), (64.0, 1.0), (65.0, 2.0), (1024.0, 2.0)] } else { &[(0.0, 0.0)] };
+            let points: Vec<(f64, f64)> =
+                if id == 0 { vec![(0.0, 0.0), (64.0, 1.0), (65.0, 2.0), (1024.0, 2.0)] } else { busy.clone() };
             AutomationLane {
                 param: id.to_string(),
                 points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),

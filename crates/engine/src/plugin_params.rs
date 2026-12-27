@@ -82,6 +82,12 @@ struct ModulatedParam {
     /// The last effective value actually sent to the plug-in (`NaN` before the first), for echo
     /// detection apart from the display-only stopped feedback.
     sent: f64,
+    /// A live base edit from the control thread (`device.setParam`), used by a stopped
+    /// automation-point drag preview instead of the committed lane until the playhead moves or
+    /// playback starts. `None` when no preview waits.
+    preview: Option<f64>,
+    /// The stopped playhead the preview was first used at.
+    preview_parked: Option<u64>,
 }
 
 /// Delta capacity per modulated parameter for one block (a change at every control step).
@@ -212,6 +218,8 @@ impl SlotParams {
             live,
             clamped,
             sent: f64::NAN,
+            preview: None,
+            preview_parked: None,
         });
     }
 
@@ -281,9 +289,13 @@ impl SlotParams {
         if all_sent {
             self.base_sent = self.base.len();
         }
-        if is_modulated(&self.modulated, id) {
+        if let Some(m) = self.modulated.iter_mut().find(|m| m.id == id) {
             // Modulated set values are combined with the LFO delta and sent by the modulation
             // plan; while stopped, the effective value still has to reach the plug-in once.
+            // Keep the value as the stopped preview base so dragging an automation point on a
+            // mapped parameter follows the pointer instead of the committed lane.
+            m.preview = Some(value);
+            m.preview_parked = None;
             self.parked = Parked::Due;
         } else if self.queued.len() < self.queued.capacity().min(MAX_QUEUED)
             || self.queued.iter().any(|(i, _)| *i == id)
@@ -348,10 +360,16 @@ impl SlotParams {
                 }
             }
         }
-        // Keep the sent-value history of parameters that stay modulated across the swap.
+        // Keep the sent-value history and applied modulation delta of parameters that stay
+        // modulated across the swap, so a stopped target keeps its last effective value.
         for new in &mut fresh.modulated {
             if let Some(old) = self.modulated.iter().find(|m| m.id == new.id && m.device_id == new.device_id) {
                 new.sent = old.sent;
+                new.start_delta = old.start_delta;
+                new.delta = old.delta;
+                new.feedback_delta = old.feedback_delta;
+                new.live = old.live;
+                new.clamped = old.clamped;
             }
         }
         std::mem::swap(&mut self.base, &mut fresh.base);
@@ -571,6 +589,10 @@ impl SlotParams {
             remaining = remaining.saturating_sub(used);
         }
         let share = extra_budget / participants.max(1);
+        // Pacing spreads a scarce budget across the block, but must not delay or drop points
+        // that fit: when every participant's intermediate events fit in the block, emit them all.
+        let total_demand = demand.iter().copied().fold(0usize, usize::saturating_add);
+        let pacing = total_demand > extra_budget;
         let mut extra_counts = [0usize; MAX_LANES + MAX_MODULATED];
         let next_extra_at = |count: usize, limit: usize| -> f64 {
             if limit == 0 { f64::INFINITY } else { count as f64 * total_frames as f64 / limit as f64 }
@@ -621,7 +643,7 @@ impl SlotParams {
                                 if extras >= extra_limit {
                                     return false;
                                 }
-                                if ((span.offset + frame) as f64) < next_extra_at(extras, pace_limit) {
+                                if pacing && ((span.offset + frame) as f64) < next_extra_at(extras, pace_limit) {
                                     return false;
                                 }
                             }
@@ -641,6 +663,8 @@ impl SlotParams {
                     // plug-in. A change arrives at the block's first frame, at automation
                     // points and ramp steps, and wherever the delta changes.
                     for (modulated_index, m) in modulated.iter_mut().enumerate() {
+                        m.preview = None;
+                        m.preview_parked = None;
                         let lane = lanes.iter().find(|lane| lane.id == m.id).map(|lane| &lane.envelope);
                         let base_constant = base_value(base, m.fallback, m.id);
                         let participant_index = lanes.len() + modulated_index;
@@ -704,7 +728,8 @@ impl SlotParams {
                                     let allowed = if start || boundary {
                                         true
                                     } else {
-                                        extras < extra_limit && global as f64 >= next_extra_at(extras, pace_limit)
+                                        extras < extra_limit
+                                            && (!pacing || global as f64 >= next_extra_at(extras, pace_limit))
                                     };
                                     if allowed && push(ParamEvent { frame: global, id: m.id, value: effective }, kind) {
                                         last_emitted = effective;
@@ -761,8 +786,17 @@ impl SlotParams {
                     }
                     for m in modulated.iter_mut() {
                         let lane = lanes.iter().find(|lane| lane.id == m.id).map(|lane| &lane.envelope);
+                        if m.preview_parked.is_some_and(|at| at != parked) {
+                            m.preview = None;
+                            m.preview_parked = None;
+                        }
+                        let preview = m.preview;
+                        if preview.is_some() && m.preview_parked.is_none() {
+                            m.preview_parked = Some(parked);
+                        }
                         let base_constant = base_value(base, m.fallback, m.id);
-                        let base_at_parked = lane.map_or(base_constant, |envelope| envelope.value_at(parked));
+                        let base_at_parked =
+                            preview.or_else(|| lane.map(|envelope| envelope.value_at(parked))).unwrap_or(base_constant);
                         let span_end = span.offset.saturating_add(span.frames);
                         let mut delta = m.start_delta;
                         let mut change_index = 0usize;

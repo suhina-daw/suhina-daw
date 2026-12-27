@@ -1095,7 +1095,7 @@ fn mapping_a_plugin_parameter_uses_the_stable_base_not_a_live_automated_value() 
         hidden: false,
     };
     let mut instance = Instance::new(PluginStatus::Running, None, 1);
-    instance.listing = true;
+    instance.list_tried = Some(Instant::now());
     instance.listed = Some((Arc::from([listed]), Instant::now()));
     instance.param_info =
         Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
@@ -1148,7 +1148,7 @@ fn mapping_a_plugin_parameter_after_a_preset_uses_the_fresh_listed_value() {
         hidden: false,
     };
     let mut instance = Instance::new(PluginStatus::Running, None, 1);
-    instance.listing = true;
+    instance.list_tried = Some(Instant::now());
     instance.listed = Some((Arc::from([listed]), Instant::now()));
     instance.param_info =
         Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
@@ -1159,6 +1159,61 @@ fn mapping_a_plugin_parameter_after_a_preset_uses_the_fresh_listed_value() {
         .expect("map plug-in parameter after a preset change");
     let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
     assert_eq!(stored, Some(0.75), "the preset's fresh value becomes the stored base");
+}
+
+/// While an editor preset change is still refreshing the plug-in's parameter listing, mapping
+/// waits for the refresh instead of storing the previous preset's value as the base.
+#[test]
+fn mapping_while_a_listing_refreshes_does_not_store_the_old_preset_value() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let param = |value: f64| ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listed = Some((Arc::from([param(0.25)]), Instant::now() - LIST_EVERY));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    instance.listing = true;
+    session.plugins.instances.insert(key, instance);
+
+    let error = session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect_err("the cached listing is being refreshed");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    assert!(
+        session.project().channels[0].devices[0].params.iter().all(|p| p.id != "7"),
+        "the previous preset's value was not stored"
+    );
+    assert!(session.project().modulations.is_empty(), "no mapping was made from the stale listing");
+
+    let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    instance.list_done(Some(vec![param(0.75)]), Instant::now(), &Default::default());
+    session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect("map after the refresh answered");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.75), "the refreshed preset value becomes the stored base");
 }
 
 /// A mapping edit is allowed on a frozen track even when recording the plug-in's missing base
@@ -1196,7 +1251,7 @@ fn mapping_a_plugin_parameter_on_a_frozen_track_records_its_base() {
         hidden: false,
     };
     let mut instance = Instance::new(PluginStatus::Running, None, 1);
-    instance.listing = true;
+    instance.list_tried = Some(Instant::now());
     instance.listed = Some((Arc::from([listed]), Instant::now()));
     instance.param_info =
         Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
@@ -1658,6 +1713,52 @@ fn an_offline_render_retries_a_missing_listing_when_a_mapping_or_lane_needs_it()
     assert!(
         !super::offline::listing_needed_for_render(&other, device, false, None),
         "a mapping to another device does not trigger this one"
+    );
+}
+
+/// A value-only listing change on an unmapped plug-in parameter does not rebuild the graph,
+/// while the same change on a mapping target still reaches the engine's parameter metadata.
+#[test]
+fn an_unmapped_plug_in_parameter_value_change_does_not_rebuild_the_graph() {
+    use suhina_model::{Channel, ChannelId, DeviceId, DeviceKind, ModulationMapping};
+
+    let mut project = Project::default();
+    let mut channel = Channel::new(ChannelId(1), "C");
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1 });
+    device.id = DeviceId(5);
+    channel.devices.push(device);
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let mut rack = Rack::default();
+    let info = |value: f64| -> Arc<[suhina_engine::PluginParamInfo]> {
+        Arc::from([suhina_engine::PluginParamInfo { id: 3, min: 0.0, max: 1.0, default: 0.5, value }])
+    };
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.param_info = Some(info(0.5));
+    rack.instances.insert(key, instance);
+    let (mut player, _renderer) = idle_player();
+    let devices = plugin_devices(&project);
+    let mut notices = Vec::new();
+    assert!(rack.sync_player_maps(&project, &devices, &mut player, &mut notices), "the first map is sent");
+    rack.instances.get_mut(&key).unwrap().param_info = Some(info(0.75));
+    assert!(
+        !rack.sync_player_maps(&project, &devices, &mut player, &mut notices),
+        "an unmapped parameter's listed value is not graph input"
+    );
+    let mut mapped = project.clone();
+    mapped.modulations.push(ModulationMapping {
+        source: DeviceId(1),
+        target: DeviceId(5),
+        slot: 1,
+        param: "3".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let devices = plugin_devices(&mapped);
+    assert!(
+        rack.sync_player_maps(&mapped, &devices, &mut player, &mut notices),
+        "a mapped parameter's listed value is graph input"
     );
 }
 

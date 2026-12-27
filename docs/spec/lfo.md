@@ -121,7 +121,11 @@ session refuses a plug-in whose parameters are unavailable, not running on a liv
 include a writable numeric parameter. A frozen track's resting plug-in answers from the listing
 remembered when it stopped; after a project reopen, when no listing is cached yet, the first
 mapping or listing request starts a background host probe and asks the caller to try again once
-the rack's next sync has taken the listing, without blocking the window or session thread. An
+the rack's next sync has taken the listing, without blocking the window or session thread. A
+running plug-in whose listing is due or being refreshed in the background after an editor change
+does the same, so what a plug-in loads in its own editor is never mapped from the previous
+preset's cached values; closing its editor, reporting an editor edit or noticing a changed state
+marks the listing stale. An
 offline render asks a plug-in once more for its listing when the first one is missing or empty
 and a mapping or automation lane needs its metadata, so exported and frozen files match
 playback. The host
@@ -198,8 +202,10 @@ first frame, at automation lane points and `RAMP_STEP` frames, at every LFO delt
 historical span boundary, combining the lane/set base with the delta and clamping it with
 `automation::modulated_value`; within the slot's 512-event block cap, lanes and modulated
 parameters share intermediate events fairly by their demand in the block (span starts and
-boundaries keep priority, and unused shares are redistributed), and a full change list keeps
-the previous delta so the dropped change is retried in the next block. Base and automated values stay in their separate fields in both paths;
+boundaries keep priority, and unused shares are redistributed). Pacing spreads a scarce budget
+across the block only when total demand exceeds it; when every lane point and modulation change
+fits, each keeps its frame. A full change list keeps the previous delta so the dropped change is
+retried in the next block. Base and automated values stay in their separate fields in both paths;
 only effective values reach devices or plug-ins. The plan allocates only at graph build (including
 each modulated plug-in parameter's delta buffer), with room reserved for a block's changes; the
 audio callback does no allocation, blocking locks or logging. During a latency-split transport
@@ -212,7 +218,9 @@ the plan sends it no per-block modulation: devices and plug-ins keep the LFO's l
 delay/attack shape that held output rather than the display-only feedback; the free-running display
 phase carries only the scope and feedback preview. Adopting a running chain after an edit
 keeps each surviving modulation source's LFO phase, free-running cycle count, delay/attack clock, hold
-state and retrigger edge, so free LFOs and fade-ins continue across graph swaps. Adopting a running
+state and retrigger edge, so free LFOs and fade-ins continue across graph swaps. An unchanged
+mapping keeps its last applied delta for both native and hosted targets, so adding an unrelated
+device while stopped does not step a mapped parameter. Adopting a running
 plug-in slot swaps its modulation target list, queues the stored base value for a parameter that is
 no longer modulated, and sends the effective value of a newly modulated or range-changed target
 while stopped, so removing a mapping restores the base. Any output reopen or sample-rate
@@ -246,8 +254,10 @@ feedback read that races a publish returns `ModulationFeedback::Busy` instead of
 the session defers classifying a plug-in editor report in that case rather than treating it as a
 manual edit, and a deferred report is matched against the current effective value and the recent
 values published before it so a moving LFO does not turn its echo into a manual edit. That
-echo history keeps only values actually sent to the target, in double precision, and excludes
-the display-only stopped feedback sweep. M4L import
+echo history keeps only values actually sent to the target, in double precision, excludes
+the display-only stopped feedback sweep, and expires its historical values after 250 ms of
+rendered audio even while the LFO is stopped or held, so an idle mapping cannot suppress a
+matching manual edit indefinitely. M4L import
 placeholders carry no runnable parameters yet (see Mappings).
 
 ### Thread and buffer ownership

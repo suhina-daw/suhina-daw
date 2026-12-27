@@ -330,6 +330,9 @@ const LIST_EVERY: Duration = Duration::from_secs(2);
 /// meanwhile, so it must not wait for as long as the start-up timeout does: a host that stops
 /// answering would keep restarts and health checks away for minutes.
 const LIST_TIMEOUT: Duration = Duration::from_secs(2);
+/// The message a caller gets while a plug-in is refreshing its parameters in the background.
+const LISTING_BACKGROUND: &str =
+    "the plug-in is listing its parameters in the background; try again when it has answered";
 /// How long a frozen track's host may take to start just to list its parameters for an explicit
 /// mapping edit when no cached listing exists after reopening the project.
 const LIST_START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1595,6 +1598,9 @@ impl Rack {
                         Done::Opened(Ok(size)) => {
                             instance.editor_open = true;
                             instance.editor_size = Some(size);
+                            // The editor may load a preset without parameter reports: list again
+                            // before a mapping trusts the cache.
+                            instance.list_tried = None;
                         }
                         Done::Opened(Err(why)) => {
                             // Some systems cannot show an editor inside this window's process
@@ -1611,6 +1617,9 @@ impl Rack {
                         }
                         Done::Closed(result) => {
                             instance.editor_gone();
+                            // The editor may have loaded a preset without reporting its parameters:
+                            // make the next mapping or panel listing refresh them first.
+                            instance.list_tried = None;
                             reopen = std::mem::take(&mut instance.reopen_editor);
                             if let Err(why) = result {
                                 notices.push(format!("{name}: its editor did not close ({why})"));
@@ -1630,6 +1639,11 @@ impl Rack {
                         Done::Listed(list) => instance.list_done(list, Instant::now(), &driven),
                         Done::Texts(id, values, texts) => instance.texts_done(id, &values, texts),
                         Done::Saved(Some(state)) => {
+                            if instance.last_state.as_ref().is_some_and(|previous| previous != &state) {
+                                // A state read noticed an editor change (perhaps a preset loaded
+                                // without parameter reports); refresh the listing before mapping.
+                                instance.list_tried = None;
+                            }
                             self.edits.read(key, &state);
                             instance.last_state = Some(state);
                         }
@@ -1872,6 +1886,55 @@ impl Rack {
             .collect()
     }
 
+    /// Whether `previous` and `current` differ in parameter metadata the engine's graph uses:
+    /// parameter ids and shapes, or the listed value of a parameter a modulation mapping targets.
+    /// Ordinary editor value changes on unmapped parameters need no new graph.
+    fn graph_param_maps_changed(
+        previous: &suhina_engine::PluginParams,
+        current: &suhina_engine::PluginParams,
+        project: &Project,
+        devices: &[suhina_engine::PluginDevice],
+    ) -> bool {
+        if previous.len() != current.len() {
+            return true;
+        }
+        let mut mapped: Vec<(u64, u32)> = Vec::new();
+        for mapping in &project.modulations {
+            let Some(id) = suhina_engine::param_id(&mapping.param) else { continue };
+            let Some(found) = devices.iter().find(|found| {
+                project
+                    .channels
+                    .iter()
+                    .find(|channel| channel.id == found.channel)
+                    .and_then(|channel| suhina_model::device_at(&channel.devices, &found.path))
+                    .is_some_and(|device| device.id == mapping.target)
+            }) else {
+                continue;
+            };
+            let pair = (found.key, id);
+            if !mapped.contains(&pair) {
+                mapped.push(pair);
+            }
+        }
+        for (key, list) in current {
+            let Some(old) = previous.get(key) else { return true };
+            if old.len() != list.len() {
+                return true;
+            }
+            for (old, fresh) in old.iter().zip(list.iter()) {
+                if old.id != fresh.id
+                    || old.min != fresh.min
+                    || old.max != fresh.max
+                    || old.default != fresh.default
+                    || (old.value != fresh.value && mapped.contains(&(*key, fresh.id)))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// The stable base/listed value of parameter `id` of plug-in device `key`, once listed,
     /// including a resting plug-in's last listing.
     pub(crate) fn param_base(&self, key: u64, id: u32) -> Option<f64> {
@@ -1961,7 +2024,7 @@ impl Rack {
             changed = true;
         }
         let params = self.param_info_map();
-        if params != *player.plugin_params() {
+        if Self::graph_param_maps_changed(player.plugin_params(), &params, project, devices) {
             player.set_plugin_params(params);
             changed = true;
         }
@@ -2650,6 +2713,9 @@ impl Rack {
             };
             if !taken.is_empty() {
                 instance.param_revision = instance.param_revision.wrapping_add(1);
+                // A parameter moved in the editor may be a preset whose values the last listing
+                // predates; the next mapping or panel listing refreshes it first.
+                instance.list_tried = None;
             }
             for (id, value) in taken {
                 edits.push((*key, id, value));
@@ -3061,16 +3127,23 @@ impl Rack {
         self.driven.insert(key, driven_param_set(project, key));
         self.receive_probed_listings();
         if self.instances.contains_key(&key) {
+            let now = Instant::now();
+            let (listing, due) =
+                self.instances.get(&key).map_or((false, false), |instance| (instance.listing, instance.list_due(now)));
+            // While a background refresh runs its cached values may be the previous preset's:
+            // never answer a mapping from them, ask the caller to retry once it has answered.
+            if listing {
+                return Err(LISTING_BACKGROUND.into());
+            }
+            if due {
+                self.list_params(key);
+                return Err(LISTING_BACKGROUND.into());
+            }
             if let Some(list) = self.cached_params(key) {
-                if self.instances.get(&key).is_some_and(|instance| instance.list_due(Instant::now())) {
-                    self.list_params(key);
-                }
                 return Ok(list);
             }
             self.start_listing(key)?;
-            return Err(
-                "the plug-in is listing its parameters in the background; try again when it has answered".into()
-            );
+            return Err(LISTING_BACKGROUND.into());
         }
         self.resting_params_for_project(project, key)
     }
