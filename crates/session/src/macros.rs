@@ -18,7 +18,7 @@ use suhina_model::{Device, DeviceKind, MACROS, MAX_MACRO_MAPPINGS, MacroMapping,
 
 use crate::commands::{Args, device_channel_read, track_or_main_id};
 use crate::device_groups::{edit_group, group_path, path_value};
-use crate::devices::{is_plugin, plugin_param_id, set_param_free};
+use crate::devices::{Setting, is_plugin, plugin_param_id, set_param_at};
 use crate::{CommandError, ParamEdit, Session};
 
 /// The macro (1 … 8) a group parameter id names: `macro.1` … `macro.8`.
@@ -42,8 +42,9 @@ pub(crate) fn touched_paths(devices: &[Device], group: &[usize], numbers: &[usiz
         seen.push((at.clone(), number));
         let Some(holder) = device_at(devices, &at).and_then(Device::as_group) else { continue };
         let Some(macro_) = holder.macros.get(number.saturating_sub(1)) else { continue };
+        let paths = holder.mapping_paths();
         for mapping in &macro_.mappings {
-            let Some(relative) = holder.mapped_path(mapping.device) else { continue };
+            let Some(relative) = paths.get(mapping.device) else { continue };
             let mut path = at.clone();
             path.extend(relative.iter().map(|&i| i as usize));
             if !out.contains(&path) {
@@ -74,17 +75,27 @@ fn same_param(a: &str, b: &str, plugin: bool) -> bool {
 /// (`Project::validate`).
 pub(crate) fn mapped_params(devices: &[Device], path: &[usize]) -> Vec<MappedParam> {
     let mut out = Vec::new();
+    let Some(target) = device_at(devices, path) else { return out };
     // Each group the device sits in: the path up to an index on the way, every other entry.
     for end in (1..path.len()).step_by(2) {
         let (outer, inside) = path.split_at(end);
         let Some(holder) = device_at(devices, outer) else { continue };
         let Some(group) = holder.as_group() else { continue };
-        let Some(relative) = inside.iter().map(|&i| u32::try_from(i).ok()).collect::<Option<Vec<u32>>>() else {
-            continue;
-        };
+        // Project targets carry stable IDs. Only positional preset mappings need
+        // a depth-first lookup, shared by every such mapping of this group.
+        let nth = std::cell::OnceCell::new();
         for (m, macro_) in group.macros.iter().enumerate() {
             for mapping in &macro_.mappings {
-                if group.mapped_path(mapping.device).as_deref() == Some(&relative[..]) {
+                let matches = match mapping.device {
+                    MappedDevice::Id(id) => id.is_some() && target.id == id,
+                    MappedDevice::Nth(_) => {
+                        *nth.get_or_init(|| {
+                            let relative = inside.iter().map(|&i| u32::try_from(i).ok()).collect::<Option<Vec<_>>>()?;
+                            group.nth_at(&relative)
+                        }) == Some(mapping.device)
+                    }
+                };
+                if matches {
                     out.push(MappedParam {
                         param: mapping.param.clone(),
                         group: outer.to_vec(),
@@ -176,59 +187,45 @@ pub(crate) fn refuse_direct_write(
 /// running, a parameter the device lacks) does nothing and stays.
 pub(crate) fn apply(
     session: &mut Session,
-    params: &Value,
+    track: suhina_model::TrackId,
     group: &[usize],
     number: usize,
     value: f64,
 ) -> Result<Option<Vec<ParamEdit>>, CommandError> {
-    let track = track_or_main_id(&session.project, params)?;
-    let targets: Vec<(Vec<usize>, String, f64)> = {
-        let channel = device_channel_read(session, params)?;
+    let targets = {
+        let channel = session.project.channel_of_track(track).ok_or("the track has no mixer channel")?;
         let holder =
             device_at(&channel.devices, group).and_then(Device::as_group).ok_or("the device is not a device group")?;
         let Some(macro_) = holder.macros.get(number - 1) else { return Ok(Some(Vec::new())) };
+        let paths = holder.mapping_paths();
         macro_
             .mappings
             .iter()
             .filter_map(|mapping| {
-                let relative = holder.mapped_path(mapping.device)?;
+                let relative = paths.get(mapping.device)?;
                 let mut path = group.to_vec();
                 path.extend(relative.iter().map(|&i| i as usize));
-                Some((path, mapping.param.clone(), mapping.min + (mapping.max - mapping.min) * value))
+                let plugin = holder.device_at(relative).is_some_and(|d| is_plugin(&d.kind));
+                let travel = mapping.min + (mapping.max - mapping.min) * value;
+                Some((path, mapping.param.clone(), travel.clamp(0.0, 1.0), plugin))
             })
-            .collect()
+            .collect::<Vec<_>>()
     };
-    let mut call = params.as_object().cloned().ok_or("the parameters must be an object")?;
-    for key in ["value", "normalized", "gesture"] {
-        call.remove(key);
-    }
     let mut messages = Vec::new();
     let mut live = true;
-    for (path, param, travel) in targets {
-        let travel = travel.clamp(0.0, 1.0);
-        let plugin = {
-            let channel = device_channel_read(session, params)?;
-            device_at(&channel.devices, &path).is_some_and(|d| is_plugin(&d.kind))
-        };
-        call.insert("device".into(), path_value(&path));
-        call.insert("param".into(), json!(param));
-        if plugin {
+    for (path, param, travel, plugin) in targets {
+        let setting = if plugin {
             // A plug-in's parameter over its own range, known while it runs.
             let Ok(id) = plugin_param_id(&param) else { continue };
-            let range = crate::plugin_key_at_path(&session.project, track, &path)
-                .and_then(|key| session.plugins.param_range(key, id))
-                .flatten();
-            let Some((min, max)) = range else { continue };
-            let grid = crate::plugin_key_at_path(&session.project, track, &path)
-                .and_then(|key| session.plugins.param_grid(key, id));
-            call.insert("value".into(), json!(plugin_point(min, max, grid, travel)));
-            call.remove("normalized");
+            let Some(key) = crate::plugin_key_at_path(&session.project, track, &path) else { continue };
+            let Some((min, max)) = session.plugins.param_range(key, id).flatten() else { continue };
+            let grid = session.plugins.param_grid(key, id);
+            Setting::Value(plugin_point(min, max, grid, travel))
         } else {
-            call.insert("normalized".into(), json!(travel));
-            call.remove("value");
-        }
+            Setting::Normalized(travel)
+        };
         session.sync.param_edits.clear();
-        if set_param_free(session, &Value::Object(call.clone()), Some((group, number))).is_err() {
+        if set_param_at(session, track, &path, &param, setting, true).is_err() {
             continue;
         }
         let sent = std::mem::take(&mut session.sync.param_edits);
@@ -400,7 +397,8 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
     // A move sent back under the old mappings says nothing about the new ones.
     session.macro_restored.clear();
     let value = macro_value(session, params, &group, number)?;
-    session.sync.param_edits = apply(session, params, &group, number, value)?.unwrap_or_default();
+    let track = track_or_main_id(&session.project, params)?;
+    session.sync.param_edits = apply(session, track, &group, number, value)?.unwrap_or_default();
     Ok(json!({
         "macro": number, "target": path_value(&target), "param": param, "min": min, "max": max, "mappings": mapped,
     }))
@@ -421,20 +419,12 @@ pub(crate) fn unmap(session: &mut Session, params: &Value) -> Result<Value, Comm
     let relative: Vec<u32> = target[group.len()..].iter().map(|&i| u32::try_from(i).unwrap_or(u32::MAX)).collect();
     session.macro_restored.clear();
     edit_group(session, params, |holder| {
-        let paths: Vec<Option<Vec<u32>>> = holder
-            .macros
-            .get(number - 1)
-            .ok_or("the macro is missing")?
-            .mappings
-            .iter()
-            .map(|m| holder.mapped_path(m.device))
-            .collect();
+        let paths = holder.mapping_paths();
         let macro_ = holder.macros.get_mut(number - 1).ok_or("the macro is missing")?;
         let at = macro_
             .mappings
             .iter()
-            .zip(&paths)
-            .position(|(m, path)| same_param(&m.param, &param, plugin) && path.as_deref() == Some(&relative[..]))
+            .position(|m| same_param(&m.param, &param, plugin) && paths.get(m.device) == Some(&relative[..]))
             .ok_or_else(|| {
                 format!("macro {number} does not map {param} of that device; macro.list lists its mappings")
             })?;
@@ -477,6 +467,7 @@ pub(crate) fn list(session: &mut Session, params: &Value) -> Result<Value, Comma
     let holder = device_at(&channel.devices, &group).ok_or("the device is not a device group")?;
     let inner = holder.as_group().ok_or("the device is not a device group")?;
     let values = suhina_engine::group_param_values(&holder.params);
+    let paths = inner.mapping_paths();
     let macros: Vec<Value> = inner
         .macros
         .iter()
@@ -486,10 +477,10 @@ pub(crate) fn list(session: &mut Session, params: &Value) -> Result<Value, Comma
                 .mappings
                 .iter()
                 .map(|mapping| {
-                    let relative = inner.mapped_path(mapping.device);
-                    let target = relative.as_deref().and_then(|r| inner.device_at(r));
+                    let relative = paths.get(mapping.device);
+                    let target = relative.and_then(|r| inner.device_at(r));
                     let mut path = group.clone();
-                    path.extend(relative.iter().flatten().map(|&i| i as usize));
+                    path.extend(relative.into_iter().flatten().map(|&i| i as usize));
                     json!({
                         "target": relative.as_ref().map(|r| r.iter().map(ToString::to_string).collect::<Vec<_>>().join("/")),
                         "device": relative.as_ref().map(|_| path_value(&path)),

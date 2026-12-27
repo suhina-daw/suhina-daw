@@ -312,6 +312,12 @@ fn a_return_device_is_inner_and_its_mapping_follows_a_copy_and_removal() {
     let group = kit.as_group().unwrap();
     let return_id = group.returns[0].devices[0].id;
     assert!(return_id.is_some());
+    let paths = group.mapping_paths();
+    let expected = [MAX_DRUM_PADS as u32, 0];
+    assert_eq!(paths.get(MappedDevice::Nth(0)), Some(expected.as_slice()));
+    assert_eq!(paths.get(MappedDevice::Id(return_id)), Some(expected.as_slice()));
+    assert_eq!(paths.get(MappedDevice::Nth(1)), None);
+    assert_eq!(paths.get(MappedDevice::Id(DeviceId::default())), None);
     assert_eq!(group.inner_devices()[0].0, vec![MAX_DRUM_PADS as u32, 0]);
     assert_eq!(group.mapped_path(group.macros[0].mappings[0].device), Some(vec![MAX_DRUM_PADS as u32, 0]));
     assert_eq!(project.validate(), Ok(()));

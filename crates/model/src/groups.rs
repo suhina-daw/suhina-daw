@@ -124,6 +124,24 @@ pub enum MappedDevice {
     Nth(u32),
 }
 
+/// Paths for one batch of macro edits or lookups. Keep this local to a single
+/// operation so a moved or inserted device is always resolved in the current group.
+#[derive(Default)]
+pub struct MappingPaths {
+    paths: Vec<Vec<u32>>,
+    ids: std::collections::HashMap<DeviceId, usize>,
+}
+
+impl MappingPaths {
+    pub fn get(&self, target: MappedDevice) -> Option<&[u32]> {
+        let index = match target {
+            MappedDevice::Id(id) => *self.ids.get(&id)?,
+            MappedDevice::Nth(n) => usize::try_from(n).ok()?,
+        };
+        self.paths.get(index).map(Vec::as_slice)
+    }
+}
+
 impl Default for DeviceGroup {
     /// One empty branch (a clean passthrough) and eight unmapped macros.
     fn default() -> Self {
@@ -203,6 +221,21 @@ impl DeviceGroup {
             }
         }
         out
+    }
+
+    /// Index the devices once for all the group's mappings. Unmapped groups
+    /// (including full drum kits) need no traversal.
+    pub fn mapping_paths(&self) -> MappingPaths {
+        let mut index = MappingPaths::default();
+        if self.macros.iter().any(|m| !m.mappings.is_empty()) {
+            for (path, device) in self.inner_devices() {
+                if device.id.is_some() {
+                    index.ids.entry(device.id).or_insert(index.paths.len());
+                }
+                index.paths.push(path);
+            }
+        }
+        index
     }
 
     /// The path, relative to the group, of the device `target` names, or `None` when no device
@@ -609,8 +642,9 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
         let travel = |v: f64| v.is_finite() && (0.0..=1.0).contains(&v);
         let mut bad_mapping = false;
         let mut twice = false;
+        let paths = group.mapping_paths();
         for mapping in group.macros.iter().flat_map(|m| &m.mappings) {
-            let Some(relative) = group.mapped_path(mapping.device) else {
+            let Some(relative) = paths.get(mapping.device) else {
                 bad_mapping = true;
                 continue;
             };
@@ -618,7 +652,7 @@ pub(crate) fn validate_devices(channel: ChannelId, devices: &[Device], errors: &
                 bad_mapping = true;
                 continue;
             }
-            let plugin = group.device_at(&relative).is_some_and(|d| is_plugin(&d.kind));
+            let plugin = group.device_at(relative).is_some_and(|d| is_plugin(&d.kind));
             let mut target = path.clone();
             target.extend(relative.iter().map(|&i| i as usize));
             if mapped.iter().any(|(p, param, _)| *p == target && same_param(param, &mapping.param, plugin)) {

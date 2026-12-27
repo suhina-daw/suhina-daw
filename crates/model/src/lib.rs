@@ -42,8 +42,9 @@ pub use expression::{
 };
 pub use groups::{
     Branch, DeviceGroup, MACROS, MAX_BRANCHES, MAX_CHOKE_GROUP, MAX_DEVICE_GROUP_DEPTH, MAX_DEVICES, MAX_DRUM_PADS,
-    MAX_MACRO_MAPPINGS, MAX_RETURNS, Macro, MacroMapping, MappedDevice, ReturnChain, count_devices, device_at,
-    device_at_mut, group_depth as device_group_depth, has_groups, velocity_step, visit_devices_mut, walk_devices,
+    MAX_MACRO_MAPPINGS, MAX_RETURNS, Macro, MacroMapping, MappedDevice, MappingPaths, ReturnChain, count_devices,
+    device_at, device_at_mut, group_depth as device_group_depth, has_groups, velocity_step, visit_devices_mut,
+    walk_devices,
 };
 pub use lfo::{Lfo, MAX_NOTE_LFOS, NoteLfo, Wave as LfoWave};
 

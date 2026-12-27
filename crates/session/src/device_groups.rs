@@ -1490,6 +1490,7 @@ pub(crate) fn group_json(
             })
         })
         .collect();
+    let paths = group.mapping_paths();
     let macros: Vec<Value> = group
         .macros
         .iter()
@@ -1499,7 +1500,7 @@ pub(crate) fn group_json(
                 .mappings
                 .iter()
                 .map(|x| {
-                    let path = group.mapped_path(x.device).unwrap_or_default();
+                    let path = paths.get(x.device).unwrap_or_default();
                     let path = path.iter().map(ToString::to_string).collect::<Vec<_>>().join("/");
                     let id = match x.device {
                         suhina_model::MappedDevice::Id(id) => Some(id.0),

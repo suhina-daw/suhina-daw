@@ -192,6 +192,10 @@ fn a_macro_holds_thirty_two_mappings() {
         let mapped = json!({ "track": 1, "device": 0, "macro": 1, "target": format!("0/{n}"), "param": param });
         run(&mut s, "macro.map", mapped).unwrap();
     }
+    set_macro(&mut s, json!(0), 1, 0.99);
+    for n in 0..32 {
+        assert_eq!(value(&s, &[0, 0, n], param), Some(at_travel("overdrive", param, 0.99)));
+    }
     let one_more = json!({ "track": 1, "device": 0, "macro": 1, "target": "0/32", "param": param });
     assert!(run(&mut s, "macro.map", one_more).unwrap_err().contains("at most 32"));
 }
