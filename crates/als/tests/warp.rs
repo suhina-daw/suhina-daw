@@ -159,16 +159,21 @@ fn settings_outside_suhinas_ranges_are_held() {
     let rhythmic = clips[2].audio.warp;
     assert_eq!((rhythmic.envelope, rhythmic.slice, rhythmic.tail), (0.0, SliceAt::Transients, SliceTail::Loop));
     assert!(clips.iter().all(|c| c.audio.is_valid()));
+    let (high, _) = import(&[clip("6", &[("ComplexProFormants", "150")])]);
+    assert_eq!(high[0].audio.warp.formants, 100.0);
 }
 
 #[test]
-fn high_quality_warns_only_when_formants_or_envelope_are_set() {
-    let (_, quiet) = import(&[clip("6", &[])]);
-    assert!(quiet.is_empty(), "{quiet:?}");
-    let (clips, warnings) =
-        import(&[clip("6", &[("ComplexProFormants", "50")]), clip("6", &[("ComplexProEnvelope", "64")])]);
+fn high_quality_reads_formants_and_warns_only_for_the_envelope() {
+    let (clips, warnings) = import(&[
+        clip("6", &[]),
+        clip("6", &[("ComplexProFormants", "50")]),
+        clip("6", &[("ComplexProEnvelope", "64")]),
+    ]);
     assert!(clips.iter().all(|c| c.audio.stretch == StretchMode::HighQuality));
-    assert_eq!(warnings.iter().filter(|w| w.contains("formants or envelope")).count(), 2, "{warnings:?}");
+    assert_eq!((clips[0].audio.warp.formants, clips[1].audio.warp.formants), (100.0, 50.0));
+    assert_eq!(warnings.iter().filter(|w| w.contains("envelope")).count(), 1, "{warnings:?}");
+    assert!(warnings.iter().all(|w| !w.contains("formants")), "{warnings:?}");
 }
 
 #[test]

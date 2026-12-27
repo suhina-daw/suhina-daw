@@ -1046,12 +1046,15 @@ impl Reader {
                 }
             }
             StretchMode::HighQuality => {
-                let formants = number(clip, &["ComplexProFormants"]).is_some_and(|f| f != 100.0);
+                // Live stores Formants as the percentage Suhina's control takes: 100 keeps them.
+                if let Some(formants) = number(clip, &["ComplexProFormants"]) {
+                    warp.formants = formants;
+                }
                 let envelope = number(clip, &["ComplexProEnvelope"]).is_some_and(|e| e != 128.0);
-                if formants || envelope {
+                if envelope {
                     self.warn(format!(
-                        "track {track}: audio clip {clip_name:?} sets the formants or envelope of its warp mode, \
-                         which Suhina's High quality mode has not; playing without them"
+                        "track {track}: audio clip {clip_name:?} sets the envelope of its warp mode, \
+                         which Suhina's High quality mode has not; playing without it"
                     ));
                 }
             }

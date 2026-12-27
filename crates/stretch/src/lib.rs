@@ -12,8 +12,8 @@
 //! The stretch ratio is set by how much input each [`Stretch::process`] call is given for its
 //! output, so a caller can change the speed from one call to the next.
 //!
-//! Left out from the original for now: formant shifting and custom frequency maps, and the option
-//! to spread one block's work over several calls (the engine renders ahead on a worker instead).
+//! Left out from the original for now: custom frequency maps and the option to spread one block's
+//! work over several calls (the engine renders ahead on a worker instead).
 //!
 //! Beside the port, Suhina's own simpler stretches for the modes that want another sound: grains
 //! ([`Grains`], Tonal and Texture), slices at the sound's transients ([`Slices`], Rhythmic), and
@@ -127,6 +127,17 @@ pub struct Stretch {
     output_map: Vec<MapPoint>,
     freq_multiplier: f32,
     freq_tonality_limit: f32,
+    /// The spectral envelope the formant handling works from, one entry per bin and two spare
+    /// for interpolating at the top. Allocated when the stretch is built.
+    formant_metric: Vec<f32>,
+    formant_multiplier: f32,
+    inv_formant_multiplier: f32,
+    formant_compensation: bool,
+    /// Cycles per sample; 0 detects the pitch from the spectrum.
+    formant_base_freq: f32,
+    freq_estimate: f32,
+    freq_estimate_weighted: f32,
+    freq_estimate_weight: f32,
     samples_since_last: usize,
     prev_input_offset: i64,
     did_seek: bool,
@@ -171,6 +182,14 @@ impl Stretch {
             output_map: vec![MapPoint::default(); bands],
             freq_multiplier: 1.0,
             freq_tonality_limit: 0.5,
+            formant_metric: vec![0.0; bands + 2],
+            formant_multiplier: 1.0,
+            inv_formant_multiplier: 1.0,
+            formant_compensation: false,
+            formant_base_freq: 0.0,
+            freq_estimate: 0.0,
+            freq_estimate_weighted: 0.0,
+            freq_estimate_weight: 0.0,
             samples_since_last: usize::MAX,
             prev_input_offset: -1,
             did_seek: false,
@@ -211,6 +230,10 @@ impl Stretch {
         self.stft.reset(0.1);
         self.prev_input_offset = -1;
         self.band_data.fill(Band::default());
+        self.formant_metric.fill(0.0);
+        self.freq_estimate = 0.0;
+        self.freq_estimate_weighted = 0.0;
+        self.freq_estimate_weight = 0.0;
         self.silence_counter = 0;
         self.did_seek = false;
         self.samples_since_last = usize::MAX;
@@ -227,6 +250,27 @@ impl Stretch {
 
     pub fn set_transpose_semitones(&mut self, semitones: f32, tonality_limit: f32) {
         self.set_transpose_factor(2f32.powf(semitones / 12.0), tonality_limit);
+    }
+
+    /// Scales the spectral envelope by `multiplier` (2^(semitones/12) moves formants up by that
+    /// many semitones). With `compensate_pitch`, also undoes the frequency map set by
+    /// [`Stretch::set_transpose_factor`]: 1 with `compensate_pitch` keeps the formants where they
+    /// were when a clip is transposed.
+    pub fn set_formant_factor(&mut self, multiplier: f32, compensate_pitch: bool) {
+        let multiplier = if multiplier.is_finite() && multiplier > 0.0 { multiplier } else { 1.0 };
+        self.formant_multiplier = multiplier;
+        self.inv_formant_multiplier = 1.0 / multiplier;
+        self.formant_compensation = compensate_pitch;
+    }
+
+    pub fn set_formant_semitones(&mut self, semitones: f32, compensate_pitch: bool) {
+        self.set_formant_factor(2f32.powf(semitones / 12.0), compensate_pitch);
+    }
+
+    /// A rough fundamental in cycles per sample for the formant analysis; 0 (the default)
+    /// estimates it from the spectrum.
+    pub fn set_formant_base(&mut self, base_freq: f32) {
+        self.formant_base_freq = if base_freq.is_finite() && base_freq > 0.0 { base_freq } else { 0.0 };
     }
 
     /// Input frames [`Stretch::seek`] uses.
@@ -519,6 +563,9 @@ impl Stretch {
                 *point = MapPoint { input_bin: b as f32, freq_grad: 1.0 };
             }
         }
+        if self.formant_multiplier != 1.0 || (self.formant_compensation && self.freq_multiplier != 1.0) {
+            self.update_formants();
+        }
 
         // Preliminary output from the time-only (phase vocoder) prediction.
         for c in 0..channels {
@@ -650,6 +697,151 @@ impl Stretch {
         }
     }
 
+    /// The formant map's inverse: where in the input a formant at `freq` is taken from. The
+    /// frequency map's shape is kept, so pitch and formant compensation stay inverses above the
+    /// tonality limit too.
+    fn inv_map_formant(&self, freq: f32) -> f32 {
+        if freq * self.inv_formant_multiplier > self.freq_tonality_limit {
+            freq + (1.0 - self.formant_multiplier) * self.freq_tonality_limit
+        } else {
+            freq * self.inv_formant_multiplier
+        }
+    }
+
+    /// The formant envelope at fractional `band`, interpolated; zero below the spectrum and
+    /// constant above it.
+    fn formant_at(metric: &[f32], bands: usize, band: f32) -> f32 {
+        if !band.is_finite() || band < 0.0 {
+            return 0.0;
+        }
+        let band = band.min(bands as f32);
+        let floor = band.floor() as usize;
+        let fraction = band - floor as f32;
+        let low = metric.get(floor).copied().unwrap_or(0.0);
+        let high = metric.get(floor + 1).copied().unwrap_or(0.0);
+        low + (high - low) * fraction
+    }
+
+    /// A rough fundamental, in bins, from the three highest peaks of the formant envelope. It is
+    /// smoothed from block to block, as the original does.
+    fn estimate_frequency(&mut self) -> f32 {
+        let bands = self.bands;
+        let metric = &self.formant_metric;
+        let mut peaks = [0usize; 3];
+        if bands > 2 {
+            for b in 1..bands - 1 {
+                let e = metric.get(b).copied().unwrap_or(0.0);
+                if e < metric.get(b - 1).copied().unwrap_or(0.0) || e <= metric.get(b + 1).copied().unwrap_or(0.0) {
+                    continue;
+                }
+                if e > metric.get(peaks[0]).copied().unwrap_or(0.0) {
+                    if e > metric.get(peaks[1]).copied().unwrap_or(0.0) {
+                        if e > metric.get(peaks[2]).copied().unwrap_or(0.0) {
+                            peaks = [peaks[1], peaks[2], b];
+                        } else {
+                            peaks = [peaks[1], b, peaks[2]];
+                        }
+                    } else {
+                        peaks[0] = b;
+                    }
+                }
+            }
+        }
+        let mut peak_estimate = peaks[2];
+        let highest = metric.get(peaks[2]).copied().unwrap_or(0.0);
+        if metric.get(peaks[1]).copied().unwrap_or(0.0) > highest * 0.1 {
+            let diff = peak_estimate.abs_diff(peaks[1]);
+            if diff > peak_estimate / 8 && diff < peak_estimate * 7 / 8 {
+                peak_estimate %= diff;
+            }
+            if metric.get(peaks[0]).copied().unwrap_or(0.0) > highest * 0.01 {
+                let diff = peak_estimate.abs_diff(peaks[0]);
+                if diff > peak_estimate / 8 && diff < peak_estimate * 7 / 8 {
+                    peak_estimate %= diff;
+                }
+            }
+        }
+        let weight = highest;
+        self.freq_estimate_weighted += (peak_estimate as f32 * weight - self.freq_estimate_weighted) * 0.25;
+        self.freq_estimate_weight += (weight - self.freq_estimate_weight) * 0.25;
+        self.freq_estimate_weighted / (self.freq_estimate_weight + 1e-30)
+    }
+
+    /// Finds the spectral envelope (the formant peaks) and scales each bin's input energy so the
+    /// envelope lands at its mapped frequency. This is what makes a transposed voice keep its
+    /// vowel: with the factor cancelled against the transpose, the output envelope stays at the
+    /// input's frequencies.
+    fn update_formants(&mut self) {
+        let bands = self.bands;
+        self.formant_metric.fill(0.0);
+        for c in 0..self.channels {
+            for (b, band) in self.band_data.iter().skip(c * bands).take(bands).enumerate() {
+                if let Some(metric) = self.formant_metric.get_mut(b) {
+                    *metric += band.input_energy;
+                }
+            }
+        }
+        self.freq_estimate = self.stft.freq_to_bin(self.formant_base_freq);
+        if self.formant_base_freq <= 0.0 {
+            self.freq_estimate = self.estimate_frequency();
+        }
+        let decay = 1.0 - 1.0 / (self.freq_estimate * 0.5 + 1.0);
+        // No fundamental to smooth around (silence, mostly): leave the energies as they are.
+        if !(decay > 0.0 && decay.is_finite()) {
+            return;
+        }
+        let mut e = 0.0;
+        for _ in 0..2 {
+            for b in (0..bands).rev() {
+                let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
+                e = value.max(e * decay);
+                if let Some(metric) = self.formant_metric.get_mut(b) {
+                    *metric = e;
+                }
+            }
+            for b in 0..bands {
+                let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
+                e = value.max(e * decay);
+                if let Some(metric) = self.formant_metric.get_mut(b) {
+                    *metric = e;
+                }
+            }
+        }
+        let rise = 1.0 / decay;
+        if !rise.is_finite() {
+            return;
+        }
+        for _ in 0..2 {
+            for b in (0..bands).rev() {
+                let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
+                e = value.min(e * rise);
+                if let Some(metric) = self.formant_metric.get_mut(b) {
+                    *metric = e;
+                }
+            }
+            for b in 0..bands {
+                let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
+                e = value.min(e * rise);
+                if let Some(metric) = self.formant_metric.get_mut(b) {
+                    *metric = e;
+                }
+            }
+        }
+        for b in 0..bands {
+            let input_freq = self.stft.bin_to_freq(b as f32);
+            let mapped = if self.formant_compensation { self.map_freq(input_freq) } else { input_freq };
+            let target_band = self.stft.freq_to_bin(self.inv_map_formant(mapped));
+            let target = Self::formant_at(&self.formant_metric, bands, target_band);
+            let input = self.formant_metric.get(b).copied().unwrap_or(0.0);
+            let ratio = target / (input + 1e-30);
+            for c in 0..self.channels {
+                if let Some(band) = self.band_data.get_mut(c * bands + b) {
+                    band.input_energy *= ratio;
+                }
+            }
+        }
+    }
+
     /// Spectral peaks (runs of bins above the smoothed energy), with where each one maps to.
     fn find_peaks(&mut self) {
         self.peaks.clear();
@@ -730,126 +922,8 @@ fn clean(s: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SR: f32 = 48_000.0;
-
-    fn sine(hz: f32, frames: usize, channels: usize) -> Vec<f32> {
-        (0..frames)
-            .flat_map(|i| {
-                let s = (std::f32::consts::TAU * hz * i as f32 / SR).sin() * 0.5;
-                std::iter::repeat_n(s, channels)
-            })
-            .collect()
-    }
-
-    /// Zero crossings per second of channel 0 over the middle half.
-    fn frequency(out: &[f32], channels: usize) -> f32 {
-        let left: Vec<f32> = out.iter().step_by(channels).copied().collect();
-        let middle = &left[left.len() / 4..left.len() * 3 / 4];
-        let ups = middle.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
-        ups as f32 / (middle.len() as f32 / SR)
-    }
-
-    fn rms(out: &[f32]) -> f32 {
-        let middle = &out[out.len() / 4..out.len() * 3 / 4];
-        (middle.iter().map(|s| s * s).sum::<f32>() / middle.len() as f32).sqrt()
-    }
-
-    #[test]
-    fn stretching_keeps_pitch_and_level() {
-        for ratio in [0.8f32, 1.25, 0.6, 1.7] {
-            let input = sine(440.0, 96_000, 2);
-            let out_frames = (96_000.0 * ratio) as usize;
-            let mut output = vec![0.0; out_frames * 2];
-            let mut stretch = Stretch::new(2, SR);
-            assert!(stretch.exact(&input, &mut output));
-            let hz = frequency(&output, 2);
-            assert!((hz - 440.0).abs() < 5.0, "x{ratio}: {hz} Hz");
-            let level = rms(&output) / rms(&input);
-            assert!((level - 1.0).abs() < 0.1, "x{ratio}: level {level}");
-        }
-    }
-
-    #[test]
-    fn transposing_moves_pitch_but_not_time() {
-        for (semitones, expected) in [(12.0f32, 880.0f32), (-5.0, 440.0 * 2f32.powf(-5.0 / 12.0))] {
-            let input = sine(440.0, 96_000, 1);
-            let mut output = vec![0.0; 96_000];
-            let mut stretch = Stretch::new(1, SR);
-            stretch.set_transpose_semitones(semitones, 0.0);
-            assert!(stretch.exact(&input, &mut output));
-            let hz = frequency(&output, 1);
-            assert!((hz - expected).abs() < expected * 0.01, "{semitones} st: {hz} Hz, expected {expected}");
-        }
-    }
-
-    #[test]
-    fn streaming_in_chunks_at_a_changing_rate() {
-        let input = sine(330.0, 200_000, 2);
-        let mut stretch = Stretch::new(2, SR);
-        let mut output = Vec::new();
-        let mut at = 0;
-        let mut chunk = vec![0.0; 512 * 2];
-        // 512 output frames per call; the rate moves from 0.7 to 1.3.
-        while at + 2_000 < 200_000 {
-            let rate = 0.7 + 0.6 * at as f32 / 200_000.0;
-            let frames = (512.0 * rate) as usize;
-            stretch.process(&input[at * 2..(at + frames) * 2], &mut chunk);
-            output.extend_from_slice(&chunk);
-            at += frames;
-        }
-        let hz = frequency(&output, 2);
-        assert!((hz - 330.0).abs() < 5.0, "{hz} Hz");
-        assert!(output.iter().all(|s| s.is_finite()));
-    }
-
-    #[test]
-    fn silence_and_hostile_input_stay_finite() {
-        let mut stretch = Stretch::new(2, SR);
-        let mut output = vec![1.0; 4_096];
-        stretch.process(&vec![0.0; 3_000], &mut output);
-        assert!(output.iter().all(|s| *s == 0.0));
-        let mut hostile = sine(440.0, 3_000, 2);
-        hostile[100] = f32::NAN;
-        hostile[200] = f32::INFINITY;
-        hostile[300] = 1e30;
-        stretch.process(&hostile, &mut output);
-        stretch.process(&[], &mut output);
-        assert!(output.iter().all(|s| s.is_finite()));
-        // Too short for an exact stretch: silence, not a panic.
-        let mut short = vec![1.0; 100];
-        assert!(!stretch.exact(&[0.5; 20], &mut short));
-        assert!(short.iter().all(|s| *s == 0.0));
-    }
-
-    /// A transpose (which looks for spectral peaks) at a stretch above 2× (which draws random
-    /// phases), as the bits of the output.
-    fn transposed_and_stretched(mut stretch: Stretch) -> Vec<u32> {
-        let input = sine(440.0, 24_000, 2);
-        stretch.set_transpose_semitones(7.0, 0.0);
-        let mut output = vec![0.0; 60_000 * 2];
-        assert!(stretch.exact(&input, &mut output));
-        output.iter().map(|s| s.to_bits()).collect()
-    }
-
-    #[test]
-    fn a_clone_of_a_new_stretch_sounds_bit_for_bit_like_a_new_one() {
-        let fresh = transposed_and_stretched(Stretch::new(2, SR));
-        let template = Stretch::new(2, SR);
-        assert_eq!(transposed_and_stretched(template.clone()), fresh);
-        assert_eq!(transposed_and_stretched(template), fresh);
-        // A stretch that has played does not start like a new one, even after a reset: the
-        // random phases go on. So the comparison above covers them.
-        let mut played = Stretch::new(2, SR);
-        let mut output = vec![0.0; 60_000 * 2];
-        played.set_transpose_semitones(7.0, 0.0);
-        assert!(played.exact(&sine(440.0, 24_000, 2), &mut output));
-        played.reset();
-        assert_ne!(transposed_and_stretched(played), fresh);
-    }
-}
+#[path = "lib_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 mod timing {
