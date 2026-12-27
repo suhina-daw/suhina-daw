@@ -271,8 +271,7 @@ pub(crate) fn chain_picture(
     chain.track = TrackId(track.0 ^ 0x4000_0000);
     let ctx = ui.ctx().clone();
     // What the panels on show told the window stays theirs.
-    let heights = [shown_device_extra_id(), shown_panel_height_id()];
-    let kept = heights.map(|id| ctx.data(|d| d.get_temp::<f32>(id)));
+    let extra = ctx.data(|d| d.get_temp::<f32>(shown_device_extra_id()));
     let on_show = ctx.data(|d| d.get_temp::<ChainShown>(chain_shown_id()));
     let layer = ui.layer_id();
     let painted = |ctx: &egui::Context| ctx.graphics(|g| g.get(layer).map_or(0, |list| list.all_entries().len()));
@@ -292,13 +291,11 @@ pub(crate) fn chain_picture(
     let end = painted(&ctx);
     let drawn = ctx.data(|d| d.get_temp::<ChainShown>(chain_shown_id()));
     ctx.data_mut(|d| {
-        for (id, value) in heights.into_iter().zip(kept) {
-            match value {
-                Some(value) => {
-                    d.insert_temp(id, value);
-                }
-                None => d.remove::<f32>(id),
+        match extra {
+            Some(extra) => {
+                d.insert_temp(shown_device_extra_id(), extra);
             }
+            None => d.remove::<f32>(shown_device_extra_id()),
         }
         match on_show {
             Some(shown) => {
@@ -392,7 +389,7 @@ fn chain_panels_in(
                 let lit = selected.iter().any(|(t, at)| *t == chain.track && *at == device.at);
                 let [top, right, bottom, left] = group_element(device, lit).enter().insets();
                 return (
-                    GROUP_WIDTH + left + right,
+                    group_width(ui, chain.track, device, group) + left + right,
                     group_height(ui, chain.track, device, group, [top, right, bottom, left]),
                     false,
                     top + bottom,
@@ -467,16 +464,6 @@ fn chain_panels_in(
     // height the user set, as before the boxes had insets.
     let needs = boxes.iter().filter(|(_, _, own, _)| !own).map(|(.., insets)| *insets).fold(0.0, f32::max);
     ui.data_mut(|d| d.insert_temp(shown_device_extra_id(), needs));
-    // Only a drum kit's panel raises the detail area above the compact row height: its grid,
-    // returns and mixer need the room, while an ordinary tall group still scrolls or clips in
-    // the height the user set (#1336).
-    let panel_height = entries
-        .iter()
-        .zip(&boxes)
-        .filter(|(device, (_, _, own, _))| !own && device.group.as_ref().is_some_and(|group| group.drum_kit))
-        .map(|(_, (_, height, ..))| *height)
-        .fold(0.0, f32::max);
-    ui.data_mut(|d| d.insert_temp(shown_panel_height_id(), panel_height));
     // The panels, then the slot after the last one that takes a dropped effect (#1487 L11).
     let total = boxes.iter().map(|(w, ..)| w + 1.0).sum::<f32>() + APPEND_SLOT;
     let scroll_id = chain_scroll_id(chain.track);
@@ -879,17 +866,6 @@ pub fn box_insets() -> BoxInsets {
 /// area to open as tall as the panels' boxes need.
 fn shown_device_extra_id() -> Id {
     Id::unique("detail-device-extra")
-}
-
-/// The tallest drum kit panel a track's device chain shows this frame, for the detail area to
-/// open tall enough for the kit's pad grid, mixer and returns while the devices are shown.
-fn shown_panel_height_id() -> Id {
-    Id::unique("detail-panel-height")
-}
-
-/// The tallest panel of the chain shown last frame, if a chain drew one; read once per frame.
-pub fn shown_panel_height(ctx: &egui::Context) -> f32 {
-    ctx.data_mut(|d| d.remove_temp::<f32>(shown_panel_height_id())).unwrap_or(0.0)
 }
 
 /// What the panels of the devices shown last frame add above and below a compact one, if they

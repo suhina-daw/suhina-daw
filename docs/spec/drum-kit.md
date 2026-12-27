@@ -3,7 +3,7 @@ description: A drum kit in Suhina: 128 pads in eight banks, each a device chain 
 read_when: drum kit, drum pad, pad note, choke group, outgoing note, pad send, shared return, pad mixer, sample replacement, pad controller
 type: spec
 status: draft
-last_verified: 2026-12-21
+last_verified: 2026-12-26
 covers:
   - crates/model/src/groups.rs
   - crates/project-file/src/lib.rs
@@ -199,14 +199,20 @@ previous preview in place.
 
 ## Panel
 
-A drum kit's panel in the device area is a four-column grid of 34 px pads inside the same 260 px
-group panel. Four rows are visible at a time; a row of eight bank buttons jumps a bank, and the
-wheel over the grid and its scroll bar move through the 128 pads. Each pad shows its number, its
+A drum kit's panel in a row of devices is 300 px wide and as tall as every other device's
+compact panel, whatever it shows, so picking a track with a kit never moves the detail area. Its
+pads are a four-column grid. Four rows are visible at a time and share the height left under the
+bank buttons (and under the macro knobs, once a macro maps a parameter); a row of eight bank
+buttons jumps a bank, and the wheel over the grid and its scroll bar move through the 128 pads.
+Each pad has an edge of its own (`button[kind="pad"]`), and one that can sound is filled lighter
+than an empty one. Each pad shows its number, its
 note in the accent color, and its sound: the sample's file name, "Drop a sample" for a Sampler
 with no source, "Empty" for a pad with no device, another instrument's name, or a layered pad's
 layer count ("2 layers"); its `[selected]`
 state follows the branch whose chain the detail area shows. Clicking a pad selects it, sounds it, and shows its chain after
-the panel. Dragging a pad moves its chain onto an empty or untouched pad (onto the destination
+the panel. The **play button** at a pad's lower right (`button[kind="pad-play"]`) sounds the pad and
+leaves the selection alone; on a pad with nothing to sound (empty, or a Sampler with no sample) it
+is dim, and a click there picks the pad. Dragging a pad moves its chain onto an empty or untouched pad (onto the destination
 slot's key), drops it to swap with an occupied pad, with Cmd/Ctrl held copies it to an empty or
 untouched pad, and with Alt (Option on macOS) held layers it onto another configured pad. Copy
 never silently overwrites configured edits, including a cleared pad whose settings were edited.
@@ -224,15 +230,18 @@ A sample dragged from the browser, the sample map or the operating system onto a
   end of the kit.
 - While a temporary sample replacement is open on that pad, the dropped sample is decoded on the
   worker and previewed through `pad.previewSample` instead; the panel shows an audition bar with
-  **Accept** and **Cancel** for the selected pad.
+  **Accept** and **Cancel** for the selected pad, over the pads and in the macro knobs' place.
 
 A pad whose first instrument after any leading MIDI effects is not a Sampler is left alone; its own instrument and effects are
 edited in its chain. A drum kit inside another group is filled from the Sampler panel its pad
 shows, because the pad drop addresses a kit on the track.
 
-Under the grid the panel lists the kit's returns (name, effect names, level, mute and remove) and
-an **+ Return** button while there is room for another return. Below that a **Pad mixer** fold
-opens a compact mixer listing populated pads (untouched/empty pads hidden by default, with a
+**Mixer** in the panel's header opens the pad mixer and the kit's returns beside the pads, each a
+column within the panel's height, which makes the panel wider and never taller. In the stacked
+layout, whose column scrolls, they open under the pads instead. The returns are listed with their
+name, effect names, level, mute and remove, and
+an **+ Return** button while there is room for another return. The
+mixer lists populated pads (untouched/empty pads hidden by default, with a
 **Show empty pads** toggle that keeps every pad's real address); each strip has the pad's name,
 level, pan, M and S, plus a send slider for every return. Every control runs the existing
 `branch.set*`, `pad.setSend` and return commands, so the grid, mixer, automation and device panel
@@ -240,8 +249,9 @@ read one source of truth. Clicking a mixer row or changing any of its controls s
 chain and scrolls the grid to show its bank; selecting a pad in the top grid (or through MIDI
 follow or a pad controller) scrolls an open pad mixer to its strip when the strip is listed, by
 the least scroll needed, without turning on Show empty pads or moving the mixer under manual
-scrolling or a control drag; mute, solo, level and pan update everywhere. The detail area opens
-taller for a kit panel up to the room there is (or scrolls in the stacked layout).
+scrolling or a control drag; mute, solo, level and pan update everywhere. Beside the pads it shows
+as many strips as fit the panel's height (eight, or four with their sends), under them at most
+eight; the rest scroll.
 
 The panel keeps the group header (switch, name, Gain and remove). Mix is hidden for a drum kit
 because an instrument group has no dry signal.
@@ -377,5 +387,7 @@ confirm its original key is heard.
   ranges, unassigned keys, track input routing, rapid notes and switches off without changing the
   selection; the pad menu edits the trigger note and velocity range, Alt-drag layers pads, layered
   pads show their layer count, MIDI effects do not hide a pad's sound, and Clear pad removes the
-  chain.
+  chain; the detail area stays where it was when a kit's track is picked, its mixer opened, returns
+  added and a macro mapped (`crates/ui/tests/window/detail_height.rs`, which holds every built-in
+  device to one height and changes only with a maintainer's approval); a pad's play button sounds it without picking it.
 - Pad-controller hardware check: the manual MIDI controller steps above.
