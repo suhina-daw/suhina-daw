@@ -8,6 +8,8 @@
 //! with the audio, so the clip plays the same part backwards.
 
 use std::path::Path;
+use std::sync::{Arc, Weak};
+use suhina_engine::AudioData;
 
 use serde_json::{Value, json};
 use suhina_model::{
@@ -62,6 +64,34 @@ fn remembered(region: &AudioRegion) -> Extension {
     Extension { format: REVERSED_FROM.0.into(), key: REVERSED_FROM.1.into(), data: v.to_string().into_bytes() }
 }
 
+/// A render is reusable only with the same decoded inputs and output, beside this
+/// project, and while the file we wrote is still there and unchanged.
+pub(crate) struct ReversedFile {
+    source: Weak<AudioData>,
+    output: Weak<AudioData>,
+    region: AudioRegion,
+    stamp: (u64, std::time::SystemTime),
+}
+
+fn file_stamp(region: &AudioRegion) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::symlink_metadata(&region.file).ok()?;
+    meta.is_file().then_some((meta.len(), meta.modified().ok()?))
+}
+
+fn cached(session: &Session, source: &AudioRegion, data: &Arc<AudioData>) -> Option<AudioRegion> {
+    let entry = session.audio.reversed.get(source.pool_key().as_ref())?;
+    let file = &entry.region.file;
+    let folder = crate::files::absolute(&session.source()?.parent()?.join(REVERSED_FOLDER));
+    if Path::new(file).parent()? != folder
+        || !Arc::ptr_eq(&entry.source.upgrade()?, data)
+        || !Arc::ptr_eq(&entry.output.upgrade()?, session.audio().files.get(file)?)
+        || file_stamp(&entry.region)? != entry.stamp
+    {
+        return None;
+    }
+    Some(entry.region.clone())
+}
+
 /// The clips that share one content, which get one reversed file between them.
 struct Group {
     content: ContentId,
@@ -85,35 +115,37 @@ pub(crate) fn reverse(session: &mut Session, params: &Value) -> Result<Value, Co
     }
     let mut regions = Vec::with_capacity(groups.len());
     for group in &mut groups {
-        let data = session
-            .audio()
-            .files
-            .get(group.source.pool_key().as_ref())
-            .cloned()
-            .ok_or("the clip's audio file is missing")?;
+        // An older project can have an unreadable (for example oversized) reversed
+        // file. Switching it off only needs the original. If that is missing, reverse
+        // the current audio a second time instead.
+        let came_from = original(&session.project, group.content);
+        let restoring = came_from.is_some();
+        let back = came_from.filter(|r| session.load_region(r));
+        let source = back.as_ref().unwrap_or(&group.source);
+        let data =
+            session.audio().files.get(source.pool_key().as_ref()).cloned().ok_or("the clip's audio file is missing")?;
         if data.frames() == 0 || data.sample_rate == 0 {
             return Err("the clip's audio file is empty".into());
         }
+        suhina_media::project_sample_count(data.sample_rate, data.channels.min(2), data.frames())
+            .map_err(|e| e.to_string())?;
         let seconds = data.frames() as f64 / f64::from(data.sample_rate);
         for (at, clip) in &mut group.clips {
             mirror(clip, *at, seconds, &tempo)?;
         }
-        regions.push(data);
+        regions.push((data, back, restoring));
     }
 
     // What each group plays next, and whether that is the file it was reversed from.
     let mut written: Vec<(AudioRegion, AudioRegion)> = Vec::new();
     let mut plays = Vec::with_capacity(groups.len());
-    for (group, data) in groups.iter().zip(&regions) {
-        // A reversed clip goes back to the file it came from; with that file gone, the
-        // reversed one is reversed, which plays forwards all the same.
-        let came_from = original(&session.project, group.content);
-        let restoring = came_from.is_some();
-        let back = came_from.filter(|r| session.load_region(r));
-        let known = back.or_else(|| written.iter().find(|w| w.0 == group.source).map(|w| w.1.clone()));
+    for (group, (data, back, restoring)) in groups.iter().zip(regions) {
+        let known = back
+            .or_else(|| written.iter().find(|w| w.0 == group.source).map(|w| w.1.clone()))
+            .or_else(|| cached(session, &group.source, &data));
         let region = match known {
             Some(region) => region,
-            None => match write_reversed(session, &group.source, data) {
+            None => match write_reversed(session, &group.source, &data) {
                 Ok(region) => {
                     written.push((group.source.clone(), region.clone()));
                     region
@@ -137,9 +169,22 @@ pub(crate) fn reverse(session: &mut Session, params: &Value) -> Result<Value, Co
         files.push(region.file.clone());
 
         let p = &mut session.project;
-        let mut content = p.content(group.content).cloned().ok_or("the clip's content is missing")?;
-        content.id =
-            ContentId(p.contents.iter().map(|c| c.id.0).max().unwrap_or(0).checked_add(1).ok_or("too many clips")?);
+        // Keep the ID when every placement moves together. A take or a printed ARA
+        // stage can still depend on this input even with a single visible placement.
+        let uses = || p.all_clips().chain(p.arrangement.takes.iter().flat_map(|lane| &lane.clips));
+        let shared = uses().filter(|c| c.content == group.content).count() > group.clips.len()
+            || uses().any(|c| c.audio.ara_stages.iter().any(|stage| stage.input == group.content));
+        let id = if shared {
+            let mut copy = p.content(group.content).cloned().ok_or("the clip's content is missing")?;
+            let id =
+                ContentId(p.contents.iter().map(|c| c.id.0).max().unwrap_or(0).checked_add(1).ok_or("too many clips")?);
+            copy.id = id;
+            p.contents.push(copy);
+            id
+        } else {
+            group.content
+        };
+        let content = p.contents.iter_mut().find(|c| c.id == id).ok_or("the clip's content is missing")?;
         content.extensions.0.retain(|e| (e.format.as_str(), e.key.as_str()) != REVERSED_FROM);
         if !restoring {
             content.extensions.0.push(remembered(&group.source));
@@ -152,8 +197,7 @@ pub(crate) fn reverse(session: &mut Session, params: &Value) -> Result<Value, Co
                 *audio = region.clone();
             }
         }
-        let id = content.id;
-        p.contents.push(content);
+
         for (at, mut clip) in group.clips {
             clip.content = id;
             ids.push(clip.id.0);
@@ -202,7 +246,7 @@ fn groups(session: &Session, params: &Value) -> Result<Vec<Group>, CommandError>
         }
         match groups.iter_mut().find(|g| g.content == content) {
             Some(group) => {
-                if !group.clips.iter().any(|(a, _)| same(*a, at)) {
+                if !group.clips.iter().any(|(a, _)| *a == at) {
                     group.clips.push((at, clip.clone()));
                 }
             }
@@ -219,21 +263,12 @@ fn groups(session: &Session, params: &Value) -> Result<Vec<Group>, CommandError>
             if p.clip_host_of(track, clip).is_some() || !clip.audio.ara_stages.is_empty() {
                 return Err("a linked copy is edited by an ARA plug-in and cannot be reversed".into());
             }
-            if !group.clips.iter().any(|(a, _)| same(*a, at)) {
+            if !group.clips.iter().any(|(a, _)| *a == at) {
                 group.clips.push((at, clip.clone()));
             }
         }
     }
     Ok(groups)
-}
-
-fn same(a: ClipAt, b: ClipAt) -> bool {
-    match (a, b) {
-        (ClipAt::Arrangement(a, b), ClipAt::Arrangement(c, d)) | (ClipAt::Slot(a, b), ClipAt::Slot(c, d)) => {
-            (a, b) == (c, d)
-        }
-        _ => false,
-    }
 }
 
 fn linked_clips(p: &Project, content: ContentId) -> Vec<(ClipAt, &Clip)> {
@@ -370,20 +405,21 @@ fn up_to(mut points: Vec<GainPoint>, end: f64) -> Vec<GainPoint> {
 fn write_reversed(
     session: &mut Session,
     source: &AudioRegion,
-    data: &suhina_engine::AudioData,
+    data: &Arc<AudioData>,
 ) -> Result<AudioRegion, CommandError> {
-    use suhina_media::write::{AudioFileSpec, WriteMode, write_audio_file};
-
     let folder = session
         .source()
         .and_then(Path::parent)
         .map(|f| f.join(REVERSED_FOLDER))
         .ok_or("save the project first: reversed audio is written to a folder next to the project file")?;
-    let mut samples = Vec::with_capacity(data.frames().saturating_mul(2));
-    for frame in (0..data.frames()).rev() {
-        let (left, right) = data.frame_at(frame as f64);
-        samples.push(left);
-        samples.push(right);
+    let channels = data.channels.min(2);
+    let count =
+        suhina_media::project_sample_count(data.sample_rate, channels, data.frames()).map_err(|e| e.to_string())?;
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(count).map_err(|_| "cannot allocate reversed audio")?;
+    // The engine plays the first two channels of multichannel audio. Keep mono mono.
+    for frame in data.samples.chunks_exact(usize::from(data.channels)).rev() {
+        samples.extend_from_slice(&frame[..usize::from(channels)]);
     }
     std::fs::create_dir_all(&folder).map_err(|e| format!("could not make {}: {e}", folder.display()))?;
     let stem = Path::new(&source.file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -392,18 +428,30 @@ fn write_reversed(
         Some(stream) => format!("{} stem {stream}", sanitized(&stem)),
     };
     let path = free_path(&folder, &format!("{stem} reversed"))?;
-    write_audio_file(&path, &samples, &AudioFileSpec::float_wav(data.sample_rate), WriteMode::Replace)
+    suhina_media::write::write_project_wav(&path, &samples, data.sample_rate, channels)
         .map_err(|e| format!("could not write {e}"))?;
     let key = crate::files::absolute(&path).display().to_string();
     let rate = data.sample_rate;
     let seconds = data.frames() as f64 / f64::from(rate);
-    session.add_audio(key.clone(), suhina_engine::AudioData { sample_rate: rate, channels: 2, samples });
-    Ok(AudioRegion {
+    session.add_audio(key.clone(), suhina_engine::AudioData { sample_rate: rate, channels, samples });
+    let region = AudioRegion {
         file: key.clone(),
         absolute_file: Some(key),
         sample_rate: Some(rate),
-        channels: Some(2),
+        channels: Some(channels),
         duration_seconds: Some(seconds),
         stream: None,
-    })
+    };
+    if let Some(stamp) = file_stamp(&region)
+        && let Some(output) = session.audio().files.get(&region.file)
+    {
+        let entry = ReversedFile {
+            source: Arc::downgrade(data),
+            output: Arc::downgrade(output),
+            region: region.clone(),
+            stamp,
+        };
+        session.audio.reversed.insert(source.pool_key().into_owned(), entry);
+    }
+    Ok(region)
 }

@@ -634,6 +634,10 @@ panel, play a clip backwards (`clip.reverse`); the same again plays it forwards.
   project file (`<name> reversed.wav`), so the project has to be saved first. The source file is
   never changed, and a clip reversed again goes back to it, also after the project is saved and
   opened again. With the source file gone, the reversed one is reversed instead.
+  If the reversed file cannot be read, switching Reverse off can still recover the
+  original. A mono source stays mono. Within a session, turning Reverse back on can reuse an
+  unchanged file for the same source. Turning it off leaves no unused content in the
+  saved project. The WAV stays on disk for undo and older saves.
 - What sits on the content's beats turns with the audio: warp markers, the gain envelope, the loop
   and the start marker. The clip plays the same part, backwards, in the same place with the same
   length. Fades stay at the clip's edges. A gain point past the file's end is not kept: the

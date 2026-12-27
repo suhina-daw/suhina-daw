@@ -286,6 +286,51 @@ fn what_cannot_be_reversed_is_refused_and_changes_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn reverse_keeps_mono_and_reopens_with_the_same_samples() {
+    let dir = temp_dir("mono");
+    let mut s = session(&dir, true);
+    let mut expected = heard(&s, &clips(&s)[0]);
+    expected.reverse();
+    run(&mut s, "clip.reverse", json!({"track":3,"index":0})).unwrap();
+    let song = dir.join("song.suhina");
+    s.save(&song, false).unwrap();
+    let (mut opened, _) = Session::open(&song).unwrap();
+    let (audio, warnings) = suhina_media::decode_project_audio(opened.project(), &dir);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    opened.set_audio(audio);
+    let clip = &clips(&opened)[0];
+    assert_eq!(opened.audio().files[&file_of(&opened, clip)].channels, 1);
+    assert_eq!(heard(&opened, clip), expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reverse_switch_does_not_accumulate_contents_or_decoded_files() {
+    let dir = temp_dir("toggle");
+    let mut s = session(&dir, true);
+    let count = s.project().contents.len();
+    let clip = clips(&s)[0].id.0;
+    for _ in 0..5 {
+        for reversed in [true, false] {
+            run(&mut s, "clip.reverse", json!({"clip":clip, "reversed":reversed})).unwrap();
+        }
+    }
+    assert_eq!(s.project().contents.len(), count);
+    assert_eq!(s.audio().files.len(), 2);
+    assert_eq!(std::fs::read_dir(dir.join("Reversed")).unwrap().count(), 1);
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert!(is_reversed(s.project(), clips(&s)[0].content));
+    run(&mut s, "edit.redo", json!({})).unwrap();
+    let song = dir.join("song.suhina");
+    s.save(&song, false).unwrap();
+    let (opened, _) = Session::open(&song).unwrap();
+    let (audio, warnings) = suhina_media::decode_project_audio(opened.project(), &dir);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(audio.files.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn render(session: &Session) -> Vec<f32> {
     suhina_engine::render_offline_from(
         session.project(),
@@ -342,4 +387,67 @@ fn unwarped_cuts_follow_playback_across_steps_and_ramps() {
         assert!((before[index] - after[index]).abs() < 0.0001);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn reversing_one_split_part_leaves_the_other_on_its_own_file() {
+    let dir = temp_dir("shared");
+    let mut s = session(&dir, true);
+    let original = clips(&s)[0].clone();
+    run(&mut s, "clip.split", json!({"clip":original.id.0, "at":5.0})).unwrap();
+    assert_eq!(clips(&s)[1].content, original.content);
+    let result = run(&mut s, "clip.reverse", json!({"clip":original.id.0})).unwrap();
+    let pieces = clips(&s);
+    assert_ne!(pieces[0].content, pieces[1].content);
+    assert_eq!(pieces[1].content, original.content);
+    assert!(file_of(&s, &pieces[1]).ends_with("ramp.wav"));
+    run(&mut s, "clip.reverse", json!({"clip":original.id.0})).unwrap();
+    // A changed file in the user's project must never be reused or overwritten.
+    let old = PathBuf::from(result["files"][0].as_str().unwrap());
+    std::fs::write(&old, b"changed").unwrap();
+    run(&mut s, "clip.reverse", json!({"clip":original.id.0})).unwrap();
+    assert_ne!(PathBuf::from(file_of(&s, &clips(&s)[0])), old);
+    assert_eq!(std::fs::read(&old).unwrap(), b"changed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unreadable_reversed_file_can_still_be_switched_off() {
+    let dir = temp_dir("unreadable");
+    let mut s = session(&dir, true);
+    let forwards = heard(&s, &clips(&s)[0]);
+    run(&mut s, "clip.reverse", json!({"track":3,"index":0})).unwrap();
+    let song = dir.join("song.suhina");
+    s.save(&song, false).unwrap();
+    std::fs::write(file_of(&s, &clips(&s)[0]), b"broken WAV").unwrap();
+    let (mut opened, _) = Session::open(&song).unwrap();
+    let (audio, warnings) = suhina_media::decode_project_audio(opened.project(), &dir);
+    assert!(!warnings.is_empty());
+    opened.set_audio(audio);
+    run(&mut opened, "clip.reverse", json!({"track":3,"index":0, "reversed":false})).unwrap();
+    assert_eq!(heard(&opened, &clips(&opened)[0]), forwards);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_oversized_second_source_refuses_the_whole_reverse_before_writing() {
+    let dir = temp_dir("batch-limit");
+    let mut s = session(&dir, true);
+    let path = dir.join("second.wav");
+    std::fs::copy(dir.join("ramp.wav"), &path).unwrap();
+    run(&mut s, "clip.addFiles", json!({"paths":[path],"track":3,"start":8})).unwrap();
+    let both = clips(&s);
+    // Stand in for a generated source just over two hours. At the lowest decoded
+    // rate the duration check can be exercised without allocating a GiB.
+    let mut pool = s.audio().clone();
+    let data = suhina_engine::AudioData { sample_rate: 1000, channels: 1, samples: vec![0.; 7_200_001] };
+    pool.files.insert(file_of(&s, &both[1]), std::sync::Arc::new(data));
+    s.set_audio(pool);
+    let before = s.project().clone();
+    let params = json!({"clips":[{"clip":both[0].id.0},{"clip":both[1].id.0}]});
+    let error = run(&mut s, "clip.reverse", params).unwrap_err();
+    assert!(error.contains("duration"), "{error}");
+    assert_eq!(s.project(), &before);
+    assert!(!dir.join("Reversed").exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

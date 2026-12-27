@@ -14,6 +14,8 @@ use suhina_engine::{AudioData, AudioPool};
 pub(crate) struct ProjectAudio {
     /// The project's decoded audio, by the key its regions name.
     pub(crate) pool: AudioPool,
+    /// Reusable reverse renders. Undo may still need the old audio in the pool.
+    pub(crate) reversed: HashMap<String, crate::reverse::ReversedFile>,
     /// Files added to `pool` since the player last got it.
     pub(crate) changed: bool,
     /// Files decoded ahead of a command that uses them (`provide_audio`), newest last.
