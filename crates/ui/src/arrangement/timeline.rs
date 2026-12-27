@@ -35,6 +35,8 @@ pub struct AudioView {
     /// Where the clip starts in its content, in beats, and its loop.
     pub offset: f64,
     pub loop_range: Option<(f64, f64)>,
+    /// Warped clips follow project beats even when there are no usable markers.
+    pub warped: bool,
     /// Warp markers as (beat, seconds), sorted; with fewer than two, a fixed rate.
     pub markers: Vec<(f64, f64)>,
     pub seconds_per_beat: f64,
@@ -56,7 +58,7 @@ impl AudioView {
         (beats > 0.0 && seconds > 0.0 && bpm.is_finite()).then_some(bpm)
     }
 
-    /// The file position, in seconds, `elapsed` project beats after the clip starts, as the
+    /// The file position, in seconds, `elapsed` playback beats after the clip starts, as the
     /// engine plays it. Before the start (`elapsed` below 0: the earlier passes a drag of a
     /// looping clip's left edge reaches) as `clip.trim` makes them: back inside the loop from an
     /// offset in it, straight back to the content's start from an intro, the loop before that.
@@ -265,7 +267,7 @@ pub struct Timeline {
     /// What an ARA plug-in is doing with a track's audio clips, by track: its name, and how far
     /// its analysis has come (`None` while it loads).
     pub ara_activity: std::collections::HashMap<TrackId, (String, Option<f32>)>,
-    /// The project's tempo map in seconds, to place those notes, which come in seconds.
+    /// The project's tempo map in seconds, for the waveform and the notes above it.
     pub tempo: Option<suhina_engine::model::TempoMap>,
     /// The parameters each track's automation lanes can show, with their points.
     pub automation: crate::arrangement::automation_lanes::Params,
@@ -403,6 +405,12 @@ fn ruler_marks(project: &Project, meter: &Meter) -> Vec<RulerMark> {
 }
 
 impl Timeline {
+    pub(crate) fn playback_time(&self, clip: &ClipBox, start: f64) -> suhina_session::PlaybackTime<'_> {
+        clip.audio_view.as_ref().map_or_else(Default::default, |audio| {
+            suhina_session::PlaybackTime::arrangement(start, audio.warped, self.tempo.as_ref())
+        })
+    }
+
     pub fn build(project: &Project, monitor: Option<&LauncherMonitor>) -> Self {
         Self::build_after(project, monitor, &std::collections::HashMap::new())
     }
@@ -964,6 +972,7 @@ pub(crate) fn audio_view(content: &ClipContent, track: TrackId, clip: &Clip, tem
         file: region.pool_key().into_owned(),
         offset: clip.offset,
         loop_range: clip.loop_range.filter(|r| r.end > r.start).map(|r| (r.start, r.end)),
+        warped: audio.warped,
         markers: if audio.warped { markers } else { Vec::new() },
         seconds_per_beat: if tempo_bpm > 0.0 { 60.0 / tempo_bpm } else { 0.5 },
         rate: if rate.is_finite() && rate > 0.0 { rate } else { 1.0 },

@@ -2185,6 +2185,7 @@ fn show_lanes(
             let place = crate::arrangement::envelope::Place {
                 rect: wave_area(rect),
                 origin: x_of(start),
+                time: timeline.playback_time(clip, start),
                 beat_width: state.beat_width,
                 ink: ink_on(motion::mix(panel_surface(), rgb(clip.color), 0.82)),
                 site: "arrangement",

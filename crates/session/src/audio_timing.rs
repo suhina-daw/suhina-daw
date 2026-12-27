@@ -18,28 +18,45 @@ const MAX_WARP_MARKERS: usize = 100_000;
 /// Elapsed beats as the playback engine counts them. Only unwarped arrangement
 /// audio advances on a fixed clock through a tempo change. An offset or loop stays
 /// in content beats, and transposition applies to the elapsed time alone.
-#[derive(Clone, Copy)]
-pub(crate) struct PlaybackTime<'a> {
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlaybackTime<'a> {
     start: f64,
-    map: Option<&'a suhina_model::TempoMap>,
+    // The start time is the same for every waveform column and every transient.
+    clock: Option<(&'a suhina_model::TempoMap, f64)>,
 }
 
 impl<'a> PlaybackTime<'a> {
     pub(crate) fn new(clip: &Clip, map: &'a suhina_model::TempoMap, arranged_audio: bool) -> Self {
-        let fixed = arranged_audio && !clip.audio.warped && !map.is_constant();
-        Self { start: clip.start, map: fixed.then_some(map) }
+        Self::arrangement(clip.start, clip.audio.warped, arranged_audio.then_some(map))
+    }
+
+    /// The clock for audio placed at `start`, including a placement preview during a drag.
+    /// Without a changing tempo map, project beats and playback beats coincide.
+    pub fn arrangement(start: f64, warped: bool, map: Option<&'a suhina_model::TempoMap>) -> Self {
+        let clock = map.filter(|m| !warped && !m.is_constant()).map(|m| (m, m.time_at(start)));
+        Self { start, clock }
+    }
+
+    /// Project beats from the start to playback beats, before applying pitch, offset or looping.
+    pub fn playback_beats(self, beats: f64) -> f64 {
+        if self.clock.is_some() { self.elapsed(self.start + beats) } else { beats }
+    }
+
+    /// The inverse of [`Self::playback_beats`], for placing marks back on the timeline.
+    pub fn project_beats(self, elapsed: f64) -> f64 {
+        if self.clock.is_some() { self.position(elapsed) - self.start } else { elapsed }
     }
 
     pub(crate) fn elapsed(self, beat: f64) -> f64 {
-        match self.map {
-            Some(m) => (m.time_at(beat) - m.time_at(self.start)) / m.start_per_beat(),
+        match self.clock {
+            Some((m, at)) => (m.time_at(beat) - at) / m.start_per_beat(),
             None => beat - self.start,
         }
     }
 
     pub(crate) fn position(self, elapsed: f64) -> f64 {
-        match self.map {
-            Some(m) => m.beat_at(m.time_at(self.start) + elapsed * m.start_per_beat()),
+        match self.clock {
+            Some((m, at)) => m.beat_at(at + elapsed * m.start_per_beat()),
             None => self.start + elapsed,
         }
     }

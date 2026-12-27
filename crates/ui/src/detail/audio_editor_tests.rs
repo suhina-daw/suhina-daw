@@ -5,6 +5,7 @@ use super::*;
 
 fn view(markers: &[(f64, f64)]) -> AudioView {
     AudioView {
+        warped: !markers.is_empty(),
         file: "a.wav".into(),
         offset: 0.0,
         loop_range: None,

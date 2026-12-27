@@ -1194,6 +1194,7 @@ pub(super) fn clip_box<'a>(
             envelope_place = Some(crate::arrangement::envelope::Place {
                 rect: wave_area(rect),
                 origin: x_of(start),
+                time: timeline.playback_time(clip, start),
                 beat_width: state.beat_width,
                 ink: envelope_ink,
                 site: "arrangement",
@@ -1220,6 +1221,7 @@ pub(super) fn clip_box<'a>(
                     envelope_place = Some(crate::arrangement::envelope::Place {
                         rect: wave_area(rect),
                         origin: stretched(start),
+                        time: timeline.playback_time(clip, start),
                         beat_width: state.beat_width * factor as f32,
                         ink: envelope_ink,
                         site: "arrangement",
@@ -1286,9 +1288,10 @@ pub(super) fn clip_box<'a>(
     if let Some(view) = clip.audio_view.as_ref().filter(|_| !carried_away) {
         let envelope_painter = painter.with_clip_rect(row.clip);
         let edit = envelope_edited && state.gesture.clip().is_none() && state.gesture.edge().is_none();
-        let place = envelope_place.unwrap_or(crate::arrangement::envelope::Place {
+        let place = envelope_place.unwrap_or_else(|| crate::arrangement::envelope::Place {
             rect: wave_area(rect),
             origin: rect.left(),
+            time: timeline.playback_time(clip, clip.start),
             beat_width: state.beat_width,
             ink: envelope_ink,
             site: "arrangement",
@@ -1761,6 +1764,7 @@ pub(super) fn paint_clip(
     // name over faint notes.
     let low = !has_name;
     let mut content_hidden = low;
+    let time = timeline.playback_time(clip, start);
     if low {
         // The name only, drawn below.
     } else if let Some(view) = clip.audio_view.as_ref().filter(|_| marks.height() >= 4.0)
@@ -1786,15 +1790,21 @@ pub(super) fn paint_clip(
         // waveform shows what is heard while it is edited.
         let envelope = crate::arrangement::envelope::points_now(painter.ctx(), clip.id, &view.envelope);
         let mapping = crate::arrangement::envelope::Mapping::of(view);
+        // Adjacent columns share a file boundary. Map it only once, even on a tempo ramp.
+        let mut a = view.seconds(time.playback_beats(f64::from(from - anchor) * per_point));
         let columns: Vec<waveform::Column> = (0..count)
             .map(|i| {
                 let x = from + i as f32;
-                let elapsed = f64::from(x - anchor) * per_point;
-                let gain = gain
-                    * column_fade(x, ends, per_point, &shown)
-                    * crate::arrangement::envelope::gain_at(&envelope, &mapping, elapsed + per_point / 2.0);
-                let (a, b) = (view.seconds(elapsed), view.seconds(elapsed + per_point));
-                waveform::Column { x: x + 0.5, from: a.min(b), to: a.max(b), gain }
+                let beats = f64::from(x - anchor) * per_point;
+                let mut gain = gain * column_fade(x, ends, per_point, &shown);
+                if !envelope.is_empty() {
+                    let middle = time.playback_beats(beats + per_point / 2.0);
+                    gain *= crate::arrangement::envelope::gain_at(&envelope, &mapping, middle);
+                }
+                let b = view.seconds(time.playback_beats(beats + per_point));
+                let column = waveform::Column { x: x + 0.5, from: a.min(b), to: a.max(b), gain };
+                a = b;
+                column
             })
             .collect();
         let shape = waveform::geometry(peaks, marks, &columns, waveform::scale(painter.ctx()));
@@ -1889,11 +1899,12 @@ pub(super) fn paint_clip(
     }
     // Loop boundaries share the leading edge's contrast, with a small top notch so they
     // remain distinct from the grid and playhead at every lane height.
-    let span = f64::from((rect.right() - x_of(start)) / beat_width);
+    let rate = clip.audio_view.as_ref().map_or(1.0, |audio| audio.rate);
+    let span = time.playback_beats(f64::from((rect.right() - x_of(start)) / beat_width)) * rate;
     let preview_seams = (span > clip.length + 1e-6)
         .then(|| crate::arrangement::timeline::loop_seams_for_span(clip.loop_range, clip.offset, span));
     // The left edge dragged back over earlier passes: their seams too, before the start.
-    let before = f64::from((x_of(start) - rect.left()) / beat_width);
+    let before = -time.playback_beats(f64::from((rect.left() - x_of(start)) / beat_width)) * rate;
     let earlier = if before > 1e-6 {
         crate::arrangement::timeline::loop_seams_before(clip.loop_range, clip.offset, before)
     } else {
@@ -1901,14 +1912,18 @@ pub(super) fn paint_clip(
     };
     let seams: Vec<f64> =
         earlier.into_iter().chain(preview_seams.as_deref().unwrap_or(&clip.seams).iter().copied()).collect();
-    let pass_width = clip.loop_range.map_or(0.0, |range| (range.end - range.start) as f32 * beat_width);
     for seam in seams {
-        let x = x_of(start + seam).round() + 0.5;
+        let beat = time.project_beats(seam / rate);
+        let x = x_of(start + beat).round() + 0.5;
         if x < view.left() - 4.0 || x > view.right() + 4.0 || x <= rect.left() || x >= rect.right() {
             continue;
         }
         painter.vline(x, rect.y_range(), egui::Stroke::new(1.0, motion::mix(body, line_ink, 0.5)));
         // Dense passes should not turn the top edge into a sawtooth.
+        let pass_width = clip.loop_range.map_or(0.0, |range| {
+            let next = time.project_beats((seam + (range.end - range.start)) / rate);
+            (next - beat) as f32 * beat_width
+        });
         if pass_width < 64.0 {
             continue;
         }
