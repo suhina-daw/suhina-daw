@@ -103,10 +103,9 @@ impl Session {
         }
         let at = self.mapped_held.iter().position(|held| held.port == note.port && held.source == source)?;
         let target = self.mapped_held.remove(at).target_now(&self.project)?;
-        // The same note down on another port keeps the target held, when its press ran the same
-        // one: the note can have been mapped elsewhere between the two presses.
-        let mut others = self.mapped_held.iter().filter(|held| held.source == source);
-        if others.any(|held| held.target_now(&self.project) == Some(target)) {
+        // Different notes and ports can hold one slot. Use each press's original
+        // target, even if the mapping changed or the scene moved in the meantime.
+        if self.mapped_held.iter().any(|held| held.target_now(&self.project) == Some(target)) {
             return None;
         }
         target_command(&self.project, target, false)

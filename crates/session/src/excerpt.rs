@@ -207,33 +207,35 @@ fn read(
     // Refuse malformed ranges before opening a file or starting any plug-in.
     let times = Selection::validate(args, listen)?;
     if let Some(path) = args.raw_str("sample").or_else(|| args.raw_str("reference")) {
-        let audio = if let (start, Some(seconds)) = times {
-            // Decode a little beyond the selection so next_start distinguishes EOF.
-            let end = start + seconds;
-            suhina_media::decode_file_prefix(Path::new(path), end + 0.001)
-        } else {
-            suhina_media::decode_file(Path::new(path))
-        }
-        .map_err(|e| e.to_string())?;
-        let rate = audio.sample_rate;
-        if !(8000..=384000).contains(&rate) || !(1..=2).contains(&audio.channels) {
+        let reader = suhina_media::AudioReader::open(Path::new(path))?;
+        let (rate, channels) = (reader.sample_rate(), reader.channels());
+        if !(8000..=384000).contains(&rate) || !(1..=2).contains(&channels) {
             return Err("choose a mono or stereo file at 8 to 384 kHz".into());
         }
-        let range = Selection::new(times, rate, audio.frames() as u64, listen)?;
+        let hour = (suhina_engine::MAX_RENDER_SECONDS * f64::from(rate)).round() as u64;
+        // Plan against the longest legal source, then describe the actual EOF.
+        let planned = Selection::new(times, rate, hour, listen)?;
         output.begin(rate)?;
         let mut block = [0.0; 1024];
-        let mut position = range.start;
-        while position < range.end {
-            check()?;
-            let count = (range.end - position).min(512) as usize;
-            let samples = &mut block[..count * 2];
-            for frame in samples.as_chunks_mut::<2>().0 {
-                let (l, r) = audio.frame_at(position as f64);
-                *frame = [l, r];
-                position += 1;
-            }
-            output.add(samples)?;
-        }
+        let frames = reader.read_blocks(
+            planned.start..planned.end,
+            || check().map_err(String::from),
+            |samples| {
+                for source in samples.chunks(512 * usize::from(channels)) {
+                    let stereo = &mut block[..source.len() * 2 / usize::from(channels)];
+                    if channels == 1 {
+                        for (pair, &sample) in stereo.as_chunks_mut::<2>().0.iter_mut().zip(source) {
+                            pair.fill(sample);
+                        }
+                    } else {
+                        stereo.copy_from_slice(source);
+                    }
+                    output.add(stereo)?;
+                }
+                Ok(())
+            },
+        )?;
+        let range = Selection::new(times, rate, frames, listen)?;
         return Ok((range, Vec::new()));
     }
     let rate = 48000;

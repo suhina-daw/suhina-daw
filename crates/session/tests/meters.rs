@@ -357,3 +357,22 @@ fn the_meters_need_a_playing_engine() {
     assert!(error.contains("no audio engine"), "{error}");
     assert!(run(&mut session, "mixer.resetClip", json!({})).is_err());
 }
+
+#[test]
+fn raw_selection_limits_apply_to_the_output_instead_of_the_file_prefix() {
+    let dir = crate::temp_dir::TempDir::new("long-request");
+    let path = dir.join("short.wav");
+    suhina_test_support::write_wav(&path, SR, 2, suhina_test_support::WavFormat::Float32, &vec![0.25; SR as usize * 2]);
+    let mut s = Session::new(Project::default());
+    // An hour of stereo f32 would exceed the project's single-file budget.
+    let m = run(&mut s, "audio.analyze", json!({"sample":path,"seconds":3600})).unwrap();
+    assert_eq!(m["missing_tail"], json!({"start":1.0,"seconds":3599.0}));
+    // The requested end is past the hour, but the file ends before it.
+    let m = run(&mut s, "audio.analyze", json!({"sample":path,"start":0.25,"seconds":3600})).unwrap();
+    assert_eq!(m["seconds"], 0.75);
+    assert_eq!(m["missing_tail"], json!({"start":1.0,"seconds":3599.25}));
+    assert!(m["next_start"].is_null());
+    let error =
+        suhina_session::excerpt::listen(s.export_data(), &json!({"reference":path,"start":3000,"seconds":1}), || true);
+    assert!(error.err().unwrap().message().contains("empty or out-of-range"));
+}

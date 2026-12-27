@@ -1849,6 +1849,7 @@ fn show_one(
         let place = crate::arrangement::envelope::Place {
             rect: wave,
             origin: x_of(first),
+            time: Default::default(),
             beat_width,
             ink: theme::text_on(panel.to_opaque()),
             site: "audio-editor",

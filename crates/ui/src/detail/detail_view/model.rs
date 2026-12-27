@@ -751,7 +751,7 @@ impl Detail {
                                 let id = suhina_engine::param_id(&lane.param)?;
                                 let plugin = device_box.plugin.as_ref()?;
                                 let info = plugin.listed.as_deref()?.iter().find(|p| p.id == id)?;
-                                Some(scale_of(&graph_parameter(device, info)))
+                                Some(scale_of(&graph_parameter(device, info, None)))
                             }),
                     };
                     let Some(scale) = scale else { continue };
@@ -1110,8 +1110,19 @@ pub(super) fn device_box(
         .and_then(Option::as_ref)
         .filter(|r| r.status == PluginStatus::Running)
         .and_then(|r| r.params.as_deref());
-    let graph = listed.map(|list| plugin_graph(d, list));
-    let configure = configured.as_ref().is_some_and(|(track, at)| *track == id && *at == DeviceAt(path.to_vec()));
+    let configure = configured.as_ref().is_some_and(|(track, at)| *track == id && at.0 == path);
+    // Share one lookup across the panel and Configure. A later stored value
+    // replaces an earlier spelling of the same numeric ID, as in playback.
+    let mut stored = std::collections::HashMap::new();
+    if listed.is_some() || (configure && report.is_some()) {
+        for p in &d.params {
+            if let Some(id) = suhina_engine::param_id(&p.id) {
+                stored.insert(id, p.value);
+            }
+        }
+    }
+    let parameter = |p: &suhina_plugins::ParamInfo| graph_parameter(d, p, stored.get(&p.id).copied());
+    let graph = listed.map(|list| plugin_graph(d, list, parameter));
     let (map_candidates, mapped_dials, map_configs, map_active) = match &d.kind {
         DeviceKind::Builtin(id) if suhina_device_registry::parameter_map_supported(id) => {
             let candidates = suhina_device_registry::dial_candidates(id);
@@ -1269,7 +1280,7 @@ pub(super) fn device_box(
             let mut plugin = PluginBox::from_report(report);
             plugin.hidden = d.hidden_params.clone();
             if configure {
-                plugin.parameters = plugin_parameters(d, plugin.listed.as_deref().unwrap_or_default()).into();
+                plugin.parameters = plugin_parameters(plugin.listed.as_deref().unwrap_or_default(), parameter).into();
             }
             plugin
         }),
@@ -1290,18 +1301,25 @@ fn can_show_plugin_parameter(p: &suhina_plugins::ParamInfo) -> bool {
 
 /// Every parameter a plug-in lists that its panel can show, hidden ones included, in its order:
 /// what Configure lists. Built only for the device whose dialog is open.
-fn plugin_parameters(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo]) -> Vec<GraphParameter> {
+fn plugin_parameters(
+    list: &[suhina_plugins::ParamInfo],
+    parameter: impl Fn(&suhina_plugins::ParamInfo) -> GraphParameter,
+) -> Vec<GraphParameter> {
     list.iter()
         .filter(|p| can_show_plugin_parameter(p))
         .take(suhina_plugins::protocol::MAX_PARAMS)
-        .map(|p| graph_parameter(d, p))
+        .map(parameter)
         .collect()
 }
 
 /// A plug-in's generated panel as a graph: the first [`suhina_device_sdk::MAX_PARAMETERS`]
 /// parameters it lists that the panel can show, less the ids its project leaves out. Only these
 /// are built, so a plug-in that lists thousands costs its panel only what it draws.
-fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamInfo]) -> GraphBox {
+fn plugin_graph(
+    d: &suhina_engine::model::Device,
+    list: &[suhina_plugins::ParamInfo],
+    parameter: impl Fn(&suhina_plugins::ParamInfo) -> GraphParameter,
+) -> GraphBox {
     GraphBox {
         canvas: None,
         expanded: None,
@@ -1312,7 +1330,7 @@ fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamI
             .iter()
             .filter(|p| can_show_plugin_parameter(p) && !d.hides_plugin_parameter(p.id))
             .take(suhina_device_sdk::MAX_PARAMETERS)
-            .map(|p| graph_parameter(d, p))
+            .map(parameter)
             .collect(),
     }
 }
@@ -1320,10 +1338,12 @@ fn plugin_graph(d: &suhina_engine::model::Device, list: &[suhina_plugins::ParamI
 /// One plug-in parameter as the device panel shows it, with the value the project keeps for it
 /// or the one the plug-in listed, and its own text for that value. A switch is a toggle; a
 /// stepped parameter moves in its steps.
-fn graph_parameter(d: &suhina_engine::model::Device, p: &suhina_plugins::ParamInfo) -> GraphParameter {
+fn graph_parameter(
+    d: &suhina_engine::model::Device,
+    p: &suhina_plugins::ParamInfo,
+    stored: Option<f64>,
+) -> GraphParameter {
     let id = p.id.to_string();
-    // The last value wins, as the engine reads a duplicate parameter id.
-    let stored = d.params.iter().rev().find(|v| suhina_engine::param_id(&v.id) == Some(p.id)).map(|v| v.value);
     let toggle = p.steps == 1 && p.min == 0.0 && p.max == 1.0;
     let mut ui = suhina_device_sdk::ParameterUi { group: p.group.clone(), decimals: 2, ..Default::default() };
     if p.steps > 1 {
@@ -1446,15 +1466,16 @@ fn give_macro_targets(boxed: &mut GroupBox, group: &suhina_engine::model::Device
             device.macros.group = Some((here.clone(), format!("{b}/{i}"), names.clone()));
         }
     }
+    let paths = group.mapping_paths();
     for (m, macro_) in group.macros.iter().enumerate() {
         for mapping in &macro_.mappings {
-            let Some(relative) = group.mapped_path(mapping.device) else { continue };
+            let Some(relative) = paths.get(mapping.device) else { continue };
             let mut at = path.to_vec();
             at.extend(relative.iter().map(|&i| i as usize));
             let Some(device) = boxed.branches.iter_mut().find_map(|b| find(&mut b.devices, &at)) else { continue };
             // A plug-in parameter id is a number, so its canonical text is what its controls
             // name: the session and the model treat "7" and "07" as the same parameter.
-            let plugin = group.device_at(&relative).is_some_and(|d| {
+            let plugin = group.device_at(relative).is_some_and(|d| {
                 matches!(
                     d.kind,
                     DeviceKind::Clap { .. }

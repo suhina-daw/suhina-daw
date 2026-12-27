@@ -953,6 +953,10 @@ while a choice is made. The Configure button
 shows only while the plug-in has listed parameters; while the project is stopped its panel has
 none to offer.
 
+The panel and Configure use the same stored values. Parameter IDs are numeric. If a
+project lists the same ID twice (for example `07` and `7`), its last value wins.
+Otherwise a parameter with no saved value uses the value the plug-in reported.
+
 Hiding a parameter changes only its panel. Its value stays in the project (`Device::params`), its
 automation lane still plays, and the plug-in's sound is untouched; the generated panel and the
 parameter manager know which ids to leave out from the device's `hidden_params`, and which to

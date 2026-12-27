@@ -109,6 +109,8 @@ track's, so the plug-in is no longer one of the track's effects:
   Deleting drops the editor's links but keeps existing prints until an upstream refresh.
   **Render this state** prints just the selected editor, before clip gain,
   fades and track devices, to a new stereo float WAV in the project's `ARA/` folder.
+  A print that would exceed the project reader's 1 GiB decoded audio limit per file
+  is refused before rendering. The clip keeps its current audio.
   On the last stage the WAV plays directly. On an earlier stage the next editor gets the
   new samples with the same source and modification IDs. The editor decides how it
   reanalyzes changed samples. Further printed stages keep their audio and show `*`

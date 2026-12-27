@@ -821,3 +821,24 @@ fn a_split_at_transients_refuses_what_it_cannot_cut() {
     assert!(refused.is_err());
     assert_eq!(clips(&session).len(), 1);
 }
+
+#[test]
+fn a_transient_at_the_loop_start_counts_only_interior_cuts() {
+    let dir = TempDir::new("loop-cut-limit");
+    let (mut s, id) = tone(&dir);
+    run(&mut s, "clip.setLoop", json!({"clip":id,"start":0,"end":1})).unwrap();
+    let looped = s.project().clone();
+    run(&mut s, "clip.setLength", json!({"clip":id,"length":1026})).unwrap();
+    let cuts = json!({"clip":id,"transients":[0.0]});
+    let before = s.project().clone();
+    assert!(run(&mut s, "clip.splitAtTransients", cuts.clone()).is_err());
+    assert_eq!(s.project(), &before);
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(s.project(), &looped);
+    run(&mut s, "clip.setLength", json!({"clip":id,"length":1025})).unwrap();
+    let result = run(&mut s, "clip.splitAtTransients", cuts).unwrap();
+    assert_eq!(result["ats"].as_array().unwrap().len(), 1024);
+    assert_eq!(clips(&s).len(), 1025);
+    run(&mut s, "edit.undo", json!({})).unwrap();
+    assert_eq!(clips(&s).len(), 1);
+}

@@ -84,7 +84,7 @@ impl App {
         };
         let keys = &self.view.launch_keys;
         let Some(session) = self.projects.get_mut(active) else { return };
-        live.set_mapped_notes(crate::session::launch_keys::mapped_notes(session.project()), keys.mode.on);
+        live.sync_mapped_notes(session, keys.mode.on, crate::session::launch_keys::mapped_notes);
         let mut run = Vec::new();
         for note in live.drain_mapped() {
             match keys.learn_note(note) {

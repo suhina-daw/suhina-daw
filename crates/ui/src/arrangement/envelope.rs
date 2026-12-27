@@ -478,9 +478,11 @@ fn dragged_db(ui: &Ui, rect: Rect, pointer: Pos2, before: f64, top: f64) -> f64 
 /// included), the x of the clip's own start, where its beats are counted from, and the width of
 /// a beat, so the line goes on with the passes of a loop as an edge is dragged out.
 #[derive(Debug, Clone, Copy)]
-pub struct Place {
+pub struct Place<'a> {
     pub rect: Rect,
     pub origin: f32,
+    /// The Arrangement follows playback. The file editor already uses content beats.
+    pub time: suhina_session::PlaybackTime<'a>,
     pub beat_width: f32,
     /// The ink that reads on the clip's color, as its name has: white on most, black on a
     /// light one. The line and the points are drawn in it.
@@ -500,7 +502,7 @@ pub struct Place {
 pub fn show(
     ui: &Ui,
     painter: &egui::Painter,
-    place: Place,
+    place: Place<'_>,
     clip: ClipId,
     name: &str,
     view: &AudioView,
@@ -508,8 +510,9 @@ pub fn show(
     snap: &dyn Fn(f64) -> f64,
     actions: &mut Vec<Action>,
 ) {
-    let Place { rect, origin, beat_width, ink: line_ink, site } = place;
-    let length = f64::from((rect.right() - origin) / beat_width.max(1e-3));
+    let Place { rect, origin, time, beat_width, ink: line_ink, site } = place;
+    let span = f64::from((rect.right() - origin) / beat_width.max(1e-3));
+    let length = time.playback_beats(span);
     if rect.width() <= 1.0 || rect.height() <= 4.0 || length <= 0.0 {
         return;
     }
@@ -521,14 +524,15 @@ pub fn show(
     }
     let mapping = Mapping::of(view);
     let top = top(settings.ceiling, &points);
-    let x_of = |elapsed: f64| origin + elapsed as f32 * beat_width;
-    let elapsed_at = |x: f32| f64::from((x - origin) / beat_width.max(1e-3)).clamp(0.0, length);
+    let x_of = |elapsed: f64| origin + time.project_beats(elapsed) as f32 * beat_width;
+    let beats_at = |x: f32| f64::from((x - origin) / beat_width.max(1e-3)).clamp(0.0, span);
+    let elapsed_at = |x: f32| time.playback_beats(beats_at(x));
     // On the timeline's grid sideways too, unless the points move freely.
     // Alt frees a point being dragged, as on the piano roll's grid.
     let free = free_move(ui.ctx()) || ui.input(|i| i.modifiers.shift || i.modifiers.alt);
     let placed_at = |x: f32| {
-        let elapsed = elapsed_at(x);
-        if free { elapsed } else { snap(elapsed).clamp(0.0, length) }
+        let beats = beats_at(x);
+        time.playback_beats(if free { beats } else { snap(beats).clamp(0.0, span) })
     };
     // The gain envelope's points and their line while it is edited: `clip-envelope`'s `color`.
     let look = crate::kit::element::CLIP_ENVELOPE.look();
@@ -693,7 +697,7 @@ pub fn show(
                 continue;
             }
             let mid = (a.beat + b.beat) / 2.0;
-            let center = Pos2::new((xa + xb) / 2.0, y_of(rect, envelope_db_at(&points, mid), top));
+            let center = Pos2::new(x_of(at + span / 2.0), y_of(rect, envelope_db_at(&points, mid), top));
             let hit = Rect::from_center_size(center, Vec2::splat(POINT_HIT)).intersect(visible);
             if hit.width() <= 0.0 || hit.height() <= 0.0 {
                 continue;

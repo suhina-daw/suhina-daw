@@ -197,6 +197,9 @@ a device inside the group (at any depth) and a range on that parameter's travel:
 - One parameter is mapped by at most one macro. While it is mapped, the parameter follows the
   macro: the device panel shows it as mapped and `device.setParam` on it is refused with a message
   that names the macro. This keeps the value of every parameter defined by one source.
+- A macro move resolves the group's targets once, by device ID in the project or by
+  depth-first position in a preset. Moving a device or undoing an edit takes effect
+  on the next move.
 - A macro in a nested group can be mapped by a macro of the outer group, as any other parameter,
   so a preset's controls stay usable after it is put inside another group.
 - Mapping a parameter sets it for the macro's value at once, so it follows the macro from the

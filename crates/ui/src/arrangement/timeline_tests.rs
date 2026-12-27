@@ -75,6 +75,7 @@ fn audio_clips_map_beats_to_file_seconds_like_the_engine() {
         file: "a.wav".into(),
         offset: 1.0,
         loop_range: Some((0.0, 4.0)),
+        warped: false,
         markers: Default::default(),
         seconds_per_beat: 0.5,
         rate: 1.0,
@@ -92,7 +93,8 @@ fn audio_clips_map_beats_to_file_seconds_like_the_engine() {
     let intro = AudioView { offset: 1.0, loop_range: Some((2.0, 4.0)), ..linear.clone() };
     assert_eq!(intro.seconds(-0.5), 0.25);
     assert_eq!(intro.seconds(-2.0), 1.5);
-    let warped = AudioView { markers: vec![(0.0, 0.0), (4.0, 1.0)], loop_range: None, offset: 0.0, ..linear };
+    let warped =
+        AudioView { warped: true, markers: vec![(0.0, 0.0), (4.0, 1.0)], loop_range: None, offset: 0.0, ..linear };
     assert_eq!(warped.seconds(2.0), 0.5);
     // Beyond the last marker the last segment carries on.
     assert_eq!(warped.seconds(8.0), 2.0);
@@ -425,6 +427,7 @@ fn inside_lanes_counts_the_tracks_a_group_holds() {
 #[test]
 fn a_warped_clips_tempo_comes_from_its_markers() {
     let view = |markers: Vec<(f64, f64)>| AudioView {
+        warped: true,
         file: String::new(),
         offset: 0.0,
         loop_range: None,
@@ -448,6 +451,7 @@ fn a_warped_clips_tempo_comes_from_its_markers() {
 fn a_dragged_tempo_or_pitch_draws_the_clip_at_its_new_length() {
     use crate::arrangement::{Dragged, TempoPreview};
     let view = |markers: Vec<(f64, f64)>, rate: f64| AudioView {
+        warped: !markers.is_empty(),
         file: String::new(),
         offset: 0.0,
         loop_range: None,

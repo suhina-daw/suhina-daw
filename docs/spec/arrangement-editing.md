@@ -548,7 +548,13 @@ both parts' indices (`first`, `second`).
   (`offset`) is the content position the clip had reached there, following the loop (a clip
   whose start marker is at or past the loop end starts at the loop start) and, for a transposed
   audio clip that is not warped, the faster or slower speed it moves through its file at
-  (`2^(transpose / 12)` content beats per beat). Loop, warp markers, warp mode, gain, envelope and
+  (`2^(transpose / 12)` content beats per beat at the starting tempo). Through tempo changes,
+  unwarped audio follows elapsed seconds. The same clock locates each transient, the
+  range Reverse turns around and the file samples drawn in each column of the waveform.
+  For example, if the tempo drops from 120 to 60 BPM before a one-beat clip, its
+  waveform shows a full second of unwarped audio. A sound at 0.75 seconds appears
+  three quarters of the way across. Warped audio still follows project beats.
+  Loop, warp markers, warp mode, gain, envelope and
   transpose are the clip's, and both parts keep them as they were.
 - **Fades:** the first part keeps the fade-in and the second the fade-out, each with its shape
   and curve; there is no fade at the cut (a zero-length fade, so only the engine's 2 ms click
@@ -632,6 +638,10 @@ panel, play a clip backwards (`clip.reverse`); the same again plays it forwards.
   project file (`<name> reversed.wav`), so the project has to be saved first. The source file is
   never changed, and a clip reversed again goes back to it, also after the project is saved and
   opened again. With the source file gone, the reversed one is reversed instead.
+  If the reversed file cannot be read, switching Reverse off can still recover the
+  original. A mono source stays mono. Within a session, turning Reverse back on can reuse an
+  unchanged file for the same source. Turning it off leaves no unused content in the
+  saved project. The WAV stays on disk for undo and older saves.
 - What sits on the content's beats turns with the audio: warp markers, the gain envelope, the loop
   and the start marker. The clip plays the same part, backwards, in the same place with the same
   length. Fades stay at the clip's edges. A gain point past the file's end is not kept: the

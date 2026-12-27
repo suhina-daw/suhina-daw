@@ -148,3 +148,17 @@ fn a_clip_at_the_hour_limit_is_refused_once_its_latency_is_added() {
         "the clip plus latency did not hit the render limit: {error}"
     );
 }
+
+#[test]
+fn an_ara_print_must_fit_the_project_reader_before_rendering() {
+    // At 48 kHz a fifty-minute stereo stage fits the offline budget but not the project reader.
+    let (project, audio, clip_id) = project(6000.0);
+    let (mut session, _renderer, dir) = start("reopen-limit", project, audio);
+    let before = session.project().clone();
+    let result = session.execute("clip.renderAra", &json!({ "clips": [{ "clip": clip_id.0 }], "device": 0 }));
+    let error = result.unwrap_err().message().to_owned();
+    assert!(error.contains("1 GiB"), "{error}");
+    assert_eq!(session.project(), &before);
+    assert!(!dir.join("ARA").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

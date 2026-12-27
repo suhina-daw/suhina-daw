@@ -113,7 +113,7 @@ fn setting_a_duplicate_plugin_parameter_updates_the_value_that_plays() {
     project.channels[0].devices[0].params.push(DeviceParam::new("2", 0.25));
     project.channels[0].devices[0].params.push(DeviceParam::new("2", 0.4));
     let mut session = Session::new(project);
-    set_plugin_param(&mut session, &json!({ "track": 1, "device": 0 }), TrackId(1), &[0], "2", 0.75).unwrap();
+    set_plugin_param(&mut session, TrackId(1), &[0], "2", 0.75).unwrap();
     let values: Vec<f64> =
         session.project().channels[0].devices[0].params.iter().filter(|p| p.id == "2").map(|p| p.value).collect();
     assert_eq!(values, [0.25, 0.75], "the last value, which the engine plays, is the one set");
@@ -640,8 +640,7 @@ fn a_macro_drag_of_a_grouped_plugin_parameter_past_16_bits_needs_no_new_graph() 
     seen.lock().unwrap().clear();
     for (frame, value) in [0.25, 0.5, 0.75].into_iter().enumerate() {
         // What a frame of the drag sends: a keyed message, not `None` (a new graph).
-        let call = json!({ "track": 1, "device": 0 });
-        let messages = crate::macros::apply(&mut session, &call, &[0], 1, value).unwrap();
+        let messages = crate::macros::apply(&mut session, TrackId(1), &[0], 1, value).unwrap();
         let messages = messages.unwrap_or_else(|| panic!("frame {frame} of the drag needs a new graph"));
         let stored = suhina_model::device_at(&session.project().channels[0].devices, &[0, 0, 0])
             .unwrap()

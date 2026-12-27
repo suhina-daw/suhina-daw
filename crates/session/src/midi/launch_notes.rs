@@ -53,6 +53,8 @@ struct Held {
 pub(super) struct Taken {
     /// The mapped notes, as (channel 1 to 16, note).
     notes: BTreeSet<(u8, u8)>,
+    /// Session, edit count and learn mode of the last window update.
+    pub(super) revision: Option<(u64, u64, bool)>,
     /// Every note is taken: the mapping mode is on and learns the next one.
     every: bool,
     held: Vec<Held>,
@@ -74,6 +76,7 @@ impl std::fmt::Debug for Taken {
 impl Taken {
     /// Sets the notes to take. Notes held now stay taken until they are let go.
     pub(super) fn set(&mut self, notes: BTreeSet<(u8, u8)>, every: bool) {
+        self.revision = None;
         self.notes = notes;
         self.every = every;
     }
@@ -114,6 +117,7 @@ impl Taken {
     /// handoff runs it on the project the notes were pressed in.
     pub(super) fn hand_off(&mut self) -> Vec<MappedNote> {
         self.release(|_| true);
+        self.revision = None;
         self.notes.clear();
         self.every = false;
         self.queue.drain(..).collect()

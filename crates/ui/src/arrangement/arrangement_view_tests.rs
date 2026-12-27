@@ -1561,6 +1561,100 @@ fn a_fade_far_wider_than_the_view_is_drawn_where_it_is() {
     assert!(fade_line_within(rect, FadeEdge::In, -5000.0, -4000.0, FadeCurve::default(), lane.x_range()).is_empty());
 }
 
+fn waveform_project() -> Project {
+    use suhina_engine::model::{AudioRegion, LaneData};
+    let mut project = crate::demo::demo_project();
+    project.transport.tempo_bpm = 120.0;
+    let clip = &mut project.arrangement.lanes[0].clips[0];
+    clip.start = 4.0;
+    clip.length = 1.0;
+    clip.loop_range = None;
+    clip.audio.warped = false;
+    let content = project.contents.iter_mut().find(|c| c.id == clip.content).unwrap();
+    content.lanes[0].data = LaneData::Audio(AudioRegion {
+        file: "pulse.wav".into(),
+        absolute_file: None,
+        sample_rate: Some(48_000),
+        channels: Some(1),
+        duration_seconds: Some(1.0),
+        stream: None,
+    });
+    project
+}
+
+/// At 60 BPM a one-beat clip plays the full second, including a pulse in its last quarter.
+/// Reading the waveform at the initial 120 BPM instead would paint only silence.
+#[test]
+fn an_unwarped_waveform_shows_the_pulse_after_a_tempo_step() {
+    use crate::kit::waveform;
+    use std::sync::Arc;
+    use suhina_engine::model::TempoPoint;
+
+    let mut project = waveform_project();
+    project.transport.tempo_changes = vec![TempoPoint { beat: 2.0, bpm: 60.0, ramp: false }].into();
+    let mut timeline = Timeline::build(&project, None);
+    let mut samples = vec![0.0; 48_000];
+    samples[36_000..40_800].fill(1.0);
+    let audio = Arc::new(suhina_engine::AudioData { sample_rate: 48_000, channels: 1, samples });
+    Arc::make_mut(&mut timeline.waveforms).insert("pulse.wav".into(), Arc::new(waveform::peaks(&audio)));
+    let clip = &timeline.lanes[0].clips[0];
+    let rect = Rect::from_min_size(Pos2::new(100.0, 40.0), Vec2::new(200.0, 100.0));
+    let x_of = |beat: f64| rect.left() + (beat - clip.start) as f32 * rect.width();
+    let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+        paint_clip(
+            ui.painter(),
+            rect,
+            rect.x_range(),
+            &timeline.lanes[0],
+            clip,
+            Shown::of(clip),
+            clip.start,
+            &x_of,
+            rect.width(),
+            &timeline,
+            false,
+            &ArrangementViewState::default().clip_look(),
+        );
+    });
+    output.textures_delta.clear();
+    let wave = wave_area(rect);
+    let has_peak = |x: f32| {
+        output.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|v|
+            (v.pos.x - x).abs() < 1.0 && v.pos.y < wave.center().y - wave.height() * 0.25))
+        })
+    };
+    assert!(has_peak(x_of(4.8)), "missing pulse at 0.8 seconds");
+    assert!(!has_peak(x_of(4.4)), "the first half of the file is silent");
+}
+
+#[test]
+fn waveform_positions_on_a_ramp_use_the_placement_and_keep_offsets_in_content_beats() {
+    use suhina_engine::model::{LoopRange, TempoPoint};
+    let mut project = waveform_project();
+    project.transport.tempo_changes = vec![TempoPoint { beat: 4.0, bpm: 60.0, ramp: true }].into();
+    let source = &mut project.arrangement.lanes[0].clips[0];
+    source.offset = 0.25;
+    source.audio.transpose = 12.0;
+    source.loop_range = Some(LoopRange { start: 0.0, end: 2.0 });
+    let timeline = Timeline::build(&project, None);
+    let clip = &timeline.lanes[0].clips[0];
+    // Drag the clip to beat 2. From beat 2 to beat 3 the tempo falls from 90 to 75 BPM.
+    let time = timeline.playback_time(clip, 2.0);
+    let elapsed = time.playback_beats(1.0);
+    let seconds = 4.0 * (90.0_f64 / 75.0).ln();
+    assert!((elapsed * 0.5 - seconds).abs() < 1e-10);
+    assert!((time.project_beats(elapsed) - 1.0).abs() < 1e-10);
+    let file = clip.audio_view.as_ref().unwrap().seconds(elapsed);
+    assert!((file - (0.125 + 2.0 * seconds - 1.0)).abs() < 1e-10);
+
+    // Warp follows project beats even with no warp markers to interpolate.
+    project.arrangement.lanes[0].clips[0].audio.warped = true;
+    let timeline = Timeline::build(&project, None);
+    let clip = &timeline.lanes[0].clips[0];
+    assert_eq!(timeline.playback_time(clip, 2.0).playback_beats(1.0), 1.0);
+}
+
 /// Zoomed far in, the waveform's fade is measured from the clip's true start, not from where its
 /// drawn body was cut near the view: a long fade-in nearly done at the view is nearly full there,
 /// however much of it lies out of sight to the left.

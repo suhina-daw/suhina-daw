@@ -560,3 +560,42 @@ fn a_pad_held_when_another_project_becomes_active_is_released_in_its_own_project
     assert!(live.drain_mapped().is_empty());
     assert_eq!(live.drain_observed().len(), 1);
 }
+
+#[test]
+fn two_different_notes_hold_one_slot_until_both_are_released() {
+    for (first, last) in [(36, 37), (37, 36)] {
+        let (mut s, mut renderer) = playing_gates();
+        let target = json!({"command":"clip.launch","track":2,"scene":1});
+        run(&mut s, "mapping.add", json!({"source":"note:10:37","target":target})).unwrap();
+        hit(&mut s, pad(36, true));
+        hit(&mut s, pad(37, true));
+        advance(&mut renderer, BEAT);
+        map_pad(&mut s, 1, 0);
+        run(&mut s, "scene.insert", json!({"scene":0})).unwrap();
+        assert_eq!(hit(&mut s, pad(first, false)), None);
+        advance(&mut renderer, 256);
+        assert_eq!(playing_scene(&mut s, 1), json!(2));
+        assert_eq!(hit(&mut s, pad(last, false)), Some("clip.release"));
+        advance(&mut renderer, 1);
+        assert_eq!(playing_scene(&mut s, 1), Value::Null);
+    }
+}
+
+#[test]
+fn the_last_pad_release_cancels_the_next_repeat_and_lets_the_clip_play_on() {
+    let (mut s, mut renderer) = playing_gates();
+    run(&mut s, "clip.setLaunchMode", json!({"track":2,"scene":1,"mode":"repeat"})).unwrap();
+    run(&mut s, "clip.setQuantization", json!({"track":2,"scene":1,"value":"1/4"})).unwrap();
+    let target = json!({"command":"clip.launch","track":2,"scene":1});
+    run(&mut s, "mapping.add", json!({"source":"note:10:37","target":target})).unwrap();
+    hit(&mut s, pad(36, true));
+    hit(&mut s, pad(37, true));
+    advance(&mut renderer, BEAT + 1);
+    assert_eq!(hit(&mut s, pad(37, false)), None);
+    advance(&mut renderer, 256);
+    assert!(state(&mut s)["tracks"][1]["queued"].is_object());
+    assert_eq!(hit(&mut s, pad(36, false)), Some("clip.release"));
+    advance(&mut renderer, 256);
+    assert_eq!(state(&mut s)["tracks"][1]["queued"], Value::Null);
+    assert_eq!(playing_scene(&mut s, 1), json!(1));
+}

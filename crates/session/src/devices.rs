@@ -25,30 +25,23 @@ fn source_tempo(path: &std::path::Path, audio: &suhina_engine::AudioData, fallba
         .unwrap_or(if fallback > 0. { fallback.clamp(1., 999.) } else { 0. })
 }
 
-fn initial_sampler_tempo(session: &mut Session, params: &Value, detect: bool) -> Result<Option<f64>, CommandError> {
-    let channel = device_channel_read(session, params)?;
-    let path = device_path(&channel.devices, params, "device")?;
-    let device = device_at(&channel.devices, &path).ok_or("device is missing")?;
+fn initial_sampler_tempo(session: &Session, device: &Device, detect: bool) -> Option<f64> {
     if !matches!(&device.kind, DeviceKind::Builtin(id) if id == "sampler")
         || (!detect && device.params.iter().any(|p| p.id == "source_bpm"))
     {
-        return Ok(None);
+        return None;
     }
-    let Some(file) = device.sample_file().map(str::to_owned) else {
-        return Ok(None);
-    };
+    let file = device.sample_file()?;
     let beats = (!detect).then(|| device.params.iter().find(|p| p.id == "warp_beats").map(|p| p.value)).flatten();
     let start = device.params.iter().find(|p| p.id == "start").map_or(0., |p| p.value);
     let end = device.params.iter().find(|p| p.id == "end").map_or(1., |p| p.value);
-    let Some(audio) = session.audio().files.get(&file) else {
-        return Ok(None);
-    };
+    let audio = session.audio().files.get(file)?;
     let duration = audio.frames() as f64 / f64::from(audio.sample_rate.max(1));
     let bpm = beats
         .filter(|_| duration > 0. && end > start)
         .map(|beats| (beats * 60. / (duration * (end - start))).clamp(1., 999.))
-        .unwrap_or_else(|| source_tempo(std::path::Path::new(&file), audio, 0.));
-    Ok(Some(bpm))
+        .unwrap_or_else(|| source_tempo(std::path::Path::new(file), audio, 0.));
+    Some(bpm)
 }
 
 /// Decodes and validates a sample: at least two frames, 1 to 32 channels and a sample rate
@@ -2520,53 +2513,66 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
     )
 }
 
-/// `device.setParam`: refused on a parameter a device group's macro maps, which follows the macro
-/// (docs/spec/device-groups.md › Macros); otherwise [`set_param_free`].
-pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
-    crate::macros::refuse_mapped(session, params)?;
-    set_param_free(session, params, None)
+/// The two ways of specifying a parameter value at the command boundary.
+pub(crate) enum Setting {
+    Value(f64),
+    Normalized(f64),
 }
 
-/// Sets a device's parameter as `device.setParam` does, a mapped one too: the path a macro sets
-/// the parameters it maps through. A group's `macro.N` sets those parameters in turn.
-///
-/// `by` is the macro setting the parameter (its group's path and number), `None` for
-/// `device.setParam`. An edit that also writes other parameters (a `.sd` device's linked pair, a
-/// sampler's tempo cleared by its beats) is refused when one of those is mapped; set by a macro,
-/// it sets its own parameter and leaves the mapped ones out, so each mapped parameter keeps
-/// following its own mapping.
-pub(crate) fn set_param_free(
-    session: &mut Session,
-    params: &Value,
-    by: Option<(&[usize], usize)>,
-) -> Result<Value, CommandError> {
-    let param = Args::new(params).raw_str("param").ok_or("param must be a parameter id, from device.list")?;
-    let mut value = Args::new(params).opt_f64("value")?;
-    let normalized = Args::new(params).opt_f64("normalized")?;
-    match (value.is_some(), normalized.is_some()) {
-        (true, true) => return Err("give value or normalized, not both".into()),
-        (false, false) => return Err("give value or normalized".into()),
-        _ => {}
-    }
-    let source_tempo = match (param, value) {
-        ("warp", Some(value)) if value > 0. => initial_sampler_tempo(session, params, false)?,
-        _ => None,
+pub(crate) struct Applied {
+    value: f64,
+    off: bool,
+    plugin_id: Option<u32>,
+}
+
+/// `device.setParam`: a user may set only a parameter that is free of a macro.
+pub(crate) fn set_param(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    crate::macros::refuse_mapped(session, params)?;
+    let args = Args::new(params);
+    let param = args.raw_str("param").ok_or("param must be a parameter id, from device.list")?;
+    let setting = match (args.opt_f64("value")?, args.opt_f64("normalized")?) {
+        (Some(_), Some(_)) => return Err("give value or normalized, not both".into()),
+        (None, None) => return Err("give value or normalized".into()),
+        (Some(value), None) => Setting::Value(value),
+        (None, Some(value)) => Setting::Normalized(value),
     };
-    if param == "source_bpm" && value == Some(0.) {
-        value = Some(initial_sampler_tempo(session, params, true)?.unwrap_or(0.));
-    }
     let track = track_or_main_id(&session.project, params)?;
-    let channel = device_channel(session, params)?;
-    let path = device_path(&channel.devices, params, "device")?;
-    if device_at(&channel.devices, &path).is_some_and(|d| is_plugin(&d.kind)) {
-        let Some(value) = value else {
+    let path = device_path(&device_channel_read(session, params)?.devices, params, "device")?;
+    let applied = set_param_at(session, track, &path, param, setting, false)?;
+    let id = applied.plugin_id.map_or_else(|| json!(param), |id| json!(id));
+    Ok(with_override(json!({ "device": path_value(&path), "param": id, "value": applied.value }), applied.off))
+}
+
+/// The same edit for a command or a resolved macro target. If a linked parameter
+/// follows a macro, a manual edit is refused and a macro edit leaves that parameter
+/// to its own mapping.
+pub(crate) fn set_param_at(
+    session: &mut Session,
+    track: suhina_model::TrackId,
+    path: &[usize],
+    param: &str,
+    setting: Setting,
+    by_macro: bool,
+) -> Result<Applied, CommandError> {
+    let channel = session.project.channel_of_track(track).ok_or("the track has no mixer channel")?;
+    let device = device_at(&channel.devices, path).ok_or("the device is missing")?;
+    if is_plugin(&device.kind) {
+        let Setting::Value(value) = setting else {
             return Err("a plug-in's normalized position is not known; send value from device.pluginParams".into());
         };
-        return set_plugin_param(session, params, track, &path, param, value);
+        return set_plugin_param(session, track, path, param, value);
     }
-    let mapped = crate::macros::mapped_params(&channel.devices, &path);
-    let live = LiveDevice::of(&channel.devices, &path);
-    let device = device_at_mut(&mut channel.devices, &path).ok_or("the device is missing")?;
+    let source_tempo = match (param, &setting) {
+        ("warp", Setting::Value(value)) if *value > 0. => initial_sampler_tempo(session, device, false),
+        _ => None,
+    };
+    let setting = match (param, setting) {
+        ("source_bpm", Setting::Value(0.)) => {
+            Setting::Value(initial_sampler_tempo(session, device, true).unwrap_or(0.))
+        }
+        (_, other) => other,
+    };
+    let live = LiveDevice::of(&channel.devices, path);
     let mut edits = Vec::new();
     let (param_index, value) = match &device.kind {
         DeviceKind::Builtin(id) => {
@@ -2581,9 +2587,9 @@ pub(crate) fn set_param_free(
                 return Err("the EQ's audition is not saved: device.audition sets it while a band is held".into());
             }
             let spec = info.params.get(index).ok_or("the parameter is missing")?;
-            let value = match value {
-                Some(value) => spec.clamp(value),
-                None => spec.from_normalized(normalized.unwrap_or(0.)),
+            let value = match setting {
+                Setting::Value(value) => spec.clamp(value),
+                Setting::Normalized(n) => spec.from_normalized(n),
             };
             (index, value)
         }
@@ -2597,9 +2603,9 @@ pub(crate) fn set_param_free(
                 .enumerate()
                 .find(|(_, p)| p.id == param)
                 .ok_or_else(|| format!("{} has no parameter {param:?}", graph.name))?;
-            let value = match value {
-                Some(value) => parameter.clamp(value),
-                None => sd_from_normalized(parameter, normalized.unwrap_or(0.)),
+            let value = match setting {
+                Setting::Value(value) => parameter.clamp(value),
+                Setting::Normalized(n) => sd_from_normalized(parameter, n),
             };
             edits = graph
                 .parameter_edits(param, value, |id| {
@@ -2618,9 +2624,9 @@ pub(crate) fn set_param_free(
                 format!("a device group has no parameter {param:?}; it has mix, gain and macro.1 to macro.8")
             })?;
             let &(_, min, max, _) = suhina_engine::GROUP_PARAMS.get(index).ok_or("the parameter is missing")?;
-            let value = match value {
-                Some(value) => value.clamp(min, max),
-                None => min + normalized.unwrap_or(0.).clamp(0., 1.) * (max - min),
+            let value = match setting {
+                Setting::Value(value) => value.clamp(min, max),
+                Setting::Normalized(n) => min + n.clamp(0., 1.) * (max - min),
             };
             (index, value)
         }
@@ -2655,6 +2661,11 @@ pub(crate) fn set_param_free(
     // Every other parameter the edit writes must be free. Set by hand, an edit that would also
     // write a mapped one is refused; set by a macro, it leaves each mapped one to its own mapping
     // (the same macro's too, whose value for it comes from that mapping's range).
+    let mapped = if edits.iter().any(|(_, id, _)| id != param) {
+        crate::macros::mapped_params(&channel.devices, path)
+    } else {
+        Vec::new()
+    };
     let mut refused = None;
     let mut left_out = Vec::new();
     edits.retain(|(index, id, _)| {
@@ -2662,7 +2673,7 @@ pub(crate) fn set_param_free(
             return true;
         };
         left_out.push((*index, id.clone()));
-        if by.is_none() && refused.is_none() {
+        if !by_macro && refused.is_none() {
             refused = Some(format!(
                 "setting {param} also sets {id}, which follows macro {} ({:?}) of the device group {:?} at {}; macro.unmap frees it",
                 m.number,
@@ -2676,6 +2687,8 @@ pub(crate) fn set_param_free(
     if let Some(refused) = refused {
         return Err(refused.into());
     }
+    let channel = session.project.channel_of_track_mut(track).ok_or("the track has no mixer channel")?;
+    let device = device_at_mut(&mut channel.devices, path).ok_or("the device is missing")?;
     let mut messages = Vec::new();
     let mut off = false;
     let mut all_live = true;
@@ -2730,13 +2743,13 @@ pub(crate) fn set_param_free(
     // macro's own when every one of them can be, else they all come in one new graph.
     if let Some(number) = applies_macro {
         let own = std::mem::take(&mut session.sync.param_edits);
-        let mapped = crate::macros::apply(session, params, &path, number, value)?;
+        let mapped = crate::macros::apply(session, track, path, number, value)?;
         session.sync.param_edits = match mapped {
             Some(mapped) if live => own.into_iter().chain(mapped).collect(),
             _ => Vec::new(),
         };
     }
-    Ok(with_override(json!({ "device": path_value(&path), "param": param, "value": value }), off))
+    Ok(Applied { value, off, plugin_id: None })
 }
 
 /// The most parameters one `device.setParams` call sets.
@@ -3365,15 +3378,14 @@ pub(crate) fn randomize(session: &mut Session, params: &Value) -> Result<Value, 
 /// project, and heard from the next block of a playing engine.
 fn set_plugin_param(
     session: &mut Session,
-    params: &Value,
     track: suhina_model::TrackId,
     path: &[usize],
     param: &str,
     value: f64,
-) -> Result<Value, CommandError> {
+) -> Result<Applied, CommandError> {
     let id = plugin_param_id(param)?;
     let value = plugin_value(session, track, path, id, value)?;
-    let channel = device_channel(session, params)?;
+    let channel = session.project.channel_of_track_mut(track).ok_or("the track has no mixer channel")?;
     let live = LiveDevice::of(&channel.devices, path);
     let device = device_at_mut(&mut channel.devices, path).ok_or("the device is missing")?;
     // A project or preset may name one parameter twice; the engine keeps the last, so a set
@@ -3398,7 +3410,7 @@ fn set_plugin_param(
     if !off && let Some(edit) = edit {
         session.sync.param_edits = vec![edit];
     }
-    Ok(with_override(json!({ "device": path_value(path), "param": id, "value": value }), off))
+    Ok(Applied { value, off, plugin_id: Some(id) })
 }
 
 /// Keeps the project's plug-in parameters in step with the running plug-ins: what the host
