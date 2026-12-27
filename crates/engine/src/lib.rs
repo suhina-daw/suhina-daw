@@ -182,9 +182,12 @@ const AUDIO_HEADROOM: f32 = 4.0;
 const NO_COLUMN: u32 = u32::MAX;
 /// Project frames rendered per stretch-voice call.
 const STRETCH_BLOCK: usize = 1024;
-/// What a block's plug-ins leave of the time its queued frames play ([`Renderer::set_render_lead`]),
-/// for the engine itself and the scheduling around it, in seconds.
+/// Maximum time reserved for finishing the mix and scheduling, in seconds.
 const LEAD_MARGIN_SECONDS: f64 = 0.003;
+/// When the queue drains, reserve at most a fifth of this batch's time until the next
+/// device callback for mixing and scheduling. A fixed 3 ms exceeds a whole 128-frame
+/// period at 48 kHz and would leave an armed track only the half-batch minimum.
+const MIN_NEXT_TAKE_SHARE: f64 = 0.8;
 /// The device index of a parameter message that moves a track's volume fader
 /// ([`Controller::set_device_param`]): the value is the channel's new linear volume, and the
 /// playing graph takes it without a new graph where the track's chain can.
@@ -1206,11 +1209,14 @@ impl Renderer {
     /// blocks and one block more leaves every note a frame in the block after it, so notes keep
     /// the spacing they were played with. Call it before every [`Renderer::process`]; without
     /// it, every note plays at the first frame of the next block. Never allocates.
+    pub fn set_live_clock(&mut self, now: u64, delay: u32) {
+        self.live.set_clock(now, delay, self.transport.position);
+    }
+
     /// How far the output is ahead of the device as the next block starts: `queued` frames are
-    /// waiting to be played before it, and the device takes `device` frames at once. The block's
-    /// plug-ins may take the time the complete queued device periods play, less a
-    /// margin, instead of a fixed share of the block: a return's plug-ins, which run after every
-    /// track that sends to them, missed the share left to them in a large project and crackled.
+    /// waiting to be played before it, and the device takes `device` frames at once. The plug-in
+    /// deadline accounts for complete queued periods and this block's share of the time until
+    /// the next callback ([`Renderer::set_last_take`]), with a margin for the engine.
     /// Call it before every [`Renderer::process`] while a device plays. Never allocates.
     pub fn set_render_lead(&mut self, queued: usize, device: usize) {
         self.render_lead = Some((queued, device));
@@ -1224,10 +1230,6 @@ impl Renderer {
     /// ago is overdue and adds nothing. Call it with [`Renderer::set_render_lead`].
     pub fn set_last_take(&mut self, at: Option<Instant>) {
         self.last_take = at;
-    }
-
-    pub fn set_live_clock(&mut self, now: u64, delay: u32) {
-        self.live.set_clock(now, delay, self.transport.position);
     }
 
     /// The output's latency (from the engine to the speaker, measured) and the input device's,
@@ -1609,7 +1611,9 @@ impl Renderer {
                     (period as f64 / rate - since).max(0.0) * share
                 });
                 let room = covered as f64 / rate + to_next_take - LEAD_MARGIN_SECONDS;
-                room.max(block * 0.5)
+                // Protect only the time still available to this batch. Do not renew
+                // the period after a late wake or count the queued reserve twice.
+                room.max(to_next_take * MIN_NEXT_TAKE_SHARE).max(block * 0.5)
             }
             None => block * DEADLINE_SHARE,
         };

@@ -252,19 +252,26 @@ state at `DENORMAL_FLOOR`.
 A late reply resets the hang counter when the next request is accepted: missing
 an audio deadline does not mean the host stopped answering. Superseded starts
 after a rate change are unloaded off the session thread, like accepted instances.
-With measured render lead, the deadline is when the device will take the block: the complete
-device periods covered by queued frames, plus what is left until the device's next take, a
-period after its last one (each read of the ring marks the time once its frames are gone),
-minus 3 ms. When that take needs more frames than the block (a device period longer than the
-engine block), the block has only its share of the time left, by frames, so the blocks after
-it still have theirs. No take yet, or one more than a period ago (overdue), adds nothing, and
-half a render batch is the floor in every case. Counting from
-the next take matters most with an armed track's queue of one block, which is empty after
-every take: from the queued periods alone each block had half its playing time, a quarter
-less again before a bus with plug-ins, though the device needed it a whole period later, and
-a heavy instrument with an effect after it missed nearly every block while its track was
-armed (#1494). All internal chunks
-of the batch share that absolute deadline: the 1024-frame internal limit must neither
+
+With measured render lead, the engine counts complete device periods in the queue and the
+time left until the next take, one period after the last callback (#1494). When the next take
+needs several more blocks, each gets its share of the remaining time by frame count. Before
+the first callback or when the next one is overdue, that share is zero.
+
+The engine normally reserves 3 ms of this total for finishing the mix and scheduling. It
+always leaves the plug-ins at least 80 % of this block's share of the time until the next
+take. The half-batch minimum still applies. With a track armed, the queue can empty on
+every take. At 48 kHz with 128 frames, a block starting immediately then gets 2.13 ms of
+the 2.67 ms period before any bus shares. A later start leaves less time. This changes
+neither the queue depth nor delay compensation.
+
+For the relationship between the device period and real-time work, see Apple's
+[Understanding Audio Workgroups](https://developer.apple.com/documentation/audiotoolbox/understanding-audio-workgroups)
+and Ardour's [Core Audio backend](https://github.com/Ardour/ardour/blob/060b6c53ff2607c1940042a85ad65bcbd22e5c3f/libs/backends/coreaudio/coreaudio_backend.cc#L1348-L1461)
+and [thread scheduling](https://github.com/Ardour/ardour/blob/060b6c53ff2607c1940042a85ad65bcbd22e5c3f/libs/pbd/pthread_utils.cc#L465-L528).
+Suhina sets its own 80 % share for waiting on out-of-process plug-ins.
+
+All internal chunks of the batch share that absolute deadline. The 1024-frame internal limit must neither
 cap a short processing burst while queued audio covers it nor renew the time allowed
 for a hanging processor. Sustained overload still exhausts the queue and misses its
 deadline; extra processing time does not add buffered audio or latency. Playback keeps four engine blocks

@@ -263,6 +263,67 @@ fn an_empty_queue_right_after_a_take_leaves_the_plugins_the_device_period() {
     assert_due(renderer.deadline_at(FRAMES, now), now, 125);
 }
 
+/// At 48 kHz a 128-frame period lasts 2.67 ms. Three 600 µs round trips in series
+/// fit even with a second track playing, but the half-block floor lost the last effect.
+#[test]
+fn an_armed_input_keeps_all_three_effects_at_128_frames() {
+    let effects = ["amp1", "echo", "verb"].map(|id| Device::new(id, DeviceKind::Au { id: format!("aufx/{id}/test") }));
+    let mut p = tracks(vec![effects.into(), vec![plug()]]);
+    p.tracks[0].content = ContentKinds { audio: true, notes: false };
+    p.tracks[0].audio_input = AudioInput { channels: InputChannels::Mono(1), monitor: Monitor::Auto };
+    p.arrangement.lanes.remove(0);
+    let log = Arc::default();
+    let mut stands: Vec<_> =
+        ["amp", "echo", "verb"].map(|name| Timed::new(name, 0.5, Duration::from_micros(600), &log)).into();
+    // Keep the second track's work, but silence its output so we can check the monitored signal.
+    stands.push(Timed::new("backing", 0.0, QUICK, &log));
+    let mut renderer = Renderer::build(
+        &p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
+            .with_plugins(plugins(&p, stands)),
+        48_000,
+        RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let (mut input, ring) = rtrb::RingBuffer::new(128);
+    renderer.set_audio_input(ring, 1, Arc::default());
+    renderer.handle(crate::LaunchCommand::SetArmed { track: TrackId(1), armed: true, input: Default::default() });
+    assert!(renderer.live_armed());
+    renderer.set_render_lead(0, 128);
+    for _ in 0..4 {
+        for _ in 0..128 {
+            input.push(0.5).unwrap();
+        }
+        let take = clock::now();
+        renderer.set_last_take(Some(take));
+        let mut out = [0.0; 256];
+        renderer.process(&mut out);
+        assert_eq!(renderer.plugin_misses(), 0);
+        assert!(out.iter().all(|s| (*s - 0.0625).abs() < 1e-5), "all three gains reach both channels");
+        Manual::advance_to(take + Duration::from_secs_f64(128.0 / 48_000.0));
+    }
+}
+
+/// A late start does not restart the clock. Each batch gets its share of the
+/// remaining period, even when the device takes several batches at once.
+#[test]
+fn a_short_period_keeps_a_margin_and_respects_the_remaining_share() {
+    let mut renderer = one_plug_in();
+    let now = Instant::now();
+    // At 8 kHz the device takes 16 ms. With 3.5 ms gone, the first of two
+    // batches has 6.25 ms left, of which the plug-ins can use 5 ms.
+    renderer.set_render_lead(0, 128);
+    renderer.set_last_take(Some(now - Duration::from_micros(3500)));
+    assert_due(renderer.deadline_at(64, now), now, 5);
+    // The final batch gets the same time if the first used its whole share.
+    renderer.set_render_lead(64, 128);
+    renderer.set_last_take(Some(now - Duration::from_micros(9750)));
+    assert_due(renderer.deadline_at(64, now), now, 5);
+    // No reliable upcoming take: the existing half-block fallback still applies.
+    renderer.set_last_take(None);
+    assert_due(renderer.deadline_at(64, now), now, 4);
+}
+
 /// What is left until the next take: a take 28 ms ago leaves 100 ms of the 128 ms period.
 #[test]
 fn a_take_some_time_ago_leaves_what_is_left_of_its_period() {
