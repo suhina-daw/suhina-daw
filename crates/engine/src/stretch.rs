@@ -272,6 +272,13 @@ impl StretchSpec {
                 if self.pitch != 1.0 {
                     stretch.set_transpose_factor(self.pitch as f32, 0.0);
                 }
+                if self.mode == StretchMode::HighQuality && warp.formants > 0.0 {
+                    // At 0 the formants move with the pitch (no correction); at 100 they stay
+                    // where they were. Between the two, the formant envelope moves by the part
+                    // of the transpose the control does not keep.
+                    let kept = (warp.formants / 100.0) as f32;
+                    stretch.set_formant_factor((self.pitch as f32).powf(1.0 - kept), true);
+                }
                 Engine::Spectral(Box::new(stretch))
             }
         };

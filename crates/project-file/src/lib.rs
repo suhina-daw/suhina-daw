@@ -34,7 +34,7 @@ use suhina_model::{
     TempoSource, TimeSignature, TimeSignatureChange, Track, TrackId, Transport, WarpMarker, automation, max_clip_gain,
     valid_bpm,
 };
-use suhina_model::{ENVELOPE_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
+use suhina_model::{ENVELOPE_RANGE, FORMANTS_RANGE, GRAIN_RANGE, SCATTER_RANGE, SliceAt, SliceTail, WarpSettings};
 use suhina_model::{
     ExpressionKind, ExpressionPoint, MAX_CONTENT_EXPRESSION_POINTS, MAX_CURVE_POINTS, NoteExpression, Shared,
 };
@@ -48,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 29;
+pub const VERSION: u64 = 30;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -1069,16 +1069,19 @@ fn clip_audio_value(a: &ClipAudio) -> Value {
         // code with one outside it still saves to a file that reads back.
         let w = a.warp.held();
         if w != WarpSettings::default() {
-            map.insert(
-                "warp_settings".into(),
-                json!({
-                    "slice": w.slice.name(),
-                    "tail": w.tail.name(),
-                    "envelope": number(w.envelope),
-                    "grain": number(w.grain),
-                    "scatter": number(w.scatter),
-                }),
-            );
+            let mut settings = json!({
+                "slice": w.slice.name(),
+                "tail": w.tail.name(),
+                "envelope": number(w.envelope),
+                "grain": number(w.grain),
+                "scatter": number(w.scatter),
+            });
+            if w.formants != WarpSettings::default().formants
+                && let Some(map) = settings.as_object_mut()
+            {
+                map.insert("formants".into(), json!(number(w.formants)));
+            }
+            map.insert("warp_settings".into(), settings);
         }
     }
     out
@@ -1120,6 +1123,7 @@ fn read_warp_settings(a: &Map<String, Value>, at: &str) -> Result<WarpSettings, 
         envelope: ranged("envelope", ENVELOPE_RANGE, default.envelope)?,
         grain: ranged("grain", GRAIN_RANGE, default.grain)?,
         scatter: ranged("scatter", SCATTER_RANGE, default.scatter)?,
+        formants: ranged("formants", FORMANTS_RANGE, default.formants)?,
     })
 }
 
@@ -1845,6 +1849,16 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
     if version < 19 {
         for channel in &mut project.channels {
             suhina_model::visit_devices_mut(&mut channel.devices, &mut suhina_model::eq_device_legacy_types);
+        }
+    }
+    // Before version 30 High quality had no Formants setting and sounded like 0 %: a project
+    // saved before it opens with formants moving with the pitch, as it heard them then.
+    if version < 30 {
+        let places: Vec<_> = project.all_clips().filter_map(|clip| project.clip_place(clip.id)).collect();
+        for place in places {
+            if let Some(clip) = project.clip_at_mut(place) {
+                clip.audio.warp.formants = 0.0;
+            }
         }
     }
     Ok(project)

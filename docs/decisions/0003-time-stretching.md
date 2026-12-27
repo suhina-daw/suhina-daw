@@ -175,7 +175,7 @@ describe their warp modes; the designs and the code are Suhina's own, in `crates
 | `Tonal` | **Grains** (`suhina_stretch::Grains`): Hann-windowed grains half a grain apart, each read at the file's speed (times the transpose) from where the clip's time is, its start moved within a quarter grain to best match how the grain before goes on (a coarse search, then every frame around the best), so a held note carries on without beating | Grain |
 | `Texture` | **Grains** without the lining up; each start moved at random by up to *scatter* grains, the randomness a function of the grain's number so a render repeats exactly | Grain, Scatter |
 | `Smooth` | the Signalsmith port, 120 ms blocks 30 ms apart (unchanged) | none |
-| `HighQuality` | the Signalsmith port, 200 ms blocks 20 ms apart: more detail for low notes and full mixes, about four times Smooth's work | none |
+| `HighQuality` | the Signalsmith port, 200 ms blocks 20 ms apart: more detail for low notes and full mixes, about four times Smooth's work | Formants (from 2026-12-27) |
 
 Grains and slices need no input buffer and add no latency, so a voice of theirs seeks by starting
 afresh where the clip's time is. Slices read the file at the clip's time; grains read the playlist's
@@ -214,6 +214,22 @@ handovers stay per voice, so nothing else changes on the audio side. The launche
 reader (rule 4), and a test checks that voices rendered on several threads give the same samples
 as on one. Tests that run the threads wait on every thread's acknowledgement
 (`StretchThread::sync`).
+
+## Amendment (2026-12-27): formants kept in High quality
+
+Formant handling belongs to the stretch mode, not to every clip (#1739). `Smooth` stays as it is;
+`HighQuality` gains a **Formants** setting, 0 to 100 %, stored with the clip's other warp settings
+([clip panel](../spec/clip-panel.md) › Warp mode settings, `formants`; [format](../spec/suhina-format.md)
+version 30). At 100 % a transposed clip keeps its original formants; at 0 % they move with the pitch
+as they did. A new clip's setting is 100 %; a project saved before version 30 reads it as 0 %, so it
+sounds as it did. Importing a `.als` clip fills it from Live's `ComplexProFormants` (its default
+100 keeps the formants); the envelope value is still not imported. There is no separate formant
+shift in semitones for now.
+
+The handling is the part of Signalsmith Stretch 1.3.2 that was left out of the port: its formant
+analysis and pitch compensation (`set_formant_factor` in `crates/stretch`, used by
+`crates/engine/src/stretch.rs`). At 0 % the stretcher is not asked to compensate for the transpose;
+between 0 and 100 % the formant factor moves between following the pitch and staying put.
 
 ## Measurements (2026-10-11, the warped-vocal project: 80 s, 58 warped clips, 25 files)
 
