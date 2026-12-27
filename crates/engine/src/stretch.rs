@@ -265,7 +265,7 @@ impl StretchSpec {
             _ => {
                 let mut stretch = if self.mode == StretchMode::HighQuality {
                     let block = (rate * HIGH_QUALITY_BLOCK) as usize;
-                    Stretch::with_blocks(channels, block, (rate * HIGH_QUALITY_INTERVAL) as usize)
+                    Stretch::with_blocks(channels, block, (rate * HIGH_QUALITY_INTERVAL) as usize, rate)
                 } else {
                     Stretch::new(channels, rate)
                 };

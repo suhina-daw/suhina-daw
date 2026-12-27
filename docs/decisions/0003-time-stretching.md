@@ -233,10 +233,12 @@ between 0 and 100 % the formant factor moves between following the pitch and sta
 
 The original automatic fundamental estimate and max/min envelope smoothing mis-level harmonics
 ([Signalsmith Stretch issue 34](https://github.com/Signalsmith-Audio/signalsmith-stretch/issues/34),
-open). This port estimates the fundamental from the autocorrelation of the spectral energy instead,
-and draws the formant envelope through the harmonic peaks as that report proposes; the original
-smoothing remains only when no estimate is found. Tests compare harmonic levels with the intended
-envelope at ±7 semitones and 80–440 Hz fundamentals.
+open). This port estimates the fundamental from a time-domain autocorrelation of the recent input
+between 70 and 700 Hz, taking the shortest peak within 97 % of the strongest so that a steady
+vowel's equal peaks at multiples of its period resolve to the fundamental. It holds the previous
+estimate through low-confidence frames, and draws the formant envelope through the harmonic peaks
+as that report proposes; the original smoothing remains only when no estimate is found. Tests
+compare harmonic levels with the intended envelope at ±7 semitones and 80–440 Hz fundamentals.
 
 ## Measurements (2026-10-11, the warped-vocal project: 80 s, 58 warped clips, 25 files)
 

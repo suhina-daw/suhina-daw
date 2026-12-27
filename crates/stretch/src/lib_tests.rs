@@ -124,14 +124,26 @@ fn formant_keeping_keeps_the_spectral_envelope_where_it_was() {
 fn formant_spacing_follows_the_vowels_fundamental() {
     for f0 in [110.0f32, 147.0, 196.0, 220.0, 294.0, 330.0, 440.0] {
         let input = vowel(f0, 96_000);
-        let mut output = vec![0.0; 96_000];
-        let mut stretch = Stretch::with_blocks(1, (SR * 0.2) as usize, (SR * 0.02) as usize);
+        let mut output = vec![0.0; 2048];
+        let mut stretch = Stretch::with_blocks(1, (SR * 0.2) as usize, (SR * 0.02) as usize, SR);
         stretch.set_transpose_semitones(7.0, 0.0);
         stretch.set_formant_factor(1.0, true);
-        assert!(stretch.exact(&input, &mut output));
         let spacing = f0 * stretch.stft.fft_size() as f32 / SR;
-        let estimated = stretch.freq_estimate + 0.5;
-        assert!((estimated - spacing).abs() <= 3.0, "f0 {f0}: estimated spacing {estimated}, true {spacing}");
+        let mut at = 0;
+        let mut seen = false;
+        while at + 2048 <= input.len() {
+            stretch.process(&input[at..at + 2048], &mut output);
+            at += 2048;
+            let estimated = stretch.freq_estimate + 0.5;
+            if estimated > 1.5 {
+                seen = true;
+                assert!(
+                    (estimated - spacing).abs() <= 3.0,
+                    "f0 {f0} at {at}: estimated spacing {estimated}, true {spacing}"
+                );
+            }
+        }
+        assert!(seen, "f0 {f0}: no spacing estimate");
     }
 }
 
@@ -202,7 +214,7 @@ fn formants_keep_each_harmonic_close_to_the_envelope() {
         for f0 in [80.0f32, 110.0, 147.0, 196.0, 220.0, 294.0, 330.0, 440.0] {
             let input = vowel(f0, 96_000);
             let mut output = vec![0.0; 96_000];
-            let mut stretch = Stretch::with_blocks(1, (SR * 0.2) as usize, (SR * 0.02) as usize);
+            let mut stretch = Stretch::with_blocks(1, (SR * 0.2) as usize, (SR * 0.02) as usize, SR);
             stretch.set_transpose_semitones(semitones, 0.0);
             stretch.set_formant_factor(1.0, true);
             assert!(stretch.exact(&input, &mut output));

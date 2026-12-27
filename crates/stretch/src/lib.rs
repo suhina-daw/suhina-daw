@@ -130,9 +130,9 @@ pub struct Stretch {
     /// The spectral envelope the formant handling works from, one entry per bin and two spare
     /// for interpolating at the top. Allocated when the stretch is built.
     formant_metric: Vec<f32>,
-    /// The centred, square-rooted spectral energy the fundamental estimate correlates.
-    formant_spectrum: Vec<f32>,
-    /// Autocorrelation at each lag of `formant_spectrum`, in the fundamental's search range.
+    /// The recent input block, four samples averaged into one, for the fundamental estimate.
+    formant_samples: Vec<f32>,
+    /// The time-domain autocorrelation at each lag of `formant_samples`.
     formant_correlation: Vec<f32>,
     /// The envelope drawn through the harmonic peaks, and its two monotonic-stack passes.
     formant_log_envelope: Vec<f32>,
@@ -143,6 +143,7 @@ pub struct Stretch {
     formant_compensation: bool,
     /// Cycles per sample; 0 detects the pitch from the spectrum.
     formant_base_freq: f32,
+    sample_rate: f32,
     freq_estimate: f32,
     samples_since_last: usize,
     prev_input_offset: i64,
@@ -159,17 +160,18 @@ pub struct Stretch {
 impl Stretch {
     /// The default preset: 120 ms blocks, 30 ms apart.
     pub fn new(channels: usize, sample_rate: f32) -> Self {
-        Self::with_blocks(channels, (sample_rate * 0.12) as usize, (sample_rate * 0.03) as usize)
+        Self::with_blocks(channels, (sample_rate * 0.12) as usize, (sample_rate * 0.03) as usize, sample_rate)
     }
 
     /// A cheaper preset: 100 ms blocks, 40 ms apart.
     pub fn cheaper(channels: usize, sample_rate: f32) -> Self {
-        Self::with_blocks(channels, (sample_rate * 0.1) as usize, (sample_rate * 0.04) as usize)
+        Self::with_blocks(channels, (sample_rate * 0.1) as usize, (sample_rate * 0.04) as usize, sample_rate)
     }
 
-    /// Blocks of `block` samples, `interval` samples apart. Allocates; everything after this
-    /// except [`Stretch::flush`] and [`Stretch::exact`] does not.
-    pub fn with_blocks(channels: usize, block: usize, interval: usize) -> Self {
+    /// Blocks of `block` samples, `interval` samples apart, at `sample_rate` (used by the formant
+    /// fundamental search). Allocates; everything after this except [`Stretch::flush`] and
+    /// [`Stretch::exact`] does not.
+    pub fn with_blocks(channels: usize, block: usize, interval: usize, sample_rate: f32) -> Self {
         let channels = channels.max(1);
         let block = block.max(16);
         let interval = interval.clamp(1, block / 2);
@@ -189,8 +191,8 @@ impl Stretch {
             freq_multiplier: 1.0,
             freq_tonality_limit: 0.5,
             formant_metric: vec![0.0; bands + 2],
-            formant_spectrum: vec![0.0; bands + 2],
-            formant_correlation: vec![0.0; bands + 2],
+            formant_samples: vec![0.0; block + 2],
+            formant_correlation: vec![0.0; block + 2],
             formant_log_envelope: vec![0.0; bands + 2],
             formant_stack: vec![0; bands + 2],
             formant_mark: vec![0; bands + 2],
@@ -198,6 +200,7 @@ impl Stretch {
             inv_formant_multiplier: 1.0,
             formant_compensation: false,
             formant_base_freq: 0.0,
+            sample_rate: if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 0.0 },
             freq_estimate: 0.0,
             samples_since_last: usize::MAX,
             prev_input_offset: -1,
@@ -729,73 +732,99 @@ impl Stretch {
         low + (high - low) * fraction
     }
 
-    /// The harmonic spacing of the spectrum, as the band coordinate `freq_to_bin` gives
-    /// frequencies (`spacing - 0.5` bands): the smallest clear autocorrelation peak of the
-    /// square-rooted energy between roughly 40 and 1700 Hz. This is the rough fundamental the
-    /// formant envelope needs. It replaces the original's peak-index arithmetic, which for some
-    /// voices picks an octave too high or finds no estimate at all (Signalsmith Stretch issue 34).
+    /// The harmonic spacing, in the band coordinate `freq_to_bin` gives frequencies (`spacing -
+    /// 0.5` bands): the strongest normalized autocorrelation of the recent input between 70 and
+    /// 700 Hz. This is the rough fundamental the formant envelope needs. It replaces the
+    /// original's spectral peak arithmetic, which for some voices picks an octave too high or
+    /// finds no estimate at all (Signalsmith Stretch issue 34); the spectral energy's own
+    /// autocorrelation still picked octave peaks, while the waveform's follows the voice.
     fn estimate_frequency(&mut self) -> f32 {
-        let bands = self.bands;
-        let fft = self.stft.fft_size();
-        let low = ((fft as f32 * 0.0015) as usize).max(1);
-        let high = ((fft as f32 * 0.094) as usize).min(bands);
-        if low + 16 >= high {
+        let rate = self.sample_rate;
+        let block = self.stft.block();
+        if !(rate > 0.0 && rate.is_finite()) || block < 256 {
             return 0.0;
         }
-        let n = high - low;
-        let mut mean = 0.0f32;
-        for b in low..high {
-            mean += self.formant_metric.get(b).copied().unwrap_or(0.0).max(0.0).sqrt();
+        const FACTOR: usize = 2;
+        let n = block / FACTOR;
+        if n < 32 {
+            return 0.0;
         }
-        mean /= n as f32;
-        for b in low..high {
-            let value = self.formant_metric.get(b).copied().unwrap_or(0.0).max(0.0).sqrt() - mean;
-            if let Some(slot) = self.formant_spectrum.get_mut(b) {
-                *slot = value;
+        self.formant_samples.fill(0.0);
+        for c in 0..self.channels {
+            for i in 0..n {
+                let mut sum = 0.0f32;
+                for j in 0..FACTOR {
+                    sum += self.stft.recent_input(c, i * FACTOR + j);
+                }
+                if let Some(slot) = self.formant_samples.get_mut(i) {
+                    *slot += sum;
+                }
             }
         }
-        let min_lag = ((fft as f32 * 0.0009) as usize).max(2);
-        let max_lag = ((fft as f32 * 0.035) as usize).min(n / 2);
+        let mean = self.formant_samples.iter().take(n).sum::<f32>() / n as f32;
+        let mut energy = 0.0f32;
+        for slot in self.formant_samples.iter_mut().take(n) {
+            *slot -= mean;
+            energy += *slot * *slot;
+        }
+        if energy <= 0.0 {
+            return 0.0;
+        }
+        let low_rate = rate / FACTOR as f32;
+        let min_lag = ((low_rate / 700.0).floor() as usize).max(2);
+        let max_lag = ((low_rate / 70.0).ceil() as usize).min(n.saturating_sub(2));
         if min_lag + 2 >= max_lag {
             return 0.0;
         }
-        let mut strongest = 0.0f32;
+        let samples = &self.formant_samples;
+        let correlation = |lag: usize| -> f32 {
+            let (mut dot, mut left, mut right) = (0.0f32, 0.0f32, 0.0f32);
+            for i in 0..n - lag {
+                let a = samples.get(i).copied().unwrap_or(0.0);
+                let b = samples.get(i + lag).copied().unwrap_or(0.0);
+                dot += a * b;
+                left += a * a;
+                right += b * b;
+            }
+            let denominator = (left * right).sqrt();
+            if denominator > 0.0 { dot / denominator } else { 0.0 }
+        };
+        let mut best = -1.0f32;
         for lag in min_lag..=max_lag {
-            let r = Self::spectral_correlation(&self.formant_spectrum, low, high, lag);
+            let r = correlation(lag);
             if let Some(slot) = self.formant_correlation.get_mut(lag) {
                 *slot = r;
             }
-            strongest = strongest.max(r);
-        }
-        if strongest <= 0.05 {
-            return 0.0;
-        }
-        // A spacing and its multiples all correlate; the smallest clear peak is the spacing
-        // itself. Preferring a multiple joins every other harmonic and leaves the ones between.
-        let threshold = (strongest * 0.35).max(0.08);
-        for lag in min_lag + 1..max_lag {
-            let r = self.formant_correlation.get(lag).copied().unwrap_or(0.0);
-            let before = self.formant_correlation.get(lag - 1).copied().unwrap_or(0.0);
-            let after = self.formant_correlation.get(lag + 1).copied().unwrap_or(0.0);
-            if r > before && r >= after && r >= threshold {
-                return lag as f32 - 0.5;
+            if r > best {
+                best = r;
             }
         }
-        0.0
-    }
-
-    /// The normalized correlation between the centred formant spectrum and itself `lag` bands on.
-    fn spectral_correlation(spectrum: &[f32], low: usize, high: usize, lag: usize) -> f32 {
-        let (mut dot, mut left, mut right) = (0.0f32, 0.0f32, 0.0f32);
-        for i in low..high - lag {
-            let a = spectrum.get(i).copied().unwrap_or(0.0);
-            let b = spectrum.get(i + lag).copied().unwrap_or(0.0);
-            dot += a * b;
-            left += a * a;
-            right += b * b;
+        if best < 0.25 {
+            return 0.0;
         }
-        let denominator = (left * right).sqrt();
-        if denominator > 0.0 { dot / denominator } else { 0.0 }
+        // A perfectly steady vowel correlates equally at every multiple of its period. Among the
+        // strongest peaks, take the shortest lag: the fundamental, not a subharmonic. On a real
+        // voice the fundamental is still within a few percent of the strongest, while the
+        // half-period overtone peak is well below it.
+        let threshold = best * 0.97;
+        let chosen = (min_lag..=max_lag)
+            .find(|&lag| {
+                let r = self.formant_correlation.get(lag).copied().unwrap_or(0.0);
+                let before = self.formant_correlation.get(lag - 1).copied().unwrap_or(0.0);
+                let after = self.formant_correlation.get(lag + 1).copied().unwrap_or(0.0);
+                r > before && r >= after && r >= threshold
+            })
+            .unwrap_or(min_lag);
+        let before = self.formant_correlation.get(chosen - 1).copied().unwrap_or(0.0);
+        let here = self.formant_correlation.get(chosen).copied().unwrap_or(0.0);
+        let after = self.formant_correlation.get(chosen + 1).copied().unwrap_or(0.0);
+        let bend = before - 2.0 * here + after;
+        let offset = if bend.abs() > 1e-9 { 0.5 * (before - after) / bend } else { 0.0 };
+        let lag = chosen as f32 + offset.clamp(-0.5, 0.5);
+        if lag <= 0.0 {
+            return 0.0;
+        }
+        self.stft.fft_size() as f32 / (lag * FACTOR as f32) - 0.5
     }
 
     /// Draws the envelope through the raw harmonic peaks of `formant_metric`, in place, for a known
@@ -886,9 +915,13 @@ impl Stretch {
                 }
             }
         }
-        self.freq_estimate = self.stft.freq_to_bin(self.formant_base_freq);
-        if self.formant_base_freq <= 0.0 {
-            self.freq_estimate = self.estimate_frequency();
+        if self.formant_base_freq > 0.0 {
+            self.freq_estimate = self.stft.freq_to_bin(self.formant_base_freq);
+        } else {
+            let measured = self.estimate_frequency();
+            if measured > 1.5 {
+                self.freq_estimate = measured;
+            }
         }
         if self.freq_estimate > 1.5 {
             self.formant_envelope_through_peaks(bands);

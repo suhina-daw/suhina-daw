@@ -164,6 +164,14 @@ impl Stft {
         self.input_pos = (self.input_pos + samples) % self.input_len;
     }
 
+    /// Sample `index` of `channel`'s latest `block`-sample input window (the one [`Stft::analyse`]
+    /// reads with `past = 0`).
+    pub(crate) fn recent_input(&self, channel: usize, index: usize) -> f32 {
+        let start = (self.input_len * 2 + self.input_pos - self.block) % self.input_len;
+        let base = channel * self.input_len;
+        self.input.get(base + (start + index) % self.input_len).copied().unwrap_or(0.0)
+    }
+
     /// Analyses every channel's latest block, or the block `past` samples earlier.
     pub(crate) fn analyse(&mut self, past: usize) {
         for channel in 0..self.channels {
