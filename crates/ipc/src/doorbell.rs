@@ -12,14 +12,13 @@
 //!   time rather than on the system timer's next tick (15.6 ms by default). Without a
 //!   high-resolution timer (Windows 10 before 1803) the event's own timeout is cut a tick short
 //!   and the rest is yielded the same way.
-//! - macOS: short naps between checks. A thread that waits by yielding alone never sleeps, so
-//!   the kernel's timeshare scheduler demotes it for burning a core and hands it to the
-//!   efficiency cores, where its round trip misses the block's deadline (measured: an idle
-//!   round trip of 138 µs, p50 651 µs and 11 % of blocks late on a machine with three busy
-//!   processes). A nap counts as waiting and keeps the thread in the scheduler's good books;
-//!   [`NAP`] caps the requested sleep; scheduling can delay the actual wake-up. A semaphore-based wait comes with the macOS
-//!   prototype (ADR 0006, not decided yet): Mach semaphores live in one task and cannot be
-//!   shared with another process by name.
+//! - macOS 14.4 and later: wait on the shared word with a relative timeout. Older
+//!   systems spin briefly and take short naps between checks. Yielding alone kept
+//!   the thread runnable and led to scheduler demotion under load.
+
+#[cfg(target_os = "macos")]
+#[path = "doorbell_macos.rs"]
+mod macos;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -34,9 +33,7 @@ const SPINS: u32 = 256;
 #[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
 const SPIN_BEFORE_NAP: Duration = Duration::from_micros(40);
 
-/// Maximum requested sleep for the macOS wait; the scheduler may wake it later. It stays
-/// far inside a block's deadline (a quarter of a millisecond, next to a block's 0.67–2.7 ms;
-/// with the plug-in's own work of a few hundred microseconds the round trip keeps its room).
+/// Maximum requested sleep for the polling fallback. Scheduling may delay the wake.
 #[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
 const NAP: Duration = Duration::from_micros(250);
 
@@ -56,6 +53,8 @@ fn event_name(region: &str, role: &str) -> Vec<u16> {
 }
 
 pub(crate) struct Doorbell {
+    #[cfg(target_os = "macos")]
+    address_wait: Option<macos::AddressWait>,
     #[cfg(windows)]
     event: windows_sys::Win32::Foundation::HANDLE,
     /// A high-resolution waitable timer for this side's waits, unnamed and not shared; `None`
@@ -66,7 +65,7 @@ pub(crate) struct Doorbell {
 
 // SAFETY: Windows event and waitable timer handles can be set, signalled and waited on from any
 // thread (the doorbell is not `Sync`, so one thread at a time arms its timer); on other systems
-// the doorbell holds nothing.
+// the doorbell has no handles.
 #[cfg(windows)]
 unsafe impl Send for Doorbell {}
 
@@ -87,7 +86,10 @@ impl Doorbell {
             Ok(Self { event, timer: high_resolution_timer() })
         }
         #[cfg(not(windows))]
-        Ok(Self {})
+        Ok(Self {
+            #[cfg(target_os = "macos")]
+            address_wait: macos::AddressWait::load(),
+        })
     }
 
     /// Opens the doorbell `role` the other side created.
@@ -106,7 +108,7 @@ impl Doorbell {
             Ok(Self { event, timer: high_resolution_timer() })
         }
         #[cfg(not(windows))]
-        Ok(Self {})
+        Self::create(region, role)
     }
 
     /// Whether waits end on a high-resolution timer (always, except on Windows that has none).
@@ -122,6 +124,10 @@ impl Doorbell {
     /// Wakes the other side after `word` was changed.
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub(crate) fn ring(&self, word: &AtomicU32) {
+        #[cfg(target_os = "macos")]
+        if let Some(wait) = &self.address_wait {
+            wait.ring(word);
+        }
         #[cfg(windows)]
         {
             // SAFETY: `self.event` is a valid event handle until `drop`.
@@ -175,13 +181,19 @@ impl Doorbell {
         self.sleep_windows(left);
         #[cfg(not(any(target_os = "linux", windows)))]
         {
+            let started = Instant::now();
+            #[cfg(target_os = "macos")]
+            if let Some(wait) = &self.address_wait
+                && matches!(wait.sleep(word, value, left), Ok(()) | Err(libc::ETIMEDOUT | libc::EINTR))
+            {
+                return;
+            }
             // A short spin (a ring in it is noticed at once), then a nap, which counts as
             // waiting and keeps the thread out of the scheduler's demotion. The spin watches
             // the word, and so does the moment before the nap: a response seen is not slept
             // over. Cap the requested sleep to the remaining time; scheduling may overshoot.
             // The caller re-checks the word and deadline.
             let spin = left.min(SPIN_BEFORE_NAP);
-            let started = Instant::now();
             while started.elapsed() < spin {
                 if word.load(Ordering::Acquire) != value {
                     return;
@@ -289,8 +301,8 @@ impl<'a> Watch<'a> {
 #[cfg_attr(not(windows), allow(dead_code))]
 const MAX_WAITED: usize = 63;
 
-/// How often a Linux wait over several links looks at all of them again: it sleeps on the first
-/// link's futex, which an answer on another link does not wake, so that answer is seen at most
+/// How often Linux and macOS recheck several links: they sleep on the first
+/// link's word, which an answer on another link does not wake, so that answer is seen at most
 /// this late (plus the scheduler's wake-up).
 #[cfg_attr(windows, allow(dead_code))]
 const RECHECK: Duration = Duration::from_micros(100);
@@ -308,9 +320,8 @@ const RECHECK_OMITTED: Duration = Duration::from_millis(1);
 /// are looked at that often), with the first one's high-resolution timer, and yielding in the
 /// last [`FINE_TAIL`] (without that timer, or when Windows refuses the wait, as
 /// `sleep_any_windows` says); elsewhere on the first link, as long as [`Doorbell::wait`]
-/// would for one link, and on Linux at most [`RECHECK`] at a time for several (macOS looks at
-/// all of them after each nap anyway). `None` entries are passed over. Never allocates; never waits past
-/// `until`.
+/// would for one link. With several links, cap each kernel address wait at [`RECHECK`] to
+/// look at the others. `None` entries are passed over. Never allocates.
 pub fn wait_any(watches: &[Option<Watch>], until: Instant) -> Option<usize> {
     let answered = || watches.iter().position(|w| w.is_some_and(|w| w.answered()));
     for _ in 0..SPINS {
@@ -332,7 +343,7 @@ pub fn wait_any(watches: &[Option<Watch>], until: Instant) -> Option<usize> {
         sleep_any_windows(watches, first, until - now);
         #[cfg(not(windows))]
         {
-            // The answer may have come since the look above: the futex would sleep on it, and
+            // The answer may have come since the look above: the kernel would sleep on it, and
             // the ring it had is gone.
             let value = first.word.load(Ordering::Acquire);
             if value == first.value {
@@ -340,7 +351,11 @@ pub fn wait_any(watches: &[Option<Watch>], until: Instant) -> Option<usize> {
             }
             let left = until - now;
             let several = watches.iter().flatten().nth(1).is_some();
-            let left = if cfg!(target_os = "linux") && several { left.min(RECHECK) } else { left };
+            #[cfg(target_os = "macos")]
+            let waits_on_word = first.bell.address_wait.is_some();
+            #[cfg(not(target_os = "macos"))]
+            let waits_on_word = cfg!(target_os = "linux");
+            let left = if waits_on_word && several { left.min(RECHECK) } else { left };
             first.bell.sleep(first.word, value, left);
         }
     }

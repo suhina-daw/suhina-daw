@@ -190,3 +190,41 @@ fn milliseconds_round_up_and_stay_short_of_infinite() {
     assert_eq!(millis_rounded_up(Duration::from_millis(10)), 10);
     assert_eq!(millis_rounded_up(Duration::MAX), u32::MAX - 1);
 }
+
+/// Catch missing symbols as well as a mismatched size, shared flag or timeout clock.
+/// Use the same file mapping as the two processes in the round-trip test.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_accepts_shared_waits_on_the_link_words() {
+    let link = crate::region::Region::create(2, 128).unwrap();
+    let peer = crate::region::Region::open(link.address()).unwrap();
+    let engine = Doorbell::create(link.name(), "host").unwrap();
+    let host = Doorbell::open(peer.name(), "host").unwrap();
+    assert_eq!(engine.address_wait.is_some(), host.address_wait.is_some());
+    let Some(wait) = &host.address_wait else {
+        let version = std::process::Command::new("/usr/bin/sw_vers").arg("-productVersion").output().unwrap();
+        let version = String::from_utf8(version.stdout).unwrap();
+        let mut parts = version.trim().split('.');
+        let major = parts.next().unwrap().parse::<u32>().unwrap();
+        let minor = parts.next().unwrap_or("0").parse::<u32>().unwrap();
+        assert!((major, minor) < (14, 4), "missing address wait on macOS {version}");
+        return;
+    };
+    let before = peer.wake_word().load(Ordering::Acquire);
+    assert_eq!(wait.sleep(peer.wake_word(), before, Duration::from_micros(100)), Err(libc::ETIMEDOUT));
+    // A ring before the kernel starts waiting must also be seen through the other mapping.
+    link.wake();
+    engine.ring(link.wake_word());
+    assert_eq!(wait.sleep(peer.wake_word(), before, Duration::from_secs(1)), Ok(()));
+    assert_ne!(peer.wake_word().load(Ordering::Acquire), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_can_still_poll_without_address_waits() {
+    a_wait_wakes_for_the_last_bell_of(3, "poll", |bells| {
+        for bell in bells {
+            bell.address_wait = None;
+        }
+    });
+}

@@ -32,8 +32,9 @@
 //! shared-memory region with each block's notes and controllers (`Event`, up to 1024 a block) and
 //! the instances of the host process that run the block after the link's own (up to 63,
 //! `Link::send_joint`), one block in flight, a doorbell per direction (a futex on Linux, events
-//! with a high-resolution timer on Windows, yielding elsewhere for now) and a deadline; a crashed
-//! or hung host costs missed blocks, never a stall. `AudioSource`: a file's decoded samples in a
+//! with a high-resolution timer on Windows, shared address waits on macOS 14.4 and later,
+//! short naps elsewhere) and a deadline. A crashed or hung host costs missed blocks,
+//! never a stall. `AudioSource`: a file's decoded samples in a
 //! region of their own, written once and mapped read only by the host, for an ARA plug-in to read
 //! (ADR 0033). Both are memory the operating system frees when the last process holding it ends,
 //! however it ends (`shm`): a page-file mapping named `Local\suhina-…` on Windows, a `memfd` opened

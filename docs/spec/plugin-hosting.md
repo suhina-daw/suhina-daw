@@ -179,17 +179,22 @@ The engine signals the host, the host processes and signals
 back. Primitives: a futex in the shared memory on Linux; duplicated auto-reset events on
 Windows, waited on together with a high-resolution waitable timer that wakes the wait 1 ms
 before the deadline, the rest spent yielding, so a miss ends on time and not on the system
-timer's next 15.6 ms tick (#211); on macOS, checks with short naps between them — measured on
-an M3, a mac wait that only yields never sleeps, and the timeshare scheduler then demotes the
-thread for burning a core and steers it to the efficiency cores, where its round trip misses
-the deadline: 138 µs at rest, p50 651 µs and growing to 17 % of blocks late with three busy
-processes on the machine. A nap counts as waiting and the demotion does not accumulate;
-250 µs caps each requested sleep, although OS scheduling can delay the actual wake-up. A semaphore wait
-remains the surest wake, and the reason it has not landed: Mach semaphores live in one task
-and cannot be shared with another process by name (their send rights would have to go over
-Mach IPC), and named POSIX semaphores answer `sem_open` across processes but Darwin has no
-`sem_timedwait` to end a wait by its deadline. The host's
-audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windows;
+timer's next 15.6 ms tick (#211).
+
+On macOS 14.4 and later both sides use Apple's
+[shared address waits](https://github.com/apple-oss-distributions/libplatform/blob/main/include/os/os_sync_wait_on_address.h).
+Opening the link looks up `os_sync_wait_on_address_with_timeout` and
+`os_sync_wake_by_address_all` together. After a short spin the kernel compares the shared
+32-bit word and waits only if it still has the expected value. This covers a reply that
+arrives just before the wait. The timeout is the remaining time in nanoseconds on the
+Mach absolute clock. After a wake, interruption or timeout the caller checks the word
+and deadline again. Each side can wake the other as soon as its work is ready.
+
+If either function is missing or the system refuses a wait, the fallback spins for up
+to 40 µs and sleeps for up to 250 µs at a time. Scheduling can delay the wake. Yielding
+alone kept the thread runnable and led to scheduler demotion on an M3 under load.
+
+The host's audio thread runs at the engine's real-time priority (MMCSS "Pro Audio" on Windows;
 `SCHED_FIFO` on macOS). The engine waits at most the rest of the block's time.
 On a miss it outputs the plug-in's input (an effect) or silence (an instrument) for that block
 and counts the miss. Repeated unanswered requests, a dead process or an unanswered ping mark the plug-in
@@ -326,8 +331,9 @@ longer keeps the render thread spinning for the whole wait (without that timer, 
 before 1803, on the events with their own timeout, cut a tick short, and with more than 63
 links a millisecond at a time, which may end on the system timer's next tick); on Linux and macOS on the first
 link still out, as a single link waits, which an answer on another link does not wake: on
-Linux, with several links out, it sleeps at most 100 µs at a time (`RECHECK`) and looks at
-all of them again, and on macOS each nap of at most 250 µs ends with a look at all of them. A plug-in the engine cannot watch (a
+Linux and macOS with several links out, the kernel address wait lasts at most 100 µs
+(`RECHECK`) before checking all links again. The macOS polling fallback rechecks all
+links after each nap. A plug-in the engine cannot watch (a
 stand-in in tests) is waited on for at most 50 µs at a time (`ANSWER_SLICE`), and the others
 looked at again. A wait that Windows refuses (`WAIT_FAILED`) falls back to the event's own,
 coarser timeout instead of returning at once (a wait over several links on the first link's
