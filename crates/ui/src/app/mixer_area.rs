@@ -110,6 +110,7 @@ impl App {
         self.view.show_io = settings.mixer_io;
         self.view.return_width = f32::from(settings.return_width);
         self.view.hide_inserts = !settings.mixer_inserts;
+        self.view.number_inserts = settings.mixer_insert_numbers;
         self.view.hide_sends = !settings.mixer_sends;
         self.view.mixer_hidden = !settings.launcher_mixer;
         self.view.io_restore = restore(settings.mixer_io_restore);

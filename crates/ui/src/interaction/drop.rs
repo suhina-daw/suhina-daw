@@ -97,6 +97,32 @@ impl DeviceSlots {
     }
 }
 
+impl DeviceSlots {
+    /// Where the device carried from `from` ([`WHOLE_CHAIN`] for all of them) goes along its own list
+    /// when it is let go at `pointer`, moved or with `copy` copied; `None` where it stays as it is.
+    pub fn place(&self, pointer: egui::Pos2, from: usize, copy: bool) -> Option<usize> {
+        // All of them have no other place to move to.
+        let moves = |to: &usize| from != WHOLE_CHAIN && *to != from && *to != from + 1;
+        self.at_from(pointer, from).filter(|to| copy || moves(to))
+    }
+
+    /// Where the line for that place is drawn: across the list, at the edge of the device after it.
+    pub fn line(&self, to: usize) -> Option<f32> {
+        let edge = |r: &egui::Rect| if self.vertical { (r.top(), r.bottom()) } else { (r.left(), r.right()) };
+        let after = self.slots.iter().find(|(index, _)| *index == to).map(|(_, r)| edge(r).0);
+        after.or_else(|| self.slots.last().map(|(_, r)| edge(r).1))
+    }
+}
+
+/// Where the line goes that shows the place in `list` of the device being carried over it, if one of
+/// its own is; Ctrl copies it there.
+pub fn carried_line(ui: &egui::Ui, list: &DeviceSlots) -> Option<f32> {
+    let carried = ui.data(|d| d.get_temp::<(TrackId, usize)>(egui::Id::unique(DEVICE_CARRYING)));
+    let (_, from) = carried.filter(|(track, _)| *track == list.track)?;
+    let pointer = ui.ctx().pointer_latest_pos().filter(|p| list.area.contains(*p))?;
+    list.line(list.place(pointer, from, ui.input(|i| i.modifiers.command))?)
+}
+
 /// Where a carried device `from` let go at a `to` before a clip host lands: in the ARA tab
 /// (`host_floor` = its leading host count), a device that is not a host stays after the hosts, as
 /// `device.move` followed by `keep_hosts_first` puts it; a host may still move among them.

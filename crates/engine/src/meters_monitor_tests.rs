@@ -1,0 +1,226 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Monitor tests: meter rows, readouts, modulation feedback history and their ownership per
+//! track and device, including tracks past the metered cap.
+
+use super::*;
+#[test]
+fn voice_positions_remain_independent_and_inactive_slots_are_absent() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    for slot in &row.voices {
+        slot.store((-1f32).to_bits(), Ordering::Relaxed);
+    }
+    row.voices[0].store(0.25f32.to_bits(), Ordering::Relaxed);
+    row.voices[3].store(0.75f32.to_bits(), Ordering::Relaxed);
+    row.sample.store((3u64 << 32) | u64::from(0.25f32.to_bits()), Ordering::Release);
+    let positions = writer.monitor.sample_positions(TrackId(7), 2);
+    assert_eq!(positions[0], Some(0.25));
+    assert_eq!(positions[3], Some(0.75));
+    assert_eq!(positions.into_iter().flatten().count(), 2);
+    assert_eq!(writer.monitor.sample_positions(TrackId(7), 1), [None; 32]);
+    row.sample.store(0, Ordering::Release);
+    assert_eq!(writer.monitor.sample_positions(TrackId(7), 2), [None; 32]);
+}
+
+#[test]
+fn read_head_is_scoped_to_track_and_device_and_cleared_on_graph_swap() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    row.sample.store((3u64 << 32) | u64::from(0.25f32.to_bits()), Ordering::Relaxed);
+    assert_eq!(writer.monitor.sample_position(TrackId(7), 2), Some(0.25));
+    assert_eq!(writer.monitor.sample_position(TrackId(7), 1), None);
+    assert_eq!(writer.monitor.sample_position(TrackId(8), 2), None);
+    writer.assign(&[TrackId(7)]);
+    assert_eq!(writer.monitor.sample_position(TrackId(7), 2), None);
+}
+
+#[test]
+fn modulation_values_belong_to_their_parameter_and_clear_on_graph_swap() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    let key = modulation_key(DeviceId(4), 2).unwrap();
+    row.modulations.entries[0].value.store(1.5f32.to_bits(), Ordering::Relaxed);
+    row.modulations.entries[0].key.store(key, Ordering::Release);
+    row.modulations.published.store(1, Ordering::Release);
+    row.modulations.settling.store(false, Ordering::Relaxed);
+    assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 2), Some(1.5));
+    assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 3), None);
+    assert_eq!(writer.monitor.modulation_value(TrackId(8), DeviceId(4), 2), None);
+    writer.assign(&[TrackId(7)]);
+    assert_eq!(writer.monitor.modulation_value(TrackId(7), DeviceId(4), 2), None);
+    assert_eq!(
+        writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), 2),
+        ModulationFeedback::Busy,
+        "a swap reports busy until the new graph publishes"
+    );
+    // The main channel has its own table.
+    let main_key = modulation_key(DeviceId(9), 1).unwrap();
+    writer.monitor.main_modulations.entries[0].value.store(0.25f32.to_bits(), Ordering::Relaxed);
+    writer.monitor.main_modulations.entries[0].key.store(main_key, Ordering::Release);
+    writer.monitor.main_modulations.published.store(1, Ordering::Release);
+    writer.monitor.main_modulations.settling.store(false, Ordering::Relaxed);
+    assert_eq!(writer.monitor.modulation_value(TrackId::MAIN, DeviceId(9), 1), Some(0.25));
+    writer.assign(&[TrackId(7)]);
+    assert_eq!(writer.monitor.modulation_value(TrackId::MAIN, DeviceId(9), 1), None);
+    assert_eq!(writer.monitor.modulation_feedback_state(TrackId::MAIN, DeviceId(9), 1), ModulationFeedback::Busy);
+}
+
+#[test]
+fn modulation_keys_keep_full_plugin_parameter_ids_and_busy_reads_are_reported() {
+    assert_ne!(
+        modulation_key(DeviceId(4), 7),
+        modulation_key(DeviceId(4), (1usize << 31) | 7),
+        "a high-bit parameter id is distinct from the low id"
+    );
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    let key = modulation_key(DeviceId(4), (1usize << 31) | 7).unwrap();
+    row.modulations.entries[0].value.store(1.5f32.to_bits(), Ordering::Relaxed);
+    row.modulations.entries[0].key.store(key, Ordering::Relaxed);
+    row.modulations.published.store(1, Ordering::Relaxed);
+    row.modulations.settling.store(false, Ordering::Relaxed);
+    assert_eq!(
+        writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), (1usize << 31) | 7),
+        ModulationFeedback::Value { value: 1.5, delta: 0.0, clamped: 0 }
+    );
+    assert_eq!(writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), 7), ModulationFeedback::Absent);
+    // An odd sequence (a publish in progress) is reported as Busy, not as an absent entry.
+    row.modulations.sequence.store(1, Ordering::Relaxed);
+    assert_eq!(
+        writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), (1usize << 31) | 7),
+        ModulationFeedback::Busy
+    );
+    row.modulations.sequence.store(0, Ordering::Relaxed);
+}
+
+#[test]
+fn recent_modulation_values_keep_a_few_published_before_the_current() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    let key = modulation_key(DeviceId(4), 2).unwrap();
+    for value in [0.25f32, 0.5, 0.75] {
+        let sequence = row.modulations.begin_write();
+        row.modulations.entries[0].publish(key, value, 0.1, 1, f64::from(value));
+        row.modulations.published.store(1, Ordering::Relaxed);
+        row.modulations.end_write(sequence);
+    }
+    row.modulations.settling.store(false, Ordering::Relaxed);
+    let (values, count) = writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 2).expect("recent values");
+    assert_eq!(values[0], 0.75, "the current effective value comes first");
+    assert!(count >= 3 && values[..count].contains(&0.5) && values[..count].contains(&0.25));
+    assert_eq!(writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 3), None);
+    assert_eq!(writer.monitor.modulation_recent_state(TrackId(7), DeviceId(4), 3), ModulationRecent::Absent);
+    row.modulations.settling.store(true, Ordering::Relaxed);
+    assert_eq!(writer.monitor.modulation_recent_state(TrackId(7), DeviceId(4), 2), ModulationRecent::Busy);
+}
+
+#[test]
+fn recent_modulation_history_keeps_only_sent_values_not_display_feedback() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    let key = modulation_key(DeviceId(4), 2).unwrap();
+    row.modulations.settling.store(false, Ordering::Relaxed);
+    let publish = |display: f32, sent: f64| {
+        let sequence = row.modulations.begin_write();
+        row.modulations.entries[0].publish(key, display, 0.0, 0, sent);
+        row.modulations.published.store(1, Ordering::Relaxed);
+        row.modulations.end_write(sequence);
+    };
+    publish(0.9, 0.5);
+    publish(0.95, 0.5);
+    let (values, count) = writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 2).expect("recent values");
+    assert_eq!(count, 1, "a display-only change adds no sent history: {values:?}");
+    assert_eq!(values[0], 0.5);
+    publish(0.8, 0.7);
+    let (values, count) = writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 2).expect("recent values");
+    assert_eq!(count, 2);
+    assert_eq!(&values[..2], [0.7, 0.5]);
+    assert_eq!(
+        writer.monitor.modulation_feedback_state(TrackId(7), DeviceId(4), 2),
+        ModulationFeedback::Value { value: 0.8, delta: 0.0, clamped: 0 },
+        "display feedback is still published separately"
+    );
+}
+
+#[test]
+fn recent_modulation_history_keeps_f64_sent_precision() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    let key = modulation_key(DeviceId(4), 7).unwrap();
+    row.modulations.settling.store(false, Ordering::Relaxed);
+    for sent in [999_999.6f64, 1_234.567_890_123_45] {
+        let sequence = row.modulations.begin_write();
+        row.modulations.entries[0].publish(key, 0.1, 0.0, 0, sent);
+        row.modulations.published.store(1, Ordering::Relaxed);
+        row.modulations.end_write(sequence);
+    }
+    let (values, count) = writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 7).expect("recent values");
+    assert_eq!(count, 2);
+    assert_eq!(values[0], 1_234.567_890_123_45, "the latest sent value stays exact");
+    assert_eq!(values[1], 999_999.6, "the history keeps the prior sent value exact");
+    assert_ne!(f64::from(values[1] as f32), values[1], "f32 would have lost the precision");
+}
+
+#[test]
+fn modulation_tables_cover_tracks_past_the_meter_cap() {
+    let mut writer = MeterWriter::new(48000);
+    let tracks: Vec<TrackId> = (1..=MAX_METERED_TRACKS as u32).map(TrackId).collect();
+    let modulation_tracks: Vec<TrackId> = (1..=MAX_MODULATION_TRACKS as u32).map(TrackId).collect();
+    writer.assign_with_modulations(&tracks, &modulation_tracks);
+    let extra = TrackId((MAX_METERED_TRACKS + 1) as u32);
+    assert!(writer.monitor.track(extra).is_none(), "past the meter cap there is no meter row");
+    let key = modulation_key(DeviceId(4), 2).unwrap();
+    {
+        let table = writer.monitor.modulation_table(extra).expect("extra modulation table");
+        let sequence = table.begin_write();
+        table.entries[0].publish(key, 0.9, 0.1, 0, 0.75);
+        table.published.store(1, Ordering::Relaxed);
+        table.settling.store(false, Ordering::Relaxed);
+        table.end_write(sequence);
+    }
+    assert_eq!(
+        writer.monitor.modulation_feedback_state(extra, DeviceId(4), 2),
+        ModulationFeedback::Value { value: 0.9, delta: 0.1, clamped: 0 }
+    );
+    assert_eq!(
+        writer.monitor.modulation_recent_state(extra, DeviceId(4), 2),
+        ModulationRecent::Values { values: [0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], count: 1 }
+    );
+    assert!(
+        writer.monitor.modulation_table(TrackId(MAX_MODULATION_TRACKS as u32 + 1)).is_none(),
+        "past the modulation table cap is absent"
+    );
+    // A graph swap clears the extra table and reassigns its track.
+    writer.assign_with_modulations(&tracks, &tracks);
+    assert!(
+        writer.monitor.modulation_table(extra).is_none(),
+        "an unmetered track no longer in the project has no table"
+    );
+    writer.assign_with_modulations(&tracks, &modulation_tracks);
+    assert!(writer.monitor.modulation_table(extra).is_some());
+}
+
+#[test]
+fn readouts_belong_to_their_device_and_clear_on_graph_swap() {
+    let mut writer = MeterWriter::new(48000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    assert_eq!(writer.monitor.readouts(TrackId(7), &[0]), None);
+    row.readouts[0].values[1].store((-4.5f32).to_bits(), Ordering::Relaxed);
+    row.readouts[0].device.store(readout_step(READOUT_PATH, 2), Ordering::Release);
+    assert_eq!(writer.monitor.readouts(TrackId(7), &[2]).map(|r| r[1]), Some(-4.5));
+    assert_eq!(writer.monitor.readouts(TrackId(7), &[1]), None);
+    assert_eq!(writer.monitor.readouts(TrackId(7), &[2, 0, 0]), None);
+    assert_eq!(writer.monitor.readouts(TrackId(8), &[2]), None);
+    writer.assign(&[TrackId(7)]);
+    assert_eq!(writer.monitor.readouts(TrackId(7), &[2]), None);
+}

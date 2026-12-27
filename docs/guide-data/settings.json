@@ -2370,6 +2370,22 @@
       "workInProgress": false
     },
     {
+      "id": "Session/Mixer/mixer_insert_numbers",
+      "page": "Session",
+      "section": "Mixer",
+      "name": "Insert numbers",
+      "note": "Number the devices in the mixer's Inserts.",
+      "keys": [
+        "mixer_insert_numbers"
+      ],
+      "sourceFingerprint": "b976c171a08e53ff84149b1456c0aa60693f08a5257572cb1147bdbc75e93bea",
+      "helpStatus": "reviewed",
+      "description": "With this on, every device in a mixer strip's Inserts has its place in the track's chain before its name: 1 for the first, 2 for the next. The sound runs through them in that order. The heading's menu, which also lists the devices a strip has no room for, shows the same numbers.\n\nThe numbers follow the chain, so they change when you move, add or remove a device. **Insert numbers** in the mixer's menu, beside its button in the status bar, is the same switch.",
+      "options": [],
+      "whenToChange": "Turn it on if you use several copies of the same device on a track, or talk about inserts by their number.",
+      "workInProgress": false
+    },
+    {
       "id": "Session/Mixer/default_volume",
       "page": "Session",
       "section": "Mixer",

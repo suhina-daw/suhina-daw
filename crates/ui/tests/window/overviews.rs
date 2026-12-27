@@ -145,6 +145,9 @@ fn the_mixers_menu_leaves_out_the_strips_sections() {
     harness.get_by_label("Sends").click();
     harness.run();
     assert!(harness.state().settings().view.mixer_sends && sends(&harness));
+    harness.get_by_label("Insert numbers").click();
+    harness.run();
+    assert!(harness.state().settings().view.mixer_insert_numbers);
 }
 
 /// The room before the devices' picture is the track's name's own, whatever its length.

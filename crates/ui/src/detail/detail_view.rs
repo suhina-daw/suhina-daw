@@ -264,7 +264,7 @@ pub(crate) fn chain_picture(
     const AWAY: f32 = -20_000.0;
     /// Room for the longest chain.
     const WIDE: f32 = 40_000.0;
-    let mut chain = model::chain(project, track, &mut |_, _| None, nam, None);
+    let mut chain = model::chain(project, track, &mut |_, _| None, &mut |_, _| None, nam, None);
     if chain.devices.is_empty() {
         return None;
     }
@@ -273,6 +273,14 @@ pub(crate) fn chain_picture(
     // What the panels on show told the window stays theirs.
     let extra = ctx.data(|d| d.get_temp::<f32>(shown_device_extra_id()));
     let on_show = ctx.data(|d| d.get_temp::<ChainShown>(chain_shown_id()));
+    // An EQ or an LFO drawn here would take the row its panel on show watches, and clear what that
+    // one's analyser or scope has heard.
+    let monitors = ["eq-spectrum", "lfo-scope-monitor"].map(|name| {
+        let id = Id::unique(name);
+        let monitor = ctx.data(|d| d.get_temp::<std::sync::Arc<suhina_engine::MeterMonitor>>(id));
+        ctx.data_mut(|d| d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(id));
+        (id, monitor)
+    });
     let layer = ui.layer_id();
     let painted = |ctx: &egui::Context| ctx.graphics(|g| g.get(layer).map_or(0, |list| list.all_entries().len()));
     let first = painted(&ctx);
@@ -302,6 +310,11 @@ pub(crate) fn chain_picture(
                 d.insert_temp(chain_shown_id(), shown);
             }
             None => d.remove::<ChainShown>(chain_shown_id()),
+        }
+        for (id, monitor) in monitors {
+            if let Some(monitor) = monitor {
+                d.insert_temp(id, monitor);
+            }
         }
     });
     let drawn = drawn?;
@@ -583,27 +596,15 @@ fn chain_panels_in(
     }
     ui.set_clip_rect(outer_clip);
     // A device of this chain carried over it: a line where it would go (#688).
-    let carrying = ui.data(|d| d.get_temp::<(TrackId, usize)>(Id::unique(crate::interaction::drop::DEVICE_CARRYING)));
-    if let Some((track, from)) = carrying.filter(|(t, _)| *t == chain.track)
-        && let Some(pointer) = ui.ctx().pointer_latest_pos().filter(|p| area.contains(*p))
-        && let Some(to) = crate::interaction::drop::device_slot_at(&slots, pointer.x, false)
-            .map(|to| crate::interaction::drop::clamp_device_slot(to, from, host_floor))
-        && to != from
-        && to != from + 1
-        && track == chain.track
-    {
-        let x = slots
-            .iter()
-            .find(|(i, _)| *i == to)
-            .map_or_else(|| slots.last().map_or(area.left(), |(_, r)| r.right() + 0.5), |(_, r)| r.left() - 0.5);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let list =
+        crate::interaction::drop::DeviceSlots { track: chain.track, area, slots, vertical: false, pass, host_floor };
+    if let Some(x) = crate::interaction::drop::carried_line(ui, &list) {
         painter.with_clip_rect(area).line_segment(
             [Pos2::new(x, area.top()), Pos2::new(x, (area.top() + tallest).min(area.bottom()))],
             egui::Stroke::new(2.0, crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color()),
         );
     }
-    let pass = ui.ctx().cumulative_pass_nr();
-    let list =
-        crate::interaction::drop::DeviceSlots { track: chain.track, area, slots, vertical: false, pass, host_floor };
     crate::interaction::drop::note_device_slots(ui.ctx(), list);
     if let Some(bar) = bar {
         // The bar takes the press as a scroll area's bar does: one on the thumb keeps the place
@@ -2075,6 +2076,7 @@ fn device_panel(
         !device.map_candidates.is_empty() && crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at);
     let state = crate::detail::device_widgets::PanelState {
         name: device.name.clone(),
+        device: device.id,
         enabled: device.enabled,
         file: device.file.as_deref().unwrap_or(""),
         lists: Some(nam),
@@ -2083,6 +2085,10 @@ fn device_panel(
             mapped: &device.mapped_dials,
             compact: true,
         }),
+        modulated: &device.modulated_params,
+        lfo_slots: &device.lfo_slots,
+        builtin: device.is_builtin.then_some(device.theme_id.as_str()),
+        expanded: false,
     };
     // The header's controls are the device's, not inside its header element.
     drop(header_el);

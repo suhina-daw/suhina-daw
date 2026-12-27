@@ -188,3 +188,59 @@ fn more_held_lanes_than_a_slot_plays_leave_room_for_the_matched_one() {
     params.plan(Some(0), 0, 64);
     assert!(params.block().iter().any(|e| e.id == 3 && e.value == 0.25), "a held lane's set value plays");
 }
+
+/// A graph swap installing a removed modulation's base restoration keeps it even when the
+/// manual-value queue is already full; restorations have reserved room past manual sets.
+#[test]
+fn adopt_restores_a_removed_modulation_when_the_manual_queue_is_full() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let mut old = SlotParams::new(&device(&[], &[]), 100.0, &[]);
+    old.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    for id in 100..100 + MAX_QUEUED as u32 {
+        old.set(id, 0.5);
+    }
+    assert_eq!(old.queued.len(), MAX_QUEUED, "the manual queue is full");
+    let mut fresh = SlotParams::new(&device(&[("7", 0.25)], &[]), 100.0, &[]);
+    old.adopt(&mut fresh);
+    assert!(
+        old.queued.iter().any(|&(id, value)| id == 7 && value == 0.25),
+        "the removed mapping's restoration was queued: {:?}",
+        old.queued.last()
+    );
+    old.plan(None, 0, 64);
+    assert!(
+        old.block().iter().any(|event| event.id == 7 && event.value == 0.25),
+        "the restoration is sent in the next block"
+    );
+}
+
+/// A stopped span whose required start or boundary event does not fit in the block keeps the
+/// stopped state due, so the next block tries again instead of marking it sent.
+#[test]
+fn a_failed_required_stopped_push_keeps_the_parked_state_due() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let lane: &[(f64, f64)] = &[(0.0, 0.0), (2.0, 1.0)];
+    let mut params = SlotParams::new(&device(&[("7", 0.5)], &[("8", lane)]), 100.0, &[]);
+    params.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    params.plan(None, 50, 64);
+    assert_eq!(params.parked, Parked::Sent(50));
+    params.block = Vec::with_capacity(1);
+    params.plan(None, 150, 64);
+    assert_eq!(params.parked, Parked::Due, "a failed required push leaves the stopped state due");
+    params.block = Vec::with_capacity(MAX_BLOCK_PARAMS);
+    params.plan(None, 150, 64);
+    let ids: Vec<u32> = params.block().iter().map(|event| event.id).collect();
+    assert!(ids.contains(&8) && ids.contains(&7), "the retry emits the lane and modulated starts: {ids:?}");
+}

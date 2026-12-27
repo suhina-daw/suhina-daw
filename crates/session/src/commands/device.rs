@@ -250,7 +250,7 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "device.moveMany",
-        label: "Move several devices of a track (groups with everything in them), in their order, to another track, or copy them there, or before a position on their own track, as one undo step",
+        label: "Move several devices of a track (groups with everything in them), in their order, to another track, or copy them there, or move or copy them before a position on their own track, as one undo step",
         params: &[
             DEVICE_TRACK,
             DEVICES,
@@ -259,15 +259,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
                 ParamType::Track,
                 "the track to move or copy them to, by id or name, or \"main\" for the main channel; each goes where its kind goes there",
             ),
-            optional(
-                "copy",
-                ParamType::Bool,
-                "with toTrack: true copies them and leaves them where they are (default false)",
-            ),
+            optional("copy", ParamType::Bool, "true copies them and leaves them where they are (default false)"),
             optional(
                 "to",
                 ParamType::Integer,
-                "instead of toTrack: the position on their own track to move them before; they must be on the track itself, not inside a group",
+                "instead of toTrack: the position on their own track to move or copy them before; they must be on the track itself, not inside a group",
             ),
         ],
         kind: CommandKind::EDIT,

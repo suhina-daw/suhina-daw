@@ -122,6 +122,8 @@ pub struct SessionViewState {
     pub show_io: bool,
     /// The strips leave out their Inserts, their Sends (the mixer's menu in the status bar).
     pub hide_inserts: bool,
+    /// Every device in the strips' Inserts has its place in the chain, from 1, before its name.
+    pub number_inserts: bool,
     pub hide_sends: bool,
     /// How wide the returns' columns and strips are, in points ([`column_width`]).
     pub return_width: f32,
