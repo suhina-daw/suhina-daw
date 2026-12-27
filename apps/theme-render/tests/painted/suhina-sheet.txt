@@ -4,9 +4,9 @@
 agent-dialog suhina-sheet 4968deb30c2714aa
 arrangement suhina-sheet 0e3f6bc88ac0381b
 arrangement-scrolled suhina-sheet 1086bb7eaa503dc7
-browser suhina-sheet ee4bfc8b1d940dfa
+browser suhina-sheet 34f901efaa306148
 browser-plug-ins suhina-sheet 36ee298ab6dc60cc
-browser-search suhina-sheet 8eeecfef6de37267
+browser-search suhina-sheet 9b55d9d71162ff25
 clip-audio suhina-sheet d65688b493cc175c
 clip-midi suhina-sheet 0d299b7e5f2200cc
 color-menu-saved suhina-sheet c962762dc9121f15
@@ -18,7 +18,7 @@ count-in-menu suhina-sheet 6d02e05aff45f859
 cpu suhina-sheet d12c1cb6eb38d225
 detail-beside suhina-sheet bf1de917df19dfc7
 device-group suhina-sheet 3310308b654cf2e4
-devices suhina-sheet 641bf5d10e5ea939
+devices suhina-sheet 53c44d3c3e12d5e4
 empty-space-menu suhina-sheet 6377a5b3b0d35fcd
 expanded-delay suhina-sheet e3c026b86f716321
 expanded-eq suhina-sheet 10c7f90d521e5fae
@@ -26,6 +26,7 @@ expanded-fm-synth suhina-sheet 4e1e8775a73af3f8
 expanded-instrument suhina-sheet 2043ba3db07e3fe5
 expanded-instrument-model suhina-sheet e04b0f500cce50f2
 expanded-instrument-sample suhina-sheet 4db9caaf4c2daace
+expanded-lfo suhina-sheet 6222be11ce9e68f4
 expanded-multiband suhina-sheet 2be62cb9a23a5032
 expanded-reverb suhina-sheet af3eea4b95b68e8b
 expanded-subtractive suhina-sheet 90780e0fc6004455

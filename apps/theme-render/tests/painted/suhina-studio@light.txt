@@ -4,9 +4,9 @@
 agent-dialog suhina-studio@light 4d63e7545f74dcdf
 arrangement suhina-studio@light d30457598b0e481b
 arrangement-scrolled suhina-studio@light cb0a3799cb250215
-browser suhina-studio@light 02de4d159c53bb96
+browser suhina-studio@light 520cb314ba1b6ca8
 browser-plug-ins suhina-studio@light e3ebc156d30ff19b
-browser-search suhina-studio@light 8d1719d688b54b36
+browser-search suhina-studio@light eeee2dba0e9d9ac0
 clip-audio suhina-studio@light 18a27a49b1e385ea
 clip-midi suhina-studio@light 32fc77f6c33b3757
 color-menu-saved suhina-studio@light 68d6fa4ac7a9c744
@@ -18,7 +18,7 @@ count-in-menu suhina-studio@light 7cf76b59bfd8b189
 cpu suhina-studio@light cc5041a89e5c6067
 detail-beside suhina-studio@light ba683b88146be001
 device-group suhina-studio@light 873c94b9862bdc82
-devices suhina-studio@light 7182ac7d9b081eed
+devices suhina-studio@light 78c8c7b05120e9ba
 empty-space-menu suhina-studio@light 05f9d5f630489742
 expanded-delay suhina-studio@light 962c18d7b9e50958
 expanded-eq suhina-studio@light cdcacb82cf22d97d
@@ -26,6 +26,7 @@ expanded-fm-synth suhina-studio@light 15980224d8af101b
 expanded-instrument suhina-studio@light 969c726aa456da7f
 expanded-instrument-model suhina-studio@light b5f4d924b3809766
 expanded-instrument-sample suhina-studio@light 3e9fb6104434f46b
+expanded-lfo suhina-studio@light 9cec08e41b5b92c3
 expanded-multiband suhina-studio@light f76df59e5653a74c
 expanded-reverb suhina-studio@light 0233fefdb8991a24
 expanded-subtractive suhina-studio@light 5643f861f5913b18

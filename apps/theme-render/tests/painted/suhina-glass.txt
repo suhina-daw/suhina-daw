@@ -4,9 +4,9 @@
 agent-dialog suhina-glass afae9c25b5d62c8f
 arrangement suhina-glass f4f1f58da705b3c6
 arrangement-scrolled suhina-glass fac35d2661928d8c
-browser suhina-glass 35e947b310c52da6
+browser suhina-glass 8462376b3d5c36ba
 browser-plug-ins suhina-glass 306697d77b4209e1
-browser-search suhina-glass c6b9086ac2d9bfda
+browser-search suhina-glass 6c65cd4ef9c6fd3a
 clip-audio suhina-glass 2c87d1b4c1a62871
 clip-midi suhina-glass f3eec582381e2baf
 color-menu-saved suhina-glass 0a010b2c66dde3fb
@@ -18,7 +18,7 @@ count-in-menu suhina-glass cc3af9a6d7465628
 cpu suhina-glass 03b16af5e460330d
 detail-beside suhina-glass cd5a6a256f59eda2
 device-group suhina-glass 937c0e14f16368c3
-devices suhina-glass c1da7af6e25d4b98
+devices suhina-glass 3dc16abcc61b2fa5
 empty-space-menu suhina-glass be38193d01fdfd0d
 expanded-delay suhina-glass fe5ac49e91b33152
 expanded-eq suhina-glass 0ce0ff7461701419
@@ -26,6 +26,7 @@ expanded-fm-synth suhina-glass d9b54472b590018c
 expanded-instrument suhina-glass 8cac9890db6f5ecc
 expanded-instrument-model suhina-glass 0d3f5161b97699e2
 expanded-instrument-sample suhina-glass f8dd1047b41aeab2
+expanded-lfo suhina-glass 83351925372ae698
 expanded-multiband suhina-glass 878b576af1967990
 expanded-reverb suhina-glass f8fbf97862900463
 expanded-subtractive suhina-glass 3afd392bdc5a63fd

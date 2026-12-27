@@ -2,16 +2,12 @@
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
 nord devices: clipped "-60"
-nord devices: clipped "0.00 ms"
 nord detail-beside: clipped "3.0 : 1   knee 6.0 dB"
 nord devices: clipped "Analog Clip"
-nord devices: clipped "Delay"
 nord expanded-subtractive: clipped "Filter Freq Mod 1"
 nord expanded-subtractive: clipped "Filter Freq Mod 2"
-nord devices: clipped "NAM Cab Loader"
 nord devices: clipped "Output"
 nord expanded-subtractive: clipped "PB Range"
-nord devices: clipped "Phase"
 nord expanded-subtractive: clipped "Rate (Hz)"
 nord expanded-subtractive: clipped "Shape Mod Source"
 nord devices: clipped "Slope"

@@ -4,9 +4,9 @@
 agent-dialog nord ec48b83189c8557a
 arrangement nord f00252b7ae653fe6
 arrangement-scrolled nord e2e62a3163686510
-browser nord 51f4fea840b9a8b4
+browser nord 800bfa51d3b37d7c
 browser-plug-ins nord 9ce0f55d220ec84f
-browser-search nord 8efdb401afba41c9
+browser-search nord 7d2b8848b6cd4ecb
 clip-audio nord d8861405a5ef5e3e
 clip-midi nord 3fdca37f0070aa74
 color-menu-saved nord ac93a28439f4034b
@@ -18,7 +18,7 @@ count-in-menu nord 719b59e8a8e59a1c
 cpu nord b61a986cf5478ff6
 detail-beside nord 5c6d7503e6c86d76
 device-group nord c4287cbe6e9f26c8
-devices nord 252c308da0bf1d47
+devices nord 375bfe06b7090388
 empty-space-menu nord 93c0affd8e9150b4
 expanded-delay nord 203b47e450763418
 expanded-eq nord d5f84b23c8e147e1
@@ -26,6 +26,7 @@ expanded-fm-synth nord 8de4f9de8952ad36
 expanded-instrument nord 45aa466b49a361a2
 expanded-instrument-model nord e09c375f1d19d242
 expanded-instrument-sample nord a7f28e0f6ab6e6a5
+expanded-lfo nord a2b5b5b3ac8c006d
 expanded-multiband nord fdcb986bfd5e0711
 expanded-reverb nord 882bcb59df0d1f4b
 expanded-subtractive nord f5c3fbeff41cf2d2

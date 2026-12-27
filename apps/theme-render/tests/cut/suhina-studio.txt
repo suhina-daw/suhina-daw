@@ -2,16 +2,12 @@
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
 suhina-studio devices: clipped "-60"
-suhina-studio devices: clipped "0.00 ms"
 suhina-studio detail-beside: clipped "3.0 : 1   knee 6.0 dB"
 suhina-studio devices: clipped "Analog Clip"
-suhina-studio devices: clipped "Delay"
 suhina-studio expanded-subtractive: clipped "Filter Freq Mod 1"
 suhina-studio expanded-subtractive: clipped "Filter Freq Mod 2"
-suhina-studio devices: clipped "NAM Cab Loader"
 suhina-studio devices: clipped "Output"
 suhina-studio expanded-subtractive: clipped "PB Range"
-suhina-studio devices: clipped "Phase"
 suhina-studio expanded-subtractive: clipped "Rate (Hz)"
 suhina-studio expanded-subtractive: clipped "Shape Mod Source"
 suhina-studio devices: clipped "Slope"
