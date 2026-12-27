@@ -222,6 +222,33 @@ fn a_backup_left_by_a_crash_is_offered_and_opens_unsaved_tied_to_its_file() {
     let _ = std::fs::remove_dir_all(music);
 }
 
+/// The settings folder moved with its backups (#1010): what a crash would leave is offered from
+/// where it is now, and saving the project takes its backups out of there.
+#[test]
+fn backups_follow_a_settings_folder_that_moved() {
+    let (old, new, music) = (temporary("moved-from"), temporary("moved-to"), temporary("moved-music"));
+    let (mut projects, id) = changed_projects(&old);
+    projects.back_up(id).unwrap();
+    assert!(projects.pause_backups(Duration::from_secs(10)));
+    let before = projects.get(id).and_then(|s| s.last_backup().cloned()).expect("the pause waited for it").path;
+    for name in files_in(&old) {
+        std::fs::rename(old.join(&name), new.join(&name)).unwrap();
+    }
+    projects.backups_moved_to(new.clone());
+    let backup = new.join(before.file_name().unwrap());
+    assert_eq!(projects.get(id).and_then(|s| s.last_backup().cloned()).map(|b| b.path), Some(backup.clone()));
+    let mut next_run = Projects::new();
+    next_run.set_backup_folder(Some(new.clone()));
+    let offered: Vec<PathBuf> = next_run.leftover_backups().into_iter().map(|l| l.backup).collect();
+    assert_eq!(offered, vec![backup.clone()]);
+    projects.execute("project.save", &json!({ "path": music.join("Song.suhina").display().to_string() })).unwrap();
+    assert!(projects.backups.flush(Duration::from_secs(10)));
+    assert!(!backup.exists(), "a saved project's backups go");
+    for folder in [old, new, music] {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
 #[test]
 fn closing_and_quitting_normally_leave_nothing_to_offer() {
     let settings = temporary("quit");

@@ -3062,7 +3062,7 @@ impl App {
         }
         if let Some((field, to)) = self.folder_move.clone() {
             let what =
-                if field == PickField::DataFolder { "settings, keys, recent projects and themes" } else { "themes" };
+                if field == PickField::DataFolder { "settings, themes, browser library and backups" } else { "themes" };
             let target = to.clone().unwrap_or_else(|| {
                 if field == PickField::DataFolder {
                     self.data_default_folder.clone()

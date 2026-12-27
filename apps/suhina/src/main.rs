@@ -98,6 +98,10 @@ const SETTINGS_FILE: &str = "settings.txt";
 const KEYMAP_FILE: &str = "keymap.json";
 const THEMES_FOLDER: &str = "themes";
 const RECENT_FILE: &str = "recent.txt";
+/// Where a crash leaves its file (`crash_log`).
+const CRASHES_FOLDER: &str = "crashes";
+/// How long moving the settings folder waits for the backups being written.
+const MOVE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]
 enum Source {
@@ -174,7 +178,7 @@ fn main() -> ExitCode {
     }
     // A crash leaves a file in <data>/crashes/, which a start from the desktop otherwise loses.
     if let Some(folder) = data_dir() {
-        crash_log::install(folder.join("crashes"));
+        crash_log::install(folder.join(CRASHES_FOLDER));
     }
     // One app per build: a second start hands its project to the first and exits.
     let repaint = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -787,13 +791,7 @@ impl Window {
     /// Settings › Projects and backups › Startup project says without one.
     fn start(&mut self, start_up: StartUp) {
         let StartUp { source, output_choice, mut warnings } = start_up;
-        // The browser's library: browser.json and the folder indexes beside the settings (ADR 0012).
-        let mut library = suhina_library::Library::new(data_dir());
-        warnings.extend(library.take_warnings());
-        if let Err(e) = library.start() {
-            warnings.push(e);
-        }
-        self.app.set_file_library(library);
+        warnings.extend(self.start_library());
         // The extensions store lives beside the library's indexes (ADR 0015), unless
         // SUHINA_EXTENSIONS named another root at start-up.
         if let Some(settings) = data_dir() {
@@ -804,8 +802,6 @@ impl Window {
             // warnings.
             warnings.extend(self.app.projects_mut().install_shipped_scripts());
         }
-        // The sample map analyses the library's samples in the background (ADR 0013).
-        self.app.projects_mut().start_sound_map();
         // What a crash left in the backups folder is offered (`docs/spec/backups.md`).
         self.app.offer_recovery();
         // Shown first, so what opening the project says comes after it.
@@ -830,6 +826,18 @@ impl Window {
             Source::Als(path) => self.open(&path, OpenAs::NewTab),
         }
         self.open_taken(finder);
+    }
+
+    /// Reads the browser's library in the data folder (browser.json and the folder indexes beside
+    /// the settings, ADR 0012), and starts it and the sample map, which analyses its samples in the
+    /// background (ADR 0013). Returns what went wrong.
+    fn start_library(&mut self) -> Vec<String> {
+        let mut library = suhina_library::Library::new(data_dir());
+        let mut warnings = library.take_warnings();
+        warnings.extend(library.start().err());
+        self.app.set_file_library(library);
+        self.app.projects_mut().start_sound_map();
+        warnings
     }
 
     /// Opens a project in a new tab or in place of the active project: imports it, decodes its
@@ -930,15 +938,34 @@ impl Window {
         // The extension store rides when it is the settings folder's own: an independent
         // `SUHINA_EXTENSIONS` root keeps its place (the session refuses a caller's root then).
         let extensions_rides = std::env::var_os("SUHINA_EXTENSIONS").is_none();
-        let moved = data_folder::move_data(&from, &to, false, extensions_rides)
-            .and_then(|(backup, count)| data_folder::point(&default, pointer).map(|()| (backup, count)));
+        // Nothing may write in the folder while it moves: the backups being written finish, the
+        // themes in it are written out, and the library and the sample map let go of it. All three
+        // start again below, in the folder that is then in use.
+        let own_themes = self.themes_folder.as_ref() == Some(&from.join(THEMES_FOLDER));
+        let moved = if self.app.projects_mut().pause_backups(MOVE_WAIT) {
+            if own_themes {
+                self.themes.finish();
+            }
+            self.app.set_file_library(suhina_library::Library::new(None));
+            let switch = || data_folder::point(&default, pointer);
+            let moved = data_folder::move_data(&from, &to, false, extensions_rides, switch);
+            if moved.is_ok()
+                && let Ok(mut current) = MOVED_DATA_DIR.lock()
+            {
+                *current = Some(to.clone());
+            }
+            for warning in self.start_library() {
+                eprintln!("warning: {warning}");
+            }
+            moved
+        } else {
+            Err("the settings folder stays: a backup is still being written; try again in a moment".into())
+        };
         match moved {
-            Ok((backup, count)) => {
-                if let Ok(mut current) = MOVED_DATA_DIR.lock() {
-                    *current = Some(to.clone());
-                }
+            Ok(data_folder::Moved { backup, files, left }) => {
                 self.recent.set_file(Some(to.join(RECENT_FILE)));
-                self.app.projects_mut().set_backup_folder(Some(to.join(suhina_session::backup::SETTINGS_SUBFOLDER)));
+                self.app.projects_mut().backups_moved_to(to.join(suhina_session::backup::SETTINGS_SUBFOLDER));
+                crash_log::set_folder(to.join(CRASHES_FOLDER));
                 self.app.set_default_themes_folder(to.join(THEMES_FOLDER));
                 // The extension store reads the new folder's from now on; an independent
                 // `SUHINA_EXTENSIONS` root was not moved and the session keeps it.
@@ -951,13 +978,16 @@ impl Window {
                     self.app.set_status(Status::Error(e));
                     return;
                 }
-                self.app.set_status(Status::Done(format!(
-                    "Moved {count} files to {}; a backup of them is in {}",
-                    to.display(),
-                    backup.display()
-                )));
+                self.app.set_status(moved_status(&format!("{files} files"), &to, &backup, left));
             }
             Err(error) => {
+                // The themes' worker ended for the move: another reads the same folder on.
+                if own_themes {
+                    match theme_io::ThemeIo::new(theme_files::ThemeFiles::new(self.themes_folder.clone())) {
+                        Ok(themes) => self.themes = themes,
+                        Err(error) => eprintln!("error: {error}"),
+                    }
+                }
                 // The setting goes back too: left at the folder refused, every later change of
                 // settings would try the move again, each time with a backup of its own.
                 self.app.revert_data_folder(previous.clone());
@@ -977,12 +1007,10 @@ impl Window {
             && from != to
             && from.is_dir()
         {
-            match data_folder::move_data(&from, &to, true, false) {
-                Ok((backup, count)) => self.app.set_status(Status::Done(format!(
-                    "Moved {count} theme files to {}; a backup of them is in {}",
-                    to.display(),
-                    backup.display()
-                ))),
+            match data_folder::move_data(&from, &to, true, false, || Ok(())) {
+                Ok(data_folder::Moved { backup, files, left }) => {
+                    self.app.set_status(moved_status(&format!("{files} theme files"), &to, &backup, left));
+                }
                 Err(error) => self.app.set_status(Status::Error(error)),
             }
         }
@@ -1127,6 +1155,16 @@ fn is_bundle_program(exe: &Path) -> bool {
     up.next() == Some(Some("MacOS"))
         && up.next() == Some(Some("Contents"))
         && up.next().flatten().is_some_and(|app| app.ends_with(".app"))
+}
+
+/// What the status bar says once `what` moved to `to`: where the backup is, and what could not be
+/// taken out of the old folder.
+fn moved_status(what: &str, to: &Path, backup: &Path, left: Option<String>) -> Status {
+    let done = format!("Moved {what} to {}; a backup of them is in {}", to.display(), backup.display());
+    match left {
+        None => Status::Done(done),
+        Some(left) => Status::Hint(format!("{done}; the old folder is not empty: {left}")),
+    }
 }
 
 /// The app id whose folder holds the settings: the old one while only its folder exists

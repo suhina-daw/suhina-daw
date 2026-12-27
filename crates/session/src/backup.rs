@@ -535,6 +535,50 @@ impl Projects {
         }
     }
 
+    /// Before the settings folder moves: waits up to `timeout` for the backups being written and
+    /// ends their thread, so nothing writes in the folder until the next backup. Returns whether
+    /// they finished; when they did not, the thread goes on.
+    pub fn pause_backups(&mut self, timeout: Duration) -> bool {
+        if self.backups.writer.is_some() {
+            if !self.backups.flush(timeout) {
+                return false;
+            }
+            self.take_finished();
+            self.backups.writer = None;
+        }
+        true
+    }
+
+    /// After the settings folder moved ([`Projects::pause_backups`] before it): uses `folder`, where
+    /// the files of the folder used until now went. The journal and the open projects name their
+    /// backups by whole paths, so those follow: a crash is still offered back, and a project's
+    /// backups still go once it is saved.
+    pub fn backups_moved_to(&mut self, folder: PathBuf) {
+        if let Some(old) = self.backups.folder.clone() {
+            let follow = |path: &mut PathBuf| {
+                let moved = path.strip_prefix(&old).map(|rest| folder.join(rest)).ok().filter(|p| p.is_file());
+                let found = moved.is_some();
+                if let Some(moved) = moved {
+                    *path = moved;
+                }
+                found
+            };
+            let journal = folder.join(JOURNAL);
+            let mut entries = read_journal(&journal);
+            if entries.iter_mut().filter_map(|e| follow(&mut e.backup).then_some(())).count() > 0 {
+                save_journal(Some(&journal), &entries);
+            }
+            for id in self.ids() {
+                let Some(session) = self.get_mut(id) else { continue };
+                let backup = &mut session.backup;
+                for path in backup.in_settings.iter_mut().chain(backup.last.as_mut().map(|b| &mut b.path)) {
+                    follow(path);
+                }
+            }
+        }
+        self.set_backup_folder(Some(folder));
+    }
+
     /// When backups are written, and whether old ones are cleaned up (the window's settings).
     pub fn set_backup_settings(&mut self, interval: Interval, clean_up: bool) {
         self.backups.interval = interval;

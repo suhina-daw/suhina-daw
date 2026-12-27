@@ -147,6 +147,8 @@ up, its newest backup and its project file (none for one never saved):
   quitting Suhina normally remove the entry; saving it removes it too, since the project file is
   then the newest. The journal is written by the backup thread only, atomically, so its writes
   follow the backups in order.
+- When the settings folder moves (Settings › Projects and backups › Settings folder), its backups
+  and the journal move with it, and the journal's entries name the backups where they are now.
 - What remains in the journal at start is therefore what a run left behind when it did not end
   normally. The journal is read with limits (at most 1 MiB, at most 256 entries); a broken journal
   is ignored and started again.

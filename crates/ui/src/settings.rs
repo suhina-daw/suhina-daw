@@ -511,7 +511,7 @@ pub struct Settings {
     /// Where themes are kept; empty for `themes` in Suhina's data folder. `SUHINA_THEMES` wins
     /// over it.
     pub themes_folder: String,
-    /// Where Suhina keeps its settings, keys, recent projects and themes; empty for the default.
+    /// Where Suhina keeps its settings, keys, themes, browser library and backups; empty for the default.
     /// Not written in the settings file, which is kept there: the app names it beside the default.
     pub data_folder: String,
     /// The browser panel shows, on which side, and how wide (`docs/spec/browser.md`).

@@ -25,9 +25,20 @@ pub fn set_theme(id: &str) {
     }
 }
 
-/// Installs the hook that writes a crash file into `folder` (created when needed), after the
-/// default hook has printed the panic.
+/// The folder the crash files go to.
+static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Writes crash files into `folder` (created when needed) from now on.
+pub fn set_folder(folder: PathBuf) {
+    if let Ok(mut current) = FOLDER.lock() {
+        *current = Some(folder);
+    }
+}
+
+/// Installs the hook that writes a crash file into `folder` ([`set_folder`]), after the default
+/// hook has printed the panic.
 pub fn install(folder: PathBuf) {
+    set_folder(folder);
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
@@ -40,7 +51,8 @@ pub fn install(folder: PathBuf) {
         let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
         let theme = THEME.lock().map(|t| t.clone()).unwrap_or_default();
         let text = report(&message, &location, &theme, &std::backtrace::Backtrace::force_capture().to_string());
-        if let Err(error) = write(&folder, &text) {
+        let folder = FOLDER.lock().ok().and_then(|folder| folder.clone());
+        if let Some(Err(error)) = folder.map(|folder| write(&folder, &text)) {
             eprintln!("could not write the crash file: {error}");
         }
     }));

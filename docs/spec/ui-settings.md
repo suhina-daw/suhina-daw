@@ -72,7 +72,7 @@ what is inside it).
 
 | Page | Group | Settings |
 |---|---|---|
-| Projects and backups | Projects | Open projects in, Startup project, Projects folder, Templates folder, Settings folder (used from the next start; changing it asks, backs up and moves the files), Startup template (shown with Startup project › Template) |
+| Projects and backups | Projects | Open projects in, Startup project, Projects folder, Templates folder, Settings folder (used at once; changing it asks, backs up and moves the files), Startup template (shown with Startup project › Template) |
 | Projects and backups | Backups | Backup interval (the note names the newest backup of the active project), Delete old backups |
 | Projects and backups | Frozen tracks | Space for frozen tracks (2, 5 or 10 GB, Custom, No limit; 5 GB by default), Custom space (shown with Custom, 1 to 1000 GB, 20 by default; [track freeze](track-freeze.md) › The cache) |
 | Audio | Status | Audio status: the output and input in use, how long sound takes to come out, dropouts, the render threads and their late blocks, List devices again (a panel, not a setting) |
@@ -269,10 +269,15 @@ data. Either asks *Move the folder?* first; **Move** makes a backup of the curre
 reads the themes from there at once; **Cancel** changes nothing. `SUHINA_THEMES` wins over it.
 
 Projects and backups › Projects › *Settings folder* (`data_folder`) chooses Suhina's data folder: its
-settings, keys, recent projects and themes. It is not written in the settings file, which lives
-in that folder: `data-location.txt` in the default folder names it. It changes as *Themes folder*
+settings, keys, recent projects, themes, extensions, the browser's library with the sample map's
+analysis, the backups of projects never saved, crash files and frozen tracks' files. It is not
+written in the settings file, which lives in that folder: `data-location.txt` in the default
+folder names it. It changes as *Themes folder*
 does, through Browse or Reset and the same question; **Move** backs the files up beside the
-current folder, moves them into the new one (keeping what it has) and uses it at once.
+current folder, moves them into the new one (keeping what it has) and uses it at once. The files
+are copied first and taken out of the old folder only once `data-location.txt` names the new one,
+so a move that fails changes nothing. Frozen tracks' files, which are rendered again when they
+are missing, move without a backup. Links stay where they are.
 `--data-dir` and `SUHINA_DATA` win over it.
 
 ## Scrolling
