@@ -3,7 +3,7 @@ description: How launching clips and scenes behaves: quantisation, stop buttons,
 read_when: clip launching, scenes, launch quantisation, stop, launcher view, launcher commands, fades on launched clips, follow actions, launch modes, gate, toggle, repeat, legato, per-clip quantisation, launch keys, MIDI notes, mappings, mapping.add
 type: spec
 status: current
-last_verified: 2026-12-16
+last_verified: 2026-12-26
 covers:
   - crates/engine/src/launcher.rs
   - crates/engine/src/follow.rs
@@ -22,6 +22,7 @@ covers:
   - crates/model/src/mapping.rs
   - crates/session/src/mapping.rs
   - crates/session/tests/launch_mappings.rs
+  - crates/session/src/midi/launch_notes.rs
 ---
 
 # Clip launching
@@ -266,16 +267,41 @@ planned there; what a key or a note does stays as described here.
    repeats is not pressed again; a toggle clip would otherwise start and stop.
 3. **Targets that are gone.** A mapping whose track was deleted (or whose track has no slots)
    stays in the project and does nothing; `mapping.list` reports it as `broken`, and an undo
-   that brings the track back makes it work again.
+   that brings the track back makes it work again. Its key or note is free meanwhile: the key
+   goes on to the shortcuts and the note plays.
 4. **Where keys count.** In the window a mapped key wins over a shortcut on the same key only
    while the Launcher view is shown and nothing else has the keyboard
    ([Launcher view](ui-session-view.md#launch-keys)).
-5. **MIDI notes.** **Suhina:** a mapped note launches and does not also play on a track. The
-   mappings, the commands and the press and release logic for notes are in place, but live MIDI
-   input ([ADR 0017](../decisions/0017-inputs-and-latency.md)) plays the armed tracks and does not
-   reach the mappings yet, so only computer keys launch from the window. Wired up, its notes go
-   through the same lookup (`suhina_session::mapped_command`) as keys, and the window's mapping
-   mode learns notes as it learns keys.
+5. **MIDI notes.** **Suhina:** a mapped note launches and does not also play on a track
+   ([MIDI mapping › Conflicts](midi-mapping.md#conflicts)). The live input
+   ([ADR 0017](../decisions/0017-inputs-and-latency.md)) takes a note whose channel and key are
+   a source of the active project's mappings before it reaches the engine and the capture
+   buffer, with everything that belongs to it (its release, and its expression on a port that
+   reads per-note expression). Its note on is the press and its note off the release, run
+   through the same lookup as keys (`suhina_session::mapped_command`), so a gate clip plays
+   while the pad is held.
+   - Unlike keys, notes count in either view and whether or not the window has the keyboard.
+   - A note from any input port matches: a source names no port yet. The computer keyboard's
+     typed notes are never taken.
+   - A second note on without a note off between is one press, and the pad is let go when
+     the last of them ends.
+   - A release lets go of what its press launched: when the note is mapped elsewhere, or its
+     mapping removed, while the pad is down, the note stays taken to its end and its release
+     is the first target's. The target keeps to its scene when scenes are inserted, deleted or
+     brought back by an undo meanwhile. A note that went down before it was mapped keeps its
+     note off.
+   - The same note down on two ports is two presses, and each port's release is its own
+     press's. When both launched the same slot, it is let go with the last of them.
+   - A pad held when its port closes or sends all notes off, or when another project becomes
+     the active one, is released then, in the project it was pressed in.
+   - A dialog does not hold a pad's press or release back, and they run in the project that
+     was active when the window read them.
+   - A mapped note is the mapping's even where the drum pad bank would play it
+     ([drum kit](drum-kit.md)): the visible bank plays only the pads nothing maps.
+   - The window runs the press in its next frame, which the note asks for at once; launching
+     while no window runs (the CLI, MCP hosts) is not built. When the window draws no frame
+     for so long that 512 presses and releases wait, further presses are dropped, never a
+     release.
 
 **Commands.** `mapping.add {source, target}` maps a source to a target, `{ "command":
 "clip.launch", "track", "scene" }`, `{ "command": "scene.launch", "scene" }` or `{ "command":
@@ -407,8 +433,6 @@ with a screen recording or notes, no audio from Live needed):
 - Reading a scene's time signature from a Live Set: [als-format](als-format.md#scenes) notes it
   is there, but not its elements yet.
 - Capturing the playing clips into a new scene.
-- Launching from live MIDI input: the note half of the mappings waits for MIDI input
-  ([#264](https://github.com/suhina-daw/suhina-daw/issues/264)).
 - Launch velocity.
 - Recording into slots.
 - Moving a clip between a slot and the arrangement (a cut and paste works; a drag copies).

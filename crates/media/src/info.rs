@@ -23,6 +23,10 @@ pub enum FileKind {
     Preset,
     Project,
     Effect,
+    /// A plug-in's preset file: a VST2 program or bank (`.fxp`, `.fxb`) or a VST3 preset
+    /// (`.vstpreset`), loaded into its plug-in (`device.loadPreset`), or one of the plug-in's own
+    /// format, which only the plug-in reads.
+    PluginPreset,
 }
 
 impl FileKind {
@@ -35,12 +39,13 @@ impl FileKind {
             Self::Preset => "preset",
             Self::Project => "project",
             Self::Effect => "effect",
+            Self::PluginPreset => "plugin_preset",
         }
     }
 
     /// The kind [`FileKind::name`] gives `text`.
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Sample, Self::Stems, Self::Midi, Self::Preset, Self::Project, Self::Effect]
+        [Self::Sample, Self::Stems, Self::Midi, Self::Preset, Self::Project, Self::Effect, Self::PluginPreset]
             .into_iter()
             .find(|k| k.name() == text)
     }
@@ -69,6 +74,8 @@ pub fn kind_of(path: &Path) -> Option<FileKind> {
         "syx" => Some(FileKind::Preset),
         "als" | "flp" => Some(FileKind::Project),
         "sd" => Some(FileKind::Effect),
+        // The last is one only its plug-in reads (`suhina_plugins::preset_file::OWN`).
+        "fxp" | "fxb" | "vstpreset" | "serumpreset" => Some(FileKind::PluginPreset),
         _ => None,
     }
 }
@@ -401,9 +408,20 @@ mod tests {
         assert_eq!(kind_of(Path::new("set.als")), Some(FileKind::Project));
         assert_eq!(kind_of(Path::new("set.FLP")), Some(FileKind::Project));
         assert_eq!(kind_of(Path::new("effects/gain.SD")), Some(FileKind::Effect));
+        assert_eq!(kind_of(Path::new("Bass.fxp")), Some(FileKind::PluginPreset));
+        assert_eq!(kind_of(Path::new("Bank.FXB")), Some(FileKind::PluginPreset));
+        assert_eq!(kind_of(Path::new("Lead.vstpreset")), Some(FileKind::PluginPreset));
+        assert_eq!(kind_of(Path::new("Lead.SerumPreset")), Some(FileKind::PluginPreset));
         assert_eq!(kind_of(Path::new("readme.txt")), None);
         assert_eq!(kind_of(Path::new("noextension")), None);
-        for kind in [FileKind::Sample, FileKind::Midi, FileKind::Preset, FileKind::Project, FileKind::Effect] {
+        for kind in [
+            FileKind::Sample,
+            FileKind::Midi,
+            FileKind::Preset,
+            FileKind::Project,
+            FileKind::Effect,
+            FileKind::PluginPreset,
+        ] {
             assert_eq!(FileKind::parse(kind.name()), Some(kind));
         }
     }

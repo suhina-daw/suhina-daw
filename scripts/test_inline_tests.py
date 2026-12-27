@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
+import tempfile
+from unittest import mock
 import unittest
 from pathlib import Path
 
@@ -17,6 +20,40 @@ import inline_tests  # noqa: E402
 def source(test_lines: int, name: str = "tests") -> str:
     body = "\n".join(f"    // line {n}" for n in range(test_lines - 3))
     return f'fn code() {{}}\n\n#[cfg(test)]\nmod {name} {{\n{body}\n}}\n\nfn after() {{\n    let s = "x\n  y";\n}}\n'
+
+
+class MoveTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "lib.rs"
+        self.original = source(inline_tests.LIMIT + 1)
+        self.path.write_text(self.original, encoding="utf-8")
+        self.tests = self.path.with_name("lib_tests.rs")
+
+    def test_format_failure_keeps_the_original(self):
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "rustfmt")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                inline_tests.move(self.path)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), self.original)
+        self.assertFalse(self.tests.exists())
+
+    def test_write_failures_leave_the_original(self):
+        for operation in ("write_text", "hardlink_to", "replace"):
+            with self.subTest(operation=operation), mock.patch.object(subprocess, "run"):
+                with mock.patch.object(Path, operation, side_effect=OSError("disk full")):
+                    with self.assertRaises(OSError):
+                        inline_tests.move(self.path)
+                self.assertEqual(self.path.read_text(encoding="utf-8"), self.original)
+                self.assertFalse(self.tests.exists())
+
+    def test_success_and_repeat(self):
+        with mock.patch.object(subprocess, "run") as formatter:
+            inline_tests.move(self.path)
+            inline_tests.move(self.path)
+            formatter.assert_called_once()
+        self.assertIn("mod tests;", self.path.read_text(encoding="utf-8"))
+        self.assertIn("// line 0", self.tests.read_text(encoding="utf-8"))
 
 
 class InlineTests(unittest.TestCase):

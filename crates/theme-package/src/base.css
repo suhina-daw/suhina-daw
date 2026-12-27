@@ -368,6 +368,14 @@ device-row[kind="branch"] { color: var(--text-secondary); }
 device-row[kind="branch"]:hover { background-color: var(--control-hoverBackground); }
 device-row[kind="branch"][selected] { background-color: var(--control-activeBackground); }
 
+/* A drum kit's pads: buttons with an edge that sets each off from the ones around it, a step
+   stronger while its chain shows, and the play button on each. */
+button[kind="pad"] { border-width: 1px; }
+button[kind="pad"]:hover { border-color: var(--text-hint); }
+button[kind="pad"][selected] { background-color: var(--control-activeBackground); border-color: var(--accent); }
+button[kind="pad-play"] { background-color: transparent; color: var(--text-secondary); }
+button[kind="pad-play"]:hover { background-color: var(--control-activeBackground); color: var(--accent); }
+
 /* The clip and MIDI panels' fields (a value's text, tinted under the pointer, stronger while it is
    dragged, its share lit in the playing color), the line under the place of a number a drag
    steps, the words of a check box, the head of the MIDI tools' figures and a clip's color swatch. */

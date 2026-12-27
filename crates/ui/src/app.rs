@@ -520,6 +520,8 @@ pub struct App {
     /// The project whose view state is in the fields below; others are in `stashes`.
     shown_project: Option<ProjectId>,
     stashes: HashMap<ProjectId, Stash>,
+    /// The live input was told how to wake the window for a mapped MIDI note.
+    launch_notes_wake: bool,
     /// A dropped file waiting for the user to choose a new tab or replace.
     open_prompt: Option<PathBuf>,
     /// A zipped project waiting for the person to say where to unpack it.
@@ -975,6 +977,7 @@ impl App {
             background: background::Background::default(),
             shown_project: None,
             stashes: HashMap::new(),
+            launch_notes_wake: false,
             open_prompt: None,
             zip_prompt: None,
             unsaved_prompt: None,
@@ -2563,7 +2566,8 @@ impl App {
                 return;
             }
             PickField::BrowserFolder => {
-                match self.projects.execute("library.addFolder", &json!({ "folder": text })) {
+                let content = self.browser.new_folder_content.name();
+                match self.projects.execute("library.addFolder", &json!({ "folder": text, "content": content })) {
                     Ok(_) => {
                         self.browser.relist();
                         self.status = Status::Done(format!("Added {text} to the browser"));
@@ -3705,10 +3709,10 @@ impl App {
             }
         }
         // The fields themselves, not `note_added_plugin`: `session` still borrows the projects.
+        let always = self.settings.plugin_editor_on_add;
+        let now = std::time::Instant::now();
         if let Ok(result) = &ran
-            && self.settings.plugin_editor_on_add
-            && let Some(added) =
-                plugin_host::pending_editor(active_project, action.id, params, result, std::time::Instant::now())
+            && let Some(added) = plugin_host::pending_editor(active_project, action.id, params, result, always, now)
         {
             self.pending_editors.push(added);
         }
@@ -4218,6 +4222,7 @@ impl App {
         if !device_keyboard {
             self.launch_keys(ui, &mut actions);
         }
+        self.launch_notes(ui.ctx());
         // A menu bar item chosen while a dialog asks something is passed over, as its key is.
         let queued = std::mem::take(&mut self.queued);
         let menu_items = std::mem::take(&mut self.queued_menu_items);

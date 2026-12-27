@@ -119,6 +119,20 @@ const MAX_SCALE: f32 = 3.0;
 /// The side of the corner a floating window is resized by.
 const GRIP: f32 = 14.0;
 
+/// The least the strip of `canvas` is tall while the main area has the room. A display that lays
+/// out from its room (the EQ's) keeps [`STRIP_LEAST`]. A drawing that is dragged on (Multiband's
+/// crossovers) is stretched with its canvas, so it keeps the height the canvas was drawn at, up to
+/// the same least: taller would only distort it. Any other canvas goes down to [`STRIP_LOWEST`].
+pub(crate) fn strip_least(canvas: &suhina_device_sdk::ui::DeviceUi) -> f32 {
+    if crate::detail::device_canvas::has_display(canvas) {
+        STRIP_LEAST
+    } else if crate::detail::device_canvas::has_handles(canvas) {
+        (ROW + PAD + canvas.size[1] + PAD * 2.0).clamp(STRIP_LOWEST, STRIP_LEAST)
+    } else {
+        STRIP_LOWEST
+    }
+}
+
 /// Draws `device`'s expanded panel on top of the views: a window over `room` (the workspace, the
 /// browser and the detail area included), first centered on `area` (the main area), with a title
 /// row (its name and a close button) that moves it and a corner at its bottom right that resizes
@@ -153,6 +167,7 @@ pub fn show_expanded(
     device: &DeviceBox,
     actions: &mut Vec<Action>,
 ) -> bool {
+    crate::detail::macro_map::publish(ui.ctx(), track, &device.at, &device.macros);
     let Some((graph, canvas)) = device.graph.as_ref().and_then(|g| Some((g, g.expanded.as_ref()?))) else {
         return false;
     };
@@ -175,12 +190,10 @@ pub fn show_expanded(
     // A strip across the bottom of the main area: the canvas scaled to its width (half to two and
     // a half times its own size), the strip as tall as the scaled canvas; the views stay above.
     // The strip's height: its canvas's at the strip's width unless the header was dragged; kept
-    // per device while the app runs. Never lower than `STRIP_LEAST` while the area has the room.
+    // per device while the app runs. Never lower than `strip_least` while the area has the room.
     let height_id = Id::unique(("device-expanded-height", track.0, &device.at));
     let fitted = ROW + PAD + size.y * ((area.width() - PAD * 2.0) / size.x).clamp(0.5, 2.5) + PAD * 2.0;
-    // Only a display that lays out from its room needs the readable height; any other canvas is
-    // stretched on both axes, and a strip taller than it fits would only distort it.
-    let lowest = if crate::detail::device_canvas::has_display(canvas) { STRIP_LEAST } else { STRIP_LOWEST };
+    let lowest = strip_least(canvas);
     let least = lowest.min(area.height());
     let wanted = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(fitted.max(lowest));
     // Any other canvas floats over the workspace as a window: the canvas at a scale (its own size

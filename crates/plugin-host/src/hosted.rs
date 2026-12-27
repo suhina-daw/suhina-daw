@@ -60,6 +60,11 @@ pub(crate) trait HostedPlugin {
 
     fn close_editor(&mut self) {}
 
+    /// The window its open editor is in.
+    fn editor_window(&self) -> Option<window::WindowId> {
+        None
+    }
+
     /// Keeps an open editor in step with its window; whether the user closed it.
     fn editor_tick(&mut self) -> bool {
         false
@@ -191,6 +196,9 @@ impl HostedPlugin for clap::ClapPlugin {
     fn close_editor(&mut self) {
         clap::ClapPlugin::close_editor(self);
     }
+    fn editor_window(&self) -> Option<window::WindowId> {
+        clap::ClapPlugin::editor_window(self)
+    }
     fn editor_tick(&mut self) -> bool {
         clap::ClapPlugin::editor_tick(self)
     }
@@ -257,6 +265,9 @@ impl HostedPlugin for vst2::host::Vst2Plugin {
     fn close_editor(&mut self) {
         vst2::host::Vst2Plugin::close_editor(self);
     }
+    fn editor_window(&self) -> Option<window::WindowId> {
+        vst2::host::Vst2Plugin::editor_window(self)
+    }
     fn editor_tick(&mut self) -> bool {
         vst2::host::Vst2Plugin::editor_tick(self)
     }
@@ -321,6 +332,9 @@ impl HostedPlugin for vst3::Vst3Plugin {
     }
     fn close_editor(&mut self) {
         vst3::Vst3Plugin::close_editor(self);
+    }
+    fn editor_window(&self) -> Option<window::WindowId> {
+        vst3::Vst3Plugin::editor_window(self)
     }
     fn editor_tick(&mut self) -> bool {
         vst3::Vst3Plugin::editor_tick(self)

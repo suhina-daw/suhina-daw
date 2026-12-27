@@ -9,7 +9,7 @@ primary platform; Windows and macOS are supported.
 | M1 | **First sound:** offline renderer and the `.als` reader | done |
 | M2 | **Real-time playback:** audio output, `suhina-cli play` | done (verified on Windows) |
 | M3 | **Commands and agents:** command registry with undo; CLI and MCP server on the same commands | in progress: commands, undo, MCP, edits heard while playing, and saving projects in Suhina's own format (`.suhina`) work; more commands to come |
-| M4 | **Clip launching:** launch quantisation, scenes, stop buttons, follow actions | in progress: launching, scenes, stops, quantisation, follow actions, the metronome, launch modes, legato, per-clip quantisation and launch keys work; launching from live MIDI notes to come |
+| M4 | **Clip launching:** launch quantisation, scenes, stop buttons, follow actions | in progress: launching, scenes, stops, quantisation, follow actions, the metronome, launch modes, legato, per-clip quantisation, launch keys and launching from live MIDI notes work; reading the global quantisation from a Live Set to come |
 | M5 | **Audio playback:** imported audio clips with gain, transpose, warping and time-stretching | done (verified by ear on a heavily warped set) |
 | M6 | **Plug-ins:** CLAP and VST3 hosting, sandboxed out of process (AGENTS.md rule 5, ADR 0006), and projects with VST2 plug-ins opened through their VST3 versions | in progress: CLAP and VST3 plug-ins load, play in the app and in renders with latency compensation, keep their state and survive crashes in their own process; editors on Windows, Linux X11 and macOS (there in a window of their own); their parameters automated from lanes in the Arrangement view; still to do: Wayland editors ([#30](https://github.com/suhina-daw/suhina-daw/issues/30)) |
 | M7 | **More formats:** DAWproject import and export | import and export work: tracks, channels, clips, notes, audio with warps, scenes, markers, automation and plug-in state; the format's generic devices come in as placeholders ([spec](docs/spec/dawproject-format.md)) |
@@ -38,7 +38,6 @@ The gaps that matter most, in the order [ADR 0016](docs/decisions/0016-scope.md)
    locators ([#99](https://github.com/suhina-daw/suhina-daw/issues/99)).
 6. **EQ and filter**, then bus compressor and a modulation delay (see the devices below; the delay
    and reverb are done).
-7. **Launching from live MIDI notes** (the rest of M4, [#264](https://github.com/suhina-daw/suhina-daw/issues/264)).
 
 Finishing what is in flight (M3's commands, M6's automation and editors, M7, M8's installers and
 detail area) goes alongside this list, not after it.
@@ -429,6 +428,25 @@ refused or suspended, never by losing its edits.
   row at once), and each continuous one drawn as a native knob or a slider; the choices are
   saved with the project, and a hidden parameter keeps its value and automation.
 
+- A preset file loads into a running plug-in with `device.loadPreset`: a VST3 preset (`.vstpreset`) saved
+  from that plug-in, or a VST2 program or bank (`.fxp`, `.fxb`). An attached agent is told to look at the
+  person's samples, presets and plug-ins before it picks a built-in sound.
+- Plug-ins' preset files (`.fxp`, `.fxb`, `.vstpreset`) are listed under Presets in the browser; one
+  dragged there or from the file manager to a track or to the empty area adds the plug-in it is for,
+  starting on the preset. Where two installed plug-ins open a type, the plug-in manager says which
+  one does, a VST3 by default.
+- Serum 2 VST3 loads `.SerumPreset` files directly from the browser or with `device.loadPreset`
+  without moving the pointer or requiring an open plug-in window.
+- A folder of the browser is kept for all files, for samples or for presets, chosen when it is added
+  and in its right-click menu: a folder of presets keeps a plug-in's own audio files out of the
+  sample search and the sample map.
+- An audio clip is cut at its note starts with `clip.splitAtTransients`, in one undo step; `clip.transients`
+  lists them and `clip.warpMarkers` reads a clip's warp markers, both without changing anything.
+- An approved agent can request up to four seconds of audio with `audio_listen` when sharing is
+  enabled. Recent playback comes from the main output without rendering the project again.
+  `audio.analyze` measures audio locally even when sharing is off.
+- The read-only MCP tool `agent_knowledge` finds the built-in music guides and draft patterns.
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
@@ -575,13 +593,24 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   instrument and effect drops, edit their trigger note and velocity range in the pad menu, clear
   in one step, send post-fader to up to four shared effect returns (`pad.addReturn`, `pad.setSend`)
   that hold built-in, `.sd`, Faust and plug-in effects,
-  and are mixed in a collapsible pad mixer with names, levels, pan, mute, solo and sends. A pad
+  and are mixed in a pad mixer that opens beside the pads, with names, levels, pan, mute, solo and
+  sends; the panel keeps every device's height, and each pad has a play button that sounds it
+  without picking it. A pad
   can audition a replacement sample before accepting it as one undo step, and empty pads are
   skipped by the audio engine. A kit saves as a preset from its panel and comes back from the
   browser under **Instruments › Drum Kit**, samples, returns, sends and outgoing notes all; the
   row is also in search and quick-add, and a drop on empty track space makes a MIDI track with the
   default kit. Optional MIDI pad-controller bank sync and live MIDI pad follow are off by default
   under Settings › MIDI ([spec](docs/spec/drum-kit.md)).
+
+- A device group's eight macros move the parameters mapped to them: right-click a parameter of a
+  device inside a group and pick **Map to macro ▸ Macro 1 … 8**, and the group's panel shows its
+  row of macro knobs; turning one sets each mapped parameter over its range, heard at once and
+  saved with the project. A mapped parameter is marked and follows only its macro; a nested
+  group's macro can be mapped by the outer group's, and plug-in parameters can be mapped while the
+  plug-in runs. Loading a sample or changing a pad's note refuses with the macro named when it
+  would overwrite a mapped parameter (`docs/spec/device-groups.md` › Macros). Commands: `macro.map`,
+  `macro.unmap`, `macro.rename`, `macro.list`, and `device.setParam` on `macro.1` … `macro.8`.
 
 ### M3 Commands and agents (in progress)
 - Every edit is a command with an id, typed parameters and one undo step; failed or invalid edits
@@ -689,12 +718,13 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   release of a slot's launch button; in the Launcher view a slot launches as the mouse button goes
   down, and right-clicking a clip sets its launch settings
   ([spec](docs/spec/clip-launching.md#launch-settings)).
-- Computer keys launch slots, scenes and stop buttons: Ctrl+M or **Map** in the title bar maps
-  the next key to the clicked control, and a key down and up are the press and release, so gate
-  and repeat clips play from the keyboard. `mapping.add` maps MIDI notes too, kept in the
-  project's controller mappings; playing them waits for MIDI input
-  ([spec](docs/spec/clip-launching.md#launching-from-keys-and-notes)).
-- Still to do: launching from live MIDI notes, fades on launched clips
+- Computer keys and a MIDI controller's pads and keys launch slots, scenes and stop buttons:
+  Ctrl+M or **Map** in the title bar maps the next key or MIDI note to the clicked control, and
+  a key or note down and up are the press and release, so gate and repeat clips play from the
+  keyboard or the pads. A mapped note launches and does not also play the armed tracks; pads
+  launch in either view. The mappings are kept in the project's controller mappings
+  (`mapping.add`) ([spec](docs/spec/clip-launching.md#launching-from-keys-and-notes)).
+- Still to do: fades on launched clips
   ([#104](https://github.com/suhina-daw/suhina-daw/issues/104)), reading the global
   quantisation from a Live Set, and checking the behaviour marked as hypotheses in the spec
   against Live.
@@ -755,6 +785,9 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
 - Later, not needed for M5: launched clips stretched ahead too; formant shifting for transposed
   vocals. Warp modes other than re-pitch share one stretcher today; separate algorithms per mode,
   and Rubber Band for a high-quality mode if a listening test shows it is worth it.
+
+- Reverse an audio clip from its menu in the Arrangement or the clip panel's Reverse switch, and
+  again to play it forwards.
 
 ### M6 Plug-ins (in progress)
 - CLAP and VST3 plug-ins run in `suhina-plugin-host` processes, never in Suhina's: by

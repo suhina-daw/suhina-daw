@@ -364,6 +364,7 @@ fn sample_waveform(
     bounds: Rect,
     parameters: &[GraphParameter],
     track: TrackId,
+    at: &crate::detail::detail_view::DeviceAt,
     device: usize,
     path: &[usize],
     address: serde_json::Value,
@@ -373,6 +374,7 @@ fn sample_waveform(
     inactive: Option<&str>,
 ) {
     let sample_marker_color = || color(styled_palette(widget_palette(), style).accent);
+    let targets = crate::detail::macro_map::of(ui.ctx(), track, at);
     let visible = bounds.intersect(ui.clip_rect());
     if visible.is_positive() {
         // MIDI can start a voice while the transport and read head are idle.
@@ -1082,6 +1084,14 @@ fn sample_waveform(
             .interact(marker, ui.scope_id().with(("sample-marker", track.0, device, id)), egui::Sense::click_and_drag())
             .on_hover_text(format!("Drag {}", id.replace('_', " ")))
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if let Some(p) = parameters.iter().find(|p| p.id == id)
+            && let Some(targets) = &targets
+        {
+            crate::detail::macro_map::menu(&response, track, targets, &[(&p.id, &p.name)], actions);
+            if targets.mapping(&p.id).is_some() {
+                crate::detail::macro_map::mark(&painter, marker, crate::detail::device_canvas::colors().accent);
+            }
+        }
         if response.double_clicked() {
             if let Some(p) = parameters.iter().find(|p| p.id == id) {
                 actions.push(Action::new(
@@ -1213,17 +1223,20 @@ impl EnvelopePlot {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// An envelope's points, each dragging the parameters it stands for, on the device at `at` on
+/// `track`, inside a device group too; a right-click on a point maps or unmaps them (`macro_map`).
+#[allow(clippy::too_many_arguments)] // the control, where it is drawn and what dispatches for it
 fn envelope(
     ui: &mut egui::Ui,
     bounds: Rect,
     control: &CustomControl,
     parameters: &[GraphParameter],
-    target: (TrackId, &[usize], &serde_json::Value),
+    (track, at): (TrackId, &crate::detail::detail_view::DeviceAt),
     actions: &mut Vec<Action>,
     style: Option<&crate::kit::element::Computed>,
     inactive: Option<&str>,
 ) {
+    let targets = crate::detail::macro_map::of(ui.ctx(), track, at);
     let Some(Widget::Envelope { attack, decay, level, release }) = &control.widget else { return };
     let find = |id: &str| parameters.iter().find(|p| p.id == id);
     let (Some(a), Some(d), Some(l)) = (find(attack), find(decay), find(level)) else { return };
@@ -1251,7 +1264,7 @@ fn envelope(
             .min_by(|i, j| plot.points[*i].distance_sq(pos).total_cmp(&plot.points[*j].distance_sq(pos)))
     });
     for index in 1..count {
-        let id = ui.scope_id().with(("sd-envelope", target.0.0, target.1, &control.id, index));
+        let id = ui.scope_id().with(("sd-envelope", track.0, &at.0, &control.id, index));
         let state_id = id.with("press");
         let state = ui.ctx().data(|data| data.get_temp::<([f64; 4], [f64; 4])>(state_id));
         let sense = if nearest == Some(index) || state.is_some() {
@@ -1278,6 +1291,11 @@ fn envelope(
                 inactive,
             ))
             .on_hover_cursor(egui::CursorIcon::Grab);
+        if let Some(targets) = &targets {
+            let bound: Vec<(&str, &str)> =
+                [time_param, level_param].into_iter().flatten().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+            crate::detail::macro_map::menu(&response, track, targets, &bound, actions);
+        }
         if response.is_pointer_button_down_on() {
             response.request_focus();
             if state.is_none() {
@@ -1342,7 +1360,7 @@ fn envelope(
                 ));
             }
             for (p, value) in edits {
-                actions.push(Action::new("device.setParam", json!({"track":target.0.0,"device":target.2,"param":p.id,"value":if response.double_clicked() { p.default } else { value },"gesture":format!("envelope:{}:{}:{}_{}", target.0.0, target.2, control.id, index)})));
+                actions.push(Action::new("device.setParam", json!({"track":track.0,"device":at.value(),"param":p.id,"value":if response.double_clicked() { p.default } else { value },"gesture":format!("envelope:{}:{}:{}_{}", track.0, at.value(), control.id, index)})));
             }
         }
         if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
@@ -1668,9 +1686,9 @@ fn cycling_scope(
     actions: &mut Vec<Action>,
     tokens: &Tokens,
     style: Option<&crate::kit::element::Computed>,
-) {
+) -> Option<egui::Response> {
     let (Some(tilt), Some(hold)) = (scope_parameter(parameters, tilt_id), scope_parameter(parameters, hold_id)) else {
-        return;
+        return None;
     };
     let response = ui.interact(
         bounds,
@@ -1730,6 +1748,7 @@ fn cycling_scope(
     if response.clicked() || response.dragged() {
         response.request_focus();
     }
+    Some(response)
 }
 
 fn rgba(color: egui::Color32) -> [u8; 4] {
@@ -1991,7 +2010,7 @@ fn handle(
     parameters: &[GraphParameter],
     (track, at): (TrackId, &crate::detail::detail_view::DeviceAt),
     actions: &mut Vec<Action>,
-) {
+) -> Option<egui::Response> {
     let HandleStyle { color: line_color, span, offset, dot, relative, hollow } = style;
     /// How far from its line or dot a handle is grabbed, in points.
     const GRAB: f32 = 7.0;
@@ -2032,10 +2051,10 @@ fn handle(
             let grab = Rect::from_min_max(Pos2::new(from, y - GRAB), Pos2::new(to, y + GRAB));
             (Some([Pos2::new(from, y), Pos2::new(to, y)]), Pos2::new((from + to) / 2.0, y), grab)
         }
-        (None, None) => return,
+        (None, None) => return None,
     };
     if !grab.is_positive() {
-        return;
+        return None;
     }
     let id = ui.scope_id().with(("sd-handle", track.0, at.value().to_string(), &control.id));
     let cursor = match (x_axis.is_some(), y_axis.is_some()) {
@@ -2136,6 +2155,7 @@ fn handle(
         }
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &control.name));
+    Some(response)
 }
 
 /// The parts of a plot's line between `top` and `bottom`, each a line of its own: where the curve
@@ -2895,6 +2915,12 @@ pub(crate) fn has_display(canvas: &DeviceUi) -> bool {
     canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::EqCurve)))
 }
 
+/// Whether `canvas` holds a line or a point that is dragged on its drawing ([`Widget::Handle`]):
+/// a display made of the canvas's own drawings (Multiband's crossovers).
+pub(crate) fn has_handles(canvas: &DeviceUi) -> bool {
+    canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::Handle { .. })))
+}
+
 fn fitted_control_bounds(control: &CustomControl, height_reduction: f32) -> [f32; 4] {
     let [x, mut y, w, mut h] = control.bounds;
     if matches!(control.widget, Some(Widget::SampleWaveform | Widget::EqCurve)) {
@@ -2926,6 +2952,60 @@ fn draw_stroke(ui: &egui::Ui, id: egui::Id) -> Option<(Pos2, Pos2)> {
             ui.data_mut(|data| data.remove::<Pos2>(id));
             None
         }
+    }
+}
+
+/// After a host-drawn display (the EQ's curve, the compressor's view) wrote its edits from
+/// `from` on: leaves out those of parameters a macro maps, which follow the macro (`macro_map`),
+/// so the display's other parameters still move, and marks the display while a macro maps any
+/// of its parameters.
+fn hold_mapped(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    bounds: Rect,
+    parameters: &[GraphParameter],
+    (track, at): (TrackId, &crate::detail::detail_view::DeviceAt),
+    actions: &mut Vec<Action>,
+    from: usize,
+) {
+    crate::detail::macro_map::hold(ui.ctx(), track, at, actions, from);
+    if crate::detail::macro_map::maps_any(ui.ctx(), track, at, parameters.iter().map(|p| p.id.as_str())) {
+        crate::detail::macro_map::mark(painter, bounds, colors().accent);
+    }
+}
+
+/// The parameters a control moves (its x and its y), by id and name.
+fn bound_params<'a>(control: &CustomControl, parameters: &'a [GraphParameter]) -> Vec<(&'a str, &'a str)> {
+    [control.x.as_ref(), control.y.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|b| parameters.iter().find(|p| p.id == b.parameter))
+        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect()
+}
+
+/// What every control does for a device group's macros (`macro_map`): leaves out its edits from
+/// `from` on of parameters a macro maps, which follow the macro, marks it while a macro maps one
+/// of the parameters it moves (`bound`), and gives `response`'s right-click Map to macro or Unmap
+/// for each of them (so an X/Y pad's Y can be unmapped with X free).
+#[allow(clippy::too_many_arguments)] // the control, where it is drawn and what dispatches for it
+fn follow_macros(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    bounds: Rect,
+    bound: &[(&str, &str)],
+    (track, at): (TrackId, &crate::detail::detail_view::DeviceAt),
+    response: Option<&egui::Response>,
+    actions: &mut Vec<Action>,
+    from: usize,
+) {
+    let Some(targets) = crate::detail::macro_map::of(ui.ctx(), track, at) else { return };
+    crate::detail::macro_map::hold(ui.ctx(), track, at, actions, from);
+    if bound.iter().any(|(id, _)| targets.mapping(id).is_some()) {
+        crate::detail::macro_map::mark(painter, bounds, colors().accent);
+    }
+    if let Some(response) = response {
+        crate::detail::macro_map::menu(response, track, &targets, bound, actions);
     }
 }
 
@@ -3118,8 +3198,20 @@ pub(crate) fn show_scaled(
             let style = role.style();
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
-            let address = at.value();
-            envelope(ui, bounds, control, parameters, (track, &at.0, &address), actions, style.as_ref(), inactive);
+            let from = actions.len();
+            envelope(ui, bounds, control, parameters, (track, at), actions, style.as_ref(), inactive);
+            let bound: Vec<(&str, &str)> = match &control.widget {
+                Some(Widget::Envelope { attack, decay, level, release }) => {
+                    [Some(attack), Some(decay), Some(level), release.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| parameters.iter().find(|p| &p.id == id))
+                        .map(|p| (p.id.as_str(), p.name.as_str()))
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            follow_macros(ui, &painter, bounds, &bound, (track, at), None, actions, from);
             continue;
         }
         if let Some(Widget::OscillatorScope { wave, shape }) = &control.widget {
@@ -3194,7 +3286,17 @@ pub(crate) fn show_scaled(
         if let Some(Widget::CyclingScope { tilt, hold }) = &control.widget {
             let role = crate::kit::element::ENVELOPE.enter();
             let style = role.style();
-            cycling_scope(ui, bounds, control, tilt, hold, parameters, track, at, actions, &tokens, style.as_ref());
+            let from = actions.len();
+            let response =
+                cycling_scope(ui, bounds, control, tilt, hold, parameters, track, at, actions, &tokens, style.as_ref());
+            // Both axes follow the macros: a mapped axis is left to its macro while the other
+            // still moves, the scope is marked, and its menu maps or unmaps each axis.
+            let bound: Vec<(&str, &str)> = [tilt, hold]
+                .into_iter()
+                .filter_map(|id| parameters.iter().find(|p| &p.id == id))
+                .map(|p| (p.id.as_str(), p.name.as_str()))
+                .collect();
+            follow_macros(ui, &painter, bounds, &bound, (track, at), response.as_ref(), actions, from);
             continue;
         }
         if matches!(control.widget, Some(Widget::SampleRecording)) {
@@ -3244,11 +3346,13 @@ pub(crate) fn show_scaled(
             let style = role.style();
             let mut styled_ui = role.ui(ui);
             let ui = &mut *styled_ui;
+            let from = actions.len();
             sample_waveform(
                 ui,
                 bounds,
                 parameters,
                 track,
+                at,
                 device,
                 &at.0,
                 at.value(),
@@ -3257,6 +3361,7 @@ pub(crate) fn show_scaled(
                 style.as_ref(),
                 inactive,
             );
+            crate::detail::macro_map::hold(ui.ctx(), track, at, actions, from);
             continue;
         }
         // Strands is host-drawn from its expressions: the modes' energies and the strike are
@@ -3298,7 +3403,9 @@ pub(crate) fn show_scaled(
         // parameter set claim the shape, so this canvas can only be its panel.
         if matches!(control.widget, Some(Widget::EqCurve)) {
             // `eq-curve` is no element of the registry, so it is drawn in the control's scope.
+            let from = actions.len();
             super::eq_curve::show(ui, bounds, parameters, track, at, actions);
+            hold_mapped(ui, &painter, bounds, parameters, (track, at), actions, from);
             continue;
         }
         // The CompressorDisplay is host-drawn as well: only the built-in Compressor's own
@@ -3309,11 +3416,14 @@ pub(crate) fn show_scaled(
                 reduction: tokens.color([3, 0, 2, 255]),
                 level: tokens.color([3, 0, 3, 255]),
             };
+            let from = actions.len();
             super::compressor_display::show(ui, bounds, parameters, palette, track, at, actions);
+            hold_mapped(ui, &painter, bounds, parameters, (track, at), actions, from);
             continue;
         }
         if let Some(Widget::Handle { color: line_color, span, offset, dot, relative, hollow }) = &control.widget {
-            handle(
+            let from = actions.len();
+            let response = handle(
                 ui,
                 &painter,
                 (rect, bounds, stretch),
@@ -3330,9 +3440,12 @@ pub(crate) fn show_scaled(
                 (track, at),
                 actions,
             );
+            let bound = bound_params(control, parameters);
+            follow_macros(ui, &painter, bounds, &bound, (track, at), response.as_ref(), actions, from);
             continue;
         }
         if let UiGesture::Draw(wanted) = control.gesture {
+            let from = actions.len();
             let response = ui
                 .interact(
                     bounds,
@@ -3424,6 +3537,8 @@ pub(crate) fn show_scaled(
                 info.current_text_value = Some(spoken_value(p));
                 info
             });
+            let bound = bound_params(control, parameters);
+            follow_macros(ui, &painter, bounds, &bound, (track, at), Some(&response), actions, from);
             continue;
         }
         if let Some(binding) = &control.x
@@ -3493,6 +3608,7 @@ pub(crate) fn show_scaled(
                 Some(&response),
                 canvas.accent_on,
             );
+            let from = actions.len();
             if response.clicked() {
                 if let Some(x) = &control.x {
                     actions.push(Action::new(
@@ -3505,6 +3621,7 @@ pub(crate) fn show_scaled(
                 }
                 crate::detail::detail_view::open_expanded(ui.ctx(), track, at.clone());
             }
+            follow_macros(ui, &painter, bounds, &[], (track, at), None, actions, from);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &control.name));
             continue;
         }
@@ -3628,6 +3745,7 @@ pub(crate) fn show_scaled(
                 .inner
                 .on_hover_text(inactive_tooltip("Drag to adjust, click to type; Shift for precision", inactive));
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, &control.name));
+            let from = actions.len();
             if value.is_finite() && (response.changed() || response.drag_stopped()) {
                 actions.push(Action::new(
                     "device.setParam",
@@ -3637,6 +3755,8 @@ pub(crate) fn show_scaled(
                     }),
                 ));
             }
+            let bound = [(p.id.as_str(), p.name.as_str())];
+            follow_macros(ui, &painter, bounds, &bound, (track, at), Some(&response), actions, from);
             continue;
         }
         let response = ui
@@ -3977,6 +4097,10 @@ pub(crate) fn show_scaled(
                 ));
             }
         }
+        // A parameter a macro maps follows the macro (`macro_map`): its control is marked, its
+        // own moves send nothing and its right-click unmaps it; any other's offers Map to macro.
+        let bound = bound_params(control, parameters);
+        follow_macros(ui, &painter, bounds, &bound, (track, at), Some(&response), &mut control_actions, 0);
         // Both axes are one undo gesture, including a single click or a keyboard step.
         actions.extend(control_actions);
         response.widget_info(|| {

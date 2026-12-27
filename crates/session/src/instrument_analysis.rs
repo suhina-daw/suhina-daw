@@ -18,6 +18,7 @@ use suhina_model::{AudioData, ChannelId, Device, DeviceId, DeviceKind};
 use crate::commands::{Args, device_channel, device_channel_read, with_override};
 use crate::device_groups::device_path;
 use crate::instrument_folder::FolderReport;
+use crate::instrument_profile::Adoption;
 use crate::{CommandError, Session};
 
 static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
@@ -521,6 +522,8 @@ pub(crate) fn accept_continuation(session: &mut Session, params: &Value) -> Resu
     let summary = ContinuationSummary::of(fitted);
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
+    let writes = ["source", "playback"];
+    crate::macros::refuse_direct_write(&channel.devices, &path, &writes, "accepting the continuation")?;
     let device = suhina_model::device_at_mut(&mut channel.devices, &path).ok_or("the instrument is missing")?;
     device.set_instrument_continuation(&bytes)?;
     let overridden = crate::instrument_profile::set_values(device, &[("source", 1.0), ("playback", 4.0)]);
@@ -831,6 +834,10 @@ pub(crate) fn accept_fit(session: &mut Session, params: &Value) -> Result<Value,
     let profile = report.profile.ok_or("the sample did not yield a decaying modal profile")?;
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
+    let adoption = if chord.is_none() && recording.is_none() { Adoption::Profile } else { Adoption::NewSet };
+    let held: &[&str] =
+        if recording.is_some() && hold.is_some() { &["playback", "start", "loop_start", "loop_end"] } else { &[] };
+    crate::instrument_profile::refuse_mapped(&channel.devices, &path, adoption, held, "accepting the fit")?;
     let device = suhina_model::device_at_mut(&mut channel.devices, &path).ok_or("the instrument is missing")?;
     // A fitted recording becomes a one-member revision-4 set; a fit that could not form one
     // (its level out of bounds) is still adopted as its revision-2 profile.
@@ -997,6 +1004,8 @@ pub(crate) fn add_fit(session: &mut Session, params: &Value) -> Result<Value, Co
     let (key, modes) = (recording.key, recording.modes.len());
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
+    let adoption = Adoption::AddToSet;
+    crate::instrument_profile::refuse_mapped(&channel.devices, &path, adoption, &[], "adding the fit")?;
     let device = suhina_model::device_at_mut(&mut channel.devices, &path).ok_or("the instrument is missing")?;
     let existing = device
         .instrument_modal_profile()
@@ -1064,6 +1073,9 @@ fn adopt_folder(session: &mut Session, params: &Value, add: bool) -> Result<Valu
     }
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
+    let (adoption, what) =
+        if add { (Adoption::AddToSet, "adding the fits") } else { (Adoption::NewSet, "accepting the fits") };
+    crate::instrument_profile::refuse_mapped(&channel.devices, &path, adoption, &[], what)?;
     let device = suhina_model::device_at_mut(&mut channel.devices, &path).ok_or("the instrument is missing")?;
     let (set, source) = if add {
         let existing = device

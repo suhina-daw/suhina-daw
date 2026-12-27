@@ -11,6 +11,44 @@ use crate::commands::{Args, device_channel, with_override};
 use crate::device_groups::{device_path, path_value};
 use crate::{CommandError, Session};
 
+/// The body controls an accepted model starts from: it plays as stored, with all its modes.
+const BODY_CONTROLS: [(&str, f64); 5] =
+    [("quality", 1.0), ("body_decay", 2.0), ("brightness", 0.5), ("structure", 0.002), ("strike", 0.25)];
+/// What a new fitted set resets beside them: its own attack, no envelope fade, every source equal.
+const SET_CONTROLS: [(&str, f64); 3] = [("attack", 0.0), ("sustain", 1.0), ("morph", 0.5)];
+
+/// What an accepted model writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Adoption {
+    /// A modal profile ([`apply_profile`]).
+    Profile,
+    /// A new fitted set, its controls reset ([`apply_model_set`]).
+    NewSet,
+    /// Recordings added to a set, whose controls stay.
+    AddToSet,
+}
+
+/// Refuses `what` while a macro maps a parameter that `adoption`, or `also`, would write on the
+/// device at `path`: a mapped parameter follows its macro (docs/spec/device-groups.md › Macros).
+/// Asked before anything is written, so a refusal changes nothing.
+pub(crate) fn refuse_mapped(
+    devices: &[Device],
+    path: &[usize],
+    adoption: Adoption,
+    also: &[&str],
+    what: &str,
+) -> Result<(), CommandError> {
+    let mut params = vec!["model_revision", "source"];
+    if adoption != Adoption::AddToSet {
+        params.extend(BODY_CONTROLS.map(|(id, _)| id));
+    }
+    if adoption == Adoption::NewSet {
+        params.extend(SET_CONTROLS.map(|(id, _)| id));
+    }
+    params.extend(also);
+    crate::macros::refuse_direct_write(devices, path, &params, what)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ProfileSource {
     Modal,
@@ -28,31 +66,13 @@ pub(crate) fn apply_profile(
         return Err("modal adoption needs an Instrument".into());
     }
     device.set_instrument_modal_profile(&profile.encode())?;
-    let values = [
-        ("model_revision", f64::from(PROFILE_MODEL_REVISION)),
-        (
-            "source",
-            match source {
-                ProfileSource::Modal => 0.0,
-                ProfileSource::Hybrid => 2.0,
-            },
-        ),
-        ("quality", 1.0),
-        ("body_decay", 2.0),
-        ("brightness", 0.5),
-        ("structure", 0.002),
-        ("strike", 0.25),
-    ];
-    let mut overridden = false;
-    for (id, value) in values {
-        if let Some(param) = device.params.iter_mut().find(|param| param.id == id) {
-            param.value = value;
-        } else {
-            device.params.push(DeviceParam::new(id, value));
-        }
-        overridden |= crate::automation::override_lane(&mut device.automation, |lane| lane.param == id);
-    }
-    Ok(overridden)
+    let source = match source {
+        ProfileSource::Modal => 0.0,
+        ProfileSource::Hybrid => 2.0,
+    };
+    let mut values = vec![("model_revision", f64::from(PROFILE_MODEL_REVISION)), ("source", source)];
+    values.extend(BODY_CONTROLS);
+    Ok(set_values(device, &values))
 }
 
 /// The revision-4 counterpart of [`apply_profile`]: writes already-encoded set bytes, revision 4
@@ -66,16 +86,8 @@ pub(crate) fn apply_model_set(device: &mut Device, bytes: &[u8], reset_controls:
     let mut values = vec![("model_revision", f64::from(suhina_dsp::modal::model::MODEL_REVISION)), ("source", 0.0)];
     if reset_controls {
         // The recording plays as fitted: its own attack, no envelope fade, every source equal.
-        values.extend([
-            ("quality", 1.0),
-            ("body_decay", 2.0),
-            ("brightness", 0.5),
-            ("structure", 0.002),
-            ("strike", 0.25),
-            ("attack", 0.0),
-            ("sustain", 1.0),
-            ("morph", 0.5),
-        ]);
+        values.extend(BODY_CONTROLS);
+        values.extend(SET_CONTROLS);
     }
     Ok(set_values(device, &values))
 }
@@ -133,6 +145,7 @@ pub(crate) fn adopt(session: &mut Session, params: &Value) -> Result<Value, Comm
     };
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
+    refuse_mapped(&channel.devices, &path, Adoption::Profile, &[], "adopting a modal profile")?;
     let device = device_at_mut(&mut channel.devices, &path).ok_or("device is missing")?;
     let overridden = apply_profile(device, &profile, source)?;
     Ok(with_override(

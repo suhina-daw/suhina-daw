@@ -105,38 +105,6 @@ impl SampleAsset {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn pcm(values: Vec<f32>) -> Pcm {
-        Arc::new(values)
-    }
-    #[test]
-    fn validates_resources_and_regions() {
-        assert!(SampleAsset::new(pcm(vec![]), 0, 1).is_err());
-        assert!(SampleAsset::new(pcm(vec![]), 48000, 0).is_err());
-        assert!(SampleAsset::new(pcm(vec![1.]), 48000, 2).is_err());
-        let sample = SampleAsset::new(pcm(vec![1., 3.]), 48000, 1).unwrap();
-        assert!(sample.region(2, 1).is_err());
-        assert!(sample.region(0, usize::MAX).is_err());
-        assert_eq!(sample.read_stereo(sample.region(0, 2).unwrap(), 0.5), [2.; 2]);
-        assert_eq!(sample.read_stereo(sample.region(1, 2).unwrap(), 0.5), [3.; 2]);
-        assert_eq!(sample.read_stereo(sample.region(0, 0).unwrap(), 0.), [0.; 2]);
-        for position in [-1., f64::NAN, f64::INFINITY, 2.] {
-            assert_eq!(sample.read_stereo(sample.region(0, 2).unwrap(), position), [0.; 2]);
-        }
-    }
-    #[test]
-    fn stereo_and_foreign_regions_are_checked() {
-        let sample = SampleAsset::new(pcm(vec![1., -1., 3., -3.]), 48000, 2).unwrap();
-        let region = sample.region(0, 2).unwrap();
-        assert_eq!(sample.read_stereo(region, 0.5), [2., -2.]);
-        let small = SampleAsset::new(pcm(vec![f32::NAN]), 48000, 1).unwrap();
-        assert_eq!(small.read_stereo(region, 0.), [0.; 2]);
-        assert_eq!(small.read_stereo(small.region(0, 1).unwrap(), 0.), [0.; 2]);
-    }
-}
-
 /// Stable host bindings; insertion and graph preparation belong off the audio thread.
 #[derive(Default, Clone)]
 pub struct PreparedSamples {
@@ -264,5 +232,37 @@ impl PreparedSamples {
         boundaries.sort_unstable();
         boundaries.dedup();
         Ok(crate::NodeKind::SliceMap { sample: name.into(), boundaries })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pcm(values: Vec<f32>) -> Pcm {
+        Arc::new(values)
+    }
+    #[test]
+    fn validates_resources_and_regions() {
+        assert!(SampleAsset::new(pcm(vec![]), 0, 1).is_err());
+        assert!(SampleAsset::new(pcm(vec![]), 48000, 0).is_err());
+        assert!(SampleAsset::new(pcm(vec![1.]), 48000, 2).is_err());
+        let sample = SampleAsset::new(pcm(vec![1., 3.]), 48000, 1).unwrap();
+        assert!(sample.region(2, 1).is_err());
+        assert!(sample.region(0, usize::MAX).is_err());
+        assert_eq!(sample.read_stereo(sample.region(0, 2).unwrap(), 0.5), [2.; 2]);
+        assert_eq!(sample.read_stereo(sample.region(1, 2).unwrap(), 0.5), [3.; 2]);
+        assert_eq!(sample.read_stereo(sample.region(0, 0).unwrap(), 0.), [0.; 2]);
+        for position in [-1., f64::NAN, f64::INFINITY, 2.] {
+            assert_eq!(sample.read_stereo(sample.region(0, 2).unwrap(), position), [0.; 2]);
+        }
+    }
+    #[test]
+    fn stereo_and_foreign_regions_are_checked() {
+        let sample = SampleAsset::new(pcm(vec![1., -1., 3., -3.]), 48000, 2).unwrap();
+        let region = sample.region(0, 2).unwrap();
+        assert_eq!(sample.read_stereo(region, 0.5), [2., -2.]);
+        let small = SampleAsset::new(pcm(vec![f32::NAN]), 48000, 1).unwrap();
+        assert_eq!(small.read_stereo(region, 0.), [0.; 2]);
+        assert_eq!(small.read_stereo(small.region(0, 1).unwrap(), 0.), [0.; 2]);
     }
 }

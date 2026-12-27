@@ -85,19 +85,32 @@ fn sha256_of(digest: Option<&str>) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
+/// What the nightly release has for the running Suhina.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Nightly {
+    /// The file that updates it.
+    Build(Build),
+    /// The nightly of this version came out without that file: a nightly does not wait for macOS
+    /// (`docs/releasing.md` › A nightly without macOS).
+    NoPackage { version: String },
+}
+
 /// The nightly release's file named `file` ([`nightly_file`]), from the release's JSON.
-pub fn nightly(json: &[u8], file: &str) -> Result<Build, String> {
+pub fn nightly(json: &[u8], file: &str) -> Result<Nightly, String> {
     let release: Value = serde_json::from_slice(json).map_err(|e| format!("GitHub's answer is not JSON: {e}"))?;
     // The workflow titles it "Suhina nightly <version>".
     let name = release["name"].as_str().unwrap_or_default();
     let version = name.rsplit(' ').next().filter(|v| !v.is_empty()).ok_or("the nightly release has no version")?;
-    let asset = release["assets"]
+    let Some(asset) = release["assets"]
         .as_array()
         .into_iter()
         .flatten()
+        // By its exact name: scripts/updater_source.py checks that this line stays.
         .find(|a| a["name"].as_str() == Some(file))
-        .ok_or_else(|| format!("the nightly has no {file}"))?;
-    Ok(Build {
+    else {
+        return Ok(Nightly::NoPackage { version: version.to_string() });
+    };
+    Ok(Nightly::Build(Build {
         version: version.to_string(),
         url: asset["browser_download_url"].as_str().ok_or("the package has no download link")?.to_string(),
         size: asset["size"].as_u64().unwrap_or(0),
@@ -107,7 +120,7 @@ pub fn nightly(json: &[u8], file: &str) -> Result<Build, String> {
         commit: release["target_commitish"].as_str().unwrap_or_default().to_string(),
         created: asset["updated_at"].as_str().unwrap_or_default().to_string(),
         page: NIGHTLY_PAGE.to_string(),
-    })
+    }))
 }
 
 /// The pull request and run a marker names, from its artifact's name

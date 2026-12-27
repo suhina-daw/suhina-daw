@@ -253,7 +253,8 @@ zeros. A continuation that does not decode leaves held notes holding in segments
   `joinSeconds`, `releaseSeconds`, `partials`, `stereo`). A change of the sample, its trim, root or
   loop region makes the job stale.
 - `instrument.acceptContinuation` stores the current fit, sets Source to Sample and Sample
-  playback to Continue, overriding their automation lanes, in one undo step. Loading another
+  playback to Continue, overriding their automation lanes, in one undo step; it is refused while a
+  device group's macro maps either ([device groups](device-groups.md) › Macros). Loading another
   sample with `device.loadSample` removes the continuation, which was the old recording's, in
   the same undo step; held notes then hold in segments until a new one is accepted.
 - `instrument.setContinuationMorph` copies another Instrument's continuation (`fromTrack`,

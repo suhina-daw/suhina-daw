@@ -95,6 +95,9 @@ It validates the complete profile and Instrument target before editing. Adoption
 profile, model revision 2, Source, the full 16-mode quality budget and the four neutral model controls above, with the same
 manual automation override contract as `device.setParam`. Lane points remain intact. One undo
 restores the old profile, revision, controls, source and lane enabled/override state together.
+A parameter a device group's macro maps follows its macro, so adoption, and accepting or adding a
+fit, is refused while one it would write is mapped
+([device groups](device-groups.md) › Macros).
 
 The compact and expanded SDK captions follow the stored revision. Revision 2 labels Strike as
 creative color rather than physical position. A revision label identifies the requested model;

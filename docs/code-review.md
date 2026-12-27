@@ -3,7 +3,7 @@ description: How to review pull requests for requirements, correctness, performa
 read_when: code review, reviewing a pull request, review feedback, contributor changes, security review, performance review, approval readiness, Codex review
 type: howto
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-25
 covers:
   - AGENTS.md
   - CONTRIBUTING.md
@@ -248,6 +248,8 @@ remains, or before required CI checks are green.
 
 Review output does not grant permission to send formal GitHub Approve or Request changes events,
 merge, or queue a pull request. Person-run agents post feedback through the bot workflow in
-`workflow.md` › Posting as the bot; installed reviewers post through their own apps. Only a maintainer adds `ready to merge`
+[`workflow.md` › Posting as the bot](workflow.md#posting-as-the-bot). The helper requires
+explicit permission before posting from a personal account. Installed reviewers post through
+their own apps. Only a maintainer adds `ready to merge`
 under [the current policy](../CONTRIBUTING.md#merging-many-pull-requests). Changing those authorities
 requires a separate maintainer-authorized policy and workflow change.

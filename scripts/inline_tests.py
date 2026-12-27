@@ -31,8 +31,10 @@ has a long module fails the check too, so the list cannot go stale.
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
@@ -237,15 +239,30 @@ def check(paths: list[str]) -> list[str]:
 def move(path: Path) -> str:
     """Moves `path`'s long test module out; returns what was done."""
     test_path = path.with_name(test_file_name(path))
-    if test_path.exists():
+    if path.is_symlink():
+        raise ValueError(f"{path}: refusing to replace a symbolic link")
+    if test_path.exists() or test_path.is_symlink():
         return f"{path}: {test_path.name} exists already, left as it is"
     result = moved(path.read_text(encoding="utf-8"), test_path.name)
     if result is None:
         return f"{path}: no inline test module over {LIMIT} lines"
     source, tests = result
-    path.write_text(source, encoding="utf-8")
-    test_path.write_text(tests, encoding="utf-8")
-    subprocess.run(["rustfmt", "--edition", "2024", str(test_path)], check=True)
+    # Stage both files on the same filesystem. Only replace the source after the
+    # formatted tests exist. A hard link publishes the tests without overwriting a race.
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        staged = Path(folder) / path.name
+        formatted = Path(folder) / test_path.name
+        formatted.write_text(tests, encoding="utf-8")
+        subprocess.run(["rustfmt", "--edition", "2024", str(formatted)], check=True)
+        staged.write_text(source, encoding="utf-8")
+        shutil.copymode(path, staged)
+        test_path.hardlink_to(formatted)
+        try:
+            staged.replace(path)
+        except OSError:
+            if test_path.samefile(formatted):
+                test_path.unlink()
+            raise
     return f"{path}: tests moved to {test_path.name}"
 
 

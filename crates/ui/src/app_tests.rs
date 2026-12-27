@@ -1201,19 +1201,22 @@ fn an_added_plugin_waits_for_its_editor_only_with_the_setting_on() {
 
     app.settings.plugin_editor_on_add = true;
     app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &added);
-    let first = app.pending_editors.first().map(|e| (e.project, e.track, e.device));
-    assert_eq!(first, Some((project, TrackId(1), 2)));
+    let first = app.pending_editors.first().map(|e| (e.project, e.track, e.device.clone()));
+    assert_eq!(first, Some((project, TrackId(1), vec![2])));
     let new_track = json!({ "track": 9, "device": { "device": 0 } });
     app.note_added_plugin("track.add", &json!({ "device": "fm-synth" }), &new_track);
     assert_eq!(app.pending_editors.len(), 1, "a built-in device opens no editor");
     app.note_added_plugin("track.add", &json!({ "device": "VST3:Nova" }), &new_track);
-    let last = app.pending_editors.last().map(|e| (e.track, e.device));
-    assert_eq!(last, Some((TrackId(9), 0)), "a plug-in on a new track");
+    let last = app.pending_editors.last().map(|e| (e.track, e.device.clone()));
+    assert_eq!(last, Some((TrackId(9), vec![0])), "a plug-in on a new track");
+    app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &json!({ "device": "2/1/0" }));
+    let last = app.pending_editors.last().map(|e| e.device.clone());
+    assert_eq!(last, Some(vec![2, 1, 0]), "inside a device group");
 
     // Nothing runs in the demo. The deadline is in time: any number of polls before it keeps an
     // entry, a poll at it lets it go.
     let now = std::time::Instant::now();
-    let entry = |until| PendingEditor { project, track: TrackId(1), device: 2, until };
+    let entry = |until| PendingEditor { project, track: TrackId(1), device: vec![2], until };
     app.pending_editors = vec![entry(now + EDITOR_WAIT), entry(now)];
     for _ in 0..1000 {
         app.open_pending_editors_at(now);
@@ -1221,6 +1224,35 @@ fn an_added_plugin_waits_for_its_editor_only_with_the_setting_on() {
     assert_eq!(app.pending_editors, vec![entry(now + EDITOR_WAIT)], "only the one at its deadline went");
     app.open_pending_editors_at(now + EDITOR_WAIT);
     assert!(app.pending_editors.is_empty(), "let go at its deadline");
+}
+
+/// A plug-in added by a preset file opens its editor whatever Settings › Plug-ins › Open editor when
+/// added says; a built-in device's preset does not, and a preset only the plug-in reads opens it as
+/// it is handed over.
+#[test]
+fn a_plugin_added_by_a_preset_file_opens_its_editor_with_the_setting_off() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    assert!(!app.settings.plugin_editor_on_add);
+    let (on_track, new_track) = (json!({ "track": 1, "preset": "/p/Lead.fxp" }), json!({ "preset": "/p/Lead.fxp" }));
+    let plugin = json!({ "device": 2, "name": "Nova", "format": "vst3", "preset": "Lead" });
+    let inside = json!({ "device": "2/1/0", "name": "Nova", "format": "vst2", "preset": "Lead" });
+    let builtin = json!({ "device": 0, "id": "fm-synth", "name": "FM Synth", "preset": "Lead" });
+    let handed = json!({ "device": 0, "name": "Nova", "format": "vst3", "preset": "Lead", "preset_loads": "later" });
+    let direct = json!({ "device": 1, "format": "vst3", "preset": "Lead", "read_as": "serumpreset" });
+    app.note_added_plugin("device.add", &on_track, &direct);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": direct }));
+    app.note_added_plugin("device.add", &on_track, &builtin);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": builtin }));
+    app.note_added_plugin("device.add", &on_track, &handed);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": handed }));
+    assert!(app.pending_editors.is_empty());
+
+    app.note_added_plugin("device.add", &on_track, &plugin);
+    app.note_added_plugin("device.add", &on_track, &inside);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": plugin }));
+    let places: Vec<_> = app.pending_editors.iter().map(|e| (e.track, e.device.clone())).collect();
+    assert_eq!(places, [(TrackId(1), vec![2]), (TrackId(1), vec![2, 1, 0]), (TrackId(9), vec![2])]);
 }
 
 /// A pending editor opens only for a running plug-in in the project shown and before its
@@ -3905,22 +3937,16 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     harness.run();
     assert!(harness.query_by_label("Pad mixer").is_some());
     assert!(harness.query_by_label("Mix pad 1 Pad 1").is_none(), "the mixer is collapsed by default");
-    // Returns list their effect; mute and remove are commands.
-    assert!(harness.query_by_label("Mute return Room").is_some());
-    harness.get_by_label("Mute return Room").scroll_to_me();
+    assert!(harness.query_by_label("Mute return Room").is_none(), "and the returns with it");
+    harness.get_by_label("Pad mixer").click();
     harness.run();
+    // Returns list their effect; mute and remove are commands.
     harness.get_by_label("Mute return Room").click();
     harness.run();
     assert!(harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().returns[0].mute);
-    harness.get_by_label("Unmute return Room").scroll_to_me();
-    harness.run();
     harness.get_by_label("Unmute return Room").click();
     harness.run();
-    // Opening the mixer lists populated pads only (selected pad included), with send rows.
-    harness.get_by_label("Pad mixer").scroll_to_me();
-    harness.run();
-    harness.get_by_label("Pad mixer").click();
-    harness.run();
+    // The mixer lists populated pads only (selected pad included), with send rows.
     assert!(harness.query_by_label("Mix pad 1 Pad 1").is_some());
     assert!(harness.query_by_label("Mix pad 81 Pad 81").is_some());
     assert!(harness.query_by_label("Mix pad 2 Pad 2").is_none(), "empty/untouched pads are hidden by default");
@@ -3991,7 +4017,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     harness.run_steps(2);
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some(), "scrolling reaches pad 128");
     let mixer_before = mixer_start(&harness.ctx);
-    assert_eq!(mixer_before, Some(120), "the wheel scrolled to the last eight strips");
+    assert_eq!(mixer_before, Some(124), "the wheel scrolled to the last four strips");
     // Editing a control on the empty slot selects its pad and reveals its bank.
     let send_rect = harness.get_by_label("S1 25%").rect();
     let start = send_rect.center();
@@ -4036,7 +4062,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     assert_eq!(mixer_start(&harness.ctx), Some(0), "an unchanged selection does not pull the mixer back");
     harness.get_by_label("Pad 128 G8 (Drop a sample)").click();
     harness.run();
-    assert_eq!(mixer_start(&harness.ctx), Some(120), "selecting a top pad reveals its mixer strip");
+    assert_eq!(mixer_start(&harness.ctx), Some(124), "selecting a top pad reveals its mixer strip");
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some());
     // Selecting a different pad in another bank moves the mixer to that strip instead.
     harness.get_by_label("Show bank 1").click();

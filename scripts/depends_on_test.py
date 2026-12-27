@@ -12,20 +12,20 @@ cannot be read), on a pull request and in the merge queue.
     python scripts/depends_on_test.py
 
 Needs Node.js on the PATH, which the GitHub runner has. The two files it runs are written under
-`target/depends-on-test/` and removed afterwards; nothing else is touched.
+`target/depends-on-test-*/` and removed afterwards; nothing else is touched.
 """
 
 from __future__ import annotations
 
 import pathlib
-import shutil
 import sys
+import tempfile
 
 from claim_bot_test import job_script, node
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "depends-on.yml"
-WORK = ROOT / "target" / "depends-on-test"
+TARGET = ROOT / "target"
 
 HARNESS = r'''// Runs the Depends on check against mocked API clients. Written by scripts/depends_on_test.py.
 const main = require("./depends-on.js");
@@ -180,19 +180,17 @@ const cases = [
 
 def main() -> int:
     script = job_script(WORKFLOW.read_text(encoding="utf-8"))
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
-    try:
-        (WORK / "depends-on.js").write_text(
+    TARGET.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=TARGET, prefix="depends-on-test-") as folder:
+        work = pathlib.Path(folder)
+        (work / "depends-on.js").write_text(
             f"async function main() {{\n{script}\n}}\nmodule.exports = main;\n", encoding="utf-8"
         )
-        (WORK / "depends-on.test.js").write_text(HARNESS, encoding="utf-8")
-        if node("--check", "depends-on.js", cwd=WORK) != 0:
+        (work / "depends-on.test.js").write_text(HARNESS, encoding="utf-8")
+        if node("--check", "depends-on.js", cwd=work) != 0:
             print("the workflow's script does not parse")
             return 1
-        return node("depends-on.test.js", cwd=WORK)
-    finally:
-        shutil.rmtree(WORK, ignore_errors=True)
+        return node("depends-on.test.js", cwd=work)
 
 
 if __name__ == "__main__":

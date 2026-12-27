@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import unittest
 
+from workflow_test_env import workflow_env
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -36,7 +38,7 @@ class AsioBuildTests(unittest.TestCase):
                     probe = 'cargo() { printf "<%s>" "$@"; printf "\\n"; }\n'
                     result = subprocess.run(
                         [bash, "--noprofile", "--norc", "-e", "-c", probe + "\n".join(script)],
-                        env=dict(os.environ, RUNNER_OS=platform, TARGETS=targets),
+                        env=workflow_env(RUNNER_OS=platform, TARGETS=targets),
                         capture_output=True, text=True, check=True,
                     )
                     calls = result.stdout.splitlines()

@@ -1172,6 +1172,14 @@ pub(crate) static ROWS: &[Entry] = &[
     row(
         Page::Appearance,
         "Window",
+        "View switch",
+        "Show Launcher and Arrangement as text or compact icons in the control bar",
+        &["view_switch"],
+        |cx, r| cx.choose(r, &[("Text", false), ("Icons", true)], |s| &mut s.view.view_icons),
+    ),
+    row(
+        Page::Appearance,
+        "Window",
         "Menu bar in window",
         "The menus show at the top of the window, and on macOS in the screen's menu bar too",
         &["menu_bar"],
@@ -1333,6 +1341,14 @@ pub(crate) static ROWS: &[Entry] = &[
         "An AI agent you start can change your open projects, and you can undo each change",
         &["agents"],
         |cx, r| cx.on_off(r, |s| &mut s.agents),
+    ),
+    row(
+        Page::Agents,
+        "Agents",
+        "Share audio over MCP",
+        "You’re responsible for the audio you share",
+        &["mcp_audio"],
+        |cx, r| cx.audio_sharing(r),
     ),
     row(
         Page::Agents,

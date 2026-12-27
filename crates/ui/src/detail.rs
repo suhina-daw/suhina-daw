@@ -13,6 +13,7 @@ pub(crate) mod device_widgets;
 pub(crate) mod eq_curve;
 pub mod follow_view;
 pub(crate) mod instrument_analysis;
+pub(crate) mod macro_map;
 pub mod midi_tools;
 pub mod piano_roll;
 pub mod piano_roll_ghosts;

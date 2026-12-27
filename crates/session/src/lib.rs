@@ -51,6 +51,7 @@ mod device_files;
 mod device_groups;
 mod devices;
 mod editing;
+pub mod excerpt;
 mod execute;
 mod export;
 pub mod extensions;
@@ -70,6 +71,7 @@ mod lane_layout;
 mod launch;
 mod library;
 mod live_input;
+mod macros;
 mod mapping;
 mod meters;
 mod metronome_sounds;
@@ -92,6 +94,8 @@ mod record_writer;
 mod recording;
 mod relink;
 pub use instrument_presets::{InstrumentPresetReference, instrument_preset_references};
+mod reverse;
+pub use reverse::{REVERSED_FOLDER, is_reversed};
 mod sample_audition;
 mod scales;
 mod selection;
@@ -143,7 +147,8 @@ pub use library::{
 pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};
 pub use midi::{
-    LiveInput, MidiOut, MidiSystem, ObservedMidi, PAD_CONTROLLER_NOTES, PadBankKeys, RawSink, midi_commands,
+    LiveInput, MappedNote, MappedWaker, MidiOut, MidiSystem, ObservedMidi, PAD_CONTROLLER_NOTES, PadBankKeys, RawSink,
+    midi_commands,
 };
 pub use mpe_config::{MpeConfig, MpeMode};
 pub use note_expression::{Lfo, Wave as LfoWave};
@@ -392,6 +397,9 @@ pub struct ParamEdit {
     /// The parameter's index in the device's info.
     pub param: usize,
     pub value: f64,
+    /// The plug-in device's key for a message to [`suhina_engine::MIXER_PLUGIN`], whose `param`
+    /// is the plug-in's own parameter id; 0 for any other.
+    pub key: u64,
 }
 
 /// A DAWproject copy prepared on the session's thread, ready to be packaged on a worker
@@ -451,9 +459,15 @@ pub struct Session {
     /// Plug-in parameters the user moved in a plug-in's own editor since the window last asked
     /// (track, device on the track's chain, parameter id), for its lanes to show them (#1205).
     pub(crate) touched: Vec<(suhina_model::TrackId, usize, u32)>,
+    /// The plug-in parameters a macro maps whose editor moves were sent back, while the plug-in
+    /// keeps reporting them: the value each reported and the macro's (`devices::macro_restores`).
+    pub(crate) macro_restored: Vec<(u64, u32, f64, f64)>,
     /// When the project was last backed up and where (`backup.rs`).
     pub(crate) backup: backup::SessionBackups,
     pub(crate) live: live_input::LiveInput,
+    /// The pads held on mapped MIDI notes, each with the target its press ran, so its release
+    /// lets go of that target (`mapping.rs`). Not saved, not an undo step.
+    pub(crate) mapped_held: Vec<mapping::HeldPad>,
     /// Temporary sample replacement on a drum kit pad (#1900); not saved, not an undo step.
     pub(crate) sample_audition: Option<sample_audition::SampleAudition>,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
@@ -552,8 +566,10 @@ impl Session {
             freezes: freeze::Freezes::default(),
             sync: player_sync::PlayerSync::default(),
             touched: Vec::new(),
+            macro_restored: Vec::new(),
             backup: backup::SessionBackups::default(),
             live: live_input::LiveInput::default(),
+            mapped_held: Vec::new(),
             sample_audition: None,
             take_solo: None,
             selection: selection::Selection::default(),
@@ -969,6 +985,36 @@ impl Session {
     /// each file once, and a test counts them to keep it that way.
     pub fn device_file_loads(&self) -> u64 {
         self.device_files.loads
+    }
+
+    /// Whether the audio of `region` is in the pool, decoding it first when its file is found:
+    /// for a file the project remembers without a clip that plays it.
+    pub(crate) fn load_region(&mut self, region: &suhina_model::AudioRegion) -> bool {
+        let key = region.pool_key();
+        if self.audio.pool.files.contains_key(key.as_ref()) {
+            return true;
+        }
+        let absolute = region.absolute_file.as_deref();
+        let Some(path) = suhina_media::locate(&region.file, absolute, &self.audio_from(), &self.audio.trusted) else {
+            return false;
+        };
+        let data = match region.stream {
+            None => suhina_media::decode_file(&path).ok(),
+            Some(stream) => {
+                suhina_media::stems::decode_streams(&path).ok().and_then(|all| all.into_iter().nth(usize::from(stream)))
+            }
+        };
+        let Some(data) = data else { return false };
+        self.audio.origins.insert(region.file.clone(), path);
+        self.audio.pool.files.insert(key.into_owned(), std::sync::Arc::new(data));
+        self.audio.changed = true;
+        true
+    }
+
+    /// Takes back what [`Session::add_audio`] put in the pool under `key`.
+    pub(crate) fn drop_audio(&mut self, key: &str) {
+        self.audio.origins.remove(key);
+        self.audio.pool.files.remove(key);
     }
 
     /// Puts audio made by a command (a consolidated range) into the pool under `key`, for the
@@ -1423,8 +1469,17 @@ impl Session {
                 player.settle_suspended();
                 player.set_audio(std::sync::Arc::new(self.audio.pool.clone()));
                 player.set_device_assets(std::sync::Arc::new(self.device_files.assets.clone()));
+            }
+            let devices = suhina_engine::plugin_devices(&self.project);
+            let mut notices = Vec::new();
+            let changed = self.plugins.sync_player_maps(&self.project, &devices, player, &mut notices);
+            self.plugins.push_notices(notices);
+            // A changed rate rebuilds the parked graph from the carried maps: refresh it too when
+            // imported marks moved while suspended.
+            if changed || (retained && !changed_rate) {
                 player.update(&self.project)?;
             }
+            self.plugins.graph_updated();
             if let Err(error) = player.resume(idle, cue_gain) {
                 self.release_player();
                 self.sync.output_open_failed = true;
@@ -1733,7 +1788,7 @@ impl Session {
             && value.is_finite()
             && let Some(player) = self.sync.player.as_mut()
         {
-            return player.set_device_param(ParamEdit { track, device, param, value }).is_ok();
+            return player.set_device_param(ParamEdit { track, device, param, value, key: 0 }).is_ok();
         }
         false
     }
@@ -2604,8 +2659,17 @@ impl Session {
             player.set_frozen(frozen);
         }
         let heard = self.heard_project();
+        let heard = heard.as_ref().unwrap_or(&self.project);
+        let devices = suhina_engine::plugin_devices(heard);
         let Some(player) = self.sync.player.as_mut() else { return Ok(()) };
-        player.update_with_scenes(heard.as_ref().unwrap_or(&self.project), scenes).map_err(|e| PlayerLag {
+        let mut notices = Vec::new();
+        self.plugins.sync_player_maps(heard, &devices, player, &mut notices);
+        self.plugins.push_notices(notices);
+        let updated = player.update_with_scenes(heard, scenes);
+        if updated.is_ok() {
+            self.plugins.graph_updated();
+        }
+        updated.map_err(|e| PlayerLag {
             transient: matches!(e, suhina_engine::ControlError::Full(_) | suhina_engine::ControlError::StretchBusy),
             error: CommandError::new(format!("the edit was made, but the playing engine could not follow it: {e}")),
         })
@@ -2637,6 +2701,8 @@ impl Session {
         self.keep_view(&undone);
         self.history.redo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
+        // The step may map or unmap parameters: the moves sent back under the old mappings end.
+        self.macro_restored.clear();
         Ok(true)
     }
 
@@ -2652,6 +2718,7 @@ impl Session {
         self.keep_view(&undone);
         self.history.undo.push(history::Step { project: undone, disk });
         self.history.changes = self.history.changes.wrapping_add(1);
+        self.macro_restored.clear();
         Ok(true)
     }
 

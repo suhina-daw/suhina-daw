@@ -15,3 +15,6 @@
 # review. Keep in step with WATCHED in scripts/updater_source.py.
 /crates/update/ @juhamikael
 
+# Every device opens the detail area at one height, a maintainer's decision. These tests hold it,
+# so an exception to them needs the owner's approval rather than an agent's edit.
+/crates/ui/tests/window/detail_height.rs @juhamikael
