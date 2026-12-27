@@ -231,11 +231,15 @@ fn backups_follow_a_settings_folder_that_moved() {
     projects.back_up(id).unwrap();
     assert!(projects.pause_backups(Duration::from_secs(10)));
     let before = projects.get(id).and_then(|s| s.last_backup().cloned()).expect("the pause waited for it").path;
-    for name in files_in(&old) {
-        std::fs::rename(old.join(&name), new.join(&name)).unwrap();
-    }
-    projects.backups_moved_to(new.clone());
-    let backup = new.join(before.file_name().unwrap());
+    // The new folder has a backup of that name, of another project.
+    let other = new.join(before.file_name().unwrap());
+    std::fs::write(&other, "another project's").unwrap();
+    let backup = moved_place(&other).unwrap();
+    assert_ne!(backup, other);
+    std::fs::rename(&before, &backup).unwrap();
+    let places = [(before, backup.clone())];
+    std::fs::write(new.join(JOURNAL), merged_journal(&old, &new, &places).unwrap()).unwrap();
+    projects.backups_moved_to(new.clone(), &places);
     assert_eq!(projects.get(id).and_then(|s| s.last_backup().cloned()).map(|b| b.path), Some(backup.clone()));
     let mut next_run = Projects::new();
     next_run.set_backup_folder(Some(new.clone()));
@@ -244,7 +248,32 @@ fn backups_follow_a_settings_folder_that_moved() {
     projects.execute("project.save", &json!({ "path": music.join("Song.suhina").display().to_string() })).unwrap();
     assert!(projects.backups.flush(Duration::from_secs(10)));
     assert!(!backup.exists(), "a saved project's backups go");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "another project's");
     for folder in [old, new, music] {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+/// Two journals become one within the limit: an entry of the same project in the same run is the
+/// one that moved, and past the limit the first ones go.
+#[test]
+fn merged_journals_keep_one_entry_a_project_within_the_limit() {
+    let (old, new) = (temporary("merge-from"), temporary("merge-to"));
+    let entry = |run: &str, project, backup: &str| Entry {
+        run: run.into(),
+        project,
+        file: None,
+        backup: PathBuf::from(backup),
+    };
+    assert_eq!(merged_journal(&old, &new, &[]), None, "nothing to add");
+    let theirs: Vec<Entry> = (0..256).map(|n| entry("theirs", n, "there")).chain([entry("ours", 1, "stale")]).collect();
+    save_journal(Some(&new.join(JOURNAL)), &theirs[1..]);
+    save_journal(Some(&old.join(JOURNAL)), &[entry("ours", 1, "fresh"), entry("ours", 2, "other")]);
+    let merged = parse_journal(&merged_journal(&old, &new, &[("fresh".into(), "moved".into())]).unwrap());
+    assert_eq!(merged.len(), MAX_ENTRIES);
+    assert_eq!(merged.first(), Some(&theirs[2]));
+    assert_eq!(merged[MAX_ENTRIES - 2..], [entry("ours", 1, "moved"), entry("ours", 2, "other")]);
+    for folder in [old, new] {
         let _ = std::fs::remove_dir_all(folder);
     }
 }

@@ -244,6 +244,7 @@ fn main() -> ExitCode {
         blurred: false,
         themes,
         themes_folder,
+        folder_moved: false,
         data_folder: settings.data_folder.clone(),
         theme_error: None,
         recent,
@@ -466,8 +467,12 @@ struct Window {
     /// The system blurs what shows through: on while the theme has a see-through background.
     blurred: bool,
     themes: theme_io::ThemeIo,
-    /// The folder `themes` reads, to start reading another when the setting changes.
+    /// The folder `themes` reads, to start reading another when the setting changes; `None` when
+    /// it reads none, so it starts again.
     themes_folder: Option<PathBuf>,
+    /// A folder was just moved, and the status bar says how: reading the themes again after it
+    /// says nothing unless it fails.
+    folder_moved: bool,
     /// Settings › Projects and backups › Settings folder as last applied: empty for the default.
     data_folder: String,
     /// The theme files' last error in the status bar, cleared once they read without one.
@@ -940,11 +945,13 @@ impl Window {
         let extensions_rides = std::env::var_os("SUHINA_EXTENSIONS").is_none();
         // Nothing may write in the folder while it moves: the backups being written finish, the
         // themes in it are written out, and the library and the sample map let go of it. All three
-        // start again below, in the folder that is then in use.
-        let own_themes = self.themes_folder.as_ref() == Some(&from.join(THEMES_FOLDER));
+        // start again, in the folder that is then in use: the themes in `sync_themes`.
+        let old_themes = from.join(THEMES_FOLDER);
+        // A link stays where it is, and so does a Themes folder setting that names it.
+        let themes_ride = std::fs::symlink_metadata(&old_themes).is_ok_and(|m| m.is_dir());
         let moved = if self.app.projects_mut().pause_backups(MOVE_WAIT) {
-            if own_themes {
-                self.themes.finish();
+            if self.themes_folder.as_ref() == Some(&old_themes) {
+                self.release_themes();
             }
             self.app.set_file_library(suhina_library::Library::new(None));
             let switch = || data_folder::point(&default, pointer);
@@ -961,12 +968,16 @@ impl Window {
         } else {
             Err("the settings folder stays: a backup is still being written; try again in a moment".into())
         };
+        self.folder_moved = true;
         match moved {
             Ok(data_folder::Moved { backup, files, left }) => {
                 self.recent.set_file(Some(to.join(RECENT_FILE)));
-                self.app.projects_mut().backups_moved_to(to.join(suhina_session::backup::SETTINGS_SUBFOLDER));
+                self.app.projects_mut().backups_moved_to(to.join(suhina_session::backup::SETTINGS_SUBFOLDER), &files);
                 crash_log::set_folder(to.join(CRASHES_FOLDER));
                 self.app.set_default_themes_folder(to.join(THEMES_FOLDER));
+                if themes_ride {
+                    self.app.themes_folder_moved(&old_themes);
+                }
                 // The extension store reads the new folder's from now on; an independent
                 // `SUHINA_EXTENSIONS` root was not moved and the session keeps it.
                 if extensions_rides {
@@ -978,16 +989,9 @@ impl Window {
                     self.app.set_status(Status::Error(e));
                     return;
                 }
-                self.app.set_status(moved_status(&format!("{files} files"), &to, &backup, left));
+                self.app.set_status(moved_status(&format!("{} files", files.len()), &to, &backup, left));
             }
             Err(error) => {
-                // The themes' worker ended for the move: another reads the same folder on.
-                if own_themes {
-                    match theme_io::ThemeIo::new(theme_files::ThemeFiles::new(self.themes_folder.clone())) {
-                        Ok(themes) => self.themes = themes,
-                        Err(error) => eprintln!("error: {error}"),
-                    }
-                }
                 // The setting goes back too: left at the folder refused, every later change of
                 // settings would try the move again, each time with a backup of its own.
                 self.app.revert_data_folder(previous.clone());
@@ -995,6 +999,13 @@ impl Window {
                 self.app.set_status(Status::Error(error));
             }
         }
+    }
+
+    /// Writes out the themes edited and ends their worker, so nothing writes in their folder;
+    /// [`Window::sync_themes`] starts another, on the folder then in use.
+    fn release_themes(&mut self) {
+        self.themes.finish();
+        self.themes_folder = None;
     }
 
     /// Does what Settings asked of the theme files (write, rename, read again, back up, export
@@ -1009,21 +1020,28 @@ impl Window {
         {
             match data_folder::move_data(&from, &to, true, false, || Ok(())) {
                 Ok(data_folder::Moved { backup, files, left }) => {
-                    self.app.set_status(moved_status(&format!("{files} theme files"), &to, &backup, left));
+                    let what = format!("{} theme files", files.len());
+                    self.app.set_status(moved_status(&what, &to, &backup, left));
                 }
-                Err(error) => self.app.set_status(Status::Error(error)),
+                Err(error) => {
+                    self.app.revert_themes_folder(&from);
+                    self.app.set_status(Status::Error(error));
+                }
             }
+            self.folder_moved = true;
         }
+        let moved = std::mem::take(&mut self.folder_moved);
         // Settings › Themes › Themes folder changed: the themes are read from the new one.
         let wanted = themes_env().or_else(|| Some(self.app.themes_folder()));
-        // A folder that is not there (a path half typed) is not read; the default is made.
-        let default = self.app.settings().themes_folder.trim().is_empty();
-        if wanted != self.themes_folder && (default || wanted.as_ref().is_some_and(|f| f.is_dir())) {
+        // A folder that is not there (a path half typed) is not read; the default is made, and so
+        // is one while no worker reads any, since themes are saved through it.
+        let make = self.app.settings().themes_folder.trim().is_empty() || self.themes_folder.is_none();
+        if wanted != self.themes_folder && (make || wanted.as_ref().is_some_and(|f| f.is_dir())) {
             match theme_io::ThemeIo::new(theme_files::ThemeFiles::new(wanted.clone())) {
                 Ok(themes) => {
                     self.themes = themes;
-                    self.themes.queue(suhina_ui::settings::themes::FileAction::Reload);
-                    if let Some(folder) = &wanted {
+                    self.themes.queue(suhina_ui::settings::themes::FileAction::Reload { quiet: moved });
+                    if let Some(folder) = wanted.as_ref().filter(|_| !moved) {
                         self.app.set_status(Status::Done(format!("Reading themes from {}", folder.display())));
                     }
                 }

@@ -47,8 +47,8 @@ pub fn point(default: &Path, folder: Option<&Path>) -> Result<(), String> {
 pub struct Moved {
     /// The folder the backup is in, beside the old one.
     pub backup: PathBuf,
-    /// How many files were copied into the new folder.
-    pub files: usize,
+    /// Each file copied into the new folder: where it was, and where it is now.
+    pub files: Vec<(PathBuf, PathBuf)>,
     /// Why something could not be taken out of the old folder, where a copy of it stays.
     pub left: Option<String>,
 }
@@ -58,8 +58,10 @@ pub struct Moved {
 /// the settings folder's own, and an independent `SUHINA_EXTENSIONS` root keeps its place)
 /// from `from` into `to`: a backup of it is made first, beside `from`
 /// (`<name>-backup-<date and time>`), then it is copied into `to`, keeping what `to` has
-/// already. `switch` then puts the new folder in use, and only once it has is anything taken out
-/// of `from`: an error leaves `from` whole and in use. Nothing may write in `from` meanwhile.
+/// already, and the backups' journal there names them where they are now. `switch` then puts the
+/// new folder in use, and only once it has is anything taken out of `from`: an error leaves
+/// `from` whole and in use, and takes what this move made in `to` out again, so the next try
+/// does not take old copies for the folder's own. Nothing may write in `from` meanwhile.
 pub fn move_data(
     from: &Path,
     to: &Path,
@@ -73,24 +75,29 @@ pub fn move_data(
     let stamp = suhina_session::backup::file_stamp_now();
     let name = from.file_name().map_or_else(|| "suhina".into(), |n| n.to_string_lossy().into_owned());
     let backup = from.with_file_name(format!("{name}-backup-{stamp}"));
-    // Links (a theme folder that is a junction or symlink elsewhere) are not copied, so they stay
-    // where they are: nothing is taken out of `from` that `to` and the backup do not hold.
-    let mut links = Vec::new();
-    if only_themes {
-        copy_tree(from, &backup, &mut 0, &mut 0, &mut Vec::new())?;
-        let mut files = 0;
-        copy_tree(from, to, &mut files, &mut 0, &mut links)?;
-        switch()?;
-        return Ok(Moved { backup, files, left: remove_except(from, &links).err() });
-    }
     let mut folders = FOLDERS.to_vec();
     if extensions_rides {
         folders.push(EXTENSIONS);
     }
-    copy_over(from, &backup, &folders, &mut Vec::new())?;
-    let files = copy_over(from, to, &folders, &mut links)?;
-    switch()?;
-    move_cache(&from.join(FREEZE), &to.join(FREEZE));
+    let copy = |to: &Path, made: &mut Copied| {
+        if only_themes { copy_tree(from, to, made) } else { copy_over(from, to, &folders, made) }
+    };
+    let mut saved = Copied::default();
+    if let Err(error) = copy(&backup, &mut saved) {
+        return Err(saved.take_back(error));
+    }
+    let mut made = Copied::default();
+    let mut done = copy(to, &mut made);
+    if done.is_ok() && !only_themes {
+        done = move_journal(from, to, &mut made);
+    }
+    if let Err(error) = done.and_then(|()| switch()) {
+        return Err(made.take_back(error));
+    }
+    let Copied { files, links, .. } = made;
+    if only_themes {
+        return Ok(Moved { backup, files, left: remove_except(from, &links).err() });
+    }
     // Everything is tried, so one file another program holds does not keep the rest here.
     let failed: Vec<String> = FILES
         .iter()
@@ -98,55 +105,130 @@ pub fn move_data(
         .filter(|file| !links.contains(file))
         .map(|file| remove_file(&file))
         .chain(folders.iter().map(|name| remove_folder(&from.join(name), &links)))
+        .chain(std::iter::once(move_cache(&from.join(FREEZE), &to.join(FREEZE))))
         .filter_map(Result::err)
         .collect();
     Ok(Moved { backup, files, left: failed.into_iter().next() })
 }
 
+/// What a copy made, to take back when the move fails.
+#[derive(Debug, Default)]
+struct Copied {
+    /// Each file copied: where it is, and where its copy went.
+    files: Vec<(PathBuf, PathBuf)>,
+    /// The folders made, each after the one it is in.
+    folders: Vec<PathBuf>,
+    /// The backups' journal the new folder had, as it was before this move's entries joined it.
+    journal: Option<(PathBuf, Vec<u8>)>,
+    /// Links (a theme folder that is a junction or symlink elsewhere) are not copied, so they stay
+    /// where they are: nothing is taken out of the old folder that the new one and the backup do
+    /// not hold.
+    links: Vec<PathBuf>,
+    /// The files and folders looked at, up to [`MAX_ENTRIES`].
+    seen: usize,
+}
+
+impl Copied {
+    /// Makes `folder` and the folders it is in, noting the ones that were not there.
+    fn make_folder(&mut self, folder: &Path) -> Result<(), String> {
+        let missing: Vec<PathBuf> = folder.ancestors().take_while(|f| !f.exists()).map(Path::to_path_buf).collect();
+        self.folders.extend(missing.into_iter().rev());
+        std::fs::create_dir_all(folder).map_err(|e| format!("could not make {}: {e}", folder.display()))
+    }
+
+    /// Copies the file `from` to `to` ([`copy_file`]), or a backup whose name is taken there beside
+    /// the one that has it.
+    fn copy(&mut self, from: &Path, to: &Path) -> Result<(), String> {
+        let to = suhina_session::backup::moved_place(to)?;
+        if copy_file(from, &to)? {
+            self.files.push((from.to_path_buf(), to));
+        }
+        Ok(())
+    }
+
+    /// Takes out what was copied and made, and nothing that was there before, after `error`.
+    /// Returns the error, with what could not be taken out.
+    fn take_back(self, error: String) -> String {
+        let journal = self.journal.map(|(path, before)| {
+            suhina_fs::write_atomic(&path, before).map_err(|e| format!("could not restore {}: {e}", path.display()))
+        });
+        let files: Vec<_> = self.files.iter().map(|(_, copy)| remove_file(copy)).collect();
+        for folder in self.folders.iter().rev() {
+            // One that holds something else by now stays.
+            let _in_use = std::fs::remove_dir(folder);
+        }
+        match journal.into_iter().chain(files).find_map(Result::err) {
+            Some(left) => format!("{error}; the new folder keeps copies: {left}"),
+            None => error,
+        }
+    }
+}
+
 /// Copies [`FILES`] and `folders` from `from` into `to`, made first, leaving every file `to` has
-/// already as it is, and adding to `links` each link it leaves where it is. Returns how many files
-/// were copied.
-fn copy_over(from: &Path, to: &Path, folders: &[&str], links: &mut Vec<PathBuf>) -> Result<usize, String> {
-    std::fs::create_dir_all(to).map_err(|e| format!("could not make {}: {e}", to.display()))?;
-    let (mut copied, mut seen) = (0, 0);
+/// already as it is.
+fn copy_over(from: &Path, to: &Path, folders: &[&str], made: &mut Copied) -> Result<(), String> {
+    made.make_folder(to)?;
     for name in FILES {
         let file = from.join(name);
         if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_symlink()) {
-            links.push(file);
+            made.links.push(file);
         } else {
-            copied += copy_file(&file, &to.join(name))?;
+            made.copy(&file, &to.join(name))?;
         }
     }
     for name in folders {
-        copy_tree(&from.join(name), &to.join(name), &mut copied, &mut seen, links)?;
+        copy_tree(&from.join(name), &to.join(name), made)?;
     }
-    Ok(copied)
+    Ok(())
+}
+
+/// Writes the journal of the backups copied into `to`, before the new folder is in use: it keeps
+/// the entries `to` had, and names the backups of `from` where they are now.
+fn move_journal(from: &Path, to: &Path, made: &mut Copied) -> Result<(), String> {
+    use suhina_session::backup::{JOURNAL, SETTINGS_SUBFOLDER, merged_journal};
+    let (from, to) = (from.join(SETTINGS_SUBFOLDER), to.join(SETTINGS_SUBFOLDER));
+    let Some(text) = merged_journal(&from, &to, &made.files) else { return Ok(()) };
+    let journal = to.join(JOURNAL);
+    if !made.files.iter().any(|(_, copy)| *copy == journal) {
+        let before = std::fs::read(&journal).map_err(|e| format!("could not read {}: {e}", journal.display()))?;
+        made.journal = Some((journal.clone(), before));
+    }
+    suhina_fs::write_atomic(&journal, text).map_err(|e| format!("could not write {}: {e}", journal.display()))
 }
 
 /// Moves the files of the cache `from` into `to`, as far as it can: what does not move is made
-/// again. A file still being written (its name starts with a dot) is left to its writer.
-fn move_cache(from: &Path, to: &Path) {
-    if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) || std::fs::create_dir_all(to).is_err() {
-        return;
+/// again, and stays where it is. Returns why the first of those stayed. A file still being written
+/// (its name starts with a dot) is left to its writer.
+fn move_cache(from: &Path, to: &Path) -> Result<(), String> {
+    if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
     }
-    let Ok(entries) = std::fs::read_dir(from) else { return };
-    for entry in entries.flatten().take(MAX_ENTRIES) {
-        let (path, target) = (entry.path(), to.join(entry.file_name()));
-        let ordinary = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
-        if !ordinary || entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
+    std::fs::create_dir_all(to).map_err(|e| format!("could not make {}: {e}", to.display()))?;
+    let unread = |e: std::io::Error| format!("could not read {}: {e}", from.display());
+    let mut moved = Ok(());
+    for (n, entry) in std::fs::read_dir(from).map_err(unread)?.enumerate() {
+        if n >= MAX_ENTRIES {
+            moved = moved.and(Err(format!("{} holds too many files to move", from.display())));
+            break;
         }
-        // Renamed at once on the same drive, copied to another. A name `to` has already is the
-        // same render.
-        let there = std::fs::symlink_metadata(&target).is_ok();
-        if !there && std::fs::rename(&path, &target).is_ok() {
-            continue;
-        }
-        if there || copy_file(&path, &target).is_ok() {
-            let _kept = std::fs::remove_file(&path);
-        }
+        moved = moved.and(entry.map_err(unread).and_then(|entry| {
+            let (path, target) = (entry.path(), to.join(entry.file_name()));
+            let ordinary = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+            if !ordinary || entry.file_name().to_string_lossy().starts_with('.') {
+                return Ok(());
+            }
+            // Renamed at once on the same drive, copied to another. A name `to` has already is the
+            // same render.
+            let there = std::fs::symlink_metadata(&target).is_ok();
+            if !there && std::fs::rename(&path, &target).is_ok() {
+                return Ok(());
+            }
+            copy_file(&path, &target)?;
+            remove_file(&path)
+        }));
     }
     let _in_use = std::fs::remove_dir(from);
+    moved
 }
 
 fn remove_file(path: &Path) -> Result<(), String> {
@@ -192,192 +274,59 @@ fn remove_except(folder: &Path, keep: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_file(from: &Path, to: &Path) -> Result<usize, String> {
-    let ordinary = std::fs::symlink_metadata(from).is_ok_and(|m| m.is_file());
-    if !ordinary || std::fs::symlink_metadata(to).is_ok() {
-        return Ok(0);
+/// Copies the file `from` to `to`, unless `to` has one already, which is kept. Returns whether it
+/// was copied. A folder in the file's place is an error: Suhina could not use the file there.
+fn copy_file(from: &Path, to: &Path) -> Result<bool, String> {
+    let Some(meta) = std::fs::symlink_metadata(from).ok().filter(std::fs::Metadata::is_file) else {
+        return Ok(false);
+    };
+    if to.is_dir() {
+        return Err(format!("could not copy {}: {} is a folder", from.display(), to.display()));
     }
-    std::fs::copy(from, to).map(|_| 1).map_err(|e| {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Ok(false);
+    }
+    std::fs::copy(from, to).map_err(|e| {
         // Half a file would be kept as the new folder's own by the next try.
         let _gone = std::fs::remove_file(to);
         format!("could not copy {}: {e}", from.display())
-    })
+    })?;
+    // A backup is offered by when it was written, and the oldest are cleaned up; some systems
+    // give a copy the time it was made.
+    if let (Ok(modified), Ok(copy)) = (meta.modified(), std::fs::File::options().write(true).open(to)) {
+        let _untimed = copy.set_modified(modified);
+    }
+    Ok(true)
 }
 
 /// Copies the folder `from` into `to`. An entry it cannot read stops the copy, before anything
-/// is removed; a link is not followed or copied, and is added to `links` to stay where it is.
-fn copy_tree(
-    from: &Path,
-    to: &Path,
-    copied: &mut usize,
-    seen: &mut usize,
-    links: &mut Vec<PathBuf>,
-) -> Result<(), String> {
+/// is removed; a link is not followed or copied, and stays where it is.
+fn copy_tree(from: &Path, to: &Path, made: &mut Copied) -> Result<(), String> {
     if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) {
         return Ok(());
     }
-    std::fs::create_dir_all(to).map_err(|e| format!("could not make {}: {e}", to.display()))?;
+    made.make_folder(to)?;
     let entries = std::fs::read_dir(from).map_err(|e| format!("could not read {}: {e}", from.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("could not read {}: {e}", from.display()))?;
-        *seen += 1;
-        if *seen > MAX_ENTRIES {
+        made.seen += 1;
+        if made.seen > MAX_ENTRIES {
             return Err(format!("{} holds too many files to copy", from.display()));
         }
         let path = entry.path();
         let target = to.join(entry.file_name());
         let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
         if meta.is_dir() {
-            copy_tree(&path, &target, copied, seen, links)?;
+            copy_tree(&path, &target, made)?;
         } else if meta.is_file() {
-            *copied += copy_file(&path, &target)?;
+            made.copy(&path, &target)?;
         } else {
-            links.push(path);
+            made.links.push(path);
         }
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The data folder the app keeps its settings and `browser.json` in, which the CLI reads too
-    /// (`suhina_plugins::library::data_folder`), is the folder eframe keeps the window's storage
-    /// in on this system (#1531).
-    #[test]
-    fn the_default_data_folder_is_eframes_storage_folder() {
-        assert_eq!(suhina_plugins::library::default_data_folder(), crate::default_data_dir());
-    }
-
-    #[test]
-    fn a_chosen_folder_is_named_copied_into_and_forgotten() {
-        let base = std::env::temp_dir().join(format!("suhina-data-folder-{}", std::process::id()));
-        let _gone = std::fs::remove_dir_all(&base);
-        let (default, chosen) = (base.join("default"), base.join("chosen"));
-        std::fs::create_dir_all(default.join("themes/night")).unwrap();
-        std::fs::write(default.join("settings.txt"), "theme = night\n").unwrap();
-        std::fs::write(default.join("themes/night/theme.css"), ":root {}").unwrap();
-        assert_eq!(pointed(&default), None);
-        assert_eq!(copy_over(&default, &chosen, FOLDERS, &mut Vec::new()), Ok(2));
-        assert!(chosen.join("themes/night/theme.css").is_file());
-        // What the chosen folder has already is kept.
-        std::fs::write(chosen.join("settings.txt"), "theme = day\n").unwrap();
-        assert_eq!(copy_over(&default, &chosen, FOLDERS, &mut Vec::new()), Ok(0));
-        assert_eq!(std::fs::read_to_string(chosen.join("settings.txt")).unwrap(), "theme = day\n");
-        assert_eq!(point(&default, Some(&chosen)), Ok(()));
-        assert_eq!(pointed(&default), Some(chosen.clone()));
-        assert_eq!(point(&default, None), Ok(()));
-        assert_eq!(pointed(&default), None);
-        // Moving: a backup beside the old folder, the files in the new one, none left behind.
-        let moved = base.join("moved");
-        let Moved { backup, files: count, .. } = move_data(&default, &moved, false, true, || Ok(())).unwrap();
-        assert!(count >= 1 && backup.join("settings.txt").is_file() && moved.join("settings.txt").is_file());
-        assert!(!default.join("settings.txt").exists() && !default.join("themes").exists());
-        assert!(move_data(&moved, &moved.join("inside"), false, true, || Ok(())).is_err());
-        // The extension store rides when it is the settings folder's own: moved whole, backed
-        // up, none left behind.
-        std::fs::create_dir_all(default.join("extensions/apc40")).unwrap();
-        std::fs::write(default.join("extensions/apc40/extension.json"), "{}").unwrap();
-        let moved2 = base.join("moved2");
-        let Moved { backup: backup2, .. } = move_data(&default, &moved2, false, true, || Ok(())).unwrap();
-        assert!(moved2.join("extensions/apc40/extension.json").is_file());
-        assert!(backup2.join("extensions/apc40/extension.json").is_file());
-        assert!(!default.join("extensions").exists(), "the store is not left behind");
-        // An independent store keeps its place: nothing moves.
-        std::fs::create_dir_all(default.join("extensions/apc40")).unwrap();
-        std::fs::write(default.join("extensions/apc40/extension.json"), "{}").unwrap();
-        let moved3 = base.join("moved3");
-        move_data(&default, &moved3, false, false, || Ok(())).unwrap();
-        assert!(!moved3.join("extensions").exists(), "the store the env named is not the settings' to move");
-        assert!(default.join("extensions/apc40/extension.json").is_file());
-        // A folder that is gone is not used.
-        point(&default, Some(&base.join("gone"))).unwrap();
-        assert_eq!(pointed(&default), None);
-        let _clean = std::fs::remove_dir_all(&base);
-    }
-
-    /// Everything Suhina keeps in its data folder moves with it: the browser's library, the
-    /// backups, the frozen tracks' files and the crash files too (#1010).
-    #[test]
-    fn the_library_backups_freezes_and_crash_files_move_too() {
-        let base = std::env::temp_dir().join(format!("suhina-data-rest-{}", std::process::id()));
-        let _gone = std::fs::remove_dir_all(&base);
-        let (from, to) = (base.join("from"), base.join("to"));
-        let files = [
-            "settings.txt",
-            "browser.json",
-            "library/kinds.json",
-            "backups/journal.json",
-            "freeze/a.wav",
-            "crashes/crash-1.txt",
-        ];
-        for file in files {
-            let path = from.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, file).unwrap();
-        }
-        move_data(&from, &to, false, true, || Ok(())).unwrap();
-        let missing: Vec<&str> = files.into_iter().filter(|f| !to.join(f).is_file()).collect();
-        let left: Vec<&str> = files.into_iter().filter(|f| from.join(f).exists()).collect();
-        assert_eq!((missing, left), (vec![], vec![]), "(not in the new folder, left in the old one)");
-        let _clean = std::fs::remove_dir_all(&base);
-    }
-
-    /// A folder that could not be put in use leaves the old one whole and in use, so the move can
-    /// be tried again (#1010).
-    #[test]
-    fn a_move_that_cannot_switch_takes_nothing_out() {
-        let base = std::env::temp_dir().join(format!("suhina-data-switch-{}", std::process::id()));
-        let _gone = std::fs::remove_dir_all(&base);
-        let (from, to) = (base.join("from"), base.join("to"));
-        for file in ["browser.json", "backups/journal.json", "freeze/a.wav", "themes/night/theme.css"] {
-            let path = from.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, file).unwrap();
-        }
-        let refused = move_data(&from, &to, false, true, || Err("no pointer".into()));
-        assert_eq!(refused.unwrap_err(), "no pointer");
-        for file in ["browser.json", "backups/journal.json", "freeze/a.wav", "themes/night/theme.css"] {
-            assert!(from.join(file).is_file(), "{file} stays");
-        }
-        let moved = move_data(&from, &to, false, true, || Ok(())).unwrap();
-        assert_eq!(moved.left, None);
-        assert!(to.join("freeze/a.wav").is_file() && !moved.backup.join("freeze").exists(), "no backup of a cache");
-        let _clean = std::fs::remove_dir_all(&base);
-    }
-
-    /// A theme folder that is a link stays where it is when the folder moves, and what it points
-    /// at is never touched; the rest moves.
-    #[cfg(unix)]
-    #[test]
-    fn a_linked_theme_stays_where_it_is_when_the_folder_moves() {
-        let base = std::env::temp_dir().join(format!("suhina-data-link-{}", std::process::id()));
-        let _gone = std::fs::remove_dir_all(&base);
-        let (themes, elsewhere) = (base.join("themes"), base.join("elsewhere"));
-        std::fs::create_dir_all(themes.join("night")).unwrap();
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        std::fs::write(themes.join("night/theme.css"), ":root {}").unwrap();
-        std::fs::write(elsewhere.join("theme.css"), ":root {}").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, themes.join("linked")).unwrap();
-        let moved = base.join("moved");
-        let Moved { backup, .. } = move_data(&themes, &moved, true, false, || Ok(())).unwrap();
-        assert!(moved.join("night/theme.css").is_file() && backup.join("night/theme.css").is_file());
-        assert!(!themes.join("night").exists(), "what was copied leaves");
-        assert!(std::fs::symlink_metadata(themes.join("linked")).is_ok_and(|m| m.file_type().is_symlink()));
-        assert!(elsewhere.join("theme.css").is_file(), "the linked folder is never touched");
-        // The whole data folder: the link stays in its themes folder, which stays for it.
-        let data = base.join("data");
-        std::fs::create_dir_all(data.join("themes")).unwrap();
-        std::fs::write(data.join("settings.txt"), "theme = night\n").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, data.join("themes/linked")).unwrap();
-        std::fs::write(elsewhere.join("keys.json"), "{}").unwrap();
-        std::os::unix::fs::symlink(elsewhere.join("keys.json"), data.join("keymap.json")).unwrap();
-        move_data(&data, &base.join("data-moved"), false, true, || Ok(())).unwrap();
-        assert!(!data.join("settings.txt").exists());
-        assert!(data.join("keymap.json").is_file(), "a linked file stays, as a linked folder does");
-        assert!(std::fs::symlink_metadata(data.join("themes/linked")).is_ok_and(|m| m.file_type().is_symlink()));
-        assert!(elsewhere.join("theme.css").is_file());
-        let _clean = std::fs::remove_dir_all(&base);
-    }
-}
+#[path = "data_folder_tests.rs"]
+mod tests;

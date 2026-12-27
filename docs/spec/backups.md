@@ -148,7 +148,10 @@ up, its newest backup and its project file (none for one never saved):
   then the newest. The journal is written by the backup thread only, atomically, so its writes
   follow the backups in order.
 - When the settings folder moves (Settings › Projects and backups › Settings folder), its backups
-  and the journal move with it, and the journal's entries name the backups where they are now.
+  move with it. The journal in the new folder keeps the entries it had and takes those that move,
+  each naming its backup where it is now, and is written before the new folder is in use: a move
+  that cannot write it changes nothing. A backup whose name the new folder has already gets the
+  next number, as one written in the same second does, and the other stays as it was.
 - What remains in the journal at start is therefore what a run left behind when it did not end
   normally. The journal is read with limits (at most 1 MiB, at most 256 entries); a broken journal
   is ignored and started again.

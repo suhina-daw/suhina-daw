@@ -266,7 +266,8 @@ Under the gallery, *Themes folder* (`themes_folder`) is where themes are kept an
 shown, not typed into: **Browse** chooses a folder and **Reset** goes back to `themes` in Suhina's
 data. Either asks *Move the folder?* first; **Move** makes a backup of the current folder beside it
 (`<name>-backup-<date and time>`), moves its themes into the new one (keeping what that has) and
-reads the themes from there at once; **Cancel** changes nothing. `SUHINA_THEMES` wins over it.
+reads the themes from there at once; themes that cannot be copied stay in use where they are, and
+the setting goes back; **Cancel** changes nothing. `SUHINA_THEMES` wins over it.
 
 Projects and backups › Projects › *Settings folder* (`data_folder`) chooses Suhina's data folder: its
 settings, keys, recent projects, themes, extensions, the browser's library with the sample map's
@@ -275,9 +276,13 @@ written in the settings file, which lives in that folder: `data-location.txt` in
 folder names it. It changes as *Themes folder*
 does, through Browse or Reset and the same question; **Move** backs the files up beside the
 current folder, moves them into the new one (keeping what it has) and uses it at once. The files
-are copied first and taken out of the old folder only once `data-location.txt` names the new one,
-so a move that fails changes nothing. Frozen tracks' files, which are rendered again when they
-are missing, move without a backup. Links stay where they are.
+are copied first and taken out of the old folder only once `data-location.txt` names the new one:
+when a copy fails or that file cannot be written, the old folder stays whole and in use, and what
+the move made in the new one is taken out again. A file that cannot be taken out of the old folder
+afterwards stays there, and the status bar says so. A folder in the place of one of the files
+stops the move. Frozen tracks' files, which are rendered again when they are missing, move without
+a backup. Links stay where they are, neither backed up nor moved, and the question says so. A
+*Themes folder* that names the themes in the old folder goes back to the default, since they moved.
 `--data-dir` and `SUHINA_DATA` win over it.
 
 ## Scrolling
