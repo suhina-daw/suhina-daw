@@ -367,6 +367,10 @@ fn raw_selection_limits_apply_to_the_output_instead_of_the_file_prefix() {
     // An hour of stereo f32 would exceed the project's single-file budget.
     let m = run(&mut s, "audio.analyze", json!({"sample":path,"seconds":3600})).unwrap();
     assert_eq!(m["missing_tail"], json!({"start":1.0,"seconds":3599.0}));
+    // The requested end is past the hour, but the file ends before it.
+    let m = run(&mut s, "audio.analyze", json!({"sample":path,"start":0.25,"seconds":3600})).unwrap();
+    assert_eq!(m["seconds"], 0.75);
+    assert_eq!(m["missing_tail"], json!({"start":1.0,"seconds":3599.25}));
     assert!(m["next_start"].is_null());
     let error =
         suhina_session::excerpt::listen(s.export_data(), &json!({"reference":path,"start":3000,"seconds":1}), || true);

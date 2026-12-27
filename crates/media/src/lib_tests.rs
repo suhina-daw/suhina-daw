@@ -380,6 +380,7 @@ fn a_project_opened_by_its_bare_name_finds_its_files_beside_it() {
 
 #[test]
 fn generated_audio_must_fit_the_project_decoder() {
+    assert!(project_sample_count(48_000, 1, 0).is_err());
     let frames = 48_000 * 60 * 50;
     assert_eq!(project_sample_count(48_000, 1, frames).unwrap(), frames);
     assert!(project_sample_count(48_000, 2, frames).is_err());
@@ -417,5 +418,15 @@ fn a_late_wav_selection_skips_the_prefix_and_reports_exact_eof() {
     assert_eq!(frames, 441_000);
     assert_eq!(selected, [0.5, -0.5].repeat(13));
     assert!(read.load(Ordering::Relaxed) < size / 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_empty_project_wav_is_refused_before_creating_a_file() {
+    let dir = temp_dir("empty-project-wav");
+    let path = dir.join("empty.wav");
+    let result = crate::write::write_project_wav(&path, &[], 48_000, 2);
+    assert!(result.is_err());
+    assert!(!path.exists());
     let _ = std::fs::remove_dir_all(dir);
 }

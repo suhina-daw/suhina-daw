@@ -54,6 +54,9 @@ pub(crate) fn decode_limit(rate: u32, channels: usize) -> Result<usize, String> 
 pub fn project_sample_count(rate: u32, channels: u16, frames: usize) -> Result<usize, MediaError> {
     let channels = usize::from(channels);
     let limit = decode_limit(rate, channels)?;
+    if frames == 0 {
+        return Err("a project audio file needs at least one frame".into());
+    }
     frames
         .checked_mul(channels)
         .filter(|n| *n <= limit)
