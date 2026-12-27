@@ -113,10 +113,19 @@ pub enum Flags {
 pub struct PrimaryHeader {
     endian_sig: EndianSig,
     msg_type: Type,
+    #[serde(deserialize_with = "deserialize_flags")]
     flags: BitFlags<Flags>,
     protocol_version: u8,
     body_len: u32,
     serial_num: NonZeroU32,
+}
+
+// Suhina: D-Bus receivers must ignore flag bits they do not recognize.
+fn deserialize_flags<'de, D>(deserializer: D) -> Result<BitFlags<Flags>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    u8::deserialize(deserializer).map(BitFlags::from_bits_truncate)
 }
 
 impl PrimaryHeader {

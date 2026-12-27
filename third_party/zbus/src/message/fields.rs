@@ -1,6 +1,6 @@
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{Error, SeqAccess, Visitor},
+    de::{Error, IgnoredAny, SeqAccess, Visitor},
     ser::{SerializeSeq, SerializeStruct},
 };
 use std::{borrow::Cow, num::NonZeroU32};
@@ -118,8 +118,14 @@ impl<'de> Visitor<'de> for FieldsVisitor {
         V: SeqAccess<'de>,
     {
         let mut fields = Fields::new();
-        while let Some((code, value)) = visitor.next_element::<(FieldCode, Value<'de>)>()? {
+        while let Some(field) = visitor.next_element::<Field<'de>>()? {
+            let Field::Known(code, value) = field else {
+                continue;
+            };
             match code {
+                FieldCode::Invalid | FieldCode::Unknown => {
+                    return Err(V::Error::custom("invalid D-Bus header field code"));
+                }
                 FieldCode::Path => {
                     fields.path = Some(ObjectPath::try_from(value).map_err(V::Error::custom)?)
                 }
@@ -156,6 +162,41 @@ impl<'de> Visitor<'de> for FieldsVisitor {
         }
 
         Ok(fields)
+    }
+}
+
+// Suhina: backport the extension handling from zbus 6.9.0. Read the code before
+// the variant so an extension (possibly a large array) need not become a Value.
+enum Field<'a> {
+    Known(FieldCode, Value<'a>),
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for Field<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_tuple(2, FieldVisitor)
+    }
+}
+
+struct FieldVisitor;
+
+impl<'de> Visitor<'de> for FieldVisitor {
+    type Value = Field<'de>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a D-Bus header field code and variant")
+    }
+
+    fn visit_seq<V: SeqAccess<'de>>(self, mut seq: V) -> Result<Self::Value, V::Error> {
+        let code = seq
+            .next_element()?
+            .ok_or_else(|| V::Error::invalid_length(0, &self))?;
+        match code {
+            FieldCode::Invalid => return Err(V::Error::custom("reserved D-Bus header field code 0")),
+            FieldCode::Unknown => seq.next_element::<IgnoredAny>()?.map(|_| Field::Unknown),
+            _ => seq.next_element()?.map(|value| Field::Known(code, value)),
+        }
+        .ok_or_else(|| V::Error::invalid_length(1, &self))
     }
 }
 
