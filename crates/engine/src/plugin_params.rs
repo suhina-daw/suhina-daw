@@ -360,16 +360,31 @@ impl SlotParams {
                 }
             }
         }
-        // Keep the sent-value history and applied modulation delta of parameters that stay
-        // modulated across the swap, so a stopped target keeps its last effective value.
-        for new in &mut fresh.modulated {
-            if let Some(old) = self.modulated.iter().find(|m| m.id == new.id && m.device_id == new.device_id) {
-                new.sent = old.sent;
-                new.start_delta = old.start_delta;
-                new.delta = old.delta;
-                new.feedback_delta = old.feedback_delta;
-                new.live = old.live;
-                new.clamped = old.clamped;
+        // Keep the sent-value history, applied modulation delta and active stopped preview of
+        // parameters that stay modulated across an unrelated swap, provided their lane survived.
+        let old_lanes = &self.lanes;
+        let old_modulated = &self.modulated;
+        let Self { modulated: fresh_modulated, lanes: fresh_lanes, .. } = fresh;
+        for new in fresh_modulated.iter_mut() {
+            let Some(old) = old_modulated.iter().find(|m| m.id == new.id && m.device_id == new.device_id) else {
+                continue;
+            };
+            new.sent = old.sent;
+            new.start_delta = old.start_delta;
+            new.delta = old.delta;
+            new.feedback_delta = old.feedback_delta;
+            new.live = old.live;
+            new.clamped = old.clamped;
+            let old_lane = old_lanes.iter().find(|lane| lane.id == new.id).map(|lane| &lane.envelope);
+            let new_lane = fresh_lanes.iter().find(|lane| lane.id == new.id).map(|lane| &lane.envelope);
+            let same_lane = match (old_lane, new_lane) {
+                (None, None) => true,
+                (Some(old), Some(new)) => old.same_line(new),
+                _ => false,
+            };
+            if same_lane {
+                new.preview = old.preview;
+                new.preview_parked = old.preview_parked;
             }
         }
         std::mem::swap(&mut self.base, &mut fresh.base);
@@ -387,37 +402,43 @@ impl SlotParams {
     /// allocates.
     #[cfg(test)]
     pub(crate) fn plan(&mut self, time: Option<u64>, parked: u64, frames: usize) {
-        self.plan_spans(std::iter::once(crate::plugin::AutomationSpan {
-            offset: 0,
-            frames,
-            time,
-            parked,
-            advancing: time.is_some(),
-        }));
+        self.plan_spans(
+            std::iter::once(crate::plugin::AutomationSpan {
+                offset: 0,
+                frames,
+                time,
+                parked,
+                advancing: time.is_some(),
+            }),
+            time.is_some(),
+        );
     }
 
     /// Plans lanes at the time of the input audio, while set/manual values still go at the
     /// current block's start. History can split a block at a delayed transport transition.
     pub(crate) fn plan_delayed(&mut self, songs: &crate::plugin::SongHistory, delay: u32, frames: usize) {
+        let current = songs.heard(0);
         if self.lanes.is_empty() && self.modulated.is_empty() {
             // Most slots have no lanes or modulation. Send their set/manual values without
             // walking history.
-            self.plan_spans(std::iter::empty());
+            self.plan_spans(std::iter::empty(), current.playing);
             return;
         }
-        let current = songs.heard(0);
-        self.plan_spans(songs.spans(delay, frames).map(|mut span| {
-            // Once stopped audio reaches the device, scrubbing the stopped playhead is an
-            // immediate editor update. It must not wait through silent history. Playing
-            // spans still follow the delayed input, including the tail of a transport stop.
-            if !current.playing && span.time.is_none() {
-                span.parked = current.position;
-            }
-            span
-        }));
+        self.plan_spans(
+            songs.spans(delay, frames).map(|mut span| {
+                // Once stopped audio reaches the device, scrubbing the stopped playhead is an
+                // immediate editor update. It must not wait through silent history. Playing
+                // spans still follow the delayed input, including the tail of a transport stop.
+                if !current.playing && span.time.is_none() {
+                    span.parked = current.position;
+                }
+                span
+            }),
+            current.playing,
+        );
     }
 
-    fn plan_spans(&mut self, spans: impl Iterator<Item = crate::plugin::AutomationSpan> + Clone) {
+    fn plan_spans(&mut self, spans: impl Iterator<Item = crate::plugin::AutomationSpan> + Clone, playing: bool) {
         #[derive(Clone, Copy)]
         enum Slot {
             Start,
@@ -663,8 +684,10 @@ impl SlotParams {
                     // plug-in. A change arrives at the block's first frame, at automation
                     // points and ramp steps, and wherever the delta changes.
                     for (modulated_index, m) in modulated.iter_mut().enumerate() {
-                        m.preview = None;
-                        m.preview_parked = None;
+                        if playing {
+                            m.preview = None;
+                            m.preview_parked = None;
+                        }
                         let lane = lanes.iter().find(|lane| lane.id == m.id).map(|lane| &lane.envelope);
                         let base_constant = base_value(base, m.fallback, m.id);
                         let participant_index = lanes.len() + modulated_index;

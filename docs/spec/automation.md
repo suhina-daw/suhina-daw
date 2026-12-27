@@ -194,12 +194,13 @@ through in the last two beats, as a report may come a little after the value it 
 knob listed with steps (one that moves along the line, #1482) a report within one step of such a
 value counts too, as the plug-in may report the step it rounded the lane's value to. An Audio
 Unit v3's editor reports its moves as the unit's own parameter automation events. The host
-ignores those for a parameter a lane is feeding, and any value matching the engine's recent
-ones (an echo history whose old values expire after a bounded time, even while stopped or held),
-so a lane keeps playing and a stale editor sync cannot turn it off or put its old value back. A
-move in the editor takes over once the engine has stopped feeding the parameter for a moment (its
-lane is off, or the transport stopped); a value equal to the one the project already keeps
-changes nothing.
+ignores those for a parameter a lane is feeding, and any value matching the AUv3 host's recent
+engine values (a fixed ring whose entries later engine values overwrite), while the session
+ignores reports matching the engine's recent modulation values (an echo history whose old values
+expire after a bounded time, even while stopped or held), so a lane keeps playing and a stale
+editor sync cannot turn it off or put its old value back. A move in the editor takes over once
+the engine has stopped feeding the parameter for a moment (its lane is off, or the transport
+stopped); a value equal to the one the project already keeps changes nothing.
 
 ## What the controls show
 

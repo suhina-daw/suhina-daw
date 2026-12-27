@@ -616,6 +616,13 @@ impl DeviceLanes {
             // A parameter with a lane is left untouched by `Chain::settle`, so its running base is
             // the pre-edit held value rather than the project's stored or arrangement-start value.
             if !automated {
+                // A changed project base (an undo or another edit) needs an effective event even
+                // though the mapping's applied delta is retained and no modulation change is sent.
+                if let Some(previous) = previous
+                    && previous.base != target.base
+                {
+                    target.pending_base = Some(target.base);
+                }
                 continue;
             }
             if let Some(previous) = previous {

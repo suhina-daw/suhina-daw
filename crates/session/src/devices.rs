@@ -3476,6 +3476,11 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     };
     if !manual.is_empty() {
         session.modulation_sent.retain(|entry| !manual.iter().any(|&(key, id)| entry.key == key && entry.id == id));
+        // A manual move in the editor may be a preset whose values the last listing predates;
+        // modulation echoes stay ignored and do not invalidate the cached listing.
+        for &(key, _) in &manual {
+            session.plugins.listing_stale(key);
+        }
     }
     session.deferred_plugin_edits = deferred;
     if edits.is_empty() {

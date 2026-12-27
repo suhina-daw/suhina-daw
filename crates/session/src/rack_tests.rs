@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// A listing timestamp far enough ahead that synthetic fixtures with no control half stay fresh
+/// regardless of scheduler delay; listing expiry is tested separately.
+fn fresh_listing() -> Instant {
+    Instant::now() + Duration::from_secs(86_400)
+}
+
 #[test]
 fn a_hung_plug_in_is_given_up_on_only_after_the_grace() {
     let start = Instant::now();
@@ -1095,7 +1101,7 @@ fn mapping_a_plugin_parameter_uses_the_stable_base_not_a_live_automated_value() 
         hidden: false,
     };
     let mut instance = Instance::new(PluginStatus::Running, None, 1);
-    instance.list_tried = Some(Instant::now());
+    instance.list_tried = Some(fresh_listing());
     instance.listed = Some((Arc::from([listed]), Instant::now()));
     instance.param_info =
         Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
@@ -1148,7 +1154,7 @@ fn mapping_a_plugin_parameter_after_a_preset_uses_the_fresh_listed_value() {
         hidden: false,
     };
     let mut instance = Instance::new(PluginStatus::Running, None, 1);
-    instance.list_tried = Some(Instant::now());
+    instance.list_tried = Some(fresh_listing());
     instance.listed = Some((Arc::from([listed]), Instant::now()));
     instance.param_info =
         Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
@@ -1251,7 +1257,7 @@ fn mapping_a_plugin_parameter_on_a_frozen_track_records_its_base() {
         hidden: false,
     };
     let mut instance = Instance::new(PluginStatus::Running, None, 1);
-    instance.list_tried = Some(Instant::now());
+    instance.list_tried = Some(fresh_listing());
     instance.listed = Some((Arc::from([listed]), Instant::now()));
     instance.param_info =
         Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
@@ -1760,6 +1766,68 @@ fn an_unmapped_plug_in_parameter_value_change_does_not_rebuild_the_graph() {
         rack.sync_player_maps(&mapped, &devices, &mut player, &mut notices),
         "a mapped parameter's listed value is graph input"
     );
+}
+
+/// Modulation echoes do not invalidate a fresh plug-in parameter listing; a manual editor edit
+/// does, so the next mapping refreshes the listing.
+#[test]
+fn modulation_echoes_do_not_make_a_plugin_listing_stale() {
+    use suhina_model::{Device, DeviceKind, ModulationMapping, TrackId};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let mut project = suhina_test_support::with_ids(project);
+    let plugin_device = project.channels[0].devices[0].id;
+    let lfo_device = project.channels[0].devices[1].id;
+    project.modulations.push(ModulationMapping {
+        source: lfo_device,
+        target: plugin_device,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.5,
+        bipolar: false,
+    });
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.25,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let fresh = fresh_listing();
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.list_tried = Some(fresh);
+    instance.listed = Some((Arc::from([listed]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+    session.modulation_sent.push(crate::devices::SentModulation {
+        key,
+        id: 7,
+        track: TrackId(1),
+        device: plugin_device,
+        values: vec![0.75],
+        idle: 0,
+    });
+    session.deferred_plugin_edits.push((key, 7, 0.75));
+    crate::devices::keep_plugin_params_in_step(&mut session);
+    assert_eq!(session.plugins.instances[&key].list_tried, Some(fresh), "a modulation echo keeps the listing fresh");
+    session.deferred_plugin_edits.push((key, 7, 0.5));
+    crate::devices::keep_plugin_params_in_step(&mut session);
+    assert!(session.plugins.instances[&key].list_tried.is_none(), "a manual editor edit makes the listing stale");
 }
 
 /// A frozen track's Faust plug-in has no catalog entry: its background listing probe launches

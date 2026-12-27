@@ -375,6 +375,37 @@ fn resolving_sixty_four_moving_mappings_sorts_without_allocating() {
     );
 }
 
+/// A graph swap whose project base changed queues the effective value for a running native
+/// target while keeping its applied delta.
+#[test]
+fn adopting_modulation_queues_an_effective_value_when_the_native_base_changes() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let device = suhina_device_registry::create("utility", 48_000.0).unwrap();
+    let gain = device.info().param_index("gain").unwrap();
+    let mut old_lanes = DeviceLanes::none();
+    old_lanes.add_modulated(0, gain, DeviceId(1), shape, 0.5);
+    old_lanes.reserve_modulation(4);
+    assert!(old_lanes.push_modulation(0, 0, gain, 0.0));
+    old_lanes.resolve_modulation();
+    let mut new_lanes = DeviceLanes::none();
+    new_lanes.add_modulated(0, gain, DeviceId(1), shape, 0.0);
+    let mut slots = vec![crate::chain::DeviceSlot::Device(device)];
+    new_lanes.adopt_modulation(&old_lanes, &mut slots, &[DeviceId(1)]);
+    new_lanes.reserve_modulation(4);
+    new_lanes.resolve_modulation();
+    let changes: Vec<_> = new_lanes.changes(0, 0, 1).collect();
+    assert!(
+        changes.iter().any(|change| change.param == gain && (change.value - 0.0).abs() < 1e-9),
+        "the restored base is sent as an effective value: {changes:?}"
+    );
+}
+
 /// A graph swap carries the applied delta of an unchanged modulated target, so a stopped
 /// target keeps its effective value rather than stepping back to its base.
 #[test]

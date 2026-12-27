@@ -1730,6 +1730,13 @@ impl Rack {
         }
     }
 
+    /// Makes the next mapping or panel listing of `key` refresh its parameters first.
+    pub(crate) fn listing_stale(&mut self, key: u64) {
+        if let Some(instance) = self.instances.get_mut(&key) {
+            instance.list_tried = None;
+        }
+    }
+
     /// Lists the parameters of the plug-in device `key` again, in the background, for its
     /// generated panel, when it runs and its list is older than [`LIST_EVERY`]; the next
     /// [`Rack::report`] after it answers carries it. The window asks for this while it shows the
@@ -2713,9 +2720,6 @@ impl Rack {
             };
             if !taken.is_empty() {
                 instance.param_revision = instance.param_revision.wrapping_add(1);
-                // A parameter moved in the editor may be a preset whose values the last listing
-                // predates; the next mapping or panel listing refreshes it first.
-                instance.list_tried = None;
             }
             for (id, value) in taken {
                 edits.push((*key, id, value));
