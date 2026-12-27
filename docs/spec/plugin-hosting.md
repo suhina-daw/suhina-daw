@@ -755,9 +755,10 @@ reason is kept to its first line (a loader can list every path it tried).
 or an effect of another width, gets neither. Some vendors install a plug-in's mono build as a
 library of its own that reports the stereo one's name, version and vendor, and only the id
 tells them apart; a list shows a plug-in whose features say `mono` (a VST3's `Mono`
-sub-category and CLAP's `mono` too) as `<name> (mono)` (`suhina_plugins::scan::shown_name`,
-#1816). The name a project, a spec, an owned mark and `plugin.list` keep is the one the
-plug-in reports.
+sub-category and CLAP's `mono` too) and no wider width as `<name> (mono)`
+(`suhina_plugins::scan::shown_name`, #1816). CLAP's words are capabilities and one effect may
+list several, so one that also says `stereo`, `surround` or `ambisonic` keeps its plain name. The
+name a project, a spec, an owned mark and `plugin.list` keep is the one the plug-in reports.
 - Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
   Suhina hosts, and any folder, standard or added, can be switched off without removing it; its
   plug-ins leave the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files

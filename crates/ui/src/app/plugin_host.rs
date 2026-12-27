@@ -749,8 +749,9 @@ pub(super) fn pending_step(state: Option<(PluginStatus, bool)>, shown: bool, wai
 }
 
 /// A row of the plug-in manager from an entry of `plugin.list`. A plug-in whose features say
-/// `mono` is named with `(mono)` after its name, so a vendor's mono build that reports its stereo
-/// twin's name is told apart (#1816); the spec, and so every switch, stays the plug-in's own.
+/// `mono` and no wider width is named with `(mono)` after its name, so a vendor's mono build that
+/// reports its stereo twin's name is told apart (#1816); the spec, and so every switch, stays the
+/// plug-in's own.
 fn plugin_row(p: &serde_json::Value) -> settings_view::PluginRow {
     let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
     let file = text(&p["file"]);

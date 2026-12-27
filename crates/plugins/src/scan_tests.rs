@@ -425,6 +425,12 @@ fn a_mono_plugin_is_shown_with_mono_after_its_name() {
     assert_eq!(shown_name("Comp", &words(&["Fx", "Mono"])), "Comp (mono)", "a VST3 sub-category");
     assert_eq!(shown_name("Comp", &words(&["audio-effect", "stereo"])), "Comp");
     assert_eq!(shown_name("Synth", &words(&["instrument"])), "Synth");
+    for wider in ["stereo", "surround", "ambisonic"] {
+        let both = [words(&["audio-effect", "mono", wider]), words(&["audio-effect", wider, "mono"])];
+        for features in both {
+            assert_eq!(shown_name("Gain", &features), "Gain", "a CLAP effect of several widths: {features:?}");
+        }
+    }
     let mono = PluginInfo { name: "Comp".into(), features: words(&["audio-effect", "mono"]), ..plugin("36334155") };
     assert_eq!((mono.shown_name(), mono.name.as_str()), ("Comp (mono)".to_string(), "Comp"));
 }

@@ -368,11 +368,15 @@ impl PluginInfo {
 
 /// The name a list shows a plug-in under: the one it reports, with `(mono)` after it when its
 /// features say `mono` (a VST2 effect with one input, a VST3's `Mono` sub-category, CLAP's
-/// `mono`). Some vendors install a plug-in's mono build as a library of its own that reports
-/// the stereo one's name, and the two rows are told apart only this way (#1816). Everything
-/// that names the plug-in (a spec, a project, an owned mark) keeps the reported name.
+/// `mono`) and no wider width. CLAP's words are capabilities, so an effect that runs in mono and
+/// in stereo lists both and is no mono build. Some vendors install a plug-in's mono build as a
+/// library of its own that reports the stereo one's name, and the two rows are told apart only
+/// this way (#1816). Everything that names the plug-in (a spec, a project, an owned mark) keeps
+/// the reported name.
 pub fn shown_name(name: &str, features: &[String]) -> String {
-    if features.iter().any(|f| f.eq_ignore_ascii_case("mono")) { format!("{name} (mono)") } else { name.to_string() }
+    let says = |word: &str| features.iter().any(|f| f.eq_ignore_ascii_case(word));
+    let wider = ["stereo", "surround", "ambisonic"].into_iter().any(says);
+    if says("mono") && !wider { format!("{name} (mono)") } else { name.to_string() }
 }
 
 /// An Audio Unit as the registry scan describes it: the catalog's plug-in entry, the bundle
