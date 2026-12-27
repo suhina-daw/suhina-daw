@@ -50,8 +50,11 @@ centred, and scrolls when the main area is smaller. An expanded canvas with `"st
 instead as a strip at the bottom of the main area, over the device row, its canvas scaled to the
 strip on each axis, up or down, as a strip has no scroll bar (drawings, controls and pointer input alike; text and line widths by the smaller
 axis). The strip starts as tall as the canvas at the strip's width; dragging its header up or down
-changes its height (80 points to the whole main area, kept per device while the app runs) and a
-double click on the header fits it again. A canvas with `"accent_on": true` fills a
+changes its height, up to the whole main area (kept per device while the app runs), and a
+double click on the header fits it again. A strip with a display stops while it can still be read
+and dragged on: with an `eq_curve`, at a display of 200 points; with a `handle` (Multiband's
+crossovers), at the height its canvas was drawn at, up to that same least. Any other strip goes
+down to 80 points. A canvas with `"accent_on": true` fills a
 button that is on with the theme's accent rather than the control's active color. The close button, Escape or a second click on
 the header button closes it (Escape only while no menu is open anywhere in the window, a band's
 menu in another device of the chain too, and nothing is typed: that Escape closes the menu or

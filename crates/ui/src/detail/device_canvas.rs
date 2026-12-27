@@ -2839,6 +2839,12 @@ pub(crate) fn has_display(canvas: &DeviceUi) -> bool {
     canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::EqCurve)))
 }
 
+/// Whether `canvas` holds a line or a point that is dragged on its drawing ([`Widget::Handle`]):
+/// a display made of the canvas's own drawings (Multiband's crossovers).
+pub(crate) fn has_handles(canvas: &DeviceUi) -> bool {
+    canvas.controls.iter().any(|c| matches!(c.widget, Some(Widget::Handle { .. })))
+}
+
 fn fitted_control_bounds(control: &CustomControl, height_reduction: f32) -> [f32; 4] {
     let [x, mut y, w, mut h] = control.bounds;
     if matches!(control.widget, Some(Widget::SampleWaveform | Widget::EqCurve)) {
