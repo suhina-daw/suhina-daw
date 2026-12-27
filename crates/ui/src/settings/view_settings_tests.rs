@@ -38,6 +38,7 @@ fn view_settings_survive_a_round_trip_through_the_settings_file() {
         return_width: 90,
         launcher_mixer: false,
         mixer_inserts: false,
+        mixer_insert_numbers: true,
         mixer_sends: false,
         mixer_io: true,
         mixer_io_restore: 166,

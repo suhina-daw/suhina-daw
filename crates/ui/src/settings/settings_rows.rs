@@ -956,6 +956,14 @@ pub(crate) static ROWS: &[Entry] = &[
     row(
         Page::Session,
         "Mixer",
+        "Insert numbers",
+        "Whether the devices in the mixer's Inserts have their place in the chain, from 1, before their names",
+        &["mixer_insert_numbers"],
+        |cx, r| cx.on_off(r, |s| &mut s.view.mixer_insert_numbers),
+    ),
+    row(
+        Page::Session,
+        "Mixer",
         "Default volume",
         "The level a fader stops at when you drag it near, and a double-click puts it to",
         &["default_volume"],

@@ -46,5 +46,6 @@ than 920 px the two pictures are left out, so the messages keep their room.
   (`launcher_mixer`), and its slots have the room then.
 - The arrow beside it opens a menu of what the strips of both views show: **Inputs and outputs**
   (`session_mixer_io`, as the I/O button over Main's strip), **Inserts** (`mixer_inserts`) and
-  **Sends** (`mixer_sends`). The fader has the room of what is left out. The menu stays open while
+  **Sends** (`mixer_sends`), and, under a line, **Insert numbers** (`mixer_insert_numbers`): the devices'
+  places before their names. The fader has the room of what is left out. The menu stays open while
   its boxes are ticked.

@@ -418,6 +418,7 @@ impl App {
         drop(el);
         let view = &mut self.settings.view;
         let mut shown = [view.mixer_io, view.mixer_inserts, view.mixer_sends];
+        let mut numbers = view.mixer_insert_numbers;
         let mut toggled = false;
         egui::Popup::menu(&options).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             toggled = crate::kit::menu::toggle(ui, "Mixer", on).clicked();
@@ -427,7 +428,16 @@ impl App {
                     *shown = !*shown;
                 }
             }
+            crate::kit::menu::separator(ui);
+            if crate::kit::menu::toggle(ui, "Insert numbers", numbers).clicked() {
+                numbers = !numbers;
+            }
         });
+        if numbers != view.mixer_insert_numbers {
+            view.mixer_insert_numbers = numbers;
+            self.settings_changed = true;
+        }
+        let view = &mut self.settings.view;
         if shown != [view.mixer_io, view.mixer_inserts, view.mixer_sends] {
             let [io, inserts, sends] = shown;
             (view.mixer_inserts, view.mixer_sends) = (inserts, sends);

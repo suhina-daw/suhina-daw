@@ -1343,3 +1343,104 @@ fn the_inserts_heading_takes_only_the_effects_to_a_bus() {
     assert_eq!(names(&harness, "Bass"), instrument, "moved, the instrument left");
     assert_eq!(names(&harness, "Glue").len(), 4);
 }
+
+/// A row of a strip's Inserts, or all of them by the heading, dragged along the strip's own list with
+/// Ctrl is copied to the place under the pointer and picked there, in one undo step; without Ctrl a
+/// row moves. The heading copies the effects alone, as a track holds one instrument. A press on the
+/// heading's switch carries nothing.
+#[test]
+fn devices_are_copied_along_their_own_strip() {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.mixer_height = 560;
+    app.set_settings(&egui::Context::default(), settings);
+    if let Ok(session) = app.projects_mut().session_mut(None) {
+        let count = session.project().channels.iter().find(|c| c.name == "Bass").unwrap().devices.len();
+        for _ in 0..count {
+            session.execute("device.remove", &json!({ "track": "Bass", "device": 0 })).unwrap();
+        }
+        for id in ["sampler", "eq", "delay"] {
+            session.execute("device.add", &json!({ "track": "Bass", "id": id })).unwrap();
+        }
+    }
+    let mut harness = window(app);
+    let chain = |h: &Harness<'static, App>| -> Vec<String> {
+        let p = h.state().session().unwrap().project();
+        let id = p.tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+        p.channel_of_track(id).unwrap().devices.iter().map(|d| d.name.clone()).collect()
+    };
+    let [sampler, eq, delay] = <[String; 3]>::try_from(chain(&harness)).unwrap();
+    let row = |h: &Harness<'static, App>, name: &str| h.get_by_label(&format!("Show {name} on Bass")).rect();
+    let carried = |h: &Harness<'static, App>| {
+        let id = egui::Id::unique(suhina_ui::interaction::drop::DEVICE_CARRYING);
+        h.ctx.data(|d| d.get_temp::<(suhina_engine::model::TrackId, usize)>(id)).is_some()
+    };
+    let drag = |h: &mut Harness<'static, App>, from: egui::Pos2, to: egui::Pos2, modifiers: Modifiers| {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(from);
+        h.run_steps(2);
+        h.drag_at(from);
+        h.run_steps(2);
+        assert!(!carried(h), "a press alone carries nothing");
+        for step in 1..=4 {
+            h.hover_at(from + (to - from) * (step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.drop_at(to);
+        h.run_steps(4);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+    };
+    let undo = |h: &mut Harness<'static, App>| {
+        h.state_mut().projects_mut().execute("edit.undo", &json!({})).unwrap();
+        h.state_mut().note_outside_change();
+        h.run_steps(4);
+    };
+    let names = |list: [&String; 4]| list.map(String::clone).to_vec();
+    let end = row(&harness, &delay).center_bottom() - egui::vec2(0.0, 2.0);
+
+    let from = row(&harness, &eq).center();
+    drag(&mut harness, from, end, Modifiers::COMMAND);
+    assert_eq!(chain(&harness), names([&sampler, &eq, &delay, &eq]), "copied to the end");
+    undo(&mut harness);
+    assert_eq!(chain(&harness), [&sampler, &eq, &delay].map(String::clone), "one undo step");
+
+    // Right after itself, a place it could not move to.
+    let after = row(&harness, &eq).center_bottom() - egui::vec2(0.0, 2.0);
+    let grip = row(&harness, &eq).center() - egui::vec2(20.0, 5.0);
+    drag(&mut harness, grip, after, Modifiers::COMMAND);
+    assert_eq!(chain(&harness), names([&sampler, &eq, &eq, &delay]));
+    undo(&mut harness);
+
+    let from = row(&harness, &eq).center();
+    drag(&mut harness, from, end, Modifiers::NONE);
+    assert_eq!(chain(&harness), [&sampler, &delay, &eq].map(String::clone), "moved without Ctrl");
+    undo(&mut harness);
+
+    // A second instrument is refused, and nothing changes.
+    let from = row(&harness, &sampler).center();
+    drag(&mut harness, from, end, Modifiers::COMMAND);
+    assert_eq!(chain(&harness).len(), 3);
+
+    let title = harness.get_by_label("Inserts of Bass").rect().center();
+    drag(&mut harness, title, end, Modifiers::NONE);
+    assert_eq!(chain(&harness).len(), 3, "all of them have no other place to move to");
+    drag(&mut harness, title, end, Modifiers::COMMAND);
+    let all = [&sampler, &eq, &delay, &eq, &delay].map(String::clone);
+    assert_eq!(chain(&harness), all, "the effects copied, the instrument not");
+    undo(&mut harness);
+
+    // Held down, and even dragged off it, the switch takes nothing along.
+    let switch = harness.get_by_label("Bypass every device on Bass").rect().center();
+    harness.hover_at(switch);
+    harness.run_steps(2);
+    harness.drag_at(switch);
+    harness.run_steps(2);
+    assert!(!carried(&harness));
+    harness.hover_at(switch + egui::vec2(30.0, 40.0));
+    harness.run_steps(2);
+    assert!(!carried(&harness));
+    harness.drop_at(switch + egui::vec2(30.0, 40.0));
+    harness.run_steps(2);
+}

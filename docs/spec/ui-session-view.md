@@ -499,13 +499,19 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   wheel scrolls it when it holds more than fits. A click selects the track and shows its devices
   in the detail area, opening the detail area if it was hidden; the clicked row stays lit.
   A row dragged up or down its own list moves the device there (`device.move`), a line showing
-  where it goes; dragged onto another track it moves there, with Ctrl it is copied (one of several
+  where it goes, and with Ctrl it is copied there (`device.moveMany` with `to` and `copy`), the
+  copies picked; dragged onto another track it moves there, with Ctrl it is copied (one of several
   picked takes them all along, in their order, `device.moveMany`), and that track
   is selected with its chain shown, so the editor opened next is the moved or copied device's.
   The **Inserts** heading dragged onto another track, or its strip, takes every device of the list
   there the same way: moved, or with Ctrl copied, in one undo step. Onto a track that plays no notes
   (an audio track, a bus, a group, an FX track or Main) only the effects go; the instrument and the
-  MIDI effects stay, and the label beside the pointer counts the effects.
+  MIDI effects stay, and the label beside the pointer counts the effects. With Ctrl over the
+  strip's own list the effects are copied to the place under the pointer: a track holds one
+  instrument. The heading's buttons are no part of the grip, and a press alone carries nothing.
+  With **Insert numbers** on (Settings › Launcher and mixer, and the mixer's menu in the status bar;
+  `mixer_insert_numbers`, off by default) each row, and each line of the heading's menu, has the
+  device's place in the chain, from 1, before its name.
   Main's list behaves the same: its wheel, clicks, double-clicks and drags act on the main
   channel's devices (`track: "main"`), and Delete removes the picked ones (#683, #690).
 - **A double-click on the strip** itself (its background or its name, not a fader, knob,

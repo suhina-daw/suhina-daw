@@ -596,27 +596,15 @@ fn chain_panels_in(
     }
     ui.set_clip_rect(outer_clip);
     // A device of this chain carried over it: a line where it would go (#688).
-    let carrying = ui.data(|d| d.get_temp::<(TrackId, usize)>(Id::unique(crate::interaction::drop::DEVICE_CARRYING)));
-    if let Some((track, from)) = carrying.filter(|(t, _)| *t == chain.track)
-        && let Some(pointer) = ui.ctx().pointer_latest_pos().filter(|p| area.contains(*p))
-        && let Some(to) = crate::interaction::drop::device_slot_at(&slots, pointer.x, false)
-            .map(|to| crate::interaction::drop::clamp_device_slot(to, from, host_floor))
-        && to != from
-        && to != from + 1
-        && track == chain.track
-    {
-        let x = slots
-            .iter()
-            .find(|(i, _)| *i == to)
-            .map_or_else(|| slots.last().map_or(area.left(), |(_, r)| r.right() + 0.5), |(_, r)| r.left() - 0.5);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let list =
+        crate::interaction::drop::DeviceSlots { track: chain.track, area, slots, vertical: false, pass, host_floor };
+    if let Some(x) = crate::interaction::drop::carried_line(ui, &list) {
         painter.with_clip_rect(area).line_segment(
             [Pos2::new(x, area.top()), Pos2::new(x, (area.top() + tallest).min(area.bottom()))],
             egui::Stroke::new(2.0, crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color()),
         );
     }
-    let pass = ui.ctx().cumulative_pass_nr();
-    let list =
-        crate::interaction::drop::DeviceSlots { track: chain.track, area, slots, vertical: false, pass, host_floor };
     crate::interaction::drop::note_device_slots(ui.ctx(), list);
     if let Some(bar) = bar {
         // The bar takes the press as a scroll area's bar does: one on the thumb keeps the place

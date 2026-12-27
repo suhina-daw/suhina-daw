@@ -1334,6 +1334,13 @@ fn several_devices_move_together_in_their_order_in_one_step() {
     assert_eq!(chain(&session, "From"), pick(&from, &[2, 0, 1, 3]), "along their own chain");
     run(&mut session, "device.moveMany", json!({ "track": "From", "devices": [1, 3], "to": 0 })).unwrap();
     assert_eq!(chain(&session, "From"), pick(&from, &[0, 3, 2, 1]));
+    let there = chain(&session, "From");
+    run(&mut session, "device.moveMany", json!({ "track": "From", "devices": [3, 1], "to": 1, "copy": true })).unwrap();
+    assert_eq!(chain(&session, "From"), pick(&there, &[0, 1, 3, 1, 2, 3]), "copied along their own chain");
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(chain(&session, "From"), there, "one step");
+    let past = json!({ "track": "From", "devices": [0], "to": 5, "copy": true });
+    assert!(run(&mut session, "device.moveMany", past).is_err());
     for bad in [json!({ "to": 9 }), json!({}), json!({ "to": 0, "toTrack": "To" }), json!({ "toTrack": "From" })] {
         let mut params = json!({ "track": "From", "devices": [0, 1] });
         params.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());

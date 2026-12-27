@@ -756,6 +756,8 @@ pub(super) fn section_lines(painter: &egui::Painter, strip: Rect, parts: &Layout
 /// What a section's heading was asked this frame.
 #[derive(Default)]
 struct Heading {
+    /// Where the title is, between the buttons.
+    title: Option<Rect>,
     switched: bool,
     menu: Option<egui::Response>,
     add: Option<egui::Response>,
@@ -828,6 +830,7 @@ fn heading(
         right = at.left();
     }
     text.max.x = right;
+    asked.title = Some(text);
     let ink = if quiet { hint } else { ink };
     let size = if more > 0 && rect.width() < 80.0 { 9.0 } else { size };
     widgets::text_in(painter, text, Align2::LEFT_CENTER, title, theme::ui_font(size), ink);
@@ -955,16 +958,26 @@ fn inserts_heading(
         more => format!("Inserts menu of {name}, {more} more than fit"),
     });
     let add = Some(format!("Add a device to {name} from its strip"));
-    // Dragged by the heading, every device goes to the track it is let go on; Ctrl copies them.
-    // Under the heading's buttons, which keep their clicks.
-    if !devices.is_empty() {
-        let grip = ui.interact(rect.intersect(painter.clip_rect()), id.with("inserts-drag"), Sense::drag());
+    let asked = heading(ui, painter, rect, "Inserts", id.with("inserts-heading"), power, (menu, more, add));
+    // Dragged by the title, every device goes to the track it is let go on; Ctrl copies them, along
+    // their own list too.
+    if let Some(title) = asked.title.filter(|_| !devices.is_empty()) {
+        let grip = ui.interact(title.intersect(painter.clip_rect()), id.with("inserts-drag"), Sense::drag());
         grip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, format!("Inserts of {name}")));
-        if grip.drag_started_by(egui::PointerButton::Primary) {
+        // A drag once the pointer has moved as one: a press alone carries nothing.
+        let start = id.with("inserts-drag-started");
+        let dragged = grip.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.pointer.is_decidedly_dragging());
+        if dragged && !ui.data(|d| d.get_temp::<bool>(start).unwrap_or(false)) {
             crate::interaction::drop::start_chain_carry(ui.ctx(), track);
         }
+        ui.data_mut(|d| {
+            if dragged {
+                d.insert_temp(start, true);
+            } else {
+                d.remove::<bool>(start);
+            }
+        });
     }
-    let asked = heading(ui, painter, rect, "Inserts", id.with("inserts-heading"), power, (menu, more, add));
     if any && !asked.switched {
         // Devices are on again, by the switch or one by one: nothing is left to bring back.
         state.inserts_off.remove(&track);
@@ -994,7 +1007,7 @@ fn inserts_heading(
         ui.set_max_width(WIDTH);
         // Every device, the ones the strip has no room for too: its switch, and its name, which
         // shows it in the detail area.
-        for device in devices {
+        for (place, device) in devices.iter().enumerate() {
             let (row, _) = ui.allocate_exact_size(Vec2::new(WIDTH, 22.0), Sense::hover());
             let (power, body) = row.split_left_right_at_x(row.left() + 22.0);
             let part = |part| Id::unique(("inserts-menu", part, track.0, device.at));
@@ -1015,7 +1028,12 @@ fn inserts_heading(
             let mark = Rect::from_center_size(power.center(), Vec2::splat(11.0));
             crate::detail::detail_view::paint_power(ui.painter(), mark, dot);
             let font = theme::ui_font(theme::TEXT);
-            widgets::text_in(ui.painter(), body, Align2::LEFT_CENTER, &device.name, font, look.color());
+            let mut words = body;
+            if state.number_inserts {
+                let hint = crate::kit::element::hint_ink();
+                words.min.x += number(ui.painter(), body, place + 1, devices.len(), hint);
+            }
+            widgets::text_in(ui.painter(), words, Align2::LEFT_CENTER, &device.name, font, look.color());
             if switch.clicked() {
                 actions.push(set(&[device.at], !device.enabled));
             }
@@ -1246,6 +1264,9 @@ fn device_list(
         }
         text.min.x += 13.0;
         let color = el.color();
+        if state.number_inserts {
+            text.min.x += number(&list_painter, text, row_index + 1, devices.len(), hint);
+        }
         let tag = match device.group {
             Some(count) => Some(format!("group {count}")),
             None => device.plugin.then(|| "plug-in".to_owned()),
@@ -1276,27 +1297,25 @@ fn device_list(
     }
     // A device of this track carried over its list: a line where it would go, and its place
     // for the drop (#688).
-    let carrying = ui.data(|d| {
-        d.get_temp::<(suhina_engine::model::TrackId, usize)>(Id::unique(crate::interaction::drop::DEVICE_CARRYING))
-    });
-    if let Some((_, from)) = carrying.filter(|(t, _)| *t == track)
-        && let Some(pointer) = ui.ctx().pointer_latest_pos().filter(|p| clip.contains(*p))
-        && let Some(to) = crate::interaction::drop::device_slot_at(&slots, pointer.y, true)
-        && to != from
-        && to != from + 1
-    {
-        let y = slots
-            .iter()
-            .find(|(i, _)| *i == to)
-            .map_or_else(|| slots.last().map_or(rect.top(), |(_, r)| r.bottom()), |(_, r)| r.top());
+    let pass = ui.ctx().cumulative_pass_nr();
+    let listed =
+        crate::interaction::drop::DeviceSlots { track, area: clip, slots, vertical: true, pass, host_floor: None };
+    if let Some(y) = crate::interaction::drop::carried_line(ui, &listed) {
         let color = crate::kit::element::DROP_TARGET.attribute("kind", "insert").look().color();
         list_painter.hline(rect.x_range(), y, egui::Stroke::new(2.0, color));
     }
-    let pass = ui.ctx().cumulative_pass_nr();
-    crate::interaction::drop::note_device_slots(
-        ui.ctx(),
-        crate::interaction::drop::DeviceSlots { track, area: clip, slots, vertical: true, pass, host_floor: None },
-    );
+    crate::interaction::drop::note_device_slots(ui.ctx(), listed);
+}
+
+/// Draws a device's `place` in its chain, from 1, at the left end of `text`, right-aligned to the
+/// widest of `count` places, and returns the room it takes.
+fn number(painter: &egui::Painter, text: Rect, place: usize, count: usize, ink: egui::Color32) -> f32 {
+    let font = theme::mono_font(theme::TEXT_TINY);
+    let digits = count.max(1).ilog10() + 1;
+    let width = painter.layout_no_wrap("0".repeat(digits as usize), font.clone(), ink).size().x;
+    let at = Rect::from_min_size(text.min, Vec2::new(width, text.height()));
+    widgets::text_in(painter, at, Align2::RIGHT_CENTER, &place.to_string(), font, ink);
+    width + 4.0
 }
 
 /// The triangle at the end of a tall strip's device row: the menu the device's own panel has.

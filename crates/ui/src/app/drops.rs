@@ -603,8 +603,9 @@ impl App {
 
     /// While a device is carried from a chain or a strip's list: the label beside the pointer,
     /// Escape to stop, and on another track's column, header or lane when the button is let go
-    /// the device moves there, or with Ctrl held is copied (#688). Every device of the track, when
-    /// its list's heading was taken hold of.
+    /// the device moves there, or with Ctrl held is copied (#688). Over its own list it goes to the
+    /// place under the pointer, moved or copied the same way. Every device of the track, when its
+    /// list's heading was taken hold of.
     pub(super) fn device_drag(&mut self, ui: &Ui) {
         let Some((from, index)) = self.device_carry else { return };
         let (released, escape, copy, pointer) = ui.input(|i| {
@@ -638,15 +639,24 @@ impl App {
         // Several picked, and one of them taken hold of: they all go. By the list's heading, all it
         // lists, or its effects alone where no notes play.
         let whole = index == drop::WHOLE_CHAIN;
+        // Over its own chain: the place under the pointer along it.
+        let along = pointer
+            .filter(|_| to.is_none())
+            .and_then(|p| drop::device_slots_under(ui.ctx(), from, p).and_then(|list| list.place(p, index, copy)));
         let picks: Vec<detail_view::DeviceAt> = if whole {
-            let goes = session.map(|s| s.chain_that_goes(from, to.unwrap_or(from))).unwrap_or_default();
-            goes.into_iter().map(detail_view::DeviceAt::at).collect()
+            let goes = session.map(|s| match along {
+                // A track holds one instrument, so a copy along the chain is of its effects.
+                Some(_) => s.chain_effects(from),
+                None => s.chain_that_goes(from, to.unwrap_or(from)),
+            });
+            goes.unwrap_or_default().into_iter().map(detail_view::DeviceAt::at).collect()
         } else {
             self.device_picks().into_iter().map(|(_, at)| at).collect()
         };
         // An instrument or MIDI effects stay behind: the label says so.
         let effects = whole
-            && to.zip(session).is_some_and(|(to, s)| s.chain_that_goes(from, from).len() > picks.len() && to != from);
+            && (to.is_some() || along.is_some())
+            && session.is_some_and(|s| s.chain_that_goes(from, from).len() > picks.len());
         let many = whole
             || picks.len() > 1
                 && self.selected_device.as_ref().is_some_and(|(track, _)| *track == from)
@@ -663,26 +673,25 @@ impl App {
                 })
                 .unwrap_or_default()
         };
-        let nothing = to
-            .filter(|_| whole && picks.is_empty())
-            .map(|to| format!("{} has no effects for {}; an instrument goes on a MIDI track", name(from), name(to)));
-        // Over its own chain: the place under the pointer along it.
-        let along = pointer
-            .and_then(|p| drop::device_slots_under(ui.ctx(), from, p).and_then(|list| list.at_from(p, index)))
-            .filter(|to| !whole && *to != index && *to != index + 1);
-        if !released {
-            // The whole chain has no other place along itself, so its list shows none.
-            if !whole {
-                ui.ctx().data_mut(|d| d.insert_temp(Id::unique(drop::DEVICE_CARRYING), (from, index)));
+        let nothing = (whole && picks.is_empty()).then_some(()).and_then(|()| match to {
+            Some(to) => {
+                Some(format!("{} has no effects for {}; an instrument goes on a MIDI track", name(from), name(to)))
             }
+            None => along.map(|_| format!("{} has no effects to copy; a track holds one instrument", name(from))),
+        });
+        if !released {
+            ui.ctx().data_mut(|d| d.insert_temp(Id::unique(drop::DEVICE_CARRYING), (from, index)));
             if let Some(pointer) = pointer {
                 let text = match to {
                     Some(to) if nothing.is_some() => format!("No effects for {}", name(to)),
                     Some(to) if copy => format!("Copy {device} to {}", name(to)),
                     Some(to) => format!("Move {device} to {}", name(to)),
+                    None if along.is_some() && nothing.is_some() => "No effects to copy".to_owned(),
+                    None if along.is_some() && copy => format!("Copy {device} here"),
                     None => device.clone(),
                 };
-                drag_label(ui.ctx(), pointer, &text, to.is_some() && nothing.is_none());
+                let lands = to.is_some() || (along.is_some() && copy);
+                drag_label(ui.ctx(), pointer, &text, lands && nothing.is_none());
             }
             return;
         }
@@ -690,14 +699,32 @@ impl App {
         ui.ctx().data_mut(|d| d.remove::<(TrackId, usize)>(Id::unique(drop::DEVICE_CARRYING)));
         self.view.drop = None;
         self.arrangement.drop = None;
-        if let Some(to) = along.filter(|_| to.is_none()) {
-            if many && picks.iter().all(detail_view::DeviceAt::top) {
-                let params = json!({ "track": from.0, "devices": listed, "to": to });
+        if let Some(to) = along {
+            if let Some(nothing) = nothing {
+                self.status = Status::Hint(nothing);
+                return;
+            }
+            let together = many && picks.iter().all(detail_view::DeviceAt::top);
+            if copy || together {
+                let picks = if together { picks } else { vec![detail_view::DeviceAt::at(index)] };
+                let listed: Vec<serde_json::Value> = picks.iter().map(detail_view::DeviceAt::value).collect();
+                let count = |app: &Self| {
+                    let project = app.session().map(suhina_session::Session::project);
+                    project.and_then(|p| p.channel_of_track(from)).map_or(0, |c| c.devices.len())
+                };
+                let before = count(self);
+                let params = json!({ "track": from.0, "devices": listed, "to": to, "copy": copy });
                 self.run(&Action::new("device.moveMany", params));
-                // Together where they went, still picked.
-                let first = to - picks.iter().filter(|at| at.index().is_some_and(|at| at < to)).count();
-                let moved = (first..first + picks.len()).map(|at| (from, detail_view::DeviceAt::at(at)));
-                self.device_picks = moved.collect();
+                if copy && count(self) == before {
+                    // Refused (a second instrument): the status bar says why, and the picks stay.
+                    return;
+                }
+                // Together where they went, picked.
+                let left =
+                    if copy { 0 } else { picks.iter().filter(|at| at.index().is_some_and(|at| at < to)).count() };
+                let first = to - left;
+                let landed = (first..first + picks.len()).map(|at| (from, detail_view::DeviceAt::at(at)));
+                self.device_picks = landed.collect();
                 self.selected_device = self.device_picks.last().cloned();
                 return;
             }
