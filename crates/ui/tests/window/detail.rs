@@ -97,6 +97,13 @@ fn a_devices_menu_saves_a_preset_under_the_typed_name() {
     harness.run();
     assert!(harness.query_by_label("Device name").is_some());
     assert!(harness.query_by_label("Preset name").is_some());
+    // Each field is on its label's line, the labels where the entries' words start, 8 points in.
+    let left = harness.get_by_label("Group").rect().left() + 8.0;
+    for (label, field) in [("Device name", "Rename Utility"), ("Preset name", "Preset name for Utility")] {
+        let (label, field) = (harness.get_by_label(label).rect(), harness.get_by_label(field).rect());
+        assert!((label.left() - left).abs() < 0.5, "{label} starts at {left}");
+        assert!(field.left() > label.right() && field.y_range().contains(label.center().y), "{field} beside {label}");
+    }
     harness.get_by_label("Preset name for Utility").click();
     harness.run();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);

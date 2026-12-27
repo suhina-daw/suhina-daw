@@ -1008,18 +1008,9 @@ pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) 
     for (key, current, label, name, hint) in fields {
         let id = Id::unique(("scene-field", key, scene));
         let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
-        let response = ui
-            .horizontal(|ui| {
-                let start = ui.cursor().left();
-                let caption = crate::kit::controls::text(ui, label);
-                ui.add_space((start + 94.0 - ui.cursor().left()).max(0.0));
-                let edit =
-                    egui::TextEdit::singleline(&mut text).id(id).hint_text(hint).desired_width(ui.available_width());
-                let response = crate::kit::widgets::text_input(ui, edit).labelled_by(caption.id);
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
-                response
-            })
-            .inner;
+        let edit = egui::TextEdit::singleline(&mut text).id(id).hint_text(hint);
+        let response = menu::field(ui, Some(label), 90.0, edit);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
         if key == "signature" {
             response.clone().on_hover_text("For example, 3/4. Clear to leave the time signature unchanged on launch.");
         } else if key == "tempo" {
@@ -1035,7 +1026,7 @@ pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) 
         }
         ui.data_mut(|d| d.insert_temp(id, text));
     }
-    menu::separator(ui);
+    menu::gap(ui);
     if menu::Entry::new("Insert scene below").icon(menu::icons::ADD).show(ui).clicked() {
         actions.push(Action::new("scene.insert", json!({ "scene": scene })));
         ui.close();
@@ -1172,10 +1163,7 @@ pub fn time_signature_menu(
     let id = Id::unique(("time-signature-field", bar, current.numerator, current.denominator));
     let shown = format!("{}/{}", current.numerator, current.denominator);
     let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.clone());
-    let response = crate::kit::widgets::text_input(
-        ui,
-        egui::TextEdit::singleline(&mut text).hint_text("Such as 6/8").desired_width(f32::INFINITY),
-    );
+    let response = menu::field(ui, None, 0.0, egui::TextEdit::singleline(&mut text).hint_text("Such as 6/8"));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Type a time signature"));
     if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         actions.extend(typed_time_signature_action(bar, current, same, &text));
@@ -1184,7 +1172,7 @@ pub fn time_signature_menu(
         return;
     }
     ui.data_mut(|d| d.insert_temp(id, text));
-    menu::separator(ui);
+    menu::gap(ui);
     if time_signature_list(ui, bar, current, same, actions) {
         ui.data_mut(|d| d.remove::<String>(id));
     }
@@ -1212,6 +1200,9 @@ pub fn time_signature_list(
     false
 }
 
+/// Where the fields of a device's menu start after their labels.
+const DEVICE_FIELDS: f32 = 82.0;
+
 /// A clip slot's right-click menu: copy its clip, or paste the copied clip into it (`scene`
 /// from 1). Copy is grayed out on an empty slot, Paste while nothing has been copied.
 /// The menu of a device in a track's chain: removing it takes it off the track, settings and
@@ -1236,11 +1227,8 @@ pub fn device_menu(
     // Its name: edited in place, applied with Enter (`device.rename`), as a track's is.
     let id = Id::unique(("device-rename", track, device.to_string()));
     let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| name.to_string());
-    menu::heading(ui, "Device name");
-    let response = crate::kit::widgets::text_input(
-        ui,
-        egui::TextEdit::singleline(&mut text).id(id).hint_text("Device name").desired_width(140.0),
-    );
+    let edit = egui::TextEdit::singleline(&mut text).id(id).hint_text("Name");
+    let response = menu::field(ui, Some("Device name"), DEVICE_FIELDS, edit);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Rename {name}")));
     if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         let renamed = text.trim();
@@ -1252,23 +1240,13 @@ pub fn device_menu(
         return;
     }
     ui.data_mut(|d| d.insert_temp(id, text));
-    menu::separator(ui);
-    // The key it reads (sidechain), as the panel's Sidechain button chooses it.
-    if let Some(side) = sidechain {
-        let label = side.key.as_ref().map_or("Sidechain: none".to_owned(), |k| format!("Sidechain: {}", k.name));
-        menu::submenu(ui, &label, false, |ui| sidechain_choices(ui, track, &device, side, actions));
-        menu::separator(ui);
-    }
     // Save as preset (`device.savePreset`, docs/decisions/0036-library-and-shipped-content.md ›
     // 5): the menu stays open while the name is typed, as a rename's field does.
     if is_builtin {
         let id = Id::unique(("save-preset", track, device.clone()));
-        menu::heading(ui, "Preset name");
         let mut draft: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
-        let field = crate::kit::widgets::text_input(
-            ui,
-            egui::TextEdit::singleline(&mut draft).id(id).hint_text("New preset").desired_width(140.0),
-        );
+        let edit = egui::TextEdit::singleline(&mut draft).id(id).hint_text("New preset");
+        let field = menu::field(ui, Some("Preset name"), DEVICE_FIELDS, edit);
         ui.ctx().data_mut(|d| d.insert_temp(id, draft.clone()));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Preset name for {name}")));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -1282,6 +1260,15 @@ pub fn device_menu(
             ui.ctx().data_mut(|d| d.remove::<String>(id));
             ui.close();
         }
+        menu::separator(ui);
+    } else {
+        menu::gap(ui);
+    }
+    // The key it reads (sidechain), as the panel's Sidechain button chooses it.
+    if let Some(side) = sidechain {
+        let label = side.key.as_ref().map_or("Sidechain: none".to_owned(), |k| format!("Sidechain: {}", k.name));
+        menu::submenu(ui, &label, false, |ui| sidechain_choices(ui, track, &device, side, actions));
+        menu::separator(ui);
     }
     if faust && menu::entry(ui, "Edit Faust source…", None, true).clicked() {
         actions.push(Action::new("ui.editFaustSource", json!({ "track": track.0, "device": device })));

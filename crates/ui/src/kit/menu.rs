@@ -320,6 +320,39 @@ pub fn chosen_ink(response: &Response) -> egui::Color32 {
 /// How wide a slider in a menu is at least.
 const SLIDER: f32 = 240.0;
 
+/// How wide a menu's field is at least, while egui measures the menu.
+const FIELD: f32 = 110.0;
+
+/// A text field in a menu, on the line of its `label`, both as far from the menu's edges as the
+/// entries' words are. `column` is where the field starts after the label's left end, one for all the
+/// fields of a menu so they line up. A field without a label has the whole line. The field's
+/// response. Its underline ends the group: [`gap`] goes under it, not a [`separator`], which would
+/// read as a second underline.
+pub fn field(ui: &mut Ui, label: Option<&str>, column: f32, edit: egui::TextEdit<'_>) -> Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(INSET);
+        let start = ui.cursor().left();
+        let caption = label.map(|label| controls::text(ui, label).id);
+        if caption.is_some() {
+            ui.add_space((start + column - ui.cursor().left()).max(0.0));
+        }
+        let width = if ui.is_sizing_pass() { FIELD } else { (ui.available_width() - INSET).max(1.0) };
+        let response = widgets::text_input(ui, edit.desired_width(width));
+        ui.add_space(INSET);
+        match caption {
+            Some(caption) => response.labelled_by(caption),
+            None => response,
+        }
+    })
+    .inner
+}
+
+/// Room between groups of a menu without a line, as tall as a [`separator`]: under a [`field`].
+pub fn gap(ui: &mut Ui) {
+    ui.allocate_exact_size(Vec2::new(across(ui, 0.0), LINE), Sense::hover());
+}
+
 /// A line between groups of entries.
 pub fn separator(ui: &mut Ui) {
     let (line, _) = ui.allocate_exact_size(Vec2::new(across(ui, 0.0), LINE), Sense::hover());
