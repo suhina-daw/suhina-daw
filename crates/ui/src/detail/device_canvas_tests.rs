@@ -5864,6 +5864,138 @@ fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
     assert_eq!(unmap[0].params["param"], "start");
 }
 
+/// The Violin puts many dials across one panel row; each caption must fit its 36 pt cell at
+/// its own font size, so the host never has to shrink or clip a caption.
+#[test]
+fn the_violins_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("violin");
+}
+
+/// The four bowed-string instruments keep every toggle's name on its button in both states;
+/// only the accent fill shows whether it is on.
+#[test]
+fn the_strings_toggles_keep_their_names_in_both_states() {
+    for instrument in ["violin", "viola", "cello", "double-bass"] {
+        let panel = suhina_device_registry::panel(instrument).unwrap();
+        for (canvas_name, canvas) in
+            [("compact", panel.ui.as_ref().unwrap()), ("expanded", panel.expanded.as_ref().unwrap())]
+        {
+            for on in [false, true] {
+                let parameters: Vec<_> = panel
+                    .parameters
+                    .iter()
+                    .map(|p| {
+                        let value = if matches!(p.id.as_str(), "mute" | "pizzicato" | "post_on") {
+                            f64::from(u8::from(on))
+                        } else {
+                            p.default
+                        };
+                        GraphParameter::new(p, value)
+                    })
+                    .collect();
+                let size = Vec2::new(canvas.size[0], canvas.size[1]);
+                let ctx = egui::Context::default();
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let _frame = crate::kit::native_css::frame(ui);
+                    show(
+                        ui,
+                        Rect::from_min_size(Pos2::ZERO, size),
+                        canvas,
+                        &crate::detail::device_widgets::PanelState::none(),
+                        &parameters,
+                        TrackId(1),
+                        &crate::detail::detail_view::DeviceAt(vec![0]),
+                        &mut Vec::new(),
+                    );
+                });
+                output.textures_delta.clear();
+                for control in canvas.controls.iter().filter(|c| c.gesture == UiGesture::Toggle) {
+                    let Some(Widget::Button { label, .. }) = &control.widget else {
+                        panic!("{} is not a button", control.id);
+                    };
+                    let [x, y, w, h] = control.bounds;
+                    let bounds = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+                    let visible = output.shapes.iter().any(|shape| {
+                        matches!(
+                            &shape.shape,
+                            egui::Shape::Text(text) if text.galley.job.text == *label && bounds.contains(text.pos)
+                        )
+                    });
+                    assert!(
+                        visible,
+                        "{instrument} {canvas_name} {} hides its label {label:?} while {}",
+                        control.id,
+                        if on { "on" } else { "off" }
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_cellos_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("cello");
+}
+
+#[test]
+fn the_violas_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("viola");
+}
+
+#[test]
+fn the_double_basses_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("double-bass");
+}
+
+fn dial_captions_fit(id: &str) {
+    let panel = suhina_device_registry::panel(id).unwrap();
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    for (canvas_name, canvas) in [("compact", panel.ui.clone().unwrap()), ("expanded", panel.expanded.clone().unwrap())]
+    {
+        let preview = canvas.clone();
+        let params = parameters.clone();
+        let size = Vec2::new(canvas.size[0], canvas.size[1]);
+        let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(size).build_ui(move |ui| {
+            crate::kit::theme::install(ui.ctx());
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, size),
+                &preview,
+                &crate::detail::device_widgets::PanelState::none(),
+                &params,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+        harness.run();
+        for control in &canvas.controls {
+            if !matches!(control.widget, Some(Widget::Dial { .. })) {
+                continue;
+            }
+            for drawing in control.drawings().iter() {
+                let Draw::Text { text, size, parameter: None, position, align, .. } = drawing else {
+                    continue;
+                };
+                let galley = harness.ctx.fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(text.clone(), egui::FontId::proportional(*size), Color32::WHITE)
+                });
+                let x = position[0].evaluate(&|_, _, _| 0.);
+                let available =
+                    if *align == TextAlign::Center { 2. * x.min(control.bounds[2] - x) } else { control.bounds[2] - x };
+                assert!(
+                    galley.size().x <= available + 0.5,
+                    "{canvas_name} {} caption {text:?} is {} pt wide in {} pt",
+                    control.id,
+                    galley.size().x,
+                    available
+                );
+            }
+        }
+    }
+}
+
 /// A widget-less authored knob (as Multiband's panel draws) still gets the host's modulation arc.
 #[test]
 fn a_widgetless_drawn_knob_gets_a_modulation_arc() {

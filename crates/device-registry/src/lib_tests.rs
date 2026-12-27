@@ -932,3 +932,38 @@ fn the_fm_synths_random_amount_is_a_dial_once() {
     assert_eq!(&page[..2], ["random.amount", "random.seed"], "{page:?}");
     assert_eq!(page.iter().filter(|id| *id == "random.amount").count(), 1, "{page:?}");
 }
+
+#[test]
+fn the_bowed_string_devices_start_with_smart_spectral_defaults() {
+    let expected: [(&str, [f64; 15]); 4] = [
+        ("violin", [27.0, 0.10, 10.0, 0.20, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.25, 0.55, 1.0]),
+        ("viola", [34.0, 0.11, 10.0, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.26, 0.54, 1.0]),
+        ("cello", [45.0, 0.10, 10.0, 0.22, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.27, 0.52, 1.0]),
+        ("double-bass", [55.0, 0.09, 10.0, 0.23, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.28, 0.51, 1.0]),
+    ];
+    for (id, expected_values) in expected {
+        let values = new_device_params(id);
+        let info = info(id).unwrap();
+        assert_eq!(values.len(), info.params.len(), "{id} must seed every parameter");
+        for (param, value) in values {
+            let parameter =
+                info.params.iter().find(|p| p.id == *param).unwrap_or_else(|| panic!("unknown {id} parameter {param}"));
+            assert!(
+                value.is_finite() && *value >= parameter.min && *value <= parameter.max,
+                "{id} {param}: {value} outside {}..{}",
+                parameter.min,
+                parameter.max
+            );
+        }
+        let mut ids: Vec<&str> = values.iter().map(|(param, _)| *param).collect();
+        ids.sort_unstable();
+        let mut expected_ids: Vec<&str> = info.params.iter().map(|p| p.id.as_ref()).collect();
+        expected_ids.sort_unstable();
+        assert_eq!(ids, expected_ids, "{id} must seed every parameter once");
+        for (index, (param, value)) in values.iter().enumerate() {
+            assert_eq!(param, &info.params[index].id, "{id} parameter order");
+            assert!((*value - expected_values[index]).abs() < 1e-12, "{id} {param}: {value}");
+        }
+        assert!(values.iter().find(|(param, _)| *param == "engine").is_none());
+    }
+}

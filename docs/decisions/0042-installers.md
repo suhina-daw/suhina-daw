@@ -56,7 +56,9 @@ to start `suhina` with the file.
    No installer's name begins like a package's (`suhina-<name>-<platform>.`): builds from before
    the installers pick their update by that beginning alone, and would take an installer. Each
    installer is built from the package folder, installed and checked in the release workflow
-   before it is published, with its SHA-256 beside it. The archives stay.
+   before it is published, with its SHA-256 beside it. The archives stay. Every archive and
+   installer carries the LGPL-2.1-or-later text for the vendored FFT synth in `NOTICE` beside
+   the other license files.
 
 2. **Windows: Inno Setup, for the current user or for all users, in a folder of the person's
    choice.** The installer asks who to install for. *For me only*, the default, installs into

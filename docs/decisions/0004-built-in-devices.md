@@ -50,7 +50,8 @@ decision 9.
    built-in to use the SDK; the sampler is the first that does). None of them depends on the
    model, the engine or each other, so a device can be tested alone and later built as a CLAP
    plug-in or moved to its own repository. *Amended 2026-11-02 (#759): the rule was `dsp` and
-   `device-api` only, which the sampler had already left.*
+   `device-api` only, which the sampler had already left.* *Amended 2026-12-25 (PR #1937), see
+   [Amendment: bowed-string engine crates](#amendment-bowed-string-engine-crates-2026-12-25).*
 2. **A device describes itself statically.** `DeviceInfo` gives a stable id (the id stored in the
    model as `DeviceKind::Builtin`), a display name and the parameters in a fixed order. Each
    `ParamInfo` has a stable id, a name, a kind (continuous with a linear or logarithmic scale,
@@ -143,6 +144,23 @@ How 8 to 14 behave in detail (orders, room for events, latency, what a swap keep
 - An instrument that works in fixed internal blocks applies an event at its next internal block
   boundary, which keeps its output independent of the host's block sizes at the cost of up to one
   internal block of timing.
+
+## Amendment: bowed-string engine crates (2026-12-25)
+
+PR #1937 (part of #1606). Decision 1 limited device crates to `dsp`, `device-api` and `device-sdk`. The Violin, Viola,
+Cello and Double Bass instruments are built on shared real-time-safe helpers in `strings-core`,
+the `strings-fft` adapter around the vendored LGPL-2.1-or-later Spectral engine, and the shared
+`ipc` denormal helper, so:
+
+- Those four device crates may depend on `strings-core`, `strings-fft` and `ipc` as well.
+- `strings-fft` owns the vendored `third_party/viola-ex-machina-synth` dependency; devices do
+  not depend on the vendored crate directly.
+- The devices keep the real-time rules and contract tests of decisions 4 and 6: construction and
+  `prepare` allocate, while `reset`, parameter changes, events and `process` do not allocate,
+  lock, log or do I/O, and every built-in device still runs `conformance::check`.
+
+The alternative, duplicating the finish/output helpers and engine adapter in each device crate,
+was not taken: it would make four copies of the same DSP and make fixes drift apart.
 
 ## Amendment: a device is made at its rate (2026-11-14)
 
