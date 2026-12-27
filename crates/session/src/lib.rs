@@ -141,7 +141,8 @@ pub use library::{
 pub use mapping::{MAX_MAPPINGS, mapped_command, target_exists};
 pub use metronome_sounds::{MetronomeState, library_folder as metronome_folder};
 pub use midi::{
-    LiveInput, MidiOut, MidiSystem, ObservedMidi, PAD_CONTROLLER_NOTES, PadBankKeys, RawSink, midi_commands,
+    LiveInput, MappedNote, MappedWaker, MidiOut, MidiSystem, ObservedMidi, PAD_CONTROLLER_NOTES, PadBankKeys, RawSink,
+    midi_commands,
 };
 pub use mpe_config::{MpeConfig, MpeMode};
 pub use note_expression::{Lfo, Wave as LfoWave};
@@ -457,6 +458,9 @@ pub struct Session {
     /// When the project was last backed up and where (`backup.rs`).
     pub(crate) backup: backup::SessionBackups,
     pub(crate) live: live_input::LiveInput,
+    /// The pads held on mapped MIDI notes, each with the target its press ran, so its release
+    /// lets go of that target (`mapping.rs`). Not saved, not an undo step.
+    pub(crate) mapped_held: Vec<mapping::HeldPad>,
     /// Temporary sample replacement on a drum kit pad (#1900); not saved, not an undo step.
     pub(crate) sample_audition: Option<sample_audition::SampleAudition>,
     /// The take lane heard in place of its track's clips (`take.solo`, #989): its track and its
@@ -557,6 +561,7 @@ impl Session {
             macro_restored: Vec::new(),
             backup: backup::SessionBackups::default(),
             live: live_input::LiveInput::default(),
+            mapped_held: Vec::new(),
             sample_audition: None,
             take_solo: None,
             selection: selection::Selection::default(),

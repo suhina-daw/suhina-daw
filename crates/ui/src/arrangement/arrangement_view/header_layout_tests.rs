@@ -398,7 +398,7 @@ fn disclosure_uses_the_free_gutter_and_stops_at_other_controls() {
 }
 
 #[test]
-fn containers_reserve_the_whole_inner_edge_on_either_header_side() {
+fn containers_reserve_the_fold_triangles_column_on_either_header_side() {
     for headers_left in [false, true] {
         for height in [22.0, 60.0, 95.0, 160.0] {
             for width in [220.0, 300.0, 460.0] {
@@ -412,6 +412,7 @@ fn containers_reserve_the_whole_inner_edge_on_either_header_side() {
                             headers_left,
                             depth,
                             ancestors: depth,
+                            deepest: depth,
                             armable: true,
                             notes: true,
                             takes: true,
@@ -425,7 +426,7 @@ fn containers_reserve_the_whole_inner_edge_on_either_header_side() {
                     assert_eq!(target.bottom(), bounds.bottom());
                     assert!(target.contains_rect(fold), "{parts:?}");
                     assert_eq!(target.width(), FOLD);
-                    assert_eq!(target.center().x > bounds.center().x, headers_left);
+                    assert!(target.center().x < bounds.center().x, "where a track's fold triangle is");
                     for control in [
                         parts.band,
                         parts.indent,
@@ -453,6 +454,42 @@ fn containers_reserve_the_whole_inner_edge_on_either_header_side() {
                             !target.intersects(control),
                             "{width}×{height}, left={headers_left}: {target:?} overlaps {control:?}"
                         );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A group, a track, and a track inside groups have their volume and pan in the same columns, and a
+/// group's name and buttons start where a track's do, whichever side the headers are on.
+#[test]
+fn groups_and_what_is_in_them_have_the_tracks_columns() {
+    for headers_left in [false, true] {
+        for height in [40.0, 48.0, 75.0, 120.0] {
+            for width in [300.0, 336.0, 460.0] {
+                for deepest in [1, 2] {
+                    let rect = Rect::from_min_size(Pos2::new(11.0, 5.0), Vec2::new(width, height));
+                    // The buttons Settings shows unless told otherwise.
+                    let hidden = Hidden { cue: true, ..Hidden::default() };
+                    let track =
+                        Header { headers_left, deepest, armable: true, notes: true, hidden, ..Header::default() };
+                    let plain = layout(None, rect, track);
+                    let group = layout(None, rect, Header { container: true, armable: false, notes: false, ..track });
+                    assert_eq!(group.track_on, plain.track_on, "{width}x{height} left={headers_left}");
+                    assert_eq!(group.automation, plain.automation, "{width}x{height} left={headers_left}");
+                    assert_eq!(group.name, plain.name, "{width}x{height} left={headers_left}");
+                    let inside = |depth| layout(None, rect, Header { depth, ancestors: depth, ..track });
+                    for other in [group, inside(1), inside(deepest)] {
+                        // In a narrow column a track in groups goes over to more lines sooner.
+                        if width < 336.0 && other.words != plain.words {
+                            continue;
+                        }
+                        let columns = |p: &Parts| [p.volume, p.pan].map(|at| at.unwrap().x_range());
+                        for (at, wanted) in columns(&other).iter().zip(columns(&plain)) {
+                            let near = (at.min - wanted.min).abs() < 0.1 && (at.max - wanted.max).abs() < 0.1;
+                            assert!(near, "{width}x{height} left={headers_left}: {at:?}, the track's {wanted:?}");
+                        }
                     }
                 }
             }

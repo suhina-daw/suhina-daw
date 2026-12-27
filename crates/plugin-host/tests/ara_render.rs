@@ -73,17 +73,15 @@ fn project(length: f64) -> (Project, AudioPool, ClipId) {
     (project, audio, clip_id)
 }
 
-/// Starts the clip host live, as the window does before a stage render reads its edit.
-fn start(project: Project, audio: AudioPool) -> (Session, Renderer, PathBuf) {
+/// Starts the clip host live, as the window does before a stage render reads its edit. `name`
+/// keeps each test's folder its own: the tests run in parallel, and the clock can give both
+/// the same time.
+fn start(name: &str, project: Project, audio: AudioPool) -> (Session, Renderer, PathBuf) {
     let mut renderer = Renderer::stopped(&project, &AudioPool::new(), SR, suhina_session::devices()).unwrap();
     renderer.set_offline(true);
     let mut session = Session::new(project);
     session.set_audio(audio);
-    let dir = std::env::temp_dir().join(format!(
-        "suhina-ara-plan-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
-    ));
+    let dir = std::env::temp_dir().join(format!("suhina-ara-plan-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     session.save(&dir.join("song.suhina"), false).unwrap();
     session.attach_player(Player::new(renderer.controller(), None));
@@ -114,7 +112,7 @@ fn env() -> Arc<PluginEnv> {
 #[test]
 fn an_ara_stage_render_plans_with_the_latency_its_saved_settings_bring() {
     let (project, audio, clip_id) = project(4.0);
-    let (mut session, _renderer, dir) = start(project, audio);
+    let (mut session, _renderer, dir) = start("latency", project, audio);
     let render = session.execute("clip.renderAra", &json!({ "clips": [{ "clip": clip_id.0 }], "device": 0 }));
     let _ = std::fs::remove_dir_all(&dir);
     render.unwrap_or_else(|e| panic!("the ARA stage did not render: {}", e.message()));
@@ -141,7 +139,7 @@ fn an_ara_stage_render_plans_with_the_latency_its_saved_settings_bring() {
 fn a_clip_at_the_hour_limit_is_refused_once_its_latency_is_added() {
     // 7200 beats at 120 bpm are 3600 seconds.
     let (project, audio, clip_id) = project(7200.0);
-    let (mut session, _renderer, dir) = start(project, audio);
+    let (mut session, _renderer, dir) = start("hour-limit", project, audio);
     let render = session.execute("clip.renderAra", &json!({ "clips": [{ "clip": clip_id.0 }], "device": 0 }));
     let _ = std::fs::remove_dir_all(&dir);
     let error = render.unwrap_err().message().to_owned();
