@@ -360,23 +360,34 @@ impl PluginInfo {
         format!("{}:{}#{}", self.format(), path, self.id)
     }
 
-    /// The name a list shows it under ([`shown_name`]).
-    pub fn shown_name(&self) -> String {
-        shown_name(&self.name, &self.features)
+    /// A dedicated build. CLAP features can describe several supported layouts at once.
+    pub fn build_inputs(&self) -> Option<u8> {
+        let says = |word: &str| self.features.iter().any(|f| f.eq_ignore_ascii_case(word));
+        if says("surround") || says("ambisonic") {
+            return None;
+        }
+        match (says("mono"), says("stereo")) {
+            (true, false) => Some(1),
+            (false, true) => Some(2),
+            _ => None,
+        }
     }
-}
 
-/// The name a list shows a plug-in under: the one it reports, with `(mono)` after it when its
-/// features say `mono` (a VST2 effect with one input, a VST3's `Mono` sub-category, CLAP's
-/// `mono`) and no wider width. CLAP's words are capabilities, so an effect that runs in mono and
-/// in stereo lists both and is no mono build. Some vendors install a plug-in's mono build as a
-/// library of its own that reports the stereo one's name, and the two rows are told apart only
-/// this way (#1816). Everything that names the plug-in (a spec, a project, an owned mark) keeps
-/// the reported name.
-pub fn shown_name(name: &str, features: &[String]) -> String {
-    let says = |word: &str| features.iter().any(|f| f.eq_ignore_ascii_case(word));
-    let wider = ["stereo", "surround", "ambisonic"].into_iter().any(says);
-    if says("mono") && !wider { format!("{name} (mono)") } else { name.to_string() }
+    pub fn is_instrument(&self) -> bool {
+        self.features.iter().any(|f| f.to_ascii_lowercase().contains("instrument"))
+    }
+
+    fn product(&self) -> (PluginFormat, &str, &str, bool) {
+        (self.plugin_format(), &self.vendor, &self.name, self.is_instrument())
+    }
+
+    fn list_name(&self, has_other: impl Fn(u8) -> bool) -> String {
+        match self.build_inputs() {
+            Some(1) if has_other(2) => format!("{} (Mono)", self.name),
+            Some(2) if has_other(1) => format!("{} (Stereo)", self.name),
+            _ => self.name.clone(),
+        }
+    }
 }
 
 /// An Audio Unit as the registry scan describes it: the catalog's plug-in entry, the bundle
@@ -447,6 +458,9 @@ pub struct Entry {
     /// When it was last read (seconds since 1970; 0 when not known).
     pub tried: u64,
 }
+
+// Zero is a valid modification time, including for files stamped before the epoch.
+const RESCAN: u64 = u64::MAX;
 
 impl Entry {
     /// Whether a scan at `now` (seconds since 1970) reads this unchanged file again: a failure
@@ -1043,6 +1057,41 @@ impl Catalog {
             .or_else(|| self.plugins().find(|p| p.name.eq_ignore_ascii_case(id_or_name)))
     }
 
+    /// Resolve a new insertion. A spec identifies a particular file. Only a bare product
+    /// name asks for the default build, and the first matching product still wins.
+    pub fn for_insert(&self, query: &str) -> Option<&PluginInfo> {
+        if query.contains(':')
+            && let Some(plugin) = self.plugins().find(|p| p.spec() == query)
+        {
+            return Some(plugin);
+        }
+        let Some(first) = self.find(query) else {
+            // A command may use the name copied from the list. Never reinterpret a
+            // reported name or an id that happens to end with the same suffix.
+            return self.listed_plugins().find(|(_, name)| name.eq_ignore_ascii_case(query)).map(|(p, _)| p);
+        };
+        if first.id == query || first.build_inputs() != Some(1) {
+            return Some(first);
+        }
+        let product = first.product();
+        self.plugins().find(|p| p.build_inputs() == Some(2) && p.product() == product).or(Some(first))
+    }
+
+    /// The display name for a single entry, such as a browser pin.
+    pub fn shown_name(&self, plugin: &PluginInfo) -> String {
+        plugin.list_name(|other| {
+            let product = plugin.product();
+            self.plugins().any(|p| p.build_inputs() == Some(other) && p.product() == product)
+        })
+    }
+
+    /// Pair builds once for the whole list. The reported name and the spec stay unchanged.
+    pub fn listed_plugins(&self) -> impl Iterator<Item = (&PluginInfo, String)> {
+        let builds: std::collections::HashSet<_> =
+            self.plugins().filter_map(|p| p.build_inputs().map(|n| (p.product(), n))).collect();
+        self.plugins().map(move |p| (p, p.list_name(|other| builds.contains(&(p.product(), other)))))
+    }
+
     /// Looks through `folders`, reads new and changed files, and drops files that are gone.
     /// VST3 bundles with a `moduleinfo.json` are read from it; the rest are loaded by
     /// [`scan_pool::default_workers`](crate::scan_pool::default_workers) worker processes, each
@@ -1097,7 +1146,10 @@ impl Catalog {
         let bridge_missing = crate::bridge::missing(host);
         for file in files {
             let Some((modified, size)) = stamp(&file) else { continue };
-            let same = self.entries.iter().find(|e| e.path == file && e.modified == modified && e.size == size);
+            let same = self
+                .entries
+                .iter()
+                .find(|e| e.path == file && e.modified != RESCAN && e.modified == modified && e.size == size);
             // The 32-bit host came or went ([`crate::bridge`]): a file settled as built for
             // another processor is read again once it is there to load it, and one read
             // through it is read again once it is gone (and settled as built for another
@@ -1306,14 +1358,14 @@ impl Catalog {
                                 for plugin in plugins {
                                     plugin.ara = false;
                                 }
-                                modified = 0;
+                                modified = RESCAN;
                             }
                         }
                         if before_linux_bundle && is_vst3(&path) && matches!(scanned, Scanned::Incompatible(_)) {
-                            modified = 0;
+                            modified = RESCAN;
                         }
                         if before_channels && is_vst2(&path) && matches!(scanned, Scanned::Plugins(_)) {
-                            modified = 0;
+                            modified = RESCAN;
                         }
                         Some(Entry { path, bundle, modified, size, scanned, tried })
                     })

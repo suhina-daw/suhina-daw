@@ -181,10 +181,7 @@ fn the_exact_vst2_plug_in_comes_before_a_vst3_found_by_name() {
     assert_eq!(found(catalog.match_vst2(id, name)).map(|(_, how)| how), Some(How::SameName));
 }
 
-/// A mono and a stereo build that share an id, name, vendor and version are one product: the
-/// channel word the scan records does not make the id ambiguous, and the build that is not
-/// mono plays the project whichever path comes first. Another difference in the features still
-/// makes it ambiguous.
+/// Older projects use file order, while a saved build requires the same width.
 #[test]
 fn a_mono_and_a_stereo_build_sharing_an_id_are_one_product() {
     let (id, name) = (0x5368_544D, "Suhina Squeeze");
@@ -212,10 +209,22 @@ fn a_mono_and_a_stereo_build_sharing_an_id_are_one_product() {
         let catalog = build(vec![entry("a", &first), entry("b", &second), stand_in.clone()]);
         let matched = catalog.match_vst2(id, name);
         assert_eq!(found(matched).map(|(_, how)| how), Some(How::Itself));
-        assert_eq!(matched.map(|m| m.plugin.features.clone()), Some(stereo.map(String::from).to_vec()));
+        assert_eq!(matched.map(|m| m.plugin.features.clone()), Some(first.map(String::from).to_vec()));
+        for (inputs, features) in [(1, mono), (2, stereo)] {
+            let matched = catalog.match_vst2_build(id, inputs).unwrap();
+            assert_eq!(matched.how, How::Itself);
+            assert_eq!(matched.plugin.features, features);
+        }
     }
     let only_mono = build(vec![entry("a", &mono), entry("b", &mono), stand_in.clone()]);
     assert_eq!(found(only_mono.match_vst2(id, name)).map(|(_, how)| how), Some(How::Itself));
+    assert!(only_mono.match_vst2_build(id, 2).is_none());
+    let mut declared = stand_in.clone();
+    declared["plugins"][0]["replaces"] = json!([vst2_class_id(id, name)]);
+    let replacement = build(vec![entry("a", &stereo), declared]);
+    assert_eq!(replacement.match_vst2(id, name).unwrap().how, How::Declared);
+    assert_eq!(replacement.match_vst2_build(id, 2).unwrap().how, How::Itself);
+    assert!(replacement.match_vst2_build(id, 1).is_none());
     let other_kind = build(vec![entry("a", &mono), entry("b", &["instrument"]), stand_in]);
     assert_eq!(found(other_kind.match_vst2(id, name)).map(|(_, how)| how), Some(How::SameName));
 }

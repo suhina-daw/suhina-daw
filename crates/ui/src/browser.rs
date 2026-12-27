@@ -1039,7 +1039,7 @@ impl BrowserState {
 
     /// The plug-ins the category asks for (in the Plug-ins category, the instruments or the
     /// effects its switch chose), with their type. Plug-ins switched off are not among them.
-    fn listed_plugins(&self, projects: &mut Projects) -> Vec<(suhina_plugins::scan::PluginInfo, bool)> {
+    fn listed_plugins(&self, projects: &mut Projects) -> Vec<(BrowserItem, String, PluginColumns)> {
         let view = projects.file_library_mut().plugins_view();
         let env = projects.plugin_env();
         let wanted = |instrument: bool| match self.category {
@@ -1049,9 +1049,16 @@ impl BrowserState {
             _ => true,
         };
         env.catalog
-            .plugins()
-            .filter(|p| wanted(suhina_session::is_instrument(p)))
-            .map(|p| (p.clone(), suhina_session::is_instrument(p)))
+            .listed_plugins()
+            .filter_map(|(plugin, name)| {
+                let instrument = plugin.is_instrument();
+                if !wanted(instrument) {
+                    return None;
+                }
+                let kind = if instrument { ItemKind::Instrument } else { ItemKind::Effect };
+                let item = BrowserItem { key: format!("plugin:{}", plugin.spec()), name, kind, plugin: true };
+                Some((item, plugin.vendor.clone(), PluginColumns { format: plugin.format() }))
+            })
             .collect()
     }
 
@@ -1061,15 +1068,9 @@ impl BrowserState {
 
     fn plugin_rows_grouped(&self, projects: &mut Projects, rows: &mut Vec<Row>) {
         let mut vendors: Vec<(String, Vec<BrowserItem>)> = Vec::new();
-        for (plugin, instrument) in self.listed_plugins(projects) {
-            let vendor = if plugin.vendor.trim().is_empty() {
-                "Unknown vendor".to_string()
-            } else {
-                plugin.vendor.trim().to_string()
-            };
-            let kind = if instrument { ItemKind::Instrument } else { ItemKind::Effect };
-            let item =
-                BrowserItem { key: format!("plugin:{}", plugin.spec()), name: plugin.shown_name(), kind, plugin: true };
+        for (item, vendor, _) in self.listed_plugins(projects) {
+            let vendor =
+                if vendor.trim().is_empty() { "Unknown vendor".to_string() } else { vendor.trim().to_string() };
             match vendors.iter_mut().find(|(v, _)| *v == vendor) {
                 Some((_, list)) => list.push(item),
                 None => vendors.push((vendor, vec![item])),
@@ -1105,7 +1106,7 @@ impl BrowserState {
                 node: None,
             });
             if vendor_open {
-                list.sort_by(|a, b| suhina_library::natural_cmp(&a.name, &b.name));
+                list.sort_by(|a, b| suhina_library::plugin_name_cmp(&a.name, &b.name));
                 for item in list {
                     rows.push(Self::plugin_row(item, 2, None));
                 }
@@ -1116,27 +1117,14 @@ impl BrowserState {
     /// The Plug-ins category's list: one row per plug-in, no headings, sorted by the chosen
     /// column (name in natural order, or format), the name breaking ties.
     fn plugin_rows_listed(&self, projects: &mut Projects, rows: &mut Vec<Row>) {
-        let mut list: Vec<(BrowserItem, PluginColumns)> = self
-            .listed_plugins(projects)
-            .into_iter()
-            .map(|(plugin, instrument)| {
-                let kind = if instrument { ItemKind::Instrument } else { ItemKind::Effect };
-                let item = BrowserItem {
-                    key: format!("plugin:{}", plugin.spec()),
-                    name: plugin.shown_name(),
-                    kind,
-                    plugin: true,
-                };
-                (item, PluginColumns { format: plugin.format() })
-            })
-            .collect();
+        let mut list: Vec<(BrowserItem, PluginColumns)> =
+            self.listed_plugins(projects).into_iter().map(|(item, _, columns)| (item, columns)).collect();
         let (column, descending) = self.plugin_sort;
         list.sort_by(|a, b| {
-            let order = match column {
-                1 => a.1.format.cmp(b.1.format),
-                _ => suhina_library::natural_cmp(&a.0.name, &b.0.name),
-            };
-            order.then_with(|| suhina_library::natural_cmp(&a.0.name, &b.0.name)).then_with(|| a.0.key.cmp(&b.0.key))
+            let order = if column == 1 { a.1.format.cmp(b.1.format) } else { std::cmp::Ordering::Equal };
+            order
+                .then_with(|| suhina_library::plugin_name_cmp(&a.0.name, &b.0.name))
+                .then_with(|| a.0.key.cmp(&b.0.key))
         });
         if descending {
             list.reverse();

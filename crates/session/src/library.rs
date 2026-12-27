@@ -497,6 +497,16 @@ pub struct Found {
 }
 
 impl Found {
+    fn name_key(&self) -> (&str, bool) {
+        if self.plugin { suhina_library::plugin_name_key(&self.name) } else { (&self.name, false) }
+    }
+
+    fn compare_name(&self, other: &Self) -> std::cmp::Ordering {
+        let (a, mono_a) = self.name_key();
+        let (b, mono_b) = other.name_key();
+        suhina_library::natural_cmp(a, b).then(mono_a.cmp(&mono_b))
+    }
+
     pub fn to_json(&self, library: &mut Library) -> Value {
         let key = self.item.key();
         // The tags the item carries (by id, [#1254]), named for a script's reading.
@@ -571,13 +581,13 @@ fn describe(projects: &mut Projects, item: Item) -> Option<(Found, String)> {
         }
         Item::Plugin(spec) => {
             let env = projects.plugin_env();
-            let plugin = env.catalog.plugins().find(|p| p.spec() == *spec || p.name == *spec)?;
+            let plugin = env.catalog.for_insert(spec)?;
             let kind = if crate::is_instrument(plugin) { "instrument" } else { "effect" };
             let detail = Some(format!("{} {}", plugin.format(), plugin.vendor).trim().to_string());
             let format = Some(plugin.plugin_format());
             let haystack = plugin_haystack(plugin);
             Some((
-                Found { name: plugin.shown_name(), kind, detail, plugin: true, format, folder: None, item },
+                Found { name: env.catalog.shown_name(plugin), kind, detail, plugin: true, format, folder: None, item },
                 haystack,
             ))
         }
@@ -738,8 +748,8 @@ impl PreparedSearch {
         }
         ranked.sort_by(|a, b| {
             a.0.cmp(&b.0)
-                .then(a.1.name.len().cmp(&b.1.name.len()))
-                .then(suhina_library::natural_cmp(&a.1.name, &b.1.name))
+                .then_with(|| a.1.name_key().0.len().cmp(&b.1.name_key().0.len()))
+                .then_with(|| a.1.compare_name(&b.1))
         });
         ranked.truncate(self.limit);
         ranked.into_iter().map(|(_, f)| f).collect()
@@ -1192,7 +1202,7 @@ pub fn prepare_search(
         // A place that sorts by name sorts before the limit: a cut in key order would
         // rank `/a/Zebra` over `/z/Apple` (#1196).
         if sorted_by_name {
-            out.sort_by(|a, b| suhina_library::natural_cmp(&a.name, &b.name));
+            out.sort_by(Found::compare_name);
         }
         out.truncate(limit);
         return Ok(PreparedSearch { listed: Some(out), ranked: Vec::new(), files: None, words, limit });
@@ -1279,18 +1289,19 @@ pub fn prepare_search(
             }
         }
         let env = projects.plugin_env();
-        for plugin in env.catalog.plugins() {
+        for (plugin, name) in env.catalog.listed_plugins() {
             let kind = if crate::is_instrument(plugin) { "instrument" } else { "effect" };
             let found = Found {
                 item: Item::Plugin(plugin.spec()),
-                name: plugin.shown_name(),
+                name,
                 kind,
                 detail: Some(format!("{} {}", plugin.format(), plugin.vendor).trim().to_string()),
                 plugin: true,
                 format: Some(plugin.plugin_format()),
                 folder: None,
             };
-            if let Some(rank) = suhina_library::rank(&words, &found.name, &plugin_haystack(plugin))
+            if let Some(rank) =
+                suhina_library::rank(&words, &plugin.name, &format!("{} {}", found.name, plugin_haystack(plugin)))
                 && fits(&found, category)
                 && tagged(projects.file_library_mut(), &found.item.key())
             {

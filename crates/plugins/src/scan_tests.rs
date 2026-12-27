@@ -359,7 +359,7 @@ fn the_catalog_keeps_ara_and_reads_older_vst3_entries_again() {
     let modified: Vec<u64> = read.entries().iter().map(|e| e.modified).collect();
     let paths: Vec<String> = read.entries().iter().map(|e| e.path.display().to_string()).collect();
     let at = |name: &str| paths.iter().position(|p| p.ends_with(name)).map(|i| modified[i]);
-    assert_eq!((at("Thing.vst3"), at("Thing.clap"), at("Broken.vst3")), (Some(0), Some(7), Some(7)));
+    assert_eq!((at("Thing.vst3"), at("Thing.clap"), at("Broken.vst3")), (Some(RESCAN), Some(7), Some(7)));
     assert!(read.plugins().all(|p| !p.ara));
     // An unknown version is still dropped.
     assert!(Catalog::from_json(r#"{ "version": 9, "entries": [] }"#).entries().is_empty());
@@ -396,7 +396,7 @@ fn the_catalog_reads_older_vst2_entries_again_to_learn_their_channels() {
         };
         assert_eq!(
             (at(&format!("Comp.{vst2}")), at(&format!("Broken.{vst2}")), at("Thing.vst3"), at("Thing.clap")),
-            (Some(0), Some(7), Some(7), Some(7)),
+            (Some(RESCAN), Some(7), Some(7), Some(7)),
             "version {version}"
         );
     }
@@ -416,23 +416,72 @@ fn the_catalog_reads_older_vst2_entries_again_to_learn_their_channels() {
     assert_eq!(read.entries()[0].modified, catalog.entries()[0].modified);
 }
 
-/// A list shows `(mono)` after the name of a plug-in whose features say so, whatever the
-/// format's spelling; the reported name stays the plug-in's own (#1816).
 #[test]
-fn a_mono_plugin_is_shown_with_mono_after_its_name() {
-    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<String>>();
-    assert_eq!(shown_name("Comp", &words(&["audio-effect", "mono"])), "Comp (mono)");
-    assert_eq!(shown_name("Comp", &words(&["Fx", "Mono"])), "Comp (mono)", "a VST3 sub-category");
-    assert_eq!(shown_name("Comp", &words(&["audio-effect", "stereo"])), "Comp");
-    assert_eq!(shown_name("Synth", &words(&["instrument"])), "Synth");
+fn only_separate_builds_of_the_same_product_get_width_labels() {
+    let mono = PluginInfo { features: vec!["Fx".into(), "Mono".into()], ..plugin("mono-id") };
+    let stereo = PluginInfo { features: vec!["Fx".into(), "Stereo".into()], ..plugin("stereo-id") };
+    let mut catalog = Catalog::new();
+    catalog.insert(mono.path.clone(), vec![mono.clone()]);
+    assert_eq!(catalog.shown_name(&mono), "Thing");
+    assert_eq!(catalog.for_insert("thing"), Some(&mono));
+    for other in [
+        PluginInfo { vendor: "Other".into(), ..stereo.clone() },
+        PluginInfo { path: "Thing.clap".into(), ..stereo.clone() },
+        PluginInfo { features: vec!["instrument".into(), "stereo".into()], ..stereo.clone() },
+        PluginInfo { name: "Other".into(), ..stereo.clone() },
+    ] {
+        catalog.insert(mono.path.clone(), vec![mono.clone(), other]);
+        assert_eq!(catalog.for_insert("Thing"), Some(&mono));
+        assert_eq!(catalog.shown_name(&mono), "Thing");
+    }
+    catalog.insert(mono.path.clone(), vec![mono.clone(), stereo.clone()]);
+    assert_eq!(catalog.for_insert("THING"), Some(&stereo));
+    assert_eq!(catalog.for_insert("Thing (Mono)"), Some(&mono));
+    assert_eq!(catalog.for_insert("thing (stereo)"), Some(&stereo));
+    assert_eq!(catalog.for_insert(&mono.id), Some(&mono));
+    assert_eq!(catalog.for_insert(&mono.spec()), Some(&mono));
+    assert_eq!(catalog.shown_name(&mono), "Thing (Mono)");
+    assert_eq!(catalog.shown_name(&stereo), "Thing (Stereo)");
+    let rows: Vec<_> = catalog.listed_plugins().map(|(p, name)| (p.name.as_str(), name)).collect();
+    assert_eq!(rows, [("Thing", "Thing (Mono)".into()), ("Thing", "Thing (Stereo)".into())]);
+    assert_eq!(catalog.without(|p| p.id == mono.id).shown_name(&stereo), "Thing");
+}
+
+#[test]
+fn a_clap_effect_supporting_several_widths_is_neither_build() {
     for wider in ["stereo", "surround", "ambisonic"] {
-        let both = [words(&["audio-effect", "mono", wider]), words(&["audio-effect", wider, "mono"])];
-        for features in both {
-            assert_eq!(shown_name("Gain", &features), "Gain", "a CLAP effect of several widths: {features:?}");
+        for words in [["mono", wider], [wider, "mono"], ["stereo", "surround"]] {
+            let effect =
+                PluginInfo { path: "Gain.clap".into(), features: words.map(String::from).to_vec(), ..plugin("Gain") };
+            assert_eq!(effect.build_inputs(), None, "{words:?}");
         }
     }
-    let mono = PluginInfo { name: "Comp".into(), features: words(&["audio-effect", "mono"]), ..plugin("36334155") };
-    assert_eq!((mono.shown_name(), mono.name.as_str()), ("Comp (mono)".to_string(), "Comp"));
+}
+
+#[test]
+fn a_catalog_upgrade_rescans_even_files_timestamped_at_the_epoch() {
+    let dir = std::env::temp_dir().join(format!("suhina-scan-epoch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let extension = if cfg!(target_os = "macos") {
+        "vst"
+    } else if cfg!(windows) {
+        "dll"
+    } else {
+        "so"
+    };
+    let file = dir.join(format!("Comp.{extension}"));
+    std::fs::File::create(&file).unwrap().set_modified(UNIX_EPOCH).unwrap();
+    let mut old = json!({ "version": 6, "entries": [
+        {"path": file, "modified": 0, "size": 0, "plugins": [{"id":"35334155", "name":"Comp"}]}
+    ]});
+    for (version, unchanged) in [(6, 0), (7, 1)] {
+        old["version"] = json!(version);
+        let mut catalog = Catalog::from_json(&old.to_string());
+        let report =
+            catalog.scan_folders(&dir.join("no-host"), &[(dir.clone(), FolderFormat::Vst2)], Duration::from_secs(5));
+        assert_eq!(report.unchanged, unchanged, "catalog version {version}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -459,7 +508,7 @@ fn an_older_catalog_reads_incompatible_vst3_entries_again() {
         ],
     });
     let mut catalog = Catalog::from_json(&old.to_string());
-    assert_eq!(catalog.entries()[0].modified, 0);
+    assert_eq!(catalog.entries()[0].modified, RESCAN);
     assert_eq!(catalog.entries()[1].modified, 7, "a CLAP file's cached result is kept");
     let host = dir.join(format!("suhina-plugin-host{}", std::env::consts::EXE_SUFFIX));
     let report = catalog.scan_folders(&host, &[(dir.clone(), FolderFormat::Any)], Duration::from_secs(5));
@@ -495,7 +544,7 @@ fn old_shell_marks_are_cleared_until_the_next_scan() {
     let read = Catalog::from_json(&old.to_string());
     assert_eq!(read.plugins().count(), 2);
     assert!(read.plugins().all(|p| !p.ara));
-    assert_eq!(read.entries()[0].modified, 0);
+    assert_eq!(read.entries()[0].modified, RESCAN);
 }
 
 #[test]

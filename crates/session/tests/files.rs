@@ -198,9 +198,10 @@ fn imported_shared_mixer_bus_renders_once_and_disconnected_bus_stays_silent() {
         render(&missing).iter().all(|s| s.abs() < 0.000001),
         "bypassed missing instrument must still consume notes"
     );
-    for kind in
-        [DeviceKind::Vst2 { id: 0x12345678 }, DeviceKind::Vst3 { id: "112233445566778899AABBCCDDEEFF00".into() }]
-    {
+    for kind in [
+        DeviceKind::Vst2 { id: 0x12345678, inputs: None },
+        DeviceKind::Vst3 { id: "112233445566778899AABBCCDDEEFF00".into() },
+    ] {
         missing.channels[0].devices[0].kind = kind;
         missing.channels[0].devices[0].mark_external_instrument();
         assert!(

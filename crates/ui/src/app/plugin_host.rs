@@ -748,19 +748,14 @@ pub(super) fn pending_step(state: Option<(PluginStatus, bool)>, shown: bool, wai
     }
 }
 
-/// A row of the plug-in manager from an entry of `plugin.list`. A plug-in whose features say
-/// `mono` and no wider width is named with `(mono)` after its name, so a vendor's mono build that
-/// reports its stereo twin's name is told apart (#1816); the spec, and so every switch, stays the
-/// plug-in's own.
+/// Use the catalog's display name for a pair and the original spec for all switches.
 fn plugin_row(p: &serde_json::Value) -> settings_view::PluginRow {
     let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
     let file = text(&p["file"]);
     let format = text(&p["format"]);
     let spec = p["spec"].as_str().map(str::to_owned).unwrap_or_else(|| format!("{format}:{file}#{}", text(&p["id"])));
-    let features: Vec<String> =
-        p["features"].as_array().map(|list| list.iter().map(text).collect()).unwrap_or_default();
     settings_view::PluginRow {
-        name: suhina_plugins::scan::shown_name(&text(&p["name"]), &features),
+        name: p["shown_name"].as_str().map(str::to_owned).unwrap_or_else(|| text(&p["name"])),
         vendor: text(&p["vendor"]),
         kind: text(&p["type"]),
         format,

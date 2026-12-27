@@ -388,11 +388,12 @@ scanned VST2 plug-in's id is its unique id as eight hex digits — the form the 
 for a VST2 device ([`DeviceKind::Vst2`](../../crates/model)) — so a project's device and a
 scanned plug-in meet by it.
 
-A project's VST2 device is still played by an installed VST3 that declares it replaces it or
-whose class id comes from its id (ADR 0006 decision 8). Next comes the plug-in **itself**, found
-by its id in the catalog when exactly one has it (`How::Itself`), its saved state its own native
-form. A VST3 found only by name or as a newer version comes after, as it promises nothing about
-the state. The state's
+When a project specifies a mono or stereo build, the catalog must match both its VST2 id and
+input count. A missing build keeps its state and is reported by name and width. For an id alone,
+including imports and older projects, a VST3 declaring compatibility comes first (ADR 0006
+decision 8). The VST2 plug-in itself (`How::Itself`) comes before a VST3 whose class id is only
+derived from the VST2 id, followed by a match by name or version. See
+[plug-in hosting](plugin-hosting.md#vst2-projects) for the full order. The state's
 bank forms are one code path for the importer, the hand-over and this host
 ([`crates/plugins/src/vst2.rs`](../../crates/plugins/src/vst2.rs)).
 

@@ -625,8 +625,8 @@ in `Cargo.toml`, and only `crates/plugin-host` depends on it.
 
 ## VST2 projects
 
-A project that names a VST2 plug-in is opened with the installed VST3 that declares it
-replaces it, and the saved VST2 state is handed to it. Without such a VST3, the scanned VST2
+When a project identifies a VST2 plug-in by id alone, the installed VST3 that declares it
+replaces that plug-in gets its saved state. Without such a VST3, the scanned VST2
 plug-in with the project's id runs through the VST2 host with its saved state
 ([ADR 0022](../decisions/0022-vst2-interface-description.md),
 [the VST2 interface](plugin-vst2.md)); without that, a VST3 whose class id is derived from
@@ -634,14 +634,17 @@ its id. Without those either, a VST3 found by name or as a newer
 version may stand in, or the device stays in the project as a *missing plug-in* with its state
 intact, and the user can relink it by hand to a VST3 or CLAP version (ADR 0006 decision 8).
 
-*Finding the replacement* (`crates/plugins/src/matching.rs`, `plugin.check`). The catalog is
-searched in order of how sure the answer is: the same id; an installed VST3 that declares it
-replaces the plug-in (`Compatibility` in `moduleinfo.json`, or the module's
-`Plugin Compatibility Class`, which the scanner asks through `IPluginCompatibility`); the
-scanned VST2 plug-in itself, by its id, when exactly one has it (installation copies with
-identical name, vendor, version and features count as one, chosen by stable path order; the
-channel words `mono` and `stereo` are not compared, and of a mono and a stereo build that share
-the id the one that is not mono is chosen); a
+*Finding the replacement* (`crates/plugins/src/matching.rs`, `plugin.check`). A VST2 effect
+added with a known input count of one or two keeps that count alongside its id. Playback,
+rendering and the plug-in check require that VST2 id and input count. If the build is missing,
+the device keeps its state until the build is available again.
+
+For devices without a saved width, the catalog is searched in order of how sure the answer is:
+the same id; an installed VST3 that declares it replaces the plug-in (`Compatibility` in
+`moduleinfo.json`, or the module's `Plugin Compatibility Class`, which the scanner asks through
+`IPluginCompatibility`); the scanned VST2 plug-in itself, by its id, when exactly one has it
+(installation copies with identical name, vendor, version and features count as one, chosen
+by stable path order, ignoring the channel words `mono` and `stereo`); a
 VST3 whose class id is derived from the VST2 id by the SDK's convention (`VST`, the 4-byte id,
 the first nine bytes of the name in lower case; the name part is not compared, as a project
 keeps the name its host showed), which promises no state conversion: one answered a saved
@@ -753,12 +756,14 @@ reason is kept to its first line (a loader can list every path it tried).
 - A VST2 effect's features name its channels from the input count it declares
 (`numInputs`): `mono` for one input, `stereo` for two, CLAP's words for them; an instrument,
 or an effect of another width, gets neither. Some vendors install a plug-in's mono build as a
-library of its own that reports the stereo one's name, version and vendor, and only the id
-tells them apart; a list shows a plug-in whose features say `mono` (a VST3's `Mono`
-sub-category and CLAP's `mono` too) and no wider width as `<name> (mono)`
-(`suhina_plugins::scan::shown_name`, #1816). CLAP's words are capabilities and one effect may
-list several, so one that also says `stereo`, `surround` or `ambisonic` keeps its plain name. The
-name a project, a spec, an owned mark and `plugin.list` keep is the one the plug-in reports.
+library of its own that reports the stereo one's name, sometimes even the same id.
+When the same vendor, format, role and name have both a mono and a stereo build, lists show
+`<name> (Mono)` and `<name> (Stereo)` (#1816). A lone build keeps its name. A VST3 sub-category
+or CLAP feature can identify a build too. A plug-in supporting several widths, surround or
+ambisonics keeps its plain name. `plugin.list` supplies the display name in `shown_name` and
+the reported name in `name`. Projects, specs and owned marks keep their original names.
+Adding by name alone prefers the stereo build of the same product when both are available.
+A file spec or an exact display name selects that build.
 - Each added folder is for one format (VST3, CLAP, VST2, or AU on macOS) or for every format
   Suhina hosts, and any folder, standard or added, can be switched off without removing it; its
   plug-ins leave the catalog with the next scan. A folder for every format takes `.clap` and `.vst3` files
