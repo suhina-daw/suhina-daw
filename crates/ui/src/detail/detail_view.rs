@@ -264,7 +264,7 @@ pub(crate) fn chain_picture(
     const AWAY: f32 = -20_000.0;
     /// Room for the longest chain.
     const WIDE: f32 = 40_000.0;
-    let mut chain = model::chain(project, track, &mut |_, _| None, nam, None);
+    let mut chain = model::chain(project, track, &mut |_, _| None, &mut |_, _| None, nam, None);
     if chain.devices.is_empty() {
         return None;
     }
@@ -273,6 +273,14 @@ pub(crate) fn chain_picture(
     // What the panels on show told the window stays theirs.
     let extra = ctx.data(|d| d.get_temp::<f32>(shown_device_extra_id()));
     let on_show = ctx.data(|d| d.get_temp::<ChainShown>(chain_shown_id()));
+    // An EQ or an LFO drawn here would take the row its panel on show watches, and clear what that
+    // one's analyser or scope has heard.
+    let monitors = ["eq-spectrum", "lfo-scope-monitor"].map(|name| {
+        let id = Id::unique(name);
+        let monitor = ctx.data(|d| d.get_temp::<std::sync::Arc<suhina_engine::MeterMonitor>>(id));
+        ctx.data_mut(|d| d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(id));
+        (id, monitor)
+    });
     let layer = ui.layer_id();
     let painted = |ctx: &egui::Context| ctx.graphics(|g| g.get(layer).map_or(0, |list| list.all_entries().len()));
     let first = painted(&ctx);
@@ -302,6 +310,11 @@ pub(crate) fn chain_picture(
                 d.insert_temp(chain_shown_id(), shown);
             }
             None => d.remove::<ChainShown>(chain_shown_id()),
+        }
+        for (id, monitor) in monitors {
+            if let Some(monitor) = monitor {
+                d.insert_temp(id, monitor);
+            }
         }
     });
     let drawn = drawn?;

@@ -214,6 +214,49 @@ fn lfo_project(mapped: bool) -> (Project, suhina_engine::model::DeviceId, suhina
     (project, source, target)
 }
 
+/// The status bar's picture of the devices leaves the rows the panels on show watch alone: an EQ's
+/// analyser and an LFO's scope keep what they have heard when an edit draws the picture again.
+#[test]
+fn the_picture_of_the_devices_takes_no_analyser_or_scope_row() {
+    use std::sync::Arc;
+    use suhina_engine::{MeterMonitor, model::DeviceId};
+    let (mut project, _, _) = lfo_project(true);
+    project.channels[0].devices.push(Device::new("EQ", DeviceKind::Builtin("eq".into())));
+    project.assign_ids().unwrap();
+    let monitor = Arc::new(MeterMonitor::default());
+    let eq = suhina_engine::spectrum::device_key(&[2]);
+    let row = eq % suhina_engine::spectrum::ROWS;
+    let analyser = monitor.spectrum().watch(row, TrackId(1), eq);
+    // Every scope row is taken, so one more LFO would have to take another's.
+    let watch_scopes = |monitor: &MeterMonitor| -> Vec<(usize, u32)> {
+        (0..suhina_engine::scope::ROWS).map(|n| monitor.scope().watch(TrackId(1), DeviceId(n as u32 + 1), n)).collect()
+    };
+    let scopes = watch_scopes(&monitor);
+    let given = Arc::clone(&monitor);
+    let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().build_ui_state(
+        move |ui, drawn: &mut Option<usize>| {
+            let _frame = crate::kit::native_css::frame(ui);
+            let _window = crate::kit::element::WINDOW.enter();
+            let ids = ["eq-spectrum", "lfo-scope-monitor"].map(Id::unique);
+            for id in ids {
+                ui.data_mut(|d| {
+                    d.insert_temp(id, Arc::clone(&given));
+                });
+            }
+            let picture = chain_picture(ui, &project, TrackId(1), crate::detail::device_widgets::Lists::default());
+            *drawn = picture.map(|picture| picture.panels.len());
+            for id in ids {
+                assert!(ui.data(|d| d.get_temp::<Arc<MeterMonitor>>(id)).is_some(), "the panels on show get it back");
+            }
+        },
+        None,
+    );
+    harness.run_steps(2);
+    assert_eq!(*harness.state(), Some(3), "the picture shows the LFO, the Utility and the EQ");
+    assert_eq!(monitor.spectrum().watch(row, TrackId(1), eq), analyser, "the EQ's row kept its owner");
+    assert_eq!(watch_scopes(&monitor), scopes, "every LFO kept its row");
+}
+
 /// The LFO panel's Map button arms a slot; clicking a target parameter on another device of the
 /// track emits `lfo.map` for that slot, target and parameter.
 #[test]
