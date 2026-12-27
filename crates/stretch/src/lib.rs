@@ -130,14 +130,20 @@ pub struct Stretch {
     /// The spectral envelope the formant handling works from, one entry per bin and two spare
     /// for interpolating at the top. Allocated when the stretch is built.
     formant_metric: Vec<f32>,
+    /// The centred, square-rooted spectral energy the fundamental estimate correlates.
+    formant_spectrum: Vec<f32>,
+    /// Autocorrelation at each lag of `formant_spectrum`, in the fundamental's search range.
+    formant_correlation: Vec<f32>,
+    /// The envelope drawn through the harmonic peaks, and its two monotonic-stack passes.
+    formant_log_envelope: Vec<f32>,
+    formant_stack: Vec<usize>,
+    formant_mark: Vec<isize>,
     formant_multiplier: f32,
     inv_formant_multiplier: f32,
     formant_compensation: bool,
     /// Cycles per sample; 0 detects the pitch from the spectrum.
     formant_base_freq: f32,
     freq_estimate: f32,
-    freq_estimate_weighted: f32,
-    freq_estimate_weight: f32,
     samples_since_last: usize,
     prev_input_offset: i64,
     did_seek: bool,
@@ -183,13 +189,16 @@ impl Stretch {
             freq_multiplier: 1.0,
             freq_tonality_limit: 0.5,
             formant_metric: vec![0.0; bands + 2],
+            formant_spectrum: vec![0.0; bands + 2],
+            formant_correlation: vec![0.0; bands + 2],
+            formant_log_envelope: vec![0.0; bands + 2],
+            formant_stack: vec![0; bands + 2],
+            formant_mark: vec![0; bands + 2],
             formant_multiplier: 1.0,
             inv_formant_multiplier: 1.0,
             formant_compensation: false,
             formant_base_freq: 0.0,
             freq_estimate: 0.0,
-            freq_estimate_weighted: 0.0,
-            freq_estimate_weight: 0.0,
             samples_since_last: usize::MAX,
             prev_input_offset: -1,
             did_seek: false,
@@ -232,8 +241,6 @@ impl Stretch {
         self.band_data.fill(Band::default());
         self.formant_metric.fill(0.0);
         self.freq_estimate = 0.0;
-        self.freq_estimate_weighted = 0.0;
-        self.freq_estimate_weight = 0.0;
         self.silence_counter = 0;
         self.did_seek = false;
         self.samples_since_last = usize::MAX;
@@ -722,49 +729,147 @@ impl Stretch {
         low + (high - low) * fraction
     }
 
-    /// A rough fundamental, in bins, from the three highest peaks of the formant envelope. It is
-    /// smoothed from block to block, as the original does.
+    /// The harmonic spacing of the spectrum, as the band coordinate `freq_to_bin` gives
+    /// frequencies (`spacing - 0.5` bands): the smallest clear autocorrelation peak of the
+    /// square-rooted energy between roughly 40 and 1700 Hz. This is the rough fundamental the
+    /// formant envelope needs. It replaces the original's peak-index arithmetic, which for some
+    /// voices picks an octave too high or finds no estimate at all (Signalsmith Stretch issue 34).
     fn estimate_frequency(&mut self) -> f32 {
         let bands = self.bands;
+        let fft = self.stft.fft_size();
+        let low = ((fft as f32 * 0.0015) as usize).max(1);
+        let high = ((fft as f32 * 0.094) as usize).min(bands);
+        if low + 16 >= high {
+            return 0.0;
+        }
+        let n = high - low;
+        let mut mean = 0.0f32;
+        for b in low..high {
+            mean += self.formant_metric.get(b).copied().unwrap_or(0.0).max(0.0).sqrt();
+        }
+        mean /= n as f32;
+        for b in low..high {
+            let value = self.formant_metric.get(b).copied().unwrap_or(0.0).max(0.0).sqrt() - mean;
+            if let Some(slot) = self.formant_spectrum.get_mut(b) {
+                *slot = value;
+            }
+        }
+        let min_lag = ((fft as f32 * 0.0009) as usize).max(2);
+        let max_lag = ((fft as f32 * 0.035) as usize).min(n / 2);
+        if min_lag + 2 >= max_lag {
+            return 0.0;
+        }
+        let mut strongest = 0.0f32;
+        for lag in min_lag..=max_lag {
+            let r = Self::spectral_correlation(&self.formant_spectrum, low, high, lag);
+            if let Some(slot) = self.formant_correlation.get_mut(lag) {
+                *slot = r;
+            }
+            strongest = strongest.max(r);
+        }
+        if strongest <= 0.05 {
+            return 0.0;
+        }
+        // A spacing and its multiples all correlate; the smallest clear peak is the spacing
+        // itself. Preferring a multiple joins every other harmonic and leaves the ones between.
+        let threshold = (strongest * 0.35).max(0.08);
+        for lag in min_lag + 1..max_lag {
+            let r = self.formant_correlation.get(lag).copied().unwrap_or(0.0);
+            let before = self.formant_correlation.get(lag - 1).copied().unwrap_or(0.0);
+            let after = self.formant_correlation.get(lag + 1).copied().unwrap_or(0.0);
+            if r > before && r >= after && r >= threshold {
+                return lag as f32 - 0.5;
+            }
+        }
+        0.0
+    }
+
+    /// The normalized correlation between the centred formant spectrum and itself `lag` bands on.
+    fn spectral_correlation(spectrum: &[f32], low: usize, high: usize, lag: usize) -> f32 {
+        let (mut dot, mut left, mut right) = (0.0f32, 0.0f32, 0.0f32);
+        for i in low..high - lag {
+            let a = spectrum.get(i).copied().unwrap_or(0.0);
+            let b = spectrum.get(i + lag).copied().unwrap_or(0.0);
+            dot += a * b;
+            left += a * a;
+            right += b * b;
+        }
+        let denominator = (left * right).sqrt();
+        if denominator > 0.0 { dot / denominator } else { 0.0 }
+    }
+
+    /// Draws the envelope through the raw harmonic peaks of `formant_metric`, in place, for a known
+    /// fundamental. Following Signalsmith Stretch issue 34: a band is a peak when no strictly
+    /// larger band lies within half a harmonic spacing on either side and it is strictly larger
+    /// than its left neighbour; consecutive peaks are joined straight in log energy and the ends
+    /// held flat. The original max/min smoothing sags between harmonics and hides weak ones.
+    fn formant_envelope_through_peaks(&mut self, bands: usize) {
+        let half_spacing = ((self.freq_estimate + 0.5) * 0.5).min(bands as f32) as isize;
         let metric = &self.formant_metric;
-        let mut peaks = [0usize; 3];
-        if bands > 2 {
-            for b in 1..bands - 1 {
-                let e = metric.get(b).copied().unwrap_or(0.0);
-                if e < metric.get(b - 1).copied().unwrap_or(0.0) || e <= metric.get(b + 1).copied().unwrap_or(0.0) {
-                    continue;
+        let stack = &mut self.formant_stack;
+        let mark = &mut self.formant_mark;
+        let mut depth = 0usize;
+        for (b, mark_b) in mark.iter_mut().enumerate().take(bands) {
+            let here = metric.get(b).copied().unwrap_or(0.0);
+            while depth > 0 && metric.get(stack[depth - 1]).copied().unwrap_or(0.0) <= here {
+                depth -= 1;
+            }
+            *mark_b = if depth > 0 { stack[depth - 1] as isize } else { -(bands as isize) - 1 };
+            stack[depth] = b;
+            depth += 1;
+        }
+        depth = 0;
+        for b in (0..bands).rev() {
+            let here = metric.get(b).copied().unwrap_or(0.0);
+            while depth > 0 && metric.get(stack[depth - 1]).copied().unwrap_or(0.0) <= here {
+                depth -= 1;
+            }
+            let right_larger = if depth > 0 { stack[depth - 1] as isize } else { 2 * bands as isize + 1 };
+            stack[depth] = b;
+            depth += 1;
+            let left_larger = mark[b];
+            let peak = here > 0.0
+                && b as isize - left_larger > half_spacing
+                && right_larger - b as isize > half_spacing
+                && (b == 0 || here > metric.get(b - 1).copied().unwrap_or(0.0));
+            mark[b] = if peak { 1 } else { 0 };
+        }
+        let log_env = &mut self.formant_log_envelope;
+        let mut previous: Option<(usize, f32)> = None;
+        for b in 0..bands {
+            if mark.get(b).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            let here = metric.get(b).copied().unwrap_or(1.0).max(1e-30).ln();
+            if let Some((prev, prev_log)) = previous {
+                let span = (b - prev) as f32;
+                for i in prev..b {
+                    if let Some(slot) = log_env.get_mut(i) {
+                        *slot = prev_log + (here - prev_log) * (i - prev) as f32 / span;
+                    }
                 }
-                if e > metric.get(peaks[0]).copied().unwrap_or(0.0) {
-                    if e > metric.get(peaks[1]).copied().unwrap_or(0.0) {
-                        if e > metric.get(peaks[2]).copied().unwrap_or(0.0) {
-                            peaks = [peaks[1], peaks[2], b];
-                        } else {
-                            peaks = [peaks[1], b, peaks[2]];
-                        }
-                    } else {
-                        peaks[0] = b;
+            } else {
+                for i in 0..b {
+                    if let Some(slot) = log_env.get_mut(i) {
+                        *slot = here;
                     }
                 }
             }
+            previous = Some((b, here));
         }
-        let mut peak_estimate = peaks[2];
-        let highest = metric.get(peaks[2]).copied().unwrap_or(0.0);
-        if metric.get(peaks[1]).copied().unwrap_or(0.0) > highest * 0.1 {
-            let diff = peak_estimate.abs_diff(peaks[1]);
-            if diff > peak_estimate / 8 && diff < peak_estimate * 7 / 8 {
-                peak_estimate %= diff;
-            }
-            if metric.get(peaks[0]).copied().unwrap_or(0.0) > highest * 0.01 {
-                let diff = peak_estimate.abs_diff(peaks[0]);
-                if diff > peak_estimate / 8 && diff < peak_estimate * 7 / 8 {
-                    peak_estimate %= diff;
-                }
+        let Some((prev, prev_log)) = previous else { return };
+        for i in prev..bands {
+            if let Some(slot) = log_env.get_mut(i) {
+                *slot = prev_log;
             }
         }
-        let weight = highest;
-        self.freq_estimate_weighted += (peak_estimate as f32 * weight - self.freq_estimate_weighted) * 0.25;
-        self.freq_estimate_weight += (weight - self.freq_estimate_weight) * 0.25;
-        self.freq_estimate_weighted / (self.freq_estimate_weight + 1e-30)
+        for i in 0..bands {
+            if let Some(value) = log_env.get(i)
+                && let Some(metric) = self.formant_metric.get_mut(i)
+            {
+                *metric = value.exp();
+            }
+        }
     }
 
     /// Finds the spectral envelope (the formant peaks) and scales each bin's input energy so the
@@ -785,45 +890,49 @@ impl Stretch {
         if self.formant_base_freq <= 0.0 {
             self.freq_estimate = self.estimate_frequency();
         }
-        let decay = 1.0 - 1.0 / (self.freq_estimate * 0.5 + 1.0);
-        // No fundamental to smooth around (silence, mostly): leave the energies as they are.
-        if !(decay > 0.0 && decay.is_finite()) {
-            return;
-        }
-        let mut e = 0.0;
-        for _ in 0..2 {
-            for b in (0..bands).rev() {
-                let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
-                e = value.max(e * decay);
-                if let Some(metric) = self.formant_metric.get_mut(b) {
-                    *metric = e;
+        if self.freq_estimate > 1.5 {
+            self.formant_envelope_through_peaks(bands);
+        } else {
+            let decay = 1.0 - 1.0 / (self.freq_estimate * 0.5 + 1.0);
+            // No fundamental to smooth around (silence, mostly): leave the energies as they are.
+            if !(decay > 0.0 && decay.is_finite()) {
+                return;
+            }
+            let mut e = 0.0;
+            for _ in 0..2 {
+                for b in (0..bands).rev() {
+                    let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
+                    e = value.max(e * decay);
+                    if let Some(metric) = self.formant_metric.get_mut(b) {
+                        *metric = e;
+                    }
+                }
+                for b in 0..bands {
+                    let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
+                    e = value.max(e * decay);
+                    if let Some(metric) = self.formant_metric.get_mut(b) {
+                        *metric = e;
+                    }
                 }
             }
-            for b in 0..bands {
-                let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
-                e = value.max(e * decay);
-                if let Some(metric) = self.formant_metric.get_mut(b) {
-                    *metric = e;
-                }
+            let rise = 1.0 / decay;
+            if !rise.is_finite() {
+                return;
             }
-        }
-        let rise = 1.0 / decay;
-        if !rise.is_finite() {
-            return;
-        }
-        for _ in 0..2 {
-            for b in (0..bands).rev() {
-                let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
-                e = value.min(e * rise);
-                if let Some(metric) = self.formant_metric.get_mut(b) {
-                    *metric = e;
+            for _ in 0..2 {
+                for b in (0..bands).rev() {
+                    let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
+                    e = value.min(e * rise);
+                    if let Some(metric) = self.formant_metric.get_mut(b) {
+                        *metric = e;
+                    }
                 }
-            }
-            for b in 0..bands {
-                let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
-                e = value.min(e * rise);
-                if let Some(metric) = self.formant_metric.get_mut(b) {
-                    *metric = e;
+                for b in 0..bands {
+                    let value = self.formant_metric.get(b).copied().unwrap_or(0.0);
+                    e = value.min(e * rise);
+                    if let Some(metric) = self.formant_metric.get_mut(b) {
+                        *metric = e;
+                    }
                 }
             }
         }
