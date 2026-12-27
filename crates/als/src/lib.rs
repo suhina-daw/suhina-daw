@@ -221,6 +221,7 @@ impl Reader {
         }
 
         let mut project = Project {
+            modulations: Vec::new(),
             crossfader: Default::default(),
             transport,
             tracks,

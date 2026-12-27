@@ -28,6 +28,7 @@ mod history;
 mod instrument;
 mod instrument_profile;
 mod launcher;
+mod lfo;
 mod macros;
 mod mapping;
 mod marker;
@@ -744,6 +745,7 @@ static NAMESPACES: &[&[CommandSpec]] = &[
     view::COMMANDS,
     device::COMMANDS,
     instrument::COMMANDS,
+    lfo::COMMANDS,
     preview::COMMANDS,
     branch::COMMANDS,
     macros::COMMANDS,

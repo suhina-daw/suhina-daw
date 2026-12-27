@@ -251,6 +251,7 @@ impl<'c> Reader<'c> {
 
         Ok(Project {
             crossfader: Default::default(),
+            modulations: Vec::new(),
             transport: self.transport.clone(),
             tracks,
             channels,

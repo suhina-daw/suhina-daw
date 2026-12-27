@@ -185,3 +185,47 @@ fn copied_clips_paste_into_another_open_project() {
     // The source tracks are the first project's: a paste without a track asks for one.
     assert!(projects.execute_in(Some(second), "clip.paste", &json!({ "start": 0.0 })).is_err());
 }
+
+/// Duplicating or cutting/pasting a whole track carries its LFO mappings to the copied devices
+/// and leaves the original mapping untouched.
+#[test]
+fn track_copies_keep_lfo_mappings_remapped_to_the_copied_devices() {
+    let mut session = session();
+    run(&mut session, "device.add", json!({ "track": "Bass", "id": "lfo" })).unwrap();
+    run(&mut session, "device.add", json!({ "track": "Bass", "id": "utility" })).unwrap();
+    run(&mut session, "lfo.map", json!({ "track": "Bass", "device": 0, "slot": 1, "target": 1, "param": "gain" }))
+        .unwrap();
+    let original_mapping = session.project().modulations[0].clone();
+    run(&mut session, "track.duplicate", json!({ "tracks": ["Bass"] })).unwrap();
+    let p = session.project().clone();
+    assert_eq!(p.modulations.len(), 2, "the original and its copy each have the mapping");
+    let copy_devices: Vec<DeviceId> = channel(&session, "Bass (2)").devices.iter().map(|d| d.id).collect();
+    let copied = p.modulations.iter().find(|m| copy_devices.contains(&m.source)).expect("copied mapping").clone();
+    assert_eq!((copied.source, copied.target), (copy_devices[0], copy_devices[1]));
+    assert_ne!(copied.source, original_mapping.source);
+    assert_eq!(
+        (copied.slot, copied.param.as_str(), copied.min, copied.max, copied.bipolar),
+        (
+            original_mapping.slot,
+            original_mapping.param.as_str(),
+            original_mapping.min,
+            original_mapping.max,
+            original_mapping.bipolar
+        )
+    );
+    assert!(
+        p.modulations.iter().any(|m| m.source == original_mapping.source && m.target == original_mapping.target),
+        "the original mapping is unchanged"
+    );
+
+    // Cut and paste moves the mapping onto the newly assigned device ids.
+    run(&mut session, "track.cut", json!({ "tracks": ["Bass"] })).unwrap();
+    run(&mut session, "track.paste", json!({ "after": "Lead" })).unwrap();
+    let p = session.project();
+    let pasted = channel(&session, "Bass");
+    let pasted_devices: Vec<DeviceId> = pasted.devices.iter().map(|d| d.id).collect();
+    let mapping = p.modulations.iter().find(|m| m.source == pasted_devices[0]).expect("pasted mapping");
+    assert_eq!(mapping.target, pasted_devices[1]);
+    assert_ne!(mapping.source, copied.source);
+    assert_eq!(p.modulations.len(), 2, "the duplicate and the pasted original each keep one mapping");
+}

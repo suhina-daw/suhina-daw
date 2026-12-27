@@ -123,6 +123,11 @@ impl App {
             || self.ara_prompt.is_some()
             || self.group_removal.is_some()
             || self.unfreeze.is_some()
+            || self.folder_drop.is_some()
+            || self.folder_move.is_some()
+            || self.open_prompt.is_some()
+            || self.zip_prompt.is_some()
+            || self.name_clash.is_some()
             || self.missing.open
             || self.audio_reset_shown
             || self.about_open
@@ -132,9 +137,45 @@ impl App {
             || self.updates.open
     }
 
+    /// Whether a dialog or overlay owns Escape ahead of Map mode: everything that holds the
+    /// keymap's actions, plus the non-blocking loading, audio-preparation and recovery dialogs
+    /// that leave shortcuts working meanwhile.
+    pub(super) fn dialog_owns_escape(&self) -> bool {
+        let preparing = self.session().is_some_and(Session::audio_preparing);
+        let loading = self.session().is_some_and(|session| !session.rack().progress().loading.is_empty());
+        self.dialog_holds_actions()
+            || self.recovery_open.is_some()
+            || !self.recovery.is_empty()
+            || plugin_dialogs_own_escape(preparing, self.audio_preparation_hidden, self.plugin_dialog_hidden, loading)
+    }
+
+    /// Whether Escape belongs to an open dialog or overlay rather than Map mode, a panel or a
+    /// shortcut.
+    pub(super) fn escape_modal_open(&self, ctx: &egui::Context) -> bool {
+        self.dialog_owns_escape()
+            || self.audio_reset_shown
+            || self.open_prompt.is_some()
+            || self.zip_prompt.is_some()
+            || self.settings_open
+            || self.sample_map.view.large
+            || crate::detail::detail_view::configured(ctx).is_some()
+    }
+
+    /// Whether a drag under way owns Escape ahead of Map mode and double-Escape focus mode.
+    pub(super) fn drag_owns_escape(&self) -> bool {
+        self.arrangement.gesture_under_way()
+            || self.browser.drag.is_some()
+            || self.browser.drag_tag.is_some()
+            || self.device_carry.is_some()
+            || self.carry.is_some()
+            || self.map_window.drag.is_some()
+    }
+
     /// Runs the actions whose keys were pressed (the keymap), unless a text field has the
     /// keyboard or Settings is waiting for a key to bind.
     pub(super) fn shortcuts(&mut self, ui: &Ui, actions: &mut Vec<Action>) {
+        crate::detail::lfo_modulation::set_project(ui.ctx(), self.projects.active().map(|project| project.0));
+        crate::detail::lfo_modulation::validate_armed(ui.ctx(), self.session().map(|session| session.project()));
         // A drag in the Arrangement let go of while the Launcher view is shown ends then (#1158).
         // Escape lets go of a drag under way in the Arrangement, doing nothing its release would
         // have done. That press is the drag's alone: it does not count toward Escape twice
@@ -146,6 +187,7 @@ impl App {
         if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
             self.arrangement.lose_focus();
         }
+        let drag_owns_escape = self.drag_owns_escape();
         if self.arrangement.gesture_under_way() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.arrangement.cancel_gesture();
             // The widget's own drag ends too: a value control gives the pointer back, and a clip
@@ -197,9 +239,14 @@ impl App {
             }
             return;
         }
+        // Escape cancels an armed Map mode before the piano roll's Escape or the focus-mode
+        // double-Escape sees it. A drag under way or a dialog owns the key first.
+        if !drag_owns_escape && !self.escape_modal_open(ui.ctx()) {
+            crate::detail::lfo_modulation::handle_escape(ui.ctx());
+        }
         // Escape twice in a row (the focus mode, › Pulled to the top), seen before the piano
         // roll's Escape takes the key.
-        self.escape_twice = self.double_escape(ui);
+        self.escape_twice = !drag_owns_escape && self.double_escape(ui);
         // The piano roll's own keys only while it has the keyboard; the selected slot's keys
         // only while it does not, as the two share keys.
         let notes = self.piano_roll.focused || self.audio_editor_has_keyboard();
@@ -220,6 +267,17 @@ impl App {
             self.do_action(&action, actions);
         }
     }
+}
+
+/// Whether the non-blocking plug-in loading or audio-preparation dialog is showing. While audio
+/// is preparing the loading dialog is not drawn, even if plug-ins are still loading behind it.
+pub(super) fn plugin_dialogs_own_escape(
+    preparing: bool,
+    audio_hidden: bool,
+    plugin_hidden: bool,
+    loading: bool,
+) -> bool {
+    if preparing { !audio_hidden } else { !plugin_hidden && loading }
 }
 
 /// The shortcuts pressed in plug-in editor windows (`shortcut_key`), put in this frame's input

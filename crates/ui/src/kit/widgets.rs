@@ -1166,6 +1166,29 @@ fn wheel_points(ui: &Ui) -> f32 {
     })
 }
 
+/// The pass in which a text edit last held egui's keyboard focus, and whether it held it.
+const TEXT_EDIT_FOCUS: &str = "text-edit-focused";
+
+/// Records whether a text edit holds egui's keyboard focus after the frame's widgets are drawn.
+/// egui drops that focus when Escape is pressed before the next frame's widgets see the key, so
+/// remembering it lets Escape ownership checks still see the text field on that frame.
+pub(crate) fn note_text_edit_focus(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    let focused = ctx.memory(|m| m.focused());
+    let text = focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(TEXT_EDIT_FOCUS), (text, pass)));
+}
+
+/// Whether a text edit holds the keyboard now, or held it when the last frame's widgets were
+/// drawn, so Escape cancels the edit before panel, menu or Map-mode shortcuts see it.
+pub(crate) fn text_edit_owns_keyboard(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let remembered = ctx
+        .data(|d| d.get_temp::<(bool, u64)>(egui::Id::unique(TEXT_EDIT_FOCUS)))
+        .is_some_and(|(text, drawn)| text && pass.saturating_sub(drawn) <= 2);
+    remembered || ctx.text_edit_focused()
+}
+
 /// The value control clicked or dragged last, and the frame it was drawn in: the arrow keys and
 /// typed digits go to it (#707) until a click elsewhere, Enter or Escape.
 const ACTIVE_VALUE: &str = "active-value";

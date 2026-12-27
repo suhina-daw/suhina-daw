@@ -4004,6 +4004,7 @@ impl App {
             session.set_arrangement_zoom(self.arrangement.beat_width, vertical_zoom);
         }
         crate::kit::widgets::hide_pointer_during_value_drag(ui.ctx());
+        crate::kit::widgets::note_text_edit_focus(ui.ctx());
     }
 
     fn ui_content(&mut self, ui: &mut Ui) {
@@ -4553,11 +4554,17 @@ impl App {
             // panel of the next session must not read the previous session's spectrum as its
             // own.
             let monitor = self.session().and_then(|s| s.player()).map(|p| p.meter_monitor_arc());
+            if let Some(monitor) = &monitor {
+                // A row last watched in frame f is released at f + 2, after two frames without it.
+                monitor.scope().expire(ui.ctx().cumulative_frame_nr().saturating_sub(1));
+            }
             ui.ctx().data_mut(|d| match monitor {
                 Some(monitor) => {
+                    d.insert_temp(egui::Id::unique("lfo-scope-monitor"), std::sync::Arc::clone(&monitor));
                     d.insert_temp(egui::Id::unique("eq-spectrum"), monitor);
                 }
                 None => {
+                    d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("lfo-scope-monitor"));
                     d.remove::<std::sync::Arc<suhina_engine::MeterMonitor>>(egui::Id::unique("eq-spectrum"));
                 }
             });
@@ -4567,7 +4574,8 @@ impl App {
             crate::detail::eq_curve::publish_externals(ui.ctx(), self.session().map(|s| s.project()), externals_key);
             let detail_rect = layout.rect(Region::Detail);
             // The audio editor's reset dialog holds the actions only while it is drawn; the
-            // detail area says so again as it draws it.
+            // detail area says so again as it draws it. Escape from the previous frame's dialog
+            // is handled before shortcuts; reset the flag before the detail area draws.
             self.audio_reset_shown = false;
             let inner = match detail_rect.filter(|_| grid.is_some()) {
                 Some(detail) if self.detail_open => {
@@ -4985,6 +4993,7 @@ impl App {
             }
             // A device's expanded panel, over the views (and the large sample map); not while a
             // dialog is open, which it would cover.
+            let escape_blocked = self.escape_modal_open(ui.ctx());
             if let Some((track, device)) = self.expanded_panel.take()
                 && !self.settings_open
                 && !self.dialog_holds_actions()
@@ -4996,7 +5005,7 @@ impl App {
                     .fold(main, |all, r| all.union(r));
                 // A press on it picks its device as a press on its panel in the chain does: the
                 // edit keys and the mute key then act on the device, not on the clip shown.
-                if detail_view::show_expanded(ui, inner, workspace, track, &device, &mut actions) {
+                if detail_view::show_expanded(ui, inner, workspace, track, &device, &mut actions, escape_blocked) {
                     let picks = self.device_picks();
                     let modifiers = ui.input(|i| i.modifiers.command || i.modifiers.shift);
                     self.press_device(track, device.at.clone(), &picks, modifiers);
