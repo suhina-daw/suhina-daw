@@ -423,7 +423,11 @@ impl DeviceGraph {
             let Some((j, peer)) = self.parameters.iter().enumerate().find(|(_, p)| p.id == link.peer) else { continue };
             if source.id == id && current(&link.enabled_by) > 0.5 {
                 changes.push((j, peer.clamp(value)));
-            } else if link.enabled_by == id && value > 0.5 && i < j {
+            } else if link.enabled_by == id
+                && value > 0.5
+                // Two parameters linked to each other are copied once, the earlier to the later.
+                && (i < j || peer.ui.link.as_ref().is_none_or(|back| back.peer != source.id))
+            {
                 changes.push((j, peer.clamp(current(&source.id))));
             }
         }
@@ -644,6 +648,7 @@ impl Connection {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FileV1 {
     format: String,
     version: u32,
@@ -655,6 +660,7 @@ struct FileV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DeviceV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ui: Option<ui::DeviceUi>,
@@ -675,6 +681,7 @@ fn initial_device_version() -> u32 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ParameterV1 {
     id: String,
     name: String,
@@ -692,14 +699,44 @@ struct ParameterV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(try_from = "NodeKeys")]
 struct NodeV1 {
     id: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     bindings: Vec<ParameterBinding>,
-    #[serde(default = "default_visible", skip_serializing_if = "is_visible")]
+    #[serde(skip_serializing_if = "is_visible")]
     visible: bool,
     #[serde(flatten)]
     kind: NodeKind,
+}
+
+/// A node as the file has it: its own keys, and `kind` with the keys of that kind.
+#[derive(Deserialize)]
+struct NodeKeys {
+    id: String,
+    #[serde(default)]
+    bindings: Vec<ParameterBinding>,
+    #[serde(default = "default_visible")]
+    visible: bool,
+    #[serde(flatten)]
+    kind: serde_json::Map<String, serde_json::Value>,
+}
+
+impl TryFrom<NodeKeys> for NodeV1 {
+    type Error = serde_json::Error;
+
+    fn try_from(node: NodeKeys) -> Result<Self, Self::Error> {
+        let mut keys = node.kind.keys().filter(|key| *key != "kind").cloned();
+        let extra = keys.next();
+        let kind = NodeKind::deserialize(serde_json::Value::Object(node.kind))?;
+        // serde refuses an unknown key of a kind that has keys, and drops one of a kind without any.
+        if let Some(extra) = extra
+            && serde_json::to_value(&kind)?.as_object().is_some_and(|known| known.len() == 1)
+        {
+            return Err(serde::de::Error::custom(format!("unknown field `{extra}` in node {:?}", node.id)));
+        }
+        Ok(Self { id: node.id, bindings: node.bindings, visible: node.visible, kind })
+    }
 }
 
 fn default_visible() -> bool {

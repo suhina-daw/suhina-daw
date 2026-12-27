@@ -291,7 +291,8 @@ Example parameter UI declaration:
 ## Visual styling and placement
 
 `ui.size` is an optional [width,height] in logical pixels for the entire parameter cell
-(24..4096 wide, 24..4096 high). `ui.position` is optional [x,y] relative to the start of the
+(24..4096 wide; at most 4096 high and at least `ui.font_size` + 16, with `ui.font_size` + 4 more
+for a label on top: 28 and 44 at the default font size). `ui.position` is optional [x,y] relative to the start of the
 parameter area, after the node list (0..8192). Unpositioned cells stack after earlier cells.
 Both axes scroll when the authored canvas exceeds the viewport. Explicit cells may overlap;
 parameters later in the array draw later. Layout is stored as data in the embedded graph.
@@ -367,7 +368,8 @@ are rejected. Links expand `device.setParam` on the session thread into clamped 
 messages; they do not perform work on the audio thread. Expansion is one hop, not recursive.
 Declare reciprocal links for bidirectional pairs. While the toggle is enabled, either edit
 updates both stored values. When enabling the toggle, the earlier parameter in each reciprocal
-pair is copied to the later one. The complete edit shares one undo snapshot and all messages
+pair is copied to the later one; a link declared on one side only copies its parameter to the
+peer, whichever comes first. The complete edit shares one undo snapshot and all messages
 reach the attached player; undo, redo and project saving preserve the pair.
 
 ## Built-in devices are not `.sd` files

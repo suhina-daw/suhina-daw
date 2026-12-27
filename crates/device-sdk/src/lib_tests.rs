@@ -273,3 +273,49 @@ fn midi_effect_keeps_notes_apart_per_channel_and_resends_the_channel() {
         ]
     );
 }
+
+/// A key no reader knows is refused at every level of the file, never dropped (#1360).
+#[test]
+fn unknown_keys_are_refused_at_every_level() {
+    let encoded = gain_graph().to_sd().unwrap();
+    let json: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+    for at in ["", "/device", "/device/parameters/0", "/nodes/0", "/nodes/1", "/connections/0"] {
+        let mut file = json.clone();
+        file.pointer_mut(at).unwrap()["smoothing"] = 0.into();
+        let refused = DeviceGraph::from_sd(&file.to_string()).unwrap_err();
+        assert!(refused.to_string().contains("smoothing"), "{at}: {refused}");
+    }
+}
+
+/// Turning a link on copies a one-way link's parameter to its peer whichever comes first, and a
+/// pair linked both ways once, the earlier to the later (#1360).
+#[test]
+fn turning_a_link_on_copies_each_pair_once() {
+    let edits = |links: &[(usize, &str)]| {
+        let mut graph = gain_graph();
+        graph.parameters = ["a", "b", "t"].map(|id| Parameter::new(id, id, (0.0, 1.0), 0.0)).to_vec();
+        graph.parameters[2].control = ParameterControl::Toggle;
+        for (index, peer) in links {
+            graph.parameters[*index].ui.link = Some(ParameterLink { enabled_by: "t".into(), peer: (*peer).into() });
+        }
+        graph.parameter_edits("t", 1.0, |id| if id == "a" { 0.25 } else { 0.75 })
+    };
+    assert_eq!(edits(&[(0, "b")]), [(2, 1.0), (1, 0.25)]);
+    assert_eq!(edits(&[(1, "a")]), [(2, 1.0), (0, 0.75)]);
+    assert_eq!(edits(&[(0, "b"), (1, "a")]), [(2, 1.0), (1, 0.25)]);
+}
+
+/// `midi_key` keeps the key after its release, as its reference says (#1360).
+#[test]
+fn the_midi_key_stays_after_its_release() {
+    use suhina_device_api::NoteEvent;
+    let mut graph = DeviceGraph::new("org.test.key", "Key", DeviceRole::Instrument);
+    graph.nodes = vec![Node::new("key", NodeKind::MidiKey), Node::audio_output("out")];
+    graph.connections = vec![Connection::new("key", "out")];
+    let mut instrument = graph.compile_instrument_at(48_000.0).unwrap();
+    let events = [(8, NoteEvent::On { key: 60, velocity: 1.0 }), (16, NoteEvent::Off { key: 60, velocity: 0.5 })];
+    let mut audio = [0.0; 64];
+    instrument.process_instrument_context(&ProcessContext::default(), &events, &mut audio);
+    assert!(audio[..16].iter().all(|sample| *sample == 0.0));
+    assert!(audio[16..].iter().all(|sample| *sample == 60.0));
+}

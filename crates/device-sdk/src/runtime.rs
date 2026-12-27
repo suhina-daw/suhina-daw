@@ -404,14 +404,7 @@ impl PreparedEffect {
     pub fn set_parameter(&mut self, index: usize, value: f64) {
         if let Some(spec) = self.parameters.get(index) {
             let target = spec.clamp(value);
-            let discrete = matches!(
-                spec.control,
-                crate::ParameterControl::Integer
-                    | crate::ParameterControl::Toggle
-                    | crate::ParameterControl::Button
-                    | crate::ParameterControl::Choice
-                    | crate::ParameterControl::Radio
-            );
+            let discrete = spec.control.is_stepped();
             if let Some(slot) = self.targets.get_mut(index) {
                 if *slot == target {
                     return;

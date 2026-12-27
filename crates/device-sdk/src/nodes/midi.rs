@@ -52,7 +52,7 @@ pub const MIDI_KEY: NodeInfo = NodeInfo {
     name: "MIDI Key",
     inputs: &[],
     outputs: &["out", "left", "right"],
-    description: "Instrument signal containing the current MIDI key, or 0 when no key is held.",
+    description: "Instrument signal containing the last MIDI key played, kept after its release so a tail stays at its pitch, or 0 before the first. midi_gate says whether it is held.",
     configuration: "none",
     example: "{\"kind\":\"midi_key\"}",
     rust_variant: "MidiKey",
