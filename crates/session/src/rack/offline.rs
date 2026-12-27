@@ -48,7 +48,7 @@ pub struct OfflineDevice {
     /// Whether imported parameter ids match the installed plug-in.
     pub parameter_identity_matches: bool,
     /// The imported lanes' parameters to look for in a plug-in that stands in.
-    imported: Vec<(u32, String)>,
+    imported: Vec<super::catalog::ImportedParam>,
     /// Why the plug-in did not take the state the project saved, if it did not; it runs with
     /// its own defaults then.
     pub refused: Option<String>,
@@ -91,12 +91,23 @@ pub(crate) fn start_offline_without(
                     offline.notices.push(format!("{}: imported automation is not played because the replacement has a different parameter identity.", device.name));
                 }
                 // Its stepped parameters' lanes hold their values, as they do while playing.
-                let list = started.control.params().ok();
+                let mut list = started.control.params().ok();
+                // A stand-in that gave no list is asked once more, as there is no later listing in
+                // a render: without one its imported lanes would wait and its stepped lanes and
+                // LFO mappings would lack their metadata (#1810).
+                if listing_needed_for_render(project, device, !started.imported.is_empty(), list.as_deref()) {
+                    list = started.control.params_within(super::LIST_TIMEOUT).ok().or(list);
+                }
                 if let Some(list) = &list {
                     offline.plugins.set_steps(found.key, super::steps(list));
+                    offline.plugins.set_param_info(found.key, super::param_info(list));
                 }
-                let unmatched = unmatched_parameters(started.imported, list.as_deref());
-                offline.notices.extend(unmatched_notice(&device.name, &unmatched));
+                // Its imported lanes of parameters that list does not have are left out (#1810).
+                let unmatched = unmatched_parameters(&started.imported, list.as_deref());
+                offline.notices.extend(unmatched_notice(&device.name, &unmatched, &device.automation));
+                if !unmatched.is_empty() {
+                    offline.plugins.set_held(found.key, held_lanes(&unmatched));
+                }
                 // Its latency with its saved settings, which it may report only after taking them:
                 // the render's graph is built once, and does not follow a later change.
                 let latency = started.control.settle_latency().unwrap_or_else(|| {
@@ -113,7 +124,6 @@ pub(crate) fn start_offline_without(
                 };
                 let hosted = Hosted::new(started.audio)
                     .with_parameter_identity(started.parameter_identity_matches)
-                    .without_parameters(&unmatched)
                     .with_instrument_transport(started.instrument, sample_rate);
                 offline.plugins.insert(found.key, info, Box::new(hosted));
                 if !started._ara_sources.is_empty() {
@@ -136,6 +146,22 @@ pub(crate) fn start_offline_without(
         offline.notices.push("ARA analysis was still running when the render started".into());
     }
     offline
+}
+
+/// Whether an offline render must ask a plug-in once more for its parameter listing because
+/// the first one was missing or empty and the project needs that metadata: imported or project
+/// automation lanes (steps and imported matching), or an LFO mapping targeting this device.
+pub(super) fn listing_needed_for_render(
+    project: &Project,
+    device: &Device,
+    imported_lanes: bool,
+    list: Option<&[suhina_plugins::ParamInfo]>,
+) -> bool {
+    let empty = list.is_none_or(|list| list.is_empty());
+    empty
+        && (imported_lanes
+            || !device.automation.is_empty()
+            || project.modulations.iter().any(|mapping| mapping.target == device.id))
 }
 
 /// An offline render can outrun an editor that reads the source in the background.
@@ -211,7 +237,7 @@ pub(crate) fn start_single(
     Ok(device)
 }
 
-fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginDevice) -> Option<&'a Device> {
+pub(super) fn device_of<'a>(project: &'a Project, found: &suhina_engine::PluginDevice) -> Option<&'a Device> {
     project
         .channels
         .iter()

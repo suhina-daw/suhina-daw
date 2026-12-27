@@ -29,7 +29,7 @@
 - **Style:** `cargo fmt`, and `cargo clippy --all-targets -- -D warnings`. Comments explain *why*.
 - **Names and licence header:** packages are `suhina-<name>` (`suhina-device-<name>` for
   devices), and every source file starts with the licence header
-  (`python scripts/license_header.py` adds it); [`docs/architecture.md`](docs/architecture.md) ›
+  (`python scripts/license_header.py --apply` adds it); [`docs/architecture.md`](docs/architecture.md) ›
   Crate names, folders and source files has both. CI checks them.
 - **Commits:** small, focused, with a clear subject line, and signed off (see
   [Developer Certificate of Origin](#developer-certificate-of-origin)).
@@ -178,6 +178,11 @@ not one from another maintainer. Checked on 2026-11-13 (#1087): #1366, which cha
 then had a code owner, got `ready to merge` from a maintainer who is not the owner, the app's
 approval and auto-merge, and stayed blocked until the owner approved, although the app is
 a bypass actor of the main ruleset.
+
+**The device row's height needs the owner's review.** Every device opens the detail area at one
+height, and the same approval applies to the tests that hold it,
+`crates/ui/tests/window/detail_height.rs`: a change that fails them changes the device's panel, not
+the tests.
 
 **The updater needs the owner's review too.** Suhina installs and runs what its updater downloads,
 so the same approval applies to `crates/update/`, and a check fails a pull request that changes

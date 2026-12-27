@@ -1201,19 +1201,22 @@ fn an_added_plugin_waits_for_its_editor_only_with_the_setting_on() {
 
     app.settings.plugin_editor_on_add = true;
     app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &added);
-    let first = app.pending_editors.first().map(|e| (e.project, e.track, e.device));
-    assert_eq!(first, Some((project, TrackId(1), 2)));
+    let first = app.pending_editors.first().map(|e| (e.project, e.track, e.device.clone()));
+    assert_eq!(first, Some((project, TrackId(1), vec![2])));
     let new_track = json!({ "track": 9, "device": { "device": 0 } });
     app.note_added_plugin("track.add", &json!({ "device": "fm-synth" }), &new_track);
     assert_eq!(app.pending_editors.len(), 1, "a built-in device opens no editor");
     app.note_added_plugin("track.add", &json!({ "device": "VST3:Nova" }), &new_track);
-    let last = app.pending_editors.last().map(|e| (e.track, e.device));
-    assert_eq!(last, Some((TrackId(9), 0)), "a plug-in on a new track");
+    let last = app.pending_editors.last().map(|e| (e.track, e.device.clone()));
+    assert_eq!(last, Some((TrackId(9), vec![0])), "a plug-in on a new track");
+    app.note_added_plugin("device.addPlugin", &json!({ "track": 1, "plugin": "Nova" }), &json!({ "device": "2/1/0" }));
+    let last = app.pending_editors.last().map(|e| e.device.clone());
+    assert_eq!(last, Some(vec![2, 1, 0]), "inside a device group");
 
     // Nothing runs in the demo. The deadline is in time: any number of polls before it keeps an
     // entry, a poll at it lets it go.
     let now = std::time::Instant::now();
-    let entry = |until| PendingEditor { project, track: TrackId(1), device: 2, until };
+    let entry = |until| PendingEditor { project, track: TrackId(1), device: vec![2], until };
     app.pending_editors = vec![entry(now + EDITOR_WAIT), entry(now)];
     for _ in 0..1000 {
         app.open_pending_editors_at(now);
@@ -1221,6 +1224,35 @@ fn an_added_plugin_waits_for_its_editor_only_with_the_setting_on() {
     assert_eq!(app.pending_editors, vec![entry(now + EDITOR_WAIT)], "only the one at its deadline went");
     app.open_pending_editors_at(now + EDITOR_WAIT);
     assert!(app.pending_editors.is_empty(), "let go at its deadline");
+}
+
+/// A plug-in added by a preset file opens its editor whatever Settings › Plug-ins › Open editor when
+/// added says; a built-in device's preset does not, and a preset only the plug-in reads opens it as
+/// it is handed over.
+#[test]
+fn a_plugin_added_by_a_preset_file_opens_its_editor_with_the_setting_off() {
+    let mut app = App::new();
+    app.set_session(suhina_session::Session::new(crate::demo::demo_project()), &[]);
+    assert!(!app.settings.plugin_editor_on_add);
+    let (on_track, new_track) = (json!({ "track": 1, "preset": "/p/Lead.fxp" }), json!({ "preset": "/p/Lead.fxp" }));
+    let plugin = json!({ "device": 2, "name": "Nova", "format": "vst3", "preset": "Lead" });
+    let inside = json!({ "device": "2/1/0", "name": "Nova", "format": "vst2", "preset": "Lead" });
+    let builtin = json!({ "device": 0, "id": "fm-synth", "name": "FM Synth", "preset": "Lead" });
+    let handed = json!({ "device": 0, "name": "Nova", "format": "vst3", "preset": "Lead", "preset_loads": "later" });
+    let direct = json!({ "device": 1, "format": "vst3", "preset": "Lead", "read_as": "serumpreset" });
+    app.note_added_plugin("device.add", &on_track, &direct);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": direct }));
+    app.note_added_plugin("device.add", &on_track, &builtin);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": builtin }));
+    app.note_added_plugin("device.add", &on_track, &handed);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": handed }));
+    assert!(app.pending_editors.is_empty());
+
+    app.note_added_plugin("device.add", &on_track, &plugin);
+    app.note_added_plugin("device.add", &on_track, &inside);
+    app.note_added_plugin("track.add", &new_track, &json!({ "track": 9, "device": plugin }));
+    let places: Vec<_> = app.pending_editors.iter().map(|e| (e.track, e.device.clone())).collect();
+    assert_eq!(places, [(TrackId(1), vec![2]), (TrackId(1), vec![2, 1, 0]), (TrackId(9), vec![2])]);
 }
 
 /// A pending editor opens only for a running plug-in in the project shown and before its
@@ -3905,22 +3937,16 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     harness.run();
     assert!(harness.query_by_label("Pad mixer").is_some());
     assert!(harness.query_by_label("Mix pad 1 Pad 1").is_none(), "the mixer is collapsed by default");
-    // Returns list their effect; mute and remove are commands.
-    assert!(harness.query_by_label("Mute return Room").is_some());
-    harness.get_by_label("Mute return Room").scroll_to_me();
+    assert!(harness.query_by_label("Mute return Room").is_none(), "and the returns with it");
+    harness.get_by_label("Pad mixer").click();
     harness.run();
+    // Returns list their effect; mute and remove are commands.
     harness.get_by_label("Mute return Room").click();
     harness.run();
     assert!(harness.state().session().unwrap().project().channels[0].devices[0].as_group().unwrap().returns[0].mute);
-    harness.get_by_label("Unmute return Room").scroll_to_me();
-    harness.run();
     harness.get_by_label("Unmute return Room").click();
     harness.run();
-    // Opening the mixer lists populated pads only (selected pad included), with send rows.
-    harness.get_by_label("Pad mixer").scroll_to_me();
-    harness.run();
-    harness.get_by_label("Pad mixer").click();
-    harness.run();
+    // The mixer lists populated pads only (selected pad included), with send rows.
     assert!(harness.query_by_label("Mix pad 1 Pad 1").is_some());
     assert!(harness.query_by_label("Mix pad 81 Pad 81").is_some());
     assert!(harness.query_by_label("Mix pad 2 Pad 2").is_none(), "empty/untouched pads are hidden by default");
@@ -3991,7 +4017,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     harness.run_steps(2);
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some(), "scrolling reaches pad 128");
     let mixer_before = mixer_start(&harness.ctx);
-    assert_eq!(mixer_before, Some(120), "the wheel scrolled to the last eight strips");
+    assert_eq!(mixer_before, Some(124), "the wheel scrolled to the last four strips");
     // Editing a control on the empty slot selects its pad and reveals its bank.
     let send_rect = harness.get_by_label("S1 25%").rect();
     let start = send_rect.center();
@@ -4036,7 +4062,7 @@ fn a_kit_panel_mixes_pads_with_sends_and_keeps_selection_in_step() {
     assert_eq!(mixer_start(&harness.ctx), Some(0), "an unchanged selection does not pull the mixer back");
     harness.get_by_label("Pad 128 G8 (Drop a sample)").click();
     harness.run();
-    assert_eq!(mixer_start(&harness.ctx), Some(120), "selecting a top pad reveals its mixer strip");
+    assert_eq!(mixer_start(&harness.ctx), Some(124), "selecting a top pad reveals its mixer strip");
     assert!(harness.query_by_label("Mix pad 128 Pad 128").is_some());
     // Selecting a different pad in another bank moves the mixer to that strip instead.
     harness.get_by_label("Show bank 1").click();
@@ -4749,4 +4775,364 @@ fn switching_or_closing_a_project_cancels_its_ara_render() {
     assert!(cancel.load(Ordering::Relaxed));
     assert!(app.rendering_ara.is_none());
     assert!(app.projects.get(first).is_none());
+}
+
+/// A dialog open over the window owns Escape: the press closes the dialog and leaves Map mode
+/// armed for later.
+#[test]
+fn escape_closes_an_open_dialog_before_cancelling_map_mode() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let bass = app.session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    app.run(&Action::new("device.add", json!({ "track": bass.0, "id": "lfo" })));
+    let (index, lfo_id) = {
+        let project = app.session().unwrap().project();
+        let channel = project.channel_of_track(bass).unwrap();
+        let (index, device) = channel
+            .devices
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, d)| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo"))
+            .expect("the added LFO");
+        (index, device.id)
+    };
+    app.select_tracks(vec![bass]);
+    app.detail_open = true;
+    let project_id = app.projects.active().unwrap();
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &detail_view::DeviceAt::at(index), lfo_id, 1);
+    harness.state_mut().unfreeze = Some((
+        project_id,
+        Action::new("device.setParam", json!({ "track": bass.0, "device": 0, "param": "gain", "value": 0.0 })),
+        bass,
+        "Bass".into(),
+    ));
+    harness.run();
+    assert!(harness.state().unfreeze.is_some(), "the dialog is drawn");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().unfreeze.is_none(), "Escape closes the dialog");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some(), "Map mode stays armed");
+}
+
+/// A dialog drawn later in the frame (a folder-drop prompt) owns Escape before Map mode is
+/// disarmed, just like the unfreeze dialog.
+#[test]
+fn escape_closes_folder_drop_dialog_before_cancelling_map_mode() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let bass = app.session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    app.run(&Action::new("device.add", json!({ "track": bass.0, "id": "lfo" })));
+    let (index, lfo_id) = {
+        let project = app.session().unwrap().project();
+        let channel = project.channel_of_track(bass).unwrap();
+        let (index, device) = channel
+            .devices
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, d)| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo"))
+            .expect("the added LFO");
+        (index, device.id)
+    };
+    app.select_tracks(vec![bass]);
+    app.detail_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &detail_view::DeviceAt::at(index), lfo_id, 1);
+    harness.state_mut().folder_drop = Some((vec![PathBuf::from("drop.wav")], PathBuf::from("/tmp/folder")));
+    harness.run();
+    assert!(harness.state().folder_drop.is_some(), "the folder-drop dialog is drawn");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().folder_drop.is_none(), "Escape closes the dialog");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some(), "Map mode stays armed");
+}
+
+/// Folder-move confirmations and the open/zip prompt bars own Escape before Map mode is
+/// disarmed, just like the other modal dialogs.
+#[test]
+fn escape_closes_folder_move_and_prompt_bars_before_cancelling_map_mode() {
+    let setup = || {
+        let mut app = App::new();
+        app.set_session(Session::new(crate::demo::demo_project()), &[]);
+        let bass = app.session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+        app.run(&Action::new("device.add", json!({ "track": bass.0, "id": "lfo" })));
+        let (index, lfo_id) = {
+            let project = app.session().unwrap().project();
+            let channel = project.channel_of_track(bass).unwrap();
+            let (index, device) = channel
+                .devices
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, d)| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo"))
+                .expect("the added LFO");
+            (index, device.id)
+        };
+        app.select_tracks(vec![bass]);
+        app.detail_open = true;
+        let harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(Vec2::new(1280.0, 800.0))
+            .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        (harness, bass, index, lfo_id)
+    };
+    // Folder move confirmation.
+    let (mut harness, bass, index, lfo_id) = setup();
+    harness.run();
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &detail_view::DeviceAt::at(index), lfo_id, 1);
+    harness.state_mut().folder_move = Some((PickField::ThemesFolder, Some(PathBuf::from("/tmp/themes"))));
+    harness.run();
+    assert!(harness.state().folder_move.is_some(), "the folder-move dialog is drawn");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().folder_move.is_none(), "Escape closes folder move");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some(), "Map mode stays armed");
+    // Open-in-place/new-tab prompt bar.
+    let (mut harness, bass, index, lfo_id) = setup();
+    harness.run();
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &detail_view::DeviceAt::at(index), lfo_id, 1);
+    harness.state_mut().open_prompt = Some(PathBuf::from("/tmp/song.suhina"));
+    harness.run();
+    assert!(harness.state().open_prompt.is_some(), "the open prompt bar is drawn");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().open_prompt.is_none(), "Escape closes the open prompt");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some(), "Map mode stays armed");
+    // Zip unpack prompt bar.
+    let (mut harness, bass, index, lfo_id) = setup();
+    harness.run();
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &detail_view::DeviceAt::at(index), lfo_id, 1);
+    harness.state_mut().zip_prompt = Some(tabs::ZipPrompt::new(
+        PathBuf::from("/tmp/Song.zip"),
+        suhina_session::ZippedProject { project: "Song.als".into(), files: 1, bytes: 10 },
+    ));
+    harness.run();
+    assert!(harness.state().zip_prompt.is_some(), "the zip prompt bar is drawn");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().zip_prompt.is_none(), "Escape closes the zip prompt");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some(), "Map mode stays armed");
+}
+
+/// With Map mode armed over an expanded panel, Escape cancels Map mode first and keeps the
+/// panel open; a second Escape then closes it.
+#[test]
+fn escape_cancels_map_mode_before_closing_the_expanded_panel() {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let bass = app.session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    app.run(&Action::new("device.add", json!({ "track": bass.0, "id": "lfo" })));
+    let (index, lfo_id) = {
+        let project = app.session().unwrap().project();
+        let channel = project.channel_of_track(bass).unwrap();
+        let (index, device) = channel
+            .devices
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, d)| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo"))
+            .expect("the added LFO");
+        (index, device.id)
+    };
+    app.select_tracks(vec![bass]);
+    app.detail_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    let at = detail_view::DeviceAt::at(index);
+    detail_view::open_expanded(&harness.ctx, bass, at.clone());
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &at, lfo_id, 1);
+    harness.run();
+    assert!(detail_view::expanded(&harness.ctx).is_some(), "the LFO's expanded panel is open");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_none(), "the first Escape cancels Map mode");
+    assert!(detail_view::expanded(&harness.ctx).is_some(), "the expanded panel stays open");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(detail_view::expanded(&harness.ctx).is_none(), "the next Escape closes the panel");
+}
+
+/// The non-blocking recovery offer owns Escape ahead of Map mode but does not hold the
+/// keymap's shortcuts and window actions; loading and audio-preparation dialogs behave the same.
+#[test]
+fn the_recovery_offer_owns_escape_without_holding_shortcut_actions() {
+    let leftover = suhina_session::backup::Leftover {
+        backup: PathBuf::from("/tmp/Song.suhina~"),
+        file: None,
+        written: std::time::SystemTime::UNIX_EPOCH,
+    };
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    app.recovery_open = Some(leftover.clone());
+    assert!(!app.dialog_holds_actions(), "the recovery offer lets shortcuts and window actions run");
+    assert!(app.dialog_owns_escape(), "Escape closes the recovery offer before Map mode");
+    app.recovery_open = None;
+    app.recovery.push(leftover);
+    assert!(!app.dialog_holds_actions(), "the recovery offer list lets shortcuts run");
+    assert!(app.dialog_owns_escape(), "Escape closes the offered backup before Map mode");
+    app.recovery.clear();
+    assert!(!app.dialog_owns_escape());
+}
+
+/// A demo project with the Bass track showing its devices and an armed LFO slot 1.
+fn armed_lfo_harness() -> (egui_kittest::Harness<'static, App>, TrackId, usize, suhina_engine::model::DeviceId) {
+    let mut app = App::new();
+    app.set_session(Session::new(crate::demo::demo_project()), &[]);
+    let bass = app.session().unwrap().project().tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+    app.run(&Action::new("device.add", json!({ "track": bass.0, "id": "lfo" })));
+    let (index, lfo_id) = {
+        let project = app.session().unwrap().project();
+        let channel = project.channel_of_track(bass).unwrap();
+        let (index, device) = channel
+            .devices
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, d)| matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "lfo"))
+            .expect("the added LFO");
+        (index, device.id)
+    };
+    app.select_tracks(vec![bass]);
+    app.detail_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    crate::detail::lfo_modulation::arm(&harness.ctx, bass, &detail_view::DeviceAt::at(index), lfo_id, 1);
+    harness.run();
+    (harness, bass, index, lfo_id)
+}
+
+/// Map mode's Escape cancels Map mode before the focused piano roll's deselect key, and does
+/// not count toward the double-Escape focus mode.
+#[test]
+fn escape_in_map_mode_with_piano_roll_focus_cancels_map_mode_only() {
+    let (mut harness, _, _, _) = armed_lfo_harness();
+    harness.state_mut().piano_roll.focused = true;
+    harness.run();
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_none(), "Map mode is cancelled");
+    assert!(
+        harness.state().last_escape.is_none() && !harness.state().escape_twice,
+        "the Map-mode Escape is not counted as the first of two for focus mode"
+    );
+}
+
+/// Escape during a browser drag cancels the drag before Map mode sees it, and does not count
+/// toward double-Escape focus mode.
+#[test]
+fn escape_during_a_browser_drag_cancels_the_drag_before_map_mode() {
+    let (mut harness, _, _, _) = armed_lfo_harness();
+    let pos = Pos2::new(400.0, 400.0);
+    harness.hover_at(pos);
+    harness.step();
+    harness.drag_at(pos);
+    harness.state_mut().browser.drag = Some(vec![BrowserItem {
+        key: "device:delay".into(),
+        name: "Delay".into(),
+        kind: crate::interaction::drop::ItemKind::AudioEffect,
+        plugin: false,
+    }]);
+    harness.step();
+    assert!(harness.state().browser.drag.is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.step();
+    assert!(harness.state().browser.drag.is_none(), "the drag's Escape cancels the drag");
+    assert!(crate::detail::lfo_modulation::armed(&harness.ctx).is_some(), "Map mode stays armed for the drag's Escape");
+    assert!(harness.state().last_escape.is_none(), "the drag's Escape does not seed double Escape");
+    harness.drop_at(pos);
+    harness.step();
+}
+
+/// The audio-preparation dialog takes Escape only while it is shown; when it is hidden the
+/// loading list behind it does not make that dialog own Escape.
+#[test]
+fn a_hidden_audio_preparation_dialog_does_not_own_escape_for_the_loading_list() {
+    use super::keys::plugin_dialogs_own_escape;
+    assert!(
+        !plugin_dialogs_own_escape(true, true, false, true),
+        "hidden preparing dialog with a non-empty loading list owns no Escape"
+    );
+    assert!(plugin_dialogs_own_escape(true, false, false, true), "shown preparing dialog owns Escape");
+    assert!(plugin_dialogs_own_escape(false, true, false, true), "shown loading dialog owns Escape");
+    assert!(!plugin_dialogs_own_escape(false, true, true, true), "hidden loading dialog owns none");
+    assert!(!plugin_dialogs_own_escape(false, false, false, false), "nothing loading owns none");
+}
+
+/// A non-blocking dialog owns Escape before the expanded panel closes.
+#[test]
+fn a_non_blocking_dialog_owns_escape_before_the_expanded_panel() {
+    let (mut harness, bass, index, _) = armed_lfo_harness();
+    let at = detail_view::DeviceAt::at(index);
+    detail_view::open_expanded(&harness.ctx, bass, at.clone());
+    harness.state_mut().recovery_open = Some(suhina_session::backup::Leftover {
+        backup: PathBuf::from("/tmp/Song.suhina~"),
+        file: None,
+        written: std::time::SystemTime::UNIX_EPOCH,
+    });
+    harness.run();
+    assert!(detail_view::expanded(&harness.ctx).is_some(), "the expanded panel is open");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(detail_view::expanded(&harness.ctx).is_some(), "the non-blocking dialog owns Escape first");
+}
+
+/// With a mapped parameter but no engine player, the detail area asks for no modulation repaint,
+/// so the window can come to rest.
+#[test]
+fn a_mapped_parameter_without_a_player_lets_the_window_rest() {
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0]
+        .devices
+        .push(suhina_engine::model::Device::new("LFO", suhina_engine::model::DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(suhina_engine::model::Device::new(
+        "Utility",
+        suhina_engine::model::DeviceKind::Builtin("utility".into()),
+    ));
+    let mut project = suhina_test_support::with_ids(project);
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "gain".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let mut app = App::new();
+    app.set_session(Session::new(project), &[]);
+    app.select_tracks(vec![TrackId(1)]);
+    app.detail_open = true;
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .with_max_steps(120)
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    assert!(harness.state().session().unwrap().player().is_none());
+    assert!(
+        harness.try_run().is_ok(),
+        "an idle window with a mapped parameter but no player settles: {:?}",
+        harness.ctx.repaint_causes()
+    );
 }

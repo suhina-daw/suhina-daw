@@ -373,7 +373,7 @@ fn a_failed_listing_is_tried_again_as_seldom_as_a_good_one() {
     instance.listing = true;
     assert!(!instance.list_due(now + LIST_EVERY * 3), "one is under way");
     // The plug-in did not answer: nothing is listed, and it is not asked again at once.
-    instance.list_done(None, now);
+    instance.list_done(None, now, &Default::default());
     assert!(!instance.listing && instance.listed.is_none());
     assert!(!instance.list_due(now), "not on the next frame");
     assert!(!instance.list_due(now + LIST_EVERY - Duration::from_millis(1)));
@@ -395,11 +395,11 @@ fn a_failed_listing_is_tried_again_as_seldom_as_a_good_one() {
         hidden: false,
     };
     let later = now + LIST_EVERY;
-    instance.list_done(Some(vec![param]), later);
+    instance.list_done(Some(vec![param]), later, &Default::default());
     assert_eq!(instance.ranges, Some(vec![(7, 0.0, 1.0)]));
     assert!(!instance.list_due(later) && instance.list_due(later + LIST_EVERY));
     // A failure afterwards keeps the list it had.
-    instance.list_done(None, later + LIST_EVERY);
+    instance.list_done(None, later + LIST_EVERY, &Default::default());
     assert!(instance.listed.is_some());
     // A plug-in that does not run is not asked.
     instance.status = PluginStatus::Loading;
@@ -504,7 +504,7 @@ fn only_switches_and_lists_hold_their_lanes_values() {
     // The knobs listed with steps move in them: their step, for a rounded report to match.
     assert_eq!(step_sizes(&list), [(2, 1.0 / 1024.0), (5, 1.0 / 3.0)]);
     let mut instance = Instance::new(PluginStatus::Running, None, 0);
-    instance.list_done(Some(list.to_vec()), Instant::now());
+    instance.list_done(Some(list.to_vec()), Instant::now(), &Default::default());
     assert_eq!(instance.steps.as_deref(), Some(&[3, 4][..]));
 }
 
@@ -684,6 +684,270 @@ fn a_device_s_plug_in_is_described_for_the_trace() {
     assert_eq!((missing.name.as_str(), missing.found, missing.status), ("", "", "missing"));
 }
 
+/// The imported lanes a plug-in standing in has not listed are held back until a listing has
+/// them, compared again with each listing; a notice follows each change while it runs, and is
+/// not given again for the same (#1810).
+#[test]
+fn imported_lanes_wait_until_a_listing_has_their_parameters() {
+    let param = |id: u32, name: &str| suhina_plugins::ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        value: 0.0,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let lanes = ["0", "1"].map(suhina_model::AutomationLane::new);
+    let mark = Some(lanes[0].fingerprint());
+    let mut rack = Rack::default();
+    let mut instance = Instance::new(PluginStatus::Running, Some(("Effect".into(), String::new(), "vst3")), 0);
+    instance.imported = vec![(0, "Gain".into(), mark), (1, "Mix".into(), None)];
+    rack.instances.insert(1, instance);
+    // Listed nothing yet: every imported lane waits, and the notice names them once.
+    let mut notices = Vec::new();
+    let held = rack.held_map(|_| &lanes, &mut notices);
+    assert_eq!(&held[&1][..], [(0, mark), (1, None)]);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("Gain, Mix"), "{notices:?}");
+    let mut again = Vec::new();
+    assert_eq!(rack.held_map(|_| &lanes, &mut again), held);
+    assert!(again.is_empty(), "the same lanes are not named again: {again:?}");
+    // A later listing has Gain under its id, not Mix: Gain's lane plays.
+    let listed = vec![param(0, "Gain"), param(1, "Width")];
+    rack.instances.get_mut(&1).unwrap().list_done(Some(listed), Instant::now(), &Default::default());
+    let mut notices = Vec::new();
+    let held = rack.held_map(|_| &lanes, &mut notices);
+    assert_eq!(&held[&1][..], [(1, None)]);
+    assert!(notices.len() == 1 && notices[0].contains("Mix") && !notices[0].contains("Gain"), "{notices:?}");
+    // One that has both: nothing waits, and nothing is said.
+    rack.instances.get_mut(&1).unwrap().list_done(
+        Some(vec![param(0, "Gain"), param(1, "Mix")]),
+        Instant::now(),
+        &Default::default(),
+    );
+    let mut notices = Vec::new();
+    assert!(rack.held_map(|_| &lanes, &mut notices).is_empty());
+    assert!(notices.is_empty(), "{notices:?}");
+    // A list a command asked for ([`Rack::params`]) is recorded the same way: its lanes wait until
+    // it has arrived, then play (#1810).
+    rack.instances.get_mut(&1).unwrap().restarted(1);
+    rack.instances.get_mut(&1).unwrap().status = PluginStatus::Running;
+    let mut notices = Vec::new();
+    assert_eq!(&rack.held_map(|_| &lanes, &mut notices)[&1][..], [(0, mark), (1, None)]);
+    rack.instances.get_mut(&1).unwrap().keep_list(
+        vec![param(0, "Gain"), param(1, "Mix")],
+        Instant::now(),
+        &Default::default(),
+    );
+    let mut notices = Vec::new();
+    assert!(rack.held_map(|_| &lanes, &mut notices).is_empty(), "the command's list released them");
+    assert!(notices.is_empty(), "{notices:?}");
+}
+
+/// A new engine gets the held lanes and the stepped parameters the rack already told the one
+/// before, and a graph the engine had no room for is sent again with the next sync (#1810).
+#[test]
+fn a_new_player_is_told_what_the_one_before_it_knew() {
+    let mut project = Project::default();
+    let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    let mut instance = Instance::new(PluginStatus::Failed("test".into()), None, 0);
+    instance.imported = vec![(0, "Gain".into(), None)];
+    instance.steps = Some(Arc::from(vec![2u32]));
+    let info: Arc<[suhina_engine::PluginParamInfo]> =
+        Arc::from([suhina_engine::PluginParamInfo { id: 3, min: 0.0, max: 1.0, default: 0.5, value: 0.5 }]);
+    instance.param_info = Some(Arc::clone(&info));
+    rack.instances.insert(key, instance);
+    for _ in 0..2 {
+        let (mut player, _renderer) = idle_player();
+        rack.sync(&project, &AudioPool::new(), Some(&mut player));
+        assert_eq!(&player.plugin_held()[&key][..], [(0, None)]);
+        assert_eq!(&player.plugin_steps()[&key][..], [2]);
+        assert_eq!(&player.plugin_params()[&key][..], &info[..]);
+    }
+    // Its renderer takes nothing, so its queue of graphs fills up.
+    let (mut player, mut renderer) = idle_player();
+    while player.update(&project).is_ok() {}
+    let notices = rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(rack.graph_due && notices.is_empty(), "{notices:?}");
+    renderer.process(&mut [0.0; 128]);
+    rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(!rack.graph_due, "sent once there is room");
+}
+
+/// A failed graph update (not the engine merely being busy) keeps a waiting audio half here
+/// until a graph for the project is built, not sends it into the stale graph on the next sync.
+#[test]
+fn a_failed_graph_update_keeps_a_waiting_audio_half_until_a_graph_is_built() {
+    let mut project = Project::default();
+    let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    let let_go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.steps = Some(Arc::from(vec![2u32]));
+    instance.unsent = Some(Box::new(Half(Arc::clone(&let_go))));
+    rack.instances.insert(key, instance);
+    let (mut player, _renderer) = idle_player();
+    let mut broken = project.clone();
+    broken.transport.tempo_bpm = 0.0;
+    let notices = rack.sync(&broken, &AudioPool::new(), Some(&mut player));
+    assert!(notices.iter().any(|notice| notice.contains("plug-ins:")), "{notices:?}");
+    assert!(rack.graph_stale);
+    assert!(rack.instances[&key].unsent.is_some(), "it waits for a graph that can be built");
+    let notices = rack.sync(&broken, &AudioPool::new(), Some(&mut player));
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(rack.instances[&key].unsent.is_some(), "another sync alone does not release it");
+    rack.graph_updated();
+    rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(rack.instances[&key].unsent.is_none(), "a current graph lets it through");
+    assert!(!was_let_go(&let_go));
+}
+
+/// Changing the output sample rate while suspended rebuilds the parked graph from the carried
+/// maps; imported marks renewed by a suspended edit are refreshed into the player before it
+/// resumes, so the held lane stays held at the new rate (#1810).
+#[test]
+fn a_suspended_edit_resumed_at_another_rate_carries_its_renewed_held_mark() {
+    use suhina_model::{AutomationLane, AutomationPoint, Channel, ChannelId, DeviceKind, Extension};
+
+    let old_lane = AutomationLane {
+        param: "0".into(),
+        points: vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(4.0, 0.0)].into(),
+        enabled: true,
+    };
+    let old_mark = old_lane.fingerprint();
+    let mut new_lane = old_lane.clone();
+    new_lane.points[1].beat = 8.0;
+    let new_mark = new_lane.fingerprint();
+    let mut device = Device::new("Gain", DeviceKind::Vst2 { id: 1 });
+    device.automation = vec![new_lane];
+    device.extensions.0.push(Extension {
+        format: "als".into(),
+        key: "ParameterIds".into(),
+        data: format!("0\tVolume\t{new_mark:016x}\n").into_bytes(),
+    });
+    let mut project = Project::default();
+    let mut channel = Channel::new(ChannelId(1), "C");
+    channel.devices.push(device);
+    project.channels.push(channel);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let mut instance = Instance::new(PluginStatus::Running, None, 0);
+    instance.imported = vec![(0, "Volume".into(), Some(old_mark))];
+    instance.imported_from = Some(format!("0\tVolume\t{old_mark:016x}\n").into_bytes());
+    session.plugins.instances.insert(key, instance);
+    let mut suspended =
+        Player::prepare(session.project(), &AudioPool::new(), &suhina_engine::DeviceAssets::default(), 44_100).unwrap();
+    let mut old_held = suhina_engine::PluginHeld::new();
+    old_held.insert(key, Arc::from(vec![(0u32, Some(old_mark))]));
+    suspended.set_plugin_held(old_held);
+    session.sync.suspended = Some(suspended);
+
+    struct Keep(Option<Box<suhina_engine::Renderer>>);
+    impl crate::OutputHandle for Keep {
+        fn exchange_renderer(
+            &mut self,
+            _next: Box<suhina_engine::Renderer>,
+        ) -> Result<Box<suhina_engine::Renderer>, String> {
+            self.0.take().ok_or_else(|| "already replaced".into())
+        }
+        fn close(self: Box<Self>) -> Option<(u32, Plugins)> {
+            None
+        }
+    }
+    let mut idle_renderer =
+        suhina_engine::Renderer::stopped(&Project::default(), &AudioPool::new(), 48_000, crate::devices()).unwrap();
+    let controller = idle_renderer.controller();
+    let retired =
+        suhina_engine::Renderer::stopped(&Project::default(), &AudioPool::new(), 44_100, crate::devices()).unwrap();
+    let mut idle = Player::new(controller, Some(Box::new(Keep(Some(Box::new(retired))))));
+    session.resume_output(&mut idle, 0.0).unwrap();
+    let held = session.player().unwrap().plugin_held();
+    assert_eq!(&held[&key][..], [(0, Some(new_mark))]);
+}
+
+/// A project saved by an import without a limit on a plug-in's lanes, whose parameters have no
+/// marks: up to the limit each lane is checked by itself, past it they all wait (#1810).
+#[test]
+fn more_imported_lanes_than_are_checked_all_wait() {
+    let most = suhina_plugins::protocol::MAX_PARAMS as u32;
+    let reopened = |count: u32| {
+        let mut device = Device::new("Effect", suhina_model::DeviceKind::Vst2 { id: 1 });
+        let lane = |id: u32| {
+            let mut lane = suhina_model::AutomationLane::new(id.to_string());
+            lane.points = vec![suhina_model::AutomationPoint::new(0.0, 0.25)].into();
+            lane
+        };
+        device.automation = (0..count).map(lane).collect();
+        let data = (0..count).map(|id| format!("{id}\tP{id}\n")).collect::<String>().into_bytes();
+        device.extensions.0.push(suhina_model::Extension { format: "als".into(), key: "ParameterIds".into(), data });
+        let mut project = Project::default();
+        let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+        channel.devices.push(device);
+        project.channels.push(channel);
+        let saved = suhina_project_file::to_json(&project);
+        suhina_project_file::from_json(&saved).unwrap().channels.remove(0).devices.remove(0)
+    };
+    let stand_in = suhina_plugins::scan::PluginInfo {
+        path: PathBuf::from("/Effect.vst3"),
+        id: "effect".into(),
+        name: "Effect".into(),
+        vendor: String::new(),
+        version: String::new(),
+        features: vec![],
+        replaces: vec![],
+        ara: false,
+    };
+    let param = |id: u32, name: &str| suhina_plugins::ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        value: 0.0,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    // The stand-in lists every parameter that is read, by its name.
+    let listed: Vec<_> = (0..most).map(|id| param(id, &format!("P{id}"))).collect();
+    let waiting = |device: &Device| {
+        let imported = catalog::imported_parameters(device, &stand_in);
+        assert!(imported.len() <= most as usize + 1, "the bound on reading stays");
+        let unmatched = unmatched_parameters(&imported, Some(&listed));
+        let held = suhina_engine::HeldBack::new(&held_lanes(&unmatched));
+        let count = device.automation.iter().filter(|lane| held.contains(lane)).count();
+        (count, unmatched_notice("Effect", &unmatched, &device.automation))
+    };
+    assert_eq!(waiting(&reopened(most)), (0, None));
+    let over = reopened(most + 1);
+    assert_eq!(over.automation.len(), most as usize + 1);
+    let (count, notice) = waiting(&over);
+    assert_eq!(count, over.automation.len(), "the one not read waits, and so do the others");
+    assert!(notice.is_some_and(|n| n.contains("none of its automation is played")));
+}
+
 #[test]
 fn clip_host_only_takes_over_playback_while_running() {
     let mut rack = Rack::default();
@@ -696,4 +960,736 @@ fn clip_host_only_takes_over_playback_while_running() {
     assert!(rack.slot_info().contains_key(&1));
     rack.instances.get_mut(&1).unwrap().status = PluginStatus::Crashed("exited".into());
     assert!(!rack.slot_info().contains_key(&1));
+}
+
+/// A live parameter listing keeps the first listed value as the stable base fallback for a
+/// driven parameter, refreshes it for an undriven one, and drops non-modulatable parameters.
+#[test]
+fn a_live_listing_keeps_a_parameters_stable_base_and_drops_non_modulatable_ones() {
+    let param = |id: u32, value: f64, hidden: bool, steps: u32| suhina_plugins::ParamInfo {
+        id,
+        name: String::new(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value,
+        text: String::new(),
+        steps,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden,
+    };
+    let first = param_info(&[param(7, 0.25, false, 0), param(8, 0.5, true, 0), param(9, 0.5, false, 1)]);
+    assert_eq!(first.len(), 1, "hidden parameters and switches are not modulation targets");
+    assert_eq!(first[0].id, 7);
+    let driven: std::collections::HashSet<u32> = [7].into_iter().collect();
+    let merged = merged_param_info(
+        Some(&first),
+        &[param(7, 0.75, false, 0), param(8, 0.6, true, 0), param(10, 0.6, false, 0)],
+        &driven,
+    );
+    assert_eq!(
+        merged.iter().find(|p| p.id == 7).map(|p| p.value),
+        Some(0.25),
+        "the live effective value of a driven parameter does not replace its base fallback"
+    );
+    assert_eq!(
+        merged.iter().find(|p| p.id == 10).map(|p| p.value),
+        Some(0.6),
+        "an undriven parameter takes the fresh listed value"
+    );
+    let undriven = merged_param_info(Some(&first), &[param(7, 0.75, false, 0)], &Default::default());
+    assert_eq!(undriven[0].value, 0.75, "a preset or editor change refreshes an undriven base");
+}
+
+/// A mapped plug-in parameter without a stored project base reports its stable first listed
+/// base (and no live text), while a stored base keeps the live listed report.
+#[test]
+fn a_mapped_plugin_report_uses_the_stable_base_when_the_project_stores_none() {
+    use suhina_model::{ModulationMapping, TrackId};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let mut project = suhina_test_support::with_ids(project);
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.75,
+        text: "0.75".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listed = Some((Arc::from([listed.clone()]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+
+    let report = session.plugin_report(TrackId(1), 0).expect("plug-in report");
+    let param = &report.params.as_ref().unwrap()[0];
+    assert_eq!(param.value, 0.25, "the stable base stands in for the modulated live value");
+    assert_eq!(param.text, "", "text for the live effective value is cleared");
+
+    session.project.channels[0].devices[0].params.push(suhina_model::DeviceParam::new("7", 0.4));
+    let report = session.plugin_report(TrackId(1), 0).expect("plug-in report");
+    let param = &report.params.as_ref().unwrap()[0];
+    assert_eq!((param.value, param.text.as_str()), (0.75, "0.75"), "a stored base is not rewritten");
+}
+
+/// `lfo.map` records the plug-in's stable listed base, not the live automated value the fresh
+/// parameter listing may carry while a lane is playing.
+#[test]
+fn mapping_a_plugin_parameter_uses_the_stable_base_not_a_live_automated_value() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices[0].automation.push(suhina_model::AutomationLane {
+        param: "7".into(),
+        points: vec![suhina_model::AutomationPoint::new(0.0, 0.5)].into(),
+        enabled: true,
+    });
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listing = true;
+    instance.listed = Some((Arc::from([listed]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+
+    let mapped = session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect("map plug-in parameter");
+    assert_eq!(mapped["param"], "7");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.25), "the stable listed base was recorded, not the live 0.9");
+
+    // An older project can hold the mapping without storing the parameter's base; mapping the
+    // already-mapped parameter again records the base instead of skipping it.
+    session.project.channels[0].devices[0].params.clear();
+    session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 2, "target": 0, "param": "7" }))
+        .expect("remap plug-in parameter");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.25), "remapping records the missing stable base");
+}
+
+/// A plug-in parameter with no lane or mapping takes the fresh listing value as its base, so
+/// mapping after a preset changed in the plug-in does not bring back the pre-preset value.
+#[test]
+fn mapping_a_plugin_parameter_after_a_preset_uses_the_fresh_listed_value() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.75,
+        text: "0.75".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listing = true;
+    instance.listed = Some((Arc::from([listed]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+
+    session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect("map plug-in parameter after a preset change");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.75), "the preset's fresh value becomes the stored base");
+}
+
+/// A mapping edit is allowed on a frozen track even when recording the plug-in's missing base
+/// value adds a parameter to the locked device; the edit makes the freeze stale.
+#[test]
+fn mapping_a_plugin_parameter_on_a_frozen_track_records_its_base() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices[0].automation.push(suhina_model::AutomationLane {
+        param: "7".into(),
+        points: vec![suhina_model::AutomationPoint::new(0.0, 0.5)].into(),
+        enabled: true,
+    });
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listing = true;
+    instance.listed = Some((Arc::from([listed]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+    session.execute("track.freeze", &json!({ "track": 1 })).expect("freeze track");
+    // A track playing from its frozen file has rested its plug-in: its host is stopped and gone
+    // from the rack, and only the kept listing remains for mapping metadata.
+    let rested = session.plugins.instances.remove(&key).expect("running instance");
+    session.plugins.remember_listing(key, &rested);
+    let changes = session.history.changes;
+    session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect("a mapping edit is allowed on a frozen track");
+    assert!(session.project().track(suhina_model::TrackId(1)).is_some_and(|t| t.frozen));
+    assert_eq!(session.project().modulations.len(), 1);
+    assert_eq!(session.history.changes, changes.wrapping_add(1), "the mapping edit makes the freeze stale");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.25), "the stable listed base was recorded");
+    assert!(!session.rack().listing_pending(key), "the resting listing needs no background probe");
+    let listed = session.cached_plugin_params_at(suhina_model::TrackId(1), &[0]).expect("the resting listing answers");
+    assert_eq!(listed[0].value, 0.25, "the serving listing carries the stable base");
+    let list = session
+        .execute("lfo.list", &serde_json::json!({ "track": 1, "device": 1 }))
+        .expect("the frozen mapping lists from its kept listing");
+    assert_eq!(list["mappings"][0]["param_name"], "Gain");
+}
+
+/// A resting frozen-track plug-in's cached listing survives a rack sync (the resting device is
+/// filtered out of the engine device list) and still answers mapping/list requests without a host.
+#[test]
+fn resting_listings_survive_a_rack_sync() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let cached = CachedListing {
+        listed: Arc::from([listed]),
+        param_info: Arc::from([suhina_engine::PluginParamInfo {
+            id: 7,
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            value: 0.25,
+        }]),
+    };
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    rack.resting_listings.insert(key, cached);
+    rack.rest(vec![suhina_model::TrackId(1)], vec![]);
+    let (mut player, _renderer) = idle_player();
+    rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    let params = rack.params(key).expect("the resting listing stays cached across sync");
+    assert_eq!(params[0].id, 7);
+    assert_eq!(rack.param_base(key, 7), Some(0.25));
+}
+
+/// With no cached listing after a project reopen, params_for_project starts a background probe and
+/// returns immediately instead of waiting on the host; an `only` restriction is respected, and a
+/// completed probe's cached answer serves later requests.
+#[test]
+fn a_frozen_track_listing_probe_runs_in_the_background() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let env = || {
+        let plugin = suhina_plugins::scan::PluginInfo {
+            path: PathBuf::from("/Verb.vst3"),
+            id: "ABC".into(),
+            name: "Verb".into(),
+            vendor: String::new(),
+            version: String::new(),
+            features: Vec::new(),
+            replaces: Vec::new(),
+            ara: false,
+        };
+        let mut catalog = Catalog::default();
+        catalog.insert(PathBuf::from("/Verb.vst3"), vec![plugin]);
+        Arc::new(PluginEnv::new(catalog, PathBuf::from("no-such-host")))
+    };
+    let mut rack = Rack::default();
+    rack.set_env(env());
+    rack.sample_rate = 44_100;
+    let error = rack.params_for_project(&project, key).expect_err("the first request asks for a retry");
+    assert!(error.message.contains("listing its parameters in the background"), "{}", error.message);
+    assert!(rack.probing.contains(&key), "a probe is under way");
+    drop(rack);
+    // A rack limited to another device does not probe this one.
+    let mut restricted = Rack::default();
+    restricted.set_env(env());
+    restricted.sample_rate = 44_100;
+    restricted.only(Some(key.wrapping_add(1)));
+    let error = restricted.params_for_project(&project, key).expect_err("not running");
+    assert!(!error.message.contains("background"), "{}", error.message);
+    assert!(restricted.probing.is_empty());
+    // A completed probe caches its listing and serves it on the next request.
+    let mut completed = Rack::default();
+    completed.set_env(env());
+    completed.sample_rate = 44_100;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    completed
+        .probe_sender
+        .send(ProbedListing {
+            key,
+            result: Ok(CachedListing {
+                listed: Arc::from([listed]),
+                param_info: Arc::from([suhina_engine::PluginParamInfo {
+                    id: 7,
+                    min: 0.0,
+                    max: 1.0,
+                    default: 0.5,
+                    value: 0.25,
+                }]),
+            }),
+        })
+        .unwrap();
+    let mut notices = Vec::new();
+    completed.receive_probes(&mut notices);
+    assert!(notices.is_empty());
+    let params = completed.params_for_project(&project, key).expect("the cached listing answers");
+    assert_eq!(params[0].id, 7);
+}
+
+/// A frozen-track probe answer that fails is reported as a notice and remembered, so later
+/// mapping or listing requests return the failure rather than starting the host again.
+#[test]
+fn a_failed_frozen_listing_probe_is_reported_and_not_retried() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let plugin = suhina_plugins::scan::PluginInfo {
+        path: PathBuf::from("/Verb.vst3"),
+        id: "ABC".into(),
+        name: "Verb".into(),
+        vendor: String::new(),
+        version: String::new(),
+        features: Vec::new(),
+        replaces: Vec::new(),
+        ara: false,
+    };
+    let mut catalog = Catalog::default();
+    catalog.insert(PathBuf::from("/Verb.vst3"), vec![plugin]);
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(catalog, PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    rack.probing.insert(key);
+    rack.probe_sender.send(ProbedListing { key, result: Err("the host refused".into()) }).unwrap();
+    let mut notices = Vec::new();
+    rack.receive_probes(&mut notices);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("the host refused"), "{notices:?}");
+    assert!(rack.probing.is_empty());
+    let error = rack.params_for_project(&project, key).expect_err("the failure is kept");
+    assert!(error.message.contains("the host refused"), "{}", error.message);
+    assert!(rack.listing_blocked(key), "the failure blocks another probe");
+    rack.params_for_project(&project, key).expect_err("the next request reports the failure too");
+    assert!(rack.probing.is_empty(), "the host is not started again");
+}
+
+/// A background probe answer is taken in and cached by a rack sync even without a player.
+#[test]
+fn a_probe_answer_is_drained_without_a_player() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.9,
+        text: "0.9".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut rack = Rack { sample_rate: 44_100, ..Rack::default() };
+    rack.probing.insert(key);
+    rack.probe_sender
+        .send(ProbedListing {
+            key,
+            result: Ok(CachedListing {
+                listed: Arc::from([listed]),
+                param_info: Arc::from([suhina_engine::PluginParamInfo {
+                    id: 7,
+                    min: 0.0,
+                    max: 1.0,
+                    default: 0.5,
+                    value: 0.25,
+                }]),
+            }),
+        })
+        .unwrap();
+    let notices = rack.sync(&project, &AudioPool::new(), None);
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(rack.resting_listings.contains_key(&key), "the answer is cached without a player");
+    assert!(!rack.listing_pending(key));
+}
+
+/// A cached listing with reversed bounds answers with ordered bounds instead of panicking when
+/// a later value is clamped to them.
+#[test]
+fn cached_parameter_ranges_keep_ordered_bounds() {
+    use suhina_plugins::ParamInfo;
+
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 5.0,
+        max: -2.0,
+        default: 0.0,
+        value: 0.0,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut rack = Rack::default();
+    rack.resting_listings.insert(1, CachedListing { listed: Arc::from([listed]), param_info: Arc::from([]) });
+    assert_eq!(rack.param_range(1, 7), Some(Some((-2.0, 5.0))));
+    assert_eq!(rack.param_range(1, 8), Some(None));
+}
+
+/// With a mapping to a frozen track's plug-in whose listing is not cached yet, `lfo.list`
+/// reports the background probe retry rather than a numeric parameter name; a failed probe is
+/// reported on the next request without starting another probe.
+#[test]
+fn lfo_list_surfaces_a_frozen_listing_retry_and_failure() {
+    use suhina_model::{Channel, ChannelId, ModulationMapping, Track, TrackId};
+
+    let mut project = Project::default();
+    let mut track = Track::new(TrackId(1), "Keys");
+    track.content.notes = true;
+    track.channel = Some(ChannelId(1));
+    track.frozen = true;
+    let mut channel = Channel::new(ChannelId(1), "Keys");
+    channel.devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    channel.devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.tracks.push(track);
+    project.channels.push(channel);
+    project.assign_ids().unwrap();
+    project.modulations.push(ModulationMapping {
+        source: project.channels[0].devices[1].id,
+        target: project.channels[0].devices[0].id,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let plugin = suhina_plugins::scan::PluginInfo {
+        path: PathBuf::from("/Verb.vst3"),
+        id: "ABC".into(),
+        name: "Verb".into(),
+        vendor: String::new(),
+        version: String::new(),
+        features: Vec::new(),
+        replaces: Vec::new(),
+        ara: false,
+    };
+    let mut catalog = Catalog::default();
+    catalog.insert(PathBuf::from("/Verb.vst3"), vec![plugin]);
+    let mut session = crate::Session::new(project);
+    session.rack_mut().set_env(Arc::new(PluginEnv::new(catalog, PathBuf::from("no-such-host"))));
+    let key = plugin_devices(session.project())[0].key;
+    session.rack_mut().probing.insert(key);
+    let error = session
+        .execute("lfo.list", &serde_json::json!({ "track": 1, "device": 1 }))
+        .expect_err("the listing is still pending");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    assert!(session.rack().listing_pending(key));
+    session.rack_mut().probe_sender.send(ProbedListing { key, result: Err("no host".into()) }).unwrap();
+    let error = session
+        .execute("lfo.list", &serde_json::json!({ "track": 1, "device": 1 }))
+        .expect_err("the failed probe stays reported");
+    assert!(error.message().contains("no host"), "{}", error.message());
+    assert!(!session.rack().listing_pending(key), "the failed probe is not started again");
+    let error = session
+        .execute("lfo.list", &serde_json::json!({ "track": 1, "device": 1 }))
+        .expect_err("the failure is remembered");
+    assert!(error.message().contains("no host"), "{}", error.message());
+    assert!(!session.rack().listing_pending(key), "no new probe");
+}
+
+/// A parameter map sent to the engine stays pending while its graph update fails as busy, and
+/// follows once an update succeeds.
+#[test]
+fn plugin_parameter_maps_stay_pending_until_the_graph_update_succeeds() {
+    let mut project = Project::default();
+    let mut channel = suhina_model::Channel::new(suhina_model::ChannelId(1), "C");
+    channel.devices.push(Device::new("Gain", suhina_model::DeviceKind::Vst2 { id: 1 }));
+    project.channels.push(channel);
+    let key = plugin_devices(&project)[0].key;
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 44_100;
+    let info: Arc<[suhina_engine::PluginParamInfo]> =
+        Arc::from([suhina_engine::PluginParamInfo { id: 3, min: 0.0, max: 1.0, default: 0.5, value: 0.5 }]);
+    let params: suhina_engine::PluginParams = [(key, Arc::clone(&info))].into_iter().collect();
+    let mut instance = Instance::new(PluginStatus::Failed("test".into()), None, 0);
+    instance.param_info = Some(info);
+    rack.instances.insert(key, instance);
+    let (mut player, mut renderer) = idle_player();
+    while player.update(&project).is_ok() {}
+    let notices = rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(rack.graph_due, "a busy engine leaves the graph due: {notices:?}");
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(player.plugin_params(), &params, "the map reached the controller");
+    renderer.process(&mut [0.0; 128]);
+    rack.sync(&project, &AudioPool::new(), Some(&mut player));
+    assert!(!rack.graph_due, "the graph follows once the queue has room");
+}
+
+/// An offline render asks a plug-in again for its parameter list when the first one was
+/// missing or empty and a mapping or automation lane needs the metadata, while leaving
+/// unrelated devices alone.
+#[test]
+fn an_offline_render_retries_a_missing_listing_when_a_mapping_or_lane_needs_it() {
+    use suhina_model::{AutomationLane, DeviceId, DeviceParam, ModulationMapping};
+    use suhina_plugins::ParamInfo;
+
+    let make = |mapped: bool, automated: bool| {
+        let mut device = Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() });
+        device.id = DeviceId(5);
+        if automated {
+            device.automation.push(AutomationLane::new("gain"));
+        }
+        device.params.push(DeviceParam::new("gain", 0.5));
+        let mut project = Project {
+            channels: vec![suhina_model::Channel::new(suhina_model::ChannelId(1), "C")],
+            ..Project::default()
+        };
+        project.channels[0].devices.push(device);
+        if mapped {
+            project.modulations.push(ModulationMapping {
+                source: DeviceId(1),
+                target: DeviceId(5),
+                slot: 1,
+                param: "gain".into(),
+                min: 0.0,
+                max: 1.0,
+                bipolar: true,
+            });
+        }
+        project
+    };
+    let listed = ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value: 0.5,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let no = make(false, false);
+    let device = &no.channels[0].devices[0];
+    assert!(!super::offline::listing_needed_for_render(&no, device, false, None));
+    assert!(super::offline::listing_needed_for_render(&no, device, true, None), "imported lanes need it");
+    assert!(!super::offline::listing_needed_for_render(&no, device, false, Some(&[])), "nothing needs it");
+    let auto = make(false, true);
+    let device = &auto.channels[0].devices[0];
+    assert!(super::offline::listing_needed_for_render(&auto, device, false, None), "a lane needs it");
+    assert!(!super::offline::listing_needed_for_render(&auto, device, false, Some(std::slice::from_ref(&listed))));
+    let mapped = make(true, false);
+    let device = &mapped.channels[0].devices[0];
+    assert!(super::offline::listing_needed_for_render(&mapped, device, false, None), "a mapping needs it");
+    assert!(
+        super::offline::listing_needed_for_render(&mapped, device, false, Some(&[])),
+        "an empty list also retries for a mapping"
+    );
+    assert!(
+        !super::offline::listing_needed_for_render(&mapped, device, false, Some(&[listed])),
+        "a non-empty listing needs no retry"
+    );
+    let mut other = mapped.clone();
+    other.modulations[0].target = DeviceId(99);
+    let device = &other.channels[0].devices[0];
+    assert!(
+        !super::offline::listing_needed_for_render(&other, device, false, None),
+        "a mapping to another device does not trigger this one"
+    );
+}
+
+/// A frozen track's Faust plug-in has no catalog entry: its background listing probe launches
+/// the source spec in its own host group, while a relative path stays refused as it is live.
+#[test]
+fn a_frozen_faust_plug_in_probes_with_its_source_spec() {
+    use suhina_model::{Channel, ChannelId, Track, TrackId};
+
+    let make = |path: &str| {
+        let mut project = Project::default();
+        let mut track = Track::new(TrackId(1), "Keys");
+        track.content.notes = true;
+        track.channel = Some(ChannelId(1));
+        track.frozen = true;
+        let mut channel = Channel::new(ChannelId(1), "Keys");
+        channel.devices.push(Device::new("Faust", DeviceKind::Faust { path: path.into() }));
+        project.tracks.push(track);
+        project.channels.push(channel);
+        project
+    };
+    let mut rack = Rack::default();
+    rack.set_env(Arc::new(PluginEnv::new(Catalog::default(), PathBuf::from("no-such-host"))));
+    rack.sample_rate = 48_000;
+    let source = std::env::temp_dir().join("gain.dsp");
+    let absolute = make(&source.display().to_string());
+    let key = plugin_devices(&absolute)[0].key;
+    let (launch, _) = rack.resting_probe_launch(&absolute, key).expect("an absolute Faust source launches");
+    let spec = format!("faust:{}", source.display());
+    assert_eq!(launch.plugin, spec);
+    assert_eq!(launch.group.as_deref(), Some(spec.as_str()), "the source groups its host process");
+    let relative = make("gain.dsp");
+    let key = plugin_devices(&relative)[0].key;
+    assert!(rack.resting_probe_launch(&relative, key).is_none(), "a relative Faust source is not launched");
 }

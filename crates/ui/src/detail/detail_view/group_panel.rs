@@ -20,23 +20,30 @@ pub(super) const BRANCH_BUTTON: f32 = 16.0;
 
 pub(super) const BRANCH_VALUE: f32 = 44.0;
 
-/// Height of one pad in a drum kit's grid, the gap between pads, the columns it lays out, and
-/// the rows it shows before the grid scrolls to the next bank.
-pub(super) const DRUM_PAD_ROW: f32 = 34.0;
-pub(super) const DRUM_PAD_GAP: f32 = 2.0;
-pub(super) const DRUM_COLUMNS: usize = 4;
-pub(super) const DRUM_VISIBLE_ROWS: usize = 4;
+/// Width of a drum kit's panel in a row: its pads, and right of them, while the pad mixer is
+/// open, the mixer's strips and the kit's returns, each a column. The columns share a compact
+/// panel's body, so no part of a kit makes the detail area taller than another device does.
+pub(super) const DRUM_WIDTH: f32 = 300.0;
+const DRUM_MIXER_WIDTH: f32 = 250.0;
+const DRUM_RETURNS_WIDTH: f32 = 180.0;
+const DRUM_COLUMN_GAP: f32 = 12.0;
+/// The gap between pads, the columns the grid lays out, and the rows it shows before it scrolls
+/// to the next bank. The rows share the height the bank buttons leave them.
+const DRUM_PAD_GAP: f32 = 4.0;
+const DRUM_COLUMNS: usize = 4;
+const DRUM_VISIBLE_ROWS: usize = 4;
 /// The row of bank buttons above the pads.
-pub(super) const DRUM_BANK_ROW: f32 = 14.0;
-pub(super) const DRUM_VIEWPORT: f32 =
-    DRUM_VISIBLE_ROWS as f32 * DRUM_PAD_ROW + (DRUM_VISIBLE_ROWS - 1) as f32 * DRUM_PAD_GAP;
-pub(super) const DRUM_HEIGHT: f32 = DRUM_BANK_ROW + DRUM_PAD_GAP + DRUM_VIEWPORT;
-/// Rows of the kit's collapsible pad mixer and its return controls below the pad grid.
-pub(super) const DRUM_MIXER_ROW: f32 = 18.0;
-/// The most pad strips the mixer's bounded viewport shows at once; the rest scroll.
+const DRUM_BANK_ROW: f32 = 14.0;
+/// Width of a pad's play button, at the right end of its lower line.
+const DRUM_PLAY: f32 = 14.0;
+/// Rows of the kit's pad mixer and of its returns.
+const DRUM_MIXER_ROW: f32 = 18.0;
+/// The most pad strips the mixer shows at once under the pads of a stacked panel; the rest scroll.
 const DRUM_MIXER_VISIBLE_PADS: usize = 8;
-pub(super) const DRUM_RETURN_ROW: f32 = 18.0;
-pub(super) const DRUM_SECTION_GAP: f32 = 4.0;
+const DRUM_RETURN_ROW: f32 = 18.0;
+const DRUM_SECTION_GAP: f32 = 4.0;
+/// Width of the switch in a kit's header that opens its pad mixer.
+const MIXER_SWITCH: f32 = 44.0;
 
 /// The active temporary sample replacement, published by the app for the kit panel's bar.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,37 +116,42 @@ fn mixer_show_empty(ui: &Ui, track: TrackId, at: &DeviceAt) -> bool {
     ui.data(|d| d.get_temp::<bool>(Id::unique(("drum-mixer-empty", track.0, at))).unwrap_or(false))
 }
 
-/// The rows a kit's panel draws under its pads: returns and, when open, the pad mixer.
-fn kit_extra_height(ui: &Ui, track: TrackId, device: &DeviceBox, group: &GroupBox) -> f32 {
+/// The pads the mixer lists: those with a sound or an edited setting and the selected one, or
+/// all of them while it shows empty pads.
+fn mixer_pads(ui: &Ui, track: TrackId, device: &DeviceBox, group: &GroupBox) -> Vec<usize> {
+    let shown = shown_branch(ui, track, &device.at, group.branches.len());
+    let show_empty = mixer_show_empty(ui, track, &device.at);
+    let listed =
+        |index: usize, pad: &BranchBox| show_empty || (!pad.unused_pad && !pad.devices.is_empty()) || index == shown;
+    group.branches.iter().enumerate().filter(|(index, pad)| listed(*index, pad)).map(|(index, _)| index).collect()
+}
+
+/// Height of one pad's strip in the mixer: its row, and its sends while the kit has returns.
+fn strip_height(group: &GroupBox) -> f32 {
+    if group.returns.is_empty() { DRUM_MIXER_ROW } else { DRUM_MIXER_ROW * 2.0 }
+}
+
+/// Height of the kit's returns and the row that adds one.
+fn returns_height(group: &GroupBox) -> f32 {
+    let add = usize::from(group.returns.len() < suhina_engine::model::MAX_RETURNS);
+    (group.returns.len() + add) as f32 * DRUM_RETURN_ROW
+}
+
+/// Whether a kit's open mixer goes under its pads, as in the stacked chain, whose panels are as
+/// tall as what they hold, rather than beside them.
+fn mixer_under_pads() -> bool {
+    ONE_COLUMN.with(std::cell::Cell::get)
+}
+
+/// How wide a group's panel is in a row, inside its border and padding.
+pub(super) fn group_width(ui: &Ui, track: TrackId, device: &DeviceBox, group: &GroupBox) -> f32 {
     if !group.drum_kit {
-        return 0.0;
+        GROUP_WIDTH
+    } else if mixer_open(ui, track, &device.at) {
+        DRUM_WIDTH + DRUM_COLUMN_GAP + DRUM_MIXER_WIDTH + DRUM_COLUMN_GAP + DRUM_RETURNS_WIDTH
+    } else {
+        DRUM_WIDTH
     }
-    let at = &device.at;
-    let mut height = DRUM_SECTION_GAP + DRUM_MIXER_ROW;
-    if sample_replacement_view(ui.ctx()).is_some_and(|r| r.track == track && r.kit == device.id) {
-        height += DRUM_MIXER_ROW;
-    }
-    height += group.returns.len() as f32 * DRUM_RETURN_ROW;
-    if group.returns.len() < suhina_engine::model::MAX_RETURNS {
-        height += DRUM_RETURN_ROW;
-    }
-    if mixer_open(ui, track, at) {
-        height += DRUM_SECTION_GAP + DRUM_MIXER_ROW;
-        let shown = shown_branch(ui, track, at, group.branches.len());
-        let pads = if mixer_show_empty(ui, track, at) {
-            group.branches.len()
-        } else {
-            group
-                .branches
-                .iter()
-                .enumerate()
-                .filter(|(index, b)| (!b.unused_pad && !b.devices.is_empty()) || *index == shown)
-                .count()
-        };
-        let sends = if group.returns.is_empty() { 0.0 } else { DRUM_MIXER_ROW };
-        height += pads.min(DRUM_MIXER_VISIBLE_PADS) as f32 * (DRUM_MIXER_ROW + sends);
-    }
-    height
 }
 
 /// The branch of the group at `at` whose devices the chain shows, kept per group while the app
@@ -174,11 +186,23 @@ pub(super) fn find_device<'a>(devices: &'a [DeviceBox], at: &DeviceAt) -> Option
 
 /// How tall a group's panel is: its header (with Mix and Gain), a row per branch and the row
 /// that adds one, inside the border and padding (`insets`, from [`group_element`]) around them.
+/// A drum kit is as tall as a compact panel whatever it shows, but for a mixer under its pads in
+/// the stacked chain.
 pub(super) fn group_height(ui: &Ui, track: TrackId, device: &DeviceBox, group: &GroupBox, insets: [f32; 4]) -> f32 {
-    let macros = if group.shows_macros() { MACRO_ROW } else { 0.0 };
     if group.drum_kit {
-        insets[0] + ROW + PAD + macros + DRUM_HEIGHT + kit_extra_height(ui, track, device, group) + insets[2]
+        let mixer = if mixer_under_pads() && mixer_open(ui, track, &device.at) {
+            let strips = mixer_pads(ui, track, device, group).len().min(DRUM_MIXER_VISIBLE_PADS);
+            DRUM_SECTION_GAP
+                + returns_height(group)
+                + DRUM_SECTION_GAP
+                + DRUM_MIXER_ROW
+                + strips as f32 * strip_height(group)
+        } else {
+            0.0
+        };
+        insets[0] + device_row_height() + mixer + insets[2]
     } else {
+        let macros = if group.shows_macros() { MACRO_ROW } else { 0.0 };
         insets[0] + ROW + PAD + macros + (group.branches.len() + 1) as f32 * BRANCH_ROW + PAD + insets[2]
     }
 }
@@ -508,9 +532,13 @@ pub(super) fn group_panel(
         Pos2::new(close.left() - 4.0 - GAIN_BOX, header.top() + 2.0),
         Pos2::new(close.left() - 4.0, header.bottom() - 2.0),
     );
-    // An instrument group has no dry signal, so a drum kit has no Mix to show.
+    // An instrument group has no dry signal, so a drum kit has no Mix to show: the switch that
+    // opens its pad mixer is there.
     let mix_row = if group.drum_kit {
-        Rect::from_min_size(Pos2::new(gain_row.left() - 2.0, gain_row.top()), Vec2::ZERO)
+        Rect::from_min_max(
+            Pos2::new(gain_row.left() - 2.0 - MIXER_SWITCH, gain_row.top()),
+            Pos2::new(gain_row.left() - 2.0, gain_row.bottom()),
+        )
     } else {
         Rect::from_min_max(
             Pos2::new(gain_row.left() - 2.0 - MIX_BOX, gain_row.top()),
@@ -536,7 +564,9 @@ pub(super) fn group_panel(
     // A nested group's Mix, Gain and macros a macro around it maps follow that macro: marked,
     // their own drags send nothing, and their right-click unmaps them (`macro_map`).
     let follows = |param: &str| device.macros.mapping(param).is_some();
-    if !group.drum_kit {
+    if group.drum_kit {
+        mixer_switch(ui, painter, mix_row, track, device);
+    } else {
         let mix = value_row(
             ui,
             painter,
@@ -586,9 +616,16 @@ pub(super) fn group_panel(
         ));
     }
     let left = rect.left() + PAD;
-    let width = rect.width() - PAD * 2.0;
+    // A kit's pads are its panel's first column; in the stacked chain, its only one.
+    let width =
+        if group.drum_kit && !mixer_under_pads() { DRUM_WIDTH.min(rect.width()) } else { rect.width() } - PAD * 2.0;
     let mut y = header.bottom() + PAD;
-    if group.shows_macros() {
+    let body_bottom = y + COMPACT_HEIGHT;
+    // A sample replacement's bar takes the macros' place while it is open, so the pads under it
+    // keep the height their two lines need.
+    let replacing =
+        sample_replacement_view(ui.ctx()).is_some_and(|r| group.drum_kit && r.track == track && r.kit == device.id);
+    if group.shows_macros() && !replacing {
         let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, MACRO_ROW - 2.0));
         macro_row(ui, painter, row, track, device, group, actions);
         y += MACRO_ROW;
@@ -596,18 +633,37 @@ pub(super) fn group_panel(
 
     let shown = shown_branch(ui, track, &device.at, group.branches.len());
     if group.drum_kit {
+        replacement_bar(ui, painter, track, device, left, width, &mut y, actions);
         drum_pads(
             ui,
             painter,
-            Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, DRUM_HEIGHT)),
+            Rect::from_min_max(Pos2::new(left, y), Pos2::new(left + width, body_bottom)),
             track,
             device,
             group,
             shown,
             actions,
         );
-        y += DRUM_HEIGHT + DRUM_SECTION_GAP;
-        kit_returns_and_mixer(ui, painter, track, device, group, left, width, &mut y, actions);
+        if mixer_open(ui, track, &device.at) && mixer_under_pads() {
+            let mut y = body_bottom + DRUM_SECTION_GAP;
+            kit_returns(ui, painter, track, device, group, left, width, &mut y, actions);
+            y += DRUM_SECTION_GAP;
+            pad_mixer(ui, painter, track, device, group, left, width, y, DRUM_MIXER_VISIBLE_PADS, actions);
+        } else if mixer_open(ui, track, &device.at) {
+            let mut top = header.bottom() + PAD;
+            let mixer = left + width + PAD + DRUM_COLUMN_GAP;
+            let returns = mixer + DRUM_MIXER_WIDTH + DRUM_COLUMN_GAP;
+            // A line between the columns: `separator[kind="column"]`.
+            let line = crate::kit::element::SEPARATOR.attribute("kind", "column").look().color();
+            for x in [mixer, returns] {
+                let x = x - DRUM_COLUMN_GAP / 2.0;
+                painter.line_segment([Pos2::new(x, top), Pos2::new(x, body_bottom)], theme::hairline(line));
+            }
+            let strips = ((COMPACT_HEIGHT - DRUM_MIXER_ROW) / strip_height(group)) as usize;
+            pad_mixer(ui, painter, track, device, group, mixer, DRUM_MIXER_WIDTH, top, strips, actions);
+            let returns_width = (rect.right() - PAD - returns).max(1.0);
+            kit_returns(ui, painter, track, device, group, returns, returns_width, &mut top, actions);
+        }
     } else {
         for (index, branch) in group.branches.iter().enumerate() {
             let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, BRANCH_ROW - 2.0));
@@ -778,24 +834,45 @@ pub(super) fn group_panel(
     clicked
 }
 
-/// The kit's returns and its collapsible pad mixer, drawn under the pads. Each control runs
-/// the same branch, pad send and return commands as the rest of the app, so the grid, mixer
-/// and automation read one project state.
+/// The switch in a kit's header that opens and closes its pad mixer and returns.
+fn mixer_switch(ui: &Ui, painter: &egui::Painter, rect: Rect, track: TrackId, device: &DeviceBox) {
+    let open = mixer_open(ui, track, &device.at);
+    let response = widgets::button_area(
+        ui,
+        rect,
+        Id::unique(("drum-mixer-toggle", track.0, &device.at)),
+        if open { "Hide pad mixer" } else { "Pad mixer" },
+    );
+    let lit = widgets::lit_toggle(
+        ui,
+        &response,
+        crate::kit::element::BUTTON.builder(),
+        &[crate::kit::element::Checked],
+        open,
+    );
+    let (fill, color) = lit.colors();
+    widgets::toggle_surface(painter, rect, &lit.el, &response, fill, lit.toggle.image(lit.lit), 0.0);
+    drop(lit);
+    widgets::text_in(painter, rect, Align2::CENTER_CENTER, "Mixer", theme::ui_font(theme::TEXT_SMALL), color);
+    if response.on_hover_text("The pads' levels, pans and sends, and the kit's returns").clicked() {
+        ui.data_mut(|d| d.insert_temp(Id::unique(("drum-mixer-open", track.0, &device.at)), !open));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Temporary sample replacement controls over the pads, while this kit has one (#1900).
 #[allow(clippy::too_many_arguments)]
-fn kit_returns_and_mixer(
-    ui: &mut Ui,
+fn replacement_bar(
+    ui: &Ui,
     painter: &egui::Painter,
     track: TrackId,
     device: &DeviceBox,
-    group: &GroupBox,
     left: f32,
     width: f32,
     y: &mut f32,
     actions: &mut Vec<Action>,
 ) {
     let at = device.at.value();
-    let shown = shown_branch(ui, track, &device.at, group.branches.len());
-    // Temporary sample replacement controls, while this kit has one (#1900).
     if let Some(replacing) = sample_replacement_view(ui.ctx()).filter(|r| r.track == track && r.kit == device.id) {
         let row = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, DRUM_MIXER_ROW - 2.0));
         *y += DRUM_MIXER_ROW;
@@ -847,27 +924,24 @@ fn kit_returns_and_mixer(
             ));
         }
     }
-    // The mixer's fold toggle.
-    let toggle = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, DRUM_MIXER_ROW - 2.0));
-    let open = mixer_open(ui, track, &device.at);
-    let response = widgets::button_area(
-        ui,
-        toggle,
-        Id::unique(("drum-mixer-toggle", track.0, &device.at)),
-        if open { "Hide pad mixer" } else { "Pad mixer" },
-    );
-    widgets::push_face(
-        ui,
-        painter,
-        toggle,
-        &response,
-        (if open { "Hide pad mixer" } else { "Pad mixer" }, widgets::Push::Plain),
-        None,
-    );
-    if response.clicked() {
-        ui.data_mut(|d| d.insert_temp(Id::unique(("drum-mixer-open", track.0, &device.at)), !open));
-    }
-    *y += DRUM_MIXER_ROW;
+}
+
+/// The kit's shared returns and the button that adds one, a row each from `y` down. Each control
+/// here and in the pad mixer runs the same branch, pad send and return commands as the rest of
+/// the app, so the grid, mixer and automation read one project state.
+#[allow(clippy::too_many_arguments)]
+fn kit_returns(
+    ui: &Ui,
+    painter: &egui::Painter,
+    track: TrackId,
+    device: &DeviceBox,
+    group: &GroupBox,
+    left: f32,
+    width: f32,
+    y: &mut f32,
+    actions: &mut Vec<Action>,
+) {
+    let at = device.at.value();
     // Shared returns: each row names the return and its effects, with its level, mute and remove.
     for (index, ret) in group.returns.iter().enumerate() {
         let row = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, DRUM_RETURN_ROW - 2.0));
@@ -955,13 +1029,28 @@ fn kit_returns_and_mixer(
             actions.push(Action::new("pad.addReturn", json!({ "track": track.0, "device": at })));
         }
     }
-    if !open {
-        return;
-    }
-    *y += DRUM_SECTION_GAP;
+}
+
+/// The kit's pad mixer from `y` down: the switch that lists empty pads too, then at most `strips`
+/// pads' strips at once, the rest scrolled to.
+#[allow(clippy::too_many_arguments)]
+fn pad_mixer(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    track: TrackId,
+    device: &DeviceBox,
+    group: &GroupBox,
+    left: f32,
+    width: f32,
+    mut y: f32,
+    strips: usize,
+    actions: &mut Vec<Action>,
+) {
+    let at = device.at.value();
+    let shown = shown_branch(ui, track, &device.at, group.branches.len());
     // The mixer's own filters: hide empty slots (default) and show all 128 addresses.
     let show_empty = mixer_show_empty(ui, track, &device.at);
-    let filter = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, DRUM_MIXER_ROW - 2.0));
+    let filter = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, DRUM_MIXER_ROW - 2.0));
     let response = widgets::button_area(
         ui,
         filter,
@@ -979,18 +1068,13 @@ fn kit_returns_and_mixer(
     if response.clicked() {
         ui.data_mut(|d| d.insert_temp(Id::unique(("drum-mixer-empty", track.0, &device.at)), !show_empty));
     }
-    *y += DRUM_MIXER_ROW;
-    let listed: Vec<usize> = group
-        .branches
-        .iter()
-        .enumerate()
-        .filter(|(index, branch)| show_empty || ((!branch.unused_pad && !branch.devices.is_empty()) || *index == shown))
-        .map(|(index, _)| index)
-        .collect();
-    let sends_height = if group.returns.is_empty() { 0.0 } else { DRUM_MIXER_ROW };
-    let strip_height = DRUM_MIXER_ROW + sends_height;
-    let visible = listed.len().min(DRUM_MIXER_VISIBLE_PADS);
-    let viewport = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, visible as f32 * strip_height));
+    y += DRUM_MIXER_ROW;
+    let listed = mixer_pads(ui, track, device, group);
+    let strip_height = strip_height(group);
+    let visible = listed.len().min(strips.max(1));
+    let viewport = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, visible as f32 * strip_height));
+    // The strips leave the right edge to the scroll bar, as the pads do.
+    let width = (width - 6.0).max(1.0);
     let scroll_id = Id::unique(("drum-mixer-scroll", track.0, &device.at));
     let max_start = listed.len().saturating_sub(visible);
     let mut start = ui.data(|d| d.get_temp::<usize>(scroll_id)).unwrap_or(0).min(max_start);
@@ -1035,8 +1119,8 @@ fn kit_returns_and_mixer(
     ui.data_mut(|d| d.insert_temp(scroll_id, start));
     for &index in listed.iter().skip(start).take(visible) {
         let Some(branch) = group.branches.get(index) else { continue };
-        let row = Rect::from_min_size(Pos2::new(left, *y), Vec2::new(width, DRUM_MIXER_ROW - 2.0));
-        *y += DRUM_MIXER_ROW;
+        let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, DRUM_MIXER_ROW - 2.0));
+        y += DRUM_MIXER_ROW;
         let solo = Rect::from_min_size(Pos2::new(row.right() - 16.0, row.top()), Vec2::new(16.0, row.height()));
         let mute = Rect::from_min_size(Pos2::new(solo.left() - 2.0 - 16.0, row.top()), Vec2::new(16.0, row.height()));
         let pan = Rect::from_min_size(Pos2::new(mute.left() - 2.0 - 30.0, row.top()), Vec2::new(30.0, row.height()));
@@ -1153,8 +1237,8 @@ fn kit_returns_and_mixer(
             ));
         }
         if !group.returns.is_empty() {
-            let sends = Rect::from_min_size(Pos2::new(left + 4.0, *y), Vec2::new(width - 8.0, DRUM_MIXER_ROW - 2.0));
-            *y += DRUM_MIXER_ROW;
+            let sends = Rect::from_min_size(Pos2::new(left + 4.0, y), Vec2::new(width - 8.0, DRUM_MIXER_ROW - 2.0));
+            y += DRUM_MIXER_ROW;
             let count = group.returns.len().max(1) as f32;
             let cell = (sends.width() - (count - 1.0) * 2.0) / count;
             for r in 0..group.returns.len() {
@@ -1235,13 +1319,16 @@ fn drum_pads(
     let at = device.at.value();
     let rows = group.branches.len().div_ceil(DRUM_COLUMNS).max(1);
     let columns = group.branches.len().clamp(1, DRUM_COLUMNS);
-    let step = DRUM_PAD_ROW + DRUM_PAD_GAP;
     let bank_area = Rect::from_min_size(area.min, Vec2::new(area.width(), DRUM_BANK_ROW));
     let grid_area = Rect::from_min_max(Pos2::new(area.left(), area.top() + DRUM_BANK_ROW + DRUM_PAD_GAP), area.max);
     // Leave the right edge for the scroll bar, which is drawn over the list as the browser's is.
     let grid = Rect::from_min_size(grid_area.min, Vec2::new((grid_area.width() - 6.0).max(1.0), grid_area.height()));
     let cell_width = ((grid.width() - DRUM_PAD_GAP * (columns.saturating_sub(1)) as f32) / columns as f32).max(1.0);
     let visible_rows = rows.min(DRUM_VISIBLE_ROWS);
+    // The visible rows share the grid's height, so a row of macros or an audition over the pads
+    // makes them shorter and never the panel taller.
+    let step = (grid.height() + DRUM_PAD_GAP) / DRUM_VISIBLE_ROWS as f32;
+    let pad_height = (step - DRUM_PAD_GAP).max(1.0);
     let most = rows.saturating_sub(visible_rows);
     let scroll_id = Id::unique(("drum-scroll", track.0, &device.at));
     let mut first = ui.data(|d| d.get_temp::<usize>(scroll_id)).unwrap_or(0).min(most);
@@ -1326,7 +1413,7 @@ fn drum_pads(
                         grid.left() + column as f32 * (cell_width + DRUM_PAD_GAP),
                         grid.top() + (row - first) as f32 * step,
                     ),
-                    Vec2::new(cell_width, DRUM_PAD_ROW),
+                    Vec2::new(cell_width, pad_height),
                 );
                 if cell.contains(point) && cell.intersect(ui.clip_rect()).contains(point) {
                     return Some(row * DRUM_COLUMNS + column);
@@ -1347,7 +1434,7 @@ fn drum_pads(
                     grid.left() + column as f32 * (cell_width + DRUM_PAD_GAP),
                     grid.top() + (row - first) as f32 * step,
                 ),
-                Vec2::new(cell_width, DRUM_PAD_ROW),
+                Vec2::new(cell_width, pad_height),
             );
             let sound = match branch.devices.iter().find(|device| !device.midi_effect) {
                 None if branch.devices.is_empty() => "Empty".to_string(),
@@ -1379,6 +1466,37 @@ fn drum_pads(
                 ui.interact(cell, Id::unique(("drum-pad", track.0, &device.at, index)), egui::Sense::click_and_drag());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
             let response = response.on_hover_text(format!("{} · {} · {}", branch.name, shown_note, sound));
+            // The pad's play button sounds it and leaves the selection alone; a pad with nothing
+            // to sound shows it dim, and a click there picks the pad as anywhere else on it.
+            let sounds = branch
+                .devices
+                .iter()
+                .find(|device| !device.midi_effect)
+                .is_some_and(|device| device.theme_id != "sampler" || device.has_sample);
+            let play_rect = Rect::from_min_max(
+                Pos2::new(cell.right() - DRUM_PLAY - 2.0, cell.center().y),
+                Pos2::new(cell.right() - 2.0, cell.bottom() - 1.0),
+            );
+            let play = sounds.then(|| {
+                widgets::button_area(
+                    ui,
+                    play_rect,
+                    Id::unique(("drum-pad-play", track.0, &device.at, index)),
+                    format!("Play pad {}", index + 1),
+                )
+            });
+            // Hear the pad, as a slice sounds when its waveform is clicked. Its own velocity
+            // range must accept the audition note.
+            let audition = || {
+                let velocity = 100u8.clamp(branch.velocity_low, branch.velocity_high);
+                Action::new(
+                    "preview.noteOn",
+                    json!({ "track": track.0, "key": branch.key_low, "velocity": velocity, "length": 0.5 }),
+                )
+            };
+            if play.as_ref().is_some_and(egui::Response::clicked) {
+                actions.push(audition());
+            }
             if response.drag_started_by(egui::PointerButton::Primary) {
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(pad_drag_id(), PadDrag { track, device: at.clone(), pad: index });
@@ -1390,15 +1508,11 @@ fn drum_pads(
                     // Let an open pad mixer scroll to this pad's strip, even when it was selected.
                     d.remove::<usize>(Id::unique(("drum-mixer-selected", track.0, &device.at)));
                 });
-                // Hear the pad as it is picked, as a slice sounds when its waveform is clicked.
-                // Its own velocity range must accept the audition note.
-                let velocity = 100u8.clamp(branch.velocity_low, branch.velocity_high);
-                actions.push(Action::new(
-                    "preview.noteOn",
-                    json!({ "track": track.0, "key": branch.key_low, "velocity": velocity, "length": 0.5 }),
-                ));
+                actions.push(audition());
             }
-            response.context_menu(|ui| {
+            // The pad's menu opens over its play button too.
+            let menu = play.as_ref().map_or_else(|| response.clone(), |play| response.union(play.clone()));
+            menu.context_menu(|ui| {
                 if crate::kit::menu::toggle(ui, "Mute", branch.mute).clicked() {
                     actions.push(Action::new(
                         "branch.setMute",
@@ -1545,8 +1659,10 @@ fn drum_pads(
                 }
             }
             // A pad is a button face, not a list row: the note reads at the right end of its
-            // top line, the pad's number at the left, and its sound below. `[selected]` while its
-            // chain shows, `[muted]` while muted.
+            // top line, the pad's number at the left, and its sound below with its play button.
+            // `[selected]` while its chain shows, `[muted]` while muted. The sheet's border sets
+            // it off from the pads around it, and one that can sound is filled as a button is, an
+            // empty one as the panel's wells are.
             let el = crate::kit::element::BUTTON
                 .attribute("kind", "pad")
                 .response(&response)
@@ -1556,11 +1672,9 @@ fn drum_pads(
             let fill = if index == shown {
                 el.background()
             } else {
-                motion::mix(
-                    crate::detail::detail_fill("window"),
-                    el.look_hovered(true).background(),
-                    widgets::hover(ui, &response),
-                )
+                let rest =
+                    if sounds { el.look_hovered(false).background() } else { crate::detail::detail_fill("window") };
+                motion::mix(rest, el.look_hovered(true).background(), widgets::hover(ui, &response))
             };
             let inner = el.paint_with(painter, cell, crate::kit::element::Native { radius: 3.0, fill }).content;
             let color = if branch.mute { el.own_color_or(dim) } else { el.color() };
@@ -1605,7 +1719,24 @@ fn drum_pads(
                 theme::ui_font(theme::TEXT),
                 if branch.mute { dim } else { accent },
             );
-            widgets::text_in(painter, bottom, Align2::LEFT_CENTER, &sound, theme::ui_font(theme::TEXT_SMALL), color);
+            let sound_place = Rect::from_min_max(bottom.min, Pos2::new(play_rect.left() - 1.0, bottom.bottom()));
+            widgets::text_in(
+                painter,
+                sound_place,
+                Align2::LEFT_CENTER,
+                &sound,
+                theme::ui_font(theme::TEXT_SMALL),
+                color,
+            );
+            // `button[kind="pad-play"]`: its `color`, and its background under the pointer.
+            let ink = play.as_ref().map_or(dim.gamma_multiply(0.5), |play| {
+                let el = crate::kit::element::BUTTON.attribute("kind", "pad-play").response(play).enter();
+                let hovered = widgets::hover(ui, play);
+                let fill = el.hover_fade(hovered, crate::kit::element::Look::background);
+                el.paint_with(painter, play_rect, crate::kit::element::Native { radius: 2.0, fill });
+                el.hover_fade(hovered, crate::kit::element::Look::color)
+            });
+            widgets::play_glyph(painter, play_rect.center(), false, ink, 7.0);
         }
     }
     // The drop may have scrolled the source pad out of the grid (a bank tab hovered or the

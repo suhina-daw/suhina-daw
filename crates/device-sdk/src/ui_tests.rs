@@ -363,6 +363,65 @@ fn scopes_validate_parameter_references_and_bounds() {
 }
 
 #[test]
+fn lfo_widgets_require_the_lfo_parameter_set_and_scope_bounds() {
+    let ids = [
+        "wave",
+        "sync",
+        "rate",
+        "time",
+        "depth",
+        "offset",
+        "phase",
+        "delay",
+        "attack",
+        "smooth",
+        "jitter",
+        "hold",
+        "retrigger",
+    ];
+    let params: Vec<_> = ids.iter().map(|id| Parameter::new(*id, *id, (0., 1.), 0.)).collect();
+    let control = |widget: Widget| CustomControl {
+        widget: Some(widget),
+        visible_when: None,
+        id: "lfo".into(),
+        name: "LFO".into(),
+        tooltip: String::new(),
+        bounds: [0., 0., 120., 60.],
+        gesture: UiGesture::Position,
+        x: None,
+        y: None,
+        drawing: vec![],
+    };
+    let scope = Widget::LfoScope { wave: "wave".into(), amount: "depth".into(), offset: "offset".into() };
+    for widget in [scope.clone(), Widget::LfoMappings] {
+        let ui = DeviceUi { controls: vec![control(widget.clone())], ..DeviceUi::default() };
+        ui.validate_within(&params, &Limits::BUILT_IN).unwrap_or_else(|e| panic!("{widget:?}: {e}"));
+        assert!(ui.validate(&params).is_err(), "a .sd graph cannot claim the host-only {widget:?}");
+        assert_eq!(serde_json::from_str::<DeviceUi>(&serde_json::to_string(&ui).unwrap()).unwrap(), ui);
+    }
+    for bad in [
+        Widget::LfoScope { wave: "missing".into(), amount: "depth".into(), offset: "offset".into() },
+        Widget::LfoScope { wave: "wave".into(), amount: "offset".into(), offset: "offset".into() },
+    ] {
+        let ui = DeviceUi { controls: vec![control(bad.clone())], ..DeviceUi::default() };
+        assert!(ui.validate_within(&params, &Limits::BUILT_IN).is_err(), "{bad:?} should be refused");
+    }
+    let missing: Vec<_> = params.iter().filter(|p| p.id != "attack").cloned().collect();
+    let mappings = DeviceUi { controls: vec![control(Widget::LfoMappings)], ..DeviceUi::default() };
+    assert!(mappings.validate_within(&missing, &Limits::BUILT_IN).is_err(), "the LFO's parameter set is required");
+    let mut drag = control(scope);
+    drag.gesture = UiGesture::Drag;
+    assert!(
+        DeviceUi { controls: vec![drag], ..DeviceUi::default() }.validate_within(&params, &Limits::BUILT_IN).is_err()
+    );
+    let mut tiny = control(Widget::LfoMappings);
+    tiny.bounds = [0., 0., 40., 20.];
+    assert!(
+        DeviceUi { controls: vec![tiny], ..DeviceUi::default() }.validate_within(&params, &Limits::BUILT_IN).is_ok()
+    );
+}
+
+#[test]
 fn filter_scope_validates_mode_cutoff_resonance_and_bounds() {
     let mut mode = Parameter::new("mode", "Mode", (0., 3.), 0.);
     mode.control = crate::ParameterControl::Choice;

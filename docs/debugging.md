@@ -3,7 +3,7 @@ description: How to find out what the running app does around a bug: the trace l
 read_when: debugging, bug hunting, trace, SUHINA_TRACE, --trace, diagnostic log, live debugging, UI lag, slow frame, frame time, stutter, plug-in host log, ARA, Melodyne, playhead jumps, flicker, timing, latency, screen recording, video frames, contact sheet, tester, hang, freeze, working a bug through
 type: howto
 status: current
-last_verified: 2026-12-09
+last_verified: 2026-12-25
 covers:
   - crates/ui-gpu/src/liquid.rs
   - apps/suhina/src/main.rs
@@ -339,7 +339,8 @@ reading with its parts. It is the report to ask a tester's log for when the RAM 
 ## 2. Frame by frame from a screen recording
 
 A flicker of one frame, or which of two lines moved first, cannot be seen by watching. Record the
-screen (OBS, ShareX or the like) while you reproduce the bug, then:
+screen (OBS, ShareX or the like) while you reproduce the bug. Use a fresh folder for each
+extraction so later frames from an earlier recording cannot enter the analysis.
 
 ```bash
 # Frames at 6 per second for an overview, at the video's own rate for timing.

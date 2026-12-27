@@ -838,9 +838,9 @@ impl App {
                     let gap = (laid.top() - main.bottom()).max(0.0);
                     (area.height() - above.min(area.height() - least) - gap).max(least)
                 } else if track_devices {
-                    let panels = detail_view::shown_panel_height(ui.ctx());
-                    let around = insets.devices - shown_device;
-                    self.device_row_height().max(panels + around).min((area.height() - MIN_VIEW).max(least))
+                    // One height for every device, a maintainer's decision: no panel may ask for
+                    // more (`crates/ui/tests/window/detail_height.rs`).
+                    self.device_row_height().min((area.height() - MIN_VIEW).max(least))
                 } else {
                     self.detail_height
                 }
@@ -1012,11 +1012,12 @@ impl App {
         // plug-in pays for one.
         let configured = detail_view::configured(ui.ctx()).map(|(track, at, _)| (track, at));
         let mut shown = self.session().map_or(detail_view::Detail::Nothing, |s| {
-            detail_view::build_with_configured(
+            detail_view::build_with_plugin_params(
                 s.project(),
                 track,
                 clip,
                 &mut |t, p| reports.remove(&(t, p.to_vec())),
+                &mut |t, p| s.cached_plugin_params_at(t, p),
                 nam_lists,
                 configured,
             )
@@ -1036,6 +1037,13 @@ impl App {
             wanted = shown.follow_automation_texts(session.project(), beat, dragged, &mut |t, path| {
                 session.plugin_texts_at(t, path)
             });
+            shown.follow_modulation(session.project(), session.player().map(|p| p.meter_monitor()));
+            if shown.has_modulation() && session.player().is_some() {
+                // Mapped parameters move with the LFO while playing and with the stopped display
+                // sweep while stopped; keep drawing their panels even when the LFO's own panel is
+                // off screen. Without an engine there is no feedback to follow.
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            }
             // An audio clip's panel: where the playhead is in the clip, for its Set buttons, and
             // what each source says its tempo is while its Find menu is open
             // (`docs/spec/clip-panel.md`).

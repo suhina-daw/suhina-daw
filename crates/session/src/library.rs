@@ -12,13 +12,14 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 use suhina_device_api::Role;
-use suhina_library::{FileKind, FileSearch, Group, Item, Library, Query};
+use suhina_library::{FileKind, FileSearch, FolderContent, Group, Item, Library, Query};
 
 use crate::commands::{Args, CommandKind, CommandSpec, Param, ParamType, optional, param};
 use crate::devices::role_name;
 use crate::{Agents, CommandError, PathKind, Policy, Projects, Session};
 
 const FOLDER: Param = param("folder", ParamType::Path(PathKind::Folder), "a folder, as library.folders lists them");
+const CONTENT_HELP: &str = "what the folder is kept for: all (every file, the default), samples (everything but presets) or presets (presets only, so a plug-in's own audio files stay out of the samples)";
 const ITEM: Param = param(
     "item",
     ParamType::Path(PathKind::LibraryItem),
@@ -28,7 +29,7 @@ const ITEM: Param = param(
 static LIBRARY_COMMANDS: &[CommandSpec<Projects>] = &[
     CommandSpec {
         id: "library.folders",
-        label: "List the browser's folders with how each is kept up to date (watching, polling, scanning, missing, idle) and how many files it holds",
+        label: "List the browser's folders with how each is kept up to date (watching, polling, scanning, missing, idle), what it is kept for (all, samples, presets) and how many files it holds",
         params: &[],
         kind: CommandKind::on(crate::commands::Target::Library, crate::commands::Effect::Read),
         run: folders,
@@ -36,10 +37,18 @@ static LIBRARY_COMMANDS: &[CommandSpec<Projects>] = &[
     },
     CommandSpec {
         id: "library.addFolder",
-        label: "Add a folder to the browser and index the samples, MIDI files, presets and projects in it",
-        params: &[FOLDER],
+        label: "Add a folder to the browser and index the samples, MIDI files, presets and projects in it, or only what the folder is kept for",
+        params: &[FOLDER, optional("content", ParamType::Text, CONTENT_HELP)],
         kind: CommandKind::on(crate::commands::Target::Library, crate::commands::Effect::Change),
         run: add_folder,
+        policy: Policy { agents: Agents::Denied("the user chooses the browser's folders"), ..Policy::DEFAULT },
+    },
+    CommandSpec {
+        id: "library.setFolderContent",
+        label: "Say what one of the browser's folders is kept for, and read it again: its other files leave the search and the sample map",
+        params: &[FOLDER, param("content", ParamType::Text, CONTENT_HELP)],
+        kind: CommandKind::on(crate::commands::Target::Library, crate::commands::Effect::Change),
+        run: set_folder_content,
         policy: Policy { agents: Agents::Denied("the user chooses the browser's folders"), ..Policy::DEFAULT },
     },
     CommandSpec {
@@ -350,15 +359,32 @@ fn folders(projects: &mut Projects, _: &Value) -> Result<Value, CommandError> {
     let list: Vec<Value> = library
         .folders()
         .into_iter()
-        .map(|f| json!({ "folder": f.path.display().to_string(), "state": f.state.name(), "files": f.files, "note": f.note }))
+        .map(|f| {
+            json!({ "folder": f.path.display().to_string(), "state": f.state.name(), "content": f.content.name(),
+                "files": f.files, "note": f.note })
+        })
         .collect();
     Ok(json!({ "folders": list }))
 }
 
 fn add_folder(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
     let folder = Args::new(params).text("folder")?;
-    let added = projects.file_library_mut().add_folder(Path::new(folder)).map_err(CommandError::new)?;
-    Ok(json!({ "folder": added.display().to_string() }))
+    let content = optional_text(params, "content")?.map(folder_content).transpose()?.unwrap_or_default();
+    let added = projects.file_library_mut().add_folder_as(Path::new(folder), content).map_err(CommandError::new)?;
+    Ok(json!({ "folder": added.display().to_string(), "content": content.name() }))
+}
+
+fn folder_content(text: &str) -> Result<FolderContent, CommandError> {
+    FolderContent::parse(text)
+        .ok_or_else(|| CommandError::new(format!("there is no folder content {text:?}: all, samples or presets")))
+}
+
+fn set_folder_content(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
+    let args = Args::new(params);
+    let content = folder_content(args.text("content")?)?;
+    let folder = args.text("folder")?;
+    let set = projects.file_library_mut().set_folder_content(Path::new(folder), content).map_err(CommandError::new)?;
+    Ok(json!({ "folder": set.display().to_string(), "content": content.name() }))
 }
 
 fn remove_folder(projects: &mut Projects, params: &Value) -> Result<Value, CommandError> {
@@ -442,10 +468,11 @@ impl Category {
                 FileKind::Preset,
                 FileKind::Project,
                 FileKind::Effect,
+                FileKind::PluginPreset,
             ],
             Self::Samples => &[FileKind::Sample, FileKind::Stems],
             Self::Midi => &[FileKind::Midi],
-            Self::Presets => &[FileKind::Preset],
+            Self::Presets => &[FileKind::Preset, FileKind::PluginPreset],
             Self::Effects => &[FileKind::Effect],
             Self::Instruments | Self::Plugins => &[],
         }
@@ -1440,6 +1467,27 @@ pub fn file_info(path: &Path, item: &Item) -> Result<Value, CommandError> {
             if let Item::Voice(_, voice) = item {
                 out["voice"] = json!(voice);
             }
+        }
+        FileKind::PluginPreset if suhina_plugins::preset_file::own(path).is_some() => {
+            // Identify the target by extension without decoding the preset during a listing.
+            let own = suhina_plugins::preset_file::own(path);
+            out["format"] = json!("own");
+            out["shape"] = json!("preset");
+            out["plugin"] = json!(own.map(|own| own.vst3));
+            out["plugin_name"] = json!(own.map(|own| own.plugin));
+        }
+        FileKind::PluginPreset => {
+            use std::io::Read as _;
+            let mut head = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|file| file.take(suhina_plugins::preset_file::HEAD as u64).read_to_end(&mut head))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let preset = suhina_plugins::preset_file::describe(&head)
+                .ok_or_else(|| format!("{}: not a VST2 program or bank or a VST3 preset", path.display()))?;
+            out["format"] = json!(preset.format);
+            out["shape"] = json!(preset.shape);
+            out["plugin"] = json!(preset.plugin);
+            out["programs"] = json!(preset.programs);
         }
         FileKind::Project => {}
         FileKind::Effect => {

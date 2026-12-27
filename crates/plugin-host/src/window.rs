@@ -369,6 +369,21 @@ mod imp;
 #[path = "window/macos.rs"]
 mod imp;
 
+#[cfg(windows)]
+mod file_drop;
+
+/// Offers the file at `path` to the editor in `window` as a file dragged onto it; when its view
+/// takes it, the file is dropped at the next [`pump`].
+pub(crate) fn offer_file(window: WindowId, path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    return file_drop::offer(window, path);
+    #[cfg(not(windows))]
+    {
+        let _ = (window, path);
+        Err("a file can be handed to a plug-in's window on Windows only".into())
+    }
+}
+
 #[cfg(not(windows))]
 pub(crate) use imp::any_open;
 #[cfg(windows)]

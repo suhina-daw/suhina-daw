@@ -57,6 +57,21 @@ fn values_with(values: &Values, change: impl FnOnce(&mut Values)) -> Values {
 }
 
 #[test]
+fn a_mapped_parameter_is_drawn_at_its_live_effective_value() {
+    let mut parameters = panel_parameters(&[("threshold", -12.0), ("ratio", 3.0), ("knee", 0.0)]);
+    let threshold = parameters.iter_mut().find(|p| p.id == "threshold").unwrap();
+    threshold.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: -24.0,
+        delta: -12.0,
+        normalized_delta: -0.2,
+        clamped: 0,
+    });
+    let shown = values(&parameters);
+    assert!((shown.threshold + 24.0).abs() < 1e-9, "the display draws the live threshold");
+    assert!((shown.curve(-24.0) + 24.0).abs() < 1e-9, "the transfer curve follows the live value");
+}
+
+#[test]
 fn the_readouts_become_the_live_values() {
     let mut parameters = panel_parameters(&[]);
     assert_eq!(values(&parameters).live, None, "a device that hands nothing shows no live values");

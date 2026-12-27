@@ -138,6 +138,10 @@ impl Player {
         self.settle_suspended();
         let renderer = self.parked.take().ok_or("the project has no retained renderer")?;
         let mut plugins = renderer.into_plugins();
+        // The renderer carries what it was built with; a lane held back, a parameter shape or a
+        // stepped parameter changed since then is in the controller, which hands the newest to
+        // the graph built from these (#1810).
+        self.controller.carry_over(&mut plugins);
         plugins.reconfigure(rate, std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
         Self::prepare_with_plugins(project, audio, assets, rate, plugins)
     }
@@ -337,6 +341,14 @@ impl Player {
             .map_err(CommandError::from)
     }
 
+    /// Updates one LFO mapping's range and polarity from the next audio block without building a
+    /// new graph.
+    pub(crate) fn set_mapping_range(&mut self, edit: crate::MappingEdit) -> Result<(), CommandError> {
+        self.controller
+            .set_mapping_range(edit.track, edit.source, edit.slot, edit.min, edit.max, edit.bipolar)
+            .map_err(CommandError::from)
+    }
+
     /// Sets parameter `id` of the plug-in device `key` on `track`'s chain, inside a device group
     /// too and whatever the id, from the next audio block, without building a new graph.
     pub fn set_plugin_param(
@@ -396,6 +408,33 @@ impl Player {
     /// lanes hold each value until the next point (#1205).
     pub fn set_plugin_steps(&mut self, steps: suhina_engine::PluginSteps) {
         self.controller.set_plugin_steps(steps);
+    }
+
+    /// The shapes and listed values of each plug-in device's parameters, for modulation graphs
+    /// built from now on.
+    pub fn set_plugin_params(&mut self, params: suhina_engine::PluginParams) {
+        self.controller.set_plugin_params(params);
+    }
+
+    /// What [`Player::set_plugin_steps`] last told this player's engine, or what it was built with.
+    pub(crate) fn plugin_steps(&self) -> &suhina_engine::PluginSteps {
+        self.controller.plugin_steps()
+    }
+
+    /// What [`Player::set_plugin_params`] last told this player's engine, or what it was built with.
+    pub(crate) fn plugin_params(&self) -> &suhina_engine::PluginParams {
+        self.controller.plugin_params()
+    }
+
+    /// What [`Player::set_plugin_held`] last told this player's engine, or what it was built with.
+    pub(crate) fn plugin_held(&self) -> &suhina_engine::PluginHeld {
+        self.controller.plugin_held()
+    }
+
+    /// Which imported lanes of each plug-in device wait for their plug-in, for the graphs built
+    /// from now on: they are left out, and the device's set values play.
+    pub fn set_plugin_held(&mut self, held: suhina_engine::PluginHeld) {
+        self.controller.set_plugin_held(held);
     }
 
     /// Builds the engine's graphs from now on with `audio` (ADR 0011).

@@ -62,6 +62,7 @@ mod frozen;
 mod group;
 #[cfg(test)]
 mod group_tests;
+mod history;
 mod input;
 #[cfg(test)]
 mod input_tests;
@@ -83,6 +84,9 @@ mod midi_out;
 #[cfg(test)]
 mod midi_out_tests;
 mod missing_instrument;
+mod modulation;
+#[cfg(test)]
+mod modulation_tests;
 #[cfg(test)]
 mod node_tests;
 #[cfg(test)]
@@ -102,6 +106,7 @@ mod record;
 mod record_tests;
 #[cfg(any(test, feature = "render-path-prototype"))]
 pub mod render_path_probe;
+pub mod scope;
 mod sends;
 #[cfg(test)]
 mod sends_tests;
@@ -131,6 +136,7 @@ pub use cue::MAX_CUE_GAIN;
 pub use freeze::{FreezeRender, freeze_project};
 pub use frozen::{FrozenAudio, FrozenTracks};
 pub use group::{GROUP_PARAMS, SILENT_DB, group_param_index, group_param_values};
+pub use history::{PlaybackHistory, PlaybackReader};
 pub use input::{InputDiagnostics, InputSnapshot, MAX_INPUT_CHANNELS};
 use launcher::ClipLauncher;
 pub use launcher::{
@@ -141,13 +147,17 @@ pub use live::{
     LIVE_QUEUE, LiveEvent, LiveFilter, LivePorts, LiveSender, LiveSource, MAX_ARMED, MAX_SOURCES, StampClock, live_now,
     port_id,
 };
-pub use meters::{Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MeterMonitor, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS};
+pub use meters::{
+    Level, MAX_METERED_TRACKS, MAX_READOUT_DEVICES, MODULATION_RECENT, MeterMonitor, ModulationFeedback,
+    ModulationRecent, PEAK_FALL_DB_PER_SECOND, RMS_SECONDS,
+};
 pub use metronome::{Click, ClickFamily, ClickRoute, ClickSet, MAX_CLICK_SECONDS, built_in_click_families};
 pub use midi_out::{MIDI_OUT_QUEUE, MidiOutMessage, MidiOutReceiver, encode as encode_midi};
 use plugin::{DEADLINE_SHARE, Delay};
 pub use plugin::{
-    Followed, Joint, MAX_JOINED, OFFLINE_TIMEOUT, PluginDevice, PluginProcessor, PluginSlotInfo, PluginSteps, Plugins,
-    Sent, SongPosition, plugin_devices, plugin_key,
+    EVERY_LANE, Followed, HeldBack, HeldLane, Joint, MAX_JOINED, OFFLINE_TIMEOUT, PluginDevice, PluginHeld,
+    PluginParamInfo, PluginParams, PluginProcessor, PluginSlotInfo, PluginSteps, Plugins, Sent, SongPosition,
+    plugin_devices, plugin_key,
 };
 pub use plugin_params::{MAX_BLOCK_PARAMS, ParamEvent, RAMP_STEP, param_id};
 pub use pool::{
@@ -698,6 +708,8 @@ pub struct Renderer {
     /// What is known about the project's plug-in devices, for the graphs built after edits.
     plugin_info: HashMap<u64, PluginSlotInfo>,
     plugin_steps: PluginSteps,
+    plugin_params: PluginParams,
+    plugin_held: PluginHeld,
     /// The browser's preview voice (ADR 0011).
     preview: preview::Preview,
     /// The cue bus: cued tracks and the preview, for headphones (`cue.rs`).
@@ -900,12 +912,13 @@ impl Renderer {
         }
         graph.launcher.monitor.running.store(!options.stopped, std::sync::atomic::Ordering::Relaxed);
         let mut meters = meters::MeterWriter::new(sample_rate);
-        meters.assign(graph.levels.tracks());
+        meters.assign_with_modulations(graph.levels.tracks(), graph.levels.modulation_tracks());
         // Every chain captures its watched devices' output into the meter monitor's spectrum
         // rings, on every path that runs its devices (docs/spec/eq.md › The panel › The
         // analyser).
         for chain in &mut graph.chains {
             chain.spectrum = Some(std::sync::Arc::clone(&meters.monitor.spectrum));
+            chain.scope = Some(std::sync::Arc::clone(&meters.monitor.scope));
         }
         graph
             .launcher
@@ -953,6 +966,8 @@ impl Renderer {
             observed_deadlines: (0, [None; 2]),
             plugin_info: plugins.info,
             plugin_steps: plugins.steps,
+            plugin_params: plugins.param_info,
+            plugin_held: plugins.held,
             preview: preview::Preview::new(sample_rate),
             cue: cue::Cue::new(),
             live: live::Live::new(sample_rate),
@@ -1066,7 +1081,14 @@ impl Renderer {
         for key in processors.keys() {
             info.entry(*key).or_default();
         }
-        Plugins { info, steps: std::mem::take(&mut self.plugin_steps), processors, carried: true }
+        Plugins {
+            info,
+            steps: std::mem::take(&mut self.plugin_steps),
+            param_info: std::mem::take(&mut self.plugin_params),
+            held: std::mem::take(&mut self.plugin_held),
+            processors,
+            carried: true,
+        }
     }
 
     /// How late everything comes out, in frames: the most any track's devices add, which latency
@@ -1466,7 +1488,8 @@ impl Renderer {
         let misses_before = self.plugin_misses();
         let render_frames = out.len() / 2;
         self.input.begin_block(render_frames);
-        let mut rest = out;
+        let history = if self.offline { None } else { self.meters.monitor.history.get().and_then(|h| h.begin()) };
+        let mut rest = &mut *out;
         let mut cue_rest = cue;
         // Every new graph whose frame falls in this block takes over at its frame: the frames
         // before it are the previous graph's. The queue is bounded, so this ends.
@@ -1494,6 +1517,12 @@ impl Renderer {
             self.process_block(rest, cue_rest, batch_deadline);
             self.declick.ease(rest);
             self.path_fade_left = self.path_fade_left.saturating_sub((rest.len() / 2) as u64);
+        }
+        if self.transport.running
+            && let Some(cursor) = history
+            && let Some(history) = self.meters.monitor.history.get()
+        {
+            history.publish(cursor, out);
         }
         self.publish_position();
         self.publish_plugin_misses();
@@ -1670,6 +1699,7 @@ impl Renderer {
             }
         }
         self.receive_params();
+        self.receive_mappings();
         self.receive_envelopes();
         // A rewind moves along even while the transport is stopped, so the stretched clips are
         // ready again by the next start.
@@ -1705,7 +1735,7 @@ impl Renderer {
         for chain in &mut self.graph.chains {
             chain.prepare_host_gains(frames, self.transport.running);
             chain.transport(&self.songs);
-            chain.automate(&self.songs, frames);
+            chain.automate(&self.songs, frames, &context);
             chain.automate_mix(&self.songs, frames);
         }
         let attack = (ATTACK_SECONDS * f64::from(self.sample_rate)).max(1.0);

@@ -31,20 +31,28 @@ version=$2
 # The whole version stays in --version and Help › About Suhina.
 short=${version%%[-+]*}
 
-app="$package/Suhina.app"
-rm -rf "$app"
+if [[ -z "$package" || ! -d "$package" || -e "$package/Suhina.app" || -L "$package/Suhina.app" ]]; then
+  echo "Use a fresh package folder without an existing Suhina.app" >&2
+  exit 1
+fi
+work=$(mktemp -d "$package/.bundle.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+app="$work/Suhina.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 for bin in suhina suhina-cli suhina-plugin-host suhina-lua-runner; do
-  mv "$package/$bin" "$app/Contents/MacOS/$bin"
+  if [[ ! -s "$package/$bin" || ! -f "$package/$bin" || -L "$package/$bin" ]]; then
+    echo "Missing or invalid package input: $bin" >&2
+    exit 1
+  fi
+  cp "$package/$bin" "$app/Contents/MacOS/$bin"
 done
 # The Faust libraries the plug-in host imports (docs/spec/faust-devices.md). They sit in
 # Contents/Resources, not Contents/MacOS: the signature covers them as data, and a folder of text
 # files beside the signed executables is not a place for them.
-rm -rf "$app/Contents/Resources/faust"
 cp -R "$(dirname "$0")/../third_party/faust-libraries" "$app/Contents/Resources/faust"
 
 icon="$(dirname "$0")/../assets/brand/suhina-icon.png"
-iconset=$(mktemp -d)/Suhina.iconset
+iconset="$work/Suhina.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
   sips -s format png -z "$size" "$size" "$icon" --out "$iconset/icon_${size}x${size}.png" > /dev/null
@@ -52,7 +60,6 @@ for size in 16 32 128 256 512; do
   sips -s format png -z "$double" "$double" "$icon" --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
 done
 iconutil --convert icns --output "$app/Contents/Resources/Suhina.icns" "$iconset"
-rm -rf "$(dirname "$iconset")"
 
 # Suhina › About Suhina is macOS's own panel: the icon, the name, CFBundleShortVersionString and
 # NSHumanReadableCopyright, with this file between them. It carries the whole version, as Help ›
@@ -149,4 +156,8 @@ codesign --force --sign - \
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=2 "$app"
 
-ln -s Suhina.app/Contents/MacOS/suhina-cli "$package/suhina-cli"
+# Only retire the loose binaries once a verified bundle is in place.
+ln -s Suhina.app/Contents/MacOS/suhina-cli "$work/suhina-cli"
+mv "$app" "$package/Suhina.app"
+mv -f "$work/suhina-cli" "$package/suhina-cli"
+rm "$package/suhina" "$package/suhina-plugin-host" "$package/suhina-lua-runner"

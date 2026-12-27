@@ -299,14 +299,14 @@ impl App {
                 opened = true;
                 self.request_open(path);
             } else {
-                let what = "is not a sample, a MIDI file, a project (.suhina, .als, .flp or .dawproject, or a zip holding one), a theme package (.theme.suhina), a theme (.css or .json), a zip of themes or a folder for the browser";
+                let what = "is not a sample, a MIDI file, a plug-in's preset, a project (.suhina, .als, .flp or .dawproject, or a zip holding one), a theme package (.theme.suhina), a theme (.css or .json), a zip of themes or a folder for the browser";
                 self.status = Status::Error(format!("{} {what}", path.display()));
             }
         }
         clips
     }
 
-    /// Samples and MIDI files dragged over the window from the system, while it reports them.
+    /// Samples, MIDI files and plug-ins' presets dragged over the window from the system, while it reports them.
     pub(super) fn hovered_files(&self, ui: &Ui) -> Vec<BrowserItem> {
         if self.missing.open {
             return Vec::new();

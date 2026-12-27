@@ -20,6 +20,7 @@ pub(super) fn rgb([r, g, b]: [u8; 3]) -> egui::Color32 {
 
 /// One parameter in its cell `row`: its panel color, its label, its control and its value, as
 /// its `ui` fields say. A change is one `device.setParam`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn parameter_cell(
     ui: &mut Ui,
     painter: &egui::Painter,
@@ -28,6 +29,8 @@ pub(super) fn parameter_cell(
     track: TrackId,
     at: &DeviceAt,
     actions: &mut Vec<Action>,
+    modulated: Option<&crate::detail::detail_view::ModulatedParamBox>,
+    mapping: Option<&crate::detail::lfo_modulation::Armed>,
 ) {
     let themed = themed_ui(parameter);
     let style = &themed;
@@ -43,14 +46,24 @@ pub(super) fn parameter_cell(
         ControlShape::Pill => 128.0,
         ControlShape::Rounded => style.corner_radius,
     };
+    let cell = row;
     if let Some(color) = style.panel_color {
-        painter.rect_filled(row, radius, rgb(color));
+        painter.rect_filled(cell, radius, rgb(color));
     }
-    let row = row.shrink(4.0);
+    let target_only = mapping.is_some() && modulated.is_none();
+    if target_only {
+        let accent = crate::detail::device_canvas::colors().accent;
+        crate::detail::lfo_modulation::paint_target_fill(painter, cell, accent);
+    }
+    let live_readout =
+        modulated.is_some() && parameter.modulation.is_some_and(|m| m.effective.is_finite()) && style.show_value;
+    let reserve_bottom = if live_readout && style.label_position != LabelPosition::Top { 16.0 } else { 0.0 };
+    let row = cell.shrink(4.0);
+    let content = Rect::from_min_max(row.min, Pos2::new(row.right(), (row.bottom() - reserve_bottom).max(row.top())));
     let name_rect = match style.label_position {
-        LabelPosition::Left => Rect::from_min_size(row.min, Vec2::new(row.width() * 0.34, row.height())),
-        LabelPosition::Top => Rect::from_min_size(row.min, Vec2::new(row.width(), style.font_size + 4.0)),
-        LabelPosition::Hidden => Rect::from_min_size(row.min, Vec2::ZERO),
+        LabelPosition::Left => Rect::from_min_size(content.min, Vec2::new(content.width() * 0.34, content.height())),
+        LabelPosition::Top => Rect::from_min_size(content.min, Vec2::new(content.width(), style.font_size + 4.0)),
+        LabelPosition::Hidden => Rect::from_min_size(content.min, Vec2::ZERO),
     };
     if style.label_position != LabelPosition::Hidden {
         let align =
@@ -62,8 +75,11 @@ pub(super) fn parameter_cell(
         };
         widgets::text_in(painter, name_rect, align, &name, font.clone(), foreground);
     }
-    let value_height =
-        if style.show_value && style.label_position == LabelPosition::Top { style.font_size + 4.0 } else { 0.0 };
+    let value_height = if style.show_value && style.label_position == LabelPosition::Top {
+        style.font_size + 4.0 + if live_readout { style.font_size + 8.0 } else { 0.0 }
+    } else {
+        0.0
+    };
     // `device value { width }` sets the value's column; it never takes more than half the row.
     let sheet_value = {
         let value = crate::kit::element::VALUE.enter();
@@ -77,23 +93,33 @@ pub(super) fn parameter_cell(
     let control_min = match style.label_position {
         LabelPosition::Left => Pos2::new(name_rect.right(), row.top()),
         LabelPosition::Top => Pos2::new(row.left(), name_rect.bottom()),
-        LabelPosition::Hidden => row.min,
+        LabelPosition::Hidden => content.min,
     };
     let slider_rect =
-        Rect::from_min_max(control_min, Pos2::new(row.right() - value_width, row.bottom() - value_height));
+        Rect::from_min_max(control_min, Pos2::new(content.right() - value_width, content.bottom() - value_height));
     // The value under the control or in a column beside it.
     let value_place = style.show_value.then(|| {
         if value_height > 0.0 {
-            (Rect::from_min_max(Pos2::new(row.left(), slider_rect.bottom()), row.max), Align2::CENTER_CENTER)
+            (Rect::from_min_max(Pos2::new(content.left(), slider_rect.bottom()), content.max), Align2::CENTER_CENTER)
         } else {
-            (Rect::from_min_max(Pos2::new(slider_rect.right(), control_min.y), row.max), Align2::RIGHT_CENTER)
+            (Rect::from_min_max(Pos2::new(slider_rect.right(), control_min.y), content.max), Align2::RIGHT_CENTER)
         }
     });
+    let mapped_tip = modulated.map(|mapped| {
+        let live = parameter.modulation.map_or_else(String::new, |m| {
+            crate::detail::lfo_modulation::live_suffix(Some(m.effective), m.clamped, &parameter.unit)
+        });
+        format!(
+            "{} base {:.2}{live} is driven by {} (LFO slot {}) — drag to move its base; click for the mapping menu",
+            parameter.name, parameter.value, mapped.source_name, mapped.slot
+        )
+    });
+    let tooltip = mapped_tip.as_deref().unwrap_or(&style.tooltip);
     let mut value = parameter.value;
     // A parameter a macro maps follows the macro (`macro_map`): its control is drawn disabled,
     // showing the macro's value, and takes no drag or typing of its own.
     let targets = crate::detail::macro_map::of(ui.ctx(), track, at);
-    let mapped = targets.as_ref().is_some_and(|t| t.mapping(&parameter.id).is_some());
+    let macro_mapped = targets.as_ref().is_some_and(|t| t.mapping(&parameter.id).is_some());
     let response = (parameter.min < parameter.max).then(|| {
         let builder = egui::UiBuilder::new()
             .max_rect(slider_rect)
@@ -129,8 +155,8 @@ pub(super) fn parameter_cell(
                 let previous = value;
                 let typed_at = value_place.map(|(rect, _)| rect);
                 let mut response = ui
-                    .add_enabled_ui(!mapped, |ui| {
-                        parameter_widget(ui, parameter, slider_rect, accent, typed_at, &mut value)
+                    .add_enabled_ui(!macro_mapped, |ui| {
+                        parameter_widget(ui, parameter, slider_rect, accent, typed_at, modulated.is_some(), &mut value)
                     })
                     .inner;
                 if response.double_clicked() {
@@ -139,8 +165,9 @@ pub(super) fn parameter_cell(
                 if value != previous {
                     response.mark_changed();
                 }
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, !mapped, &parameter.name));
-                if mapped {
+                response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, !macro_mapped, &parameter.name));
+                if macro_mapped {
                     // A disabled control takes no clicks: this one takes the right-click that
                     // unmaps it.
                     let menu = ui.interact(
@@ -149,36 +176,177 @@ pub(super) fn parameter_cell(
                         egui::Sense::click(),
                     );
                     let tip = targets.as_ref().and_then(|t| t.mapping(&parameter.id)).map(|m| m.name.clone());
-                    return menu.on_hover_text(format!("Follows {}; right-click to unmap it", tip.unwrap_or_default()));
+                    let mut tip = format!("Follows {}; right-click to unmap it", tip.unwrap_or_default());
+                    if modulated.is_some() {
+                        tip.push_str(" — ");
+                        tip.push_str(tooltip);
+                    }
+                    return menu.on_hover_text(tip);
                 }
-                response.on_hover_text(&style.tooltip)
+                response.on_hover_text(tooltip)
             })
             .inner
         })
         .inner
     });
+    // A plain click opens the mapping menu instead of jumping a mapped slider; drags, typing,
+    // keys and a double-click reset still edit the base anchor.
+    let click_only = response.as_ref().is_some_and(|r| r.clicked() && !r.dragged() && !r.double_clicked());
+    if modulated.is_some() && click_only {
+        value = parameter.value;
+        if let Some(response) = &response {
+            // A DragValue number keeps its focus so click-to-type still works; every other value
+            // control lets the key ownership go so arrows and Escape reach the mapping menu.
+            if parameter.control != ParameterControl::Number {
+                widgets::release_value_keys(ui.ctx(), response.id);
+                response.surrender_focus();
+            }
+        }
+    }
+    let preview_modulation = crate::detail::lfo_modulation::modulation_at_base(
+        parameter.shape(),
+        parameter.modulation,
+        parameter.value,
+        value,
+    );
+    let knob_control = matches!(parameter.control, ParameterControl::Knob | ParameterControl::LogKnob)
+        || (matches!(
+            parameter.control,
+            ParameterControl::Slider | ParameterControl::LogSlider | ParameterControl::Integer
+        ) && slider_as_knob());
+    let knob_arc = knob_control
+        .then(|| {
+            let diameter = slider_rect.width().min(slider_rect.height()).max(8.0);
+            crate::detail::lfo_modulation::KnobArc::around(slider_rect.center(), diameter * 9.0 / 22.0, cell)
+        })
+        .flatten();
+    let mut live_in_value_column = false;
     if let Some((rect, align)) = value_place {
         let color = style
             .text_color
             .map_or_else(|| crate::kit::element::DEVICE_CONTROL.attribute("kind", "value").look().color(), rgb);
-        widgets::text_in(painter, rect, align, &value_text(parameter, value), font, color);
+        let live = modulated
+            .and(preview_modulation)
+            .map(|m| crate::detail::lfo_modulation::live_readout_text(Some(m.effective), m.clamped, &parameter.unit))
+            .unwrap_or_default();
+        if !live.is_empty() && rect.height() >= 18.0 {
+            let top = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.center().y));
+            let bottom = Rect::from_min_max(Pos2::new(rect.left(), rect.center().y), rect.max);
+            widgets::text_in(painter, top, align, &value_text(parameter, value), font.clone(), color);
+            widgets::text_in(
+                painter,
+                bottom,
+                align,
+                &live,
+                theme::ui_font(theme::TEXT_TINY),
+                crate::detail::device_canvas::colors().accent,
+            );
+            live_in_value_column = true;
+        } else {
+            widgets::text_in(painter, rect, align, &value_text(parameter, value), font, color);
+        }
+    }
+    if let Some(mapped) = modulated {
+        // Keep the base control and its value; show the live modulation beside it.
+        let colors = crate::detail::device_canvas::colors();
+        crate::detail::lfo_modulation::paint_modulation_indicator(
+            painter,
+            cell,
+            parameter.shape(),
+            value,
+            preview_modulation,
+            knob_arc,
+            0,
+            colors.accent,
+            colors.border,
+        );
+        if live_in_value_column {
+            // The base value and live line share the value column; nothing overlays the cell.
+        } else if reserve_bottom > 0.0 {
+            let strip = Rect::from_min_max(
+                Pos2::new(row.left(), row.bottom() - reserve_bottom),
+                Pos2::new(row.right(), row.bottom()),
+            );
+            crate::detail::lfo_modulation::paint_live_readout_in(
+                painter,
+                strip,
+                preview_modulation,
+                &parameter.unit,
+                colors.accent,
+                crate::kit::style_class::surface_or(colors.panel_background),
+            );
+        } else {
+            crate::detail::lfo_modulation::paint_live_readout(
+                painter,
+                cell,
+                preview_modulation,
+                &parameter.unit,
+                colors.accent,
+                crate::kit::style_class::surface_or(colors.panel_background),
+                0,
+            );
+        }
+        if let Some(marker) = crate::detail::lfo_modulation::map_marker(ui.ctx(), track, at, mapped) {
+            crate::detail::lfo_modulation::paint_map_mode_marker(
+                painter,
+                cell,
+                marker,
+                colors.accent,
+                colors.text_secondary,
+                crate::kit::style_class::surface_or(colors.panel_background),
+            );
+        }
+    }
+    if let Some(armed) = mapping.filter(|_| modulated.is_none()) {
+        let accent = crate::detail::device_canvas::colors().accent;
+        crate::detail::lfo_modulation::paint_target_frame(painter, cell, accent);
+        crate::detail::lfo_modulation::target_click(
+            ui,
+            cell,
+            ui.scope_id().with(("lfo-map-target", track.0, &at.0, &parameter.id)),
+            track,
+            at,
+            &parameter.id,
+            &parameter.name,
+            armed,
+            actions,
+        );
+    }
+    if let Some(mapped) = modulated
+        && let Some(response) = response.as_ref()
+    {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::SpinButton,
+                !macro_mapped,
+                format!("{} mapped by LFO", parameter.name),
+            )
+        });
+        crate::detail::lfo_modulation::mapped_popup(response, mapped, &parameter.name, track, actions);
     }
     // A parameter a macro maps follows the macro (`macro_map`): marked, its own moves send
     // nothing, and its right-click unmaps it; any other's offers Map to macro.
     if let (Some(targets), Some(response)) = (&targets, &response) {
-        if mapped {
+        if macro_mapped {
             crate::detail::macro_map::mark(painter, slider_rect, crate::detail::device_canvas::colors().accent);
         }
         crate::detail::macro_map::menu(response, track, targets, &[(&parameter.id, &parameter.name)], actions);
     }
-    if !mapped && response.as_ref().is_some_and(|r| r.changed() || r.drag_stopped()) {
-        // Every frame of a drag, its last too, is one gesture; the window ends it on mouse up.
-        let gesture =
-            crate::interaction::commands::gesture(format_args!("param:{}:{}:{}", track.0, at.value(), parameter.id));
-        actions.push(Action::new(
-            "device.setParam",
-            json!({ "track": track.0, "device": at.value(), "param": parameter.id, "value": value, "gesture": gesture }),
-        ));
+    if !target_only && !macro_mapped && response.as_ref().is_some_and(|r| r.changed() || r.drag_stopped()) {
+        let suppress_mapped_click = modulated.is_some() && click_only;
+        if !suppress_mapped_click {
+            // Every frame of a drag, its last too, is one gesture; the window ends it on mouse up.
+            let gesture = crate::interaction::commands::gesture(format_args!(
+                "param:{}:{}:{}",
+                track.0,
+                at.value(),
+                parameter.id
+            ));
+            actions.push(Action::new(
+                "device.setParam",
+                json!({ "track": track.0, "device": at.value(), "param": parameter.id, "value": value, "gesture": gesture }),
+            ));
+        }
     }
 }
 
@@ -202,6 +370,7 @@ pub(super) fn parameter_widget(
     rect: Rect,
     accent: Option<egui::Color32>,
     typed_at: Option<Rect>,
+    mapped: bool,
     value: &mut f64,
 ) -> egui::Response {
     let style = &parameter.ui;
@@ -274,7 +443,7 @@ pub(super) fn parameter_widget(
             let rect = Rect::from_center_size(rect.center(), Vec2::new(ui.spacing().interact_size.y, rect.height()));
             let mut slider_ui =
                 ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));
-            slider_ui.add(
+            let slider = slider_ui.add(
                 egui::Slider::new(value, parameter.min..=parameter.max)
                     .clamping(egui::SliderClamping::Edits)
                     .vertical()
@@ -282,7 +451,16 @@ pub(super) fn parameter_widget(
                     .trailing_fill(style.accent.is_some())
                     .max_decimals(style.decimals)
                     .step_by(style.step),
-            )
+            );
+            // Override egui's drag-only slider with a click-and-drag gesture that decides between
+            // a click and a drag: a mapped control's plain click opens its menu without writing
+            // the base, while a real drag still edits it.
+            let hit = slider_ui.interact(slider.rect, slider.id.with("click"), Sense::click_and_drag());
+            let mut slider = slider.union(hit.clone());
+            if vertical_slider_gesture(&hit, slider.rect, parameter, mapped, value) {
+                slider.mark_changed();
+            }
+            slider
         }
         control if themed_slider() => themed_slider_widget(ui, parameter, rect, control, value),
         // Edits clamping: the slider rounds a value to its step and decimals only when it is
@@ -309,6 +487,31 @@ pub(super) fn parameter_widget(
             slider
         }
     }
+}
+
+/// A click or drag on a vertical slider: a click sets the value at the pointer unless the control
+/// is mapped (where a plain click opens its mapping menu), and a drag moves the value to the
+/// pointer position, rounded to the parameter's step.
+fn vertical_slider_gesture(
+    hit: &egui::Response,
+    rect: Rect,
+    parameter: &GraphParameter,
+    mapped: bool,
+    value: &mut f64,
+) -> bool {
+    if !(hit.dragged_by(egui::PointerButton::Primary) || (hit.clicked() && !mapped)) {
+        return false;
+    }
+    let Some(pointer) = hit.interact_pointer_pos() else { return false };
+    let position = f64::from(((rect.bottom() - pointer.y) / rect.height().max(1.0)).clamp(0.0, 1.0));
+    let mut next = parameter.min + position * (parameter.max - parameter.min);
+    if parameter.ui.step > 0.0 {
+        next = (parameter.min + ((next - parameter.min) / parameter.ui.step).round() * parameter.ui.step)
+            .clamp(parameter.min, parameter.max);
+    }
+    let changed = next != *value;
+    *value = next;
+    changed
 }
 
 /// Whether the theme draws parameter sliders as knobs (`slider { appearance: knob }`).
@@ -647,9 +850,12 @@ pub(super) fn parameter_height(parameter: &GraphParameter) -> f32 {
         return height;
     }
     let extra = if parameter.ui.label_position == LabelPosition::Top { parameter.ui.font_size + 4.0 } else { 0.0 };
+    let live = parameter.modulation.is_some_and(|m| m.effective.is_finite()) && parameter.ui.show_value;
     extra
         + if parameter.ui.show_value && parameter.ui.label_position == LabelPosition::Top {
-            parameter.ui.font_size + 4.0
+            parameter.ui.font_size + 4.0 + if live { parameter.ui.font_size + 8.0 } else { 0.0 }
+        } else if live {
+            16.0
         } else {
             0.0
         }

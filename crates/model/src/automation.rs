@@ -513,6 +513,33 @@ impl AutomationLane {
     pub fn value_at(&self, beat: f64, stepped: bool, taper: &impl Taper) -> Option<f64> {
         value_at(&self.points, beat, stepped, taper)
     }
+
+    /// A short mark of the lane's points (their beats, values and curves, to a millionth), the
+    /// same for the same points after a save and a load, and another once a point is added,
+    /// removed or moved: an importer keeps it to know later whether a lane is still the one it
+    /// made (FNV-1a, 64 bits).
+    pub fn fingerprint(&self) -> u64 {
+        const PRIME: u64 = 0x0000_0100_0000_01b3;
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut add = |number: f64| {
+            // Rounded, so a value that a save writes and a load reads back a hair apart still
+            // matches; a value that is no number counts as zero.
+            let rounded = if number.is_finite() { (number * 1e6).round() as i64 } else { 0 };
+            for byte in rounded.to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(PRIME);
+            }
+        };
+        for point in self.points.iter() {
+            // A segment that is straight is not written, and a load restores `Curve::STRAIGHT`, so
+            // control points on the diagonal count as that and not as they are (#1810).
+            let curve = if point.curve.is_straight() { Curve::STRAIGHT } else { point.curve };
+            for number in [point.beat, point.value, curve.x1, curve.y1, curve.x2, curve.y2] {
+                add(number);
+            }
+        }
+        hash
+    }
 }
 
 impl AutomationPoint {

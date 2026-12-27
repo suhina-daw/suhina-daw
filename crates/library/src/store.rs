@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use crate::index::FolderContent;
+
 /// Largest `browser.json` read.
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// Folders that can be added.
@@ -942,6 +944,8 @@ fn drop_tag_entry(entries: &mut Vec<TagEntry>, id: u32) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Store {
     pub folders: Vec<PathBuf>,
+    /// What each folder is kept for, when not for everything (`folder_content` in the file).
+    pub folder_content: BTreeMap<PathBuf, FolderContent>,
     /// Newest last.
     pub pins: Vec<String>,
     /// Newest first.
@@ -982,6 +986,7 @@ impl Default for Store {
             .collect();
         Self {
             folders: Vec::new(),
+            folder_content: BTreeMap::new(),
             pins: Vec::new(),
             recent: BTreeMap::new(),
             tags,
@@ -1047,16 +1052,27 @@ impl Store {
         (Self::from_map(&value, &mut warnings), warnings)
     }
 
-    fn from_map(map: &Map<String, Value>, warnings: &mut Vec<String>) -> Self {
-        let folders =
+    pub(crate) fn from_map(map: &Map<String, Value>, warnings: &mut Vec<String>) -> Self {
+        let folders: Vec<PathBuf> =
             texts(map.get("folders"), MAX_FOLDERS, "folders", warnings).into_iter().map(PathBuf::from).collect();
+        // Only for folders of the list, and only the contents this version knows: anything else
+        // reads as a folder kept for everything.
+        let folder_content = map
+            .get("folder_content")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(folder, content)| Some((PathBuf::from(folder), FolderContent::parse(content.as_str()?)?)))
+            .filter(|(folder, content)| *content != FolderContent::All && folders.contains(folder))
+            .take(MAX_FOLDERS)
+            .collect();
         let pins = texts(map.get("pinned"), MAX_PINS, "pinned", warnings);
         let trusted_audio = texts(map.get("trusted_audio"), MAX_TRUSTED_AUDIO, "trusted_audio", warnings)
             .into_iter()
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .collect();
-        let mut store = Self { folders, pins, trusted_audio, ..Self::default() };
+        let mut store = Self { folders, folder_content, pins, trusted_audio, ..Self::default() };
         if let Some(projects) = map.get("project_folders") {
             match projects.as_object() {
                 Some(projects) => {
@@ -1216,12 +1232,29 @@ impl Store {
         store
     }
 
+    /// What the folder `path` is kept for.
+    pub fn content_of(&self, path: &Path) -> FolderContent {
+        self.folder_content.get(path).copied().unwrap_or_default()
+    }
+
+    /// Keeps the folder `path` for `content`; everything is the rule and is not written down.
+    pub fn set_content(&mut self, path: &Path, content: FolderContent) {
+        if content == FolderContent::All {
+            self.folder_content.remove(path);
+        } else {
+            self.folder_content.insert(path.to_path_buf(), content);
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         let recent: Map<String, Value> =
             self.recent.iter().map(|(g, items)| (g.name().to_string(), json!(items))).collect();
         let folders: Vec<String> = self.folders.iter().map(|f| f.display().to_string()).collect();
+        let folder_content: Map<String, Value> =
+            self.folder_content.iter().map(|(f, content)| (f.display().to_string(), json!(content.name()))).collect();
         json!({
             "folders": folders,
+            "folder_content": folder_content,
             "pinned": self.pins,
             "recent": recent,
             "tags": tag_entries_json(&self.tags),

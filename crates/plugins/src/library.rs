@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::preset_file::PresetType;
 use crate::scan::{AU_SCAN_TIMEOUT, Catalog, FolderFormat, PluginInfo, Report, standard_folders};
 
 /// How long loading one plug-in file may take before it counts as hung (shells get longer).
@@ -25,6 +26,8 @@ const CATALOG_FILE: &str = "plugin-catalog.json";
 const HOSTING_FILE: &str = "plugin-hosting.json";
 const ARA_DISABLED_FILE: &str = "plugin-ara-disabled.json";
 const DISABLED_FILE: &str = "plugin-disabled.json";
+/// Which plug-in opens a type of preset, where the person chose one.
+const PRESETS_FILE: &str = "plugin-presets.json";
 /// The plug-ins the user marked as owned, by [`product_key`].
 const OWNED_FILE: &str = "plugin-owned.json";
 
@@ -324,6 +327,8 @@ pub struct Library {
     standard: bool,
     /// Plug-ins (by spec) hosted other than the default way.
     hosting: BTreeMap<String, Hosting>,
+    /// The plug-in (by spec) chosen for a type of preset ([`PresetType::key`]).
+    presets: BTreeMap<String, String>,
 }
 
 impl Default for Library {
@@ -347,6 +352,7 @@ impl Library {
             owned: BTreeSet::new(),
             standard: true,
             hosting: BTreeMap::new(),
+            presets: BTreeMap::new(),
         }
     }
 
@@ -375,6 +381,9 @@ impl Library {
         }
         if let Some(text) = read_bounded(&folder.join(HOSTING_FILE), MAX_HOSTING_BYTES) {
             self.hosting = parse_hosting(&text);
+        }
+        if let Some(text) = read_bounded(&folder.join(PRESETS_FILE), MAX_HOSTING_BYTES) {
+            self.presets = parse_presets(&text);
         }
         if let Some(text) = read_bounded(&folder.join(DISABLED_FILE), MAX_HOSTING_BYTES) {
             self.disabled = parse_disabled(&text);
@@ -702,6 +711,35 @@ impl Library {
             self.hosting.iter().map(|(spec, hosting)| (spec.clone(), Value::from(hosting.name()))).collect();
         self.save(HOSTING_FILE, &Value::Object(list).to_string())
     }
+
+    /// The plug-in chosen for each type of preset, by [`PresetType::key`]; a type without a choice
+    /// opens in the first of [`Catalog::preset_openers`].
+    pub fn preset_plugins(&mut self) -> &BTreeMap<String, String> {
+        self.load();
+        &self.presets
+    }
+
+    /// Chooses the plug-in (by spec) that opens presets of `kind`, or with `None` leaves it to the
+    /// default again, and saves it.
+    pub fn set_preset_plugin(&mut self, kind: PresetType, spec: Option<&str>) -> Result<(), String> {
+        self.load();
+        let mut presets = self.presets.clone();
+        match spec {
+            None => {
+                presets.remove(&kind.key());
+            }
+            Some(spec) if spec.is_empty() || spec.len() > MAX_SPEC => return Err("not a plug-in name".into()),
+            Some(spec) => {
+                if !presets.contains_key(&kind.key()) && presets.len() >= MAX_HOSTING {
+                    return Err(format!("at most {MAX_HOSTING} types of preset can have a plug-in chosen"));
+                }
+                presets.insert(kind.key(), spec.to_string());
+            }
+        }
+        self.save(PRESETS_FILE, &json!(presets).to_string())?;
+        self.presets = presets;
+        Ok(())
+    }
 }
 
 /// The text of the file at `path`, when it is there and at most `limit` bytes long.
@@ -788,6 +826,18 @@ fn parse_hosting(text: &str) -> BTreeMap<String, Hosting> {
         .filter(|(spec, _)| !spec.is_empty() && spec.len() <= MAX_SPEC)
         .filter_map(|(spec, hosting)| Some((spec.clone(), Hosting::parse(hosting.as_str()?)?)))
         .filter(|(_, hosting)| *hosting != Hosting::default())
+        .take(MAX_HOSTING)
+        .collect()
+}
+
+/// The choices in a `plugin-presets.json` text: an object from type of preset to plug-in spec.
+/// Entries that are not that are skipped.
+fn parse_presets(text: &str) -> BTreeMap<String, String> {
+    let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(text) else { return BTreeMap::new() };
+    entries
+        .iter()
+        .filter_map(|(kind, spec)| Some((PresetType::parse(kind)?.key(), spec.as_str()?.to_string())))
+        .filter(|(_, spec)| !spec.is_empty() && spec.len() <= MAX_SPEC)
         .take(MAX_HOSTING)
         .collect()
 }

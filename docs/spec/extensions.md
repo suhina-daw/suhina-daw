@@ -3,7 +3,7 @@ description: How Suhina uses an optional component it does not ship — the mani
 read_when: extension, add-on, optional component, extension manifest, extension.json, model weights, licence shown to the user, extensions.add, extensions.list, missing extension, inference runtime, surface script, Lua runner
 type: spec
 status: planned
-last_verified: 2026-12-16
+last_verified: 2026-12-26
 ---
 
 # Extensions
@@ -91,10 +91,11 @@ Commands, the same from the UI, the CLI and MCP ([ADR 0002](../decisions/0002-co
 - `extensions.remove` refuses while a job of that extension runs, and names the job. A surface
   program is not a job: remove stops the program (the supervisor's bounded stop) and forgets the
   extension.
-- Extensions are kept in `<settings>/extensions/<id>/`, in the settings folder the library's index
-  and the sample map's cache also live under; `SUHINA_EXTENSIONS` names another folder instead, for
-  development, and wins over the folder whatever front end names one. A front end that keeps no
-  settings folder gives the store the system's settings folder's `extensions/`.
+- Extensions are kept in `<settings>/extensions/<id>/`, where `<settings>` is Suhina's data folder
+  (Settings › Projects and backups › Settings folder), which the library's index and the sample
+  map's cache also live under. The app, `suhina-cli` and its standalone MCP server read the same
+  one. `SUHINA_EXTENSIONS` names another folder instead, for development, and wins over the folder
+  whatever front end names one.
 
 ## What the user sees
 

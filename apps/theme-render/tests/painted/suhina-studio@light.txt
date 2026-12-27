@@ -7,7 +7,7 @@ arrangement-scrolled suhina-studio@light cb0a3799cb250215
 browser suhina-studio@light 02de4d159c53bb96
 browser-plug-ins suhina-studio@light e3ebc156d30ff19b
 browser-search suhina-studio@light 8d1719d688b54b36
-clip-audio suhina-studio@light f6485b7ed1052700
+clip-audio suhina-studio@light 18a27a49b1e385ea
 clip-midi suhina-studio@light 32fc77f6c33b3757
 color-menu-saved suhina-studio@light 68d6fa4ac7a9c744
 color-picker suhina-studio@light 087dd43549430322
@@ -49,12 +49,12 @@ quick-add suhina-studio@light 763386ddb992ee65
 sample-map suhina-studio@light 9968c5975fb704a7
 save-dialog suhina-studio@light 739427687c3983df
 settings suhina-studio@light 228c7b75bad40266
-settings-agents suhina-studio@light c88c9333913aa0e5
+settings-agents suhina-studio@light 2a5c688b49d67a7e
 settings-appearance suhina-studio@light 5f4f2c43b4fd78a5
 settings-audio suhina-studio@light 9a737c7963f82e7d
 settings-browser suhina-studio@light d1f4f0a1387335e7
 settings-devices suhina-studio@light c85ad104a8a94d30
-settings-keys suhina-studio@light af6b38074f87d086
+settings-keys suhina-studio@light 69326285afba085b
 settings-launcher suhina-studio@light b4acc6e1a901dadb
 settings-menu suhina-studio@light 0ece6130471840ae
 settings-midi suhina-studio@light a184a2c45d281265

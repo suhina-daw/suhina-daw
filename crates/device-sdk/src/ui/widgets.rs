@@ -319,6 +319,17 @@ pub enum Widget {
     /// the parameters by their ids (`threshold`, `ratio`, `knee`, `output`, `mix`;
     /// docs/spec/compressor.md › The panel) and reads the device's readouts.
     CompressorDisplay,
+    /// Host-drawn display of the built-in LFO: its scrolling output history from the watched
+    /// device's scope ring, with the offset-shifted baseline and live output readout (`#r0`).
+    /// Only the built-in LFO's parameter set may place it.
+    LfoScope {
+        wave: String,
+        amount: String,
+        offset: String,
+    },
+    /// Host-drawn LFO mapping slots: eight slots with their targets, map and unmap actions, and
+    /// range controls. Only the built-in LFO's parameter set may place it.
+    LfoMappings,
 }
 
 /// One oscillator in a [`Widget::OscillatorMixScope`] preview.
@@ -652,7 +663,9 @@ impl Widget {
             | Self::CyclingScope { .. }
             | Self::FilterScope { .. }
             | Self::EqCurve
-            | Self::CompressorDisplay => {}
+            | Self::CompressorDisplay
+            | Self::LfoScope { .. }
+            | Self::LfoMappings => {}
             // Host-rendered: the host draws them from its own state.
             Self::DeviceSwitch | Self::DeviceFiles { .. } | Self::DeviceNote => {}
             Self::Knob { label } => {

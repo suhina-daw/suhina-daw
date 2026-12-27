@@ -6,6 +6,91 @@ use super::*;
 /// Two ring frames: main (0.5, -0.5) with cue (0.25, -0.25), then main (1, 0) with cue (0.1, 0.2).
 const RINGED: [f32; 8] = [0.5, -0.5, 0.25, -0.25, 1.0, 0.0, 0.1, 0.2];
 
+/// Rebuilding the renderer for a reopened output carries the controller's latest plug-in
+/// parameter metadata, so a hosted plug-in mapping survives the output switch.
+#[test]
+fn reopening_an_output_keeps_the_plugin_parameter_maps() {
+    use suhina_engine::{PluginParamInfo, PluginParams, PluginSlotInfo, Plugins, RenderInputs};
+    use suhina_model::{
+        Channel, ChannelId, Device, DeviceKind, DeviceParam, ModulationMapping, Project, Track, TrackId,
+    };
+
+    struct Handle {
+        rate: u32,
+        plugins: Plugins,
+    }
+    impl suhina_session::OutputHandle for Handle {
+        fn close(self: Box<Self>) -> Option<(u32, Plugins)> {
+            Some((self.rate, self.plugins))
+        }
+    }
+
+    let mut project = Project {
+        tracks: vec![Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "Track") }],
+        channels: vec![Channel {
+            devices: vec![
+                Device {
+                    params: vec![DeviceParam::new("7", 2.0)],
+                    ..Device::new("Plug", DeviceKind::Clap { id: "org.suhina.test.probe".into() })
+                },
+                Device {
+                    params: vec![
+                        DeviceParam::new("wave", 0.0),
+                        DeviceParam::new("sync", 0.0),
+                        DeviceParam::new("rate", 0.01),
+                        DeviceParam::new("depth", 1.0),
+                        DeviceParam::new("phase", 0.25),
+                        DeviceParam::new("hold", 1.0),
+                    ],
+                    ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+                },
+            ],
+            ..Channel::new(ChannelId(1), "Channel")
+        }],
+        ..Project::default()
+    };
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.5,
+        bipolar: false,
+    });
+    let params: PluginParams = [(
+        suhina_engine::plugin_devices(&project)[0].key,
+        std::sync::Arc::from([PluginParamInfo { id: 7, min: 0.0, max: 10.0, default: 4.0, value: 2.0 }]),
+    )]
+    .into();
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let mut stale = Plugins::new();
+    stale.set_info(key, PluginSlotInfo::default());
+    let audio = AudioPool::new();
+    let mut renderer = Renderer::stopped(&project, &audio, 48_000, suhina_session::devices()).unwrap();
+    let mut controller = renderer.controller();
+    controller.set_plugin_params(params);
+    let handle = Handle { rate: 48_000, plugins: stale };
+    let player = Player::new(controller, Some(Box::new(handle)));
+    let (rate, plugins) = close_previous(player).expect("the output returned its plug-ins");
+    assert_eq!(rate, 48_000);
+    let mut renderer = Renderer::build(
+        &project,
+        RenderInputs::from_audio(&audio, suhina_session::devices()).with_plugins(plugins),
+        48_000,
+        RenderOptions::STOPPED,
+    )
+    .unwrap();
+    let monitor = renderer.meter_monitor().clone();
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let live = monitor.modulation_value(TrackId(1), target, 7).expect("mapped plug-in feedback after reopen");
+    assert!((live - 7.0).abs() < 1e-3, "base 2 + 0.5 * 10 = 7: {live}");
+}
+
 #[test]
 fn exchange_preparation_keeps_the_current_cue_gain_and_applies_device_routing() {
     for separate in [false, true] {

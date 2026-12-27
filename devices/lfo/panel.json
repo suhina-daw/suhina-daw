@@ -1,0 +1,778 @@
+{
+  "ui": {
+    "size": [
+      560.0,
+      168.0
+    ],
+    "viewport_size": null,
+    "background": [
+      3,
+      1,
+      2,
+      255
+    ],
+    "assets": [],
+    "layers": [
+      {
+        "kind": "rect",
+        "rect": [
+          4.0,
+          94.0,
+          552.0,
+          68.0
+        ],
+        "color": [
+          3,
+          1,
+          1,
+          12
+        ],
+        "radius": 4.0
+      }
+    ],
+    "controls": [
+      {
+        "widget": {
+          "kind": "lfo_scope",
+          "wave": "wave",
+          "amount": "depth",
+          "offset": "offset"
+        },
+        "visible_when": null,
+        "id": "lfo_scope",
+        "name": "LFO waveform",
+        "tooltip": "The LFO waveform with its live phase",
+        "bounds": [
+          4.0,
+          4.0,
+          148.0,
+          86.0
+        ],
+        "gesture": "position",
+        "x": null,
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "menu"
+        },
+        "visible_when": null,
+        "id": "wave",
+        "name": "Waveform",
+        "tooltip": "The LFO waveform",
+        "bounds": [
+          156.0,
+          4.0,
+          100.0,
+          20.0
+        ],
+        "gesture": "menu",
+        "x": {
+          "parameter": "wave",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "button",
+          "label": "Sync",
+          "off_label": null,
+          "indicator": false
+        },
+        "visible_when": null,
+        "id": "sync",
+        "name": "Sync",
+        "tooltip": "Follow the song tempo with a note length instead of a free rate in hertz",
+        "bounds": [
+          260.0,
+          4.0,
+          44.0,
+          20.0
+        ],
+        "gesture": "toggle",
+        "x": {
+          "parameter": "sync",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "menu"
+        },
+        "visible_when": {
+          "op": "equal",
+          "a": {
+            "op": "parameter",
+            "parameter": "sync",
+            "normalized": false,
+            "logarithmic": false
+          },
+          "b": 1.0
+        },
+        "id": "time",
+        "name": "Time",
+        "tooltip": "The LFO's cycle length in beats, dotted, triplets or bars",
+        "bounds": [
+          308.0,
+          4.0,
+          104.0,
+          20.0
+        ],
+        "gesture": "menu",
+        "x": {
+          "parameter": "time",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Rate",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": {
+          "op": "equal",
+          "a": {
+            "op": "parameter",
+            "parameter": "sync",
+            "normalized": false,
+            "logarithmic": false
+          },
+          "b": 0.0
+        },
+        "id": "rate",
+        "name": "Rate",
+        "tooltip": "The LFO's free rate in hertz",
+        "bounds": [
+          156.0,
+          28.0,
+          56.0,
+          60.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "rate",
+          "logarithmic": true,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Depth",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "depth",
+        "name": "Depth",
+        "tooltip": "How much of the output travel the waveform swings through",
+        "bounds": [
+          216.0,
+          28.0,
+          56.0,
+          60.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "depth",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Offset",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "offset",
+        "name": "Offset",
+        "tooltip": "Shifts the center of the swing",
+        "bounds": [
+          276.0,
+          28.0,
+          56.0,
+          60.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "offset",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Phase",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "phase",
+        "name": "Phase",
+        "tooltip": "Moves the start of the cycle, in percent of a cycle",
+        "bounds": [
+          336.0,
+          28.0,
+          56.0,
+          60.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "phase",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "button",
+          "label": "Hold",
+          "off_label": null,
+          "indicator": false
+        },
+        "visible_when": null,
+        "id": "hold",
+        "name": "Hold",
+        "tooltip": "Freeze the LFO output at its held value",
+        "bounds": [
+          416.0,
+          4.0,
+          56.0,
+          20.0
+        ],
+        "gesture": "toggle",
+        "x": {
+          "parameter": "hold",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "button",
+          "label": "Retrigger",
+          "off_label": null,
+          "indicator": false
+        },
+        "visible_when": null,
+        "id": "retrigger",
+        "name": "Retrigger",
+        "tooltip": "Jump the LFO phase to its Phase setting",
+        "bounds": [
+          476.0,
+          4.0,
+          80.0,
+          20.0
+        ],
+        "gesture": "momentary",
+        "x": {
+          "parameter": "retrigger",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "lfo_mappings"
+        },
+        "visible_when": null,
+        "id": "lfo_mappings",
+        "name": "Modulation mappings",
+        "tooltip": "Map the LFO's eight slots to parameters of other devices on this track",
+        "bounds": [
+          4.0,
+          94.0,
+          552.0,
+          68.0
+        ],
+        "gesture": "position",
+        "x": null,
+        "y": null,
+        "drawing": []
+      }
+    ],
+    "hidden_parameters": [
+      "wave",
+      "sync",
+      "rate",
+      "time",
+      "depth",
+      "offset",
+      "phase",
+      "delay",
+      "attack",
+      "smooth",
+      "jitter",
+      "hold",
+      "retrigger"
+    ]
+  },
+  "expanded": {
+    "size": [
+      520.0,
+      382.0
+    ],
+    "viewport_size": null,
+    "background": [
+      3,
+      1,
+      2,
+      255
+    ],
+    "assets": [],
+    "layers": [
+      {
+        "kind": "rect",
+        "rect": [
+          4.0,
+          132.0,
+          508.0,
+          202.0
+        ],
+        "color": [
+          3,
+          1,
+          1,
+          12
+        ],
+        "radius": 4.0
+      }
+    ],
+    "controls": [
+      {
+        "widget": {
+          "kind": "lfo_scope",
+          "wave": "wave",
+          "amount": "depth",
+          "offset": "offset"
+        },
+        "visible_when": null,
+        "id": "lfo_scope",
+        "name": "LFO waveform",
+        "tooltip": "The LFO waveform with its live phase",
+        "bounds": [
+          8.0,
+          8.0,
+          220.0,
+          116.0
+        ],
+        "gesture": "position",
+        "x": null,
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "menu"
+        },
+        "visible_when": null,
+        "id": "wave",
+        "name": "Waveform",
+        "tooltip": "The LFO waveform",
+        "bounds": [
+          236.0,
+          8.0,
+          128.0,
+          22.0
+        ],
+        "gesture": "menu",
+        "x": {
+          "parameter": "wave",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "button",
+          "label": "Sync",
+          "off_label": null,
+          "indicator": false
+        },
+        "visible_when": null,
+        "id": "sync",
+        "name": "Sync",
+        "tooltip": "Follow the song tempo with a note length instead of a free rate in hertz",
+        "bounds": [
+          370.0,
+          8.0,
+          64.0,
+          22.0
+        ],
+        "gesture": "toggle",
+        "x": {
+          "parameter": "sync",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "menu"
+        },
+        "visible_when": {
+          "op": "equal",
+          "a": {
+            "op": "parameter",
+            "parameter": "sync",
+            "normalized": false,
+            "logarithmic": false
+          },
+          "b": 1.0
+        },
+        "id": "time",
+        "name": "Time",
+        "tooltip": "The LFO's cycle length in beats, dotted, triplets or bars",
+        "bounds": [
+          440.0,
+          8.0,
+          72.0,
+          22.0
+        ],
+        "gesture": "menu",
+        "x": {
+          "parameter": "time",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Rate",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": {
+          "op": "equal",
+          "a": {
+            "op": "parameter",
+            "parameter": "sync",
+            "normalized": false,
+            "logarithmic": false
+          },
+          "b": 0.0
+        },
+        "id": "rate",
+        "name": "Rate",
+        "tooltip": "The LFO's free rate in hertz",
+        "bounds": [
+          236.0,
+          36.0,
+          64.0,
+          78.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "rate",
+          "logarithmic": true,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Depth",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "depth",
+        "name": "Depth",
+        "tooltip": "How much of the output travel the waveform swings through",
+        "bounds": [
+          300.0,
+          36.0,
+          64.0,
+          78.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "depth",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Offset",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "offset",
+        "name": "Offset",
+        "tooltip": "Shifts the center of the swing",
+        "bounds": [
+          364.0,
+          36.0,
+          64.0,
+          78.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "offset",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Phase",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "phase",
+        "name": "Phase",
+        "tooltip": "Moves the start of the cycle, in percent of a cycle",
+        "bounds": [
+          428.0,
+          36.0,
+          64.0,
+          78.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "phase",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Delay",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "delay",
+        "name": "Delay",
+        "tooltip": "Seconds of playback before the swing starts",
+        "bounds": [
+          8.0,
+          128.0,
+          66.0,
+          60.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "delay",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Attack",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "attack",
+        "name": "Attack",
+        "tooltip": "Seconds the swing takes to fade in after the delay",
+        "bounds": [
+          80.0,
+          128.0,
+          66.0,
+          60.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "attack",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Smooth",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "smooth",
+        "name": "Smooth",
+        "tooltip": "Smooths the waveform shape over a short window",
+        "bounds": [
+          152.0,
+          128.0,
+          64.0,
+          60.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "smooth",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "dial",
+          "label": "Jitter",
+          "decimals": 2,
+          "format": "number"
+        },
+        "visible_when": null,
+        "id": "jitter",
+        "name": "Jitter",
+        "tooltip": "Adds repeatable per-cycle timing jitter",
+        "bounds": [
+          222.0,
+          128.0,
+          64.0,
+          60.0
+        ],
+        "gesture": "drag",
+        "x": null,
+        "y": {
+          "parameter": "jitter",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "button",
+          "label": "Hold",
+          "off_label": null,
+          "indicator": false
+        },
+        "visible_when": null,
+        "id": "hold",
+        "name": "Hold",
+        "tooltip": "Freeze the LFO output at its held value",
+        "bounds": [
+          296.0,
+          140.0,
+          84.0,
+          24.0
+        ],
+        "gesture": "toggle",
+        "x": {
+          "parameter": "hold",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "button",
+          "label": "Retrigger",
+          "off_label": null,
+          "indicator": false
+        },
+        "visible_when": null,
+        "id": "retrigger",
+        "name": "Retrigger",
+        "tooltip": "Jump the LFO phase to its Phase setting",
+        "bounds": [
+          390.0,
+          140.0,
+          104.0,
+          24.0
+        ],
+        "gesture": "momentary",
+        "x": {
+          "parameter": "retrigger",
+          "logarithmic": false,
+          "drag_scale": 1.0
+        },
+        "y": null,
+        "drawing": []
+      },
+      {
+        "widget": {
+          "kind": "lfo_mappings"
+        },
+        "visible_when": null,
+        "id": "lfo_mappings",
+        "name": "Modulation mappings",
+        "tooltip": "Map the LFO's eight slots to parameters of other devices on this track",
+        "bounds": [
+          4.0,
+          194.0,
+          508.0,
+          182.0
+        ],
+        "gesture": "position",
+        "x": null,
+        "y": null,
+        "drawing": []
+      }
+    ],
+    "hidden_parameters": [
+      "wave",
+      "sync",
+      "rate",
+      "time",
+      "depth",
+      "offset",
+      "phase",
+      "delay",
+      "attack",
+      "smooth",
+      "jitter",
+      "hold",
+      "retrigger"
+    ]
+  }
+}
