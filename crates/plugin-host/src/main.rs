@@ -33,7 +33,7 @@
 //! VST3 (no input for an instrument), notes and controllers, parameters, editors in a window of
 //! their own or embedded as a child in the engine's window where the engine says (Windows, X11 on
 //! Linux), with state and latency, and test plug-ins (`test:clap`, `test:clap-ports`,
-//! `test:clap-delay`, `test:clap-delay-tone`, `test:vst3` (`-mix`, `-gate`, `-late`), `test:gain`, `test:crash-after:<n>`, `test:hang-after:<n>`,
+//! `test:clap-delay`, `test:clap-delay-tone`, `test:vst3` (`-mix`, `-gate`, `-late`, `-announce`), `test:gain`, `test:crash-after:<n>`, `test:hang-after:<n>`,
 //! `test:slow-load:<ms>`, `test:delay-after:<n>:<frames>`, `test:changing-latency`, `test:busy:<µs>`, `test:ring`,
 //! `test:await-ring`). A plug-in that reports another latency while it runs is restarted as its format asks and the engine is told
 //! unasked (`latency_changed`). `--scan <file>` and `--scan-worker` describe plug-in files for the

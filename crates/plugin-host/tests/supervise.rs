@@ -801,3 +801,20 @@ fn a_test_processor_that_changes_its_latency_tells_the_engine() {
     assert!(took < PATIENT, "{took:?}");
     assert_eq!(impulse_at(&mut audio), Some(8));
 }
+
+/// A VST3 plug-in that tells the host its default values as it loads plays with the state it is given
+/// next: those edits are older than the state and do not reach it with the first block.
+#[test]
+fn a_state_wins_over_the_edits_a_vst3_made_before_it() {
+    use suhina_plugins::offline::render_with_state;
+    let input = [1.0f32; 128];
+    let state = || Some(0.25f32.to_le_bytes().to_vec().into());
+    let plain = render_with_state(launch("test:vst3"), state(), &input, 0).unwrap();
+    let announced = render_with_state(launch("test:vst3-announce"), state(), &input, 0).unwrap();
+    assert_eq!(announced.samples, plain.samples);
+    // A state it refuses changes nothing, so the edits still count.
+    let plain = render_with_state(launch("test:vst3"), None, &input, 0).unwrap();
+    let refused = render_with_state(launch("test:vst3-announce"), Some(vec![1].into()), &input, 0).unwrap();
+    assert!(refused.state_refused.is_some());
+    assert_ne!(refused.samples, plain.samples);
+}
