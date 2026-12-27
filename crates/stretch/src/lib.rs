@@ -833,7 +833,9 @@ impl Stretch {
     /// than its left neighbour; consecutive peaks are joined straight in log energy and the ends
     /// held flat. The original max/min smoothing sags between harmonics and hides weak ones.
     fn formant_envelope_through_peaks(&mut self, bands: usize) {
-        let half_spacing = ((self.freq_estimate + 0.5) * 0.5).min(bands as f32) as isize;
+        // Round rather than truncate: an exact half spacing (110 Hz at 48 kHz) must not flip
+        // between 10 and 11 bands over a one-ulp difference between platforms.
+        let half_spacing = ((self.freq_estimate + 0.5) * 0.5).min(bands as f32).round() as isize;
         let metric = &self.formant_metric;
         let stack = &mut self.formant_stack;
         let mark = &mut self.formant_mark;
