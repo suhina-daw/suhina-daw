@@ -47,10 +47,9 @@ pub fn mapped_notes(project: &Project) -> BTreeSet<(u8, u8)> {
     project
         .controller_mappings
         .iter()
-        .filter(|mapping| suhina_session::target_exists(project, &mapping.target))
-        .filter_map(|mapping| match mapping.source {
-            MappingSource::Note { channel, note } => Some((channel, note)),
-            MappingSource::Key(_) => None,
+        .filter_map(|mapping| {
+            let MappingSource::Note { channel, note } = mapping.source else { return None };
+            suhina_session::target_exists(project, &mapping.target).then_some((channel, note))
         })
         .collect()
 }

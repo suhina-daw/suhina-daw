@@ -266,3 +266,29 @@ fn the_held_notes_are_capped() {
     assert_eq!(input.drain_mapped().len(), HELD_CAP);
     assert_eq!(played(&input), 0, "a press past the cap is dropped, not played");
 }
+
+#[test]
+fn unchanged_frames_reuse_the_midi_mapping_until_an_edit_or_handoff() {
+    let input = LiveInput::default();
+    let mut s = crate::Session::new(crate::blank_project());
+    let count = std::cell::Cell::new(0);
+    let sync = |s: &crate::Session, learn| {
+        input.sync_mapped_notes(s, learn, |_| {
+            count.set(count.get() + 1);
+            notes(&[(1, 60)])
+        })
+    };
+    sync(&s, false);
+    sync(&s, false);
+    assert_eq!(count.get(), 1);
+    s.execute("tempo.addPoint", &serde_json::json!({"beat": 4, "bpm": 90})).unwrap();
+    sync(&s, false);
+    s.execute("edit.undo", &serde_json::json!({})).unwrap();
+    sync(&s, false);
+    sync(&s, true);
+    assert_eq!(count.get(), 4);
+    input.hand_off_mapped();
+    sync(&s, true);
+    sync(&crate::Session::new(crate::blank_project()), true);
+    assert_eq!(count.get(), 6);
+}

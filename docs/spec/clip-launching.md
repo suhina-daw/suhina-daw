@@ -291,7 +291,8 @@ planned there; what a key or a note does stays as described here.
      brought back by an undo meanwhile. A note that went down before it was mapped keeps its
      note off.
    - The same note down on two ports is two presses, and each port's release is its own
-     press's. When both launched the same slot, it is let go with the last of them.
+     press's. When several notes or ports hold the same gate or repeat slot, only
+     the last release lets it go. Each press still triggers its own launch.
    - A pad held when its port closes or sends all notes off, or when another project becomes
      the active one, is released then, in the project it was pressed in.
    - A dialog does not hold a pad's press or release back, and they run in the project that

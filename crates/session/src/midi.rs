@@ -410,6 +410,24 @@ impl LiveInput {
         self.lock().taken.set(notes, every);
     }
 
+    /// Refresh the mapped keys on edits (including undo), tab switches and learn
+    /// mode changes. Build the new set without holding the MIDI input lock.
+    pub fn sync_mapped_notes(
+        &self,
+        session: &crate::Session,
+        every: bool,
+        mapped: impl FnOnce(&suhina_model::Project) -> BTreeSet<(u8, u8)>,
+    ) {
+        let revision = Some((session.identity, session.change_count(), every));
+        if self.lock().taken.revision == revision {
+            return;
+        }
+        let notes = mapped(session.project());
+        let mut routing = self.lock();
+        routing.taken.set(notes, every);
+        routing.taken.revision = revision;
+    }
+
     /// Sets what is called, on the MIDI driver's thread, when a press or release is queued.
     pub fn set_mapped_waker(&self, waker: Option<MappedWaker>) {
         self.lock().taken.set_waker(waker);
