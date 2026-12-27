@@ -7,7 +7,7 @@
 //
 //   faust -lang cpp -double -a render.cpp -cn suhina_render svf.dsp -o svf.cpp
 //   c++ -std=c++17 -O2 -DFAUSTFLOAT=double -I"$(brew --prefix faust)/include" svf.cpp -o svf
-//   ./svf --sr 48000 --frames 4096 --input impulse --set /cutoff=1000 > impulse.f32
+//   ./svf --sr 48000 --frames 4096 --input impulse --set cutoff=1000 > impulse.f32
 //
 // Write your own architecture rather than editing one Faust ships: the architecture section of
 // those files may not be modified under their licence.
@@ -240,7 +240,8 @@ int main(int argc, char** argv) {
                 static_cast<float>(output[static_cast<std::size_t>(channel)][static_cast<std::size_t>(frame)]);
         }
     }
-    if (std::fwrite(interleaved.data(), sizeof(float), interleaved.size(), stdout) != interleaved.size()) {
+    if (std::fwrite(interleaved.data(), sizeof(float), interleaved.size(), stdout) != interleaved.size()
+        || std::fflush(stdout) != 0) {
         std::fprintf(stderr, "render: writing the samples failed\n");
         return 2;
     }

@@ -24,6 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,6 +39,7 @@ SCENARIOS = {
         "amplitude": 1.0,
         "frequency": 1_000.0,
         "frames": 4_096,
+        "outputs": 1,
         "sample_rate": 48_000,
         "params": {"cutoff": 1_000.0, "q": math.sqrt(0.5)},
     },
@@ -133,10 +135,22 @@ def render(name: str, scenario: dict) -> None:
     result = subprocess.run(command, stdout=subprocess.PIPE)
     if result.returncode != 0:
         sys.exit(f"faust-render: {name}: renderer exited with status {result.returncode}")
-    if not result.stdout or len(result.stdout) % 4 != 0:
-        sys.exit(f"faust-render: {name}: {len(result.stdout)} bytes is not whole f32 samples")
+    expected = scenario["frames"] * scenario["outputs"] * 4
+    if len(result.stdout) != expected:
+        sys.exit(f"faust-render: {name}: {len(result.stdout)} bytes, expected {expected}")
     GOLDEN.mkdir(parents=True, exist_ok=True)
-    (GOLDEN / f"{name}.f32").write_bytes(result.stdout)
+    target = GOLDEN / f"{name}.f32"
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=GOLDEN, prefix=f".{name}.", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(result.stdout)
+        os.replace(temporary_path, target)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
     print(f"  {len(result.stdout) // 4} samples")
 
 

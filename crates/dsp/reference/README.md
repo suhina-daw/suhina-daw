@@ -16,7 +16,7 @@ parameters, input and filter state in `f64`.
 |---|---|
 | `render.cpp` | A Faust architecture that renders one scenario to raw little-endian f32 on stdout. It is written for this folder, not copied from Faust: the architecture section of the files Faust ships may not be modified under their licence. |
 | `svf.dsp` | The low-pass response of `SvfCoefficients::lowpass` as a direct-form II biquad. |
-| `../tests/golden/*.f32` | The rendered fixtures. Mono, 32-bit floats, the sample rate and parameters of the scenario that wrote them. |
+| `../tests/golden/*.f32` | The rendered fixtures. Interleaved 32-bit floats, the channels, sample rate and parameters of the scenario that wrote them. |
 
 ## Regenerating
 
@@ -32,9 +32,9 @@ python3 scripts/faust_render.py svf-lowpass-impulse   # one
 The script writes the generated C++ and binaries under `target/faust`, so they never enter git.
 The scenarios live in `scripts/faust_render.py`; this table is their description:
 
-| Fixture | DSP | Input | Sample rate | Frames | Parameters |
-|---|---|---|---|---|---|
-| `svf-lowpass-impulse.f32` | `svf.dsp` | impulse | 48000 | 4096 | `cutoff=1000`, `q=√0.5` |
+| Fixture | DSP | Input | Outputs | Sample rate | Frames | Parameters |
+|---|---|---|---|---|---|---|
+| `svf-lowpass-impulse.f32` | `svf.dsp` | impulse | 1 | 48000 | 4096 | `cutoff=1000`, `q=√0.5` |
 
 A scenario change is a new fixture, not a blessing: render from Faust, then let the test show
 what moved.

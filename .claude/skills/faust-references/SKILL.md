@@ -40,7 +40,7 @@ faust-rs.
    another) is what makes the comparison worth having. Expose the parameters as `hslider`s so the
    scenario can set them.
 3. Add the scenario to `SCENARIOS` in `scripts/faust_render.py`: input, amplitude, frequency,
-   frames, sample rate and parameters. Name it `<block>-<response>-<input>`.
+   frames, outputs, sample rate and parameters. Name it `<block>-<response>-<input>`.
 4. Render it:
 
    ```sh
