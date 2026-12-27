@@ -3476,11 +3476,24 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     };
     if !manual.is_empty() {
         session.modulation_sent.retain(|entry| !manual.iter().any(|&(key, id)| entry.key == key && entry.id == id));
-        // A manual move in the editor may be a preset whose values the last listing predates;
-        // modulation echoes stay ignored and do not invalidate the cached listing.
-        for &(key, _) in &manual {
-            session.plugins.listing_stale(key);
-        }
+    }
+    // A manual move in the editor may be a preset whose values the last listing predates;
+    // modulation echoes and ordinary automation-lane echoes stay ignored and do not invalidate
+    // the cached listing.
+    let refresh_keys: Vec<u64> = edits
+        .iter()
+        .filter_map(|&(key, id, value)| {
+            let device = plugin_device(&session.project, &devices, key)?;
+            if au3_editor_reports_by_hand(device) && stored_param_value(device, id) == Some(value) {
+                return None;
+            }
+            let echo = !au3_editor_reports_by_hand(device)
+                && playing_lane(device, id).is_some_and(|lane| lane_sent(lane, value, at, echo_of(&stepped, key, id)));
+            (!echo).then_some(key)
+        })
+        .collect();
+    for key in refresh_keys {
+        session.plugins.listing_stale(key);
     }
     session.deferred_plugin_edits = deferred;
     if edits.is_empty() {
@@ -3739,8 +3752,8 @@ pub(crate) fn remember_modulation_sent(
     let Session { project, sync, modulation_sent, .. } = session;
     let monitor = sync.player.as_ref().map(|p| p.meter_monitor());
     for entry in modulation_sent.iter_mut() {
-        let active = mapping_targets(project, entry.device, entry.id);
         let mut published = false;
+        let mut busy = false;
         if let Some(monitor) = monitor
             && let Ok(param) = usize::try_from(entry.id)
         {
@@ -3749,13 +3762,16 @@ pub(crate) fn remember_modulation_sent(
                     merge_sent_values(entry, values[..count].iter().copied());
                     published = true;
                 }
-                suhina_engine::ModulationRecent::Busy => {}
+                suhina_engine::ModulationRecent::Busy => busy = true,
                 suhina_engine::ModulationRecent::Absent => {}
             }
         }
-        if published || active {
+        if published {
             entry.idle = 0;
-        } else {
+        } else if !busy {
+            // Publication stopped (for example the LFO source was disabled while the mapping
+            // remains): expire the fallback like any inactive history instead of keeping it alive
+            // by the mapping's presence alone.
             entry.idle = entry.idle.saturating_add(1);
         }
     }
@@ -3793,8 +3809,7 @@ pub(crate) fn remember_modulation_sent(
             }
         }
     }
-    modulation_sent
-        .retain(|entry| mapping_targets(project, entry.device, entry.id) || entry.idle <= SENT_MODULATION_IDLE);
+    modulation_sent.retain(|entry| entry.idle <= SENT_MODULATION_IDLE);
 }
 
 fn snapshot_mapping_echo(

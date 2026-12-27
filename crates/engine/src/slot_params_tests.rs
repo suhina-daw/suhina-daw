@@ -262,6 +262,34 @@ fn adoption_keeps_a_stopped_preview_only_for_a_surviving_lane() {
     );
 }
 
+/// An ordinary mapped base edit without an automation lane is not a preview, so a graph swap
+/// restoring the project base sends the restored value instead of the undone edit.
+#[test]
+fn adoption_does_not_turn_a_lane_less_base_edit_into_a_preview() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let mut params = SlotParams::new(&device(&[("7", 0.2)], &[]), 1.0, &[]);
+    params.add_modulated(7, shape, 0.2, suhina_model::DeviceId(1));
+    params.plan(None, 50, 64);
+    params.set(7, 0.8);
+    params.plan(None, 50, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.8 }]);
+    let mut restored = SlotParams::new(&device(&[("7", 0.2)], &[]), 1.0, &[]);
+    restored.add_modulated(7, shape, 0.2, suhina_model::DeviceId(1));
+    params.adopt(&mut restored);
+    params.plan(None, 50, 64);
+    assert_eq!(
+        params.block(),
+        [ParamEvent { frame: 0, id: 7, value: 0.2 }],
+        "the restored project base wins over the old lane-less edit"
+    );
+}
+
 /// A stopped preview set while delayed historical playing spans are still draining survives
 /// until stopped input reaches the target.
 #[test]

@@ -289,14 +289,22 @@ impl SlotParams {
         if all_sent {
             self.base_sent = self.base.len();
         }
-        if let Some(m) = self.modulated.iter_mut().find(|m| m.id == id) {
-            // Modulated set values are combined with the LFO delta and sent by the modulation
-            // plan; while stopped, the effective value still has to reach the plug-in once.
-            // Keep the value as the stopped preview base so dragging an automation point on a
-            // mapped parameter follows the pointer instead of the committed lane.
-            m.preview = Some(value);
-            m.preview_parked = None;
-            self.parked = Parked::Due;
+        if self.modulated.iter().any(|m| m.id == id) {
+            let has_lane = self.lanes.iter().any(|lane| lane.id == id);
+            if let Some(m) = self.modulated.iter_mut().find(|m| m.id == id) {
+                // Modulated set values are combined with the LFO delta and sent by the modulation
+                // plan; while stopped, the effective value still has to reach the plug-in once.
+                // A value edited against an automation point is a stopped preview overriding the
+                // committed lane; an ordinary mapped base edit is not a preview.
+                if has_lane {
+                    m.preview = Some(value);
+                    m.preview_parked = None;
+                } else {
+                    m.preview = None;
+                    m.preview_parked = None;
+                }
+                self.parked = Parked::Due;
+            }
         } else if self.queued.len() < self.queued.capacity().min(MAX_QUEUED)
             || self.queued.iter().any(|(i, _)| *i == id)
         {
@@ -377,12 +385,9 @@ impl SlotParams {
             new.clamped = old.clamped;
             let old_lane = old_lanes.iter().find(|lane| lane.id == new.id).map(|lane| &lane.envelope);
             let new_lane = fresh_lanes.iter().find(|lane| lane.id == new.id).map(|lane| &lane.envelope);
-            let same_lane = match (old_lane, new_lane) {
-                (None, None) => true,
-                (Some(old), Some(new)) => old.same_line(new),
-                _ => false,
-            };
-            if same_lane {
+            if let (Some(old_lane), Some(new_lane)) = (old_lane, new_lane)
+                && old_lane.same_line(new_lane)
+            {
                 new.preview = old.preview;
                 new.preview_parked = old.preview_parked;
             }
@@ -521,54 +526,63 @@ impl SlotParams {
                 }
                 for (modulated_index, m) in modulated.iter().enumerate() {
                     let participant_index = lanes.len() + modulated_index;
-                    let mut candidates = [0u64; crate::chain::MAX_BLOCK.div_ceil(64)];
-                    let mut mark = |block_frame: usize| {
-                        if block_frame > span.offset
-                            && block_frame < span.offset.saturating_add(frames)
-                            && Some(block_frame - span.offset) != boundary_end
-                            && let Some(word) = candidates.get_mut((block_frame - span.offset) / 64)
-                        {
-                            *word |= 1u64 << ((block_frame - span.offset) % 64);
-                        }
-                    };
-                    let mut last_change = None;
-                    for &(frame, _) in &m.changes {
-                        if frame > span.offset
-                            && frame < span.offset.saturating_add(frames)
-                            && Some(frame) != last_change
-                        {
-                            last_change = Some(frame);
-                            mark(frame);
-                        }
-                    }
-                    if let Some(lane) = lanes.iter().find(|lane| lane.id == m.id) {
-                        let mut moving = 0usize;
-                        lane_events(&lane.envelope, time, frames, boundary_end, |frame, _| {
-                            if frame > 0 && boundary_end != Some(frame) {
-                                moving = moving.saturating_add(1);
+                    let lane = lanes.iter().find(|lane| lane.id == m.id).map(|lane| &lane.envelope);
+                    let base_constant = base_value(base, m.fallback, m.id);
+                    let mut delta = m.start_delta;
+                    let mut change_index = 0usize;
+                    let mut next_point = lane.map_or(0, |envelope| envelope.first_after(time));
+                    let mut last_emitted = f64::NAN;
+                    let mut count = 0usize;
+                    // Count the actual effective-value changes the emission pass can make, not
+                    // every candidate grid position of a moving lane: a zero-depth mapping whose
+                    // effective value stays constant must not make demand look overloaded.
+                    for local in 0..frames {
+                        let global = span.offset + local;
+                        let mut delta_here = false;
+                        while let Some(&(frame, value)) = m.changes.get(change_index) {
+                            if frame <= global {
+                                delta = value;
+                                if frame == global {
+                                    delta_here = true;
+                                }
+                                change_index += 1;
+                            } else {
+                                break;
                             }
-                            true
-                        });
-                        if moving > 0 {
-                            let mut local = RAMP_STEP;
-                            while local < frames {
-                                mark(span.offset.saturating_add(local));
-                                local = local.saturating_add(RAMP_STEP);
+                        }
+                        let mut candidate = local == 0 || delta_here;
+                        let absolute = time.saturating_add(local as u64);
+                        if let Some(envelope) = lane {
+                            if RAMP_STEP > 0 && local.is_multiple_of(RAMP_STEP) {
+                                candidate = true;
                             }
-                            let mut next_point = lane.envelope.first_after(time);
-                            while let Some(frame) = lane.envelope.frame(next_point) {
-                                let local = frame.saturating_sub(time);
-                                if local >= frames as u64 {
+                            while let Some(frame) = envelope.frame(next_point) {
+                                if frame < absolute {
+                                    next_point += 1;
+                                } else if frame == absolute {
+                                    candidate = true;
+                                    next_point += 1;
+                                } else {
                                     break;
                                 }
-                                if local > 0 {
-                                    mark(span.offset.saturating_add(local.min(usize::MAX as u64) as usize));
-                                }
-                                next_point += 1;
+                            }
+                        }
+                        if Some(local) == boundary_end {
+                            candidate = true;
+                        }
+                        if candidate {
+                            let base_value = lane.map_or(base_constant, |envelope| envelope.value_at(absolute));
+                            let (effective, _) = modulated_value(m.shape, base_value, delta);
+                            let start = local == 0;
+                            let boundary = Some(local) == boundary_end;
+                            if start || boundary {
+                                last_emitted = effective;
+                            } else if effective != last_emitted {
+                                last_emitted = effective;
+                                count = count.saturating_add(1);
                             }
                         }
                     }
-                    let count: usize = candidates.iter().map(|word| word.count_ones() as usize).sum::<usize>();
                     if let Some(entry) = demand.get_mut(participant_index) {
                         *entry = entry.saturating_add(count);
                     }

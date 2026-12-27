@@ -1155,16 +1155,153 @@ fn mapping_a_plugin_parameter_after_a_preset_uses_the_fresh_listed_value() {
     };
     let mut instance = Instance::new(PluginStatus::Running, None, 1);
     instance.list_tried = Some(fresh_listing());
-    instance.listed = Some((Arc::from([listed]), Instant::now()));
+    instance.listed = Some((Arc::from([listed.clone()]), Instant::now()));
     instance.param_info =
         Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
     session.plugins.instances.insert(key, instance);
 
+    let error = session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect_err("mapping asks for a fresh plug-in listing");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    assert!(
+        session.project().channels[0].devices[0].params.iter().all(|p| p.id != "7"),
+        "the previous preset's value was not stored"
+    );
+    let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    instance.list_done(Some(vec![listed]), Instant::now(), &Default::default());
     session
         .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
         .expect("map plug-in parameter after a preset change");
     let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
     assert_eq!(stored, Some(0.75), "the preset's fresh value becomes the stored base");
+}
+
+/// A preset changed silently after a successful listing is still not mapped from the old cached
+/// value, and a failed refresh cannot make that old listing fresh again.
+#[test]
+fn mapping_waits_for_a_fresh_listing_after_a_silent_change_and_failed_refresh() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let param = |value: f64| ParamInfo {
+        id: 7,
+        name: "Gain".into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.list_tried = Some(fresh_listing());
+    instance.listed = Some((Arc::from([param(0.25)]), Instant::now()));
+    instance.param_info =
+        Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+    session.plugins.instances.insert(key, instance);
+
+    let map = |session: &mut crate::Session| {
+        session.execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+    };
+    let error = map(&mut session).expect_err("silent preset change needs a fresh listing");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    assert!(
+        session.project().channels[0].devices[0].params.iter().all(|p| p.id != "7"),
+        "the old listing's value was not stored"
+    );
+
+    let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    instance.list_done(None, Instant::now(), &Default::default());
+    let error = map(&mut session).expect_err("a failed refresh does not make the old listing fresh");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    assert!(
+        session.project().channels[0].devices[0].params.iter().all(|p| p.id != "7"),
+        "the retained old listing's value was not stored"
+    );
+
+    let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    instance.list_done(Some(vec![param(0.75)]), Instant::now(), &Default::default());
+    map(&mut session).expect("map after the successful refresh");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
+    assert_eq!(stored, Some(0.75), "the refreshed preset value becomes the stored base");
+}
+
+/// A read-only `lfo.list` answers from cached names even when several live listings are overdue,
+/// instead of cycling background refreshes until replies keep expiring.
+#[test]
+fn lfo_list_returns_cached_names_for_stale_live_listings() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind, ModulationMapping};
+    use suhina_plugins::ParamInfo;
+
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    for index in 0..3 {
+        project.channels[0]
+            .devices
+            .push(Device::new(format!("Verb {index}"), DeviceKind::Vst3 { id: format!("ABC{index}") }));
+    }
+    let mut project = suhina_test_support::with_ids(project);
+    let source = project.channels[0].devices[0].id;
+    for index in 0..3 {
+        let target = project.channels[0].devices[index + 1].id;
+        project.modulations.push(ModulationMapping {
+            source,
+            target,
+            slot: u8::try_from(index + 1).unwrap(),
+            param: "7".into(),
+            min: 0.0,
+            max: 1.0,
+            bipolar: true,
+        });
+    }
+    let mut session = crate::Session::new(project);
+    let keys: Vec<u64> = plugin_devices(session.project()).iter().map(|device| device.key).collect();
+    assert_eq!(keys.len(), 3);
+    for (index, key) in keys.iter().enumerate() {
+        let listed = ParamInfo {
+            id: 7,
+            name: format!("Gain {index}"),
+            group: String::new(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            value: 0.5,
+            text: String::new(),
+            steps: 0,
+            list: false,
+            automatable: true,
+            read_only: false,
+            hidden: false,
+        };
+        let mut instance = Instance::new(PluginStatus::Running, None, 1);
+        instance.listed = Some((Arc::from([listed]), Instant::now()));
+        instance.list_tried = Some(Instant::now() - LIST_EVERY * 3);
+        instance.param_info =
+            Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.5 }]));
+        session.plugins.instances.insert(*key, instance);
+    }
+    let listed = session
+        .execute("lfo.list", &json!({ "track": 1, "device": 0 }))
+        .expect("stale live listings still return cached names");
+    let mappings = listed["mappings"].as_array().expect("mappings");
+    assert_eq!(mappings.len(), 3);
+    for (index, mapping) in mappings.iter().enumerate() {
+        assert_eq!(mapping["param_name"], format!("Gain {index}"));
+    }
 }
 
 /// While an editor preset change is still refreshing the plug-in's parameter listing, mapping
@@ -1828,6 +1965,90 @@ fn modulation_echoes_do_not_make_a_plugin_listing_stale() {
     session.deferred_plugin_edits.push((key, 7, 0.5));
     crate::devices::keep_plugin_params_in_step(&mut session);
     assert!(session.plugins.instances[&key].list_tried.is_none(), "a manual editor edit makes the listing stale");
+}
+
+/// Ordinary automation-lane echoes do not invalidate a successful mapping listing, so another
+/// parameter can be mapped; a real editor edit still makes the listing stale.
+#[test]
+fn ordinary_lane_echoes_do_not_block_mapping_another_parameter() {
+    use serde_json::json;
+    use suhina_model::{AutomationLane, AutomationPoint, Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let param = |id: u32, name: &str, value: f64| ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    let mut plugin = Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() });
+    plugin.automation.push(AutomationLane {
+        param: "7".into(),
+        points: vec![AutomationPoint::new(0.0, 0.5)].into(),
+        enabled: true,
+    });
+    project.channels[0].devices.push(plugin);
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let (player, _renderer) = idle_player();
+    session.attach_player(player);
+    let key = plugin_devices(session.project())[0].key;
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.listed = Some((Arc::from([param(7, "Gain A", 0.5), param(9, "Gain B", 0.25)]), Instant::now()));
+    instance.list_tried = Some(fresh_listing());
+    instance.param_info = Some(Arc::from([
+        suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.5 },
+        suhina_engine::PluginParamInfo { id: 9, min: 0.0, max: 1.0, default: 0.5, value: 0.25 },
+    ]));
+    session.plugins.instances.insert(key, instance);
+
+    let map_b = |session: &mut crate::Session| {
+        session.execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "9" }))
+    };
+    let error = map_b(&mut session).expect_err("mapping B asks for a fresh listing");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    instance.list_done(
+        Some(vec![param(7, "Gain A", 0.5), param(9, "Gain B", 0.75)]),
+        Instant::now(),
+        &Default::default(),
+    );
+    let fresh = session.plugins.instances[&key].list_tried;
+    for _ in 0..3 {
+        session.deferred_plugin_edits.push((key, 7, 0.5));
+        crate::devices::keep_plugin_params_in_step(&mut session);
+        assert_eq!(session.plugins.instances[&key].list_tried, fresh, "lane echoes keep the listing fresh");
+        assert!(
+            session.plugins.instances[&key].mapping_listing_ready,
+            "the fresh mapping listing survives lane echoes"
+        );
+    }
+    map_b(&mut session).expect("map B after lane echoes");
+    let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "9").map(|p| p.value);
+    assert_eq!(stored, Some(0.75), "B's fresh value becomes its stored base");
+    assert!(
+        session
+            .project()
+            .modulations
+            .iter()
+            .any(|m| m.target == session.project().channels[0].devices[0].id && m.param == "9"),
+        "the mapping was added"
+    );
+
+    session.deferred_plugin_edits.push((key, 7, 0.6));
+    crate::devices::keep_plugin_params_in_step(&mut session);
+    assert!(session.plugins.instances[&key].list_tried.is_none(), "a manual editor edit still makes the listing stale");
 }
 
 /// A frozen track's Faust plug-in has no catalog entry: its background listing probe launches

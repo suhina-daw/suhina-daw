@@ -2313,6 +2313,71 @@ fn a_stopped_mapped_plugin_follows_its_automation_preview() {
     );
 }
 
+/// A lane-less mapped plug-in base edit is not a stopped preview: when an undo restores the
+/// project base, the next block sends the restored value to the plug-in.
+#[test]
+fn undo_of_a_lane_less_mapped_plugin_edit_sends_the_restored_base() {
+    use crate::{PluginParamInfo, PluginSlotInfo, Plugins};
+    use std::sync::{Arc, Mutex};
+
+    let mut project = project(
+        vec![note(0.0, 4.0, 60)],
+        4.0,
+        vec![
+            lfo(&[("wave", 0.0), ("sync", 0.0), ("rate", 0.01), ("depth", 0.0), ("phase", 0.25)]),
+            Device {
+                params: vec![DeviceParam::new("7", 2.0)],
+                ..Device::new("Plug", DeviceKind::Clap { id: "org.suhina.test.probe".into() })
+            },
+        ],
+    );
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.1,
+        bipolar: true,
+    });
+    let found = crate::plugin_devices(&project)[0].key;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut plugins = Plugins::new();
+    plugins
+        .set_param_info(found, Arc::from([PluginParamInfo { id: 7, min: 0.0, max: 10.0, default: 4.0, value: 2.0 }]));
+    plugins.insert(
+        found,
+        PluginSlotInfo::default(),
+        Box::new(Probe { seen: Arc::clone(&seen), pending: Vec::new(), frames: 0 }),
+    );
+    let mut renderer = Renderer::build(
+        &project,
+        crate::RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+        SR,
+        RenderOptions::STOPPED,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    controller.set_device_param(TrackId(1), 1, 7, 8.0).unwrap();
+    renderer.process(&mut block);
+    let values = |seen: &ProbeSeen| -> Vec<f64> {
+        seen.lock().unwrap().iter().filter(|&&(_, id, _)| id == 7).map(|&(_, _, value)| value).collect()
+    };
+    assert!(values(&seen).last().is_some_and(|&value| (value - 8.0).abs() < 1e-3));
+    controller.update(&project).unwrap();
+    renderer.process(&mut block);
+    assert!(
+        values(&seen).last().is_some_and(|&value| (value - 2.0).abs() < 1e-3),
+        "undo restores the audible base: {:?}",
+        values(&seen)
+    );
+}
+
 /// A stopped target's old sent values expire from the echo history after bounded time without
 /// any new modulation activity.
 #[test]

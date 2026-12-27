@@ -760,6 +760,45 @@ fn automation_points_that_fit_the_block_budget_are_not_delayed() {
     }
 }
 
+/// A zero-depth mapping whose lane moves 0 -> 1 -> 0 at frames 0, 8 and 16 keeps all three
+/// events without pacing, because demand counts only actual effective-value changes; the same
+/// passage gives the same events at a smaller block size.
+#[test]
+fn mapped_automation_that_fits_keeps_its_events_at_two_block_sizes() {
+    let events_for = |block: usize| -> Vec<Vec<usize>> {
+        let points: &[(f64, f64)] = &[(0.0, 0.0), (8.0, 1.0), (16.0, 0.0), (1024.0, 0.0)];
+        let mut plug = unit_device(&[], &[]);
+        plug.automation = (1..=32)
+            .map(|id| AutomationLane {
+                param: id.to_string(),
+                points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+                enabled: true,
+            })
+            .collect();
+        let mut params = crate::plugin_params::SlotParams::new(&plug, 1.0, &[]);
+        let shape = suhina_device_api::ParamShape {
+            kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            unit: suhina_device_api::Unit::None,
+        };
+        for id in 1..=32 {
+            params.add_modulated(id, shape, 0.5, DeviceId(1));
+            assert!(params.push_modulation(id, 0, 0.0), "zero-depth mapping has a frame-0 change");
+        }
+        let mut songs = crate::plugin::SongHistory::new(SR);
+        songs.record(
+            crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() },
+            block,
+        );
+        params.plan_delayed(&songs, 0, block);
+        (1..=32).map(|id| params.block().iter().filter(|event| event.id == id).map(|e| e.frame).collect()).collect()
+    };
+    assert_eq!(events_for(1024), vec![vec![0, 8, 16]; 32]);
+    assert_eq!(events_for(128), vec![vec![0, 8, 16]; 32]);
+}
+
 /// A paced-out lane point keeps the previous emitted value, so the same value at the next
 /// eligible grid point is retried instead of being suppressed when demand exceeds the budget.
 #[test]

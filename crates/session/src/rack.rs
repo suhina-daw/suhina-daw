@@ -653,6 +653,10 @@ struct Instance {
     listed: Option<(Arc<[suhina_plugins::ParamInfo]>, Instant)>,
     /// A listing for the panel is under way.
     listing: bool,
+    /// A successful listing answered an outstanding request that needed a fresh mapping base.
+    mapping_listing_ready: bool,
+    /// A mapping request is waiting for its fresh listing to answer.
+    mapping_listing_waiting: bool,
     /// Its texts for the values automation lanes show (#1205), and whether a request for more
     /// is under way.
     texts: Arc<ParamTexts>,
@@ -698,7 +702,17 @@ impl Instance {
         // The parameters: the new process may list others, and its panel waits for its own list.
         self.listed = None;
         self.unmatched = None;
+        self.listing = false;
+        self.mapping_listing_ready = false;
+        self.mapping_listing_waiting = false;
         self.list_tried = None;
+    }
+
+    /// Makes the next mapping or panel listing refresh its parameters first.
+    fn mark_listing_stale(&mut self) {
+        self.list_tried = None;
+        self.mapping_listing_ready = false;
+        self.mapping_listing_waiting = false;
     }
 
     /// Whether its parameters are to be listed again for the panel: it runs, no listing is under
@@ -714,8 +728,13 @@ impl Instance {
     fn list_done(&mut self, list: Option<Vec<suhina_plugins::ParamInfo>>, now: Instant, driven: &HashSet<u32>) {
         self.listing = false;
         self.list_tried = Some(now);
+        let answered = list.is_some();
         if let Some(list) = list {
             self.keep_list(list, now, driven);
+        }
+        if self.mapping_listing_waiting {
+            self.mapping_listing_waiting = false;
+            self.mapping_listing_ready = answered;
         }
     }
 
@@ -817,6 +836,8 @@ impl Instance {
             grids: None,
             listed: None,
             listing: false,
+            mapping_listing_ready: false,
+            mapping_listing_waiting: false,
             texts: Arc::default(),
             texting: false,
             texts_waiting: Vec::new(),
@@ -1600,7 +1621,7 @@ impl Rack {
                             instance.editor_size = Some(size);
                             // The editor may load a preset without parameter reports: list again
                             // before a mapping trusts the cache.
-                            instance.list_tried = None;
+                            instance.mark_listing_stale();
                         }
                         Done::Opened(Err(why)) => {
                             // Some systems cannot show an editor inside this window's process
@@ -1619,7 +1640,7 @@ impl Rack {
                             instance.editor_gone();
                             // The editor may have loaded a preset without reporting its parameters:
                             // make the next mapping or panel listing refresh them first.
-                            instance.list_tried = None;
+                            instance.mark_listing_stale();
                             reopen = std::mem::take(&mut instance.reopen_editor);
                             if let Err(why) = result {
                                 notices.push(format!("{name}: its editor did not close ({why})"));
@@ -1642,7 +1663,7 @@ impl Rack {
                             if instance.last_state.as_ref().is_some_and(|previous| previous != &state) {
                                 // A state read noticed an editor change (perhaps a preset loaded
                                 // without parameter reports); refresh the listing before mapping.
-                                instance.list_tried = None;
+                                instance.mark_listing_stale();
                             }
                             self.edits.read(key, &state);
                             instance.last_state = Some(state);
@@ -1733,7 +1754,7 @@ impl Rack {
     /// Makes the next mapping or panel listing of `key` refresh its parameters first.
     pub(crate) fn listing_stale(&mut self, key: u64) {
         if let Some(instance) = self.instances.get_mut(&key) {
-            instance.list_tried = None;
+            instance.mark_listing_stale();
         }
     }
 
@@ -1905,41 +1926,44 @@ impl Rack {
         if previous.len() != current.len() {
             return true;
         }
-        let mut mapped: Vec<(u64, u32)> = Vec::new();
-        for mapping in &project.modulations {
-            let Some(id) = suhina_engine::param_id(&mapping.param) else { continue };
-            let Some(found) = devices.iter().find(|found| {
-                project
-                    .channels
-                    .iter()
-                    .find(|channel| channel.id == found.channel)
-                    .and_then(|channel| suhina_model::device_at(&channel.devices, &found.path))
-                    .is_some_and(|device| device.id == mapping.target)
-            }) else {
-                continue;
-            };
-            let pair = (found.key, id);
-            if !mapped.contains(&pair) {
-                mapped.push(pair);
-            }
-        }
+        let mut changed_values: Vec<(u64, u32)> = Vec::new();
         for (key, list) in current {
             let Some(old) = previous.get(key) else { return true };
             if old.len() != list.len() {
                 return true;
             }
             for (old, fresh) in old.iter().zip(list.iter()) {
-                if old.id != fresh.id
-                    || old.min != fresh.min
-                    || old.max != fresh.max
-                    || old.default != fresh.default
-                    || (old.value != fresh.value && mapped.contains(&(*key, fresh.id)))
-                {
+                if old.id != fresh.id || old.min != fresh.min || old.max != fresh.max || old.default != fresh.default {
                     return true;
+                }
+                if old.value != fresh.value {
+                    changed_values.push((*key, fresh.id));
                 }
             }
         }
-        false
+        if changed_values.is_empty() {
+            return false;
+        }
+        // Only value changes on a modulation target are graph input. Index the plug-in devices
+        // once, and only when some listed value actually changed.
+        let device_keys: HashMap<suhina_model::DeviceId, u64> = devices
+            .iter()
+            .filter_map(|found| {
+                let channel = project.channels.iter().find(|channel| channel.id == found.channel)?;
+                let device = suhina_model::device_at(&channel.devices, &found.path)?;
+                Some((device.id, found.key))
+            })
+            .collect();
+        let mapped: HashSet<(u64, u32)> = project
+            .modulations
+            .iter()
+            .filter_map(|mapping| {
+                let id = suhina_engine::param_id(&mapping.param)?;
+                let key = *device_keys.get(&mapping.target)?;
+                Some((key, id))
+            })
+            .collect();
+        changed_values.iter().any(|pair| mapped.contains(pair))
     }
 
     /// The stable base/listed value of parameter `id` of plug-in device `key`, once listed,
@@ -3120,9 +3144,10 @@ impl Rack {
         self.resting_params_for_project(project, key)
     }
 
-    /// The parameters of `key` for a mapping edit or project read. Cached listings answer at
-    /// once and stale ones are refreshed in the background; a frozen track's uncached resting
-    /// plug-in gets a background probe. Never waits for a host on the calling thread.
+    /// The parameters of `key` for a read such as `lfo.list` or mapping metadata. A cached
+    /// running listing answers at once while a stale one refreshes in the background; a frozen
+    /// track's uncached resting plug-in gets a background probe. Never waits for a host on the
+    /// calling thread.
     pub(crate) fn params_for_project(
         &mut self,
         project: &Project,
@@ -3134,22 +3159,64 @@ impl Rack {
             let now = Instant::now();
             let (listing, due) =
                 self.instances.get(&key).map_or((false, false), |instance| (instance.listing, instance.list_due(now)));
-            // While a background refresh runs its cached values may be the previous preset's:
-            // never answer a mapping from them, ask the caller to retry once it has answered.
-            if listing {
-                return Err(LISTING_BACKGROUND.into());
-            }
-            if due {
+            if !listing && due {
                 self.list_params(key);
-                return Err(LISTING_BACKGROUND.into());
             }
             if let Some(list) = self.cached_params(key) {
                 return Ok(list);
             }
-            self.start_listing(key)?;
+            if !listing {
+                self.start_listing(key)?;
+            }
             return Err(LISTING_BACKGROUND.into());
         }
         self.resting_params_for_project(project, key)
+    }
+
+    /// The parameters of `key` for writing a mapping base. When `needs_fresh` is true, a running
+    /// plug-in must answer a listing for this request before its cached values are trusted, so a
+    /// preset loaded in its editor without parameter reports is not recorded as the old value.
+    /// Never waits for a host on the calling thread.
+    pub(crate) fn params_for_mapping(
+        &mut self,
+        project: &Project,
+        key: u64,
+        needs_fresh: bool,
+    ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+        if !needs_fresh {
+            return self.params_for_project(project, key);
+        }
+        self.driven.insert(key, driven_param_set(project, key));
+        self.receive_probed_listings();
+        if !self.instances.contains_key(&key) {
+            return self.resting_params_for_project(project, key);
+        }
+        if self.instances.get(&key).is_some_and(|instance| instance.status != PluginStatus::Running) {
+            let _ = self.running(key)?;
+        }
+        if self.instances.get(&key).is_some_and(|instance| instance.mapping_listing_ready) {
+            let list = self.cached_params(key);
+            if let Some(instance) = self.instances.get_mut(&key) {
+                instance.mapping_listing_ready = false;
+            }
+            if let Some(list) = list {
+                return Ok(list);
+            }
+        }
+        let listing = self.instances.get(&key).is_some_and(|instance| instance.listing);
+        if listing {
+            if let Some(instance) = self.instances.get_mut(&key) {
+                instance.mapping_listing_waiting = true;
+            }
+            return Err(LISTING_BACKGROUND.into());
+        }
+        if let Some(instance) = self.instances.get_mut(&key) {
+            instance.mapping_listing_waiting = true;
+        }
+        // A busy control half is retried by the caller; a synthetic or momentarily busy instance
+        // still records that it awaits a fresh listing for this request.
+        let _ = self.start_listing(key);
+        Err(LISTING_BACKGROUND.into())
     }
 
     /// Answers from a resting frozen track's plug-in listing, starting its background probe when

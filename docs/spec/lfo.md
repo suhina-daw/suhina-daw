@@ -121,12 +121,13 @@ session refuses a plug-in whose parameters are unavailable, not running on a liv
 include a writable numeric parameter. A frozen track's resting plug-in answers from the listing
 remembered when it stopped; after a project reopen, when no listing is cached yet, the first
 mapping or listing request starts a background host probe and asks the caller to try again once
-the rack's next sync has taken the listing, without blocking the window or session thread. A
-running plug-in whose listing is due or being refreshed in the background after an editor change
-does the same, so what a plug-in loads in its own editor is never mapped from the previous
-preset's cached values; closing its editor, reporting an editor edit or noticing a changed state
-marks the listing stale. An
-offline render asks a plug-in once more for its listing when the first one is missing or empty
+the rack's next sync has taken the listing, without blocking the window or session thread.
+Read-only mapping listings use cached parameter names while a stale live listing refreshes in the
+background. Writing a new base for an undriven parameter with no stored project value requests a
+fresh listing for that mapping and asks the caller to retry until it answers, so what a plug-in
+loads in its own editor is never mapped from the previous preset's cached values. Closing its
+editor, a manual editor edit or a changed state read marks the listing stale, while modulation
+echoes and ordinary automation-lane echoes do not. An offline render asks a plug-in once more for its listing when the first one is missing or empty
 and a mapping or automation lane needs its metadata, so exported and frozen files match
 playback. The host
 sends each listed plug-in's parameter shapes and listed values to the engine through `PluginParams`,
@@ -257,7 +258,9 @@ values published before it so a moving LFO does not turn its echo into a manual 
 echo history keeps only values actually sent to the target, in double precision, excludes
 the display-only stopped feedback sweep, and expires its historical values after 250 ms of
 rendered audio even while the LFO is stopped or held, so an idle mapping cannot suppress a
-matching manual edit indefinitely. M4L import
+matching manual edit indefinitely. The session's remembered fallback also expires once the
+engine stops publishing a target, such as when its source is disabled while the mapping remains.
+M4L import
 placeholders carry no runnable parameters yet (see Mappings).
 
 ### Thread and buffer ownership
