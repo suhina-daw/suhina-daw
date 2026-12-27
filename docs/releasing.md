@@ -778,8 +778,8 @@ computer; a package unpacked from an archive registers nothing, which the app
 offering to do so is [#607](https://github.com/suhina-daw/suhina-daw/issues/607). The smoke test runs the VST3 test plug-in built into the host through the
 packaged CLI; the desktop app needs a window, so only its libraries are checked. Each archive also holds
 `LICENSE`, `NOTICE`, `README.md`, `ATTRIBUTION.md` and the licences of the code ported from other projects,
-`LICENSE-viola-ex-machina-synth.txt` (the vendored FFT synth, LGPL-2.1-or-later),
-`LICENSE-APACHE` (the FM synth) and `LICENSE-signalsmith.txt` (the time stretcher).
+`LICENSE-APACHE` (the FM synth) and `LICENSE-signalsmith.txt` (the time stretcher); `NOTICE`
+also contains the LGPL-2.1-or-later text of the vendored FFT synth.
 
 ### The macOS package by hand
 

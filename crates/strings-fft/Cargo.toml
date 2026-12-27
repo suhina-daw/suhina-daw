@@ -12,6 +12,7 @@ name = "strings_fft"
 synth = { path = "../../third_party/viola-ex-machina-synth" }
 
 [dev-dependencies]
+realfft = "3.5.0"
 suhina-strings-core.workspace = true
 
 [lints]
