@@ -354,3 +354,68 @@ fn the_icon_column_fits_beside_the_name_and_shortcut() {
     });
     harness.run();
 }
+
+/// A menu taller than the window stays inside it and scrolls: with the wheel and with the arrow keys,
+/// and the view behind it does not move. One that grows while open takes the room there is.
+#[test]
+fn a_menu_taller_than_the_window_scrolls() {
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(window.size()).build_ui_state(
+        |ui, picked: &mut (Vec<usize>, usize)| {
+            crate::kit::theme::install(ui.ctx());
+            let behind = egui::ScrollArea::both().show(ui, |ui| {
+                super::context(&ui.button("Open"), |ui| {
+                    for entry in 0..picked.1 {
+                        if super::entry(ui, &format!("Entry {entry}"), None, true).clicked() {
+                            picked.0.push(entry);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.allocate_space(egui::vec2(2000.0, 2000.0));
+            });
+            assert_eq!(behind.state.unclamped_offset(), egui::Vec2::ZERO, "the view behind stays");
+        },
+        (Vec::new(), 4),
+    );
+    harness.run();
+    harness.get_by_label("Open").click_secondary();
+    harness.run();
+    let short = harness.get_by_label("Entry 3").rect();
+    assert!(window.contains_rect(short));
+    // It grows past the window while it is open.
+    harness.state_mut().1 = 40;
+    harness.run();
+    harness.run();
+    let shown = |h: &Harness<'_, (Vec<usize>, usize)>, entry: usize| {
+        window.contains(h.get_by_label(&format!("Entry {entry}")).rect().center())
+    };
+    assert!(shown(&harness, 0) && shown(&harness, 10), "as tall as the window");
+    assert!(!shown(&harness, 39));
+    // The keys go to the last entry (up from the first goes round), and it comes into view.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    for _ in 0..20 {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+    }
+    assert!((15..25).any(|entry| {
+        harness.get_by_label(&format!("Entry {entry}")).accesskit_node().is_focused() && shown(&harness, entry)
+    }));
+    // The wheel reaches the end, and the entry there takes a click.
+    let over = egui::pos2(harness.get_by_label("Entry 20").rect().center().x, window.center().y);
+    harness.hover_at(over);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -4000.0),
+        source: egui::MouseWheelSource::Unknown,
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    // The wheel's move is smoothed over some frames.
+    harness.run_steps(20);
+    assert!(shown(&harness, 39) && !shown(&harness, 0));
+    harness.get_by_label("Entry 39").click();
+    harness.run();
+    assert_eq!(harness.state().0, vec![39]);
+}

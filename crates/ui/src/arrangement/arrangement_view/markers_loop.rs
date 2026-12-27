@@ -89,7 +89,7 @@ pub(super) fn marker_flags(
         if response.secondary_clicked() {
             state.marker_name = Some((marker.index, marker.name.clone()));
         }
-        response.context_menu(|ui| {
+        crate::kit::menu::context(&response, |ui| {
             let Some((index, name)) = state.marker_name.as_mut().filter(|(i, _)| *i == marker.index) else {
                 ui.close();
                 return;
@@ -275,7 +275,7 @@ pub(super) fn loop_brace(
             actions.push(Action::new("transport.setStart", json!({ "beats": brace.start })));
         }
     }
-    response.context_menu(|ui| {
+    crate::kit::menu::context(&response, |ui| {
         let on = timeline.loop_brace.is_some_and(|b| b.enabled);
         if crate::kit::menu::entry(ui, if on { "Turn loop off" } else { "Turn loop on" }, None, true).clicked() {
             actions.push(Action::new("transport.setLoopEnabled", json!({ "enabled": !on })));

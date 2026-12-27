@@ -1056,7 +1056,7 @@ fn show_lanes(
             state.marker_menu_beat = beat_at(pointer.x, free, state);
             state.signature_menu_beat = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
         }
-        response.context_menu(|ui| {
+        menu::context(response, |ui| {
             if menu::entry(ui, "Add marker here", None, true).clicked() {
                 actions.push(Action::new("marker.add", json!({ "beat": state.marker_menu_beat })));
                 ui.close();
@@ -1126,7 +1126,7 @@ fn show_lanes(
     let corner = Rect::from_x_y_ranges(headers, egui::Rangef::new(ruler.top(), marker_row.bottom()));
     painter.rect_filled(corner, 0.0, panel_surface());
     let corner_response = ui.interact(corner, Id::unique("arrangement-header-corner"), Sense::click());
-    corner_response.context_menu(|ui| {
+    menu::context(&corner_response, |ui| {
         let text = if state.headers_left { "Track headers on the right" } else { "Track headers on the left" };
         if menu::entry(ui, text, None, true).clicked() {
             state.headers_left = !state.headers_left;
@@ -1539,7 +1539,7 @@ fn show_lanes(
             let grid = arrangement_grid(state.grid, state.beat_width, bar_beats);
             state.menu_beat = Some(grid.place(raw, ui.input(|i| i.modifiers.alt), true));
         }
-        body.context_menu(|ui| {
+        menu::context(&body, |ui| {
             let has_takes = timeline.takes.iter().any(|t| t.track == clips_lane.track);
             empty_lane_menu(ui, clips_lane.track, clips_lane.notes, has_takes, state, actions);
         });

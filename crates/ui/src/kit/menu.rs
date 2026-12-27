@@ -12,6 +12,7 @@
 
 pub mod icons;
 
+use egui::scroll_area::ScrollSource;
 use egui::{Align2, Pos2, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo};
 
 use crate::kit::element::{BUTTON, Checked, LABEL, LIST_ROW, SEPARATOR, Selected};
@@ -23,6 +24,45 @@ const INSET: f32 = 8.0;
 const ARROW: f32 = 14.0;
 /// How tall a line between groups is.
 const LINE: f32 = 7.0;
+
+/// Shows the menu `popup` with `content`, which scrolls where it is taller than the window: the wheel
+/// and the bar move it, and the keyboard brings the entry it goes to into view.
+pub fn show<R>(popup: egui::Popup<'_>, content: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>> {
+    popup.show(|ui| scrolled(ui, content))
+}
+
+/// The right-click menu of `response`, which scrolls as [`show`]'s does.
+pub fn context<R>(response: &Response, content: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>> {
+    show(egui::Popup::context_menu(response), content)
+}
+
+/// `content` at most as tall as the window has room for inside the menu's frame.
+pub(crate) fn scrolled<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let frame = egui::Frame::popup(ui.style()).total_margin().sum().y;
+    let height = (ui.ctx().content_rect().height() - frame).max(theme::ROW);
+    egui::ScrollArea::vertical()
+        .id_salt("menu-scroll")
+        // The menu is as tall as its content up to the window: egui offers it only the room it had
+        // in the last frame, which would keep one that grows (its colors opened) at that height.
+        .max_height(height)
+        .min_scrolled_height(height)
+        .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
+        .show(ui, |ui| {
+            let shown = content(ui);
+            // The keys moved to an entry outside what shows: a delta, which this menu's scroll area
+            // takes, where a target would reach the view behind the menu too.
+            let focused = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id));
+            if let Some(entry) = focused.filter(|r| r.layer_id == ui.layer_id() && r.gained_focus()) {
+                let view = ui.clip_rect();
+                let past = (entry.rect.bottom() - view.bottom()).max(0.0) - (view.top() - entry.rect.top()).max(0.0);
+                if past != 0.0 {
+                    ui.scroll_with_delta(Vec2::new(0.0, -past));
+                }
+            }
+            shown
+        })
+        .inner
+}
 
 /// An entry of a menu, `text` on it, `checked` while it is the one chosen: the response, which
 /// the caller reads (`clicked()`, then `ui.close()`).

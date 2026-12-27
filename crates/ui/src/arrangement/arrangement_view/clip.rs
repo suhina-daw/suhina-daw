@@ -336,46 +336,49 @@ pub(super) fn clip_box<'a>(
     if !response.context_menu_opened() {
         ui.ctx().data_mut(|d| d.remove::<String>(Id::unique(("clip-rename", key.1.0))));
     }
-    egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        // Link, when the clips play the same notes or audio but not yet one content.
-        let shown: Vec<&ClipBox> = menu_clips
-            .iter()
-            .filter_map(|(track, id)| {
-                timeline.lanes.iter().filter(|l| l.track == *track).flat_map(|l| &l.clips).find(|c| c.id == *id)
-            })
-            .collect();
-        let linkable = shown.len() > 1
-            && shown.len() == menu_clips.len()
-            && shown.iter().all(|c| c.material != 0 && c.material == shown[0].material)
-            && shown.iter().any(|c| c.stack_key.0 != shown[0].stack_key.0);
-        let links = menus::ClipLinks { linked: clip.linked, linkable };
-        menus::clip_menu(ui, lane.track, &menu_clips, stack, clip.enabled, links, &clip.name, actions);
-        // Consolidate joins every clip of the menu's on this track, from the first start to the
-        // last end, so two selected clips become one.
-        let joined = menu_clips
-            .iter()
-            .filter(|(track, _)| *track == lane.track)
-            .filter_map(|(_, id)| lane.clips.iter().find(|c| c.id == *id))
-            .fold((clip.start, clip.start + clip.length), |(s, e), c| (s.min(c.start), e.max(c.start + c.length)));
-        menus::clip_edit_menu(ui, lane.track, clip.id, (clip.start, clip.length), joined, split_at, actions);
-        if let Some(view) = &clip.audio_view {
-            crate::arrangement::envelope::clear_item(ui, clip.id, &view.envelope, actions);
-        }
-        if clip.audio {
-            let audio: Vec<_> = shown.iter().filter(|c| c.audio).map(|c| c.id).collect();
-            menus::reverse_item(ui, &audio, actions);
-            menus::ara_menu(
-                ui,
-                lane.track,
-                clip.id,
-                &state.ara_plugins,
-                &state.ara_in_use,
-                clip.ara.as_deref().map(|name| (name, clip.ara_spec.as_deref())),
-                actions,
-            );
-        }
-        super::lane_menu::grid_section(ui, state);
-    });
+    crate::kit::menu::show(
+        egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+        |ui| {
+            // Link, when the clips play the same notes or audio but not yet one content.
+            let shown: Vec<&ClipBox> = menu_clips
+                .iter()
+                .filter_map(|(track, id)| {
+                    timeline.lanes.iter().filter(|l| l.track == *track).flat_map(|l| &l.clips).find(|c| c.id == *id)
+                })
+                .collect();
+            let linkable = shown.len() > 1
+                && shown.len() == menu_clips.len()
+                && shown.iter().all(|c| c.material != 0 && c.material == shown[0].material)
+                && shown.iter().any(|c| c.stack_key.0 != shown[0].stack_key.0);
+            let links = menus::ClipLinks { linked: clip.linked, linkable };
+            menus::clip_menu(ui, lane.track, &menu_clips, stack, clip.enabled, links, &clip.name, actions);
+            // Consolidate joins every clip of the menu's on this track, from the first start to the
+            // last end, so two selected clips become one.
+            let joined = menu_clips
+                .iter()
+                .filter(|(track, _)| *track == lane.track)
+                .filter_map(|(_, id)| lane.clips.iter().find(|c| c.id == *id))
+                .fold((clip.start, clip.start + clip.length), |(s, e), c| (s.min(c.start), e.max(c.start + c.length)));
+            menus::clip_edit_menu(ui, lane.track, clip.id, (clip.start, clip.length), joined, split_at, actions);
+            if let Some(view) = &clip.audio_view {
+                crate::arrangement::envelope::clear_item(ui, clip.id, &view.envelope, actions);
+            }
+            if clip.audio {
+                let audio: Vec<_> = shown.iter().filter(|c| c.audio).map(|c| c.id).collect();
+                menus::reverse_item(ui, &audio, actions);
+                menus::ara_menu(
+                    ui,
+                    lane.track,
+                    clip.id,
+                    &state.ara_plugins,
+                    &state.ara_in_use,
+                    clip.ara.as_deref().map(|name| (name, clip.ara_spec.as_deref())),
+                    actions,
+                );
+            }
+            super::lane_menu::grid_section(ui, state);
+        },
+    );
     let (shift, command) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
     let tool = state.tool;
     let paints = tool == ArrangementTool::Range || response.interact_pointer_pos().is_some_and(|p| in_body(p.y));
@@ -1002,7 +1005,7 @@ pub(super) fn clip_box<'a>(
             }
             // A right-click chooses the fade's shape.
             let shape = shown.curve(edge).shape;
-            response.context_menu(|ui| {
+            crate::kit::menu::context(&response, |ui| {
                 for choice in FadeShape::ALL {
                     if crate::kit::menu::item(ui, shape_label(choice), choice == shape).clicked() {
                         let param = if edge == FadeEdge::In { "inShape" } else { "outShape" };
@@ -2386,7 +2389,7 @@ pub(super) fn take_lanes(
             state.clear_selected_clip();
             state.time_selection = None;
         }
-        name.context_menu(|ui| menu(ui, state, actions, None));
+        crate::kit::menu::context(&name, |ui| menu(ui, state, actions, None));
         // Its buttons, as a track's header has (#989): delete, solo, its color, and the up arrow
         // that puts the whole take on the track.
         let button = Vec2::splat(16.0);
@@ -2534,7 +2537,7 @@ pub(super) fn take_lanes(
                 .position(|c| (c.start..c.start + c.length).contains(&beat))
                 .map(|p| (lane.track, take.number, p));
         }
-        body.context_menu(|ui| menu(ui, state, actions, piece));
+        crate::kit::menu::context(&body, |ui| menu(ui, state, actions, piece));
         // A take lane selects: the pointer is the text cursor, a drag picks the part to comp, and
         // the piece a double-click would take shows under the pointer (#953, #989). With Ctrl
         // held it is the ordinary pointer: a click picks a piece, a drag paints an area or moves

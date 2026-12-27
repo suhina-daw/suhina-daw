@@ -2552,7 +2552,7 @@ fn group_heading(
     if background.double_clicked() {
         state.renaming = Some((track, index, group.name.clone()));
     }
-    background.context_menu(|ui| {
+    menu::context(&background, |ui| {
         // The picked groups, this one among them; or this one alone.
         let mut picked: Vec<usize> = state.picked_groups.iter().filter(|(t, _)| *t == track).map(|(_, g)| *g).collect();
         if !picked.contains(&index) {
@@ -3152,7 +3152,7 @@ fn lane(
         state.menu_line = near_line(pos).then(|| geometry.snap(geometry.beat_of(pos.x), free));
     }
     // A click inside (Middle, Bottom, a slider) keeps the menu open; its commands close it.
-    egui::Popup::context_menu(&body).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    menu::show(egui::Popup::context_menu(&body).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
         let Some(beat) = state.menu_at.as_ref().filter(|(t, k, _)| *t == track && k == key).map(|(_, _, b)| *b) else {
             return;
         };
@@ -3574,43 +3574,46 @@ fn lane(
             }
         }
         let selected = state.is_selected(track, key, index);
-        egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            // Edit value: a field beside the point takes the value typed, in the set command's unit.
-            if menu::entry(ui, "Edit value", None, true).clicked() {
-                state.editing = Some((track, key.clone(), index, param.scale.typed_text(point.value)));
-                ui.close();
-            }
-            menu::separator(ui);
-            let several = state.selection.as_ref().filter(|s| selected && s.points.len() > 1);
-            if let Some(selection) = several {
-                if menu::entry(ui, &format!("Delete {} points", selection.points.len()), None, true).clicked() {
-                    if let Some(action) = state.delete_selected() {
-                        actions.push(action);
-                    }
+        menu::show(
+            egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            |ui| {
+                // Edit value: a field beside the point takes the value typed, in the set command's unit.
+                if menu::entry(ui, "Edit value", None, true).clicked() {
+                    state.editing = Some((track, key.clone(), index, param.scale.typed_text(point.value)));
                     ui.close();
                 }
-            } else if menu::entry(ui, "Delete point", None, true).clicked() {
-                let mut params = key.params(track);
-                params["point"] = json!(index);
-                actions.push(Action::new("automation.deletePoint", params));
-                state.selection = None;
-                ui.close();
-            }
-            // The segment from the point before to this one takes a shape, between their heights.
-            if param.points.len() > 1 && !param.scale.stepped() {
                 menu::separator(ui);
-                if let Some(shape) = shape_menu(ui, "Shape to this point", None) {
+                let several = state.selection.as_ref().filter(|s| selected && s.points.len() > 1);
+                if let Some(selection) = several {
+                    if menu::entry(ui, &format!("Delete {} points", selection.points.len()), None, true).clicked() {
+                        if let Some(action) = state.delete_selected() {
+                            actions.push(action);
+                        }
+                        ui.close();
+                    }
+                } else if menu::entry(ui, "Delete point", None, true).clicked() {
                     let mut params = key.params(track);
                     params["point"] = json!(index);
-                    params["shape"] = json!(shape);
-                    actions.push(Action::new("automation.insertShape", params));
+                    actions.push(Action::new("automation.deletePoint", params));
                     state.selection = None;
                     ui.close();
                 }
-            }
-            picked_menu(ui, state, (track, key, param), actions);
-            grid_menu(ui, state, actions);
-        });
+                // The segment from the point before to this one takes a shape, between their heights.
+                if param.points.len() > 1 && !param.scale.stepped() {
+                    menu::separator(ui);
+                    if let Some(shape) = shape_menu(ui, "Shape to this point", None) {
+                        let mut params = key.params(track);
+                        params["point"] = json!(index);
+                        params["shape"] = json!(shape);
+                        actions.push(Action::new("automation.insertShape", params));
+                        state.selection = None;
+                        ui.close();
+                    }
+                }
+                picked_menu(ui, state, (track, key, param), actions);
+                grid_menu(ui, state, actions);
+            },
+        );
         // The field Edit value opened, beside the point: Enter (or a click elsewhere) sets the
         // value typed, Escape leaves it.
         if let Some((_, _, _, text)) =
@@ -4366,7 +4369,7 @@ fn lane_header(
         drag.pointer_y = pos.y;
     }
     let grouped = layout.groups.iter().position(|g| g.keys.contains(&param.key));
-    background.context_menu(|ui| {
+    menu::context(&background, |ui| {
         let tall = state.heights.contains_key(&(track, param.key.clone()));
         if menu::entry(ui, "Reset height", None, tall).clicked() {
             state.set_lane_height(track, &param.key, LANE);

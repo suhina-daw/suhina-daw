@@ -172,7 +172,7 @@ impl MenuCx<'_> {
                 spacing.item_spacing.y = 0.0;
                 spacing.button_padding.y = 1.0;
                 spacing.interact_size.y = MENU_ROW;
-                picked = self.entries(ui, state, at);
+                picked = crate::kit::menu::scrolled(ui, |ui| self.entries(ui, state, at));
             });
         if shown.is_none() && at.opened {
             state.menu = None;
