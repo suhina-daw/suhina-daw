@@ -2,6 +2,10 @@
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
 nord devices: clipped "-60"
+nord expanded-viola: clipped "180.00 ms"
+nord expanded-violin: clipped "200.00 ms"
+nord expanded-cello: clipped "220.00 ms"
+nord expanded-double-bass: clipped "230.00 ms"
 nord detail-beside: clipped "3.0 : 1   knee 6.0 dB"
 nord devices: clipped "Analog Clip"
 nord expanded-subtractive: clipped "Filter Freq Mod 1"

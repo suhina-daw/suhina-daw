@@ -3,7 +3,7 @@ description: The Viola bowed-string instrument powered by the Spectral FFT engin
 read_when: Viola, viola, bowed string, spectral, FFT, polyphony, articulation, pizzicato, harmonics, mute, sounding point, bow noise, vibrato, release, expression, room, finish, device panel
 type: spec
 status: current
-last_verified: 2026-12-24
+last_verified: 2026-12-27
 covers:
   - devices/viola/**
   - crates/strings-fft/**

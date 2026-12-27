@@ -452,6 +452,11 @@ refused or suspended, never by losing its edits.
   `audio.analyze` measures audio locally even when sharing is off.
 - The read-only MCP tool `agent_knowledge` finds the built-in music guides and draft patterns.
 
+- **Cello:** a bowed cello powered by the vendored Spectral FFT engine: C2/G2/D3/A3 strings, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/cello.md)).
+- **Double Bass:** a bowed double bass powered by the vendored Spectral FFT engine for its C1–G4 range, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/double-bass.md)).
+- **Viola:** a bowed viola powered by the vendored Spectral FFT engine: C3/G3/D4/A4 strings, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/viola.md)).
+- **Violin:** a bowed violin powered by the vendored Spectral FFT engine: always-on simple four-voice polyphony, Sounding Point, Bow Noise, Vibrato Depth, Bow Lift / Decay, Mute, Pizzicato, Articulation, Harmonic, Expression CC, Pan, Volume, Mic Blend, Room, Finish and Room / Finish ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/violin.md)).
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.

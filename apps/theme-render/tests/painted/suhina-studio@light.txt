@@ -6,7 +6,7 @@ arrangement suhina-studio@light d30457598b0e481b
 arrangement-scrolled suhina-studio@light cb0a3799cb250215
 browser suhina-studio@light 520cb314ba1b6ca8
 browser-plug-ins suhina-studio@light e3ebc156d30ff19b
-browser-search suhina-studio@light eeee2dba0e9d9ac0
+browser-search suhina-studio@light 379e9c6a8f1ea816
 clip-audio suhina-studio@light 18a27a49b1e385ea
 clip-midi suhina-studio@light 32fc77f6c33b3757
 color-menu-saved suhina-studio@light 68d6fa4ac7a9c744
@@ -20,7 +20,9 @@ detail-beside suhina-studio@light ba683b88146be001
 device-group suhina-studio@light 873c94b9862bdc82
 devices suhina-studio@light 78c8c7b05120e9ba
 empty-space-menu suhina-studio@light 05f9d5f630489742
+expanded-cello suhina-studio@light c2e714dabb08ac16
 expanded-delay suhina-studio@light 962c18d7b9e50958
+expanded-double-bass suhina-studio@light 2ce7d925d083b397
 expanded-eq suhina-studio@light cdcacb82cf22d97d
 expanded-fm-synth suhina-studio@light 15980224d8af101b
 expanded-instrument suhina-studio@light 969c726aa456da7f
@@ -31,6 +33,8 @@ expanded-multiband suhina-studio@light f76df59e5653a74c
 expanded-reverb suhina-studio@light 0233fefdb8991a24
 expanded-subtractive suhina-studio@light 5643f861f5913b18
 expanded-vinyl-distortion suhina-studio@light 10ce73c243c715c3
+expanded-viola suhina-studio@light d771803f0bdcb1ed
+expanded-violin suhina-studio@light 0019a233410ca0e4
 export-dialog suhina-studio@light 2928c361c493c7e3
 grid-menu suhina-studio@light c45914e508c9b85a
 instrument-instrument suhina-studio@light fbbd218edc42600b
@@ -46,7 +50,7 @@ new-theme-dialog suhina-studio@light c8967f9fb6098e4d
 piano-roll suhina-studio@light 593697836971e443
 project-dialog suhina-studio@light 0d6b05e24a5f9cf9
 quantize-menu suhina-studio@light 9b3239ced14d09ea
-quick-add suhina-studio@light 763386ddb992ee65
+quick-add suhina-studio@light 039515da67e4e6c9
 sample-map suhina-studio@light 9968c5975fb704a7
 save-dialog suhina-studio@light 739427687c3983df
 settings suhina-studio@light 228c7b75bad40266

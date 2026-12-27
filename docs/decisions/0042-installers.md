@@ -4,7 +4,7 @@ read_when: installer, setup.exe, Inno Setup, MSI, disk image, dmg, deb, AppImage
 type: decision
 status: proposed
 built: partly
-last_verified: 2026-12-12
+last_verified: 2026-12-27
 covers:
   - packaging/windows/suhina.iss
   - packaging/linux/io.github.suhina_daw.Suhina.desktop

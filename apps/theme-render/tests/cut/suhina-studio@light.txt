@@ -2,6 +2,10 @@
 # "text"`, under the first scene that shows it. Written by
 # `SUHINA_BLESS=1 cargo test -p suhina-theme-render --test main painted` (tests/cut.rs).
 suhina-studio@light devices: clipped "-60"
+suhina-studio@light expanded-viola: clipped "180.00 ms"
+suhina-studio@light expanded-violin: clipped "200.00 ms"
+suhina-studio@light expanded-cello: clipped "220.00 ms"
+suhina-studio@light expanded-double-bass: clipped "230.00 ms"
 suhina-studio@light detail-beside: clipped "3.0 : 1   knee 6.0 dB"
 suhina-studio@light devices: clipped "Analog Clip"
 suhina-studio@light expanded-subtractive: clipped "Filter Freq Mod 1"

@@ -6,7 +6,7 @@ arrangement suhina-sheet 0e3f6bc88ac0381b
 arrangement-scrolled suhina-sheet 1086bb7eaa503dc7
 browser suhina-sheet 34f901efaa306148
 browser-plug-ins suhina-sheet 36ee298ab6dc60cc
-browser-search suhina-sheet 9b55d9d71162ff25
+browser-search suhina-sheet c2206b0b446db929
 clip-audio suhina-sheet d65688b493cc175c
 clip-midi suhina-sheet 0d299b7e5f2200cc
 color-menu-saved suhina-sheet c962762dc9121f15
@@ -20,7 +20,9 @@ detail-beside suhina-sheet bf1de917df19dfc7
 device-group suhina-sheet 3310308b654cf2e4
 devices suhina-sheet 53c44d3c3e12d5e4
 empty-space-menu suhina-sheet 6377a5b3b0d35fcd
+expanded-cello suhina-sheet db52744885c35a90
 expanded-delay suhina-sheet e3c026b86f716321
+expanded-double-bass suhina-sheet 115d475eb21219a1
 expanded-eq suhina-sheet 10c7f90d521e5fae
 expanded-fm-synth suhina-sheet 4e1e8775a73af3f8
 expanded-instrument suhina-sheet 2043ba3db07e3fe5
@@ -31,6 +33,8 @@ expanded-multiband suhina-sheet 2be62cb9a23a5032
 expanded-reverb suhina-sheet af3eea4b95b68e8b
 expanded-subtractive suhina-sheet 90780e0fc6004455
 expanded-vinyl-distortion suhina-sheet 366ba64c5a17e095
+expanded-viola suhina-sheet a1f2bcc8e2fb6b29
+expanded-violin suhina-sheet 7020c4049d029384
 export-dialog suhina-sheet 8d4abce68d2242e9
 grid-menu suhina-sheet a9f539e63ecf0264
 instrument-instrument suhina-sheet 730a85d32ee24238
@@ -46,7 +50,7 @@ new-theme-dialog suhina-sheet b6cd71f6b2d8ea5f
 piano-roll suhina-sheet 8d82ffc359f04920
 project-dialog suhina-sheet b4c53d498aa00208
 quantize-menu suhina-sheet 0bfcba3b1b254e3a
-quick-add suhina-sheet 52f4588533353cdd
+quick-add suhina-sheet d55048107c7a8b69
 sample-map suhina-sheet 8ab201c8cd26ae3e
 save-dialog suhina-sheet 815b8dc6a7bfed9b
 settings suhina-sheet 2413e47bc185ec3b

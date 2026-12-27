@@ -3,7 +3,7 @@ description: The Violin bowed-string instrument powered by the Spectral FFT engi
 read_when: Violin, violin, bowed string, spectral, FFT, polyphony, articulation, pizzicato, harmonics, mute, sounding point, bow noise, vibrato, release, expression, room, finish, device panel
 type: spec
 status: current
-last_verified: 2026-12-24
+last_verified: 2026-12-27
 covers:
   - devices/violin/**
   - crates/strings-fft/**

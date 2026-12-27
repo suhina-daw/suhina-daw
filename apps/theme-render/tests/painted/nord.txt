@@ -6,7 +6,7 @@ arrangement nord f00252b7ae653fe6
 arrangement-scrolled nord e2e62a3163686510
 browser nord 800bfa51d3b37d7c
 browser-plug-ins nord 9ce0f55d220ec84f
-browser-search nord 7d2b8848b6cd4ecb
+browser-search nord 4ba7793d0fd70121
 clip-audio nord d8861405a5ef5e3e
 clip-midi nord 3fdca37f0070aa74
 color-menu-saved nord ac93a28439f4034b
@@ -20,7 +20,9 @@ detail-beside nord 5c6d7503e6c86d76
 device-group nord c4287cbe6e9f26c8
 devices nord 375bfe06b7090388
 empty-space-menu nord 93c0affd8e9150b4
+expanded-cello nord 65f44c421abe20d9
 expanded-delay nord 203b47e450763418
+expanded-double-bass nord f124f557c4cfd9bc
 expanded-eq nord d5f84b23c8e147e1
 expanded-fm-synth nord 8de4f9de8952ad36
 expanded-instrument nord 45aa466b49a361a2
@@ -31,6 +33,8 @@ expanded-multiband nord fdcb986bfd5e0711
 expanded-reverb nord 882bcb59df0d1f4b
 expanded-subtractive nord f5c3fbeff41cf2d2
 expanded-vinyl-distortion nord df4adcda97a52438
+expanded-viola nord 77a578d3595cb838
+expanded-violin nord ca3b4241a179149d
 export-dialog nord 8f1a4a04c5519bce
 grid-menu nord 7d1e2921a571e569
 instrument-instrument nord 195393fa2d2b7e3b
@@ -46,7 +50,7 @@ new-theme-dialog nord c1475fac6d674f1d
 piano-roll nord 2094de539640193c
 project-dialog nord 031c8484323f303a
 quantize-menu nord 9b64a27474b55dd5
-quick-add nord 65ac60cf8b99461d
+quick-add nord a3b9a1963617276d
 sample-map nord 6dd909473f578897
 save-dialog nord aef4ccee15191490
 settings nord b1db557edd61cbd5

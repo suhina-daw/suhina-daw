@@ -6,7 +6,7 @@ arrangement suhina-blocks fd68aa46efed67b5
 arrangement-scrolled suhina-blocks 25c71d58e1402c7f
 browser suhina-blocks 425f13178e144665
 browser-plug-ins suhina-blocks 76b463bff12dfd93
-browser-search suhina-blocks 7b841fd145d91962
+browser-search suhina-blocks 4b704b6496172414
 clip-audio suhina-blocks f2b5a6d099f4131c
 clip-midi suhina-blocks 4c08e17d7da96417
 color-menu-saved suhina-blocks 002638e4c03b241d
@@ -20,7 +20,9 @@ detail-beside suhina-blocks 1c3a8fef70226949
 device-group suhina-blocks 6e6dd59b4da2a08f
 devices suhina-blocks 0f4613f4c8f92092
 empty-space-menu suhina-blocks 154d747457caa4f1
+expanded-cello suhina-blocks b6526e9fc78e835f
 expanded-delay suhina-blocks c7b9a6a7b32f2ad9
+expanded-double-bass suhina-blocks 94b5172b82064270
 expanded-eq suhina-blocks b758a46ae2d83db6
 expanded-fm-synth suhina-blocks f3e42c34a487211a
 expanded-instrument suhina-blocks 2ecb7579df04f19f
@@ -31,6 +33,8 @@ expanded-multiband suhina-blocks 5c0a2a5da58eb74c
 expanded-reverb suhina-blocks 237b8f0049e5182a
 expanded-subtractive suhina-blocks 5f0cb33d1e2f5aa0
 expanded-vinyl-distortion suhina-blocks cc9323005086f150
+expanded-viola suhina-blocks cf0ef25d01d98dc8
+expanded-violin suhina-blocks cb5f7a313daac525
 export-dialog suhina-blocks a53d13547f50e75f
 grid-menu suhina-blocks fd9b566a66464953
 instrument-instrument suhina-blocks 5088eb3440117f60
@@ -46,7 +50,7 @@ new-theme-dialog suhina-blocks 03f1dba980381b7f
 piano-roll suhina-blocks 66d5b45c516d7101
 project-dialog suhina-blocks d075708ed8d2b78d
 quantize-menu suhina-blocks a5910324d34eef41
-quick-add suhina-blocks a7aaa86d2b17b88a
+quick-add suhina-blocks a1e43bed1107b15e
 sample-map suhina-blocks 5c9686ff60af8ebd
 save-dialog suhina-blocks 15328e067c7e4b46
 settings suhina-blocks 60b1255a12e71b78
