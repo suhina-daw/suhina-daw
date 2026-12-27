@@ -1066,9 +1066,10 @@ depth, are hidden while it is folded, and the Launcher view hides their columns;
 the same groups, and folding is part of the view, not an edit, so it does not undo. The fold
 button reserves 20 px of width, with the small triangle kept at its established position.
 For a container, a dedicated disclosure gutter spans the full height of its header, including
-tall headers with routing controls. It faces the timeline: on the left when headers are on
-the right, and on the right when headers are on the left. The small glyph follows that gutter;
-the name and mixer controls stay outside it. The adjacent thin color band remains a separate
+tall headers with routing controls. It is the column where an ordinary track has its fold
+triangle, on whichever side the headers are, so a group's name, buttons, volume and pan stand in
+the tracks' columns; the name and mixer controls stay outside it. The volumes of every track start
+in one column, where that of the track in the most groups does. The adjacent thin color band remains a separate
 color action. Hover reveals the whole clickable surface with a subtle rounded fill and border;
 keyboard focus uses the theme's accent outline. A tooltip names Fold/Unfold and explains
 the header double-click alternative. The Launcher uses the full height of the title strip.

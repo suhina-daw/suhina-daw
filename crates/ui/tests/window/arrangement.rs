@@ -1114,7 +1114,7 @@ fn container_headers_have_wide_fold_targets_and_double_click_toggles_them() {
 }
 
 #[test]
-fn container_disclosure_uses_the_full_inner_edge_and_leaves_the_color_band_separate() {
+fn container_disclosure_uses_the_full_height_and_leaves_the_color_band_separate() {
     struct Arrangement {
         timeline: Timeline,
         state: ArrangementViewState,
@@ -1145,7 +1145,7 @@ fn container_disclosure_uses_the_full_inner_edge_and_leaves_the_color_band_separ
             let color = harness.get_by_label("Container color").rect();
             assert!((target.top() - header.top()).abs() <= 1.0, "{target:?} / {header:?}");
             assert!((target.bottom() - header.bottom()).abs() <= 1.0, "{target:?} / {header:?}");
-            assert_eq!(target.center().x > header.center().x, headers_left);
+            assert!(target.center().x < header.center().x, "where a track's fold triangle is");
             assert!(!target.intersects(color), "the color strip keeps its own action");
             // Exercise the entire gutter, well away from the small glyph at the top.
             for fraction in [0.08, 0.5, 0.92] {

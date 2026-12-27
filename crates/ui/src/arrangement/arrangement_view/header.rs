@@ -184,6 +184,8 @@ pub(super) struct Nest<'a> {
     pub(super) places: &'a [Place],
     /// The group tracks, with their names.
     pub(super) groups: &'a [(TrackId, String)],
+    /// How many groups the deepest track is in, folded away or not.
+    pub(super) deepest: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -277,6 +279,7 @@ pub(super) fn track_header(
             headers_left: state.headers_left,
             depth: lane.depth,
             ancestors: ancestors.len(),
+            deepest: nest.deepest,
             armable: lane.armable,
             notes: lane.plays_notes,
             takes: has_takes,
@@ -474,13 +477,11 @@ pub(super) fn track_header(
         let drawn = crate::kit::skin::paint_as(&el, painter, fold, "fold", fold_state, color);
         let center = fold.center();
         let (wide, tall) = (7.0, 4.0);
-        // A closed container points into its header; an open one points down.
-        let direction = if group_fold && state.headers_left { -1.0 } else { 1.0 };
         let points = if folded {
             vec![
-                Pos2::new(center.x - direction * tall / 2.0, center.y - wide / 2.0),
-                Pos2::new(center.x - direction * tall / 2.0, center.y + wide / 2.0),
-                Pos2::new(center.x + direction * tall / 2.0, center.y),
+                Pos2::new(center.x - tall / 2.0, center.y - wide / 2.0),
+                Pos2::new(center.x - tall / 2.0, center.y + wide / 2.0),
+                Pos2::new(center.x + tall / 2.0, center.y),
             ]
         } else {
             vec![
@@ -560,6 +561,7 @@ pub(super) fn track_header(
                 headers_left: state.headers_left,
                 depth: lane.depth,
                 ancestors: ancestors.len(),
+                deepest: nest.deepest,
                 hidden: state.header_buttons.into(),
                 ..Default::default()
             },

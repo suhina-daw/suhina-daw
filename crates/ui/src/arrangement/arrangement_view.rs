@@ -1360,6 +1360,7 @@ fn show_lanes(
     // Group tracks a track can play into.
     let groups: Vec<(TrackId, String)> =
         timeline.lanes.iter().filter(|l| l.kind == ColumnKind::Group).map(|l| (l.track, l.name.clone())).collect();
+    let deepest = timeline.lanes.iter().map(|l| l.depth).max().unwrap_or(0);
 
     // The clips and the tracks in the order the view draws them: what a Shift-click takes its run
     // of clips or of tracks from.
@@ -1682,7 +1683,7 @@ fn show_lanes(
         drop(lane_el);
         state.in_lane = false;
         let header = Rect::from_x_y_ranges(headers, row.time.y_range());
-        let nest = Nest { places: &places, groups: &groups };
+        let nest = Nest { places: &places, groups: &groups, deepest };
         let order = HeaderOrder { children: shown.children, tracks: &track_order };
         track_header(
             ui,
@@ -1938,7 +1939,7 @@ fn show_lanes(
         }
         // A return's header is a track's: volume and pan, mute, solo, its menu, its height.
         let header = Rect::from_x_y_ranges(headers, row.time.y_range());
-        let nest = Nest { places: &places, groups: &groups };
+        let nest = Nest { places: &places, groups: &groups, deepest };
         let order = HeaderOrder { children: 0, tracks: &[] };
         track_header(ui, &fixed_painter, header, fixed, lane, 0, &nest, &order, timeline, state, actions);
         // Its automation lanes, under it, as a track's.
