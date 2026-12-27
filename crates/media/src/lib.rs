@@ -26,12 +26,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use suhina_model::{AudioData, AudioPool};
 use suhina_model::{LaneData, Project};
-use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::well_known::FORMAT_ID_WAVE;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Timestamp;
 
 /// Longest decoded duration; the independent byte budget also applies.
 pub(crate) const MAX_SECONDS: f64 = 60.0 * 60.0 * 2.0;
@@ -481,88 +483,171 @@ pub fn decode_file_prefix(path: &Path, seconds: f64) -> Result<AudioData, crate:
     decode_file_with_limit(path, Some(seconds))
 }
 
-fn decode_file_with_limit(path: &Path, seconds: Option<f64>) -> Result<AudioData, crate::MediaError> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(extension);
-    }
-    decode_stream(stream, &hint, seconds)
+fn decode_file_with_limit(path: &Path, seconds: Option<f64>) -> Result<AudioData, MediaError> {
+    AudioReader::open(path)?.collect(seconds)
 }
 
-fn decode_stream(stream: MediaSourceStream, hint: &Hint, seconds: Option<f64>) -> Result<AudioData, MediaError> {
-    let mut format = symphonia::default::get_probe()
-        .probe(hint, stream, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| format!("unsupported or unreadable format: {e}"))?;
-    let track = format.default_track(TrackType::Audio).ok_or("no audio track")?;
-    let track_id = track.id;
-    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio codec parameters")?.clone();
-    let sample_rate = params.sample_rate.ok_or("unknown sample rate")?;
-    let channels =
-        params.channels.as_ref().map(|c| c.count()).filter(|c| (1..=32).contains(c)).ok_or("unknown channel count")?;
-    let channels = u16::try_from(channels).map_err(|_| "too many channels")?;
-    let full_limit = decode_limit(sample_rate, usize::from(channels))?;
-    let max_samples = match seconds {
-        Some(seconds) => ((seconds * f64::from(sample_rate)).floor() as usize)
-            .max(1)
-            .checked_mul(usize::from(channels))
-            .filter(|n| *n <= full_limit)
-            .ok_or("audio prefix exceeds the memory budget")?,
-        None => full_limit,
-    };
-    if seconds.is_none()
-        && track
-            .num_frames
-            .is_some_and(|frames| frames.checked_mul(u64::from(channels)).is_none_or(|n| n > max_samples as u64))
-    {
-        return Err("audio header exceeds the duration or 1 GiB memory budget".into());
+/// A file opened for bounded, sequential reads on a worker thread. Project loads
+/// and selections use the same decoder and channel checks.
+pub struct AudioReader {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track_id: u32,
+    sample_rate: u32,
+    channels: u16,
+    num_frames: Option<u64>,
+}
+
+impl AudioReader {
+    pub fn open(path: &Path) -> Result<Self, MediaError> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(extension);
+        }
+        Self::new(stream, &hint)
     }
 
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(&params, &AudioDecoderOptions::default())
-        .map_err(|e| format!("unsupported codec: {e}"))?;
-    let mut samples = Vec::new();
-    let mut packet_samples = Vec::new();
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) | Err(SymphoniaError::ResetRequired) => break,
-            Err(e) => return Err(format!("read error: {e}").into()),
+    fn new(stream: MediaSourceStream<'static>, hint: &Hint) -> Result<Self, MediaError> {
+        let format = symphonia::default::get_probe()
+            .probe(hint, stream, FormatOptions::default(), MetadataOptions::default())
+            .map_err(|e| format!("unsupported or unreadable format: {e}"))?;
+        let track = format.default_track(TrackType::Audio).ok_or("no audio track")?;
+        let track_id = track.id;
+        let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio codec parameters")?.clone();
+        let sample_rate = params.sample_rate.ok_or("unknown sample rate")?;
+        let channels = params
+            .channels
+            .as_ref()
+            .map(|c| c.count())
+            .filter(|c| (1..=32).contains(c))
+            .ok_or("unknown channel count")?;
+        let channels = u16::try_from(channels).map_err(|_| "too many channels")?;
+        let num_frames = track.num_frames;
+        decode_limit(sample_rate, usize::from(channels))?;
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())
+            .map_err(|e| format!("unsupported codec: {e}"))?;
+        Ok(Self { format, decoder, track_id, sample_rate, channels, num_frames })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn collect(self, seconds: Option<f64>) -> Result<AudioData, MediaError> {
+        let (sample_rate, channels) = (self.sample_rate, self.channels);
+        let full_limit = decode_limit(sample_rate, usize::from(channels))?;
+        let max_samples = match seconds {
+            Some(seconds) => ((seconds * f64::from(sample_rate)).floor() as usize)
+                .max(1)
+                .checked_mul(usize::from(channels))
+                .filter(|n| *n <= full_limit)
+                .ok_or("audio prefix exceeds the memory budget")?,
+            None => full_limit,
         };
-        if packet.track_id != track_id {
-            continue;
+        if seconds.is_none()
+            && self
+                .num_frames
+                .is_some_and(|frames| frames.checked_mul(u64::from(channels)).is_none_or(|n| n > max_samples as u64))
+        {
+            return Err("audio header exceeds the duration or 1 GiB memory budget".into());
         }
-        match decoder.decode(&packet) {
-            Ok(decoded) => {
-                if decoded.num_planes() != usize::from(channels) {
-                    return Err("decoded channel count changed".into());
-                }
-                let frames = if seconds.is_some() {
-                    decoded.frames().min(max_samples.saturating_sub(samples.len()) / usize::from(channels))
-                } else {
-                    decoded.frames()
-                };
-                let prefix = decoded.slice(..frames);
-                let count = prefix.samples_interleaved();
-                reserve_audio(&mut samples, count, max_samples)?;
-                packet_samples.clear();
-                reserve_audio(&mut packet_samples, count, max_samples)?;
-                prefix.copy_to_vec_interleaved(&mut packet_samples);
-                samples.extend_from_slice(&packet_samples);
-                if seconds.is_some() && samples.len() == max_samples {
-                    break;
-                }
+
+        let mut samples = Vec::new();
+        let end = if seconds.is_some() { (max_samples / usize::from(channels)) as u64 } else { u64::MAX };
+        self.decode(
+            0..end,
+            false,
+            || Ok(()),
+            |block| {
+                reserve_audio(&mut samples, block.len(), max_samples)?;
+                samples.extend_from_slice(block);
+                Ok(())
+            },
+        )?;
+        if samples.is_empty() {
+            return Err("no audio decoded".into());
+        }
+        Ok(AudioData { sample_rate, channels, samples })
+    }
+
+    /// Deliver only the requested interleaved frames. Return the number of frames
+    /// seen from the beginning, including one frame of lookahead to distinguish EOF.
+    /// Check for cancellation even when discarding a compressed source's prefix.
+    pub fn read_blocks(
+        self,
+        range: std::ops::Range<u64>,
+        check: impl Fn() -> Result<(), String>,
+        take: impl FnMut(&[f32]) -> Result<(), String>,
+    ) -> Result<u64, MediaError> {
+        self.decode(range, true, check, take)
+    }
+
+    fn decode(
+        mut self,
+        range: std::ops::Range<u64>,
+        lookahead: bool,
+        check: impl Fn() -> Result<(), String>,
+        mut take: impl FnMut(&[f32]) -> Result<(), String>,
+    ) -> Result<u64, MediaError> {
+        let stop = range.end.saturating_add(u64::from(lookahead));
+        let mut position = 0u64;
+        // WAV timestamps count frames. For other containers the decoder's output
+        // (including codec delay and padding) defines the same positions as a full load.
+        if range.start > 0 && self.format.format_info().format == FORMAT_ID_WAVE {
+            if let Some(frames) = self.num_frames
+                && frames <= range.start
+            {
+                return Ok(frames);
             }
-            // A damaged packet is skipped, as players do.
-            Err(SymphoniaError::DecodeError(_) | SymphoniaError::IoError(_)) => continue,
-            Err(e) => return Err(format!("decode error: {e}").into()),
+            let ts = Timestamp::new(i64::try_from(range.start).map_err(|_| "audio position is too large")?);
+            let seek = self
+                .format
+                .seek(SeekMode::Accurate, SeekTo::Timestamp { ts, track_id: self.track_id })
+                .map_err(|e| format!("audio seek failed: {e}"))?;
+            position = u64::try_from(seek.actual_ts.get()).map_err(|_| "invalid audio position")?;
+            self.decoder.reset();
         }
+        let mut block = Vec::new();
+        loop {
+            check()?;
+            let packet = match self.format.next_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) | Err(SymphoniaError::ResetRequired) => break,
+                Err(e) => return Err(format!("read error: {e}").into()),
+            };
+            if packet.track_id != self.track_id {
+                continue;
+            }
+            let decoded = match self.decoder.decode(&packet) {
+                Ok(decoded) => decoded,
+                Err(SymphoniaError::DecodeError(_) | SymphoniaError::IoError(_)) => continue,
+                Err(e) => return Err(format!("decode error: {e}").into()),
+            };
+            if decoded.num_planes() != usize::from(self.channels) {
+                return Err("decoded channel count changed".into());
+            }
+            let offset = |frame: u64| frame.saturating_sub(position).min(decoded.frames() as u64) as usize;
+            let end = offset(range.end);
+            for from in (offset(range.start)..end).step_by(4096) {
+                let part = decoded.slice(from..end.min(from.saturating_add(4096)));
+                block.clear();
+                reserve_audio(&mut block, part.samples_interleaved(), 4096 * usize::from(self.channels))?;
+                part.copy_to_vec_interleaved(&mut block);
+                take(&block)?;
+            }
+            position = position.saturating_add(decoded.frames() as u64);
+            if position >= stop {
+                return Ok(stop);
+            }
+        }
+        Ok(position)
     }
-    if samples.is_empty() {
-        return Err("no audio decoded".into());
-    }
-    Ok(AudioData { sample_rate, channels, samples })
 }
 
 #[cfg(test)]

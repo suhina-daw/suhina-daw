@@ -61,6 +61,10 @@ and loops. Reject other sources, arrangement start, unavailable history and inac
 projects. Never start a render as a fallback. Without recent mode the existing
 offline selections keep their meanings.
 
+A raw sample or reference is read in blocks. A request late in a WAV starts at the
+packet containing the selected frame. Other formats can decode earlier packets
+without retaining them. A selection does not have to fit in the project audio pool.
+
 ## Local measurements
 
 `audio.analyze` uses the same source and time selection. It measures the complete

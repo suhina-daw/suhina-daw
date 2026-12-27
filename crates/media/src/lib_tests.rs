@@ -148,7 +148,7 @@ fn prefix_decoding_stops_reading_after_the_requested_frames() {
     let stream = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
     hint.with_extension("wav");
-    let data = decode_stream(stream, &hint, Some(2.0)).unwrap();
+    let data = AudioReader::new(stream, &hint).unwrap().collect(Some(2.0)).unwrap();
     assert_eq!((data.channels, data.frames()), (2, 2 * 44_100));
     assert_eq!(&data.samples[..2], &[0.5, -0.5]);
     assert!(read.load(Ordering::Relaxed) < total / 2, "the rest of the file is not read");
@@ -167,6 +167,20 @@ fn a_compressed_prefix_matches_the_full_decode_and_short_files_are_kept() {
     let spec = AudioFileSpec { format: AudioFormat::Flac, depth: BitDepth::Pcm16, ..AudioFileSpec::float_wav(8_000) };
     write_audio_file(&path, &samples, &spec, WriteMode::Export { overwrite: false }).unwrap();
     let whole = decode_file(&path).unwrap();
+    let mut selected = Vec::new();
+    let seen = AudioReader::open(&path)
+        .unwrap()
+        .read_blocks(
+            12_345..17_777,
+            || Ok(()),
+            |samples| {
+                selected.extend_from_slice(samples);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(seen, 17_778);
+    assert_eq!(selected, whole.samples[24_690..35_554]);
     let prefix = decode_file_prefix(&path, 2.0).unwrap();
     assert_eq!(prefix.frames(), 16_000);
     assert_eq!(prefix.samples, whole.samples[..32_000]);
@@ -374,4 +388,34 @@ fn generated_audio_must_fit_the_project_decoder() {
     assert!(project_sample_count(48_000, 2, last + 1).is_err());
     assert!(project_sample_count(48_000, 2, usize::MAX).is_err());
     assert!(project_sample_count(8000, 1, 7200 * 8000 + 1).is_err());
+}
+
+#[test]
+fn a_late_wav_selection_skips_the_prefix_and_reports_exact_eof() {
+    let dir = temp_dir("late-wav");
+    let path = dir.join("long.wav");
+    write_wav(&path, 2, 441_000);
+    let bytes = std::fs::read(&path).unwrap();
+    let size = bytes.len();
+    let read = Arc::new(AtomicUsize::new(0));
+    let source = CountedSource { cursor: std::io::Cursor::new(bytes), read: Arc::clone(&read) };
+    let stream = MediaSourceStream::new(Box::new(source), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("wav");
+    let mut selected = Vec::new();
+    let frames = AudioReader::new(stream, &hint)
+        .unwrap()
+        .read_blocks(
+            440_987..441_000,
+            || Ok(()),
+            |block| {
+                selected.extend_from_slice(block);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(frames, 441_000);
+    assert_eq!(selected, [0.5, -0.5].repeat(13));
+    assert!(read.load(Ordering::Relaxed) < size / 2);
+    let _ = std::fs::remove_dir_all(dir);
 }
