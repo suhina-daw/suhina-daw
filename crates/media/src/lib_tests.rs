@@ -363,3 +363,15 @@ fn a_project_opened_by_its_bare_name_finds_its_files_beside_it() {
     let found = locate("tests/data/tones-plain.stem.mp4", None, std::path::Path::new(""), &Trusted::default());
     assert!(found.is_some_and(|p| p.ends_with("tones-plain.stem.mp4")));
 }
+
+#[test]
+fn generated_audio_must_fit_the_project_decoder() {
+    let frames = 48_000 * 60 * 50;
+    assert_eq!(project_sample_count(48_000, 1, frames).unwrap(), frames);
+    assert!(project_sample_count(48_000, 2, frames).is_err());
+    let last = MAX_DECODED_SAMPLES / 2;
+    assert_eq!(project_sample_count(48_000, 2, last).unwrap(), MAX_DECODED_SAMPLES);
+    assert!(project_sample_count(48_000, 2, last + 1).is_err());
+    assert!(project_sample_count(48_000, 2, usize::MAX).is_err());
+    assert!(project_sample_count(8000, 1, 7200 * 8000 + 1).is_err());
+}

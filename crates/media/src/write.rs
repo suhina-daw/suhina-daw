@@ -205,11 +205,37 @@ pub fn write_audio_file_with_progress(
     progress: &mut dyn FnMut(f32),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), crate::MediaError> {
-    let mut watch = Watch { progress, cancelled };
+    write_channels(path, samples, spec, mode, 2, Watch { progress, cancelled })
+}
+
+/// Write a new mono or stereo file that a project can load again.
+pub fn write_project_wav(path: &Path, samples: &[f32], rate: u32, channels: u16) -> Result<(), crate::MediaError> {
+    if !matches!(channels, 1 | 2) {
+        return Err("a project WAV needs one or two channels".into());
+    }
+    crate::project_sample_count(rate, channels, samples.len() / usize::from(channels))?;
+    write_channels(
+        path,
+        samples,
+        &AudioFileSpec::float_wav(rate),
+        WriteMode::Export { overwrite: false },
+        channels,
+        Watch { progress: &mut |_| {}, cancelled: &|| false },
+    )
+}
+
+fn write_channels(
+    path: &Path,
+    samples: &[f32],
+    spec: &AudioFileSpec,
+    mode: WriteMode,
+    channels: u16,
+    mut watch: Watch<'_>,
+) -> Result<(), crate::MediaError> {
     if spec.sample_rate < 8000 || spec.sample_rate > 384_000 {
         return Err(format!("sample rate {} is not supported", spec.sample_rate).into());
     }
-    if !samples.len().is_multiple_of(2) {
+    if !samples.len().is_multiple_of(usize::from(channels)) {
         return Err("the audio is not a whole number of stereo frames".into());
     }
     if let Some(why) = mode.blocked(path) {
@@ -219,7 +245,7 @@ pub fn write_audio_file_with_progress(
     // The staged file, beside the destination so the move is a rename on one filesystem.
     let stage = staged(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let encoded = match spec.format {
-        AudioFormat::Wav => write_wav(&stage, samples, spec, &mut watch),
+        AudioFormat::Wav => write_wav(&stage, samples, spec, channels, &mut watch),
         AudioFormat::Flac => write_flac(&stage, samples, spec, &mut watch),
         AudioFormat::Ogg => write_ogg(&stage, samples, spec, &mut watch),
         AudioFormat::Mp3 => write_mp3(&stage, samples, spec, &mut watch),
@@ -481,7 +507,13 @@ impl Dither {
 
 /// Writes a WAV through hound: `32f` as float samples, `24` and `16` as PCM, dithered when
 /// asked. Hound takes the samples as full-range `i32` and shifts them to the depth itself.
-fn write_wav(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Watch<'_>) -> Result<(), String> {
+fn write_wav(
+    path: &Path,
+    samples: &[f32],
+    spec: &AudioFileSpec,
+    channels: u16,
+    watch: &mut Watch<'_>,
+) -> Result<(), String> {
     let fail = |e: hound::Error| format!("{}: {e}", path.display());
     let sample_format = match spec.depth {
         BitDepth::Float32 => hound::SampleFormat::Float,
@@ -492,7 +524,7 @@ fn write_wav(path: &Path, samples: &[f32], spec: &AudioFileSpec, watch: &mut Wat
         BitDepth::Pcm24 => 24,
         BitDepth::Pcm16 => 16,
     };
-    let wav_spec = hound::WavSpec { channels: 2, sample_rate: spec.sample_rate, bits_per_sample: bits, sample_format };
+    let wav_spec = hound::WavSpec { channels, sample_rate: spec.sample_rate, bits_per_sample: bits, sample_format };
     let mut writer = hound::WavWriter::create(path, wav_spec).map_err(fail)?;
     // Hound takes the samples in the depth's own range and errors past it.
     let dither = spec.dither && spec.depth.is_reduced();

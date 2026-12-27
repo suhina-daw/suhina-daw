@@ -555,6 +555,8 @@ impl AraRenderJob {
                 e.to_string()
             }
         })?;
+        // The printed stage is a project source, even when the offline renderer could fit more.
+        suhina_media::project_sample_count(self.rate, 2, frames as usize).map_err(|e| e.to_string())?;
         let total = u32::try_from(plan.total_frames()).map_err(|_| "ARA render is too long".to_string())?;
         let transport = events(&self.project, self.rate, start as u64, total, block);
         let rendered =
@@ -579,9 +581,7 @@ impl AraRenderJob {
         if cancelled() {
             return Err("The ARA render was cancelled".into());
         }
-        use suhina_media::write::{AudioFileSpec, WriteMode, write_audio_file};
-        write_audio_file(&path, &samples, &AudioFileSpec::float_wav(rate), WriteMode::Export { overwrite: false })
-            .map_err(|e| e.to_string())?;
+        suhina_media::write::write_project_wav(&path, &samples, rate, 2).map_err(|e| e.to_string())?;
         Ok(AraRender {
             track,
             clip,

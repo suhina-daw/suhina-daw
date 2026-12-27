@@ -46,6 +46,18 @@ pub(crate) fn decode_limit(rate: u32, channels: usize) -> Result<usize, String> 
         .ok_or("audio size overflow")?)
     .min(MAX_DECODED_SAMPLES))
 }
+
+/// Return the sample count only if a fresh project load can decode this whole file.
+/// Check before allocating a render that will become a project source.
+pub fn project_sample_count(rate: u32, channels: u16, frames: usize) -> Result<usize, MediaError> {
+    let channels = usize::from(channels);
+    let limit = decode_limit(rate, channels)?;
+    frames
+        .checked_mul(channels)
+        .filter(|n| *n <= limit)
+        .ok_or_else(|| "the generated audio would exceed the project's duration or 1 GiB memory budget".into())
+}
+
 pub(crate) fn reserve_audio(samples: &mut Vec<f32>, additional: usize, limit: usize) -> Result<(), String> {
     let needed = samples
         .len()
