@@ -65,6 +65,7 @@ fn section_title(ui: &mut DeviceUi, title: &str, bounds: [f32; 4]) {
     );
 }
 
+// A toggle button keeps its name in both states; its accent fill shows when it is on.
 fn toggle(ui: &mut DeviceUi, id: &str, caption: &str, bounds: [f32; 4], tooltip: &str) {
     let x = UiBinding::new(id);
     push(
@@ -72,7 +73,7 @@ fn toggle(ui: &mut DeviceUi, id: &str, caption: &str, bounds: [f32; 4], tooltip:
         format!("{id}_toggle"),
         caption,
         bounds,
-        Some(Widget::Button { label: caption.into(), off_label: Some("Off".into()), indicator: false }),
+        Some(Widget::Button { label: caption.into(), off_label: None, indicator: false }),
         UiGesture::Toggle,
         Some(x),
         None,

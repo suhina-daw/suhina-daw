@@ -199,6 +199,30 @@ fn spectral_controls_do_not_break_audio() {
 }
 
 #[test]
+fn room_and_finish_toggle_changes_the_default_sound() {
+    let rendered = |post_on: f64| {
+        let mut device = Cello::new();
+        set(&mut device, "post_on", post_on);
+        Device::event(&mut device, NoteEvent::On { key: 50, velocity: 0.8 });
+        render(&mut device, 24_000)
+    };
+    let dry = rendered(0.0);
+    let wet = rendered(1.0);
+    let dry_rms = rms(&dry);
+    let wet_rms = rms(&wet);
+    let difference: Vec<f32> = wet.iter().zip(&dry).map(|(on, off)| on - off).collect();
+    let relative = rms(&difference) / dry_rms;
+    assert!(
+        wet_rms < dry_rms * 0.85,
+        "Room / Finish on should clearly lower the default output: {wet_rms:.5} against {dry_rms:.5}"
+    );
+    assert!(
+        relative > 0.3,
+        "Room / Finish toggle should audibly change the default sound: relative difference {relative:.3}"
+    );
+}
+
+#[test]
 fn expression_readout_tracks_the_selected_controller() {
     let mut device = Cello::new();
     assert!((device.readouts().expect("readout")[0] - 1.0).abs() < 1e-6);

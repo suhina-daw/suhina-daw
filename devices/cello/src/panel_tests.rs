@@ -47,8 +47,18 @@ fn both_canvases_expose_every_parameter_without_laying_out_unused_controls() {
                 && control.drawings().iter().any(|drawing| matches!(drawing, Draw::Value { .. }))
         });
         assert!(expression, "Expression value graph missing");
-        for toggle in canvas.controls.iter().filter(|c| c.gesture == UiGesture::Toggle) {
-            assert!(matches!(&toggle.widget, Some(Widget::Button { off_label: Some(off), .. }) if off == "Off"));
+        let toggle_names = [("mute", "Mute"), ("pizzicato", "Pizzicato"), ("post_on", "Room / Finish")];
+        let toggles: Vec<_> = canvas.controls.iter().filter(|c| c.gesture == UiGesture::Toggle).collect();
+        assert_eq!(toggles.len(), toggle_names.len());
+        for (id, caption) in toggle_names {
+            let toggle = toggles
+                .iter()
+                .find(|c| c.x.as_ref().is_some_and(|binding| binding.parameter == id))
+                .unwrap_or_else(|| panic!("{id} toggle missing"));
+            assert!(
+                matches!(&toggle.widget, Some(Widget::Button { label, off_label: None, indicator: false }) if label == caption),
+                "{id} toggle must keep its caption {caption:?} when off"
+            );
         }
         let mut bound: Vec<&str> = canvas
             .controls

@@ -16,7 +16,9 @@ use crate::profile::CharacterProfile;
 use crate::solver::fastmath;
 
 /// Far-mic attenuation relative to the near signal.
-const FAR_GAIN: f64 = 0.72;
+const FAR_GAIN: f64 = 0.45;
+/// Room reflection gain, so the Room knob's lower settings are still clearly audible.
+const ROOM_GAIN: f64 = 2.0;
 /// Damping corner of the room feedback, Hz.
 const ROOM_DAMP_HZ: f64 = 2_800.0;
 
@@ -112,8 +114,10 @@ impl FinishStage {
         }
         let left = if left.is_finite() { left } else { 0.0 };
         let right = if right.is_finite() { right } else { 0.0 };
-        let mic = if mic_blend.is_finite() { mic_blend.clamp(0.0, 1.0) } else { 0.35 };
-        let room = if room.is_finite() { room.clamp(0.0, 1.0) } else { 0.25 };
+        // Square-root tapers make the moderate default Mic Blend and Room settings clearly
+        // audible when the stage is switched in.
+        let mic = (if mic_blend.is_finite() { mic_blend } else { 0.35 }).clamp(0.0, 1.0).sqrt();
+        let room = (if room.is_finite() { room } else { 0.25 }).clamp(0.0, 1.0).sqrt();
         let finish = if finish.is_finite() { finish.clamp(0.0, 1.0) } else { 0.5 };
 
         // Near/far microphone balance: far darkens and lowers the direct signal.
@@ -146,8 +150,9 @@ impl FinishStage {
         let feedback = self.character.finish_room_feedback;
         self.line_l.push((feed_l + self.damp_l * feedback) as f32);
         self.line_r.push((feed_r + self.damp_r * feedback) as f32);
-        let wet_l = room * (early_l * 0.50 + late_l * 0.26 + early_r * 0.12);
-        let wet_r = room * (early_r * 0.50 + late_r * 0.26 + early_l * 0.12);
+        let room_gain = room * ROOM_GAIN;
+        let wet_l = room_gain * (early_l * 0.50 + late_l * 0.26 + early_r * 0.12);
+        let wet_r = room_gain * (early_r * 0.50 + late_r * 0.26 + early_l * 0.12);
         let mixed_l = direct_l + wet_l;
         let mixed_r = direct_r + wet_r;
 
