@@ -3,7 +3,7 @@ description: The built-in LFO effect - its controls, waveforms, transport behavi
 read_when: LFO, LFO device, modulation, modulation mapping, map parameter, lfo.map, lfo.unmap, lfo.setRange, mapped parameter, accent dot, modulation indicator, live parameter value, LFO scope
 type: spec
 status: current
-last_verified: 2026-12-24
+last_verified: 2026-12-27
 covers:
   - devices/lfo/**
   - crates/dsp/src/lfo.rs

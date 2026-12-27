@@ -4,9 +4,9 @@
 agent-dialog suhina-meadow d4e79f695c745066
 arrangement suhina-meadow 84652514760a14f4
 arrangement-scrolled suhina-meadow 6b829b8dd15573bf
-browser suhina-meadow 0e77f5561109aa7d
+browser suhina-meadow 384fa3af23e3a026
 browser-plug-ins suhina-meadow 3a116af1b0ffb69f
-browser-search suhina-meadow 89ae6a0cdd187ea9
+browser-search suhina-meadow bff724cbdd5520cc
 clip-audio suhina-meadow f578bd3ed09997d3
 clip-midi suhina-meadow 7b98c6b92aee141b
 color-menu-saved suhina-meadow 65c5f25beb856350
@@ -18,7 +18,7 @@ count-in-menu suhina-meadow 95cbef8f481c8621
 cpu suhina-meadow 024605a93940b114
 detail-beside suhina-meadow 68b2adce2218f107
 device-group suhina-meadow bfdba5659cce5b17
-devices suhina-meadow c99fff2061ba382c
+devices suhina-meadow a9b33a4605abad2b
 empty-space-menu suhina-meadow 7f8916bec00ae483
 expanded-delay suhina-meadow daf63937e7be5083
 expanded-eq suhina-meadow b94e6da99b1fd107
@@ -26,6 +26,7 @@ expanded-fm-synth suhina-meadow 432f0bb2b2cb0de1
 expanded-instrument suhina-meadow 47a46f1f8aa5e5ec
 expanded-instrument-model suhina-meadow cdfb7b1fa68d4e4e
 expanded-instrument-sample suhina-meadow 292e13e8164d31fd
+expanded-lfo suhina-meadow d821c605a91e1b74
 expanded-multiband suhina-meadow 54b41e36cc883b4e
 expanded-reverb suhina-meadow 7e006de6e5032fb3
 expanded-subtractive suhina-meadow 8a3f6fa365daa230

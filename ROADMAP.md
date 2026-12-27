@@ -1575,3 +1575,5 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   **ARA** and **Devices** tabs on the device area's left edge, and `device.setAra` turns a plug-in
   in the chain into a clip host and back, its ARA edits kept.
 
+- Built-in LFO effect with seven waveforms, free or tempo-synced rate, depth, offset, phase, delay, attack, smoothing, jitter, hold, retrigger and a live scrolling scope, plus eight mapping slots driving continuous and whole-number parameters of built-in, `.sd` and hosted plug-in devices on the same track additively over base and automation values, with live effective readouts, map mode and the `lfo.map`, `lfo.unmap`, `lfo.setRange` and `lfo.list` commands (spec: `docs/spec/lfo.md`).
+
