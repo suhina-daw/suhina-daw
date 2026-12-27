@@ -1297,10 +1297,11 @@ pub(crate) fn voice_key(
     region.pool_key().hash(&mut hasher);
     (clip.audio.warped, clip.audio.transpose.to_bits()).hash(&mut hasher);
     std::mem::discriminant(&clip.audio.stretch).hash(&mut hasher);
-    // The mode's settings: a changed grain, scatter, slice, tail or envelope is heard at once.
+    // The mode's settings: a changed grain, scatter, slice, tail, envelope or formants is heard
+    // at once.
     let warp = clip.audio.warp;
     (warp.slice.name(), warp.tail.name()).hash(&mut hasher);
-    for value in [warp.envelope, warp.grain, warp.scatter] {
+    for value in [warp.envelope, warp.grain, warp.scatter, warp.formants] {
         value.to_bits().hash(&mut hasher);
     }
     for marker in &clip.audio.warp_markers {

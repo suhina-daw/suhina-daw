@@ -478,7 +478,7 @@ fn formant_vowel(mode: StretchMode, formants: f64, transpose: f64, seconds: f64)
 }
 
 /// The tolerance of the formant test: the kept vowel's spectral centroid stays within this
-/// fraction of the untransposed vowel's. Without formant handling it rises by about the pitch
+/// fraction of the untransposed vowel's. Without formant handling it moves by about the pitch
 /// ratio (1.5 here).
 const FORMANT_CENTROID_TOLERANCE: f32 = 0.12;
 
@@ -487,13 +487,19 @@ fn high_quality_keeps_a_transposed_vowels_spectral_envelope() {
     let sr = 48_000;
     let source = vowel(110.0, 5.0, sr);
     let reference = spectral_centroid(&source.samples);
-    let moved = spectral_centroid(&formant_vowel(StretchMode::HighQuality, 0.0, 7.0, 4.0));
-    let kept = spectral_centroid(&formant_vowel(StretchMode::HighQuality, 100.0, 7.0, 4.0));
-    assert!(moved > reference * 1.25, "without formants the envelope moves with the pitch: {moved} from {reference}");
-    assert!(
-        (kept / reference - 1.0).abs() < FORMANT_CENTROID_TOLERANCE,
-        "kept centroid {kept} against {reference} (tolerance {FORMANT_CENTROID_TOLERANCE})"
-    );
+    for semitones in [7.0f64, -7.0] {
+        let moved = spectral_centroid(&formant_vowel(StretchMode::HighQuality, 0.0, semitones, 4.0));
+        let kept = spectral_centroid(&formant_vowel(StretchMode::HighQuality, 100.0, semitones, 4.0));
+        let moved_far = if semitones > 0.0 { moved > reference * 1.25 } else { moved < reference * 0.75 };
+        assert!(
+            moved_far,
+            "{semitones} st: without formants the envelope moves with the pitch: {moved} from {reference}"
+        );
+        assert!(
+            (kept / reference - 1.0).abs() < FORMANT_CENTROID_TOLERANCE,
+            "{semitones} st: kept centroid {kept} against {reference} (tolerance {FORMANT_CENTROID_TOLERANCE})"
+        );
+    }
 }
 
 #[test]
