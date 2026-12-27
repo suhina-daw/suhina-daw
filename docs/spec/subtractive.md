@@ -267,7 +267,10 @@ response over 20 Hz to 20 kHz, following Mode, Frequency and Resonance, in the t
 `--device-series-4` color so it stands apart from the oscillator and LFO scopes; its response
 curve is clipped to the plot field rather than clamped, so a response below the plotted -48 dB
 floor leaves through the bottom edge and vanishes instead of drawing a horizontal line there. A signal-flow
-diagram and live peak readouts are drawn with theme tokens. Toggles fill with the theme accent
+diagram and live peak readouts are drawn with theme tokens. The host-drawn graphs follow each
+referenced parameter's live effective value when LFO modulation drives it (for example Shape
+moving the Osc 1 waveform and mix scopes, or Filter Frequency/Resonance moving the response curve),
+while the knobs and readouts stay anchored to the base or automated value. Toggles fill with the theme accent
 when on and show Off when off.
 
 A controller's knobs page through one fixed default order based on the closed device: the compact
