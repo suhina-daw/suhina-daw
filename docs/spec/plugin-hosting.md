@@ -267,8 +267,14 @@ The engine normally reserves 3 ms of this total for finishing the mix and schedu
 always leaves the plug-ins at least 80 % of this block's share of the time until the next
 take. The half-batch minimum still applies. With a track armed, the queue can empty on
 every take. At 48 kHz with 128 frames, a block starting immediately then gets 2.13 ms of
-the 2.67 ms period before any bus shares. A later start leaves less time. This changes
-neither the queue depth nor delay compensation.
+the 2.67 ms period before any bus shares. One downstream bus with a plug-in, including
+Main, leaves the track 1.60 ms. A later start leaves less time until the half-batch
+minimum applies. This changes neither the queue depth nor delay compensation.
+
+The 0.53 ms left in the immediate-start example must cover the remaining mix and any
+early callback (#1497). A late plug-in can use up its entire share. If the rest of the
+work takes longer than the time left, the device can run out of audio. Compare device
+and input underruns alongside late plug-in blocks in the audio trace.
 
 For the relationship between the device period and real-time work, see Apple's
 [Understanding Audio Workgroups](https://developer.apple.com/documentation/audiotoolbox/understanding-audio-workgroups)

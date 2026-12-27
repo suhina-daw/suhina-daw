@@ -263,45 +263,115 @@ fn an_empty_queue_right_after_a_take_leaves_the_plugins_the_device_period() {
     assert_due(renderer.deadline_at(FRAMES, now), now, 125);
 }
 
-/// At 48 kHz a 128-frame period lasts 2.67 ms. Three 600 µs round trips in series
-/// fit even with a second track playing, but the half-block floor lost the last effect.
-#[test]
-fn an_armed_input_keeps_all_three_effects_at_128_frames() {
+const PERIOD_128: Duration = Duration::from_nanos(2_666_667);
+const TRIP: Duration = Duration::from_micros(600);
+
+/// An armed input through three serial effects alongside a silent but busy backing track.
+fn monitored_project() -> Project {
     let effects = ["amp1", "echo", "verb"].map(|id| Device::new(id, DeviceKind::Au { id: format!("aufx/{id}/test") }));
     let mut p = tracks(vec![effects.into(), vec![plug()]]);
     p.tracks[0].content = ContentKinds { audio: true, notes: false };
     p.tracks[0].audio_input = AudioInput { channels: InputChannels::Mono(1), monitor: Monitor::Auto };
     p.arrangement.lanes.remove(0);
-    let log = Arc::default();
+    p
+}
+
+fn monitored_effects(log: &Arc<Mutex<Vec<Hand>>>, trips: [Duration; 3]) -> Vec<Timed> {
     let mut stands: Vec<_> =
-        ["amp", "echo", "verb"].map(|name| Timed::new(name, 0.5, Duration::from_micros(600), &log)).into();
-    // Keep the second track's work, but silence its output so we can check the monitored signal.
-    stands.push(Timed::new("backing", 0.0, QUICK, &log));
+        ["amp", "echo", "verb"].into_iter().zip(trips).map(|(name, trip)| Timed::new(name, 0.5, trip, log)).collect();
+    stands.push(Timed::new("backing", 0.0, QUICK, log));
+    stands
+}
+
+fn monitor(p: &Project, stands: Vec<Timed>) -> (Renderer, rtrb::Producer<f32>) {
     let mut renderer = Renderer::build(
-        &p,
-        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory())
-            .with_plugins(plugins(&p, stands)),
+        p,
+        RenderInputs::from_audio(&AudioPool::new(), suhina_device_registry::factory()).with_plugins(plugins(p, stands)),
         48_000,
         RenderOptions::PLAYING,
     )
     .unwrap();
-    let (mut input, ring) = rtrb::RingBuffer::new(128);
+    let (input, ring) = rtrb::RingBuffer::new(128);
     renderer.set_audio_input(ring, 1, Arc::default());
     renderer.handle(crate::LaunchCommand::SetArmed { track: TrackId(1), armed: true, input: Default::default() });
     assert!(renderer.live_armed());
     renderer.set_render_lead(0, 128);
+    (renderer, input)
+}
+
+fn monitor_block(renderer: &mut Renderer, input: &mut rtrb::Producer<f32>, take: Instant) -> [f32; 256] {
+    for _ in 0..128 {
+        input.push(0.5).unwrap();
+    }
+    renderer.set_last_take(Some(take));
+    let mut out = [0.0; 256];
+    renderer.process(&mut out);
+    assert!(clock::now() < take + PERIOD_128, "the next callback already needed this block");
+    out
+}
+
+/// Three 600 µs round trips fit in 2.67 ms, but the half-block floor lost the last effect.
+#[test]
+fn an_armed_input_keeps_all_three_effects_at_128_frames() {
+    let stands = monitored_effects(&Arc::default(), [TRIP; 3]);
+    let (mut renderer, mut input) = monitor(&monitored_project(), stands);
     for _ in 0..4 {
-        for _ in 0..128 {
-            input.push(0.5).unwrap();
-        }
         let take = clock::now();
-        renderer.set_last_take(Some(take));
-        let mut out = [0.0; 256];
-        renderer.process(&mut out);
+        let out = monitor_block(&mut renderer, &mut input, take);
         assert_eq!(renderer.plugin_misses(), 0);
         assert!(out.iter().all(|s| (*s - 0.0625).abs() < 1e-5), "all three gains reach both channels");
-        Manual::advance_to(take + Duration::from_secs_f64(128.0 / 48_000.0));
+        Manual::advance_to(take + PERIOD_128);
     }
+}
+
+/// A hung last effect consumes the full wait budget. A late wake leaves less than
+/// a full period, and there must still be time to finish the mix after the miss.
+#[test]
+fn a_hung_third_effect_leaves_room_after_a_late_wake_at_128_frames() {
+    let stands = monitored_effects(&Arc::default(), [TRIP, TRIP, HUNG]);
+    let (mut renderer, mut input) = monitor(&monitored_project(), stands);
+    let take = clock::now();
+    Manual::advance_to(take + Duration::from_micros(150));
+    let out = monitor_block(&mut renderer, &mut input, take);
+    assert_eq!(renderer.plugin_misses(), 1);
+    assert!(out.iter().all(|s| (*s - 0.125).abs() < 1e-5), "the first two effects still sound");
+    assert!(clock::now() + Duration::from_micros(500) < take + PERIOD_128);
+}
+
+/// Main keeps a quarter of the wait. The third effect would fit without Main,
+/// but here it misses at 1.6 ms and Main still processes the first two effects.
+#[test]
+fn main_keeps_its_share_after_three_monitored_effects_at_128_frames() {
+    let mut p = monitored_project();
+    p.channels.push(Channel { role: ChannelRole::Master, devices: vec![plug()], ..Channel::new(ChannelId(3), "Main") });
+    let log = Arc::default();
+    let mut stands = monitored_effects(&log, [TRIP; 3]);
+    stands.push(Timed::new("main", 0.25, Duration::from_micros(400), &log));
+    let (mut renderer, mut input) = monitor(&p, stands);
+    let take = clock::now();
+    let out = monitor_block(&mut renderer, &mut input, take);
+    assert_eq!(missed_on(&mut renderer, 1), 1);
+    assert_eq!(missed_on(&mut renderer, TrackId::MAIN.0), 0);
+    let main = find(&log.lock().unwrap(), "main");
+    assert!(main.sent.duration_since(take).abs_diff(Duration::from_micros(1600)) < Duration::from_micros(1));
+    assert!(out.iter().all(|s| (*s - 0.03125).abs() < 1e-5));
+}
+
+#[test]
+fn a_loop_wrap_mid_block_does_not_restart_the_monitored_effects_deadline() {
+    let mut p = monitored_project();
+    p.transport.loop_range = Some(LoopRange { start: 0.0, end: 64.0 / 24_000.0 });
+    p.transport.loop_enabled = true;
+    let log = Arc::default();
+    let stands = monitored_effects(&log, [Duration::from_micros(300); 3]);
+    let (mut renderer, mut input) = monitor(&p, stands);
+    assert_eq!(renderer.frames_to_loop_end(), Some(64));
+    let take = clock::now();
+    monitor_block(&mut renderer, &mut input, take);
+    assert_eq!(renderer.observed_deadlines.0, 2);
+    assert_eq!(renderer.observed_deadlines.1[0], renderer.observed_deadlines.1[1]);
+    assert_eq!(log.lock().unwrap().iter().filter(|h| h.name != "backing").count(), 6);
+    assert_eq!(renderer.plugin_misses(), 0);
 }
 
 /// A late start does not restart the clock. Each batch gets its share of the
