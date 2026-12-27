@@ -3815,3 +3815,32 @@ fn a_pads_play_button_sounds_it_without_picking_it() {
     harness.run();
     assert_eq!(picked(&harness), Some(1), "a click there picks the pad");
 }
+
+#[test]
+fn configure_uses_the_last_numeric_id_and_preserves_catalog_order() {
+    use suhina_engine::model::DeviceParam;
+    let mut project = with_plugin();
+    let device = &mut project.channels[0].devices[0];
+    let mut list = Vec::new();
+    for id in 1..=4096 {
+        device.params.push(DeviceParam::new(id.to_string(), 0.25));
+        list.push(param(id, "Level", 0, 0.5));
+    }
+    device.params.push(DeviceParam::new("0007", 0.75));
+    list.push(param(5000, "Other", 0, 0.5));
+    let report = PluginReport { params: Some(list.into()), ..report(PluginStatus::Running, false) };
+    let Detail::Devices(chain) = build_with_configured(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report.clone()),
+        crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
+    ) else {
+        panic!()
+    };
+    let rows = &chain.devices[0].plugin.as_ref().unwrap().parameters;
+    assert_eq!((rows[6].id.as_str(), rows[6].value), ("7", 0.75));
+    assert_eq!(rows[4095].value, 0.25);
+    assert_eq!(rows[4096].value, 0.5);
+}
