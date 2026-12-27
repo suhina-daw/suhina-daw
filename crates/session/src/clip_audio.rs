@@ -631,46 +631,30 @@ fn timing(session: &Session, clip: &Clip) -> Result<(crate::audio_timing::Mappin
     Ok((mapping, crate::editing::content_rate(&session.project, clip)))
 }
 
-/// The song positions inside the arrangement clip `clip` (moving `rate` content beats per beat)
-/// at which it plays content beat `beat`, in order, the loop followed as
-/// [`crate::commands::content_at`] follows it: once for a clip that does not loop, and each time
-/// the loop comes round for one that does. At most `most` of them.
-fn plays_at(clip: &Clip, rate: f64, beat: f64, most: usize) -> Vec<f64> {
-    let mut found = Vec::new();
-    let usable = rate.is_finite() && rate > 0.0 && beat.is_finite() && clip.length.is_finite() && clip.length > 0.0;
-    if !usable || !clip.start.is_finite() || !clip.offset.is_finite() {
-        return found;
-    }
-    let inside = |elapsed: f64| elapsed >= 0.0 && elapsed < clip.length;
+/// First play of a file position and each subsequent pass. A hit before the loop
+/// can occur once. Convert each pass separately because the tempo may be changing.
+fn plays_at(
+    clip: &Clip,
+    time: crate::audio_timing::PlaybackTime<'_>,
+    rate: f64,
+    beat: f64,
+) -> impl Iterator<Item = f64> {
     let looped = clip.loop_range.filter(|r| r.start.is_finite() && r.end.is_finite() && r.end > r.start);
-    let Some(range) = looped else {
-        let elapsed = (beat - clip.offset) / rate;
-        if inside(elapsed) && most > 0 {
-            found.push(clip.start + elapsed);
-        }
-        return found;
+    let from = match looped {
+        Some(r) if clip.offset >= r.end => r.start,
+        _ => clip.offset,
     };
-    // A start marker at or past the loop's end starts at the loop's start.
-    let from = if clip.offset >= range.end { range.start } else { clip.offset };
-    // The first pass, from the start marker to the loop's end.
-    if beat >= from && beat < range.end {
-        let elapsed = (beat - from) / rate;
-        if inside(elapsed) && found.len() < most {
-            found.push(clip.start + elapsed);
-        }
-    }
-    // Every pass of the loop after it.
-    if beat >= range.start && beat < range.end {
-        let (first, span) = ((range.end - from) + (beat - range.start), range.end - range.start);
-        for pass in 0..most {
-            let elapsed = (first + pass as f64 * span) / rate;
-            if !inside(elapsed) || found.len() >= most {
-                break;
-            }
-            found.push(clip.start + elapsed);
-        }
-    }
-    found
+    let first = (beat >= from && looped.is_none_or(|r| beat < r.end)).then_some(beat - from);
+    let repeats = looped.filter(move |r| beat >= r.start && beat < r.end).into_iter().flat_map(move |r| {
+        let next = (r.end - from) + (beat - r.start);
+        (0usize..).map(move |pass| next + pass as f64 * (r.end - r.start))
+    });
+    let end = clip.start + clip.length;
+    first
+        .into_iter()
+        .chain(repeats)
+        .map(move |elapsed| time.position(elapsed / rate))
+        .take_while(move |&at| at.is_finite() && at < end)
 }
 
 /// `clip.transients`: the note starts of the clip's file ([`transient_seconds`], or the list
@@ -680,11 +664,13 @@ pub(crate) fn transients(session: &mut Session, params: &Value) -> Result<Value,
     let (at, clip, region) = audio_clip(session, params, "has transients")?;
     let (mapping, rate) = timing(session, &clip)?;
     let arranged = matches!(at, ClipAt::Arrangement(..));
+    let map = session.project.transport.tempo_map(1.0);
+    let time = crate::audio_timing::PlaybackTime::new(&clip, &map, arranged);
     let list: Vec<Value> = note_starts(session, params, &region)?
         .into_iter()
         .map(|seconds| {
             let beat = mapping.beat(seconds);
-            let first = arranged.then(|| plays_at(&clip, rate, beat, 1).first().copied()).flatten();
+            let first = arranged.then(|| plays_at(&clip, time, rate, beat).next()).flatten();
             json!({ "seconds": seconds, "beat": beat.is_finite().then_some(beat), "at": first })
         })
         .collect();
@@ -696,9 +682,9 @@ pub(crate) fn transients(session: &mut Session, params: &Value) -> Result<Value,
 /// added. A clip none of whose note starts plays inside it is left as it is.
 pub(crate) fn split_at_transients(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let (at, clip, region) = audio_clip(session, params, "is split at its transients")?;
-    if !matches!(at, ClipAt::Arrangement(..)) {
+    let ClipAt::Arrangement(lane, index) = at else {
         return Err("only an arrangement clip is split at its transients, not a slot's clip".into());
-    }
+    };
     let (mapping, rate) = timing(session, &clip)?;
     let (start, end) = (clip.start, clip.start + clip.length);
     let edge = crate::editing::MIN_PART;
@@ -707,9 +693,16 @@ pub(crate) fn split_at_transients(session: &mut Session, params: &Value) -> Resu
             "the clip plays more than {MAX_TRANSIENT_CUTS} note starts: split a shorter clip at its transients"
         ))
     };
+    let map = session.project.transport.tempo_map(1.0);
+    let time = crate::audio_timing::PlaybackTime::new(&clip, &map, true);
     let mut ats: Vec<f64> = Vec::new();
     for seconds in note_starts(session, params, &region)? {
-        for position in plays_at(&clip, rate, mapping.beat(seconds), MAX_TRANSIENT_CUTS + 1) {
+        // Allow both edges as well as the interior cuts. Refuse on overflow
+        // instead of truncating the loop before filtering out its first hit.
+        for (index, position) in plays_at(&clip, time, rate, mapping.beat(seconds)).enumerate() {
+            if index >= MAX_TRANSIENT_CUTS + 2 {
+                return Err(too_many());
+            }
             if position > start + edge && position < end - edge {
                 ats.push(position);
             }
@@ -728,7 +721,7 @@ pub(crate) fn split_at_transients(session: &mut Session, params: &Value) -> Resu
     if ats.is_empty() {
         return Ok(json!({ "clips": [clip.id.0], "ats": ats }));
     }
-    crate::editing::split_at(session, &json!({ "clip": clip.id.0 }), ats)
+    crate::editing::split_at(&mut session.project, lane, index, ats)
 }
 
 /// `clip.moveWarpMarker`: moves the marker at content beat `from` to beat `beat`; the sound it is

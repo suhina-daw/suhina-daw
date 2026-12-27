@@ -285,3 +285,61 @@ fn what_cannot_be_reversed_is_refused_and_changes_nothing() {
     assert_eq!(unsaved.project(), &before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn render(session: &Session) -> Vec<f32> {
+    suhina_engine::render_offline_from(
+        session.project(),
+        suhina_engine::RenderInputs::from_audio(session.audio(), suhina_session::devices()),
+        SR,
+        512,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn reverse_plays_the_whole_unwarped_range_after_a_tempo_step() {
+    let dir = temp_dir("step");
+    let mut s = session(&dir, true);
+    let id = clips(&s)[0].id.0;
+    run(&mut s, "tempo.addPoint", json!({"beat":2, "bpm":60})).unwrap();
+    run(&mut s, "clip.setLength", json!({"clip":id,"length":1})).unwrap();
+    let before = render(&s);
+    run(&mut s, "clip.reverse", json!({"clip":id})).unwrap();
+    let after = render(&s);
+    // Beat 4 starts at 3 s. The ramp should now fall from its full height.
+    let index = |frame: usize| 2 * (3 * SR as usize + frame);
+    for f in [4800, 24000, 43200] {
+        assert!((after[index(f)] - before[index(SR as usize - f - 1)]).abs() < 1e-5);
+    }
+    run(&mut s, "clip.reverse", json!({"clip":id})).unwrap();
+    assert!(render(&s) == before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unwarped_cuts_follow_playback_across_steps_and_ramps() {
+    for ramp in [false, true] {
+        let dir = temp_dir(if ramp { "cut-ramp" } else { "cut-step" });
+        let mut s = session(&dir, true);
+        let id = clips(&s)[0].id.0;
+        run(&mut s, "tempo.addPoint", json!({"beat":2, "bpm":60})).unwrap();
+        if ramp {
+            run(&mut s, "tempo.addPoint", json!({"beat":6,"bpm":120,"ramp":true})).unwrap();
+        }
+        let map = s.project().transport.tempo_map(1.0);
+        let start = map.time_at(4.0);
+        let at = map.beat_at(start + 0.5);
+        let params = json!({"clip":id,"transients":[0.5]});
+        let before = render(&s);
+        let read = run(&mut s, "clip.transients", params.clone()).unwrap();
+        assert!((read["transients"][0]["at"].as_f64().unwrap() - at).abs() < 1e-9);
+        let split = run(&mut s, "clip.splitAtTransients", params).unwrap();
+        assert!((split["ats"][0].as_f64().unwrap() - at).abs() < 1e-9);
+        assert!((clips(&s)[1].offset - 1.0).abs() < 1e-9);
+        let after = render(&s);
+        let index = ((start + 0.75) * f64::from(SR)).round() as usize * 2;
+        assert!((before[index] - after[index]).abs() < 0.0001);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -77,7 +77,7 @@ pub(crate) fn reverse(session: &mut Session, params: &Value) -> Result<Value, Co
     let wanted = Args::new(params).opt_bool("reversed")?;
     let mut groups = groups(session, params)?;
     groups.retain(|g| wanted != Some(is_reversed(&session.project, g.content)));
-    let tempo = session.project.transport.tempo_bpm;
+    let tempo = session.project.transport.tempo_map(1.0);
 
     // Every clip is checked and worked out before any file is written or anything changes.
     for group in &groups {
@@ -96,7 +96,7 @@ pub(crate) fn reverse(session: &mut Session, params: &Value) -> Result<Value, Co
         }
         let seconds = data.frames() as f64 / f64::from(data.sample_rate);
         for (at, clip) in &mut group.clips {
-            mirror(clip, *at, seconds, tempo)?;
+            mirror(clip, *at, seconds, &tempo)?;
         }
         regions.push(data);
     }
@@ -249,7 +249,9 @@ fn linked_clips(p: &Project, content: ContentId) -> Vec<(ClipAt, &Clip)> {
 
 /// Turns what `clip` has on its content's beats round with its audio of `seconds`: a beat `b`
 /// becomes `end - b`, where `end` is the sum of the beats of the file's first and last moment.
-fn mirror(clip: &mut Clip, at: ClipAt, seconds: f64, tempo: f64) -> Result<(), CommandError> {
+fn mirror(clip: &mut Clip, at: ClipAt, seconds: f64, map: &suhina_model::TempoMap) -> Result<(), CommandError> {
+    let tempo = map.start_bpm();
+    let time = crate::audio_timing::PlaybackTime::new(clip, map, matches!(at, ClipAt::Arrangement(..)));
     let cannot = "the clip's warp markers run backwards: reset its warp (Reset warp) first";
     let mapping = Mapping::of(&clip.audio, tempo).ok_or(cannot)?;
     let end = mapping.beat(0.0) + mapping.beat(seconds);
@@ -310,7 +312,7 @@ fn mirror(clip: &mut Clip, at: ClipAt, seconds: f64, tempo: f64) -> Result<(), C
         Some(r) if clip.offset >= r.end => r.start,
         _ => clip.offset,
     };
-    let mut to = from + clip.length * rate;
+    let mut to = from + time.elapsed(clip.start + clip.length) * rate;
     if let Some(r) = looped
         && to > r.end
     {
@@ -325,7 +327,7 @@ fn mirror(clip: &mut Clip, at: ClipAt, seconds: f64, tempo: f64) -> Result<(), C
         // The clip ran past the file's end: that silence would now come first, so an
         // arrangement clip starts where the sound does and a slot's clip starts on it.
         if let ClipAt::Arrangement(..) = at {
-            let trim = -offset / rate;
+            let trim = time.position(-offset / rate) - clip.start;
             if clip.length - trim < SHORTEST {
                 return Err("the clip plays past the end of its audio: there is nothing to reverse".into());
             }

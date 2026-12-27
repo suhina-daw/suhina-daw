@@ -15,6 +15,36 @@ const SHORTEST: f64 = 1.0 / 64.0;
 /// `crates/engine/src/audio.rs`): a project with more cannot make an edit copy them all.
 const MAX_WARP_MARKERS: usize = 100_000;
 
+/// Elapsed beats as the playback engine counts them. Only unwarped arrangement
+/// audio advances on a fixed clock through a tempo change. An offset or loop stays
+/// in content beats, and transposition applies to the elapsed time alone.
+#[derive(Clone, Copy)]
+pub(crate) struct PlaybackTime<'a> {
+    start: f64,
+    map: Option<&'a suhina_model::TempoMap>,
+}
+
+impl<'a> PlaybackTime<'a> {
+    pub(crate) fn new(clip: &Clip, map: &'a suhina_model::TempoMap, arranged_audio: bool) -> Self {
+        let fixed = arranged_audio && !clip.audio.warped && !map.is_constant();
+        Self { start: clip.start, map: fixed.then_some(map) }
+    }
+
+    pub(crate) fn elapsed(self, beat: f64) -> f64 {
+        match self.map {
+            Some(m) => (m.time_at(beat) - m.time_at(self.start)) / m.start_per_beat(),
+            None => beat - self.start,
+        }
+    }
+
+    pub(crate) fn position(self, elapsed: f64) -> f64 {
+        match self.map {
+            Some(m) => m.beat_at(m.time_at(self.start) + elapsed * m.start_per_beat()),
+            None => self.start + elapsed,
+        }
+    }
+}
+
 /// A clip's mapping from its content's beats to file seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Mapping {

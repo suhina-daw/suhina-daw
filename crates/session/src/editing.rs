@@ -40,39 +40,21 @@ pub(crate) fn split_clip(session: &mut Session, params: &Value) -> Result<Value,
     for value in list {
         ats.push(value.as_f64().filter(|a| a.is_finite()).ok_or("each of ats must be a number of beats")?);
     }
-    split_at(session, params, ats)
+    ats.sort_by(f64::total_cmp);
+    ats.dedup_by(|a, b| (*a - *b).abs() < MIN_PART);
+    let (lane, index) = crate::commands::lane_and_index(&session.project, params)?;
+    split_at(&mut session.project, lane, index, ats)
 }
 
-/// The clip `params` names cut at each of the song positions `ats` (any order, each once), in one
-/// undo step: what `clip.split` with `ats` and `clip.splitAtTransients` both do. The caller caps
-/// how many there are.
-pub(crate) fn split_at(session: &mut Session, params: &Value, mut ats: Vec<f64>) -> Result<Value, CommandError> {
-    ats.sort_by(|a, b| a.total_cmp(b));
-    ats.dedup_by(|a, b| (*a - *b).abs() < MIN_PART);
+/// Both split commands pass sorted, distinct song positions and cap the number of cuts.
+pub(crate) fn split_at(p: &mut Project, lane: usize, index: usize, ats: Vec<f64>) -> Result<Value, CommandError> {
     // Every cut must fall inside the clip as it is now, or none is made.
-    let (lane, index) = crate::commands::lane_and_index(&session.project, params)?;
-    let clip =
-        session.project.arrangement.lanes.get(lane).and_then(|l| l.clips.get(index)).ok_or("the clip is missing")?;
+    let clip = p.arrangement.lanes.get(lane).and_then(|l| l.clips.get(index)).ok_or("the clip is missing")?;
     let (start, end) = (clip.start, clip.start + clip.length);
     if let Some(at) = ats.iter().find(|at| !(**at > start + MIN_PART && **at < end - MIN_PART)) {
         return Err(format!("each cut must be inside the clip, between beats {start} and {end}, got {at}").into());
     }
-    let id = clip.id;
-    // From the last cut back: the first part keeps the clip's id, so each cut finds it again.
-    let mut parts = Vec::with_capacity(ats.len() + 1);
-    for at in ats.iter().rev() {
-        let mut one = params.clone();
-        if let Some(map) = one.as_object_mut() {
-            map.remove("ats");
-            map.remove("index");
-            map.insert("clip".into(), json!(id.0));
-            map.insert("at".into(), json!(at));
-        }
-        let result = split_once(session, &one)?;
-        parts.push(result["second_clip"].clone());
-    }
-    parts.push(json!(id.0));
-    parts.reverse();
+    let parts = cut(p, lane, index, &ats)?;
     Ok(json!({ "clips": parts, "ats": ats }))
 }
 
@@ -81,41 +63,57 @@ fn split_once(session: &mut Session, params: &Value) -> Result<Value, CommandErr
     let at = Args::new(params).f64("at")?;
     let (lane, index) = crate::commands::lane_and_index(&session.project, params)?;
     let p = &mut session.project;
-    let clip = p.arrangement.lanes.get(lane).and_then(|l| l.clips.get(index)).cloned().ok_or("the clip is missing")?;
-    let end = clip.start + clip.length;
-    if !(at > clip.start + MIN_PART && at < end - MIN_PART) {
-        return Err(format!("at must be inside the clip, between beats {} and {end}, got {at}", clip.start).into());
-    }
-    let rate = content_rate(p, &clip);
-    let (first, mut second) = split_with(&clip, at, rate, p);
-    // The first part is the clip, shortened; the second is a new clip.
-    second.id = p.new_clip_id()?;
-    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
-    if let Some(slot) = lane.clips.get_mut(index) {
-        *slot = first.clone();
-    }
-    lane.clips.push(second.clone());
-    lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let (first_id, second_id) = (first.id, second.id);
-    let first = lane.clips.iter().position(|c| c.id == first_id).unwrap_or_default();
-    let track = lane.track;
-    // The track's take lanes are cut at the same beat, so they stay cut where the comp is (#989).
-    let tempo = p.transport.tempo_map(1.0);
-    for take in p.arrangement.takes.iter_mut().filter(|t| Some(t.track) == track) {
-        if let Some(i) = take.clips.iter().position(|c| at > c.start + MIN_PART && at < c.start + c.length - MIN_PART)
-            && let Some(clip) = take.clips.get(i).cloned()
-        {
-            let (head, tail) = split_with_map(&clip, at, 1.0, &tempo);
-            if let Some(slot) = take.clips.get_mut(i) {
-                *slot = head;
+    let ids = cut(p, lane, index, &[at])?;
+    let [first_id, second_id] = ids.as_slice() else { return Err("the clip was not split".into()) };
+    let clips = &p.arrangement.lanes.get(lane).ok_or("the lane is missing")?.clips;
+    let position = |id: &u32| clips.iter().position(|c| c.id.0 == *id);
+    Ok(
+        json!({ "first": position(first_id), "second": position(second_id), "first_clip": first_id, "second_clip": second_id, "at": at }),
+    )
+}
+
+/// Cut from the end so the first part keeps its ID. Resolve the clip and tempo map
+/// once, then put the lane back in order once, even for a thousand transients.
+fn cut(p: &mut Project, lane: usize, index: usize, ats: &[f64]) -> Result<Vec<u32>, CommandError> {
+    let lane_ref = p.arrangement.lanes.get(lane).ok_or("the lane is missing")?;
+    let track = lane_ref.track;
+    let mut first = lane_ref.clips.get(index).cloned().ok_or("the clip is missing")?;
+    let map = p.transport.tempo_map(1.0);
+    let audio = crate::audio_timing::region(p, first.content).is_some();
+    let rate = playback_rate(&first, audio);
+    let mut tails = Vec::with_capacity(ats.len());
+    for &at in ats.iter().rev() {
+        let end = first.start + first.length;
+        if !(at > first.start + MIN_PART && at < end - MIN_PART) {
+            return Err(format!("at must be inside the clip, between beats {} and {end}, got {at}", first.start).into());
+        }
+        let (head, mut tail) = split_with_map(&first, at, rate, &map, audio);
+        tail.id = p.new_clip_id()?;
+        tails.push(tail);
+        first = head;
+        // Keep the track's takes aligned with the comp (#989).
+        for take in p.arrangement.takes.iter_mut().filter(|t| Some(t.track) == track) {
+            if let Some(i) =
+                take.clips.iter().position(|c| at > c.start + MIN_PART && at < c.start + c.length - MIN_PART)
+                && let Some(clip) = take.clips.get_mut(i)
+            {
+                let audio = p
+                    .contents
+                    .iter()
+                    .find(|c| c.id == clip.content)
+                    .is_some_and(|c| c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))));
+                let (head, tail) = split_with_map(clip, at, playback_rate(clip, audio), &map, audio);
+                *clip = head;
+                take.clips.insert(i + 1, tail);
             }
-            take.clips.insert(i + 1, tail);
         }
     }
-    let lane = p.arrangement.lanes.iter().find(|l| l.track == track && l.clips.iter().any(|c| c.id == first_id));
-    let first = lane.and_then(|l| l.clips.iter().position(|c| c.id == first_id)).unwrap_or(first);
-    let second = lane.and_then(|l| l.clips.iter().position(|c| c.id == second_id)).unwrap_or_default();
-    Ok(json!({ "first": first, "second": second, "first_clip": first_id.0, "second_clip": second_id.0, "at": at }))
+    let ids = std::iter::once(first.id.0).chain(tails.iter().rev().map(|c| c.id.0)).collect();
+    let lane = p.arrangement.lanes.get_mut(lane).ok_or("the lane is missing")?;
+    *lane.clips.get_mut(index).ok_or("the clip is missing")? = first;
+    lane.clips.extend(tails);
+    lane.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    Ok(ids)
 }
 
 /// The two parts of `clip` cut at song position `at` (inside it). The second part plays the
@@ -124,16 +122,17 @@ fn split_once(session: &mut Session, params: &Value) -> Result<Value, CommandErr
 /// each pass is cut to the part and its offset moved to where that part begins.
 pub(crate) fn split_with(clip: &Clip, at: f64, rate: f64, project: &Project) -> (Clip, Clip) {
     let map = project.transport.tempo_map(1.0);
-    split_with_map(clip, at, rate, &map)
+    split_with_map(clip, at, rate, &map, crate::audio_timing::region(project, clip.content).is_some())
 }
 
-fn split_with_map(clip: &Clip, at: f64, rate: f64, map: &suhina_model::TempoMap) -> (Clip, Clip) {
+fn split_with_map(clip: &Clip, at: f64, rate: f64, map: &suhina_model::TempoMap, audio: bool) -> (Clip, Clip) {
+    let time = crate::audio_timing::PlaybackTime::new(clip, map, audio);
     let before = at - clip.start;
     let mut first = Clip { length: before, fade_out: 0.0, fade_out_curve: Default::default(), ..clip.clone() };
     let mut second = Clip {
         start: at,
         length: clip.length - before,
-        offset: content_at(clip, before, rate),
+        offset: content_at(clip, time.elapsed(at), rate),
         fade_in: 0.0,
         fade_in_curve: Default::default(),
         ..clip.clone()
@@ -170,6 +169,10 @@ fn split_with_map(clip: &Clip, at: f64, rate: f64, map: &suhina_model::TempoMap)
 /// plays faster or slower, as the engine plays it; everything else 1.
 pub(crate) fn content_rate(p: &Project, clip: &Clip) -> f64 {
     let audio = p.content(clip.content).is_some_and(|c| c.lanes.iter().any(|l| matches!(l.data, LaneData::Audio(_))));
+    playback_rate(clip, audio)
+}
+
+fn playback_rate(clip: &Clip, audio: bool) -> f64 {
     match &clip.audio {
         a if audio && !a.warped => {
             let rate = 2f64.powf(a.transpose / 12.0);
