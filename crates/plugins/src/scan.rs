@@ -381,6 +381,10 @@ impl PluginInfo {
         (self.plugin_format(), &self.vendor, &self.name, self.is_instrument())
     }
 
+    pub(crate) fn is_stereo_build_of(&self, other: &Self) -> bool {
+        self.build_inputs() == Some(2) && self.product() == other.product()
+    }
+
     fn list_name(&self, has_other: impl Fn(u8) -> bool) -> String {
         match self.build_inputs() {
             Some(1) if has_other(2) => format!("{} (Mono)", self.name),
@@ -1073,8 +1077,7 @@ impl Catalog {
         if first.id == query || first.build_inputs() != Some(1) {
             return Some(first);
         }
-        let product = first.product();
-        self.plugins().find(|p| p.build_inputs() == Some(2) && p.product() == product).or(Some(first))
+        self.plugins().find(|p| p.is_stereo_build_of(first)).or(Some(first))
     }
 
     /// The display name for a single entry, such as a browser pin.

@@ -441,8 +441,9 @@ state. Which files a device reads follows its format:
   or bank opens in a VST3 that stands in for that VST2 plug-in (it names the id in
   `IPluginCompatibility`, or its class id is derived from it) and, where there is none, in the
   VST2 itself; a program of plain parameter values goes to the VST2 first, since its numbers
-  follow that plug-in's own parameter list. When more than one installed plug-in opens a type,
-  the person chooses ([plug-in manager](plugin-manager.md) › Which plug-in opens a preset).
+  follow that plug-in's own parameter list. When the same product has separate mono and stereo
+  VST2 builds for that id, the stereo build comes first. An explicit choice in the
+  [plug-in manager](plugin-manager.md) takes priority over both defaults.
 - **Loading is not an undo step.** The plug-in's state changes as it does when the person turns a knob in
   its editor: the project becomes unsaved, and the state is saved with the project.
 - **Finding the files** is the browser's job: `.fxp`, `.fxb` and `.vstpreset` files in a folder

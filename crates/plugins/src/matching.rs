@@ -238,7 +238,17 @@ impl Catalog {
         if let PresetType::Own(own) = kind {
             list.sort_by_key(|p| !p.id.eq_ignore_ascii_case(own.vst3));
         }
-        list.extend(natives(self.plugins().filter(|p| p.format() != "vst3").filter(opens)));
+        let mut others = natives(self.plugins().filter(|p| p.format() != "vst3").filter(opens));
+        // A VST2 id can belong to unrelated products. Only prefer the stereo
+        // build of the product that would otherwise open this preset.
+        if matches!(kind, PresetType::Vst2(_))
+            && let Some(first) = others.first()
+            && first.build_inputs() == Some(1)
+            && let Some(index) = others.iter().position(|p| p.is_stereo_build_of(first))
+        {
+            others.swap(0, index);
+        }
+        list.extend(others);
         list
     }
 

@@ -210,6 +210,8 @@ fn a_mono_and_a_stereo_build_sharing_an_id_are_one_product() {
         let matched = catalog.match_vst2(id, name);
         assert_eq!(found(matched).map(|(_, how)| how), Some(How::Itself));
         assert_eq!(matched.map(|m| m.plugin.features.clone()), Some(first.map(String::from).to_vec()));
+        let openers = catalog.preset_openers(PresetType::Vst2(id));
+        assert_eq!(openers.iter().map(|p| p.build_inputs()).collect::<Vec<_>>(), [Some(2), Some(1)]);
         for (inputs, features) in [(1, mono), (2, stereo)] {
             let matched = catalog.match_vst2_build(id, inputs).unwrap();
             assert_eq!(matched.how, How::Itself);
@@ -219,6 +221,10 @@ fn a_mono_and_a_stereo_build_sharing_an_id_are_one_product() {
     let only_mono = build(vec![entry("a", &mono), entry("b", &mono), stand_in.clone()]);
     assert_eq!(found(only_mono.match_vst2(id, name)).map(|(_, how)| how), Some(How::Itself));
     assert!(only_mono.match_vst2_build(id, 2).is_none());
+    let mut unrelated = entry("b", &stereo);
+    unrelated["plugins"][0]["vendor"] = json!("Another maker");
+    let collision = build(vec![entry("a", &mono), unrelated]);
+    assert_eq!(collision.preset_openers(PresetType::Vst2(id))[0].features, mono);
     let mut declared = stand_in.clone();
     declared["plugins"][0]["replaces"] = json!([vst2_class_id(id, name)]);
     let replacement = build(vec![entry("a", &stereo), declared]);

@@ -179,9 +179,11 @@ A preset file can be for more than one installed plug-in: the `.fxp` files of a 
 installed both as VST2 and as VST3, or the presets of a plug-in with a later version beside it.
 The selected plug-in's panel then has a drop-down for each such type, **.fxp and .fxb presets open
 in**, listing those plug-ins with their formats. It decides which one a preset dropped on a track
-adds. The first in the list is the default: a VST3 before a VST2. A type only one plug-in opens has
-no drop-down, and a plug-in switched off is not offered; when the one chosen is switched off or
-gone, the default opens the presets again.
+adds. A saved choice takes priority. By default a VST3 comes before a VST2, except that a
+program of parameter values prefers VST2. When both VST2 builds of the same product open
+the same `.fxp` or `.fxb`, stereo comes before mono regardless of file order.
+The drop-down appears only when two or more enabled plug-ins can open the same type.
+If the chosen plug-in is disabled or missing, Suhina uses the default again.
 
 `plugin.setPresetPlugin { type, plugin }` sets it (`suhina-cli plugins preset-plugin <type>
 [<plug-in>]`), without `plugin` back to the default. `plugin.list` gives each plug-in's `presets`:
