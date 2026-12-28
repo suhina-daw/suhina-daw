@@ -3,7 +3,7 @@ description: The MCP server for agents: tools, file roots, errors and how to run
 read_when: MCP, agents, attach, mcp --attach, agents in the app, live agent edits, allow agent, audio output, MIDI input, arm, record, recording, count-in, audio device, buffer size, ASIO, project_open, command_run, file roots, rmcp, suhina-cli mcp, several projects, project id, plug-in commands, device commands, library commands, add samples, track.add, clip.addFiles, preview, preview.noteOn, preview.noteOff, note.split, mute a note, note.setMuted, note.humanize, note.fitToScale, note.invert, note.reverse, note.legato, note.stretch, note.randomizeVelocity, note.rampVelocity, MIDI tools, note.setVelocityRange, velocity range, note.join, note.fitToTime, clip.crop, clip.setOrigin
 type: system
 status: current
-last_verified: 2026-12-26
+last_verified: 2026-12-27
 covers:
   - crates/automation/src/server/knowledge.rs
   - crates/automation/src/server.rs
@@ -503,6 +503,20 @@ suhina-cli mcp --read-root ./projects --write-root ./renders [--audio]
   under `Presets/drum-kit/`; `device.add {preset}` or `track.add {preset}` brings it back, and the
   result names any sample files it could not read. The preset's embedded sample, Faust and
   file-backed device paths are confined to the agent's read root, like the preset file itself.
+
+- **LFO modulation.** Add the built-in LFO effect with `device.add {track: 1, id: "lfo"}` and map
+  its eight slots to continuous or whole-number parameters of built-in, `.sd` and hosted plug-in
+  devices on the same track ([spec](spec/lfo.md)). `lfo.map {track, device, slot?, target, param,
+  min?, max?, bipolar?}` adds additive modulation over the base or automated value; mapping an
+  already-mapped parameter moves it, and `slot` keeps the parameter's existing slot on this LFO or
+  otherwise defaults to the first free one. `lfo.unmap {track, device, slot}` removes a mapping,
+  `lfo.setRange {track, device, slot, min, max, bipolar?, gesture?}` changes its travel or
+  polarity, and `lfo.list {track, device}` reads them, each edit one undo step. Mapping a hosted
+  parameter on a frozen track is allowed when its parameter listing is cached; after a reopen the
+  first request starts a background listing probe and reports that it is loading; retry once the
+  rack has taken its answer (it records the parameter's stable base when missing and makes the
+  freeze stale). Reported host echoes of the engine's effective values are ignored so they do not
+  overwrite stored bases or turn automation lanes off.
 
 - **Automation.** `automation.addPoint`, `automation.movePoint`, `automation.deletePoint`,
   `automation.movePoints`, `automation.deletePoints` (several points of one lane in one undo

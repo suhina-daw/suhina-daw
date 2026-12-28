@@ -7,11 +7,11 @@
 //! command the mouse would run (`docs/spec/midi-mapping.md` › Launch keys).
 
 use serde_json::{Map, Value, json};
-use suhina_model::{ControllerMapping, MappingSource, MappingTarget, Project};
+use suhina_model::{ControllerMapping, MappingSource, MappingTarget, Project, SceneId};
 
 use crate::commands::Args;
 use crate::commands::{column_index, scene_id, scene_index, track_id};
-use crate::{CommandError, Session};
+use crate::{CommandError, MappedNote, Session};
 
 pub use suhina_model::MAX_MAPPINGS;
 
@@ -49,6 +49,78 @@ fn target(p: &Project, params: &Value) -> Result<MappingTarget, CommandError> {
     let track = if takes.contains(&"track") { Some(track(t)?) } else { None };
     let scene = if takes.contains(&"scene") { Some(scene_index(p, t)?) } else { None };
     MappingTarget::from_command(command, track, scene).ok_or_else(|| format!("target: {command} is incomplete").into())
+}
+
+/// How many pads a project remembers as held; a press past it launches and is not remembered.
+const MAX_HELD: usize = 256;
+
+/// A pad held on a mapped MIDI note, with the target its press ran.
+#[derive(Debug)]
+pub(crate) struct HeldPad {
+    /// The input port the press came from: the same note can be down on two.
+    port: u64,
+    source: MappingSource,
+    target: MappingTarget,
+    /// The id of the target's scene. Scenes inserted, deleted or brought back by an undo while
+    /// the pad is down move its row, and the engine moves what it plays along.
+    scene: Option<SceneId>,
+}
+
+impl HeldPad {
+    fn new(p: &Project, port: u64, source: MappingSource, target: MappingTarget) -> Self {
+        let scene = target.scene().and_then(|row| p.launcher.scenes.get(row)).map(|s| s.id).filter(|id| id.is_some());
+        Self { port, source, target, scene }
+    }
+
+    /// The target with its scene's row as it is now; `None` when the scene is gone.
+    fn target_now(&self, p: &Project) -> Option<MappingTarget> {
+        let Some(id) = self.scene else { return Some(self.target) };
+        let row = p.launcher.scenes.iter().position(|s| s.id == id)?;
+        Some(match self.target {
+            MappingTarget::Slot { track, .. } => MappingTarget::Slot { track, scene: row },
+            MappingTarget::Scene { .. } => MappingTarget::Scene { scene: row },
+            stop @ MappingTarget::Stop { .. } => stop,
+        })
+    }
+}
+
+impl Session {
+    /// The command a press or release of a taken MIDI note runs in this project, as
+    /// [`mapped_command`] gives it for a key. The project remembers the target a press ran, so
+    /// the release lets go of that target even when the note was mapped elsewhere, its mapping
+    /// removed or its scene moved to another row while the pad was down. A release whose press
+    /// ran nothing here (the note was learned in the mapping mode, or went down before it was
+    /// mapped) runs nothing.
+    pub fn mapped_note(&mut self, note: MappedNote) -> Option<(&'static str, Value)> {
+        let source = MappingSource::note(note.channel, note.note)?;
+        if note.pressed {
+            let target = self.project.controller_mappings.iter().find(|m| m.source == source)?.target;
+            let command = target_command(&self.project, target, true)?;
+            if self.mapped_held.len() < MAX_HELD {
+                self.mapped_held.push(HeldPad::new(&self.project, note.port, source, target));
+            }
+            return Some(command);
+        }
+        let at = self.mapped_held.iter().position(|held| held.port == note.port && held.source == source)?;
+        let target = self.mapped_held.remove(at).target_now(&self.project)?;
+        // The same note down on another port keeps the target held, when its press ran the same
+        // one: the note can have been mapped elsewhere between the two presses.
+        let mut others = self.mapped_held.iter().filter(|held| held.source == source);
+        if others.any(|held| held.target_now(&self.project) == Some(target)) {
+            return None;
+        }
+        target_command(&self.project, target, false)
+    }
+
+    /// Runs what the presses and releases of taken MIDI notes stand for in this project. A
+    /// command that fails (its slot was emptied meanwhile) is passed over, like a click there.
+    pub(crate) fn run_mapped_notes(&mut self, notes: &[MappedNote]) {
+        for note in notes {
+            if let Some((id, params)) = self.mapped_note(*note) {
+                let _ = self.execute(id, &params);
+            }
+        }
+    }
 }
 
 /// Whether `target` still points at something in `p`: its track has slots, its scene exists.
@@ -190,10 +262,16 @@ pub(crate) fn list_mappings(session: &mut Session, _: &Value) -> Result<Value, C
 /// the source is not mapped or its target is gone.
 pub fn mapped_command(project: &Project, source: &MappingSource, pressed: bool) -> Option<(&'static str, Value)> {
     let mapping = project.controller_mappings.iter().find(|m| &m.source == source)?;
-    if !target_exists(project, &mapping.target) {
+    target_command(project, mapping.target, pressed)
+}
+
+/// The command a press (`pressed`) or release of `target` runs; `None` when the target is gone
+/// or the release has nothing to run.
+fn target_command(project: &Project, target: MappingTarget, pressed: bool) -> Option<(&'static str, Value)> {
+    if !target_exists(project, &target) {
         return None;
     }
-    match (mapping.target, pressed) {
+    match (target, pressed) {
         (MappingTarget::Slot { track, scene }, true) => {
             Some(("clip.launch", json!({ "track": track.0, "scene": scene })))
         }

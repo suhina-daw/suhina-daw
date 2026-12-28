@@ -70,18 +70,24 @@ pub fn expanded_device(ctx: &egui::Context, detail: &Detail) -> Option<(TrackId,
     found.map(|device| (track, device.clone()))
 }
 
+/// The page a device's panel was left on in the project, as the host hands it to the canvas
+/// (`device.showPage`); the canvas shows it until a page button picks another this run.
+pub(crate) const SAVED_PAGE_ID: &str = "#saved-page";
+
 /// Gives every canvas among `devices`, inside their groups too, what the host hands it:
-/// `#expanded` (1 for the device at `open`) and the device's live values from `readouts`. Returns whether any device had live values.
+/// `#expanded` (1 for the device at `open`), the page the project keeps for it from `pages`, and
+/// the device's live values from `readouts`. Returns whether any device had live values.
 pub fn give_host_values(
     devices: &mut [DeviceBox],
     open: Option<&DeviceAt>,
+    pages: &dyn Fn(suhina_engine::model::DeviceId) -> u16,
     readouts: &mut dyn FnMut(&DeviceAt) -> Option<[f32; suhina_device_api::MAX_READOUTS]>,
 ) -> bool {
     let mut live = false;
     for device in devices {
         if let Some(group) = device.group.as_mut() {
             for branch in &mut group.branches {
-                live |= give_host_values(&mut branch.devices, open, readouts);
+                live |= give_host_values(&mut branch.devices, open, pages, readouts);
             }
         }
         let Some(graph) = device.graph.as_mut() else { continue };
@@ -89,6 +95,10 @@ pub fn give_host_values(
         graph
             .parameters
             .push(GraphParameter::host_value(suhina_device_sdk::ui::EXPANDED_ID, if is_open { 1.0 } else { 0.0 }));
+        let page = pages(device.id);
+        if page > 0 {
+            graph.parameters.push(GraphParameter::host_value(SAVED_PAGE_ID, f32::from(page)));
+        }
         if let Some(values) = readouts(&device.at) {
             graph.parameters.extend(values.iter().enumerate().filter_map(|(i, &v)| GraphParameter::readout(i, v)));
             live = true;
@@ -103,10 +113,32 @@ pub(crate) const STRIP_LEAST: f32 = ROW + PAD + 200.0 + PAD * 2.0;
 /// The least any other strip is tall: its header and a sliver of its canvas.
 pub(crate) const STRIP_LOWEST: f32 = 80.0;
 
-/// Draws `device`'s expanded panel over `area` (the main area), on top of the views: a title row
-/// with its name and a close button, then its canvas, centered and scrolled when the area is
-/// smaller. A canvas marked `strip` opens instead as a strip at the bottom of `area`, over the
-/// device row, scaled to the strip's width and as tall as that makes it.
+/// The smallest and largest a floating expanded panel's canvas is scaled to with its window.
+const MIN_SCALE: f32 = 0.4;
+const MAX_SCALE: f32 = 3.0;
+/// The side of the corner a floating window is resized by.
+const GRIP: f32 = 14.0;
+
+/// The least the strip of `canvas` is tall while the main area has the room. A display that lays
+/// out from its room (the EQ's) keeps [`STRIP_LEAST`]. A drawing that is dragged on (Multiband's
+/// crossovers) is stretched with its canvas, so it keeps the height the canvas was drawn at, up to
+/// the same least: taller would only distort it. Any other canvas goes down to [`STRIP_LOWEST`].
+pub(crate) fn strip_least(canvas: &suhina_device_sdk::ui::DeviceUi) -> f32 {
+    if crate::detail::device_canvas::has_display(canvas) {
+        STRIP_LEAST
+    } else if crate::detail::device_canvas::has_handles(canvas) {
+        (ROW + PAD + canvas.size[1] + PAD * 2.0).clamp(STRIP_LOWEST, STRIP_LEAST)
+    } else {
+        STRIP_LOWEST
+    }
+}
+
+/// Draws `device`'s expanded panel on top of the views: a window over `room` (the workspace, the
+/// browser and the detail area included), first centered on `area` (the main area), with a title
+/// row (its name and a close button) that moves it and a corner at its bottom right that resizes
+/// it, its canvas scaled as a whole to the window. The views around it stay in use. A canvas
+/// marked `strip` opens instead as a strip at the bottom of `area`, over the device row, scaled
+/// to the strip's width and as tall as that makes it.
 /// Its controls change the same parameters as the compact panel, through `device.setParam`.
 /// Where the window keeps whether a popup was open when this frame began ([`note_frame_start`]).
 const POPUP_AT_START: &str = "expanded-popup-open-at-frame-start";
@@ -127,7 +159,15 @@ fn popup_open(ctx: &egui::Context) -> bool {
 /// The close button and Escape close it.
 /// Returns whether the panel was pressed in this frame: a press on it picks the device as a press
 /// on its panel in the chain does, so the edit keys and the mute key act on it.
-pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox, actions: &mut Vec<Action>) -> bool {
+pub fn show_expanded(
+    ui: &mut Ui,
+    area: Rect,
+    room: Rect,
+    track: TrackId,
+    device: &DeviceBox,
+    actions: &mut Vec<Action>,
+    escape_blocked: bool,
+) -> bool {
     crate::detail::macro_map::publish(ui.ctx(), track, &device.at, &device.macros);
     let Some((graph, canvas)) = device.graph.as_ref().and_then(|g| Some((g, g.expanded.as_ref()?))) else {
         return false;
@@ -138,6 +178,7 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
         !device.map_candidates.is_empty() && crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at);
     let state = crate::detail::device_widgets::PanelState {
         name: device.name.clone(),
+        device: device.id,
         enabled: device.enabled,
         file: device.file.as_deref().unwrap_or(""),
         lists: None,
@@ -146,24 +187,40 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
             mapped: &device.mapped_dials,
             compact: false,
         }),
+        modulated: &device.modulated_params,
+        lfo_slots: &device.lfo_slots,
+        builtin: device.is_builtin.then_some(device.theme_id.as_str()),
+        expanded: true,
     };
     let size = Vec2::new(canvas.size[0], canvas.size[1]);
     // A strip across the bottom of the main area: the canvas scaled to its width (half to two and
     // a half times its own size), the strip as tall as the scaled canvas; the views stay above.
     // The strip's height: its canvas's at the strip's width unless the header was dragged; kept
-    // per device while the app runs. Never lower than `STRIP_LEAST` while the area has the room.
+    // per device while the app runs. Never lower than `strip_least` while the area has the room.
     let height_id = Id::unique(("device-expanded-height", track.0, &device.at));
     let fitted = ROW + PAD + size.y * ((area.width() - PAD * 2.0) / size.x).clamp(0.5, 2.5) + PAD * 2.0;
-    // Only a display that lays out from its room needs the readable height; any other canvas is
-    // stretched on both axes, and a strip taller than it fits would only distort it.
-    let lowest = if crate::detail::device_canvas::has_display(canvas) { STRIP_LEAST } else { STRIP_LOWEST };
+    let lowest = strip_least(canvas);
     let least = lowest.min(area.height());
     let wanted = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(fitted.max(lowest));
+    // Any other canvas floats over the workspace as a window: the canvas at a scale (its own size
+    // unless the workspace is smaller, then as large as fits; its corner sets another) with the
+    // title row and padding around it. It starts centered on the main area and stays where its
+    // title row is dragged to, its place and scale kept per device while the app runs, always
+    // inside the workspace.
+    let place_id = Id::unique(("device-expanded-place", track.0, &device.at));
+    let scale_id = Id::unique(("device-expanded-scale", track.0, &device.at));
+    let chrome = Vec2::new(PAD * 2.0, ROW + PAD * 3.0);
+    let fits = ((room.size() - chrome) / size.max(Vec2::splat(1.0))).min_elem().max(MIN_SCALE);
+    let largest = fits.min(MAX_SCALE);
+    let scale = ui.ctx().data(|d| d.get_temp::<f32>(scale_id)).unwrap_or(1.0).clamp(MIN_SCALE, largest);
     let slice = if canvas.strip {
         let height = wanted.clamp(least, area.height().max(least).max(1.0));
         Rect::from_min_max(Pos2::new(area.left(), area.bottom() - height), area.max)
     } else {
-        area
+        let window = size * scale + chrome;
+        let centered = area.center() - window / 2.0 - room.min;
+        let offset = ui.ctx().data(|d| d.get_temp::<Vec2>(place_id)).unwrap_or(centered);
+        floating_window(room, window, offset)
     };
     let shown =
         crate::kit::floating::area(ui.ctx(), Id::unique("device-expanded-area"), crate::kit::floating::Kind::Own)
@@ -179,6 +236,11 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 let painter = ui.painter_at(rect);
                 let fill = device_style.background_or(crate::detail::detail_fill("panel"));
                 painter.rect_filled(rect, 0.0, fill);
+                if !canvas.strip {
+                    // A floating window's edge, so it reads apart from the views under it.
+                    let edge = crate::detail::fill_of("border");
+                    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+                }
                 let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), ROW + PAD));
                 // `device-header`: its background, and its `color` for the name and the ×.
                 let header_el = crate::kit::element::DEVICE_HEADER.enter();
@@ -186,6 +248,42 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 let ink = header_el.color();
                 let header_fill = header_el.background();
                 drop(header_el);
+                if !canvas.strip {
+                    // The window's header moves it; a double click puts it back in the middle.
+                    let grip = header.with_max_x(header.right() - 32.0);
+                    let drag = ui
+                        .interact(grip, Id::unique("device-expanded-move"), Sense::click_and_drag())
+                        .on_hover_cursor(egui::CursorIcon::Grab)
+                        .on_hover_text("Drag to move the panel; double click centers it");
+                    if drag.double_clicked() {
+                        ui.ctx().data_mut(|d| d.remove::<Vec2>(place_id));
+                    } else if drag.dragged() {
+                        let moved = floating_window(room, slice.size(), slice.min - room.min + drag.drag_delta());
+                        ui.ctx().data_mut(|d| d.insert_temp(place_id, moved.min - room.min));
+                    }
+                    // The corner at the bottom right resizes it: the canvas scales as a whole with
+                    // it, keeping its shape; a double click gives it its own size again.
+                    let corner = Rect::from_min_size(rect.max - Vec2::splat(GRIP), Vec2::splat(GRIP));
+                    let resize = ui
+                        .interact(corner, Id::unique("device-expanded-size"), Sense::click_and_drag())
+                        .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
+                        .on_hover_text("Drag to resize the panel; double click gives it its own size");
+                    resize
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Resize expanded panel"));
+                    if resize.double_clicked() {
+                        ui.ctx().data_mut(|d| d.remove::<f32>(scale_id));
+                    } else if resize.dragged() {
+                        let wanted = slice.size() + resize.drag_delta() - chrome;
+                        let scaled = (wanted / size.max(Vec2::splat(1.0))).min_elem();
+                        let scaled = if scaled.is_finite() { scaled.clamp(MIN_SCALE, largest) } else { scale };
+                        ui.ctx().data_mut(|d| d.insert_temp(scale_id, scaled));
+                    }
+                    let stroke = egui::Stroke::new(1.0, ink.gamma_multiply(0.7));
+                    for step in [4.0, 8.0, 12.0] {
+                        painter
+                            .line_segment([rect.max - Vec2::new(step, 2.0), rect.max - Vec2::new(2.0, step)], stroke);
+                    }
+                }
                 if canvas.strip {
                     // The header is the strip's handle: dragged up it grows, down it shrinks; a double
                     // click fits it to its canvas again.
@@ -248,10 +346,12 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 }
                 // Escape closes a menu open in the strip or anywhere else (a band's menu in another
                 // EQ of the chain, closed by this Escape before the strip is drawn), or cancels
-                // what is typed into one of its values, before it closes the strip.
-                let escape = (!ui.ctx().egui_wants_keyboard_input()
-                    || crate::detail::device_canvas::owns_keyboard(ui.ctx()))
-                    && !ui.ctx().text_edit_focused()
+                // what is typed into one of its values, before it closes the strip. A focused
+                // button or canvas control does not keep Escape from closing the panel; a modal
+                // dialog over the panel keeps it instead.
+                let escape = !escape_blocked
+                    && crate::detail::detail_view::configured(ui.ctx()).is_none()
+                    && !widgets::text_edit_owns_keyboard(ui.ctx())
                     && !popup_open(ui.ctx())
                     && !widgets::value_active(ui.ctx())
                     && ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -265,30 +365,21 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                 );
                 crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), true);
                 if !canvas.strip {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                        egui::ScrollArea::both().auto_shrink([false, false]).id_salt("device-expanded-scroll").show(
-                            ui,
-                            |ui| {
-                                // Centered while it fits, from the top left when it scrolls.
-                                let room = ui.available_size();
-                                let offset =
-                                    Vec2::new(((room.x - size.x) / 2.0).max(0.0), ((room.y - size.y) / 2.0).max(0.0));
-                                let (space, _) = ui.allocate_exact_size(size + offset, Sense::hover());
-                                let canvas_rect = Rect::from_min_size(space.min + offset, size);
-                                crate::detail::device_canvas::show(
-                                    ui,
-                                    canvas_rect,
-                                    canvas,
-                                    &state,
-                                    &graph.parameters,
-                                    track,
-                                    &device.at,
-                                    actions,
-                                );
-                            },
-                        );
-                    });
+                    // The canvas at the window's scale, centered in it, smaller or larger alike.
+                    let canvas_rect = Rect::from_center_size(body.center(), size * scale);
+                    crate::detail::device_canvas::show_scaled(
+                        ui,
+                        canvas_rect,
+                        canvas,
+                        &state,
+                        &graph.parameters,
+                        track,
+                        &device.at,
+                        actions,
+                        true,
+                    );
                     crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
+                    widgets::note_text_edit_focus(ui.ctx());
                     return;
                 }
                 // The canvas stretched to the strip on each axis.
@@ -303,11 +394,21 @@ pub fn show_expanded(ui: &mut Ui, area: Rect, track: TrackId, device: &DeviceBox
                     actions,
                 );
                 crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
+                widgets::note_text_edit_focus(ui.ctx());
             });
     // A press on the panel, where nothing drawn over it (a menu) took it.
     let layer = shown.response.layer_id;
     ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten())
         .is_some_and(|at| ui.ctx().layer_id_at(at) == Some(layer))
+}
+
+/// A floating window `size` big at `offset` from `area`'s top left, moved back inside `area`.
+pub(super) fn floating_window(area: Rect, size: Vec2, offset: Vec2) -> Rect {
+    let size = size.min(area.size()).max(Vec2::ZERO);
+    let room = (area.size() - size).max(Vec2::ZERO);
+    let offset = Vec2::new(offset.x.clamp(0.0, room.x), offset.y.clamp(0.0, room.y));
+    let offset = if offset.is_finite() { offset } else { room / 2.0 };
+    Rect::from_min_size(area.min + offset, size)
 }
 
 /// A graph's node list, then its canvas and parameter list side by side in `body`: a `.sd`
@@ -370,7 +471,12 @@ pub(super) fn graph_controls(
             for (parameter, cell) in
                 graph.parameters.iter().filter(|p| !hidden.contains(&p.id) && !p.is_readout()).zip(&cells)
             {
-                parameter_cell(ui, painter, cell.translate(origin), parameter, track, at, actions);
+                let rect = cell.translate(origin);
+                let mappable = crate::detail::lfo_modulation::generated_control_mappable(parameter.control);
+                let armed =
+                    crate::detail::lfo_modulation::target_mode(ui.ctx(), track, at, state.builtin, parameter, mappable);
+                let modulated = state.modulated.iter().find(|m| m.param == parameter.id);
+                parameter_cell(ui, painter, rect, parameter, track, at, actions, modulated, armed.as_ref());
             }
         });
     });

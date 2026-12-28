@@ -251,6 +251,7 @@ impl<'c> Reader<'c> {
 
         Ok(Project {
             crossfader: Default::default(),
+            modulations: Vec::new(),
             transport: self.transport.clone(),
             tracks,
             channels,
@@ -261,6 +262,7 @@ impl<'c> Reader<'c> {
             default_scale: None,
             controller_mappings: Vec::new(),
             lane_layouts: Vec::new(),
+            panel_pages: Vec::new(),
             collapsed_devices: Vec::new(),
             next_id: 0,
         })

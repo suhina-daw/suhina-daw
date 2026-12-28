@@ -3,7 +3,7 @@ description: What happens when a project's audio files cannot be found: the bar 
 read_when: missing files, missing samples, file not found, relink, locate, find files, moved samples, project.missingFiles, project.relinkFiles, library.findFiles
 type: spec
 status: draft
-last_verified: 2026-12-12
+last_verified: 2026-12-28
 covers:
   - crates/library/src/find.rs
   - crates/session/src/relink.rs
@@ -16,6 +16,11 @@ covers:
 A project names the audio files its clips play. When a file has moved or been renamed since the
 project was saved, it cannot be decoded and its clips are silent. Suhina says so when the
 project opens and helps find the files again.
+
+Instrument sources with a saved identity are verified before decoding and when explicitly
+relinked. A candidate with different encoded bytes is refused; choosing new source material
+uses **Import sample…** instead. The accepted modal model survives missing sources and relinks.
+See [Instrument presets](instrument-presets.md) for the collected-folder and hash contract.
 
 - **Sources:** the maintainer's request (2026-10-13); other DAWs have such a view (a list of missing
   files with an automatic search by name and a folder to search), known from their public

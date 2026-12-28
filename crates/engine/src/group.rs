@@ -26,7 +26,7 @@ use std::cell::Cell;
 use std::time::Instant;
 
 use suhina_device_api::{NoteEvent, ProcessContext, Role};
-use suhina_model::DeviceParam;
+use suhina_model::{DeviceId, DeviceParam};
 
 use crate::automation::DeviceLanes;
 use crate::chain::ANSWER_SLICE;
@@ -303,6 +303,8 @@ pub(crate) struct BranchRun {
     /// Each slot's watch key ([`crate::spectrum::device_key`] of its path on the channel), for
     /// the analyser of a device inside the group.
     keys: Vec<usize>,
+    /// Each slot's stable device id in the project, for its LFO scope watch.
+    device_ids: Vec<DeviceId>,
     /// Each slot's parameter values, as the chain keeps them, so a graph swap can set the new
     /// values on running devices.
     values: Vec<Vec<f64>>,
@@ -380,6 +382,7 @@ fn adopt_branch_run(running: &mut BranchRun, new: &mut BranchRun) {
     // The group may have moved in its chain: its devices' paths, and so their watch keys, are
     // the new ones.
     std::mem::swap(&mut running.keys, &mut new.keys);
+    std::mem::swap(&mut running.device_ids, &mut new.device_ids);
     let lanes = &new.lanes;
     for (position, ((slot, values), new_slot)) in
         running.slots.iter_mut().zip(&new.values).zip(new.slots.iter_mut()).enumerate()
@@ -518,6 +521,7 @@ impl SlotFactory<'_> {
                 slots: Vec::new(),
                 positions: Vec::new(),
                 keys: Vec::new(),
+                device_ids: Vec::new(),
                 values: Vec::new(),
                 ids: Vec::new(),
                 sample_slices: Vec::new(),
@@ -559,6 +563,7 @@ impl SlotFactory<'_> {
                         run.slots.push(built.slot);
                         run.positions.push(i);
                         run.keys.push(crate::spectrum::device_key(&inner));
+                        run.device_ids.push(device.id);
                         identity.push(branch_device_identity(device, &built.id));
                         run.ids.push(built.id);
                         run.values.push(built.values);
@@ -603,6 +608,7 @@ impl SlotFactory<'_> {
                     slots: Vec::new(),
                     positions: Vec::new(),
                     keys: Vec::new(),
+                    device_ids: Vec::new(),
                     values: Vec::new(),
                     ids: Vec::new(),
                     sample_slices: Vec::new(),
@@ -639,6 +645,7 @@ impl SlotFactory<'_> {
                         run.slots.push(built.slot);
                         run.positions.push(i);
                         run.keys.push(crate::spectrum::device_key(&inner));
+                        run.device_ids.push(device.id);
                         identity.push(branch_device_identity(device, &built.id));
                         run.ids.push(built.id);
                         run.values.push(built.values);
@@ -1135,11 +1142,12 @@ impl GroupSlot {
         sample_rate: f64,
         deadline: Option<Instant>,
         capture: Option<&crate::chain::Capture<'_>>,
+        scope: Option<&crate::scope::Capture<'_>>,
     ) {
         if to <= from {
             return;
         }
-        let run = Span { from, to, context, sample_rate, deadline, capture };
+        let run = Span { from, to, context, sample_rate, deadline, capture, scope };
         self.begin(buffer, pending, &run);
         loop {
             while self.is_waiting() {
@@ -1503,6 +1511,8 @@ pub(crate) struct Span<'a> {
     /// The spectrum rings' capture of the chain the group is in: a watched device inside it is
     /// appended as one on the top level is (docs/spec/eq.md › The analyser).
     pub(crate) capture: Option<&'a crate::chain::Capture<'a>>,
+    /// The scope rings' capture of the chain the group is in, for an LFO inside a branch.
+    pub(crate) scope: Option<&'a crate::scope::Capture<'a>>,
 }
 
 /// The most branches' plug-ins one wait watches; past them a branch is looked at in turn.
@@ -1535,8 +1545,8 @@ impl BranchRun {
     /// and [`BranchRun::collect`]. A plug-in still at a block it was late with is waited for
     /// like an answer (#506). Never allocates.
     fn advance(&mut self, midi_scratch: &mut Vec<(usize, NoteEvent)>, run: &Span<'_>) {
-        let &Span { from, to, context, sample_rate, deadline, capture } = run;
-        let Self { slots, buffer, lanes, events, span_events, at, out, caught_up, keys, .. } = self;
+        let &Span { from, to, context, sample_rate, deadline, capture, scope } = run;
+        let Self { slots, buffer, lanes, events, span_events, at, out, caught_up, keys, device_ids, .. } = self;
         while *at < slots.len() {
             // As in a top-level chain, notes stop at the branch's instrument.
             let notes_ended = crate::chain::notes_ended(slots, *at);
@@ -1546,10 +1556,14 @@ impl BranchRun {
                     // A watched device inside the group: its input before it runs, its output and
                     // live response after, as on the top level.
                     let key = keys.get(*at).copied();
+                    let device_id = device_ids.get(*at).copied().unwrap_or(DeviceId::NONE);
                     if let (Some(capture), Some(key)) = (capture, key) {
                         capture.append_input(key, buffer, from, to);
                     }
                     crate::chain::run_device(device, *at, buffer, from, to, events, lanes, context, sample_rate);
+                    if let (Some(scope), Some(key)) = (scope, key) {
+                        scope.take_key(key, device_id, device.as_mut());
+                    }
                     if let (Some(capture), Some(key)) = (capture, key) {
                         capture.append(key, buffer, from, to);
                         capture.respond(key, device.as_ref());

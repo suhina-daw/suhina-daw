@@ -3,7 +3,7 @@ description: The timing contract for plug-in delay compensation, device automati
 read_when: PDC, delay compensation, delayed automation, device input time, render ahead timing, automation after latency
 type: spec
 status: planned
-last_verified: 2026-12-24
+last_verified: 2026-12-27
 covers:
   - crates/engine/src/plugin.rs
   - crates/engine/src/plugin_params.rs
@@ -80,6 +80,8 @@ contains several historical spans. Lanes retain their existing event limits and 
 rules, and take precedence over a set value at the same frame. Within the hosted slot's
 512-event budget, reserve room for all spans' required first values before adding lane
 intermediate points or closing points. Set and manual values keep their existing priority.
+When the required and optional events all fit, lane intermediate points keep their frames;
+only when demand exceeds the budget are optional points paced or spread across the block.
 If those values and the span starts alone exceed the budget, later events are still dropped;
 if only optional points exceed it, interpolation detail, including boundary holds, can be
 lost, but optional points cannot displace a later span's first value.

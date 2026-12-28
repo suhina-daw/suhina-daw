@@ -20,6 +20,7 @@ pub mod expression;
 mod groups;
 mod id_list;
 mod ids;
+mod instrument_profile;
 mod lane_layout;
 pub mod lfo;
 pub mod names;
@@ -69,8 +70,11 @@ pub use id_list::{Entry, IdList, ListId};
 pub use ids::{ClipId, ClipPlace, DeviceId, IdsExhausted, LaneId, MarkerId, NoteId, PointId, SceneId, TempoPointId};
 pub use lane_layout::{LaneGroup, LaneLayout, LaneRef, MAX_GROUP_NAME, MAX_LAYOUT_GROUPS, MAX_LAYOUT_LANES};
 
+mod instrument_source;
 mod launch;
+pub use instrument_source::InstrumentSourceIdentity;
 mod mapping;
+mod modulation;
 mod overlap;
 mod roll;
 mod scale;
@@ -78,6 +82,7 @@ mod shared;
 mod swing;
 pub use launch::{LaunchMode, LaunchQuantization, LaunchSettings};
 pub use mapping::{ControllerMapping, KEY_NAME_MAX, MAX_MAPPINGS, MappingSource, MappingTarget};
+pub use modulation::{MAX_CHANNEL_MODULATIONS, MAX_LFO_MAPPINGS, MAX_MODULATIONS, ModulationMapping};
 pub use overlap::{AudioOverlap, AudioOverlaps, MAX_AUDIO_OVERLAPS, OverlapClip, TOUCH_TOLERANCE};
 pub use roll::{RollFor, RollPlace, note_roll, played_velocity};
 pub use scale::{ROOT_NAMES, Scale, ScaleMode};
@@ -130,11 +135,19 @@ pub struct Project {
     /// controller mappings). A mapping whose track is gone stays, unused, so an undo brings it back
     /// working; deleting a scene removes the mappings on it, and undo restores them.
     pub controller_mappings: Vec<ControllerMapping>,
+    /// The project's LFO modulation mappings: each LFO device's slots driving parameters of
+    /// built-in, `.sd` or hosted plug-in devices on the same channel (`docs/spec/lfo.md`). A
+    /// mapping whose devices are gone is dropped by the session after an edit.
+    pub modulations: Vec<ModulationMapping>,
     /// How each channel's automation lanes are laid out in the Arrangement view: the lanes
     /// mounted under its track's top lane and their groups (#1322). A channel with none shows
     /// the lanes that have points; a layout of a channel that is gone stays, unused, so an undo
     /// brings it back.
     pub lane_layouts: Vec<LaneLayout>,
+    /// The page each device's panel shows (`#page`, docs/spec/sdk-custom-ui.md › Compact and
+    /// expanded panels), for the devices that left the first one, so a panel opens where it was
+    /// left. View state: saved with the project, never part of the sound or an undo step.
+    pub panel_pages: Vec<PanelPage>,
     /// The devices shown folded to a strip in their chain (#1082), by id: how the device chains
     /// look, saved with the project, nothing the engine plays. A device that is gone stays,
     /// unused, so an undo of its removal brings it back folded.
@@ -144,6 +157,39 @@ pub struct Project {
     /// ([ADR 0025](../../docs/decisions/0025-object-identity.md)). Allocate with
     /// [`Project::new_clip_id`] and its neighbours; 0 means nothing was handed out yet.
     pub next_id: u32,
+}
+
+/// A device's panel page: the device by its id and the page it shows, 1 to [`MAX_PANEL_PAGE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelPage {
+    pub device: DeviceId,
+    pub page: u16,
+}
+
+/// The highest panel page a device may show (pages run from 0).
+pub const MAX_PANEL_PAGE: u16 = 15;
+/// Most panel pages a project keeps.
+pub const MAX_PANEL_PAGES: usize = 65_536;
+
+impl Project {
+    /// The page the panel of `device` shows: 0 unless it was left on another.
+    pub fn panel_page(&self, device: DeviceId) -> u16 {
+        self.panel_pages.iter().find(|p| p.device == device).map_or(0, |p| p.page)
+    }
+
+    /// Keeps `page` (clamped to [`MAX_PANEL_PAGE`]) as the page `device`'s panel shows; the first
+    /// page is kept by keeping nothing. Returns whether it changed.
+    pub fn set_panel_page(&mut self, device: DeviceId, page: u16) -> bool {
+        let page = page.min(MAX_PANEL_PAGE);
+        if self.panel_page(device) == page {
+            return false;
+        }
+        self.panel_pages.retain(|p| p.device != device);
+        if page > 0 && self.panel_pages.len() < MAX_PANEL_PAGES {
+            self.panel_pages.push(PanelPage { device, page });
+        }
+        true
+    }
 }
 
 /// The song's tempo and time signature: `tempo_bpm` and `time_signature` hold from the start,
@@ -1865,6 +1911,18 @@ pub enum ValidationError {
     DuplicateMapping(String),
     /// The project has more than [`MAX_MAPPINGS`] controller mappings.
     TooManyMappings(usize),
+    /// Modulation mapping `index` has an invalid range, slot, parameter or device pair, or a
+    /// duplicate slot or target.
+    BadModulation {
+        index: usize,
+    },
+    /// The project has more than [`MAX_MODULATIONS`] modulation mappings.
+    TooManyModulations(usize),
+    /// Channel `channel` holds more mappings than one chain can play ([`MAX_CHANNEL_MODULATIONS`]).
+    TooManyChannelModulations {
+        channel: ChannelId,
+        count: usize,
+    },
     DuplicateDevice(DeviceId),
     /// Objects of two kinds (a clip, a lane, a scene) have this id; the kinds share one counter,
     /// so a value names at most one object.
@@ -1996,6 +2054,17 @@ impl fmt::Display for ValidationError {
             Self::DuplicateScene(id) => write!(f, "scene id {id} is used twice"),
             Self::DuplicateMapping(source) => write!(f, "{source} is mapped twice"),
             Self::TooManyMappings(n) => write!(f, "the project has {n} mappings, at most {MAX_MAPPINGS} are kept"),
+            Self::BadModulation { index } => {
+                write!(f, "modulation mapping {index} is invalid or repeats a slot or target")
+            }
+            Self::TooManyModulations(n) => {
+                write!(f, "the project has {n} modulation mappings, at most {MAX_MODULATIONS} are kept")
+            }
+            Self::TooManyChannelModulations { channel, count } => write!(
+                f,
+                "channel {} has {count} modulation mappings, at most {MAX_CHANNEL_MODULATIONS} play on one channel",
+                channel.0
+            ),
             Self::DuplicateDevice(id) => write!(f, "device id {id} is used twice"),
             Self::SharedId(id) => write!(f, "object id {id} is used by a clip, a lane or a scene at once"),
             Self::IdAhead(id) => write!(f, "object id {id} is not below the project's next id"),
@@ -2195,6 +2264,7 @@ impl Project {
                 errors.push(ValidationError::DuplicateMapping(m.source.name()));
             }
         }
+        errors.extend(modulation::validate_modulations(self));
         let device_ids = self.all_devices().map(|d| d.id).filter(|id| id.is_some());
         let device_ids = unique(device_ids, ValidationError::DuplicateDevice, &mut errors);
         // The kinds the file holds share one counter, so a value names at most one object of any

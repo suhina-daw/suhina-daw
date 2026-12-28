@@ -188,3 +188,189 @@ fn more_held_lanes_than_a_slot_plays_leave_room_for_the_matched_one() {
     params.plan(Some(0), 0, 64);
     assert!(params.block().iter().any(|e| e.id == 3 && e.value == 0.25), "a held lane's set value plays");
 }
+
+/// A graph swap installing a removed modulation's base restoration keeps it even when the
+/// manual-value queue is already full; restorations have reserved room past manual sets.
+#[test]
+fn adopt_restores_a_removed_modulation_when_the_manual_queue_is_full() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let mut old = SlotParams::new(&device(&[], &[]), 100.0, &[]);
+    old.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    for id in 100..100 + MAX_QUEUED as u32 {
+        old.set(id, 0.5);
+    }
+    assert_eq!(old.queued.len(), MAX_QUEUED, "the manual queue is full");
+    let mut fresh = SlotParams::new(&device(&[("7", 0.25)], &[]), 100.0, &[]);
+    old.adopt(&mut fresh);
+    assert!(
+        old.queued.iter().any(|&(id, value)| id == 7 && value == 0.25),
+        "the removed mapping's restoration was queued: {:?}",
+        old.queued.last()
+    );
+    old.plan(None, 0, 64);
+    assert!(
+        old.block().iter().any(|event| event.id == 7 && event.value == 0.25),
+        "the restoration is sent in the next block"
+    );
+}
+
+/// An unrelated graph swap keeps a stopped preview for the same target and surviving lane,
+/// while a changed or removed lane does not carry the old preview.
+#[test]
+fn adoption_keeps_a_stopped_preview_only_for_a_surviving_lane() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let lane: &[(f64, f64)] = &[(0.0, 0.5), (100.0, 0.5)];
+    let mut params = SlotParams::new(&device(&[("7", 0.5)], &[("7", lane)]), 1.0, &[]);
+    params.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    params.plan(None, 50, 64);
+    params.set(7, 0.9);
+    let mut unrelated = SlotParams::new(&device(&[("7", 0.5)], &[("7", lane)]), 1.0, &[]);
+    unrelated.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    params.adopt(&mut unrelated);
+    params.plan(None, 50, 64);
+    assert_eq!(
+        params.block(),
+        [ParamEvent { frame: 0, id: 7, value: 0.9 }],
+        "the active stopped preview survives an unrelated swap"
+    );
+
+    let changed: &[(f64, f64)] = &[(0.0, 0.3), (100.0, 0.3)];
+    let mut params = SlotParams::new(&device(&[("7", 0.5)], &[("7", lane)]), 1.0, &[]);
+    params.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    params.plan(None, 50, 64);
+    params.set(7, 0.9);
+    let mut changed_lane = SlotParams::new(&device(&[("7", 0.5)], &[("7", changed)]), 1.0, &[]);
+    changed_lane.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    params.adopt(&mut changed_lane);
+    params.plan(None, 50, 64);
+    assert_eq!(
+        params.block(),
+        [ParamEvent { frame: 0, id: 7, value: 0.3 }],
+        "a changed lane drops the stale preview and uses the new lane"
+    );
+}
+
+/// An ordinary mapped base edit without an automation lane is not a preview, so a graph swap
+/// restoring the project base sends the restored value instead of the undone edit.
+#[test]
+fn adoption_does_not_turn_a_lane_less_base_edit_into_a_preview() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let mut params = SlotParams::new(&device(&[("7", 0.2)], &[]), 1.0, &[]);
+    params.add_modulated(7, shape, 0.2, suhina_model::DeviceId(1));
+    params.plan(None, 50, 64);
+    params.set(7, 0.8);
+    params.plan(None, 50, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.8 }]);
+    let mut restored = SlotParams::new(&device(&[("7", 0.2)], &[]), 1.0, &[]);
+    restored.add_modulated(7, shape, 0.2, suhina_model::DeviceId(1));
+    params.adopt(&mut restored);
+    params.plan(None, 50, 64);
+    assert_eq!(
+        params.block(),
+        [ParamEvent { frame: 0, id: 7, value: 0.2 }],
+        "the restored project base wins over the old lane-less edit"
+    );
+}
+
+/// A stopped preview set while delayed historical playing spans are still draining survives
+/// until stopped input reaches the target.
+#[test]
+fn a_stopped_preview_survives_a_delayed_playing_tail() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let lane: &[(f64, f64)] = &[(0.0, 0.4), (100.0, 0.4)];
+    let mut params = SlotParams::new(&device(&[("7", 0.2)], &[("7", lane)]), 1.0, &[]);
+    params.add_modulated(7, shape, 0.2, suhina_model::DeviceId(1));
+    let mut songs = crate::plugin::SongHistory::new(48_000);
+    songs.record(crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() }, 32);
+    songs.record(
+        crate::SongPosition { playing: false, position: 32, tempo: 120.0, beat: 0.0, ..Default::default() },
+        32,
+    );
+    params.set(7, 0.7);
+    params.plan_delayed(&songs, 16, 64);
+    let stopped = params.block().iter().find(|event| event.id == 7 && event.frame == 16).copied();
+    assert_eq!(
+        stopped,
+        Some(ParamEvent { frame: 16, id: 7, value: 0.7 }),
+        "the stopped input uses the preview: {:?}",
+        params.block()
+    );
+}
+
+/// A stopped automation-point drag preview on a mapped parameter replaces the committed lane
+/// base until the playhead moves or playback starts, so the plug-in follows the drag.
+#[test]
+fn a_stopped_preview_overrides_a_mapped_parameters_committed_lane() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let lane: &[(f64, f64)] = &[(0.0, 0.5), (100.0, 0.5)];
+    let mut params = SlotParams::new(&device(&[("7", 0.5)], &[("7", lane)]), 1.0, &[]);
+    params.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    params.plan(None, 50, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.5 }], "the lane at parked 50");
+    params.set(7, 0.9);
+    params.plan(None, 50, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.9 }], "the drag preview replaced the lane");
+    params.plan(None, 50, 64);
+    assert!(params.block().is_empty(), "the preview holds while the drag rests");
+    params.plan(None, 80, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.5 }], "moving the playhead returns to the lane");
+    params.set(7, 0.9);
+    params.plan(Some(80), 80, 64);
+    params.plan(None, 80, 64);
+    assert_eq!(params.block(), [ParamEvent { frame: 0, id: 7, value: 0.5 }], "playback clears the stopped preview");
+}
+
+/// A stopped span whose required start or boundary event does not fit in the block keeps the
+/// stopped state due, so the next block tries again instead of marking it sent.
+#[test]
+fn a_failed_required_stopped_push_keeps_the_parked_state_due() {
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        unit: suhina_device_api::Unit::None,
+    };
+    let lane: &[(f64, f64)] = &[(0.0, 0.0), (2.0, 1.0)];
+    let mut params = SlotParams::new(&device(&[("7", 0.5)], &[("8", lane)]), 100.0, &[]);
+    params.add_modulated(7, shape, 0.5, suhina_model::DeviceId(1));
+    params.plan(None, 50, 64);
+    assert_eq!(params.parked, Parked::Sent(50));
+    params.block = Vec::with_capacity(1);
+    params.plan(None, 150, 64);
+    assert_eq!(params.parked, Parked::Due, "a failed required push leaves the stopped state due");
+    params.block = Vec::with_capacity(MAX_BLOCK_PARAMS);
+    params.plan(None, 150, 64);
+    let ids: Vec<u32> = params.block().iter().map(|event| event.id).collect();
+    assert!(ids.contains(&8) && ids.contains(&7), "the retry emits the lane and modulated starts: {ids:?}");
+}

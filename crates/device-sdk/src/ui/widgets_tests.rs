@@ -5,6 +5,7 @@ use super::*;
 #[test]
 fn the_compressor_display_takes_no_binding_and_needs_the_compressors_parameters() {
     let control = |y: Option<UiBinding>| CustomControl {
+        active_when: None,
         widget: Some(Widget::CompressorDisplay),
         id: "display".into(),
         name: "Compressor display".into(),
@@ -21,19 +22,24 @@ fn the_compressor_display_takes_no_binding_and_needs_the_compressors_parameters(
         .map(|id| Parameter::new(*id, *id, (0., 1.), 0.))
         .collect();
     let ui = DeviceUi { controls: vec![control(None)], ..DeviceUi::default() };
-    assert!(ui.validate(&parameters).is_ok());
+    assert!(ui.validate_within(&parameters, &crate::ui::Limits::BUILT_IN).is_ok());
+    assert!(ui.validate(&parameters).is_err(), "a .sd graph cannot claim the host-drawn display");
     assert!(ui.controls[0].drawings().is_empty(), "the host draws it");
     let ui = DeviceUi { controls: vec![control(Some(UiBinding::new("threshold")))], ..DeviceUi::default() };
-    assert!(ui.validate(&parameters).is_err(), "it edits the parameters by id, not through a binding");
+    assert!(
+        ui.validate_within(&parameters, &crate::ui::Limits::BUILT_IN).is_err(),
+        "it edits the parameters by id, not through a binding"
+    );
     let ui = DeviceUi { controls: vec![control(None)], ..DeviceUi::default() };
     assert!(
-        ui.validate(&parameters[..4]).is_err(),
+        ui.validate_within(&parameters[..4], &crate::ui::Limits::BUILT_IN).is_err(),
         "without the compressor's parameters it is no compressor's display"
     );
 }
 #[test]
 fn the_eq_curves_display_takes_no_binding_and_draws_nothing_of_its_own() {
     let control = |x: Option<UiBinding>, y: Option<UiBinding>| CustomControl {
+        active_when: None,
         widget: Some(Widget::EqCurve),
         id: "curve".into(),
         name: "EQ curve".into(),
@@ -55,16 +61,26 @@ fn the_eq_curves_display_takes_no_binding_and_draws_nothing_of_its_own() {
         })
         .collect();
     let ui = DeviceUi { controls: vec![control(None, None)], ..DeviceUi::default() };
-    assert!(ui.validate(&bands).is_ok(), "the display finds its bands among the EQ's parameters");
+    assert!(
+        ui.validate_within(&bands, &crate::ui::Limits::BUILT_IN).is_ok(),
+        "the display finds its bands among the EQ's parameters"
+    );
+    assert!(ui.validate(&bands).is_err(), "a .sd graph cannot claim the host-drawn display");
     assert!(ui.controls[0].drawings().is_empty(), "the host draws it");
     let ui = DeviceUi { controls: vec![control(Some(UiBinding::new("x")), None)], ..DeviceUi::default() };
-    assert!(ui.validate(&bands).is_err(), "a binding would name one parameter where the bands are forty");
+    assert!(
+        ui.validate_within(&bands, &crate::ui::Limits::BUILT_IN).is_err(),
+        "a binding would name one parameter where the bands are forty"
+    );
     // A canvas naming fewer than the twenty-four bands is not the EQ's panel to draw.
     let ui = DeviceUi { controls: vec![control(None, None)], ..DeviceUi::default() };
-    assert!(ui.validate(&[]).is_err(), "no bands, no curve");
+    assert!(ui.validate_within(&[], &crate::ui::Limits::BUILT_IN).is_err(), "no bands, no curve");
     let short: Vec<Parameter> = bands.iter().take(bands.len() - 1).cloned().collect();
     let ui = DeviceUi { controls: vec![control(None, None)], ..DeviceUi::default() };
-    assert!(ui.validate(&short).is_err(), "one band short is still not the EQ's panel");
+    assert!(
+        ui.validate_within(&short, &crate::ui::Limits::BUILT_IN).is_err(),
+        "one band short is still not the EQ's panel"
+    );
 }
 
 #[test]
@@ -72,6 +88,7 @@ fn panels_follow_the_theme_and_tabs_validate_their_zero_based_range() {
     let parameter = Parameter::new("view", "View", (0., 2.), 0.);
     let mut ui = DeviceUi::default();
     ui.controls.push(CustomControl {
+        active_when: None,
         id: "tab".into(),
         name: "Tab".into(),
         tooltip: String::new(),
@@ -149,6 +166,7 @@ fn widgets_work_with_unrelated_parameter_names() {
         let position = gesture == UiGesture::Position;
         let drag = gesture == UiGesture::Drag;
         let control = CustomControl {
+            active_when: None,
             widget: Some(widget),
             id: "reused".into(),
             name: "Reused".into(),
@@ -176,6 +194,7 @@ fn widgets_work_with_unrelated_parameter_names() {
 fn the_device_state_widgets_bind_no_parameter_and_the_layouts_gate_them() {
     let parameter = Parameter::new("gain", "Gain", (-24., 24.), 0.);
     let control = |widget, gesture| CustomControl {
+        active_when: None,
         id: "one".into(),
         name: "One".into(),
         tooltip: String::new(),
@@ -227,6 +246,7 @@ fn the_device_state_widgets_bind_no_parameter_and_the_layouts_gate_them() {
 #[test]
 fn widget_drawings_resolve_the_host_palette() {
     let control = CustomControl {
+        active_when: None,
         widget: Some(Widget::Button { label: "Enable".into(), off_label: None, indicator: false }),
         id: "enable".into(),
         name: "Enable".into(),
@@ -252,6 +272,7 @@ fn widget_drawings_resolve_the_host_palette() {
     assert!(draws.iter().any(|draw| matches!(draw, Draw::Text { color, .. } if *color == palette.text)));
 
     let knob = CustomControl {
+        active_when: None,
         widget: Some(Widget::Knob { label: "Amount".into() }),
         id: "amount".into(),
         name: "Amount".into(),
@@ -269,6 +290,7 @@ fn widget_drawings_resolve_the_host_palette() {
     assert!(!draws.iter().any(|draw| matches!(draw, Draw::Arc { .. })));
 
     let authored = CustomControl {
+        active_when: None,
         widget: None,
         id: "authored".into(),
         name: "Authored".into(),
@@ -289,6 +311,7 @@ fn widget_drawings_resolve_the_host_palette() {
     );
 
     let number = CustomControl {
+        active_when: None,
         widget: Some(Widget::Number {
             decimals: 0,
             format: TextFormat::Number,
@@ -319,6 +342,7 @@ fn widget_drawings_resolve_the_host_palette() {
 #[test]
 fn a_dial_readout_shows_its_computed_value() {
     let control = |readout| CustomControl {
+        active_when: None,
         widget: Some(Widget::Dial {
             label: "Rate".into(),
             decimals: 2,

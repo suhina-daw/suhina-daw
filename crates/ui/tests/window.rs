@@ -37,6 +37,7 @@ mod colors;
 mod colors_native;
 mod control_bar;
 mod detail;
+mod detail_height;
 mod elements;
 mod export;
 mod mixer;

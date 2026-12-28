@@ -93,12 +93,14 @@ pub(crate) fn start_offline_without(
                 // Its stepped parameters' lanes hold their values, as they do while playing.
                 let mut list = started.control.params().ok();
                 // A stand-in that gave no list is asked once more, as there is no later listing in
-                // a render: without one all its imported lanes would wait (#1810).
-                if !started.imported.is_empty() && list.as_ref().is_none_or(Vec::is_empty) {
+                // a render: without one its imported lanes would wait and its stepped lanes and
+                // LFO mappings would lack their metadata (#1810).
+                if listing_needed_for_render(project, device, !started.imported.is_empty(), list.as_deref()) {
                     list = started.control.params_within(super::LIST_TIMEOUT).ok().or(list);
                 }
                 if let Some(list) = &list {
                     offline.plugins.set_steps(found.key, super::steps(list));
+                    offline.plugins.set_param_info(found.key, super::param_info(list));
                 }
                 // Its imported lanes of parameters that list does not have are left out (#1810).
                 let unmatched = unmatched_parameters(&started.imported, list.as_deref());
@@ -144,6 +146,22 @@ pub(crate) fn start_offline_without(
         offline.notices.push("ARA analysis was still running when the render started".into());
     }
     offline
+}
+
+/// Whether an offline render must ask a plug-in once more for its parameter listing because
+/// the first one was missing or empty and the project needs that metadata: imported or project
+/// automation lanes (steps and imported matching), or an LFO mapping targeting this device.
+pub(super) fn listing_needed_for_render(
+    project: &Project,
+    device: &Device,
+    imported_lanes: bool,
+    list: Option<&[suhina_plugins::ParamInfo]>,
+) -> bool {
+    let empty = list.is_none_or(|list| list.is_empty());
+    empty
+        && (imported_lanes
+            || !device.automation.is_empty()
+            || project.modulations.iter().any(|mapping| mapping.target == device.id))
 }
 
 /// An offline render can outrun an editor that reads the source in the background.

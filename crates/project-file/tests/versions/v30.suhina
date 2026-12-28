@@ -1995,7 +1995,6 @@
             "id": 22,
             "kind": {
               "id": 1234567,
-              "inputs": 1,
               "type": "vst2"
             },
             "name": "Old",

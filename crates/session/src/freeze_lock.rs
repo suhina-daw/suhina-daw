@@ -24,8 +24,11 @@ pub(crate) fn check(command: &str, before: &Project, after: &Project) -> Result<
     let mut locked = before.tracks.iter().filter(|t| t.frozen && after.track(t.id).is_some_and(|t| t.frozen));
     let Some(first) = locked.next() else { return Ok(()) };
     let (was, is) = (Contents::of(before), Contents::of(after));
+    // A mapping records a mapped plug-in parameter's missing base value in its device; that
+    // metadata side effect is part of the allowed mapping edit, which makes the file stale.
+    let record_mapping_base = command == "lfo.map";
     for track in std::iter::once(first).chain(locked) {
-        if devices(before, track.id) != devices(after, track.id) {
+        if !record_mapping_base && devices(before, track.id) != devices(after, track.id) {
             return Err(error(track, "devices"));
         }
         if was.clips(track.id) != is.clips(track.id) {

@@ -31,6 +31,8 @@ struct CopiedTrack {
 pub(crate) struct TrackClipboard {
     tracks: Vec<CopiedTrack>,
     contents: Vec<ClipContent>,
+    /// LFO modulation mappings whose source and target devices are both on copied channels.
+    modulations: Vec<suhina_model::ModulationMapping>,
 }
 
 impl TrackClipboard {
@@ -97,7 +99,24 @@ pub(crate) fn copy(p: &Project, tracks: &[TrackId]) -> Result<TrackClipboard, Co
         copied.push(CopiedTrack { track, channel, lane, takes, column });
     }
     let contents = p.contents.iter().filter(|c| used.contains(&c.id)).cloned().collect();
-    Ok(TrackClipboard { tracks: copied, contents })
+    let copied_channels: Vec<&Channel> = copied.iter().filter_map(|t| t.channel.as_ref()).collect();
+    let modulations = p
+        .modulations
+        .iter()
+        .filter(|m| {
+            m.source.is_some()
+                && m.target.is_some()
+                && m.source != m.target
+                && m.valid_slot()
+                && m.valid_range()
+                && m.valid_param()
+                && copied_channels.iter().any(|channel| {
+                    channel.devices.iter().any(|d| d.id == m.source) && channel.devices.iter().any(|d| d.id == m.target)
+                })
+        })
+        .cloned()
+        .collect();
+    Ok(TrackClipboard { tracks: copied, contents, modulations })
 }
 
 /// Adds the tracks of `clipboard` to `p` right after `after` (in its group), or at the end of
@@ -115,6 +134,9 @@ pub(crate) fn paste(
     }
     if p.tracks.len().saturating_add(clipboard.tracks.len()) > MAX_TRACKS {
         return Err(format!("a project holds at most {MAX_TRACKS} tracks").into());
+    }
+    if p.modulations.len().saturating_add(clipboard.modulations.len()) > suhina_model::MAX_MODULATIONS {
+        return Err(format!("a project holds at most {} modulation mappings", suhina_model::MAX_MODULATIONS).into());
     }
     let (at, parent) = insert_position(p, after)?;
     let main = p.channels.iter().find(|c| c.role == ChannelRole::Master).map(|c| c.id);
@@ -256,6 +278,25 @@ pub(crate) fn paste(
         p.tracks.insert(at + offset, track);
     }
     p.assign_ids().map_err(|e| e.to_string())?;
+    // LFO mappings of copied channels name the copied devices, remapped from their old ids
+    // after the fresh ids are assigned.
+    let mut devices: BTreeMap<suhina_model::DeviceId, suhina_model::DeviceId> = BTreeMap::new();
+    for copied in &clipboard.tracks {
+        let Some(old_channel) = copied.channel.as_ref() else { continue };
+        let Some(&new_channel_id) = channels.get(&old_channel.id) else { continue };
+        let Some(new_channel) = p.channels.iter().find(|c| c.id == new_channel_id) else { continue };
+        for (old_device, new_device) in old_channel.devices.iter().zip(&new_channel.devices) {
+            if old_device.id.is_some() {
+                devices.insert(old_device.id, new_device.id);
+            }
+        }
+    }
+    for mapping in &clipboard.modulations {
+        let (Some(&source), Some(&target)) = (devices.get(&mapping.source), devices.get(&mapping.target)) else {
+            continue;
+        };
+        p.modulations.push(suhina_model::ModulationMapping { source, target, ..mapping.clone() });
+    }
     for (track, before) in &renamed {
         let now: Vec<suhina_model::DeviceId> =
             p.channel_of_track(*track).map(|c| c.devices.iter().map(|d| d.id).collect()).unwrap_or_default();

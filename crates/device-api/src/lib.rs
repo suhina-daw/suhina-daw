@@ -357,6 +357,12 @@ impl ParamInfo {
         ParamShape { kind, min: self.min, max: self.max, default: self.default, unit: self.unit }
     }
 
+    /// Whether its values sit on a numeric travel that an LFO can drive: a continuous or
+    /// whole-number parameter, not a toggle or a choice.
+    pub fn is_modulatable(&self) -> bool {
+        matches!(self.kind, ParamKind::Continuous(_) | ParamKind::Integer)
+    }
+
     /// [`ParamShape::clamp`].
     pub fn clamp(&self, value: f64) -> f64 {
         self.shape().clamp(value)
@@ -668,12 +674,14 @@ pub mod controller {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeviceError {
     InvalidSampleRate(f64),
+    InvalidModelState(&'static str),
 }
 
 impl fmt::Display for DeviceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidSampleRate(sr) => write!(f, "sample rate {sr} is not supported"),
+            Self::InvalidModelState(reason) => write!(f, "model state is not supported: {reason}"),
         }
     }
 }
@@ -742,6 +750,10 @@ impl<const N: usize> ParamBank<N> {
         &self.values
     }
 }
+
+/// Most scope samples a device hands its host after one block ([`Device::take_scope`]): at the
+/// 8 kHz minimum sample rate and a 300 Hz scope tick, a 1024-frame block holds at most 39.
+pub const MAX_SCOPE_BATCH: usize = 64;
 
 /// Most live values a device hands its panel ([`Device::readouts`]): room for the EQ's 24 bands'
 /// gain changes and its Spectral band's live cut at 100 frequencies (ADR 0032 › Amendment).
@@ -819,6 +831,28 @@ pub trait Device: Send {
     }
     fn info(&self) -> &DeviceInfo;
 
+    /// Prepare a device's data-only native model off the audio thread, before parameter
+    /// restoration. A rejected model leaves its model layer silent, never a default substitute;
+    /// independent layers may still run. Hosts retain the saved bytes for correction.
+    fn load_model_state(&mut self, _state: &[u8]) -> Result<(), DeviceError> {
+        Err(DeviceError::InvalidModelState("this device has no native model loader"))
+    }
+
+    /// Prepare a held note's continuation (`docs/spec/instrument-held-continuation.md`) off the
+    /// audio thread, as [`load_model_state`](Self::load_model_state) does for the model: `state`
+    /// is the continuation's encoding, `morph` the encoding of the one it morphs toward, and
+    /// `grains` the encoding of the same held part's grains for Hold style Recording
+    /// (`docs/spec/instrument-grain-hold.md`). A rejected continuation leaves held notes holding
+    /// as before; rejected grains or morph target are left out.
+    fn load_continuation_state(
+        &mut self,
+        _state: &[u8],
+        _morph: Option<&[u8]>,
+        _grains: Option<&[u8]>,
+    ) -> Result<(), DeviceError> {
+        Err(DeviceError::InvalidModelState("this device has no continuation"))
+    }
+
     /// The values parameter `index` may take while the project plays besides the one it is set
     /// to: those its automation lane reaches. Told once per lane when the device is built, before
     /// [`Device::reset`], off the audio thread. A device that builds something only for some
@@ -850,6 +884,15 @@ pub trait Device: Send {
     fn live_response(&self, out: &mut [f32]) -> bool {
         let _ = out;
         false
+    }
+
+    /// Copies the device's scope samples recorded since the last call (oldest first, at the
+    /// device's own control tick) into `out` and clears them, returning how many were written.
+    /// At most [`MAX_SCOPE_BATCH`] samples are kept; a host that never calls this loses the
+    /// oldest. Runs on the audio thread: no allocation.
+    fn take_scope(&mut self, out: &mut [f32]) -> usize {
+        let _ = out;
+        0
     }
 
     /// The device as a sample player, when it is one; `None` by default.

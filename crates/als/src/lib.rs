@@ -221,6 +221,7 @@ impl Reader {
         }
 
         let mut project = Project {
+            modulations: Vec::new(),
             crossfader: Default::default(),
             transport,
             tracks,
@@ -233,6 +234,7 @@ impl Reader {
             // A Live Set brings no mappings with it (`docs/spec/midi-mapping.md`).
             controller_mappings: Vec::new(),
             lane_layouts: Vec::new(),
+            panel_pages: Vec::new(),
             collapsed_devices: Vec::new(),
             next_id: 0,
         };

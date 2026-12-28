@@ -3,7 +3,7 @@ description: Automation envelopes - lanes of points over the arrangement for a t
 read_when: automation, envelope, curve family, Bezier, volume fader, fader law, volume taper, volume smoothing, Taper, VolumeTaper, Curve, CurveDrag, curve split, curve drag, automation lane, automation lanes view, show automation, automation.movePoints, automation.deletePoints, select points, breakpoint, automation point, curve, automation.addPoint, automation.movePoint, automation.deletePoint, automation.clear, automation.setEnabled, automation.list, device.setAutomation, automation off, re-enable automation, volume automation, pan automation, mute automation, device parameter automation, AutomationLane, AutomationPoint, MixLanes, DeviceLanes, Envelope
 type: spec
 status: current
-last_verified: 2026-12-17
+last_verified: 2026-12-27
 covers:
   - crates/model/src/automation.rs
   - crates/engine/src/automation.rs
@@ -182,6 +182,11 @@ transport runs, and the answer says `"automation": "off"`. The value set by hand
 `automation.setEnabled {enabled: true}` turns the lane on again; the lane's points are kept. Undo
 brings the lane back on with the old value.
 
+A parameter driven by an LFO mapping keeps its base value and its automation lane: setting the base
+by hand still turns the lane off as above, while otherwise lane playback continues; the engine adds
+the LFO's modulation delta to the base or automated value, clamping to the parameter's bounds
+([lfo.md](lfo.md)).
+
 A move in a hosted plug-in's own editor turns its lane off the same way, as one undo step, and
 the engine stops playing the lane at once (#1205). A value the plug-in reports that the lane sent
 it does not count: stopped, the lane's value at the playhead; playing, any value the lane went
@@ -189,11 +194,13 @@ through in the last two beats, as a report may come a little after the value it 
 knob listed with steps (one that moves along the line, #1482) a report within one step of such a
 value counts too, as the plug-in may report the step it rounded the lane's value to. An Audio
 Unit v3's editor reports its moves as the unit's own parameter automation events. The host
-ignores those for a parameter a lane is feeding, and any value matching the engine's recent
-ones, so a lane keeps playing and a stale editor sync cannot turn it off or put its old value
-back. A move in the editor takes over once the engine has stopped feeding the parameter for a
-moment (its lane is off, or the transport stopped); a value equal to the one the project already
-keeps changes nothing.
+ignores those for a parameter a lane is feeding, and any value matching the AUv3 host's recent
+engine values (a fixed ring whose entries later engine values overwrite), while the session
+ignores reports matching the engine's recent modulation values (an echo history whose old values
+expire after a bounded time, even while stopped or held), so a lane keeps playing and a stale
+editor sync cannot turn it off or put its old value back. A move in the editor takes over once
+the engine has stopped feeding the parameter for a moment (its lane is off, or the transport
+stopped); a value equal to the one the project already keeps changes nothing.
 
 ## What the controls show
 
@@ -204,7 +211,9 @@ while stopped (#706, #811). A lane turned off shows the value set by hand.
 
 While a point of a hosted plug-in's enabled lane is dragged, the plug-in itself takes the dragged
 line's value where the transport stands, from the next audio block, so its own editor's knob moves
-with the point (#1205); the project and the lane change only when the point is let go of.
+with the point (#1205); an LFO-mapped parameter overrides its committed lane base with that preview
+while stopped (plus the applied modulation delta) until the playhead moves or playback starts. The
+project and the lane change only when the point is let go of.
 
 While an enabled lane's points or curves are dragged in the Arrangement view, the track header's
 volume or pan, Main's volume and a device's knob in the detail view show the value of the line as

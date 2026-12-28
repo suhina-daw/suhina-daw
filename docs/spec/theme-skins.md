@@ -3,7 +3,7 @@ description: Portable theme skins with SVG controls, level meter styles and mova
 read_when: theme skin, SVG controls, theme package, movable toolbar, meter style
 type: spec
 status: draft
-last_verified: 2026-12-21
+last_verified: 2026-12-28
 covers:
   - crates/ui/src/kit/platform.rs
   - crates/ui/src/kit/session_geometry.rs
@@ -326,6 +326,9 @@ Typed SDK device-panel knobs/dials and buttons consume the same SVG roles. Their
 labels, readouts, parameter angles and native response/command paths remain in the
 SDK host. Named `device-panel` and `device-control` scopes expose semantic widget
 classes and scoped color and text styling; see [custom panels](sdk-custom-ui.md#host-theme-css-and-svg-controls).
+A control with no effect in its device's current state (the SDK's `active_when`) is
+`device-control[inactive]`; the host draws it at that element's `opacity`, 0.45 in the base sheet,
+and it still takes edits ([custom panels](sdk-custom-ui.md#conditional-controls-and-text-layout)).
 
 Asset roles include fader cap and rail, knob body and pointer, button surface and
 play/stop/record/solo/arm/cue icons. State suffixes `.hover`, `.active`, `.disabled`

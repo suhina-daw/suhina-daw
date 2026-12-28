@@ -277,6 +277,7 @@ fn everything() -> Project {
             markers: vec![Marker::new(0.0, "Intro"), Marker::new(16.0, "Verse"), Marker::new(16.0, "")].into(),
             takes: Vec::new(),
         },
+        modulations: Vec::new(),
         controller_mappings: vec![
             ControllerMapping {
                 source: MappingSource::key("Q").unwrap(),
@@ -322,6 +323,7 @@ fn everything() -> Project {
                 device: Some(DeviceId(5)),
             }],
         }],
+        panel_pages: vec![suhina_model::PanelPage { device: DeviceId(5), page: 3 }],
         collapsed_devices: Vec::new(),
         next_id: 0,
     };
@@ -335,6 +337,54 @@ fn every_part_of_a_project_survives_a_round_trip() {
     let project = everything();
     assert_eq!(project.validate(), Ok(()));
     assert_eq!(from_json(&to_json(&project)), Ok(project));
+}
+
+#[test]
+fn modulation_mappings_round_trip_and_bad_ones_are_refused() {
+    let mut project = everything();
+    project.channels[1].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.assign_ids().unwrap();
+    let channel = &project.channels[1];
+    let source = channel.devices.iter().find(|d| d.name == "LFO").unwrap().id;
+    let target = channel.devices[0].id;
+    project.modulations.push(suhina_model::ModulationMapping {
+        source,
+        target,
+        slot: 2,
+        param: "volume".into(),
+        min: 0.25,
+        max: 0.75,
+        bipolar: true,
+    });
+    assert_eq!(from_json(&to_json(&project)), Ok(project.clone()));
+    let text = to_json(&project);
+    assert!(!text.contains("\"bipolar\""), "the default bipolar rule is omitted");
+    project.modulations[0].bipolar = false;
+    let text = to_json(&project);
+    assert!(text.contains("\"bipolar\": false"), "unipolar is written explicitly");
+    assert_eq!(from_json(&text), Ok(project.clone()));
+    // A file without the mode reads as bipolar; a non-boolean mode is refused.
+    let mut plain: Value = serde_json::from_str(&text).unwrap();
+    plain["project"]["modulations"][0].as_object_mut().unwrap().remove("bipolar");
+    let mut bipolar = project.clone();
+    bipolar.modulations[0].bipolar = true;
+    assert_eq!(from_json(&plain.to_string()), Ok(bipolar));
+    let mut bad_mode: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    bad_mode["project"]["modulations"][0]["bipolar"] = json!("most");
+    assert!(from_json(&bad_mode.to_string()).unwrap_err().to_string().contains("bipolar"));
+
+    let mut bad: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    bad["project"]["modulations"][0]["slot"] = json!(9);
+    assert!(from_json(&bad.to_string()).unwrap_err().to_string().contains("slot"));
+    let mut bad: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    bad["project"]["modulations"][0]["min"] = json!(1.5);
+    assert!(from_json(&bad.to_string()).unwrap_err().to_string().contains("min and max"));
+    let mut bad: Value = serde_json::from_str(&to_json(&project)).unwrap();
+    bad["project"]["modulations"][0]["source"] = json!(999);
+    assert!(from_json(&bad.to_string()).is_err());
+    let mut duplicate = project.clone();
+    duplicate.modulations.push(duplicate.modulations[0].clone());
+    assert!(duplicate.validate().is_err(), "one source per slot and one source per parameter");
 }
 
 #[test]
@@ -649,6 +699,27 @@ fn a_muted_note_survives_a_round_trip() {
     assert_eq!(from_json(&text), Ok(project));
 }
 
+/// A device's panel page is saved with the project; the first page and a page out of range or
+/// given twice are not.
+#[test]
+fn panel_pages_survive_a_round_trip_and_bad_pages_are_refused() {
+    let mut project = everything();
+    let text = to_json(&project);
+    assert!(text.contains(r#""panel_pages""#), "{text}");
+    assert_eq!(from_json(&text), Ok(project.clone()));
+    assert!(project.set_panel_page(DeviceId(5), 0));
+    assert!(!to_json(&project).contains("panel_pages"), "the first page is kept by keeping nothing");
+    for bad in [
+        r#"[{"device": 5, "page": 0}]"#,
+        r#"[{"device": 5, "page": 16}]"#,
+        r#"[{"device": 5, "page": 1}, {"device": 5, "page": 2}]"#,
+    ] {
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["project"]["panel_pages"] = serde_json::from_str(bad).unwrap();
+        assert!(from_json(&file.to_string()).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn a_project_without_muted_notes_writes_no_muted_key() {
     // The fixture holds notes, all of them unmuted: none of them names a mute, so a project
@@ -682,6 +753,27 @@ fn files_are_written_and_read() {
         std::fs::read_dir(&dir).map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect()).unwrap_or_default();
     assert_eq!(names, ["song.suhina"]);
     let _clean = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_oversized_save_preserves_the_last_readable_project() {
+    let dir = std::env::temp_dir().join(format!("suhina-save-limit-{}", std::process::id()));
+    let path = dir.join("song.suhina");
+    let old = Project::default();
+    write_file(&path, &old).unwrap();
+    let mut next = everything();
+    next.extensions.0.push(Extension { format: "suhina".into(), key: "payload".into(), data: vec![0xab; 4096] });
+    // Test the encoded size, including base64 and indentation, without a 512 MiB fixture.
+    let text = to_json(&next);
+    let size = text.len() as u64;
+    let error = write_file_with_limit(&path, &next, size - 1).unwrap_err();
+    assert!(error.0.contains("larger than"), "{error}");
+    assert_eq!(read_file(&path).unwrap(), old);
+    assert!(!suhina_fs::beside(&path).exists());
+    write_file_with_limit(&path, &next, size).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(read_file(&path).unwrap(), next);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1865,6 +1957,8 @@ fn every_feature() -> Project {
         group.branches[0].devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
     }
     project.channels[0].devices.push(kit);
+    // Version 31: an LFO device and one modulation mapping of its channel's FM Synth.
+    project.channels[1].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
     let mut project = renumbered(project);
     // Version 18: a device folded to a strip (#1082).
     project.collapsed_devices = vec![project.channels[0].devices[0].id];
@@ -1872,9 +1966,13 @@ fn every_feature() -> Project {
     // The channel's second device is its VST3 "Verb", not the device group on channel 1.
     project.channels[1].devices[1].hidden_params = vec![2, 94];
     project.channels[1].devices[1].knob_params = vec![3];
-    // Version 30: the selected VST2 build.
+    // Version 33: the selected VST2 build.
     let DeviceKind::Vst2 { inputs, .. } = &mut project.channels[1].devices[4].kind else { panic!() };
     *inputs = Some(Vst2Inputs::Mono);
+    let source = project.channels[1].devices.iter().find(|d| d.name == "LFO").unwrap().id;
+    let target = project.channels[1].devices.iter().find(|d| d.name == "FM").unwrap().id;
+    project.modulations =
+        vec![ModulationMapping { source, target, slot: 1, param: "volume".into(), min: 0.1, max: 0.9, bipolar: true }];
     project
 }
 
@@ -1964,6 +2062,10 @@ fn a_file_of_every_version_reads() {
             expected.tracks.retain(|t| !t.folder);
             expected.channels[0].devices.retain(|d| d.name != "Lost synth");
         }
+        if version < 32 {
+            // Panel pages came with version 32.
+            expected.panel_pages.clear();
+        }
         if version < 13 {
             // A note's velocity range came with version 13 (#1282).
             for lane in expected.contents.iter_mut().flat_map(|c| c.lanes.iter_mut()) {
@@ -2052,7 +2154,15 @@ fn a_file_of_every_version_reads() {
                 device.knob_params.clear();
             }
         }
-        if version < 30 {
+        if version < 31 {
+            // LFO modulation mappings came with version 31 (docs/spec/lfo.md).
+            expected.modulations.clear();
+            for channel in &mut expected.channels {
+                channel.devices.retain(|d| d.name != "LFO");
+            }
+        }
+        if version < 33 {
+            // The selected VST2 build came with version 33 (docs/spec/plugin-hosting.md).
             for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
                 if let DeviceKind::Vst2 { inputs, .. } = &mut device.kind {
                     *inputs = None;
@@ -2631,10 +2741,14 @@ fn malformed_kept_lfos_are_refused() {
 #[test]
 fn a_project_without_curves_writes_what_version_24_wrote() {
     let mut project = every_feature();
-    // A drum kit needs version 27; version 24 could not hold one.
+    // Panel pages came after version 24 (version 32), so this project has none.
+    project.panel_pages.clear();
+    // A drum kit needs version 27 and an LFO with its mappings version 31; version 24 could not
+    // hold either.
     for channel in &mut project.channels {
-        channel.devices.retain(|d| d.name != "Kit");
+        channel.devices.retain(|d| d.name != "Kit" && d.name != "LFO");
     }
+    project.modulations.clear();
     project = renumbered(project);
     if let Some(note) = notes_of(&mut project).and_then(|notes| notes.get_mut(0)) {
         note.expression = Some(Shared::new(NoteExpression::default()));
