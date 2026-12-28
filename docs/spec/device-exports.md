@@ -39,6 +39,9 @@ A CLAP id is `org.suhina.device.<native-id>`. A numeric parameter id is the
 validation rejects collisions within a device. Display names and ordering may
 change without changing automation identity. CLAP values are plain values;
 VST3 normalized values use `ParamInfo::to_normalized` and `from_normalized`.
+The bowed-string devices' articulation and harmonic parameters keep their old
+host-facing range (0..5 and 0..6) and map host values onto the compact controls,
+so existing host automation and its normalized mapping still sound as before.
 VST3 class ids use the words `0x53554849`, `0x44535021` (processor) or
 `0x4354524c` (controller), followed by two 32-bit FNV-1a hashes of the native
 id with seeds `2166136261` and `0x9e3779b9`. The VST3 binding's `uid` function
@@ -96,12 +99,13 @@ from a plug-in validation failure.
 
 ## State
 
-State uses a bounded binary envelope with magic `SHDV`, version 1, UTF-8 device
+State uses a bounded binary envelope with magic `SHDV`, version 2, UTF-8 device
 id and a count of stable UTF-8 parameter ids with little-endian f64 plain values.
-The whole envelope is limited to 1 MiB, parameter count to 4,096 and each id to
-256 bytes. Invalid lengths, duplicate ids, mismatched devices, non-finite
-values, unknown versions and trailing bytes are rejected before any live value
-changes. Unknown parameter ids are ignored for forward compatibility; absent
+Version 1 is still read, its bowed-string articulation and harmonic values moved
+onto the compact controls. The whole envelope is limited to 1 MiB, parameter
+count to 4,096 and each id to 256 bytes. Invalid lengths, duplicate ids,
+mismatched devices, non-finite values, unknown versions and trailing bytes are
+rejected before any live value changes. Unknown parameter ids are ignored for forward compatibility; absent
 parameters retain their current values. DSP delay lines and sounding voices
 are transient and are reset when the audio processor accepts a state at a block
 boundary. The control thread publishes a validated transaction to its own fixed

@@ -9,7 +9,91 @@ pub mod state;
 mod vst3;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use suhina_device_api::{Device, DeviceInfo, NoteEvent, ProcessContext};
+use suhina_device_api::{Device, DeviceInfo, NoteEvent, ParamInfo, ParamKind, ProcessContext};
+
+/// The old host-facing range of a bowed-string control whose range changed, if this is one.
+fn legacy_range(device: &str, parameter: &ParamInfo) -> Option<(f64, f64)> {
+    suhina_model::is_string_device(device).then(|| suhina_model::string_legacy_range(&parameter.id)).flatten()
+}
+
+fn legacy_from_normalized(max: f64, normalized: f64) -> f64 {
+    let normalized = if normalized.is_finite() { normalized.clamp(0.0, 1.0) } else { 0.0 };
+    (normalized * max).round()
+}
+
+fn legacy_to_normalized(max: f64, value: f64) -> f64 {
+    let value = if value.is_finite() { value.clamp(0.0, max).round() } else { 0.0 };
+    (value / max).clamp(0.0, 1.0)
+}
+
+/// The host-visible minimum and maximum of a built-in parameter. A bowed-string control whose
+/// range changed keeps its old host range, so saved host automation maps as it did.
+pub(super) fn host_bounds(device: &str, parameter: &ParamInfo) -> (f64, f64) {
+    legacy_range(device, parameter).unwrap_or((parameter.min, parameter.max))
+}
+
+/// The host-visible default of a built-in parameter.
+pub(super) fn host_default(device: &str, parameter: &ParamInfo) -> f64 {
+    if legacy_range(device, parameter).is_some() { 0.0 } else { parameter.default }
+}
+
+/// The host-visible step count of a built-in parameter.
+pub(super) fn host_steps(device: &str, parameter: &ParamInfo) -> i32 {
+    match parameter.kind {
+        ParamKind::Continuous(_) => 0,
+        _ => {
+            let (min, max) = host_bounds(device, parameter);
+            (max - min).max(1.0) as i32
+        }
+    }
+}
+
+/// Clamps a host-facing plain value to the host-visible range of `parameter`.
+pub(super) fn clamp_host_plain(device: &str, parameter: &ParamInfo, value: f64) -> f64 {
+    if let Some((min, max)) = legacy_range(device, parameter) {
+        if value.is_finite() { value.clamp(min, max).round() } else { 0.0 }
+    } else {
+        parameter.clamp(value)
+    }
+}
+
+/// Converts a host-facing plain value to the device's current plain value.
+pub(super) fn device_from_host_plain(device: &str, parameter: &ParamInfo, value: f64) -> f64 {
+    if legacy_range(device, parameter).is_some() {
+        let old = clamp_host_plain(device, parameter, value);
+        suhina_model::string_legacy_value(device, &parameter.id, old).unwrap_or(parameter.default)
+    } else {
+        parameter.clamp(value)
+    }
+}
+
+/// Converts the device's current plain value to the host-facing plain value.
+pub(super) fn host_plain_from_device(device: &str, parameter: &ParamInfo, value: f64) -> f64 {
+    if legacy_range(device, parameter).is_some() {
+        suhina_model::string_host_legacy_value(device, &parameter.id, value).unwrap_or(0.0)
+    } else {
+        parameter.clamp(value)
+    }
+}
+
+/// Converts a host normalized value (0..1) to the device's current plain value.
+pub(super) fn device_from_host_normalized(device: &str, parameter: &ParamInfo, normalized: f64) -> f64 {
+    if let Some((_, max)) = legacy_range(device, parameter) {
+        device_from_host_plain(device, parameter, legacy_from_normalized(max, normalized))
+    } else {
+        parameter.from_normalized(normalized)
+    }
+}
+
+/// Converts the device's current plain value to the host normalized value (0..1).
+pub(super) fn host_normalized_from_device(device: &str, parameter: &ParamInfo, value: f64) -> f64 {
+    if let Some((_, max)) = legacy_range(device, parameter) {
+        let old = host_plain_from_device(device, parameter, value);
+        legacy_to_normalized(max, old)
+    } else {
+        parameter.to_normalized(value)
+    }
+}
 
 /// Maximum accepted block size, checked before buffer allocation.
 pub const MAX_FRAMES: usize = 32_768;
@@ -110,6 +194,15 @@ impl Parameters {
         }
     }
 
+    /// Sets a parameter from a host-facing plain value (the host's range may be a legacy range).
+    pub fn set_host(&self, id: u32, value: f64) {
+        if let Some(index) = self.index(id)
+            && let Some(parameter) = self.info.params.get(index)
+        {
+            self.set(id, device_from_host_plain(&self.info.id, parameter, value));
+        }
+    }
+
     /// Main-thread edit, ordered after state even before an audio processor exists.
     pub fn control_set(&self, id: u32, value: f64) {
         if self.revision.load(Ordering::SeqCst) != self.applied.load(Ordering::SeqCst) {
@@ -120,6 +213,15 @@ impl Parameters {
             }
         } else {
             self.set(id, value);
+        }
+    }
+
+    /// Main-thread edit from a host-facing plain value.
+    pub fn control_set_host(&self, id: u32, value: f64) {
+        if let Some(index) = self.index(id)
+            && let Some(parameter) = self.info.params.get(index)
+        {
+            self.control_set(id, device_from_host_plain(&self.info.id, parameter, value));
         }
     }
 

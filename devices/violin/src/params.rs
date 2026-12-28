@@ -37,28 +37,8 @@ const SPECS: [ParamSpec; COUNT] = [
         .in_group("Strings"),
     ParamSpec::toggle("mute", "Mute", false).in_group("Performance"),
     ParamSpec::toggle("pizzicato", "Pizzicato", false).in_group("Performance"),
-    ParamSpec::choice(
-        "articulation",
-        "Articulation",
-        &["Auto", "Detache", "Martele", "Spiccato", "Tremolo", "Retake"],
-        0,
-    )
-    .in_group("Performance"),
-    ParamSpec::choice(
-        "harmonic",
-        "Harmonic",
-        &[
-            "Off",
-            "Natural Octave",
-            "Natural Twelfth",
-            "Natural 15th",
-            "Artificial Octave",
-            "Artificial Twelfth",
-            "Artificial 15th",
-        ],
-        0,
-    )
-    .in_group("Performance"),
+    ParamSpec::choice("articulation", "Articulation", strings_fft::FftArticulation::STROKES, 0).in_group("Performance"),
+    ParamSpec::toggle("harmonic", "Harmonic", false).in_group("Performance"),
     ParamSpec::choice("expression_cc", "Expression CC", &["CC11", "CC1", "Aftertouch"], 0).in_group("Performance"),
     ParamSpec::continuous("pan", "Pan", (-1.0, 1.0), 0.0, Unit::Balance, Scale::Linear).in_group("Output"),
     ParamSpec::continuous("volume", "Volume", (-36.0, 12.0), 0.0, Unit::Decibels, Scale::Linear).in_group("Output"),

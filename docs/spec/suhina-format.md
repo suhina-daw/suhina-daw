@@ -11,7 +11,7 @@ covers:
 
 # The .suhina project file
 
-Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 31 (the last
+Suhina's own project file ([ADR 0010](../decisions/0010-project-files.md)), version 32 (the last
 row of *Versions* below; `VERSION` in `crates/project-file/src/lib.rs`). It is
 UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ([ADR 0001](../decisions/0001-daw-neutral-model.md)); this lists them and what a reader accepts.
@@ -33,7 +33,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ## Rules
 
 - `format` is `"suhina"` and `version` a whole number from 1 to the newest the reader knows (the
-  last row of *Versions*, 31 as written here); anything else is refused, and the message names the format the file gave or the newest version
+  last row of *Versions*, 32 as written here); anything else is refused, and the message names the format the file gave or the newest version
   the reader knows. A writer always writes the newest version (*Versions* below). Files saved
   before 2026-10-13 named another format and are not read
   ([ADR 0010](../decisions/0010-project-files.md) decision 12).
@@ -116,6 +116,7 @@ Before 1.0 the number may rise often. A file saved by a pull request's test buil
 | 28 | A clip's `ara` names the clip host it plays through by its device `id` (ADR 0033 › Amendment: several ARA plug-ins on a track); an earlier file's `true` plays through its channel's first clip host and is written back as `true` | #1723 |
 | 29 | A plug-in device's `hidden_params` and `knob_params`: the parameter ids its generated panel leaves out, and those it draws as knobs instead of sliders, each written only when it has some ([plug-in hosting](plugin-hosting.md) › Choosing the parameters a panel shows); a file without them hides none and draws every continuous parameter as a slider | #1802 |
 | 31 | The project's `modulations`: LFO modulation mappings, each naming the LFO device id, the target device id on the same channel (built-in, `.sd` graph or hosted plug-in), the slot (1 to 8), the parameter id (a plug-in parameter id in decimal for hosted plug-ins), its 0..1 range, and optionally `"bipolar": false` for a unipolar mapping (omitted for the default bipolar rule) ([LFO](lfo.md)); an earlier file has no LFO mappings | #1930 |
+| 32 | The bowed-string devices' articulation and harmonic fields hold the compact choices: old Auto/Detache/Martele/Spiccato/Tremolo/Retake values and old natural/artificial harmonic choices move onto Arco/Martele/Spiccato/Tremolo and the Harmonic toggle, and their automation lanes with them ([Violin](violin.md) › Parameters); an earlier file's values map through the old choice each one played | — |
 
 ## Parts
 

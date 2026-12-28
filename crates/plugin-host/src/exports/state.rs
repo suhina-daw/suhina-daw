@@ -8,7 +8,7 @@ use super::{ExportError, MAX_PARAMS, Parameters};
 pub const MAX_BYTES: usize = 1_048_576;
 
 pub fn save(parameters: &Parameters) -> Vec<u8> {
-    let mut bytes = b"SHDV\x01\x00".to_vec();
+    let mut bytes = b"SHDV\x02\x00".to_vec();
     write_id(&mut bytes, &parameters.info.id);
     bytes.extend_from_slice(&(parameters.info.params.len() as u32).to_le_bytes());
     for (index, parameter) in parameters.info.params.iter().enumerate() {
@@ -29,7 +29,13 @@ pub fn load(parameters: &Parameters, bytes: &[u8]) -> Result<(), ExportError> {
         return Err(ExportError::InvalidState);
     }
     let mut reader = Reader(bytes);
-    if reader.take(6)? != b"SHDV\x01\x00" || reader.id()? != parameters.info.id {
+    let header = reader.take(6)?;
+    let version = match header {
+        b"SHDV\x01\x00" => 1,
+        b"SHDV\x02\x00" => 2,
+        _ => return Err(ExportError::InvalidState),
+    };
+    if reader.id()? != parameters.info.id {
         return Err(ExportError::InvalidState);
     }
     let count = u32::from_le_bytes(reader.array()?) as usize;
@@ -43,6 +49,12 @@ pub fn load(parameters: &Parameters, bytes: &[u8]) -> Result<(), ExportError> {
         if !value.is_finite() || values.iter().any(|(previous, _)| *previous == id) {
             return Err(ExportError::InvalidState);
         }
+        // Version 1 stored the bowed-string devices' old articulation and harmonic plain values.
+        let value = if version < 2 {
+            suhina_model::string_legacy_value(&parameters.info.id, id, value).unwrap_or(value)
+        } else {
+            value
+        };
         values.push((id, value));
     }
     if !reader.0.is_empty() {

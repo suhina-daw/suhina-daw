@@ -48,7 +48,7 @@ const FORMAT: &str = "suhina";
 /// change to what a file holds, so a Suhina that reads up to an older version refuses the file
 /// rather than dropping what it does not know (ADR 0010 › Amendment: format versions,
 /// `docs/spec/suhina-format.md` › Versions). Files of every earlier version are still read.
-pub const VERSION: u64 = 31;
+pub const VERSION: u64 = 32;
 /// A larger file is refused before it is parsed.
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 
@@ -1874,6 +1874,14 @@ fn read_project(value: &Value, version: u64) -> Result<Project, ProjectFileError
     if version < 19 {
         for channel in &mut project.channels {
             suhina_model::visit_devices_mut(&mut channel.devices, &mut suhina_model::eq_device_legacy_types);
+        }
+    }
+    // Before version 32 the bowed-string devices offered the old articulation and harmonic
+    // choices: their values and lanes move onto the compact controls so every saved sound stays
+    // the same (docs/spec/violin.md › Parameters).
+    if version < 32 {
+        for channel in &mut project.channels {
+            suhina_model::visit_devices_mut(&mut channel.devices, &mut suhina_model::string_device_legacy_controls);
         }
     }
     Ok(project)

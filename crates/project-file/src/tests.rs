@@ -2159,6 +2159,40 @@ fn an_eq_before_version_19_takes_the_cut_slopes() {
     assert_eq!(value("a2Slope"), Some(6.0), "48 dB/octave, as the lane's High Cut 48");
 }
 
+/// A bowed-string device saved before version 32 holds the old articulation and harmonic
+/// choices: its values and lanes move onto the compact controls, so each saved sound stays the
+/// same. A version 32 file is read as it is.
+#[test]
+fn strings_before_version_32_take_the_compact_controls() {
+    let file = |version: u32, articulation: u32, harmonic: u32| {
+        format!(
+            r#"{{ "format": "suhina", "version": {version}, "project": {{ "channels": [ {{ "id": 1, "devices": [ {{
+                "name": "Violin", "kind": {{ "type": "builtin", "id": "violin" }},
+                "params": [ {{ "id": "articulation", "value": {articulation} }}, {{ "id": "harmonic", "value": {harmonic} }} ],
+                "automation": [
+                    {{ "param": "articulation", "points": [ {{ "beat": 0, "value": 0 }}, {{ "beat": 1, "value": 2 }}, {{ "beat": 2, "value": 3 }}, {{ "beat": 3, "value": 4 }}, {{ "beat": 4, "value": 5 }} ] }},
+                    {{ "param": "harmonic", "points": [ {{ "beat": 0, "value": 0 }}, {{ "beat": 1, "value": 6 }} ] }}
+                ]
+            }} ] }} ] }} }}"#
+        )
+    };
+    let old = from_json(&file(31, 2, 4)).expect("a version 31 file reads");
+    let violin = &old.channels[0].devices[0];
+    let value = |id: &str| violin.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!((value("articulation"), value("harmonic")), (Some(1.0), Some(1.0)), "Martele and harmonics on");
+    let articulation: Vec<f64> = violin.automation[0].points.iter().map(|p| p.value).collect();
+    let harmonic: Vec<f64> = violin.automation[1].points.iter().map(|p| p.value).collect();
+    assert_eq!(articulation, [0.0, 1.0, 2.0, 3.0, 0.0], "Arco, Martele, Spiccato, Tremolo, Retake");
+    assert_eq!(harmonic, [0.0, 1.0]);
+    let current = from_json(&file(32, 2, 1)).expect("a version 32 file reads");
+    let current = &current.channels[0].devices[0];
+    assert_eq!(
+        (current.params[0].value, current.params[1].value),
+        (2.0, 1.0),
+        "version 32 values are already compact: Spiccato and harmonics on"
+    );
+}
+
 /// A project never holds the EQ's audition: a file that does (written by hand or by another
 /// program) is read without it, so no band is heard alone for good.
 #[test]
