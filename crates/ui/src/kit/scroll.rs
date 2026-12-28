@@ -11,7 +11,7 @@
 use std::hash::Hash;
 
 use egui::scroll_area::{ScrollBarVisibility, ScrollSource};
-use egui::{Rect, Ui, UiBuilder, Vec2};
+use egui::{Pos2, Rect, Ui, UiBuilder, Vec2};
 
 /// How wide a bar is on a touch screen, where a finger has to hit it.
 const TOUCH_BAR: f32 = 18.0;
@@ -76,21 +76,56 @@ pub fn bars(ui: &mut Ui, area: Rect, id_salt: impl Hash + std::fmt::Debug, conte
     }
 }
 
-/// Whether the drag that starts now is a finger's, which moves the view where a mouse's would draw a
-/// selection rectangle: a finger has no wheel to scroll with.
-pub fn finger_drag(ui: &Ui, response: &egui::Response) -> bool {
-    response.drag_started_by(egui::PointerButton::Primary) && ui.input(|i| i.any_touches())
+/// A finger on a touch screen that moves a view: it has no wheel to scroll with, so its drag from an
+/// empty spot does it.
+///
+/// It is the finger's from the press that began it to the end of that press, and only while the view
+/// is drawn: a view hidden meanwhile lets go, so a later press is never taken for it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FingerPan {
+    /// Where the finger was when the view last followed it, and in which frame.
+    held: Option<(Pos2, u64)>,
 }
 
-/// How far the finger that moves the view (`held`, from [`finger_drag`]) went this frame; lets go
-/// of the view when the finger is lifted.
-pub fn finger_moved(ui: &Ui, held: &mut bool) -> Vec2 {
-    if !*held {
-        return Vec2::ZERO;
+impl FingerPan {
+    /// Whether the drag that starts now is a finger's, which then moves the view where a mouse's
+    /// would draw a selection rectangle.
+    pub fn starts(&mut self, ui: &Ui, response: &egui::Response) -> bool {
+        if !response.drag_started_by(egui::PointerButton::Primary) {
+            return false;
+        }
+        // From where it went down: the way it went before it counted as a drag is the view's too.
+        let Some(from) = ui.input(|i| i.pointer.press_origin().filter(|_| i.any_touches())) else {
+            return false;
+        };
+        if self.held.is_none() {
+            self.held = Some((from, ui.ctx().cumulative_frame_nr()));
+            ui.ctx().request_repaint();
+        }
+        true
     }
-    let (down, delta) = ui.input(|i| (i.pointer.primary_down(), i.pointer.delta()));
-    *held = down;
-    if down { delta } else { Vec2::ZERO }
+
+    /// How far the finger went since the last frame, the frame it is lifted in included. Call it in
+    /// every frame that draws the view, before its contents are placed.
+    pub fn moved(&mut self, ui: &Ui) -> Vec2 {
+        let Some((from, seen)) = self.held.take() else {
+            return Vec2::ZERO;
+        };
+        let now = ui.ctx().cumulative_frame_nr();
+        let (down, pressed, released, at) = ui.input(|i| {
+            let pointer = &i.pointer;
+            (pointer.primary_down(), pointer.primary_pressed(), pointer.primary_released(), pointer.interact_pos())
+        });
+        // A frame without the view, or another press: no longer this finger.
+        if seen + 1 < now || pressed || !(down || released) {
+            return Vec2::ZERO;
+        }
+        let at = at.unwrap_or(from);
+        if down {
+            self.held = Some((at, now));
+        }
+        at - from
+    }
 }
 
 #[cfg(test)]

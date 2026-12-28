@@ -709,7 +709,7 @@ fn show_lanes(
         state.scroll -= delta;
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
-    state.scroll -= crate::kit::scroll::finger_moved(ui, &mut state.finger_panning);
+    state.scroll -= state.finger_pan.moved(ui);
     let content_height: f32 = drawn
         .iter()
         .filter_map(|d| timeline.lanes.get(d.lane))
@@ -1484,10 +1484,9 @@ fn show_lanes(
         } else if !goes_on
             && !drawing
             && state.tool != ArrangementTool::Range
-            && crate::kit::scroll::finger_drag(ui, &body)
+            && state.finger_pan.starts(ui, &body)
         {
             // A finger has no wheel: its drag moves the view. The Range tool still selects time.
-            state.finger_panning = true;
         } else if body.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
@@ -2219,7 +2218,7 @@ fn show_lanes(
     let empty_time = Rect::from_x_y_ranges(time.x_range(), empty.y_range());
     if empty_time.is_positive() {
         let space = ui.interact(empty_time, Id::unique("arrangement-empty-space"), Sense::click_and_drag());
-        state.finger_panning |= crate::kit::scroll::finger_drag(ui, &space);
+        state.finger_pan.starts(ui, &space);
         // A click there lets go of what is selected: the clips, the time selection (the loop's
         // too, which a click on the brace selects over every track) and the take pieces.
         if space.clicked() {

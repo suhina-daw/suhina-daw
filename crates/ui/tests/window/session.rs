@@ -1767,6 +1767,36 @@ fn the_session_view_has_a_scroll_bar_along_its_tracks() {
     assert!(after.is_none_or(|after| after.x < before.x - 100.0), "{before:?} -> {after:?}");
 }
 
+/// #1998: the arrow keys move the highlight in a routing menu and Enter takes the entry, in the
+/// whole window, where the shortcuts have the keys otherwise.
+#[test]
+fn the_arrow_keys_and_enter_choose_in_a_routing_menu() {
+    let mut harness = window(demo_app());
+    harness.get_by_label("Show the mixer's I/O").click();
+    harness.run();
+    harness.get_by_label("Select Walk on Bass (scene 2)").click();
+    harness.run();
+    let slot = harness.state().selected_slot();
+    assert!(slot.is_some());
+    let output = |h: &Harness<'static, App>| h.state().session().unwrap().project().tracks[0].midi_output.clone();
+    let before = output(&harness);
+    harness.get_by_label("Drums MIDI to: No output").click();
+    harness.run();
+    // No output, then the first of the other tracks.
+    for _ in 0..2 {
+        harness.key_press(Key::ArrowDown);
+        harness.run();
+    }
+    assert_eq!(harness.state().selected_slot(), slot, "the selection behind the menu stays");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Drums MIDI to: No output").is_none(), "Enter took the highlighted track");
+    assert_ne!(output(&harness), before);
+    harness.key_press(Key::ArrowDown);
+    harness.run();
+    assert_ne!(harness.state().selected_slot(), slot, "with the menu closed the arrows are the selection's again");
+}
+
 /// #1998: with a menu open the arrow keys are the menu's; the slot selected behind it stays.
 #[test]
 fn the_arrow_keys_leave_the_selection_alone_while_a_menu_is_open() {

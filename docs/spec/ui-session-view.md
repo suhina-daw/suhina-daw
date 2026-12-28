@@ -135,8 +135,8 @@ so moving the view stops nothing. Once the window has been touched its scroll ba
 are 18 px wide (#1997).
 
 A menu longer than the window scrolls: with the wheel, a finger or its bar, and the arrow keys bring
-the entry they reach into view. While a menu is open the arrow keys are the menu's, not the
-selection's (#1998).
+the entry they reach into view; Enter takes the highlighted entry. While a menu is open the arrow
+keys are the menu's, not the selection's (#1998).
 
 ### Track header
 

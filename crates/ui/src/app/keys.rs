@@ -208,6 +208,7 @@ impl App {
         {
             self.typing_keys(ui);
         }
+        let menu_open = egui::Popup::is_any_open(ui.ctx());
         // A prompt waiting on a stored edit (the ARA one) included: a key that changed the
         // project meanwhile would leave that edit naming what is gone.
         if ui.ctx().egui_wants_keyboard_input()
@@ -217,9 +218,11 @@ impl App {
             || (self.settings_open && self.page.capture.is_some())
             || widgets::value_active(ui.ctx())
         {
-            // The Configure dialog leaves the computer keyboard's held notes no release event to
-            // read; end them here instead of letting them sound on.
-            if self.plugin_configure.is_some() {
+            // The Configure dialog, and a menu with an entry highlighted, leave the computer
+            // keyboard's held notes no release event to read; end them here instead of letting them
+            // sound on. The expanded device editor's keys were read above.
+            if self.plugin_configure.is_some() || (menu_open && !crate::detail::device_canvas::owns_keyboard(ui.ctx()))
+            {
                 self.release_typing_keys();
             }
             return;
@@ -229,7 +232,6 @@ impl App {
         // A row of the browser pressed last: the arrows move through its list.
         // An open menu has the arrows: egui moves its highlight with them, so neither the browser's
         // list nor the selection behind the menu follows.
-        let menu_open = egui::Popup::is_any_open(ui.ctx());
         if self.browser_part > 0.001 && !menu_open {
             crate::browser::browser_view::list_keys(ui, &mut self.browser);
         }
@@ -327,15 +329,25 @@ pub(super) fn editor_shortcuts(ctx: &egui::Context, presses: Vec<suhina_plugins:
 /// A control a screen reader focuses keeps it for the frame it asked in, so that the frame can
 /// scroll it into view (egui 0.37 hands that focus over before the frame, not as the control is
 /// drawn).
+/// An open menu is the other exception: its highlighted entry is the focus, and the arrow keys move
+/// it from entry to entry. Tab stays the shortcuts'.
 pub(super) fn keys_for_shortcuts(ctx: &egui::Context) {
     let focused = ctx.memory(|m| m.focused());
+    let menu_open = egui::Popup::is_any_open(ctx);
+    let highlighted = menu_open
+        && focused
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|entry| entry.layer_id.order == egui::Order::Foreground);
+    let arrows = menu_open && !ctx.input(|i| i.key_pressed(egui::Key::Tab));
     let typing = focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
     let asked =
         focused.is_some_and(|id| ctx.input(|i| i.has_accesskit_action_request(id, egui::accesskit::Action::Focus)));
     if !typing && !asked {
         ctx.memory_mut(|m| {
-            m.move_focus(egui::FocusDirection::None);
-            if let Some(id) = focused {
+            if !arrows {
+                m.move_focus(egui::FocusDirection::None);
+            }
+            if let Some(id) = focused.filter(|_| !highlighted) {
                 m.surrender_focus(id);
             }
         });

@@ -112,7 +112,7 @@ pub struct SessionViewState {
     pub(crate) panning: bool,
     /// A finger on a touch screen moves the view: it went down on an empty slot or on the space
     /// after the last track, and is still held.
-    finger_panning: bool,
+    finger_pan: crate::kit::scroll::FingerPan,
     /// A track to scroll into view on the next frame: one just added or selected from the
     /// keyboard (#918).
     pub reveal: Option<TrackId>,
@@ -484,7 +484,7 @@ pub fn show(
         state.scroll -= delta;
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
-    state.scroll -= crate::kit::scroll::finger_moved(ui, &mut state.finger_panning);
+    state.scroll -= state.finger_pan.moved(ui);
     // A track asked to be shown comes into view, its whole column when it fits (#918).
     if let Some(track) = state.reveal.take() {
         let mut left = 0.0;
@@ -595,7 +595,7 @@ pub fn show(
     if empty.width() > 24.0 {
         // Under the buttons, so they keep their clicks; a right-click there inserts tracks.
         let space = ui.interact(empty, Id::unique("session-empty-space"), Sense::click_and_drag());
-        state.finger_panning |= crate::kit::scroll::finger_drag(ui, &space);
+        state.finger_pan.starts(ui, &space);
         let selection = state.header_tracks();
         let menu =
             crate::interaction::empty_space::EmptyMenu { selection: &selection, tracks_copied: state.tracks_copied };
@@ -1549,7 +1549,7 @@ fn column_body(
             // A group's does nothing, but a finger's drag from it moves the view.
             SlotState::Empty => {
                 let blank = ui.interact(rect.intersect(clip), id.with(scene), Sense::drag());
-                state.finger_panning |= crate::kit::scroll::finger_drag(ui, &blank);
+                state.finger_pan.starts(ui, &blank);
                 None
             }
             SlotState::EmptyStop => {
@@ -1645,8 +1645,7 @@ fn column_body(
             state.clip_opened = true;
         }
         // A finger has no wheel to scroll with: its drag from an empty slot moves the view.
-        let finger = !has_clip && launch.as_ref().is_some_and(|slot| crate::kit::scroll::finger_drag(ui, slot));
-        state.finger_panning |= finger;
+        let finger = !has_clip && launch.as_ref().is_some_and(|slot| state.finger_pan.starts(ui, slot));
         if editable {
             // The slot's rename draft dies with its menu — either of the slot's two responses may
             // host it, so the check is once for the pair: a reopen starts from the name as it is

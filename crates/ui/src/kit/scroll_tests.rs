@@ -155,3 +155,92 @@ fn a_touch_makes_the_bars_wide_enough_for_a_finger() {
     drag(&mut harness, Pos2::new(finger.left() + 1.0, AREA.top() + 5.0), Vec2::new(0.0, 80.0));
     assert!(harness.state().y > 400.0, "its edge takes the finger: {}", harness.state());
 }
+
+/// A view an empty spot of which moves it by finger, drawn unless `hidden`.
+#[derive(Default)]
+struct Panned {
+    pan: FingerPan,
+    offset: Vec2,
+    hidden: bool,
+}
+
+/// Its frames are short: a finger held still for 0.8 seconds is a long press.
+fn panned() -> Harness<'static, Panned> {
+    Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(300.0, 300.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, view: &mut Panned| {
+                if !view.hidden {
+                    view.offset -= view.pan.moved(ui);
+                    let spot = ui.interact(AREA, egui::Id::unique("spot"), egui::Sense::click_and_drag());
+                    view.pan.starts(ui, &spot);
+                }
+            },
+            Panned::default(),
+        )
+}
+
+fn touch(harness: &mut Harness<'static, Panned>, phase: egui::TouchPhase, pos: Pos2) {
+    harness.event(egui::Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(1),
+        phase,
+        pos,
+        force: None,
+    });
+}
+
+/// The finger goes down at `from` and moves to `to` in one go.
+fn finger_down_and_over(harness: &mut Harness<'static, Panned>, from: Pos2, to: Pos2) {
+    harness.step();
+    touch(harness, egui::TouchPhase::Start, from);
+    harness.drag_at(from);
+    harness.step();
+    touch(harness, egui::TouchPhase::Move, to);
+    harness.hover_at(to);
+    harness.step();
+}
+
+fn finger_up(harness: &mut Harness<'static, Panned>, at: Pos2) {
+    touch(harness, egui::TouchPhase::End, at);
+    harness.drop_at(at);
+    harness.event(egui::Event::PointerGone);
+    harness.step();
+    harness.step();
+}
+
+#[test]
+fn a_view_follows_a_finger_from_where_it_went_down() {
+    let (from, to) = (Pos2::new(100.0, 150.0), Pos2::new(90.0, 90.0));
+    let mut harness = panned();
+    finger_down_and_over(&mut harness, from, to);
+    finger_up(&mut harness, to);
+    assert_eq!(harness.state().offset, from - to, "one move and a release scroll by the whole move");
+    harness.hover_at(from);
+    harness.step();
+    assert_eq!(harness.state().offset, from - to, "and the finger is gone");
+}
+
+#[test]
+fn a_finger_lifted_while_the_view_is_hidden_leaves_nothing_for_the_mouse() {
+    let (from, to) = (Pos2::new(100.0, 150.0), Pos2::new(90.0, 90.0));
+    let mut harness = panned();
+    finger_down_and_over(&mut harness, from, to);
+    harness.step();
+    let before = harness.state().offset;
+    assert_eq!(before, from - to);
+    harness.state_mut().hidden = true;
+    harness.step();
+    finger_up(&mut harness, to);
+    harness.hover_at(from);
+    harness.drag_at(from);
+    harness.step();
+    harness.state_mut().hidden = false;
+    for y in [140.0, 120.0, 60.0] {
+        harness.hover_at(Pos2::new(100.0, y));
+        harness.step();
+    }
+    assert_eq!(harness.state().offset, before, "the mouse's drag moves nothing");
+}
