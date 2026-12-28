@@ -314,6 +314,18 @@ fn fitting_fills_the_area_and_zooming_keeps_the_beat_under_the_pointer() {
 }
 
 #[test]
+fn audio_ruler_down_zooms_in_and_up_reverses_around_the_same_beat() {
+    let mut state = AudioEditorState { beat_width: 40., scroll: 80., ..Default::default() };
+    let anchor = 160.;
+    state.drag_ruler(egui::vec2(0., 50.), anchor);
+    assert!(state.beat_width > 40.);
+    assert!(((state.scroll + anchor) / state.beat_width - 6.).abs() < 0.0001);
+    state.drag_ruler(egui::vec2(15., -50.), anchor);
+    assert!((state.beat_width - 40.).abs() < 0.001);
+    assert!((state.scroll - 65.).abs() < 0.001);
+}
+
+#[test]
 fn a_zoom_that_is_not_a_number_changes_nothing() {
     let mut state = AudioEditorState::default();
     state.fit(8.0, 100.0);

@@ -644,7 +644,7 @@ fn show_lanes(
     let ruler_zoom = matches!(state.gesture.get(), Some(Gesture::RulerZoom { .. }));
     if let Some(&Gesture::RulerZoom { origin, width, scroll }) = state.gesture.get() {
         if let Some(pointer) = ui.ctx().pointer_latest_pos() {
-            let factor = ((pointer.y - origin.y) * 0.012).exp();
+            let factor = crate::kit::time_axis::ruler_zoom_factor(pointer.y - origin.y);
             (state.beat_width, state.scroll.x) =
                 zoom_at(width, scroll, origin.x - time.left(), factor, state.fit_beat_width);
             state.zoom_reach = f64::from((state.scroll.x + time.width()) / state.beat_width);

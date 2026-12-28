@@ -39,8 +39,6 @@ const TABS_WIDTH: f32 = 150.0;
 const MARGIN: f32 = 8.0;
 /// How far the editor's frame stays in from the detail area's right edge, in points.
 const FRAME_INSET: f32 = 6.0;
-/// How much a drag on the ruler zooms: the zoom changes by this much (as an exponent) per point.
-const RULER_ZOOM_PER_POINT: f32 = 0.012;
 /// Zoom limits, in points per beat.
 const BEAT_WIDTHS: std::ops::RangeInclusive<f32> = 0.05..=20_000.0;
 /// Most pixel columns one frame lays out, whatever the area's width.
@@ -977,6 +975,11 @@ impl AudioEditorState {
         self.scroll = -MARGIN;
     }
 
+    fn drag_ruler(&mut self, delta: egui::Vec2, anchor: f32) {
+        self.zoom(crate::kit::time_axis::ruler_zoom_factor(delta.y), anchor);
+        self.scroll -= delta.x;
+    }
+
     /// Zooms by `factor` keeping the beat under `anchor` points from the area's left where it is.
     fn zoom(&mut self, factor: f32, anchor: f32) {
         if !(factor.is_finite() && factor > 0.0) || self.beat_width <= 0.0 {
@@ -1421,7 +1424,7 @@ fn show_one(
         return;
     }
     // The ruler's own response, over the area's: a double-click on it fits the file again.
-    // Hovering it shows a magnifier: drag up to zoom in, down to zoom out (around where the drag
+    // Hovering it shows a magnifier: drag down to zoom in, up to zoom out (around where the drag
     // began), sideways to scroll.
     let ruler_response =
         ui.interact(ruler_rect, egui::Id::unique(("audio-editor-ruler", &key)), Sense::click_and_drag());
@@ -1458,8 +1461,7 @@ fn show_one(
     if ruler_response.dragged_by(egui::PointerButton::Primary) {
         let delta = ruler_response.drag_delta();
         let anchor = ui.input(|i| i.pointer.press_origin()).map_or(area.width() / 2.0, |p| p.x - area.left());
-        state.zoom((-delta.y * RULER_ZOOM_PER_POINT).exp(), anchor);
-        state.scroll -= delta.x;
+        state.drag_ruler(delta, anchor);
     }
     // The middle button held down over the editor drags the view along, as in the piano roll and
     // the other views.

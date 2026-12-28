@@ -353,7 +353,7 @@ audio into MIDI need commands of their own and are not in the menu yet.
 | A drag with the middle button held | Drags the view along the file, as in the piano roll and the other views |
 | **Fit** in the header, or a double-click on the ruler | Fit the file again |
 | A click on the ruler | Playback jumps there, as a click on the Arrangement's ruler does: to where that point first plays in the arrangement (in a looping clip, a beat of the loop before the start marker where the loop comes round to it; one the clip never plays, its start or end), on the grid (Alt: free), while playing at the next launch boundary (`transport.jump`); an arrangement clip only. At once, with no wait for a second click: a double-click's first click jumps too |
-| A drag on the ruler | Up zooms in and down zooms out, the beat where the drag began staying put; sideways scrolls. The pointer is a magnifier over the ruler and hidden while the button is held, as on the piano roll's ruler |
+| A drag on the ruler | Down zooms in and up zooms out, matching Arrangement, the beat where the drag began staying put; sideways scrolls. The pointer is a magnifier over the ruler and hidden while the button is held, as on the piano roll's ruler |
 
 Zoom stays between 0.05 and 20 000 points per beat, scroll between the file's two ends. Another
 clip starts fitted. The zoom and scroll are the view's and are not saved with the project.
