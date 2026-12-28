@@ -9,6 +9,26 @@ use std::collections::HashMap;
 use super::*;
 use suhina_engine::model::DeviceId;
 
+/// The desktop pointer may already have left the editor when a queued mouse-up
+/// reaches the UI. Hit-test the recorded release too, in physical desktop pixels.
+pub(super) fn released_over_editor(ui: &Ui) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    ui.input(release_position).is_some_and(suhina_plugins::plugin_editor_at)
+}
+
+fn release_position(i: &egui::InputState) -> Option<(i32, i32)> {
+    let origin = i.viewport().inner_rect?.min;
+    i.events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
+            let p = (origin + pos.to_vec2()) * i.pixels_per_point();
+            Some((p.x.round() as i32, p.y.round() as i32))
+        }
+        _ => None,
+    })
+}
+
 /// Whether `device` is a MIDI effect, from the model alone (no session or plug-in catalog needed).
 fn model_midi_effect(device: &suhina_engine::model::Device) -> bool {
     match &device.kind {
@@ -322,9 +342,20 @@ impl App {
         })
     }
 
+    fn clear_browser_drag(&mut self, ui: &Ui) {
+        ui.ctx().stop_dragging();
+        self.browser.drag = None;
+        self.map_window.drag = None;
+        self.browser.drop_folder = None;
+        self.browser.drop_tag = None;
+        self.view.drop = None;
+        self.arrangement.drop = None;
+        self.system_separate = None;
+    }
+
     /// While items are dragged from the browser: the label beside the pointer, Escape to stop,
     /// and the drop when the button is let go.
-    pub(super) fn browser_drag(&mut self, ui: &Ui) {
+    pub(super) fn browser_drag(&mut self, ui: &Ui, over_editor: bool) {
         let Some(items) = self.browser.drag.clone() else { return };
         let (mut released, mut escape, mut ctrl, mut pointer) = ui.input(|i| {
             (!i.pointer.primary_down(), i.key_pressed(Key::Escape), i.modifiers.command, i.pointer.latest_pos())
@@ -336,8 +367,22 @@ impl App {
             pointer = self.drag_pointer(ui.ctx());
         }
         if escape {
-            self.browser.drag = None;
-            self.map_window.drag = None;
+            self.clear_browser_drag(ui);
+            return;
+        }
+        // Transfer ownership before entering the nested Windows drag loop. A rejected
+        // or canceled drag must never resume on a folder, tag, pad or lane underneath.
+        let manual = cfg!(windows) && ui.input(|i| i.modifiers.is_none() && i.key_down(Key::F4));
+        if over_editor || manual {
+            let files = drag_out_files(&items);
+            self.clear_browser_drag(ui);
+            if files.is_empty() || files.len() != items.len() {
+                self.status = Status::Hint("Only local samples can be dragged into a plug-in".into());
+            } else if released {
+                self.status = Status::Hint("Hold the mouse button until the file drag starts".into());
+            } else {
+                self.drag_out = Some(files);
+            }
             return;
         }
         if released {
@@ -685,7 +730,15 @@ impl App {
     /// Samples and MIDI files from the system over the window: the label beside the pointer while
     /// they hover, and the drop where the views say. Without a pointer position (an OS drag on a
     /// platform that does not report one) they go where Enter puts them.
-    pub(super) fn system_drag(&mut self, ui: &Ui, items: Vec<BrowserItem>, dropped: bool) {
+    pub(super) fn system_drag(&mut self, ui: &Ui, items: Vec<BrowserItem>, dropped: bool, over_editor: bool) {
+        // A system drag can come back through the main window's drop target. Never
+        // dispatch that event to the lane behind a native editor.
+        if over_editor {
+            self.system_separate = None;
+            self.view.drop = None;
+            self.arrangement.drop = None;
+            return;
+        }
         let pointer = self.drag_pointer(ui.ctx());
         let target = self.drop_target(&items, pointer);
         let separate = ui.input(|i| i.modifiers.command) != self.settings.drop_separate;
@@ -1754,4 +1807,98 @@ pub(super) fn pill(ctx: &egui::Context, pointer: Pos2, text: &str, accent: bool)
     painter.rect_stroke(rect, 0.0, theme::hairline(edge), egui::StrokeKind::Inside);
     widgets::paint_text(&painter, rect.min + Vec2::new(PAD, 3.0), galley, ink);
     ctx.request_repaint();
+}
+
+// Keep the native hit explicit so these tests never depend on the desktop cursor.
+#[cfg(test)]
+mod editor_drag_tests {
+    use super::*;
+
+    fn covered_lane(items: &[BrowserItem]) -> App {
+        let mut app = App::new();
+        app.set_session(suhina_session::Session::new(suhina_session::blank_project()), &[]);
+        app.shown = View::Arrangement;
+        let mut probe = DropProbe::new(Pos2::ZERO, items);
+        probe.target = Some(DropTarget::NewTracks { beat: Some(0.0), scene: None });
+        app.arrangement.drop = Some(probe);
+        app
+    }
+
+    fn drag_input(held: bool, key: Option<Key>) -> egui::RawInput {
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::PointerButton {
+            pos: Pos2::ZERO,
+            button: egui::PointerButton::Primary,
+            pressed: held,
+            modifiers: egui::Modifiers::NONE,
+        });
+        if let Some(key) = key {
+            input.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        input
+    }
+
+    #[test]
+    fn queued_release_uses_scaled_desktop_coordinates_even_after_the_pointer_moves() {
+        let mut input = drag_input(false, None);
+        let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.inner_rect = Some(Rect::from_min_size(egui::pos2(-640., 30.), egui::vec2(600., 400.)));
+        viewport.native_pixels_per_point = Some(1.5);
+        input.events.push(egui::Event::PointerMoved(egui::pos2(210., 50.)));
+        egui::Context::default()
+            .run_ui(input, |ui| {
+                assert_eq!(ui.input(release_position), Some((-960, 45)));
+            })
+            .textures_delta
+            .clear();
+    }
+
+    #[test]
+    fn editor_consumes_browser_drag_once_even_on_rejection_escape_or_early_release() {
+        let files = ["first.wav", "second.wav"].map(|name| std::env::temp_dir().join(name));
+        let items: Vec<_> = files.iter().map(|path| drop::system_file(path).unwrap()).collect();
+        for (held, key, accepted) in
+            [(true, None, true), (true, None, false), (false, None, false), (true, Some(Key::Escape), false)]
+        {
+            let mut app = covered_lane(&items);
+            let before = app.session().unwrap().project().clone();
+            app.browser.drag = Some(items.clone());
+            app.browser.drop_tag = Some("covered".into());
+            app.browser.drop_folder = Some(std::env::temp_dir());
+            let ctx = egui::Context::default();
+            ctx.run_ui(drag_input(held, key), |ui| app.browser_drag(ui, true)).textures_delta.clear();
+            if held && key.is_none() {
+                assert_eq!(app.take_drag_out().unwrap(), files);
+                app.drag_out_ended(Ok(accepted));
+            }
+            ctx.run_ui(drag_input(false, None), |ui| app.browser_drag(ui, false)).textures_delta.clear();
+            assert!(app.browser.drag.is_none() && app.take_drag_out().is_none());
+            assert!(app.browser.drop_tag.is_none() && app.browser.drop_folder.is_none());
+            assert!(app.arrangement.drop.is_none() && app.pending_drop.is_none());
+            assert_eq!(app.session().unwrap().project(), &before);
+        }
+    }
+
+    #[test]
+    fn editor_blocks_returned_system_files_and_partial_browser_selections() {
+        let sample = drop::system_file(&std::env::temp_dir().join("loop.wav")).unwrap();
+        let midi = drop::system_file(&std::env::temp_dir().join("notes.mid")).unwrap();
+        let mut app = covered_lane(std::slice::from_ref(&sample));
+        let before = app.session().unwrap().project().clone();
+        let ctx = egui::Context::default();
+        ctx.run_ui(drag_input(false, None), |ui| app.system_drag(ui, vec![sample.clone()], true, true))
+            .textures_delta
+            .clear();
+        assert!(app.arrangement.drop.is_none() && app.pending_drop.is_none());
+        app.browser.drag = Some(vec![sample, midi]);
+        ctx.run_ui(drag_input(true, None), |ui| app.browser_drag(ui, true)).textures_delta.clear();
+        assert!(app.browser.drag.is_none() && app.take_drag_out().is_none());
+        assert_eq!(app.session().unwrap().project(), &before);
+    }
 }

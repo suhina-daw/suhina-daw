@@ -458,6 +458,12 @@ sounds (#865). The originals stay where they are; nothing is ever moved or overw
   tracks, slots and devices as before. Windows and macOS; on Linux, where the window toolkit has
   no drag of files out yet, the status line points to Copy to folder… instead.
 
+- **Windows plug-in editors:** a floating or embedded plug-in editor under the pointer takes
+  priority over the covered lane, folder or tag. While the button is held, a selection of local
+  samples becomes a copy-only system drag. The editor decides whether to accept the files.
+  Escape, rejection or releasing before the handoff leaves the project unchanged. F4 while
+  dragging starts the same system drag manually, including for an editor in its own process.
+
 ### Moving and copying samples between folders
 
 Samples dragged in the list and dropped on one of the browser's folders (an added folder or a
