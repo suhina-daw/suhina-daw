@@ -906,13 +906,6 @@ impl Keymap {
         self.keys(action).first().map(Shortcut::text)
     }
 
-    /// Whether `action` is on a key an open menu takes: the arrows, Enter, Home, End or a page.
-    pub fn moves_in_menus(&self, action: &str) -> bool {
-        use Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Enter, Home, PageDown, PageUp};
-        let taken = [ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Enter, Home, PageDown, PageUp];
-        self.keys(action).iter().any(|shortcut| taken.contains(&shortcut.key))
-    }
-
     pub fn set(&mut self, action: &str, keys: Vec<Shortcut>) {
         self.bindings.insert(action.to_string(), keys);
     }
