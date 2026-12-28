@@ -273,6 +273,11 @@ pub fn chosen_ink(response: &Response) -> egui::Color32 {
 /// How wide a slider in a menu is at least.
 const SLIDER: f32 = 240.0;
 
+/// The keys a one-line field in a menu keeps: the up and down arrows go on to the menu's entries.
+pub fn field_keys() -> egui::EventFilter {
+    egui::EventFilter { horizontal_arrows: true, ..Default::default() }
+}
+
 /// A line between groups of entries.
 pub fn separator(ui: &mut Ui) {
     let (line, _) = ui.allocate_exact_size(Vec2::new(across(ui, 0.0), LINE), Sense::hover());
