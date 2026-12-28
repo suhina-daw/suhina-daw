@@ -747,6 +747,83 @@ fn a_manual_editor_edit_of_a_mapped_plugin_parameter_updates_the_running_base() 
     assert!((after - 0.7).abs() < 1e-4, "the running slot's base follows the editor move: expected 0.7, got {after}");
 }
 
+/// Disabling the LFO source while its mapping remains expires the session's remembered echo
+/// history once the engine stops publishing the target, so a later manual edit is kept.
+#[test]
+fn disabling_the_source_expires_the_remembered_modulation_echo_history() {
+    use std::sync::Arc;
+    use suhina_engine::{PluginParamInfo, PluginSlotInfo, Plugins, RenderInputs, RenderOptions, Renderer};
+
+    let mut project = project();
+    project.channels[0].devices[0].params.push(DeviceParam::new("7", 0.0));
+    project.channels[0].devices.push(Device {
+        params: vec![DeviceParam::new("depth", 1.0)],
+        ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+    });
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[1].id;
+    let target = project.channels[0].devices[0].id;
+    project.modulations.push(suhina_model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: false,
+    });
+    let key = suhina_engine::plugin_devices(&project)[0].key;
+    let mut plugins = Plugins::new();
+    plugins.set_param_info(key, Arc::from([PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.0, value: 0.0 }]));
+    plugins.insert(key, PluginSlotInfo::default(), Box::new(SilentPlugin));
+    let mut renderer = Box::new(
+        Renderer::build(
+            &project,
+            RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+            48_000,
+            RenderOptions::PLAYING,
+        )
+        .unwrap(),
+    );
+    let monitor = renderer.meter_monitor().clone();
+    let mut session = Session::new(project);
+    session.attach_player(crate::Player::new(renderer.controller(), None));
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let effective = monitor.modulation_value(TrackId(1), target, 7).expect("live effective value");
+    assert!(effective > 0.0, "the LFO drives the mapped parameter: {effective}");
+    session.deferred_plugin_edits.push((key, 7, f64::from(effective)));
+    session.sync_plugins();
+    assert_eq!(
+        session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value),
+        Some(0.0),
+        "the prompt echo does not become the base"
+    );
+    assert!(
+        session.modulation_sent.iter().any(|entry| entry.key == key && entry.id == 7),
+        "the prompt echo is remembered"
+    );
+    session
+        .execute("device.setEnabled", &json!({ "track": 1, "device": 1, "enabled": false }))
+        .expect("disable the LFO source");
+    // Render more than the engine echo-history lifetime with the source disabled.
+    for _ in 0..30 {
+        renderer.process(&mut block);
+    }
+    for _ in 0..4 {
+        session.sync_plugins();
+    }
+    assert!(session.modulation_sent.is_empty(), "publication stopped: the session fallback expired");
+    let manual = f64::from(effective);
+    session.deferred_plugin_edits.push((key, 7, manual));
+    session.sync_plugins();
+    assert_eq!(
+        session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value),
+        Some(manual),
+        "a later manual edit matching the old effective value updates the project"
+    );
+}
+
 /// What `device.loadPreset` hands a plug-in follows the device's format and the file's first
 /// bytes, never the file's name.
 #[test]

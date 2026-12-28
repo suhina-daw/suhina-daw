@@ -65,6 +65,7 @@ fn a_device_control_is_drawn_and_clicked_where_the_sdk_lays_it_out() {
     let canvas = Arc::new(DeviceUi {
         size: [240.0, 120.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "enabled".into(),
             name: "Enabled".into(),
             tooltip: String::new(),
@@ -103,6 +104,85 @@ fn a_device_control_is_drawn_and_clicked_where_the_sdk_lays_it_out() {
     let actions = click(&canvas, &parameters, expected.center());
     assert!(actions.iter().any(|action| action.id == "device.setParam" && action.params["param"] == "enabled"));
     assert!(click(&canvas, &parameters, egui::pos2(120.0, 70.0)).is_empty());
+}
+
+/// Two identical buttons, the second inactive while `mode` reads 0 (`active_when`).
+fn active_and_inactive_buttons() -> Arc<DeviceUi> {
+    let button = |id: &str, x: f32| CustomControl {
+        active_when: None,
+        id: id.into(),
+        name: id.into(),
+        tooltip: "Turns it on".into(),
+        bounds: [x, 20.0, 40.0, 20.0],
+        widget: Some(Widget::Button { label: "On".into(), off_label: None, indicator: false }),
+        visible_when: None,
+        gesture: UiGesture::Toggle,
+        x: None,
+        y: Some(UiBinding::new(id)),
+        drawing: Vec::new(),
+    };
+    let rule = ActiveWhen::new(UiValue::parameter("mode", false).equals(1.0), "Mode B only");
+    Arc::new(DeviceUi {
+        size: [240.0, 120.0],
+        controls: vec![button("live", 20.0), CustomControl { active_when: Some(rule), ..button("dimmed", 120.0) }],
+        ..Default::default()
+    })
+}
+
+#[test]
+fn an_inactive_control_is_drawn_dimmed_says_why_and_still_takes_edits() {
+    let canvas = active_and_inactive_buttons();
+    let parameters = [
+        GraphParameter { value: 0.0, ..parameter("live", false) },
+        GraphParameter { value: 0.0, ..parameter("dimmed", false) },
+        GraphParameter { value: 0.0, max: 2.0, ..parameter("mode", false) },
+    ];
+    let fills = |parameters: &[GraphParameter]| {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 120.0)),
+                &canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            )
+        });
+        output.textures_delta.clear();
+        let fill = |x: f32| {
+            let face = Rect::from_min_size(egui::pos2(x, 20.0), Vec2::new(40.0, 20.0));
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.rect == face && rect.fill.a() > 0 => Some(rect.fill),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        (fill(20.0), fill(120.0))
+    };
+    let (live, dimmed) = fills(&parameters);
+    let expected = (f32::from(live.a()) * INACTIVE_OPACITY).round();
+    assert!((f32::from(dimmed.a()) - expected).abs() <= 1.0, "dimmed {dimmed:?}, live {live:?}");
+    // While its rule holds, it is drawn like any other control.
+    let mut active = parameters.clone();
+    active[2].value = 1.0;
+    let (live, undimmed) = fills(&active);
+    assert_eq!(live, undimmed);
+    // Dimming is presentation: a click still edits its parameter.
+    let actions = click(&canvas, &parameters, egui::pos2(140.0, 30.0));
+    assert!(actions.iter().any(|action| action.id == "device.setParam" && action.params["param"] == "dimmed"));
+    assert_eq!(
+        inactive_tooltip("Turns it on", Some("Mode B only")),
+        "Turns it on
+Inactive: Mode B only"
+    );
+    assert_eq!(inactive_tooltip("", Some("Mode B only")), "Inactive: Mode B only");
+    assert_eq!(inactive_tooltip("Turns it on", None), "Turns it on");
 }
 
 /// A mapped dial keeps its base value and control while the secondary modulation indicator
@@ -432,6 +512,7 @@ fn a_mapped_parameter_shows_a_theme_accent_dot() {
     let canvas = Arc::new(DeviceUi {
         size: [120.0, 80.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "gain".into(),
             name: "Gain".into(),
             tooltip: String::new(),
@@ -499,6 +580,7 @@ fn a_mapped_parameter_shows_a_theme_accent_dot() {
 #[test]
 fn sdk_knob_and_button_use_theme_svg_without_changing_parameter_commands() {
     let control = |id: &str, widget: Widget, x: f32, gesture| CustomControl {
+        active_when: None,
         id: id.into(),
         name: id.into(),
         tooltip: String::new(),
@@ -599,6 +681,7 @@ fn a_dials_pointer_reads_on_the_devices_own_face_whatever_the_themes_text() {
         size: [60.0, 52.0],
         assets: vec![face],
         controls: vec![CustomControl {
+            active_when: None,
             id: "gain".into(),
             name: "gain".into(),
             tooltip: String::new(),
@@ -787,6 +870,7 @@ fn sample_waveform_draws_a_line_for_each_active_voice() {
             &mut Vec::new(),
             false,
             None,
+            None,
         );
     });
     output.textures_delta.clear();
@@ -835,6 +919,7 @@ fn the_device_widgets_show_state_and_dispatch_their_commands() {
         }
     }
     let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
+        active_when: None,
         id: id.into(),
         name: id.to_owned(),
         tooltip: String::new(),
@@ -1011,6 +1096,7 @@ fn a_folder_and_its_file_read_apart_and_the_folder_carries_the_artwork() {
         }
     }
     let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
+        active_when: None,
         id: id.into(),
         name: id.to_owned(),
         tooltip: String::new(),
@@ -2305,6 +2391,7 @@ fn unknown_tempo_has_a_time_grid_under_its_times_whatever_the_grid() {
                 &mut Vec::new(),
                 false,
                 None,
+                None,
             );
         });
         let lines = output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::LineSegment { points, stroke } if points[0].x == points[1].x && *stroke == Stroke::new(1., crate::kit::theme::studio("text-primary").gamma_multiply(0.09)))).count();
@@ -2410,6 +2497,7 @@ fn slow_drag_on_an_integer_control_adds_up_across_frames() {
     let canvas = Arc::new(DeviceUi {
         size: [60.0, 60.0],
         controls: vec![CustomControl {
+            active_when: None,
             widget: None,
             visible_when: None,
             id: "feedback".into(),
@@ -2479,6 +2567,7 @@ fn two_axis_integer_drag_keeps_a_position_per_axis() {
     let canvas = Arc::new(DeviceUi {
         size: [60.0, 60.0],
         controls: vec![CustomControl {
+            active_when: None,
             widget: None,
             visible_when: None,
             id: "xy".into(),
@@ -2561,6 +2650,7 @@ fn idle_log_control_does_not_emit_edits_and_xy_click_is_one_gesture() {
     let canvas = Arc::new(DeviceUi {
         size: [160.0, 160.0],
         controls: vec![CustomControl {
+            active_when: None,
             widget: None,
             visible_when: None,
             id: "xy".into(),
@@ -2626,6 +2716,7 @@ fn built_in_widget_colors_follow_the_active_theme_and_refresh_the_cache() {
     let context = egui::Context::default();
     let canvas = Arc::new(DeviceUi {
         controls: vec![CustomControl {
+            active_when: None,
             widget: Some(Widget::Button { label: "On".into(), off_label: None, indicator: false }),
             id: "on".into(),
             name: "On".into(),
@@ -2729,6 +2820,7 @@ fn one_control(
         size,
         strip,
         controls: vec![CustomControl {
+            active_when: None,
             widget,
             visible_when: None,
             id: "control".into(),
@@ -3064,6 +3156,7 @@ fn a_position_drag_hides_the_pointer_and_moves_from_where_it_was_pressed() {
     let canvas = Arc::new(DeviceUi {
         size: [60.0, 20.0],
         controls: vec![CustomControl {
+            active_when: None,
             widget: None,
             visible_when: None,
             id: "line".into(),
@@ -3155,6 +3248,7 @@ fn the_pack_dropdown_groups_a_collections_captures() {
     let canvas = Arc::new(DeviceUi {
         size: [428., 168.],
         controls: vec![CustomControl {
+            active_when: None,
             id: "pack".into(),
             name: "pack".into(),
             tooltip: String::new(),
@@ -3241,6 +3335,7 @@ fn image_dial_canvas() -> Arc<DeviceUi> {
         size: [60.0, 52.0],
         assets: vec![face],
         controls: vec![CustomControl {
+            active_when: None,
             id: "gain".into(),
             name: "gain".into(),
             tooltip: String::new(),
@@ -3301,6 +3396,7 @@ fn drawn_with(
 #[test]
 fn a_panel_picks_its_light_or_dark_artwork_by_the_declared_color_scheme() {
     let artwork = |id: &str, color: [u8; 4]| CustomControl {
+        active_when: None,
         id: id.into(),
         name: id.into(),
         tooltip: String::new(),
@@ -3361,6 +3457,7 @@ fn button_drawn_with(style: Option<&str>, on: bool, fill: Color32, colors: &[(&s
         size: [40.0, 20.0],
         style: style.map(str::to_owned),
         controls: vec![CustomControl {
+            active_when: None,
             id: "eq".into(),
             name: "eq".into(),
             tooltip: String::new(),
@@ -3425,6 +3522,7 @@ fn a_buttons_label_sits_centered_in_the_button() {
             size: [60.0, 52.0],
             style: style.map(str::to_owned),
             controls: vec![CustomControl {
+                active_when: None,
                 id: "eq".into(),
                 name: "eq".into(),
                 tooltip: String::new(),
@@ -3485,6 +3583,7 @@ fn a_panels_font_size_beats_the_themes_for_its_drawn_text() {
             size: [60.0, 20.0],
             style: style.map(str::to_owned),
             controls: vec![CustomControl {
+                active_when: None,
                 id: "caption".into(),
                 name: "caption".into(),
                 tooltip: String::new(),
@@ -3679,6 +3778,7 @@ fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
                 readout: None,
             }),
             visible_when: None,
+            active_when: None,
             gesture: UiGesture::Drag,
             x: None,
             y: Some(UiBinding::new("pitch")),
@@ -3749,6 +3849,7 @@ fn a_number_typed_into_a_dial_shows_on_its_readout_line() {
         bounds: [0.0, 0.0, 60.0, 80.0],
         widget: Some(widget),
         visible_when: None,
+        active_when: None,
         gesture: UiGesture::Drag,
         x: None,
         y: Some(UiBinding::new("pitch")),
@@ -3858,6 +3959,7 @@ fn a_cycling_scope_with_a_128_byte_id_keeps_command_gestures_bounded() {
             bounds: [0., 0., 160., 80.],
             widget: Some(Widget::CyclingScope { tilt: "env2_tilt".into(), hold: "env2_hold".into() }),
             visible_when: None,
+            active_when: None,
             gesture: UiGesture::Position,
             x: None,
             y: None,
@@ -4062,6 +4164,7 @@ fn an_xy_control_s_menu_maps_and_unmaps_each_axis() {
     let canvas = Arc::new(DeviceUi {
         size: [60.0, 60.0],
         controls: vec![CustomControl {
+            active_when: None,
             widget: None,
             visible_when: None,
             id: "xy".into(),
@@ -4143,6 +4246,7 @@ fn an_xy_control_with_both_axes_mapped_offers_both_unmaps() {
     let canvas = Arc::new(DeviceUi {
         size: [60.0, 60.0],
         controls: vec![CustomControl {
+            active_when: None,
             widget: None,
             visible_when: None,
             id: "xy".into(),
@@ -4234,6 +4338,7 @@ fn a_cycling_scope_with_one_axis_mapped_sends_the_other_and_unmaps() {
     let canvas = Arc::new(DeviceUi {
         size: [160., 80.],
         controls: vec![CustomControl {
+            active_when: None,
             id: "cycling".into(),
             name: "Cycling Envelope shape".into(),
             tooltip: String::new(),
@@ -4380,6 +4485,7 @@ fn a_mapped_rate_field_sends_nothing_and_unmaps() {
     let canvas = Arc::new(DeviceUi {
         size: [80.0, 40.0],
         controls: vec![CustomControl {
+            active_when: None,
             widget: Some(Widget::Number {
                 decimals: 2,
                 format: suhina_device_sdk::ui::TextFormat::Frequency,
@@ -4458,6 +4564,7 @@ fn a_nested_envelope_follows_its_macros_and_maps_from_its_points() {
     let canvas = Arc::new(DeviceUi {
         size: [200.0, 60.0],
         controls: vec![CustomControl {
+            active_when: None,
             widget: Some(Widget::Envelope {
                 attack: "a".into(),
                 decay: "d".into(),
@@ -4892,6 +4999,7 @@ fn map_mode_marks_mapped_controls_and_clears_them_when_exited() {
     let canvas = Arc::new(DeviceUi {
         size: [120.0, 80.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "gain".into(),
             name: "Gain".into(),
             tooltip: String::new(),
@@ -5020,6 +5128,7 @@ fn dragging_a_mapped_canvas_knob_edits_its_base_in_map_mode() {
     let canvas = Arc::new(DeviceUi {
         size: [60.0, 60.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "gain".into(),
             name: "Gain".into(),
             tooltip: String::new(),
@@ -5370,6 +5479,7 @@ fn a_mapped_bordered_number_click_enters_typing_mode() {
     let canvas = Arc::new(DeviceUi {
         size: [140.0, 60.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "rate".into(),
             name: "Rate".into(),
             tooltip: String::new(),
@@ -5490,6 +5600,7 @@ fn a_mapped_custom_control_plain_click_releases_focus_and_value_keys() {
     let canvas = Arc::new(DeviceUi {
         size: [80.0, 80.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "gain".into(),
             name: "Gain".into(),
             tooltip: String::new(),
@@ -5637,6 +5748,7 @@ fn dragging_a_modulated_cycling_scope_edits_from_the_base_anchor() {
     let canvas = Arc::new(DeviceUi {
         size: [160.0, 80.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "cycling".into(),
             name: "Cycling Envelope shape".into(),
             tooltip: String::new(),
@@ -5671,6 +5783,7 @@ fn a_mapped_cycling_scope_click_after_a_drag_writes_no_stale_base() {
     let canvas = Arc::new(DeviceUi {
         size: [160.0, 80.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "cycling".into(),
             name: "Cycling Envelope shape".into(),
             tooltip: String::new(),
@@ -5786,6 +5899,7 @@ fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
     let canvas = Arc::new(DeviceUi {
         size: [200., 80.],
         controls: vec![CustomControl {
+            active_when: None,
             id: "sample".into(),
             name: "Sample".into(),
             tooltip: String::new(),
@@ -5864,10 +5978,143 @@ fn a_mapped_sample_marker_sends_nothing_and_unmaps() {
     assert_eq!(unmap[0].params["param"], "start");
 }
 
+/// The Violin puts many dials across one panel row; each caption must fit its 36 pt cell at
+/// its own font size, so the host never has to shrink or clip a caption.
+#[test]
+fn the_violins_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("violin");
+}
+
+/// The four bowed-string instruments keep every toggle's name on its button in both states;
+/// only the accent fill shows whether it is on.
+#[test]
+fn the_strings_toggles_keep_their_names_in_both_states() {
+    for instrument in ["violin", "viola", "cello", "double-bass"] {
+        let panel = suhina_device_registry::panel(instrument).unwrap();
+        for (canvas_name, canvas) in
+            [("compact", panel.ui.as_ref().unwrap()), ("expanded", panel.expanded.as_ref().unwrap())]
+        {
+            for on in [false, true] {
+                let parameters: Vec<_> = panel
+                    .parameters
+                    .iter()
+                    .map(|p| {
+                        let value = if matches!(p.id.as_str(), "mute" | "pizzicato" | "post_on") {
+                            f64::from(u8::from(on))
+                        } else {
+                            p.default
+                        };
+                        GraphParameter::new(p, value)
+                    })
+                    .collect();
+                let size = Vec2::new(canvas.size[0], canvas.size[1]);
+                let ctx = egui::Context::default();
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let _frame = crate::kit::native_css::frame(ui);
+                    show(
+                        ui,
+                        Rect::from_min_size(Pos2::ZERO, size),
+                        canvas,
+                        &crate::detail::device_widgets::PanelState::none(),
+                        &parameters,
+                        TrackId(1),
+                        &crate::detail::detail_view::DeviceAt(vec![0]),
+                        &mut Vec::new(),
+                    );
+                });
+                output.textures_delta.clear();
+                for control in canvas.controls.iter().filter(|c| c.gesture == UiGesture::Toggle) {
+                    let Some(Widget::Button { label, .. }) = &control.widget else {
+                        panic!("{} is not a button", control.id);
+                    };
+                    let [x, y, w, h] = control.bounds;
+                    let bounds = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+                    let visible = output.shapes.iter().any(|shape| {
+                        matches!(
+                            &shape.shape,
+                            egui::Shape::Text(text) if text.galley.job.text == *label && bounds.contains(text.pos)
+                        )
+                    });
+                    assert!(
+                        visible,
+                        "{instrument} {canvas_name} {} hides its label {label:?} while {}",
+                        control.id,
+                        if on { "on" } else { "off" }
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_cellos_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("cello");
+}
+
+#[test]
+fn the_violas_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("viola");
+}
+
+#[test]
+fn the_double_basses_dial_captions_fit_without_shrinking() {
+    dial_captions_fit("double-bass");
+}
+
+fn dial_captions_fit(id: &str) {
+    let panel = suhina_device_registry::panel(id).unwrap();
+    let parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    for (canvas_name, canvas) in [("compact", panel.ui.clone().unwrap()), ("expanded", panel.expanded.clone().unwrap())]
+    {
+        let preview = canvas.clone();
+        let params = parameters.clone();
+        let size = Vec2::new(canvas.size[0], canvas.size[1]);
+        let mut harness = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(size).build_ui(move |ui| {
+            crate::kit::theme::install(ui.ctx());
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, size),
+                &preview,
+                &crate::detail::device_widgets::PanelState::none(),
+                &params,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+        harness.run();
+        for control in &canvas.controls {
+            if !matches!(control.widget, Some(Widget::Dial { .. })) {
+                continue;
+            }
+            for drawing in control.drawings().iter() {
+                let Draw::Text { text, size, parameter: None, position, align, .. } = drawing else {
+                    continue;
+                };
+                let galley = harness.ctx.fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(text.clone(), egui::FontId::proportional(*size), Color32::WHITE)
+                });
+                let x = position[0].evaluate(&|_, _, _| 0.);
+                let available =
+                    if *align == TextAlign::Center { 2. * x.min(control.bounds[2] - x) } else { control.bounds[2] - x };
+                assert!(
+                    galley.size().x <= available + 0.5,
+                    "{canvas_name} {} caption {text:?} is {} pt wide in {} pt",
+                    control.id,
+                    galley.size().x,
+                    available
+                );
+            }
+        }
+    }
+}
+
 /// A widget-less authored knob (as Multiband's panel draws) still gets the host's modulation arc.
 #[test]
 fn a_widgetless_drawn_knob_gets_a_modulation_arc() {
     let control = CustomControl {
+        active_when: None,
         id: "lowGain".into(),
         name: "Low gain".into(),
         tooltip: String::new(),
@@ -5894,6 +6141,7 @@ fn a_short_mapped_number_shows_the_live_readout_without_covering_the_base_value(
     let canvas = Arc::new(DeviceUi {
         size: [160.0, 80.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "rate".into(),
             name: "Rate".into(),
             tooltip: String::new(),
@@ -6005,6 +6253,7 @@ fn both_axes_of_a_mapped_xy_control_show_distinct_live_readouts() {
     let canvas = Arc::new(DeviceUi {
         size: [140.0, 80.0],
         controls: vec![CustomControl {
+            active_when: None,
             id: "xy".into(),
             name: "XY".into(),
             tooltip: String::new(),

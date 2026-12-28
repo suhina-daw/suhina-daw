@@ -107,7 +107,7 @@ fn recent_modulation_values_keep_a_few_published_before_the_current() {
     let key = modulation_key(DeviceId(4), 2).unwrap();
     for value in [0.25f32, 0.5, 0.75] {
         let sequence = row.modulations.begin_write();
-        row.modulations.entries[0].publish(key, value, 0.1, 1, f64::from(value));
+        row.modulations.entries[0].publish(key, value, 0.1, 1, f64::from(value), 0);
         row.modulations.published.store(1, Ordering::Relaxed);
         row.modulations.end_write(sequence);
     }
@@ -130,7 +130,7 @@ fn recent_modulation_history_keeps_only_sent_values_not_display_feedback() {
     row.modulations.settling.store(false, Ordering::Relaxed);
     let publish = |display: f32, sent: f64| {
         let sequence = row.modulations.begin_write();
-        row.modulations.entries[0].publish(key, display, 0.0, 0, sent);
+        row.modulations.entries[0].publish(key, display, 0.0, 0, sent, 0);
         row.modulations.published.store(1, Ordering::Relaxed);
         row.modulations.end_write(sequence);
     };
@@ -159,7 +159,7 @@ fn recent_modulation_history_keeps_f64_sent_precision() {
     row.modulations.settling.store(false, Ordering::Relaxed);
     for sent in [999_999.6f64, 1_234.567_890_123_45] {
         let sequence = row.modulations.begin_write();
-        row.modulations.entries[0].publish(key, 0.1, 0.0, 0, sent);
+        row.modulations.entries[0].publish(key, 0.1, 0.0, 0, sent, 0);
         row.modulations.published.store(1, Ordering::Relaxed);
         row.modulations.end_write(sequence);
     }
@@ -168,6 +168,32 @@ fn recent_modulation_history_keeps_f64_sent_precision() {
     assert_eq!(values[0], 1_234.567_890_123_45, "the latest sent value stays exact");
     assert_eq!(values[1], 999_999.6, "the history keeps the prior sent value exact");
     assert_ne!(f64::from(values[1] as f32), values[1], "f32 would have lost the precision");
+}
+
+#[test]
+fn modulation_history_expires_without_waveform_activity() {
+    let mut writer = MeterWriter::new(48_000);
+    writer.assign(&[TrackId(7)]);
+    let row = writer.monitor.row(TrackId(7)).unwrap();
+    let key = modulation_key(DeviceId(4), 2).unwrap();
+    row.modulations.settling.store(false, Ordering::Relaxed);
+    let publish = |sent: f64, at: u64| {
+        let sequence = row.modulations.begin_write();
+        row.modulations.entries[0].publish(key, sent as f32, 0.0, 0, sent, at);
+        row.modulations.published.store(1, Ordering::Relaxed);
+        row.modulations.end_write(sequence);
+    };
+    publish(0.25, 100);
+    publish(0.5, 200);
+    let ttl = writer.monitor.modulation_history_frames.load(Ordering::Relaxed);
+    assert!(ttl > 0);
+    // The same sent value is published every block while the LFO holds or playback is stopped.
+    writer.monitor.modulation_clock.store(200 + ttl, Ordering::Relaxed);
+    let (values, count) = writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 2).expect("recent values");
+    assert_eq!(&values[..count], [0.5, 0.25], "within the history window the old value still matches");
+    writer.monitor.modulation_clock.store(200 + ttl + 1, Ordering::Relaxed);
+    let (values, count) = writer.monitor.modulation_recent_values(TrackId(7), DeviceId(4), 2).expect("current value");
+    assert_eq!(&values[..count], [0.5], "after the bounded window only the current sent value remains");
 }
 
 #[test]
@@ -182,7 +208,7 @@ fn modulation_tables_cover_tracks_past_the_meter_cap() {
     {
         let table = writer.monitor.modulation_table(extra).expect("extra modulation table");
         let sequence = table.begin_write();
-        table.entries[0].publish(key, 0.9, 0.1, 0, 0.75);
+        table.entries[0].publish(key, 0.9, 0.1, 0, 0.75, 0);
         table.published.store(1, Ordering::Relaxed);
         table.settling.store(false, Ordering::Relaxed);
         table.end_write(sequence);

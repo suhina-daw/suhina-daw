@@ -104,6 +104,7 @@ impl CustomControl {
             bounds,
             tooltip: String::new(),
             visible_when: None,
+            active_when: None,
             gesture: UiGesture::Drag,
             x: None,
             y: None,
@@ -203,6 +204,12 @@ impl CustomControl {
         self.visible_when = Some(condition);
         self
     }
+    /// Dims the control while `condition` reads zero or less, its tooltip saying `reason`
+    /// ([`ActiveWhen`]). It still takes edits.
+    pub fn active_when(mut self, condition: UiValue, reason: impl Into<String>) -> Self {
+        self.active_when = Some(ActiveWhen::new(condition, reason));
+        self
+    }
 
     pub fn logarithmic(mut self, logarithmic: bool) -> Self {
         for binding in [&mut self.x, &mut self.y].into_iter().flatten() {
@@ -231,6 +238,8 @@ impl CustomControl {
                         TextFormat::Choice
                     } else if parameter.unit == "Hz" {
                         TextFormat::Frequency
+                    } else if parameter.unit == "key" {
+                        TextFormat::Key
                     } else {
                         TextFormat::Number
                     };

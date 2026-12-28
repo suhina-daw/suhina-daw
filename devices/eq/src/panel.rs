@@ -41,6 +41,7 @@ fn strip() -> DeviceUi {
 /// The host-drawn widget over `bounds`.
 fn curve(bounds: [f32; 4]) -> CustomControl {
     CustomControl {
+        active_when: None,
         id: "eq-curve".into(),
         name: "EQ curve".into(),
         tooltip: "Double-click the display to make a band. Drag a band's dot to move its frequency                   and gain, the wheel over it sets its Q, Alt+click switches it, a double-click types its frequency, a right                   click picks its shape. The column edits the selected band."
@@ -79,6 +80,7 @@ fn panel() -> DeviceUi {
 /// ink (the sampler's labels give it that too); a shorter box clips the glyphs' bottoms.
 fn caption(ui: &mut DeviceUi, text: &str, y: f32) {
     ui.controls.push(CustomControl {
+        active_when: None,
         id: format!("{text}-caption"),
         name: format!("{text} caption"),
         tooltip: String::new(),
@@ -95,6 +97,7 @@ fn caption(ui: &mut DeviceUi, text: &str, y: f32) {
 /// A toggle in the globals' column: Adaptive Q, the only one.
 fn toggle(ui: &mut DeviceUi, label: &str, y: f32) {
     ui.controls.push(CustomControl {
+        active_when: None,
         id: "adaptiveQ".into(),
         name: "Adaptive Q".into(),
         tooltip: "Narrows a bell as its gain grows past 6 dB and widens it below.".into(),
@@ -111,6 +114,7 @@ fn toggle(ui: &mut DeviceUi, label: &str, y: f32) {
 /// A value in the globals' column: Scale or Output, under its caption.
 fn number(ui: &mut DeviceUi, id: &str, name: &str, format: TextFormat, y: f32) {
     ui.controls.push(CustomControl {
+        active_when: None,
         id: id.into(),
         name: name.into(),
         tooltip: "Drag vertically; Shift for precision; double click resets".into(),

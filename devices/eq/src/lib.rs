@@ -774,7 +774,8 @@ impl Band {
 pub struct Eq {
     sample_rate: f64,
     params: ParamBank<{ param::COUNT }>,
-    bands: [Band; BANDS],
+    // Keep the per-band state off the caller’s stack when a project builds its graph.
+    bands: Box<[Band]>,
     /// Each band's filters for the two channels of its signal (left and right, or mid and
     /// side).
     filters: [[[Svf; MAX_SECTIONS]; 2]; BANDS],
@@ -841,7 +842,7 @@ impl Eq {
         let mut eq = Self {
             sample_rate,
             params: ParamBank::new(&PARAMS),
-            bands: [Band::new(); BANDS],
+            bands: vec![Band::new(); BANDS].into_boxed_slice(),
             filters: [[[Svf::default(); MAX_SECTIONS]; 2]; BANDS],
             output: Smoother::new(1.0, 1),
             scale: Smoother::new(1.0, 1),

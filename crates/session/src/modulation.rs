@@ -79,7 +79,7 @@ fn mapping_json(
         (path, target_name, param_name, plugin_param)
     };
     let param_name = if let Some((key, id)) = plugin_param {
-        match session.plugin_params_for(key) {
+        match session.plugin_params_for_read(key) {
             Ok(list) => list.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or(fallback_name),
             Err(error) if session.plugins.listing_blocked(key) => return Err(error),
             Err(_) => fallback_name,
@@ -256,7 +256,22 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
     }
     let mut plugin_base = None;
     if let Some((key, id, name)) = plugin_info.clone() {
-        let list = session.plugin_params_for(key)?;
+        let lane_drives = session
+            .project
+            .channel_of_track(track)
+            .and_then(|channel| device_at(&channel.devices, &target_path))
+            .is_some_and(|device| {
+                device.automation.iter().any(|lane| {
+                    lane.enabled && !lane.points.is_empty() && suhina_engine::param_id(&lane.param) == Some(id)
+                })
+            });
+        let stored_base = session
+            .project
+            .channel_of_track(track)
+            .and_then(|channel| device_at(&channel.devices, &target_path))
+            .is_some_and(|device| device.params.iter().any(|p| plugin_param_id(&p.id).ok() == Some(id)));
+        let mapping = crate::rack::MappingKey { source: source_id, slot, param: id };
+        let list = session.plugin_params_for_mapping(key, mapping, !lane_drives && !stored_base)?;
         let spec = list
             .iter()
             .find(|p| p.id == id)
@@ -271,15 +286,6 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
         // is currently playing; only then keep the stable listed base the rack merged from the
         // plug-in's first list. An undriven parameter takes the fresh value, so a preset loaded
         // in the plug-in (or its own editor) becomes the mapping's base.
-        let lane_drives = session
-            .project
-            .channel_of_track(track)
-            .and_then(|channel| device_at(&channel.devices, &target_path))
-            .is_some_and(|device| {
-                device.automation.iter().any(|lane| {
-                    lane.enabled && !lane.points.is_empty() && suhina_engine::param_id(&lane.param) == Some(id)
-                })
-            });
         let base = if already_mapped || lane_drives {
             session.plugins.param_base(key, id).unwrap_or(spec.value)
         } else {

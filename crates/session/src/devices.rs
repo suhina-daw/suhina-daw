@@ -59,10 +59,16 @@ pub(crate) fn decoded_sample(
     path: &std::path::Path,
 ) -> Result<std::sync::Arc<suhina_engine::AudioData>, CommandError> {
     let audio = session.decoded_audio(path)?;
+    check_sample(&audio)?;
+    Ok(audio)
+}
+
+/// At least two frames, 1 to 32 channels and a sample rate from 1000 to 384000 Hz.
+fn check_sample(audio: &suhina_engine::AudioData) -> Result<(), CommandError> {
     if audio.frames() < 2 || !(1..=32).contains(&audio.channels) || !(1000..=384000).contains(&audio.sample_rate) {
         return Err("sample needs at least two frames, 1..32 channels and a sample rate of 1000..384000 Hz".into());
     }
-    Ok(audio)
+    Ok(())
 }
 
 /// Loads `path` into a Sampler as a fresh source: the sample's file and timing parameters,
@@ -128,7 +134,7 @@ pub(crate) fn refuse_mapped_sample_load(
 pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let path = Args::new(params).raw_str("path").ok_or("path must be an audio file")?;
     let path = crate::files::absolute(std::path::Path::new(path));
-    let (target, sdk) = {
+    let (target, sdk, instrument) = {
         let channel = device_channel_read(session, params)?;
         let target = device_path(&channel.devices, params, "device")?;
         let device = device_at(&channel.devices, &target).ok_or("device is missing")?;
@@ -139,16 +145,31 @@ pub(crate) fn load_sample(session: &mut Session, params: &Value) -> Result<Value
         if !sdk {
             refuse_mapped_sample_load(&channel.devices, &target, device)?;
         }
-        (target, sdk)
+        let instrument = matches!(&device.kind, DeviceKind::Builtin(id) if id == "instrument");
+        (target, sdk, instrument)
     };
-    let audio = decoded_sample(session, &path)?;
+    // An Instrument's source is read once, bounded, and named by its bytes.
+    let (audio, source_identity) = if instrument {
+        let (audio, identity) = crate::instrument_presets::chosen_source(session, &path)?;
+        check_sample(&audio)?;
+        (audio, Some(identity))
+    } else {
+        (decoded_sample(session, &path)?, None)
+    };
     {
         let channel = device_channel(session, params)?;
         if let Some(device) = device_at_mut(&mut channel.devices, &target)
             && matches!(&device.kind, DeviceKind::Builtin(id) if id == "instrument")
         {
             device.set_sample_file(&path.display().to_string());
+            if let Some(identity) = source_identity {
+                device.set_instrument_source_identity(identity);
+            }
             device.clear_sample_edits();
+            // The continuation was fitted to the old recording: its join, release, model and
+            // grains are that recording's. The morph target is another Instrument's and stays.
+            device.clear_instrument_continuation();
+            device.clear_instrument_hold_grains();
             if let Some(source) = device.params.iter_mut().find(|param| param.id == "source") {
                 source.value = 1.0;
             } else {
@@ -1197,6 +1218,10 @@ pub(crate) fn add(session: &mut Session, params: &Value) -> Result<Value, Comman
         state: state.as_deref().map(|state| state.as_bytes().into()),
         ..Device::new(&*info.name, DeviceKind::Builtin(info.id.to_string()))
     };
+    if let Some(instrument) = preset.as_ref().and_then(|p| p.instrument.as_ref()) {
+        let path = Args::new(params).raw_str("preset").map(std::path::Path::new);
+        file_missing = crate::instrument_presets::prepare(session, instrument, path, &mut device)?;
+    }
     if let Some(base) = session.library_base().map(Path::to_path_buf) {
         load_parameter_maps_from_disk(&base, &mut device);
     }
@@ -1817,11 +1842,13 @@ pub(crate) fn read_preset(
     path: &std::path::Path,
     voice: usize,
 ) -> Result<suhina_device_registry::Preset, CommandError> {
-    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-    if size > suhina_device_registry::MAX_PRESET_BYTES as u64 {
-        return Err(format!("{}: a preset file is at most 64 KiB", path.display()).into());
-    }
-    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = suhina_fs::read_plain(path, suhina_device_registry::MAX_PRESET_BYTES).map_err(|error| {
+        if matches!(error, suhina_fs::ReadError::TooLarge(_)) {
+            format!("{}: a preset file is at most 64 KiB", path.display())
+        } else {
+            error.message(path, suhina_device_registry::MAX_PRESET_BYTES)
+        }
+    })?;
     suhina_device_registry::preset(&data, voice).map_err(|e| format!("{}: {e}", path.display()).into())
 }
 
@@ -2642,11 +2669,15 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
         device_at(&channel.devices, &path).is_some_and(|device| device.as_group().is_some_and(|group| group.drum_kit))
     };
     if is_kit {
+        if Args::new(params).flag("collect")? {
+            return Err("source collection is available for Instrument presets".into());
+        }
         return crate::group_presets::save(session, params);
     }
     let channel = device_channel(session, params)?;
     let path = device_path(&channel.devices, params, "device")?;
     let device = device_at(&channel.devices, &path).ok_or("the device is missing")?;
+    let snapshot = device.clone();
     let (info, state, values) = match &device.kind {
         DeviceKind::Builtin(id) => {
             let info =
@@ -2673,6 +2704,13 @@ pub(crate) fn save_preset(session: &mut Session, params: &Value) -> Result<Value
         }
         _ => return Err("a preset is saved from a built-in effect, instrument or MIDI effect".into()),
     };
+    let collect = Args::new(params).flag("collect")?;
+    if info.id == "instrument" {
+        return crate::instrument_presets::save(session, &snapshot, name, &values, collect);
+    }
+    if collect {
+        return Err("source collection is available for Instrument presets".into());
+    }
     // The preset's file names the file the device runs by the form a preset carries ([ADR 0014]
     // › Amendment): a state the library's move carried reads its new place, so the save works
     // where the state's own text would be refused.
@@ -3655,6 +3693,24 @@ pub(crate) fn keep_plugin_params_in_step(session: &mut Session) -> bool {
     if !manual.is_empty() {
         session.modulation_sent.retain(|entry| !manual.iter().any(|&(key, id)| entry.key == key && entry.id == id));
     }
+    // A manual move in the editor may be a preset whose values the last listing predates;
+    // modulation echoes and ordinary automation-lane echoes stay ignored and do not invalidate
+    // the cached listing.
+    let refresh_keys: Vec<u64> = edits
+        .iter()
+        .filter_map(|&(key, id, value)| {
+            let device = plugin_device(&session.project, &devices, key)?;
+            if au3_editor_reports_by_hand(device) && stored_param_value(device, id) == Some(value) {
+                return None;
+            }
+            let echo = !au3_editor_reports_by_hand(device)
+                && playing_lane(device, id).is_some_and(|lane| lane_sent(lane, value, at, echo_of(&stepped, key, id)));
+            (!echo).then_some(key)
+        })
+        .collect();
+    for key in refresh_keys {
+        session.plugins.listing_stale(key);
+    }
     session.deferred_plugin_edits = deferred;
     if edits.is_empty() {
         return false;
@@ -3912,8 +3968,8 @@ pub(crate) fn remember_modulation_sent(
     let Session { project, sync, modulation_sent, .. } = session;
     let monitor = sync.player.as_ref().map(|p| p.meter_monitor());
     for entry in modulation_sent.iter_mut() {
-        let active = mapping_targets(project, entry.device, entry.id);
         let mut published = false;
+        let mut busy = false;
         if let Some(monitor) = monitor
             && let Ok(param) = usize::try_from(entry.id)
         {
@@ -3922,13 +3978,16 @@ pub(crate) fn remember_modulation_sent(
                     merge_sent_values(entry, values[..count].iter().copied());
                     published = true;
                 }
-                suhina_engine::ModulationRecent::Busy => {}
+                suhina_engine::ModulationRecent::Busy => busy = true,
                 suhina_engine::ModulationRecent::Absent => {}
             }
         }
-        if published || active {
+        if published {
             entry.idle = 0;
-        } else {
+        } else if !busy {
+            // Publication stopped (for example the LFO source was disabled while the mapping
+            // remains): expire the fallback like any inactive history instead of keeping it alive
+            // by the mapping's presence alone.
             entry.idle = entry.idle.saturating_add(1);
         }
     }
@@ -3966,8 +4025,7 @@ pub(crate) fn remember_modulation_sent(
             }
         }
     }
-    modulation_sent
-        .retain(|entry| mapping_targets(project, entry.device, entry.id) || entry.idle <= SENT_MODULATION_IDLE);
+    modulation_sent.retain(|entry| entry.idle <= SENT_MODULATION_IDLE);
 }
 
 fn snapshot_mapping_echo(

@@ -2188,18 +2188,6 @@
         "sends": [],
         "solo": false,
         "volume": 0.5
-      },
-      {
-        "devices": [],
-        "id": 6,
-        "mute": false,
-        "name": "Bus",
-        "output": null,
-        "pan": 0.0,
-        "role": "submix",
-        "sends": [],
-        "solo": false,
-        "volume": 1.0
       }
     ],
     "collapsed_devices": [
@@ -2428,6 +2416,12 @@
       }
     ],
     "next_id": 30,
+    "panel_pages": [
+      {
+        "device": 5,
+        "page": 3
+      }
+    ],
     "tracks": [
       {
         "audio": true,
@@ -2496,26 +2490,6 @@
         "parent": 1
       },
       {
-        "audio": false,
-        "channel": null,
-        "color": null,
-        "folder": true,
-        "id": 5,
-        "name": "Folder",
-        "notes": false,
-        "parent": null
-      },
-      {
-        "audio": false,
-        "bus": true,
-        "channel": 6,
-        "color": null,
-        "id": 6,
-        "name": "Bus",
-        "notes": false,
-        "parent": null
-      },
-      {
         "audio": true,
         "channel": 3,
         "color": "#D08F6E",
@@ -2528,6 +2502,16 @@
         ],
         "id": 4,
         "name": "Track 4",
+        "notes": false,
+        "parent": null
+      },
+      {
+        "audio": false,
+        "channel": null,
+        "color": null,
+        "folder": true,
+        "id": 5,
+        "name": "Folder",
         "notes": false,
         "parent": null
       }
