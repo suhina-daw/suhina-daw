@@ -419,3 +419,47 @@ fn a_menu_taller_than_the_window_scrolls() {
     harness.run();
     assert_eq!(harness.state().0, vec![39]);
 }
+
+/// A menu's field shows what is typed while the menu is open, and starts from its value when it is
+/// opened again: not from what was typed before, and not from a value an undo has taken back.
+#[test]
+fn a_menus_field_starts_from_its_value_each_time_it_opens() {
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(400.0, 300.0)).build_ui_state(
+        |ui, value: &mut String| {
+            crate::kit::theme::install(ui.ctx());
+            let popup = egui::Popup::context_menu(&ui.button("Open"))
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            super::show(popup, |ui| {
+                let id = egui::Id::unique("tempo");
+                let mut text = super::draft(ui, id, value);
+                let field = super::field(ui, Some("Tempo"), 60.0, egui::TextEdit::singleline(&mut text));
+                field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Tempo field"));
+                super::keep_draft(ui, id, value, text.clone());
+                super::hint(ui, &format!("Shown: {text}"));
+            });
+        },
+        "120".to_owned(),
+    );
+    let open = |h: &mut Harness<'_, String>| {
+        h.get_by_label("Open").click_secondary();
+        h.run();
+    };
+    harness.run();
+    open(&mut harness);
+    harness.get_by_label("Tempo field").click();
+    harness.run();
+    harness.get_by_label("Tempo field").type_text("8");
+    harness.run();
+    assert!(harness.query_by_label("Shown: 1208").is_some(), "typed while it is open");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Tempo field").is_none());
+    open(&mut harness);
+    assert!(harness.query_by_label("Shown: 120").is_some(), "opened again");
+    // The value changes while it is open.
+    *harness.state_mut() = "90".to_owned();
+    harness.run();
+    assert!(harness.query_by_label("Shown: 90").is_some());
+}

@@ -494,7 +494,7 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
 
     // Name: edited in place, applied with Enter.
     let id = Id::unique(("rename", track));
-    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| menu.name.to_string());
+    let mut text = menu::draft(ui, id, menu.name);
     let response = crate::kit::widgets::text_input(
         ui,
         egui::TextEdit::singleline(&mut text).hint_text("Name").desired_width(200.0),
@@ -504,11 +504,10 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
         if !name.is_empty() && name != menu.name {
             actions.push(Action::new("track.rename", json!({ "track": track, "name": name })));
         }
-        ui.data_mut(|d| d.remove::<String>(id));
         ui.close();
         return;
     }
-    ui.data_mut(|d| d.insert_temp(id, text));
+    menu::keep_draft(ui, id, menu.name, text);
 
     // Color: the palette every color choice offers.
     // A color picked with several tracks selected colors them all.
@@ -1007,7 +1006,7 @@ pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) 
     ];
     for (key, current, label, name, hint) in fields {
         let id = Id::unique(("scene-field", key, scene));
-        let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
+        let mut text = menu::draft(ui, id, &current);
         let edit = egui::TextEdit::singleline(&mut text).id(id).hint_text(hint);
         let response = menu::field(ui, Some(label), 90.0, edit);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
@@ -1020,11 +1019,10 @@ pub fn scene_menu(ui: &mut Ui, menu: &SceneMenu<'_>, actions: &mut Vec<Action>) 
             if text.trim() != current {
                 actions.extend(scene_field_action(key, scene - 1, &text));
             }
-            ui.data_mut(|d| d.remove::<String>(id));
             ui.close();
             return;
         }
-        ui.data_mut(|d| d.insert_temp(id, text));
+        menu::keep_draft(ui, id, &current, text);
     }
     menu::gap(ui);
     if menu::Entry::new("Insert scene below").icon(menu::icons::ADD).show(ui).clicked() {
@@ -1158,24 +1156,19 @@ pub fn time_signature_menu(
     actions: &mut Vec<Action>,
 ) {
     ui.set_min_width(160.0);
-    // Keyed by the signature too, so text left in a menu closed without Enter is not shown
-    // once the signature has changed.
-    let id = Id::unique(("time-signature-field", bar, current.numerator, current.denominator));
+    let id = Id::unique(("time-signature-field", bar));
     let shown = format!("{}/{}", current.numerator, current.denominator);
-    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.clone());
+    let mut text = menu::draft(ui, id, &shown);
     let response = menu::field(ui, None, 0.0, egui::TextEdit::singleline(&mut text).hint_text("Such as 6/8"));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Type a time signature"));
     if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         actions.extend(typed_time_signature_action(bar, current, same, &text));
-        ui.data_mut(|d| d.remove::<String>(id));
         ui.close();
         return;
     }
-    ui.data_mut(|d| d.insert_temp(id, text));
+    menu::keep_draft(ui, id, &shown, text);
     menu::gap(ui);
-    if time_signature_list(ui, bar, current, same, actions) {
-        ui.data_mut(|d| d.remove::<String>(id));
-    }
+    time_signature_list(ui, bar, current, same, actions);
 }
 
 /// The common time signatures for the signature from `bar` (counted from 1), `current` ticked:
@@ -1226,7 +1219,7 @@ pub fn device_menu(
     let device = at.value();
     // Its name: edited in place, applied with Enter (`device.rename`), as a track's is.
     let id = Id::unique(("device-rename", track, device.to_string()));
-    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| name.to_string());
+    let mut text = menu::draft(ui, id, name);
     let edit = egui::TextEdit::singleline(&mut text).id(id).hint_text("Name");
     let response = menu::field(ui, Some("Device name"), DEVICE_FIELDS, edit);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Rename {name}")));
@@ -1235,19 +1228,18 @@ pub fn device_menu(
         if !renamed.is_empty() && renamed != name {
             actions.push(Action::new("device.rename", json!({ "track": track.0, "device": device, "name": renamed })));
         }
-        ui.data_mut(|d| d.remove::<String>(id));
         ui.close();
         return;
     }
-    ui.data_mut(|d| d.insert_temp(id, text));
+    menu::keep_draft(ui, id, name, text);
     // Save as preset (`device.savePreset`, docs/decisions/0036-library-and-shipped-content.md ›
     // 5): the menu stays open while the name is typed, as a rename's field does.
     if is_builtin {
         let id = Id::unique(("save-preset", track, device.clone()));
-        let mut draft: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+        let mut draft: String = menu::draft(ui, id, "");
         let edit = egui::TextEdit::singleline(&mut draft).id(id).hint_text("New preset");
         let field = menu::field(ui, Some("Preset name"), DEVICE_FIELDS, edit);
-        ui.ctx().data_mut(|d| d.insert_temp(id, draft.clone()));
+        menu::keep_draft(ui, id, "", draft.clone());
         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("Preset name for {name}")));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         // Drawn every frame, Enter or not, so the rows under it keep their place.
@@ -1257,7 +1249,6 @@ pub fn device_menu(
                 "device.savePreset",
                 json!({ "track": track.0, "device": device, "name": draft.trim() }),
             ));
-            ui.ctx().data_mut(|d| d.remove::<String>(id));
             ui.close();
         }
         menu::separator(ui);

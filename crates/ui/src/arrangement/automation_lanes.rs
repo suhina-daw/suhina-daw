@@ -1229,10 +1229,7 @@ fn stretch_slider(
     );
     // Around: the points' middle, or the bottom of the lane (a share of each value).
     let mut bottom = state.scale_bottom;
-    let around = ui.horizontal(|ui| {
-        crate::kit::controls::text(ui, "Around");
-        crate::kit::controls::options(ui, "Around", &[("Middle", false), ("Bottom", true)], bottom)
-    });
+    let around = menu::options(ui, "Around", &[("Middle", false), ("Bottom", true)], bottom);
     around.response.on_hover_text(
         "Middle: around half-way between the lowest and highest point, so the shape swings more or less. \
          Bottom: around the bottom of the lane, so 50 % halves every value.",

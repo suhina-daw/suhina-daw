@@ -77,7 +77,8 @@ mixer button {
 mixer button:not([checked]) { background-color: color-mix(in oklab, var(--ground), var(--ink) 9%); }
 arrangement send { border-radius: 8px; }
 arrangement track-header button { border-radius: 5px; }
-arrangement track-header button:not([checked]) { background-color: color-mix(in oklab, var(--ground), transparent 20%); }
+/* The header's own buttons, not the entries of the menu it opens. */
+arrangement track-header button:not([checked]):not([kind="entry"]) { background-color: color-mix(in oklab, var(--ground), transparent 20%); }
 arrangement track-header #control-automation:not([checked]) { background-color: transparent; }
 value[kind="bar"] { border-radius: 8px; background-color: color-mix(in oklab, var(--ground), transparent 15%); }
 /* A track that is on shows its number in its own color, on a dark key like its neighbours'. */

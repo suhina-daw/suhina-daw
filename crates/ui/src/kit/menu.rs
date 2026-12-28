@@ -344,11 +344,45 @@ pub(crate) fn slider_with_parser(
     shown: impl Fn(f32) -> String,
     parse: fn(&str) -> Option<f32>,
 ) -> Response {
-    let width = across(ui, SLIDER);
-    ui.allocate_ui(Vec2::new(width, theme::ROW), |ui| {
-        controls::stepped_slider(ui, name, value, range, step, shown, parse)
+    // Its name and its value as far from the menu's edges as the entries' words are.
+    let width = across(ui, SLIDER) - 2.0 * INSET;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(INSET);
+        let slider = ui.allocate_ui(Vec2::new(width, theme::ROW), |ui| {
+            controls::stepped_slider(ui, name, value, range, step, shown, parse)
+        });
+        ui.add_space(INSET);
+        slider.inner
     })
     .inner
+}
+
+/// A row of `options` (their words and values) after its `label`, drawn as the menu's other choices are
+/// ([`choice`]), each named "`label`: words". The value clicked, if it is not `current`.
+pub fn options<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    options: &[(&str, T)],
+    current: T,
+) -> egui::InnerResponse<Option<T>> {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.add_space(INSET - 2.0);
+        controls::text(ui, label);
+        ui.add_space(INSET);
+        let mut picked = None;
+        for (text, value) in options {
+            let width = widgets::text_width(ui, text, theme::ui_font(theme::TEXT_SMALL)) + 2.0 * INSET;
+            let size = Vec2::new(width, ui.spacing().interact_size.y);
+            let name = format!("{label}: {text}");
+            let option = ui.allocate_ui(size, |ui| choice(ui, text, &name, *value == current, true));
+            if option.inner.clicked() && *value != current {
+                picked = Some(*value);
+            }
+        }
+        picked
+    })
 }
 
 /// The ink of the chosen entry's words, on its chosen fill: for what a caller draws on a chosen
@@ -386,6 +420,29 @@ pub fn field(ui: &mut Ui, label: Option<&str>, column: f32, edit: egui::TextEdit
         }
     })
     .inner
+}
+
+/// What was typed into a menu's field while the menu has been open, and the value it started from.
+#[derive(Clone)]
+struct Draft {
+    pass: u64,
+    value: String,
+    text: String,
+}
+
+/// The text a menu's field `id` shows: what [`keep_draft`] kept in the last pass, while the menu
+/// is open and the field's own `value` stays as it was; else `value`. A menu opened again so
+/// starts from what is there now, after an undo too, not from what was typed the last time.
+pub fn draft(ui: &Ui, id: egui::Id, value: &str) -> String {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let kept = ui.data(|d| d.get_temp::<Draft>(id)).filter(|kept| kept.pass + 1 >= pass && kept.value == value);
+    kept.map_or_else(|| value.to_owned(), |kept| kept.text)
+}
+
+/// Keeps `text`, typed into the menu's field `id` whose value is `value`, for the next pass.
+pub fn keep_draft(ui: &Ui, id: egui::Id, value: &str, text: String) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(id, Draft { pass, value: value.to_owned(), text }));
 }
 
 /// Room between groups of a menu without a line, as tall as a [`separator`]: under a [`field`].
