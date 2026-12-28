@@ -245,7 +245,7 @@ impl App {
         let notes = self.piano_roll.focused || self.audio_editor_has_keyboard();
         let pressed = ui.input_mut(|i| {
             self.keymap.pressed(i, |id| {
-                if menu && menu_key(self.keymap.keys(id)) {
+                if menu && self.keymap.moves_in_menus(id) {
                     return false;
                 }
                 if notes {
@@ -298,13 +298,6 @@ pub(super) fn editor_shortcuts(ctx: &egui::Context, presses: Vec<suhina_plugins:
     if !events.is_empty() {
         ctx.input_mut(|i| i.events.extend(events));
     }
-}
-
-/// Whether one of an action's `keys` is one an open menu takes: the arrows, Enter, Home, End or a page.
-fn menu_key(keys: &[crate::settings::keymap::Shortcut]) -> bool {
-    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Enter, Home, PageDown, PageUp};
-    let taken = [ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Enter, Home, PageDown, PageUp];
-    keys.iter().any(|shortcut| taken.contains(&shortcut.key))
 }
 
 /// Keys are the shortcuts' (Tab switches the view, the arrows move the selection): egui's own

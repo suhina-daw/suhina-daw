@@ -1246,9 +1246,6 @@ Several selected tracks move by as much each, as a drag of one of their faders m
 #1131). Presses within a second of each other, a held key's repeats among them, are one undo step.
 Stepping leaves out the tracks in a folded group and hidden rows, and stays at the ends of the list.
 
-While a menu or a list is open the arrows move through its entries and Enter runs the one they are on;
-the track behind it stays as it is.
-
 What was picked last has the arrows: selected automation points move, a clip slot's selection moves
 in the Launcher, notes move while the piano roll has the keyboard, and a device's control that was
 clicked is stepped (#1153). With an arrangement clip or a time selection picked they do nothing.
