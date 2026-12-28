@@ -87,12 +87,18 @@ linearly, the stereo phasors mix and are normalized, and the residual mixes at `
 `sqrt(w)` (equal power).
 
 **Choosing the next grain.** Candidates are the eligible frames from which a whole grain fits in
-the material (all frames, when none is eligible). The outgoing grain's own continuation over the
-crossfade (its feature at the 24 or so frames it would have read next) is compared with each
-candidate's first 80 ms by mean squared distance. Of the eight best candidates at least 50 ms
-apart, one is drawn with the note's seeded random generator. The natural continuation is among
-them, so the material runs on where it can and moves where it must; random grains without the
-match jumped like an LFO in the prototype.
+the material (all frames, when none is eligible), and of those the ones whose mean total level
+over a grain is within 2 dB of the median grain's (all of them, when that leaves fewer than
+eight): the held part's first moments after the attack are louder or still rising, and a grain
+from there is heard as the note starting again. The outgoing grain's own continuation over the
+crossfade (its feature and its total level at the 24 or so frames it would have read next) is
+compared with each candidate's first 80 ms by mean squared distance, a dB of level weighing as
+much as two cents of pitch (`cents^2 + 4 dB^2`). A candidate within a hop of the start of one of
+the last three grains is left out unless it is the natural continuation or nothing else is left:
+matching the pitch alone kept choosing the same vibrato cycle again, heard as a loop. Of the eight
+best candidates at least 50 ms apart, one is drawn with the note's seeded random generator. The
+natural continuation is among them, so the material runs on where it can and moves where it
+must; random grains without the match jumped like an LFO in the prototype.
 
 **Synthesis.** The pitch is `f = f0m r b 2^(d c / 1200)`, `c` the assembled cents, `d` Vibrato
 depth, `r` the key ratio and `b` what the pitch wheel, the LFO and the glide move the note by; the
@@ -166,7 +172,9 @@ without grains.
 
 ## Not yet
 
-Not yet listened to in the instrument. Two controls heard of but not tried: a noise amount (the
+The level match and the left-out recent grains (heard as restarts and loops in the first Rust
+renders) await listening; a handover at the held part's start, as the prototype's, is being
+compared with the handover at the continuation's join. Two controls heard of but not tried: a noise amount (the
 residual's gain) and level motion (0 freezing every partial's level at its mean, 1 as recorded:
 a synth-like hold). Short held parts under 0.5 s give few candidates and are open, as for the
 continuation.
