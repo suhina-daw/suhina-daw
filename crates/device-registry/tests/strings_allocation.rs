@@ -53,14 +53,19 @@ fn bowed_string_render_events_and_reset_allocate_and_free_nothing() {
                 device.process(&context, &mut buffer);
                 let pizzicato = params.iter().position(|p| p.id == "pizzicato").expect("pizzicato parameter");
                 let articulation = params.iter().position(|p| p.id == "articulation").expect("articulation parameter");
+                let harmonic = params.iter().position(|p| p.id == "harmonic").expect("harmonic parameter");
                 device.set_param(pizzicato, 0.0);
-                for choice in 0..=5 {
+                device.set_param(harmonic, 0.0);
+                for choice in 0..=7 {
                     device.set_param(articulation, f64::from(choice));
                     for &key in &keys {
                         device.event(NoteEvent::On { key, velocity: 0.8 });
                     }
-                    device.process(&context, &mut buffer);
-                    device.process(&context, &mut buffer);
+                    // Cross the baked loop boundary on a held recorded note.
+                    let blocks = if choice == 6 { 1_100 } else { 2 };
+                    for _ in 0..blocks {
+                        device.process(&context, &mut buffer);
+                    }
                     for &key in &keys {
                         device.event(NoteEvent::Off { key, velocity: 0.0 });
                     }

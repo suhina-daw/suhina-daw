@@ -246,7 +246,7 @@ fn compact() -> DeviceUi {
         "articulation",
         "Articulation",
         [176.0, row, 104.0, 20.0],
-        "Detache, Martele, Spiccato, Tremolo or Retake stroke style",
+        "Recorded sustains a bow. Short Bow alternates two recorded strokes. Other choices use synthesis.",
     );
     menu(
         &mut ui,
@@ -343,7 +343,7 @@ fn expanded() -> DeviceUi {
         "articulation",
         "Articulation",
         [180.0, row, 110.0, 24.0],
-        "Detache, Martele, Spiccato, Tremolo or Retake stroke style",
+        "Recorded sustains a bow. Short Bow alternates two recorded strokes. Other choices use synthesis.",
     );
     graphic(&mut ui, "Expression value", [298.0, row, 122.0, 24.0], expression_display(122.0, 24.0));
     let row = 172.0;

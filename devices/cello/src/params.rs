@@ -14,6 +14,9 @@ pub mod p {
     pub const MUTE: usize = 4;
     pub const PIZZICATO: usize = 5;
     pub const ARTICULATION: usize = 6;
+    /// Appended after Retake so existing projects retain their choice indices.
+    pub const RECORDED: f64 = 6.0;
+    pub const SHORT_BOW: f64 = 7.0;
     pub const HARMONIC: usize = 7;
     pub const EXPRESSION_CC: usize = 8;
     pub const PAN: usize = 9;
@@ -40,7 +43,7 @@ const SPECS: [ParamSpec; COUNT] = [
     ParamSpec::choice(
         "articulation",
         "Articulation",
-        &["Auto", "Detache", "Martele", "Spiccato", "Tremolo", "Retake"],
+        &["Auto", "Detache", "Martele", "Spiccato", "Tremolo", "Retake", "Recorded", "Short Bow"],
         0,
     )
     .in_group("Performance"),

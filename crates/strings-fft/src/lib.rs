@@ -5,11 +5,13 @@
 //!
 //! It wraps the `synth` library in `third_party/viola-ex-machina-synth` (Viola Ex Machina by
 //! Peter Eastman, LGPL-2.1-or-later) for the Violin, Viola, Cello and Double Bass devices,
-//! which currently use this engine directly.
+//! plus optional captured bow strokes selected at note-on.
 //!
 //! All buffers and FFT plans are allocated or prepared in [`FftStringsEngine::new`]. Runtime
 //! calls and [`FftStringsEngine::next_host_sample`] are bounded, allocation-free, deterministic
 //! and always allow simple four-voice polyphony.
+
+mod recorded;
 
 use std::fmt;
 
@@ -48,12 +50,20 @@ pub enum FftArticulation {
     Pizzicato,
     ColLegno,
     Tremolo,
+    /// A captured bow stroke with its original vibrato.
+    Recorded,
+    /// A captured short stroke that rings out once.
+    ShortBow,
 }
 
 impl FftArticulation {
+    fn recorded(self) -> bool {
+        matches!(self, Self::Recorded | Self::ShortBow)
+    }
+
     fn upstream(self) -> synth::Articulation {
         match self {
-            Self::Arco => synth::Articulation::Arco,
+            Self::Arco | Self::Recorded | Self::ShortBow => synth::Articulation::Arco,
             Self::Marcato => synth::Articulation::Marcato,
             Self::Glissando => synth::Articulation::Glissando,
             Self::Spiccato => synth::Articulation::Spiccato,
@@ -88,6 +98,11 @@ impl std::error::Error for FftEngineError {}
 /// its processing deterministic and free of allocation, locks and logging on the audio path.
 pub struct FftStringsEngine {
     director: synth::director::Director,
+    recordings: recorded::Recordings,
+    articulation: FftArticulation,
+    polyphonic: bool,
+    // Both sources share the same four held keys when switching articulations.
+    held: [Option<u8>; 4],
     sample_rate: f64,
     needs_resample: bool,
     resample_left: synth::resampler::Resampler,
@@ -124,6 +139,10 @@ impl FftStringsEngine {
         let director = synth::director::Director::new(instrument.upstream(), instrument_count);
         let mut engine = Self {
             director,
+            recordings: recorded::Recordings::new(instrument),
+            articulation: FftArticulation::Arco,
+            polyphonic: true,
+            held: [None; 4],
             sample_rate,
             needs_resample: (sample_rate - SYNTH_SAMPLE_RATE_HZ).abs() > 1e-6,
             resample_left: synth::resampler::Resampler::new(sample_rate as f32),
@@ -152,16 +171,47 @@ impl FftStringsEngine {
     /// Starts a note with a MIDI key and 0..1 velocity.
     pub fn note_on(&mut self, key: u8, velocity: f32) {
         let velocity = unit(velocity, 0.0);
-        self.director.note_on(i32::from(key), velocity);
+        let instrument = self.director.instrument_type;
+        if !(instrument.lowest_note()..=instrument.highest_note()).contains(&i32::from(key)) {
+            return;
+        }
+        if self.polyphonic {
+            let Some(slot) = self.held.iter_mut().find(|k| k.is_none()) else { return };
+            *slot = Some(key);
+        } else {
+            self.held = [Some(key), None, None, None];
+            self.recordings.release(None, 1.0);
+        }
+        if self.articulation.recorded() && !self.director.harmonics {
+            if !self.polyphonic {
+                self.director.all_notes_off();
+            }
+            self.recordings.note_on(
+                key,
+                velocity,
+                self.director.volume,
+                self.articulation == FftArticulation::ShortBow,
+            );
+        } else {
+            self.director.note_on(i32::from(key), velocity);
+        }
     }
 
     /// Releases a note by MIDI key.
     pub fn note_off(&mut self, key: u8) {
+        for slot in &mut self.held {
+            if *slot == Some(key) {
+                *slot = None;
+            }
+        }
+        self.recordings.release(Some(key), self.director.release_rate);
         self.director.note_off(i32::from(key));
     }
 
     /// Releases every sounding note.
     pub fn all_notes_off(&mut self) {
+        self.held.fill(None);
+        self.recordings.release(None, self.director.release_rate);
         self.director.all_notes_off();
     }
 
@@ -172,7 +222,10 @@ impl FftStringsEngine {
 
     /// Selects the articulation for following notes and transitions.
     pub fn set_articulation(&mut self, articulation: FftArticulation) {
-        self.director.set_articulation(articulation.upstream());
+        self.articulation = articulation;
+        if !self.articulation.recorded() || self.director.harmonics {
+            self.director.set_articulation(articulation.upstream());
+        }
     }
 
     /// Sets the bow-energy dynamics, 0..1.
@@ -218,6 +271,9 @@ impl FftStringsEngine {
 
     /// Enables or disables harmonic timbre.
     pub fn set_harmonics(&mut self, harmonics: bool) {
+        if harmonics && self.articulation.recorded() {
+            self.director.set_articulation(synth::Articulation::Arco);
+        }
         self.director.set_harmonics(harmonics);
     }
 
@@ -228,6 +284,7 @@ impl FftStringsEngine {
 
     /// Enables or disables polyphonic divisions. The bowed-string devices keep this on.
     pub fn set_polyphonic(&mut self, polyphonic: bool) {
+        self.polyphonic = polyphonic;
         self.director.set_polyphonic(polyphonic);
     }
 
@@ -242,20 +299,28 @@ impl FftStringsEngine {
     pub fn reset(&mut self) {
         self.resample_left = synth::resampler::Resampler::new(self.sample_rate as f32);
         self.resample_right = synth::resampler::Resampler::new(self.sample_rate as f32);
+        self.held.fill(None);
+        self.recordings.reset();
         self.director.reset();
+    }
+
+    fn native_frame(&mut self) -> (f32, f32) {
+        let (left, right) = self.director.generate();
+        let bowed = self.recordings.next(self.director.bend, self.director.volume, self.director.mute);
+        (left + bowed, right + bowed)
     }
 
     /// Produces the next host-rate stereo frame.
     pub fn next_host_sample(&mut self) -> (f32, f32) {
         let (left, right) = if self.needs_resample {
             while !self.resample_left.has_output() {
-                let (left, right) = self.director.generate();
+                let (left, right) = self.native_frame();
                 self.resample_left.add_input(left);
                 self.resample_right.add_input(right);
             }
             (self.resample_left.get_output(), self.resample_right.get_output())
         } else {
-            self.director.generate()
+            self.native_frame()
         };
         (finite(left), finite(right))
     }

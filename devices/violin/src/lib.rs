@@ -104,6 +104,10 @@ impl Violin {
     fn spectral_controls_now(&self) -> SpectralControls {
         let articulation = if self.params.on(p::PIZZICATO) {
             FftArticulation::Pizzicato
+        } else if self.param(p::ARTICULATION).round() == p::RECORDED {
+            FftArticulation::Recorded
+        } else if self.param(p::ARTICULATION).round() == p::SHORT_BOW {
+            FftArticulation::ShortBow
         } else {
             match Articulation::from_param(self.param(p::ARTICULATION)) {
                 Articulation::Auto | Articulation::Detache | Articulation::Retake => FftArticulation::Arco,
