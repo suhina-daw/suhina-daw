@@ -1622,3 +1622,173 @@ fn a_carried_clip_is_drawn_as_a_shadow_where_it_would_land() {
     );
     assert_eq!(shadows(&harness), 1, "the carried clip's shadow in it");
 }
+
+/// The demo in the window with twenty more tracks, so the columns run past its right edge.
+///
+/// Its frames are short: a finger held still for 0.8 seconds opens a menu instead of dragging.
+fn many_tracks() -> Harness<'static, App> {
+    let mut session = Session::new(demo_project());
+    for _ in 0..20 {
+        assert!(session.execute("track.add", &json!({ "kind": "midi" })).is_ok());
+    }
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    window_with_step(app, 1.0 / 60.0)
+}
+
+/// #1997: a touch screen has no wheel, so a finger's drag from an empty slot moves the view, where
+/// the mouse's draws a rectangle over the slots.
+#[test]
+fn a_finger_dragged_from_an_empty_slot_moves_the_session_view() {
+    let mut harness = many_tracks();
+    let bass = |h: &Harness<'static, App>| h.get_by_label("Track Bass").rect().center();
+    let before = bass(&harness);
+    let from = empty_slot(&harness);
+    let drag = |harness: &mut Harness<'static, App>, finger: bool| {
+        if finger {
+            touch(harness, egui::TouchPhase::Start, from);
+        }
+        harness.drag_at(from);
+        harness.step();
+        for step in 1..=4 {
+            let at = from + egui::vec2(-50.0 * step as f32, 0.0);
+            if finger {
+                touch(harness, egui::TouchPhase::Move, at);
+            }
+            harness.hover_at(at);
+            harness.step();
+        }
+        if finger {
+            touch(harness, egui::TouchPhase::End, from + egui::vec2(-200.0, 0.0));
+        }
+        harness.drop_at(from + egui::vec2(-200.0, 0.0));
+        harness.run();
+    };
+    drag(&mut harness, false);
+    assert_eq!(bass(&harness), before, "the mouse's drag leaves the view");
+    drag(&mut harness, true);
+    let after = bass(&harness);
+    assert!(after.x < before.x - 100.0, "the view follows the finger: {before:?} -> {after:?}");
+    harness.hover_at(from);
+    harness.run();
+    assert_eq!(bass(&harness), after, "and stays once the finger is lifted");
+}
+
+/// #1317: the mouse's drag from an empty slot selects the rectangle of slots it crosses.
+#[test]
+fn a_mouse_dragged_from_an_empty_slot_selects_a_rectangle_of_slots() {
+    let mut harness = view();
+    let from = harness.get_by_label("Stop Keys (scene 1)").rect().center();
+    let to = harness.get_by_label("Launch Walk on Bass (scene 2)").rect().center();
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from.lerp(to, 0.5));
+    harness.step();
+    harness.hover_at(to);
+    harness.step();
+    harness.step();
+    harness.drop_at(to);
+    harness.run();
+    let mut picked = harness.state().state.selected_slots.clone();
+    picked.sort_unstable();
+    let (bass, keys) = (TrackId(2), TrackId(3));
+    assert_eq!(picked, [(bass, 0), (bass, 1), (keys, 0), (keys, 1)]);
+}
+
+/// An empty slot's stop button stops the track as the mouse presses it, but a finger may be there
+/// to move the view: it stops the track with a tap and not with a drag (#1997).
+#[test]
+fn a_finger_stops_a_track_with_a_tap_and_not_with_a_drag() {
+    let mut harness = view();
+    let at = harness.get_by_label("Stop Keys (scene 1)").rect().center();
+    let event = |phase, pos| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(1),
+        phase,
+        pos,
+        force: None,
+    };
+    let mut stroke = |by: egui::Vec2| {
+        harness.state_mut().actions.clear();
+        harness.event(event(egui::TouchPhase::Start, at));
+        harness.drag_at(at);
+        if by != egui::Vec2::ZERO {
+            harness.event(event(egui::TouchPhase::Move, at + by));
+            harness.hover_at(at + by);
+        }
+        harness.event(event(egui::TouchPhase::End, at + by));
+        harness.drop_at(at + by);
+        harness.run();
+        harness.state().actions.clone()
+    };
+    assert_eq!(stroke(egui::vec2(0.0, 60.0)), []);
+    assert_eq!(stroke(egui::Vec2::ZERO), [Action::new("clip.launch", json!({ "track": 3, "scene": 0 }))]);
+}
+
+/// The middle of an empty slot right of the clips of the demo.
+fn empty_slot(harness: &Harness<'static, App>) -> egui::Pos2 {
+    let scene = harness.get_by_label("Launch Walk on Bass (scene 2)").rect().center();
+    egui::pos2(900.0, scene.y)
+}
+
+fn touch(harness: &mut Harness<'static, App>, phase: egui::TouchPhase, pos: egui::Pos2) {
+    harness.event(egui::Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(1),
+        phase,
+        pos,
+        force: None,
+    });
+}
+
+/// #1997: the tracks out of view are reached with the scroll bar along the slots' bottom.
+#[test]
+fn the_session_view_has_a_scroll_bar_along_its_tracks() {
+    let mut harness = many_tracks();
+    let before = harness.get_by_label("Track Bass").rect().center();
+    let bar = harness
+        .query_all_by_role(egui::accesskit::Role::ScrollBar)
+        .map(|bar| bar.rect())
+        .find(|bar| bar.width() > bar.height())
+        .unwrap();
+    let from = egui::pos2(bar.left() + 10.0, bar.center().y);
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(from + egui::vec2(100.0, 0.0));
+    harness.run();
+    harness.drop_at(from + egui::vec2(100.0, 0.0));
+    harness.run();
+    let after = harness.query_by_label("Track Bass").map(|header| header.rect().center());
+    assert!(after.is_none_or(|after| after.x < before.x - 100.0), "{before:?} -> {after:?}");
+}
+
+/// #1998: with a menu open the arrow keys are the menu's; the slot selected behind it stays.
+#[test]
+fn the_arrow_keys_leave_the_selection_alone_while_a_menu_is_open() {
+    let mut app = demo_app();
+    // A mixer tall enough for the strips' outputs.
+    let mut settings = app.settings().clone();
+    settings.view.mixer_height = 430;
+    app.set_settings(&egui::Context::default(), settings);
+    let mut harness = window(app);
+    harness.get_by_label("Select Walk on Bass (scene 2)").click();
+    harness.run();
+    let selected = |h: &Harness<'static, App>| h.state().selected_slot();
+    let slot = selected(&harness);
+    assert!(slot.is_some());
+    harness.get_by_label_contains("Bass strip output:").click();
+    harness.run();
+    harness.key_press(Key::ArrowDown);
+    harness.run();
+    assert_eq!(selected(&harness), slot, "the menu is open");
+    harness.key_press(Key::Escape);
+    harness.run();
+    harness.key_press(Key::ArrowDown);
+    harness.run();
+    assert_ne!(selected(&harness), slot, "the menu is closed");
+}

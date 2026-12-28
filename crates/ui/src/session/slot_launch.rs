@@ -61,6 +61,23 @@ pub fn press_and_release(
     acted
 }
 
+/// An empty slot's stop button under a finger: it stops the track when the finger is lifted from a
+/// tap, not as it goes down, so a finger that drags the view along stops nothing. Returns whether a
+/// finger has the button, and [`press_and_release`] is to leave it alone.
+pub fn finger_tap(ui: &Ui, response: &Response, track: TrackId, scene: usize, actions: &mut Vec<Action>) -> bool {
+    let key = response.id.with("finger");
+    let was_held = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let (down, touched) = ui.input(|i| (i.pointer.primary_down(), i.any_touches()));
+    let held = response.is_pointer_button_down_on() && down && (was_held || touched);
+    if was_held && !held && response.clicked() {
+        actions.push(Action::new("clip.launch", json!({ "track": track.0, "scene": scene })));
+    }
+    if held != was_held {
+        ui.ctx().data_mut(|d| d.insert_temp(key, held));
+    }
+    held || was_held
+}
+
 /// What a menu calls a launch mode.
 fn mode_label(mode: LaunchMode) -> &'static str {
     match mode {

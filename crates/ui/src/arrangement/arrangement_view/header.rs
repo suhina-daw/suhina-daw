@@ -35,14 +35,18 @@ pub(super) fn routing(
     );
     widgets::subtle_dropdown(ui, painter, field, &response, current, background);
     egui::Popup::menu(&response).show(|ui| {
-        if crate::kit::menu::item(ui, "Main", lane.output_name.is_none()).clicked() && lane.output_name.is_some() {
-            picked = Some(serde_json::Value::from("main"));
-        }
-        for (group, name) in groups.iter().filter(|(g, _)| *g != lane.track) {
-            if crate::kit::menu::item(ui, name, lane.output == Some(*group)).clicked() && lane.output != Some(*group) {
-                picked = Some(serde_json::Value::from(group.0));
+        crate::kit::menu::scrolling(ui, |ui| {
+            let to_main = lane.output_name.is_none();
+            if crate::kit::menu::item(ui, "Main", to_main).clicked() && !to_main {
+                picked = Some(serde_json::Value::from("main"));
             }
-        }
+            for (group, name) in groups.iter().filter(|(g, _)| *g != lane.track) {
+                let on = lane.output == Some(*group);
+                if crate::kit::menu::item(ui, name, on).clicked() && !on {
+                    picked = Some(serde_json::Value::from(group.0));
+                }
+            }
+        });
     });
     if let Some(to) = picked {
         actions.push(Action::new("track.setOutput", json!({ "track": lane.track.0, "to": to })));
@@ -78,7 +82,11 @@ pub(super) fn midi_input(
         format!("{} MIDI input: {current}", lane.name),
     );
     widgets::subtle_dropdown(ui, painter, field, &response, &current, background);
-    egui::Popup::menu(&response).show(|ui| menus::midi_input_choices(ui, lane.track, &lane.midi_input, ports, actions));
+    egui::Popup::menu(&response).show(|ui| {
+        crate::kit::menu::scrolling(ui, |ui| {
+            menus::midi_input_choices(ui, lane.track, &lane.midi_input, ports, actions);
+        });
+    });
 }
 
 /// The MIDI To dropdown (`docs/spec/midi-output.md`): "To" and where the track's notes also go;
@@ -111,7 +119,9 @@ pub(super) fn midi_output(
     );
     widgets::subtle_dropdown(ui, painter, field, &response, &current, background);
     let to = menus::MidiTo { output: &lane.midi_output, ports, tracks: &lane.midi_targets };
-    egui::Popup::menu(&response).show(|ui| menus::midi_output_choices(ui, lane.track, to, actions));
+    egui::Popup::menu(&response).show(|ui| {
+        crate::kit::menu::scrolling(ui, |ui| menus::midi_output_choices(ui, lane.track, to, actions));
+    });
 }
 
 /// The audio input dropdown (ADR 0017): "In" and the track's input channels and monitoring;
@@ -143,8 +153,11 @@ pub(super) fn audio_input(
         format!("{} audio input: {current}", lane.name),
     );
     widgets::subtle_dropdown(ui, painter, field, &response, &current, background);
-    egui::Popup::menu(&response)
-        .show(|ui| menus::audio_input_choices(ui, lane.track, &lane.audio_input, channels, actions));
+    egui::Popup::menu(&response).show(|ui| {
+        crate::kit::menu::scrolling(ui, |ui| {
+            menus::audio_input_choices(ui, lane.track, &lane.audio_input, channels, actions);
+        });
+    });
 }
 
 /// Width of the meter lying in a return or main row, left of its volume.

@@ -709,14 +709,15 @@ fn show_lanes(
         state.scroll -= delta;
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
+    state.scroll -= crate::kit::scroll::finger_moved(ui, &mut state.finger_panning);
     let content_height: f32 = drawn
         .iter()
         .filter_map(|d| timeline.lanes.get(d.lane))
         .map(|l| state.height(l) + 1.0 + state.below(l.track, timeline))
         .sum();
     let content_beats = timeline.end + TAIL_BARS * bar_beats;
-    state.scroll.x =
-        state.scroll.x.clamp(0.0, most_scroll_x(content_beats, state.zoom_reach, state.beat_width, time.width()));
+    let most_x = most_scroll_x(content_beats, state.zoom_reach, state.beat_width, time.width());
+    state.scroll.x = state.scroll.x.clamp(0.0, most_x);
     // A track asked to be shown comes into view, its whole row when it fits (#918).
     if let Some(track) = state.reveal.take() {
         let mut top = 0.0;
@@ -1480,6 +1481,13 @@ fn show_lanes(
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             state.gesture.begin(Gesture::Draw((clips_lane.track, beat_at(origin.x, ui.input(|i| i.modifiers.alt)))));
+        } else if !goes_on
+            && !drawing
+            && state.tool != ArrangementTool::Range
+            && crate::kit::scroll::finger_drag(ui, &body)
+        {
+            // A finger has no wheel: its drag moves the view. The Range tool still selects time.
+            state.finger_panning = true;
         } else if body.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
@@ -2210,7 +2218,8 @@ fn show_lanes(
         Rect::from_min_max(Pos2::new(area.left(), tracks_bottom + 1.0), Pos2::new(area.right(), lanes_area.bottom()));
     let empty_time = Rect::from_x_y_ranges(time.x_range(), empty.y_range());
     if empty_time.is_positive() {
-        let space = ui.interact(empty_time, Id::unique("arrangement-empty-space"), Sense::click());
+        let space = ui.interact(empty_time, Id::unique("arrangement-empty-space"), Sense::click_and_drag());
+        state.finger_panning |= crate::kit::scroll::finger_drag(ui, &space);
         // A click there lets go of what is selected: the clips, the time selection (the loop's
         // too, which a click on the brace selects over every track) and the take pieces.
         if space.clicked() {
@@ -2229,6 +2238,10 @@ fn show_lanes(
         let buttons = Rect::from_x_y_ranges(time.x_range(), empty.y_range());
         crate::interaction::empty_space::empty_space(ui, &painter, buttons, actions);
     }
+    // The scroll bars, over the lanes: along their bottom, and at the right end of the timeline.
+    let lanes_shown = Rect::from_x_y_ranges(time.x_range(), lanes_area.y_range());
+    let content = Vec2::new(most_x + time.width(), content_height + ROOM_BELOW_TRACKS);
+    crate::kit::scroll::bars(ui, lanes_shown, "arrangement-scroll", content, &mut state.scroll);
     let beat_at =
         |x: f32, free: bool| grid.place(f64::from((x - time.left() + state.scroll.x) / state.beat_width), free, false);
     let free = ui.input(|i| i.modifiers.alt);

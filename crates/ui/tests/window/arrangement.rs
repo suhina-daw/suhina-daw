@@ -3816,3 +3816,74 @@ fn tall_tracks_scroll_on_to_the_empty_space_under_them() {
     let screen = harness.ctx.content_rect();
     assert!(button.bottom() <= screen.bottom() && button.top() >= screen.top(), "{button:?} in {screen:?}");
 }
+
+/// #1997: a finger's drag from an empty spot of a lane, or from the empty space under the tracks,
+/// moves the timeline and selects no time.
+#[test]
+fn a_finger_dragged_over_empty_space_moves_the_arrangement() {
+    // Short frames: a finger held still for 0.8 seconds opens a menu instead of dragging.
+    let mut harness = window_with_step(demo_app(), 1.0 / 60.0);
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    let drag = |harness: &mut Harness<'static, App>, from: egui::Pos2, by: f32| {
+        let touch = |phase, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        };
+        harness.event(touch(egui::TouchPhase::Start, from));
+        harness.drag_at(from);
+        harness.step();
+        for part in [0.25, 0.5, 0.75, 1.0] {
+            let at = from + egui::vec2(by * part, 0.0);
+            harness.event(touch(egui::TouchPhase::Move, at));
+            harness.hover_at(at);
+            harness.step();
+        }
+        let to = from + egui::vec2(by, 0.0);
+        harness.event(touch(egui::TouchPhase::End, to));
+        harness.drop_at(to);
+        harness.run();
+        harness.state().arrangement().scroll.x
+    };
+    // Bass's lane is empty before Root at bar 9, 256 points in.
+    let bass = harness.get_by_label("Track Bass").rect();
+    let along = drag(&mut harness, egui::pos2(bass.right() + 230.0, bass.center().y), -200.0);
+    assert!(along > 100.0, "the timeline follows the finger: {along}");
+    assert!(harness.state().arrangement().time_selection().is_none(), "and no time is selected");
+    // Under the tracks, back the other way.
+    let button = harness.get_by_label("+ Audio track").rect();
+    let back = drag(&mut harness, egui::pos2(button.center().x, button.bottom() + 40.0), 100.0);
+    assert!(back < along - 50.0, "and from under the tracks: {along} -> {back}");
+}
+
+/// #1997: tracks further down than the view reaches are scrolled to with the bar beside them.
+#[test]
+fn the_arrangement_has_a_scroll_bar_down_its_tracks() {
+    let mut session = Session::new(demo_project());
+    for _ in 0..30 {
+        session.execute("track.add", &json!({ "kind": "midi" })).unwrap();
+    }
+    let mut app = demo_app();
+    app.set_session(session, &[]);
+    let mut harness = window(app);
+    harness.get_by_label("Arrangement view").click();
+    harness.run();
+    let bar = harness
+        .query_all_by_role(egui::accesskit::Role::ScrollBar)
+        .map(|bar| bar.rect())
+        .find(|bar| bar.height() > bar.width())
+        .unwrap();
+    let from = egui::pos2(bar.center().x, bar.top() + 10.0);
+    harness.hover_at(from);
+    harness.run();
+    harness.drag_at(from);
+    harness.run();
+    harness.hover_at(from + egui::vec2(0.0, 100.0));
+    harness.run();
+    harness.drop_at(from + egui::vec2(0.0, 100.0));
+    harness.run();
+    assert!(harness.state().arrangement().scroll.y > 100.0, "{}", harness.state().arrangement().scroll.y);
+}

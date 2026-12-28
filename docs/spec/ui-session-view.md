@@ -126,6 +126,18 @@ Holding the middle mouse button over the slots, the headers or the mixer moves t
 the pointer both ways, as in the Arrangement, with a grabbing cursor; nothing under it is
 clicked, launched or selected (#920).
 
+While the tracks or the scenes do not fit, a scroll bar lies over the slots along their bottom and
+one at the right end of the tracks, as in every list of the window. On a touch screen a finger's drag
+from an empty slot, or from the space after the last track, moves the view (the mouse's draws a
+rectangle over the slots); from a clip it carries the clip, as the mouse's does. An empty slot's stop
+button, which stops the track as the mouse presses it, takes a finger's tap when the finger is lifted,
+so moving the view stops nothing. Once the window has been touched its scroll bars stay in sight and
+are 18 px wide (#1997).
+
+A menu longer than the window scrolls: with the wheel, a finger or its bar, and the arrow keys bring
+the entry they reach into view. While a menu is open the arrow keys are the menu's, not the
+selection's (#1998).
+
 ### Track header
 
 **Suhina:** the whole header is the track color, with the name in a text color that reads on

@@ -227,7 +227,10 @@ impl App {
         // With the computer keyboard on, its keys play notes and run no shortcut (#944).
         self.typing_keys(ui);
         // A row of the browser pressed last: the arrows move through its list.
-        if self.browser_part > 0.001 {
+        // An open menu has the arrows: egui moves its highlight with them, so neither the browser's
+        // list nor the selection behind the menu follows.
+        let menu_open = egui::Popup::is_any_open(ui.ctx());
+        if self.browser_part > 0.001 && !menu_open {
             crate::browser::browser_view::list_keys(ui, &mut self.browser);
         }
         // The piano roll's right-click menu holds the keys while it is open: Escape closes it,
@@ -251,13 +254,16 @@ impl App {
         // only while it does not, as the two share keys.
         let notes = self.piano_roll.focused || self.audio_editor_has_keyboard();
         let pressed = ui.input_mut(|i| {
-            self.keymap.pressed(i, |id| {
+            let menus_own = if menu_open { take_arrows(i) } else { Vec::new() };
+            let pressed = self.keymap.pressed(i, |id| {
                 if notes {
                     !crate::settings::keymap::not_in_piano_roll(id)
                 } else {
                     !crate::settings::keymap::piano_roll_only(id)
                 }
-            })
+            });
+            i.events.extend(menus_own);
+            pressed
         });
         // The window reports Ctrl+V only while the system clipboard holds text
         // (`keymap::clipboard_keys`): the copy and cut commands that ran put a line there
@@ -267,6 +273,17 @@ impl App {
             self.do_action(&action, actions);
         }
     }
+}
+
+/// Takes the arrow keys without a modifier out of the frame's events, for the menu that has them.
+fn take_arrows(input: &mut egui::InputState) -> Vec<egui::Event> {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let (arrows, others) = std::mem::take(&mut input.events).into_iter().partition(|event| {
+        matches!(event, egui::Event::Key { key: ArrowUp | ArrowDown | ArrowLeft | ArrowRight, modifiers, .. }
+            if modifiers.is_none())
+    });
+    input.events = others;
+    arrows
 }
 
 /// Whether the non-blocking plug-in loading or audio-preparation dialog is showing. While audio

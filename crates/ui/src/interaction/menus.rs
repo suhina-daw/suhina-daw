@@ -557,17 +557,17 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     }
     if let Some((input, channels)) = menu.audio {
         menu::submenu(ui, &format!("Audio input: {}", audio_input_text(input)), false, |ui| {
-            audio_input_choices(ui, menu.track, input, channels, actions);
+            menu::scrolling(ui, |ui| audio_input_choices(ui, menu.track, input, channels, actions));
         });
     }
     if let Some((input, ports)) = menu.midi {
         menu::submenu(ui, &format!("MIDI input: {}", midi_input_text(input)), false, |ui| {
-            midi_input_choices(ui, menu.track, input, ports, actions);
+            menu::scrolling(ui, |ui| midi_input_choices(ui, menu.track, input, ports, actions));
         });
     }
     if let Some(to) = menu.midi_out {
         menu::submenu(ui, &format!("MIDI To: {}", midi_output_text(to.output, to.tracks)), false, |ui| {
-            midi_output_choices(ui, menu.track, to, actions);
+            menu::scrolling(ui, |ui| midi_output_choices(ui, menu.track, to, actions));
         });
     }
     if menu::entry(ui, "Add Faust device…", Some(&shown("Ctrl+Shift+F")), true).clicked() {
@@ -665,12 +665,14 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     }
     if !menu.into.is_empty() {
         menu::submenu(ui, "Move into group", false, |ui| {
-            for (group, name) in menu.into {
-                if menu::entry(ui, name, None, true).clicked() {
-                    actions.push(Action::new("track.setGroup", json!({ "track": track, "group": group.0 })));
-                    ui.close();
+            menu::scrolling(ui, |ui| {
+                for (group, name) in menu.into {
+                    if menu::entry(ui, name, None, true).clicked() {
+                        actions.push(Action::new("track.setGroup", json!({ "track": track, "group": group.0 })));
+                        ui.close();
+                    }
                 }
-            }
+            });
         });
     }
     if let Some(out) = &menu.out

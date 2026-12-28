@@ -339,3 +339,84 @@ fn a_slider_in_a_menu_registers_the_step_it_draws() {
     let node = harness.get_by_label_contains("Depth");
     assert_eq!(node.accesskit_node().numeric_value(), Some(3.0), "the registered value is the set one");
 }
+
+/// A button whose menu holds `count` entries that scroll, in a window 480 points high.
+fn long_menu(count: usize) -> Harness<'static, Vec<String>> {
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(640.0, 480.0))
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, picked: &mut Vec<String>| {
+                crate::kit::theme::install(ui.ctx());
+                let response = ui.button("Open");
+                egui::Popup::menu(&response).show(|ui| {
+                    super::scrolling(ui, |ui| {
+                        for number in 1..=count {
+                            let name = format!("Port {number}");
+                            if super::item(ui, &name, false).clicked() {
+                                picked.push(name);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            },
+            Vec::new(),
+        );
+    harness.run();
+    harness.get_by_label("Open").click();
+    harness.run();
+    harness
+}
+
+fn in_window(harness: &Harness<'static, Vec<String>>, label: &str) -> bool {
+    harness.query_by_label(label).is_some_and(|row| harness.ctx.content_rect().contains_rect(row.rect()))
+}
+
+/// #1998: with many MIDI ports the end of the MIDI To menu was below the window, out of reach.
+#[test]
+fn a_menu_taller_than_the_window_scrolls_to_its_last_entry() {
+    let mut harness = long_menu(60);
+    assert!(in_window(&harness, "Port 1"));
+    assert!(!in_window(&harness, "Port 60"), "further down than the window reaches");
+    let over = harness.get_by_label("Port 3").rect().center();
+    harness.hover_at(over);
+    harness.run();
+    for _ in 0..20 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.run();
+    }
+    assert!(in_window(&harness, "Port 60"), "the wheel reaches the last entry");
+    harness.get_by_label("Port 60").click();
+    harness.run();
+    assert_eq!(harness.state(), &vec!["Port 60".to_string()]);
+}
+
+#[test]
+fn the_arrow_keys_bring_the_entry_they_reach_into_view() {
+    let mut harness = long_menu(60);
+    // Up from no entry goes to the last one.
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    assert!(in_window(&harness, "Port 60"), "the entry the keys are on is in view");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state(), &vec!["Port 60".to_string()]);
+}
+
+/// The room egui first offers a menu is 400 points: one between that and the window's height
+/// shows whole, without a scroll bar.
+#[test]
+fn a_menu_that_fits_the_window_does_not_scroll() {
+    let rows = (430.0 / (crate::kit::theme::ROW + 3.0)) as usize;
+    let harness = long_menu(rows);
+    assert!(in_window(&harness, "Port 1") && in_window(&harness, &format!("Port {rows}")));
+    assert!(harness.query_by_role(egui::accesskit::Role::ScrollBar).is_none());
+}

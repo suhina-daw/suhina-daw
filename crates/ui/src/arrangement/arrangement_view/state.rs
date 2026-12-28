@@ -311,6 +311,9 @@ pub struct ArrangementViewState {
     pub(super) track_drop: Option<(nesting::TrackDrag, f32)>,
     /// The middle button is held after being pressed over the timeline: the view follows it.
     pub(super) panning: bool,
+    /// A finger on a touch screen moves the view: it went down on an empty spot of a lane or on
+    /// the space under the last one, and is still held.
+    pub(super) finger_panning: bool,
     /// A track to scroll into view on the next frame: one just added or selected from the
     /// keyboard (#918).
     pub reveal: Option<TrackId>,
@@ -445,6 +448,7 @@ impl Default for ArrangementViewState {
             targeted: None,
             track_drop: None,
             panning: false,
+            finger_panning: false,
             reveal: None,
             zoom_one: false,
             drop: None,
