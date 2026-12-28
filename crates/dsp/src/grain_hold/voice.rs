@@ -26,6 +26,14 @@ const PARTIAL_LIMIT: f64 = 0.48;
 const COUNT_LIMIT: f64 = 0.46;
 /// The vibrato depth control's time constant.
 const DEPTH_TAU: f64 = 0.6;
+/// A grain may start where its mean level is within this of the median grain's, in dB: the
+/// held part's first moments after the attack are louder or still rising, and a grain from
+/// there is heard as the note starting again.
+const LEVEL_TOLERANCE_DB: f64 = 2.0;
+/// How much a dB of level difference weighs in a match against a cent of pitch difference.
+const LEVEL_WEIGHT: f64 = 4.0;
+/// Grains just heard are not chosen again: the last this many, within a hop of their start.
+const RECENT: usize = 3;
 
 /// The material dequantized for playing at one output rate, shared by a player's generators.
 #[derive(Debug)]
@@ -43,6 +51,8 @@ pub struct Prepared {
     feature: Vec<f32>,
     /// Frames a grain may start at.
     candidates: Vec<u32>,
+    /// The mid's total level per frame, in dB.
+    level: Vec<f32>,
     start_phase: Vec<f32>,
     /// Per channel, harmonic and frame: dB, and the stereo phasor (empty for one channel).
     levels: Vec<f32>,
@@ -78,7 +88,9 @@ impl Prepared {
         if candidates.is_empty() {
             candidates.push(0);
         }
-        let levels = hold.levels.iter().map(|l| (f64::from(*l) * LEVEL_STEP_DB) as f32).collect();
+        let levels: Vec<f32> = hold.levels.iter().map(|l| (f64::from(*l) * LEVEL_STEP_DB) as f32).collect();
+        let level = total_level(&levels, hold.channels, hold.harmonics, frames);
+        let candidates = level_candidates(candidates, &level, grain_frames);
         let phasors = hold
             .phases
             .iter()
@@ -107,6 +119,7 @@ impl Prepared {
             cents: hold.cents.clone(),
             feature: hold.feature.clone(),
             candidates,
+            level,
             start_phase: hold.start_phase.clone(),
             levels,
             phasors,
@@ -204,6 +217,8 @@ pub struct Generator {
     /// Grain starts in material frames, by grain index modulo 4, and the last grain chosen.
     starts: [f64; 4],
     chosen: u64,
+    /// The starts of the last grains chosen, most recent first.
+    recent: [f64; RECENT],
     /// The pitch track's phase from the join (mod 2 pi) and the frequency at the last frame's end.
     theta: f64,
     frequency: f64,
@@ -233,6 +248,7 @@ impl Generator {
             time: 0,
             starts: [0.0; 4],
             chosen: 0,
+            recent: [f64::NAN; RECENT],
             theta: 0.0,
             frequency: 0.0,
             plan: Box::new(Plan {
@@ -263,6 +279,7 @@ impl Generator {
         self.depth = 1.0;
         self.time = 0;
         self.chosen = 0;
+        self.recent = [f64::NAN; RECENT];
         self.theta = 0.0;
         self.head = 0;
         self.len = 0;
@@ -298,6 +315,7 @@ impl Generator {
             self.choose(p.join_frame - points, -(p.crossfade_points as i64))
         };
         self.starts = [first; 4];
+        self.remember(first);
         let at = self.at(0);
         self.frequency = self.frequency_at(at);
         coefficients(&p, &self.plan, self.frequency, at, &mut self.coef);
@@ -393,14 +411,25 @@ impl Generator {
             if let Some(slot) = self.starts.get_mut((self.chosen % 4) as usize) {
                 *slot = next;
             }
+            self.remember(next);
         }
     }
 
-    /// One of the best candidates whose feature from `offset` frames on matches the feature
-    /// read from `from` on, over the crossfade's points; drawn with the note's seed.
+    fn remember(&mut self, start: f64) {
+        self.recent.rotate_right(1);
+        if let Some(first) = self.recent.first_mut() {
+            *first = start;
+        }
+    }
+
+    /// One of the best candidates whose pitch and level from `offset` frames on match those read
+    /// from `from` on, over the crossfade's points, leaving out the grains just heard (unless
+    /// that leaves none); drawn with the note's seed.
     fn choose(&mut self, from: f64, offset: i64) -> f64 {
         let p = Arc::clone(&self.prepared);
         let points = p.crossfade_points;
+        let recent = self.recent;
+        let mut open = 0;
         for (cost, &candidate) in self.costs.iter_mut().zip(&p.candidates) {
             let begin = i64::from(candidate) + offset;
             if begin < 0 {
@@ -409,11 +438,29 @@ impl Generator {
             }
             let mut sum = 0.0;
             for i in 0..points {
-                let target = Prepared::lerp(&p.feature, from + i as f64);
-                let value = f64::from(p.feature.get(begin as usize + i).copied().unwrap_or(0.0));
-                sum += (value - target) * (value - target);
+                let pitch = Prepared::lerp(&p.feature, from + i as f64)
+                    - f64::from(p.feature.get(begin as usize + i).copied().unwrap_or(0.0));
+                let level = Prepared::lerp(&p.level, from + i as f64)
+                    - f64::from(p.level.get(begin as usize + i).copied().unwrap_or(0.0));
+                sum += pitch * pitch + LEVEL_WEIGHT * level * level;
             }
             *cost = (sum / points as f64) as f32;
+            // The natural continuation is never "just heard"; a grain that starts within a hop
+            // of one just played would repeat it.
+            let candidate = f64::from(candidate);
+            let natural = offset == 0 && (candidate - from).abs() < 1.0;
+            let repeat = recent.iter().any(|r| (candidate - r).abs() < p.hop_frames);
+            if repeat && !natural {
+                *cost = -*cost - 1.0;
+            } else {
+                open += 1;
+            }
+        }
+        // Grains just heard stay out while any other is open; otherwise they come back.
+        for cost in &mut self.costs {
+            if *cost < 0.0 {
+                *cost = if open > 0 { f32::INFINITY } else { -*cost - 1.0 };
+            }
         }
         let mut picked = [0usize; CHOICES];
         let mut count = 0;
@@ -572,6 +619,36 @@ fn coefficients(p: &Prepared, plan: &Plan, frequency: f64, at: At, out: &mut [[C
             *value = (u * turn).scale(10f64.powf(level / 20.0)).finite();
         }
     }
+}
+
+/// The mid's total level per frame, in dB: the power of every harmonic of every channel.
+fn total_level(levels: &[f32], channels: usize, harmonics: usize, frames: usize) -> Vec<f32> {
+    (0..frames)
+        .map(|n| {
+            let power: f64 = (0..channels * harmonics)
+                .map(|path| 10f64.powf(f64::from(levels.get(path * frames + n).copied().unwrap_or(-127.0)) / 10.0))
+                .sum::<f64>()
+                / channels.max(1) as f64;
+            (10.0 * power.max(1e-30).log10()) as f32
+        })
+        .collect()
+}
+
+/// Of `candidates`, those whose mean level over a grain is within [`LEVEL_TOLERANCE_DB`] of the
+/// median of those means; all of them when that leaves fewer than [`CHOICES`].
+fn level_candidates(candidates: Vec<u32>, level: &[f32], grain_frames: f64) -> Vec<u32> {
+    let grain = (grain_frames.round() as usize).max(1);
+    let mean = |c: u32| {
+        let c = c as usize;
+        let window = level.get(c..(c + grain).min(level.len())).unwrap_or(&[]);
+        window.iter().map(|v| f64::from(*v)).sum::<f64>() / window.len().max(1) as f64
+    };
+    let mut means: Vec<f64> = candidates.iter().map(|c| mean(*c)).collect();
+    means.sort_by(f64::total_cmp);
+    let Some(median) = means.get(means.len() / 2).copied() else { return candidates };
+    let kept: Vec<u32> =
+        candidates.iter().copied().filter(|c| (mean(*c) - median).abs() <= LEVEL_TOLERANCE_DB).collect();
+    if kept.len() >= CHOICES { kept } else { candidates }
 }
 
 fn finite(value: f64) -> f32 {
