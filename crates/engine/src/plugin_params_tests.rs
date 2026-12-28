@@ -452,6 +452,7 @@ fn span_boundaries_keep_priority_when_the_block_is_full() {
     for id in 0..128 {
         assert!(block.iter().any(|event| event.id == id && event.frame == 0), "lane {id} start");
         assert!(block.iter().any(|event| event.id == id && event.frame == 49), "lane {id} boundary");
+        assert!(block.iter().any(|event| event.id == id && event.frame == 50), "lane {id} later span start");
     }
 }
 
@@ -797,6 +798,45 @@ fn mapped_automation_that_fits_keeps_its_events_at_two_block_sizes() {
     };
     assert_eq!(events_for(1024), vec![vec![0, 8, 16]; 32]);
     assert_eq!(events_for(128), vec![vec![0, 8, 16]; 32]);
+}
+
+/// A one-sample delay's pre-roll closes at its start frame, so no extra closing event is
+/// reserved: all 32 lanes' 16 events fit in the 512-event budget at their exact offsets.
+#[test]
+fn a_one_sample_delay_keeps_every_event_that_fits_the_block_budget() {
+    let points: Vec<(f64, f64)> =
+        (0..=14).map(|step| (f64::from(step * 8), if step % 2 == 0 { 0.0 } else { 1.0 })).collect();
+    let mut plug = unit_device(&[], &[]);
+    plug.automation = (1..=32)
+        .map(|id| AutomationLane {
+            param: id.to_string(),
+            points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+            enabled: true,
+        })
+        .collect();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 1.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        unit: suhina_device_api::Unit::None,
+    };
+    for id in 1..=32 {
+        params.add_modulated(id, shape, 0.5, DeviceId(1));
+        assert!(params.push_modulation(id, 0, 0.0), "zero-depth mapping has a frame-0 change");
+    }
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs
+        .record(crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() }, 256);
+    params.plan_delayed(&songs, 1, 256);
+    let mut expected = vec![0, 1];
+    expected.extend((1..=14).map(|step| 1 + step * 8));
+    for id in 1..=32 {
+        let frames: Vec<usize> =
+            params.block().iter().filter(|event| event.id == id).map(|event| event.frame).collect();
+        assert_eq!(frames, expected, "lane {id} kept every event in the 512-event budget");
+    }
 }
 
 /// A paced-out lane point keeps the previous emitted value, so the same value at the next

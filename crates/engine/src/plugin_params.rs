@@ -475,19 +475,34 @@ impl SlotParams {
         let participants = active_lanes + modulated.len();
         let total_frames = spans.clone().map(|span| span.frames).sum::<usize>().max(1);
         let mut counted_state = *parked_state;
-        let starts_total = spans
-            .clone()
-            .filter(|span| counted_state.starts(span.time, span.parked))
-            .count()
-            .saturating_mul(participants);
-        let mut boundary_count = 0usize;
-        let mut boundary_probe = spans.clone();
+        let mut starts_total = 0usize;
+        let mut boundaries_total = 0usize;
+        let mut boundary_probe = spans.clone().peekable();
         while let Some(span) = boundary_probe.next() {
+            let fresh = counted_state == Parked::Fresh;
+            let starts = counted_state.starts(span.time, span.parked);
+            if starts {
+                starts_total = starts_total.saturating_add(participants);
+            }
             if span.frames > 0 && boundary_probe.peek().is_some() {
-                boundary_count += 1;
+                let boundary = span.frames - 1;
+                // A one-frame span's closing frame is its start, so emission folds the two
+                // together and no separate closing event is reserved. Stopped spans only emit a
+                // boundary when their participant type and state actually close separately.
+                if span.time.is_some() {
+                    if boundary > 0 {
+                        boundaries_total = boundaries_total.saturating_add(participants);
+                    }
+                } else {
+                    if !fresh && (boundary > 0 || !starts) {
+                        boundaries_total = boundaries_total.saturating_add(active_lanes);
+                    }
+                    if boundary > 0 || (!fresh && !starts) {
+                        boundaries_total = boundaries_total.saturating_add(modulated.len());
+                    }
+                }
             }
         }
-        let boundaries_total = boundary_count.saturating_mul(participants);
         let mut starts_left = starts_total;
         let mut boundaries_left = boundaries_total;
         let available = room.saturating_sub(block.len());

@@ -558,6 +558,24 @@ struct Unmatched {
     noticed: Arc<[(u32, String)]>,
 }
 
+/// What changed between two plug-in parameter maps for the engine's graphs: nothing, listed
+/// values only on unmapped parameters, or graph input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParamMapDiff {
+    Same,
+    ValuesOnly,
+    Graph,
+}
+
+/// A pending fresh parameter listing requested to write the base of one plug-in parameter's
+/// modulation mapping. Only the host read started for this exact request may answer it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MappingListing {
+    token: u64,
+    param: u32,
+    ready: bool,
+}
+
 struct Instance {
     status: PluginStatus,
     plugin: Option<(String, String, &'static str)>,
@@ -651,12 +669,15 @@ struct Instance {
     grids: Option<Vec<(u32, f64)>>,
     /// Its parameters as last listed in the background for its generated panel, and when.
     listed: Option<(Arc<[suhina_plugins::ParamInfo]>, Instant)>,
-    /// A listing for the panel is under way.
+    /// A background parameter listing is under way.
     listing: bool,
-    /// A successful listing answered an outstanding request that needed a fresh mapping base.
-    mapping_listing_ready: bool,
-    /// A mapping request is waiting for its fresh listing to answer.
-    mapping_listing_waiting: bool,
+    /// The mapping request token the listing under way was started for, when it is a mapping
+    /// read; panel reads leave it `None`.
+    listing_mapping: Option<u64>,
+    /// The pending fresh mapping listing request, if any.
+    mapping_listing: Option<MappingListing>,
+    /// The token of the latest fresh mapping listing request on this instance.
+    next_mapping_request: u64,
     /// Its texts for the values automation lanes show (#1205), and whether a request for more
     /// is under way.
     texts: Arc<ParamTexts>,
@@ -703,16 +724,17 @@ impl Instance {
         self.listed = None;
         self.unmatched = None;
         self.listing = false;
-        self.mapping_listing_ready = false;
-        self.mapping_listing_waiting = false;
+        self.listing_mapping = None;
+        self.mapping_listing = None;
+        self.next_mapping_request = 0;
         self.list_tried = None;
     }
 
-    /// Makes the next mapping or panel listing refresh its parameters first.
+    /// Makes the next mapping or panel listing refresh its parameters first, discarding any
+    /// pending or ready mapping listing answer.
     fn mark_listing_stale(&mut self) {
         self.list_tried = None;
-        self.mapping_listing_ready = false;
-        self.mapping_listing_waiting = false;
+        self.mapping_listing = None;
     }
 
     /// Whether its parameters are to be listed again for the panel: it runs, no listing is under
@@ -723,18 +745,27 @@ impl Instance {
             && self.list_tried.is_none_or(|at| now.saturating_duration_since(at) >= LIST_EVERY)
     }
 
-    /// A listing for the panel ended at `now` with `list`, or with nothing when the plug-in did
-    /// not answer in time; the old list stays then.
+    /// A background listing ended at `now` with `list`, or with nothing when the plug-in did not
+    /// answer in time; the old list stays then. Only an answer to the pending mapping request's
+    /// own read can mark that request ready; a panel read or a superseded mapping read never does.
     fn list_done(&mut self, list: Option<Vec<suhina_plugins::ParamInfo>>, now: Instant, driven: &HashSet<u32>) {
+        let was_listing = self.listing;
         self.listing = false;
         self.list_tried = Some(now);
-        let answered = list.is_some();
-        if let Some(list) = list {
-            self.keep_list(list, now, driven);
+        let mapping_read = self.listing_mapping.take();
+        let mut usable = true;
+        if let Some(token) = mapping_read {
+            match &mut self.mapping_listing {
+                Some(request) if request.token == token => request.ready = list.is_some(),
+                _ => usable = false,
+            }
+        } else if !was_listing && let Some(request) = self.mapping_listing.as_mut() {
+            // No background read was recorded as under way, so this reply belongs to the
+            // pending request rather than to a panel read that started earlier.
+            request.ready = list.is_some();
         }
-        if self.mapping_listing_waiting {
-            self.mapping_listing_waiting = false;
-            self.mapping_listing_ready = answered;
+        if usable && let Some(list) = list {
+            self.keep_list(list, now, driven);
         }
     }
 
@@ -836,8 +867,9 @@ impl Instance {
             grids: None,
             listed: None,
             listing: false,
-            mapping_listing_ready: false,
-            mapping_listing_waiting: false,
+            listing_mapping: None,
+            mapping_listing: None,
+            next_mapping_request: 0,
             texts: Arc::default(),
             texting: false,
             texts_waiting: Vec::new(),
@@ -1769,6 +1801,7 @@ impl Rack {
             && let Some(instance) = self.instances.get_mut(&key)
         {
             instance.listing = true;
+            instance.listing_mapping = None;
         }
     }
 
@@ -1914,27 +1947,27 @@ impl Rack {
             .collect()
     }
 
-    /// Whether `previous` and `current` differ in parameter metadata the engine's graph uses:
-    /// parameter ids and shapes, or the listed value of a parameter a modulation mapping targets.
-    /// Ordinary editor value changes on unmapped parameters need no new graph.
+    /// How `previous` and `current` differ in the parameter maps the engine's graphs use:
+    /// unchanged, a listed value change only on unmapped parameters, or a metadata change or
+    /// value change on a modulation target that needs a new graph.
     fn graph_param_maps_changed(
         previous: &suhina_engine::PluginParams,
         current: &suhina_engine::PluginParams,
         project: &Project,
         devices: &[suhina_engine::PluginDevice],
-    ) -> bool {
+    ) -> ParamMapDiff {
         if previous.len() != current.len() {
-            return true;
+            return ParamMapDiff::Graph;
         }
         let mut changed_values: Vec<(u64, u32)> = Vec::new();
         for (key, list) in current {
-            let Some(old) = previous.get(key) else { return true };
+            let Some(old) = previous.get(key) else { return ParamMapDiff::Graph };
             if old.len() != list.len() {
-                return true;
+                return ParamMapDiff::Graph;
             }
             for (old, fresh) in old.iter().zip(list.iter()) {
                 if old.id != fresh.id || old.min != fresh.min || old.max != fresh.max || old.default != fresh.default {
-                    return true;
+                    return ParamMapDiff::Graph;
                 }
                 if old.value != fresh.value {
                     changed_values.push((*key, fresh.id));
@@ -1942,7 +1975,7 @@ impl Rack {
             }
         }
         if changed_values.is_empty() {
-            return false;
+            return ParamMapDiff::Same;
         }
         // Only value changes on a modulation target are graph input. Index the plug-in devices
         // once, and only when some listed value actually changed.
@@ -1963,7 +1996,11 @@ impl Rack {
                 Some((key, id))
             })
             .collect();
-        changed_values.iter().any(|pair| mapped.contains(pair))
+        if changed_values.iter().any(|pair| mapped.contains(pair)) {
+            ParamMapDiff::Graph
+        } else {
+            ParamMapDiff::ValuesOnly
+        }
     }
 
     /// The stable base/listed value of parameter `id` of plug-in device `key`, once listed,
@@ -2055,9 +2092,13 @@ impl Rack {
             changed = true;
         }
         let params = self.param_info_map();
-        if Self::graph_param_maps_changed(player.plugin_params(), &params, project, devices) {
-            player.set_plugin_params(params);
-            changed = true;
+        match Self::graph_param_maps_changed(player.plugin_params(), &params, project, devices) {
+            ParamMapDiff::Same => {}
+            ParamMapDiff::ValuesOnly => player.set_plugin_params(params),
+            ParamMapDiff::Graph => {
+                player.set_plugin_params(params);
+                changed = true;
+            }
         }
         let lanes_of = |key| {
             let found = devices.iter().find(|d| d.key == key);
@@ -3104,8 +3145,8 @@ impl Rack {
         self.resting_listings.get(&key).map(stable_listing)
     }
 
-    /// Starts a background listing for a running plug-in instance with no cached listing yet, so
-    /// a caller asking for its parameters never waits on the host.
+    /// Starts a background panel/read listing for a running plug-in instance with no cached
+    /// listing yet, so a caller asking for its parameters never waits on the host.
     fn start_listing(&mut self, key: u64) -> Result<(), CommandError> {
         if self.instances.get(&key).is_some_and(|i| i.listing) {
             return Ok(());
@@ -3116,6 +3157,25 @@ impl Rack {
         }
         if let Some(instance) = self.instances.get_mut(&key) {
             instance.listing = true;
+            instance.listing_mapping = None;
+            instance.list_tried = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// Starts a background listing for a pending mapping request, tagging the host read with
+    /// the request token so a reply for another read cannot answer it.
+    fn start_mapping_listing(&mut self, key: u64, token: u64) -> Result<(), CommandError> {
+        if self.instances.get(&key).is_some_and(|i| i.listing) {
+            return Ok(());
+        }
+        let _ = self.running(key)?;
+        if self.lend(key, |control| Done::Listed(control.params_within(LIST_TIMEOUT).ok())).is_err() {
+            return Err("the plug-in is busy; try again in a moment".into());
+        }
+        if let Some(instance) = self.instances.get_mut(&key) {
+            instance.listing = true;
+            instance.listing_mapping = Some(token);
             instance.list_tried = Some(Instant::now());
         }
         Ok(())
@@ -3173,17 +3233,24 @@ impl Rack {
         self.resting_params_for_project(project, key)
     }
 
-    /// The parameters of `key` for writing a mapping base. When `needs_fresh` is true, a running
-    /// plug-in must answer a listing for this request before its cached values are trusted, so a
-    /// preset loaded in its editor without parameter reports is not recorded as the old value.
-    /// Never waits for a host on the calling thread.
+    /// The parameters of `key` for writing the base of a mapping to parameter `param`. When
+    /// `needs_fresh` is true, a running plug-in must answer a host read started for that mapping
+    /// request before its cached values are trusted, so a preset loaded in its editor without
+    /// parameter reports is not recorded as the old value. Never waits for a host on the calling
+    /// thread.
     pub(crate) fn params_for_mapping(
         &mut self,
         project: &Project,
         key: u64,
+        param: u32,
         needs_fresh: bool,
     ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
         if !needs_fresh {
+            if let Some(instance) = self.instances.get_mut(&key) {
+                // A mapping edit that does not write a fresh base still supersedes an earlier
+                // pending mapping listing.
+                instance.mapping_listing = None;
+            }
             return self.params_for_project(project, key);
         }
         self.driven.insert(key, driven_param_set(project, key));
@@ -3194,28 +3261,46 @@ impl Rack {
         if self.instances.get(&key).is_some_and(|instance| instance.status != PluginStatus::Running) {
             let _ = self.running(key)?;
         }
-        if self.instances.get(&key).is_some_and(|instance| instance.mapping_listing_ready) {
-            let list = self.cached_params(key);
-            if let Some(instance) = self.instances.get_mut(&key) {
-                instance.mapping_listing_ready = false;
-            }
-            if let Some(list) = list {
+        let (token, ready) = {
+            let Some(instance) = self.instances.get_mut(&key) else {
+                return Err("the device's plug-in is not running".into());
+            };
+            let token = match instance.mapping_listing {
+                Some(request) if request.param == param => request.token,
+                _ => {
+                    instance.next_mapping_request = instance.next_mapping_request.wrapping_add(1);
+                    if instance.next_mapping_request == 0 {
+                        instance.next_mapping_request = 1;
+                    }
+                    let token = instance.next_mapping_request;
+                    instance.mapping_listing = Some(MappingListing { token, param, ready: false });
+                    token
+                }
+            };
+            let ready = instance.mapping_listing.is_some_and(|request| request.token == token && request.ready);
+            (token, ready)
+        };
+        if ready {
+            if let Some(list) = self.cached_params(key) {
+                if let Some(instance) = self.instances.get_mut(&key) {
+                    instance.mapping_listing = None;
+                }
                 return Ok(list);
             }
-        }
-        let listing = self.instances.get(&key).is_some_and(|instance| instance.listing);
-        if listing {
-            if let Some(instance) = self.instances.get_mut(&key) {
-                instance.mapping_listing_waiting = true;
+            if let Some(instance) = self.instances.get_mut(&key)
+                && let Some(request) = instance.mapping_listing.as_mut()
+                && request.token == token
+            {
+                request.ready = false;
             }
+        }
+        if self.instances.get(&key).is_some_and(|instance| instance.listing) {
+            // Wait for the listing under way. If it was started for another request or for the
+            // panel, its reply is discarded for mapping and the next retry starts this request's
+            // own read; a busy control half is likewise retried by the caller.
             return Err(LISTING_BACKGROUND.into());
         }
-        if let Some(instance) = self.instances.get_mut(&key) {
-            instance.mapping_listing_waiting = true;
-        }
-        // A busy control half is retried by the caller; a synthetic or momentarily busy instance
-        // still records that it awaits a fresh listing for this request.
-        let _ = self.start_listing(key);
+        let _ = self.start_mapping_listing(key, token);
         Err(LISTING_BACKGROUND.into())
     }
 

@@ -9,6 +9,16 @@ fn fresh_listing() -> Instant {
     Instant::now() + Duration::from_secs(86_400)
 }
 
+/// Simulates the host read a pending fresh mapping request starts on a synthetic instance with
+/// no control half, so a following `list_done` is that request's reply.
+fn start_mapping_read(instance: &mut Instance) {
+    let request = instance.mapping_listing.expect("a pending mapping listing request");
+    assert!(!instance.listing, "no other listing is under way");
+    instance.listing = true;
+    instance.listing_mapping = Some(request.token);
+    instance.list_tried = Some(Instant::now());
+}
+
 #[test]
 fn a_hung_plug_in_is_given_up_on_only_after_the_grace() {
     let start = Instant::now();
@@ -1169,6 +1179,7 @@ fn mapping_a_plugin_parameter_after_a_preset_uses_the_fresh_listed_value() {
         "the previous preset's value was not stored"
     );
     let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    start_mapping_read(instance);
     instance.list_done(Some(vec![listed]), Instant::now(), &Default::default());
     session
         .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
@@ -1224,6 +1235,7 @@ fn mapping_waits_for_a_fresh_listing_after_a_silent_change_and_failed_refresh() 
     );
 
     let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    start_mapping_read(instance);
     instance.list_done(None, Instant::now(), &Default::default());
     let error = map(&mut session).expect_err("a failed refresh does not make the old listing fresh");
     assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
@@ -1233,10 +1245,92 @@ fn mapping_waits_for_a_fresh_listing_after_a_silent_change_and_failed_refresh() 
     );
 
     let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    start_mapping_read(instance);
     instance.list_done(Some(vec![param(0.75)]), Instant::now(), &Default::default());
     map(&mut session).expect("map after the successful refresh");
     let stored = session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value);
     assert_eq!(stored, Some(0.75), "the refreshed preset value becomes the stored base");
+}
+
+/// An abandoned mapping request's listing reply cannot become the base of another parameter's
+/// mapping after a silent preset change; B waits for its own reply.
+#[test]
+fn a_mapping_reply_does_not_answer_another_parameters_mapping() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    let param = |id: u32, name: &str, value: f64| ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        value,
+        text: String::new(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+    project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    let project = suhina_test_support::with_ids(project);
+    let mut session = crate::Session::new(project);
+    let key = plugin_devices(session.project())[0].key;
+    let mut instance = Instance::new(PluginStatus::Running, None, 1);
+    instance.list_tried = Some(fresh_listing());
+    instance.listed = Some((Arc::from([param(7, "Gain A", 0.5), param(9, "Gain B", 0.25)]), Instant::now()));
+    instance.param_info = Some(Arc::from([
+        suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.5 },
+        suhina_engine::PluginParamInfo { id: 9, min: 0.0, max: 1.0, default: 0.5, value: 0.25 },
+    ]));
+    session.plugins.instances.insert(key, instance);
+    let map = |session: &mut crate::Session, param: &str| {
+        session.execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": param }))
+    };
+    let stored = |session: &crate::Session, id: &str| {
+        session.project().channels[0].devices[0].params.iter().find(|p| p.id == id).map(|p| p.value)
+    };
+
+    let error = map(&mut session, "7").expect_err("mapping A asks for a fresh listing");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    start_mapping_read(instance);
+    instance.list_done(
+        Some(vec![param(7, "Gain A", 0.5), param(9, "Gain B", 0.25)]),
+        Instant::now(),
+        &Default::default(),
+    );
+    // Skip retrying A. A preset changes B silently, then B is mapped before another listing.
+    let error = map(&mut session, "9").expect_err("B cannot use A's abandoned reply");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    assert_eq!(stored(&session, "9"), None, "B's old value from A's reply was not stored");
+    assert_eq!(stored(&session, "7"), None, "A's base was not stored");
+    assert!(session.project().modulations.is_empty(), "neither parameter was mapped");
+
+    let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    start_mapping_read(instance);
+    instance.list_done(
+        Some(vec![param(7, "Gain A", 0.5), param(9, "Gain B", 0.75)]),
+        Instant::now(),
+        &Default::default(),
+    );
+    map(&mut session, "9").expect("map B after its own reply");
+    assert_eq!(stored(&session, "9"), Some(0.75), "B's own fresh value becomes its stored base");
+    assert_eq!(stored(&session, "7"), None, "A's base stays unset");
+    assert!(
+        session
+            .project()
+            .modulations
+            .iter()
+            .any(|mapping| mapping.target == session.project().channels[0].devices[0].id && mapping.param == "9"),
+        "B was mapped"
+    );
+    assert!(session.project().modulations.iter().all(|mapping| mapping.param != "7"), "A remains unmapped");
 }
 
 /// A read-only `lfo.list` answers from cached names even when several live listings are overdue,
@@ -1351,6 +1445,20 @@ fn mapping_while_a_listing_refreshes_does_not_store_the_old_preset_value() {
     assert!(session.project().modulations.is_empty(), "no mapping was made from the stale listing");
 
     let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    assert!(instance.listing_mapping.is_none(), "the running refresh was a panel read, not this mapping's");
+    instance.list_done(Some(vec![param(0.25)]), Instant::now(), &Default::default());
+    let error = session
+        .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
+        .expect_err("the panel read that predated the request cannot answer it");
+    assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    assert!(
+        session.project().channels[0].devices[0].params.iter().all(|p| p.id != "7"),
+        "the panel read's old value was not stored"
+    );
+    assert!(session.project().modulations.is_empty(), "no mapping was made from the panel read");
+
+    let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    start_mapping_read(instance);
     instance.list_done(Some(vec![param(0.75)]), Instant::now(), &Default::default());
     session
         .execute("lfo.map", &json!({ "track": 1, "device": 1, "slot": 1, "target": 0, "param": "7" }))
@@ -1888,6 +1996,11 @@ fn an_unmapped_plug_in_parameter_value_change_does_not_rebuild_the_graph() {
         !rack.sync_player_maps(&project, &devices, &mut player, &mut notices),
         "an unmapped parameter's listed value is not graph input"
     );
+    assert_eq!(player.plugin_params()[&key][0].value, 0.75, "the snapshot still advances past the unmapped value");
+    assert!(
+        !rack.sync_player_maps(&project, &devices, &mut player, &mut notices),
+        "the same unmapped value does not rebuild lookups on later syncs"
+    );
     let mut mapped = project.clone();
     mapped.modulations.push(ModulationMapping {
         source: DeviceId(1),
@@ -1899,10 +2012,12 @@ fn an_unmapped_plug_in_parameter_value_change_does_not_rebuild_the_graph() {
         bipolar: true,
     });
     let devices = plugin_devices(&mapped);
+    rack.instances.get_mut(&key).unwrap().param_info = Some(info(0.9));
     assert!(
         rack.sync_player_maps(&mapped, &devices, &mut player, &mut notices),
         "a mapped parameter's listed value is graph input"
     );
+    assert_eq!(player.plugin_params()[&key][0].value, 0.9, "the mapped value reached the engine");
 }
 
 /// Modulation echoes do not invalidate a fresh plug-in parameter listing; a manual editor edit
@@ -2019,6 +2134,7 @@ fn ordinary_lane_echoes_do_not_block_mapping_another_parameter() {
     let error = map_b(&mut session).expect_err("mapping B asks for a fresh listing");
     assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
     let instance = session.plugins.instances.get_mut(&key).expect("instance");
+    start_mapping_read(instance);
     instance.list_done(
         Some(vec![param(7, "Gain A", 0.5), param(9, "Gain B", 0.75)]),
         Instant::now(),
@@ -2030,7 +2146,7 @@ fn ordinary_lane_echoes_do_not_block_mapping_another_parameter() {
         crate::devices::keep_plugin_params_in_step(&mut session);
         assert_eq!(session.plugins.instances[&key].list_tried, fresh, "lane echoes keep the listing fresh");
         assert!(
-            session.plugins.instances[&key].mapping_listing_ready,
+            session.plugins.instances[&key].mapping_listing.is_some_and(|request| request.ready),
             "the fresh mapping listing survives lane echoes"
         );
     }
