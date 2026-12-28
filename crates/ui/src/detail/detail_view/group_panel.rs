@@ -4,6 +4,7 @@
 //! A device group's panel: its branches with their volume, pan, mute and solo, its Mix and Gain.
 
 use super::*;
+use crate::kit::menu::icons;
 
 /// Width of a device group's panel in a row, and of its Mix and Gain in the header.
 pub(super) const GROUP_WIDTH: f32 = 260.0;
@@ -1528,7 +1529,7 @@ fn drum_pads(
                     ui.close();
                 }
                 crate::kit::menu::separator(ui);
-                crate::kit::menu::submenu(ui, "Choke group", branch.choke != 0, |ui| {
+                crate::kit::menu::Entry::new("Choke group").icon(icons::CHOKE).marked(branch.choke != 0).submenu(ui, |ui| {
                     for choke in 0..=suhina_engine::model::MAX_CHOKE_GROUP {
                         let label = if choke == 0 { "Off".to_string() } else { format!("Group {choke}") };
                         if crate::kit::menu::item(ui, &label, branch.choke == choke).clicked() {
@@ -1541,7 +1542,7 @@ fn drum_pads(
                     }
                 });
                 crate::kit::menu::separator(ui);
-                crate::kit::menu::submenu(ui, "Trigger note", branch.key_low != index as u8 || branch.key_high != index as u8, |ui| {
+                crate::kit::menu::Entry::new("Trigger note").icon(icons::MIDI).marked(branch.key_low != index as u8 || branch.key_high != index as u8).submenu(ui, |ui| {
                     let mut value = f32::from(branch.key_low);
                     let response = crate::kit::menu::slider(ui, "Note", &mut value, 0.0..=127.0, 1.0, |v| {
                         crate::interaction::key_name::key_name(v.round() as u8)
@@ -1557,10 +1558,7 @@ fn drum_pads(
                         ));
                     }
                 });
-                crate::kit::menu::submenu(
-                    ui,
-                    "Velocity range",
-                    branch.velocity_low != 1 || branch.velocity_high != 127,
+                crate::kit::menu::Entry::new("Velocity range").icon(icons::VELOCITY).marked(branch.velocity_low != 1 || branch.velocity_high != 127).submenu(ui,
                     |ui| {
                         let mut low = f32::from(branch.velocity_low);
                         let low_response = crate::kit::menu::slider(
@@ -1603,7 +1601,7 @@ fn drum_pads(
                     },
                 );
                 crate::kit::menu::separator(ui);
-                crate::kit::menu::submenu(ui, "Outgoing note", branch.out_note.is_some(), |ui| {
+                crate::kit::menu::Entry::new("Outgoing note").icon(icons::OUTPUT).marked(branch.out_note.is_some()).submenu(ui, |ui| {
                     if crate::kit::menu::item(ui, "Same as trigger", branch.out_note.is_none()).clicked() {
                         actions.push(Action::new(
                             "pad.setOutNote",
@@ -1628,14 +1626,14 @@ fn drum_pads(
                     }
                 });
                 crate::kit::menu::separator(ui);
-                if crate::kit::menu::item(ui, "Replace sample…", false).clicked() {
+                if crate::kit::menu::command(ui, icons::AUDIO, "Replace sample…", None, true).clicked() {
                     actions.push(Action::new(
                         "pad.beginSampleReplace",
                         json!({ "track": track.0, "device": at, "pad": index }),
                     ));
                     ui.close();
                 }
-                if crate::kit::menu::entry(ui, "Clear pad", None, !branch.devices.is_empty()).clicked() {
+                if crate::kit::menu::command(ui, icons::ERASE, "Clear pad", None, !branch.devices.is_empty()).clicked() {
                     actions.push(Action::new("pad.clear", json!({ "track": track.0, "device": at, "pad": index })));
                     ui.close();
                 }

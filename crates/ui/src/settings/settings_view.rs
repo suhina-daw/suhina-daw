@@ -9,6 +9,7 @@ use egui::{Align2, Id, Pos2, Rect, Sense, Ui, Vec2, pos2};
 
 use crate::interaction::pick::PickField;
 use crate::kit::controls;
+use crate::kit::menu::icons;
 use crate::kit::motion;
 use crate::kit::theme::{self, Colors, PAD};
 use crate::kit::widgets;
@@ -1726,8 +1727,8 @@ const SHIPPED_REASON: &str =
 const DEFAULT_REASON: &str = "The default variant is the theme's own values; it can't be deleted";
 
 /// A menu item or button that is grayed with `reason` on hover when it does not apply.
-fn item(ui: &mut Ui, label: &str, reason: Option<&str>) -> bool {
-    let response = crate::kit::menu::entry(ui, label, None, reason.is_none());
+fn item(ui: &mut Ui, icon: &'static str, label: &str, reason: Option<&str>) -> bool {
+    let response = crate::kit::menu::command(ui, icon, label, None, reason.is_none());
     match reason {
         Some(reason) => {
             response.on_hover_text(reason);
@@ -1782,24 +1783,24 @@ fn theme_gallery(ui: &mut Ui, page: Rect, themes: &ThemesView, state: &mut PageS
         }
         let more = crate::kit::controls::button(ui, "More");
         egui::Popup::menu(&more).show(|ui| {
-            if crate::kit::menu::entry(ui, "New theme…", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::ADD, "New theme…", None, true).clicked() {
                 state.theme_dialog = Some(new_theme(None));
                 ui.close();
             }
-            for (label, action) in [
-                ("Import theme…", ThemeRequest::Import),
-                ("Export theme…", ThemeRequest::ExportPackage(current.clone())),
-                ("Open the themes folder", ThemeRequest::OpenFolder),
-                ("Back up themes", ThemeRequest::Backup),
+            for (icon, label, action) in [
+                (icons::IMPORT, "Import theme…", ThemeRequest::Import),
+                (icons::EXPORT, "Export theme…", ThemeRequest::ExportPackage(current.clone())),
+                (icons::FOLDER_OPEN, "Open the themes folder", ThemeRequest::OpenFolder),
+                (icons::SAVE, "Back up themes", ThemeRequest::Backup),
             ] {
-                if crate::kit::menu::entry(ui, label, None, true).clicked() {
+                if crate::kit::menu::command(ui, icon, label, None, true).clicked() {
                     request = Some(action);
                     ui.close();
                 }
             }
             crate::kit::menu::separator(ui);
             let refused = delete_refused(themes, &themes.current);
-            let response = crate::kit::menu::entry(ui, "Delete variant…", None, refused.is_none());
+            let response = crate::kit::menu::command(ui, icons::DELETE, "Delete variant…", None, refused.is_none());
             if let Some(reason) = refused {
                 response.on_hover_text(reason);
             } else if response.clicked() {
@@ -2114,39 +2115,40 @@ fn theme_card(
     }
     response.context_menu(|ui| {
         // The large card is the theme in use already.
-        if !active && crate::kit::menu::entry(ui, "Use", None, true).clicked() {
+        if !active && crate::kit::menu::command(ui, icons::ACCEPT, "Use", None, true).clicked() {
             asked = Some(ThemeRequest::Use(base.to_owned()));
             ui.close();
         }
-        if crate::kit::menu::entry(ui, "New theme from this…", None, true).clicked() {
+        if crate::kit::menu::command(ui, icons::ADD, "New theme from this…", None, true).clicked() {
             let from = if in_use { themes.current.clone() } else { base.to_owned() };
             state.theme_dialog = Some(new_theme(Some(from)));
             ui.close();
         }
         let refused = built_in.then_some(BUILT_IN_REASON);
-        if item(ui, "Theme info…", refused) {
+        if item(ui, icons::INFO, "Theme info…", refused) {
             let info = themes.info.iter().find(|(theme, _)| theme == base).map(|(_, i)| i.clone()).unwrap_or_default();
             state.theme_dialog = Some(ThemeDialog::Info { id: base.to_owned(), info });
             ui.close();
         }
-        if crate::kit::menu::entry(ui, "Export theme…", None, true).clicked() {
+        if crate::kit::menu::command(ui, icons::EXPORT, "Export theme…", None, true).clicked() {
             asked = Some(ThemeRequest::ExportPackage(base.to_owned()));
             ui.close();
         }
         if item(
             ui,
+            icons::FOLDER_OPEN,
             "Show in folder",
             built_in.then_some("Built-in themes are inside Suhina; Export theme… writes one's folder"),
         ) {
             asked = Some(ThemeRequest::Reveal(base.to_owned()));
             ui.close();
         }
-        if item(ui, "Add default artwork", refused) {
+        if item(ui, icons::IMAGE, "Add default artwork", refused) {
             asked = Some(ThemeRequest::AddDefaultArtwork(base.to_owned()));
             ui.close();
         }
         crate::kit::menu::separator(ui);
-        if item(ui, "Delete theme…", refused) {
+        if item(ui, icons::DELETE, "Delete theme…", refused) {
             state.theme_dialog = Some(ThemeDialog::Delete { id: base.to_owned(), name: name.clone(), revert: false });
             ui.close();
         }
@@ -2177,24 +2179,25 @@ fn theme_card(
                 asked = Some(ThemeRequest::Use((*variant).to_string()));
             }
             swatch.context_menu(|ui| {
-                if crate::kit::menu::entry(ui, "Use", None, true).clicked() {
+                if crate::kit::menu::command(ui, icons::ACCEPT, "Use", None, true).clicked() {
                     asked = Some(ThemeRequest::Use((*variant).to_string()));
                     ui.close();
                 }
-                if crate::kit::menu::entry(ui, "Edit…", None, true).clicked() {
+                if crate::kit::menu::command(ui, icons::RENAME, "Edit…", None, true).clicked() {
                     asked = Some(ThemeRequest::Use((*variant).to_string()));
                     state.theme_editor = true;
                     state.scrolled = None;
                     ui.close();
                 }
-                if crate::kit::menu::entry(ui, "Duplicate", None, true).clicked() {
+                if crate::kit::menu::command(ui, icons::DUPLICATE, "Duplicate", None, true).clicked() {
                     asked = Some(ThemeRequest::DuplicateVariant((*variant).to_string()));
                     ui.close();
                 }
                 crate::kit::menu::separator(ui);
                 let revert = themes.overridden.iter().any(|o| o == variant);
-                let label = if revert { "Revert to built-in…" } else { "Delete…" };
-                if item(ui, label, delete_refused(themes, variant)) {
+                let (icon, label) =
+                    if revert { (icons::RESET, "Revert to built-in…") } else { (icons::DELETE, "Delete…") };
+                if item(ui, icon, label, delete_refused(themes, variant)) {
                     state.theme_dialog = Some(delete_variant(themes, variant));
                     ui.close();
                 }

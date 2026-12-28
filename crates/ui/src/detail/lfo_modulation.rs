@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::detail::detail_view::{DeviceAt, GraphParameter, ParamModulation};
 use crate::detail::device_widgets::PanelState;
+use crate::kit::menu::icons;
 use crate::kit::theme;
 use crate::kit::widgets::{self, Action};
 
@@ -273,7 +274,7 @@ pub(crate) fn mapped_popups(
             crate::kit::menu::hint(ui, &format!("{param_name} is driven by the LFO"));
             crate::kit::menu::separator(ui);
             let label = format!("Unmap {param_name} from LFO slot {}", mapping.slot);
-            if crate::kit::menu::Entry::new("Delete").named(&label).show(ui).clicked() {
+            if crate::kit::menu::Entry::new("Delete").icon(icons::DELETE).named(&label).show(ui).clicked() {
                 actions.push(Action::new(
                     "lfo.unmap",
                     json!({

@@ -1057,7 +1057,7 @@ fn show_lanes(
             state.signature_menu_beat = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
         }
         menu::context(response, |ui| {
-            if menu::entry(ui, "Add marker here", None, true).clicked() {
+            if menu::command(ui, menu::icons::START, "Add marker here", None, true).clicked() {
                 actions.push(Action::new("marker.add", json!({ "beat": state.marker_menu_beat })));
                 ui.close();
             }
@@ -1071,17 +1071,18 @@ fn show_lanes(
             // A click into its field must not close it, as a click on any item of a menu does;
             // its list's picks and Enter close it themselves.
             menu::Entry::new(&format!("Time signature from bar {shown}"))
+                .icon(menu::icons::METER)
                 .keep_open()
                 .submenu(ui, |ui| menus::time_signature_menu(ui, shown, current, same, actions));
             let remove = format!("Remove the time-signature change at bar {shown}");
-            if changed && menu::entry(ui, &remove, None, true).clicked() {
+            if changed && menu::command(ui, menu::icons::DELETE, &remove, None, true).clicked() {
                 actions.push(Action::new("timeSignature.delete", json!({ "bar": shown })));
                 ui.close();
             }
             // Empty time as long as the time selection, at its start; what comes after moves
             // later (#713).
             if let Some(selection) = state.time_selection.as_ref()
-                && menu::entry(ui, "Add section", None, true).clicked()
+                && menu::command(ui, menu::icons::INSERT_TIME, "Add section", None, true).clicked()
             {
                 actions
                     .push(Action::new("range.insertTime", json!({ "start": selection.start, "end": selection.end })));
@@ -1128,7 +1129,15 @@ fn show_lanes(
     let corner_response = ui.interact(corner, Id::unique("arrangement-header-corner"), Sense::click());
     menu::context(&corner_response, |ui| {
         let text = if state.headers_left { "Track headers on the right" } else { "Track headers on the left" };
-        if menu::entry(ui, text, None, true).clicked() {
+        if menu::command(
+            ui,
+            if state.headers_left { menu::icons::PANEL_RIGHT } else { menu::icons::PANEL_LEFT },
+            text,
+            None,
+            true,
+        )
+        .clicked()
+        {
             state.headers_left = !state.headers_left;
             ui.close();
         }

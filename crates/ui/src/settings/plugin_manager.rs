@@ -13,6 +13,7 @@
 
 use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Ui, Vec2};
 
+use crate::kit::menu::icons;
 use crate::kit::theme::{self, PAD};
 use crate::kit::{motion, widgets};
 use crate::settings::settings_view::{PluginRequest, PluginsView, PresetRow};
@@ -1306,7 +1307,7 @@ fn columns_menu(ui: &mut Ui, state: &mut ManagerState, out: &mut ManagerOut) {
         }
     }
     crate::kit::menu::separator(ui);
-    if crate::kit::menu::entry(ui, "Show every column", None, true).clicked() {
+    if crate::kit::menu::command(ui, icons::LANES, "Show every column", None, true).clicked() {
         state.hidden.clear();
         out.hidden = Some(Vec::new());
         ui.close();
@@ -1472,7 +1473,15 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
                     continue;
                 }
                 let what = if specs.len() > 1 { format!("{} plug-ins", specs.len()) } else { "the plug-in".into() };
-                if crate::kit::menu::entry(ui, &format!("{verb} {what}"), None, !scanning).clicked() {
+                if crate::kit::menu::command(
+                    ui,
+                    if enabled { icons::POWER } else { icons::POWER_OFF },
+                    &format!("{verb} {what}"),
+                    None,
+                    !scanning,
+                )
+                .clicked()
+                {
                     asked.toggled_many = Some((specs, enabled));
                     ui.close();
                 }
@@ -1486,7 +1495,7 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
                 }
                 let what = if specs.len() > 1 { format!("{} plug-ins", specs.len()) } else { "the plug-in".into() };
                 let text = format!("{verb} {what} as owned");
-                if crate::kit::menu::entry(ui, &text, None, !scanning).clicked() {
+                if crate::kit::menu::command(ui, icons::STAR, &text, None, !scanning).clicked() {
                     asked.owned_many = Some((specs, mark));
                     ui.close();
                 }
@@ -1499,7 +1508,10 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
                 if !rest.is_empty() {
                     let text = format!("Turn off the rest of {vendor} ({})", rest.len());
                     let tip = "Every one of this vendor's plug-ins that is not marked as owned is switched off";
-                    if crate::kit::menu::entry(ui, &text, None, !scanning).on_hover_text(tip).clicked() {
+                    if crate::kit::menu::command(ui, icons::POWER_OFF, &text, None, !scanning)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
                         asked.toggled_many = Some((rest, false));
                         ui.close();
                     }
@@ -1508,14 +1520,14 @@ fn row(ui: &mut Ui, line: &Line, width: f32, plugins: &PluginsView, shown: &Show
         } else {
             let files: Vec<String> = these.iter().filter_map(|k| k.strip_prefix("file:")).map(str::to_string).collect();
             let what = if files.len() > 1 { format!("Scan {} files again", files.len()) } else { "Scan again".into() };
-            if crate::kit::menu::entry(ui, &what, None, !scanning).clicked() {
+            if crate::kit::menu::command(ui, icons::REFRESH, &what, None, !scanning).clicked() {
                 asked.again = Some(files);
                 ui.close();
             }
         }
         if let Some(reveal) = &line.reveal {
             crate::kit::menu::separator(ui);
-            if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::FOLDER_OPEN, show_in_folder_label(), None, true).clicked() {
                 asked.show = Some(reveal.clone());
                 ui.close();
             }
@@ -1610,7 +1622,7 @@ fn hosting_menu(ui: &mut Ui, keys: &[String], plugins: &PluginsView, scanning: b
     if specs.is_empty() {
         return;
     }
-    crate::kit::menu::submenu(ui, "Process", false, |ui| {
+    crate::kit::menu::Entry::new("Process").icon(icons::PROCESS).submenu(ui, |ui| {
         for (hosting, on, allowed) in choices {
             let allowed = allowed && !scanning;
             let response = crate::kit::menu::Entry::new(hosting_label(hosting))

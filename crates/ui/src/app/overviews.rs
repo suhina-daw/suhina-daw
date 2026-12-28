@@ -423,15 +423,15 @@ impl App {
         let mut numbers = view.mixer_insert_numbers;
         let mut toggled = false;
         egui::Popup::menu(&options).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            toggled = crate::kit::menu::Entry::new("Mixer").checkbox(on).show(ui).clicked();
+            toggled = crate::kit::menu::Entry::new("Mixer").check(on).show(ui).clicked();
             crate::kit::menu::separator(ui);
             for (words, shown) in ["Inputs and outputs", "Inserts", "Sends"].into_iter().zip(&mut shown) {
-                if crate::kit::menu::Entry::new(words).checkbox(*shown).show(ui).clicked() {
+                if crate::kit::menu::Entry::new(words).check(*shown).show(ui).clicked() {
                     *shown = !*shown;
                 }
             }
             crate::kit::menu::separator(ui);
-            if crate::kit::menu::Entry::new("Insert numbers").checkbox(numbers).show(ui).clicked() {
+            if crate::kit::menu::Entry::new("Insert numbers").check(numbers).show(ui).clicked() {
                 numbers = !numbers;
             }
         });

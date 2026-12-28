@@ -16,6 +16,7 @@ use egui::{Align2, Color32, FontId, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
 use suhina_library::find::{Found, Walked, rank_candidates, walk_for_names};
 use suhina_session::{ProjectId, Projects};
 
+use crate::kit::menu::icons;
 use crate::kit::theme::{self, PAD};
 use crate::kit::{table, widgets};
 
@@ -1400,25 +1401,25 @@ fn row_view(
         asked.locate = Some(row.file.clone());
     }
     response.context_menu(|ui| {
-        if crate::kit::menu::entry(ui, "Copy file name", None, true).clicked() {
+        if crate::kit::menu::command(ui, icons::COPY, "Copy file name", None, true).clicked() {
             asked.copy = Some(name.clone());
             ui.close();
         }
-        if crate::kit::menu::entry(ui, "Copy original path", None, true).clicked() {
+        if crate::kit::menu::command(ui, icons::COPY, "Copy original path", None, true).clicked() {
             asked.copy = Some(row.last_path.display().to_string());
             ui.close();
         }
         crate::kit::menu::separator(ui);
-        if crate::kit::menu::entry(ui, "Locate…", None, true).clicked() {
+        if crate::kit::menu::command(ui, icons::FIND, "Locate…", None, true).clicked() {
             asked.locate = Some(row.file.clone());
             ui.close();
         }
         if let Some(chosen) = &row.chosen {
-            if crate::kit::menu::entry(ui, show_in_folder_label(), None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::FOLDER_OPEN, show_in_folder_label(), None, true).clicked() {
                 asked.reveal = Some(chosen.clone());
                 ui.close();
             }
-            if crate::kit::menu::entry(ui, "Leave it missing", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::CLOSE, "Leave it missing", None, true).clicked() {
                 asked.leave = Some(row.file.clone());
                 ui.close();
             }

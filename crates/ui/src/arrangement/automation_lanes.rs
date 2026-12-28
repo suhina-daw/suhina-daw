@@ -2555,12 +2555,12 @@ fn group_heading(
         if !picked.contains(&index) {
             picked = vec![index];
         }
-        if menu::entry(ui, "Rename", None, true).clicked() {
+        if menu::command(ui, menu::icons::RENAME, "Rename", None, true).clicked() {
             state.renaming = Some((track, index, group.name.clone()));
             ui.close();
         }
         let ungroup = if picked.len() > 1 { format!("Ungroup {} groups", picked.len()) } else { "Ungroup".into() };
-        if menu::entry(ui, &ungroup, None, true).clicked() {
+        if menu::command(ui, menu::icons::UNGROUP, &ungroup, None, true).clicked() {
             let mut changed = layout.clone();
             changed.ungroup(&picked);
             actions.push(changed.action(track));
@@ -2568,7 +2568,7 @@ fn group_heading(
             ui.close();
         }
         let delete = if picked.len() > 1 { format!("Delete {} groups", picked.len()) } else { "Delete group".into() };
-        if menu::entry(ui, &delete, None, true).clicked() {
+        if menu::command(ui, menu::icons::DELETE, &delete, None, true).clicked() {
             let mut changed = layout.clone();
             changed.remove(&[], &picked);
             actions.push(changed.action(track));
@@ -3155,7 +3155,7 @@ fn lane(
         };
         // On the line: Add value puts a point on it there, on the grid, keeping its shape.
         if let Some(at) = state.menu_line {
-            if menu::entry(ui, "Add value", None, true).clicked() {
+            if menu::command(ui, menu::icons::POINT, "Add value", None, true).clicked() {
                 let mut params = key.params(track);
                 params["beat"] = json!(at);
                 // Without a value the command splits a bent segment so it plays as before; a lane
@@ -3190,7 +3190,9 @@ fn lane(
                     state.new_shape = (state.new_shape != Some(shape)).then_some(shape);
                     ui.close();
                 }
-                if state.new_shape.is_some() && menu::entry(ui, "Straight lines for new points", None, true).clicked() {
+                if state.new_shape.is_some()
+                    && menu::command(ui, menu::icons::LINE, "Straight lines for new points", None, true).clicked()
+                {
                     state.new_shape = None;
                     ui.close();
                 }
@@ -3575,20 +3577,28 @@ fn lane(
             egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
             |ui| {
                 // Edit value: a field beside the point takes the value typed, in the set command's unit.
-                if menu::entry(ui, "Edit value", None, true).clicked() {
+                if menu::command(ui, menu::icons::RENAME, "Edit value", None, true).clicked() {
                     state.editing = Some((track, key.clone(), index, param.scale.typed_text(point.value)));
                     ui.close();
                 }
                 menu::separator(ui);
                 let several = state.selection.as_ref().filter(|s| selected && s.points.len() > 1);
                 if let Some(selection) = several {
-                    if menu::entry(ui, &format!("Delete {} points", selection.points.len()), None, true).clicked() {
+                    if menu::command(
+                        ui,
+                        menu::icons::DELETE,
+                        &format!("Delete {} points", selection.points.len()),
+                        None,
+                        true,
+                    )
+                    .clicked()
+                    {
                         if let Some(action) = state.delete_selected() {
                             actions.push(action);
                         }
                         ui.close();
                     }
-                } else if menu::entry(ui, "Delete point", None, true).clicked() {
+                } else if menu::command(ui, menu::icons::DELETE, "Delete point", None, true).clicked() {
                     let mut params = key.params(track);
                     params["point"] = json!(index);
                     actions.push(Action::new("automation.deletePoint", params));
@@ -3680,7 +3690,9 @@ fn range_menu(
     let shown = if (bars - bars.round()).abs() < 1e-6 { format!("{}", bars.round()) } else { format!("{bars:.2}") };
     menu::heading(ui, &format!("{shown} bar{} selected", if (bars - 1.0).abs() < 1e-6 { "" } else { "s" }));
     // The range's span loops, over every lane it reaches, as Ctrl+L does.
-    if menu::entry(ui, "Loop selection", Some(&crate::settings::keymap::shown("Ctrl+L")), true).clicked() {
+    if menu::command(ui, menu::icons::LOOP, "Loop selection", Some(&crate::settings::keymap::shown("Ctrl+L")), true)
+        .clicked()
+    {
         actions.push(Action::new("transport.setLoop", json!({ "start": start, "end": end, "enabled": true })));
         ui.close();
     }
@@ -4368,7 +4380,7 @@ fn lane_header(
     let grouped = layout.groups.iter().position(|g| g.keys.contains(&param.key));
     menu::context(&background, |ui| {
         let tall = state.heights.contains_key(&(track, param.key.clone()));
-        if menu::entry(ui, "Reset height", None, tall).clicked() {
+        if menu::command(ui, menu::icons::RESET, "Reset height", None, tall).clicked() {
             state.set_lane_height(track, &param.key, LANE);
             ui.close();
         }
@@ -4380,7 +4392,7 @@ fn lane_header(
         // The picked lanes, or this one alone when it is not picked.
         let keys = state.dragged_with(track, &param.key, params);
         let label = if keys.len() > 1 { format!("Group {} lanes", keys.len()) } else { "Group lane".into() };
-        if menu::entry(ui, &label, None, true).clicked() {
+        if menu::command(ui, menu::icons::GROUP, &label, None, true).clicked() {
             let mut changed = layout.clone();
             changed.group(&keys);
             actions.push(changed.action(track));
@@ -4388,7 +4400,7 @@ fn lane_header(
             ui.close();
         }
         if let Some(index) = grouped
-            && menu::entry(ui, "Ungroup", None, true).clicked()
+            && menu::command(ui, menu::icons::UNGROUP, "Ungroup", None, true).clicked()
         {
             let mut changed = layout.clone();
             changed.ungroup(&[index]);

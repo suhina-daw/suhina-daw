@@ -402,7 +402,7 @@ pub(crate) fn show(
                         }
                     }
                     menu::separator(ui);
-                    if menu::item(ui, "Reset peak", false).clicked() {
+                    if menu::command(ui, menu::icons::RESET, "Reset peak", None, true).clicked() {
                         reset = true;
                         ui.close();
                     }

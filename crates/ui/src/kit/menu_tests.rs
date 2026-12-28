@@ -169,7 +169,7 @@ fn built() -> Harness<'static, (Vec<String>, f32)> {
                     }
                 };
                 click(ui, super::Entry::new("Wood").chosen(false).enabled(false).named("Sound: Wood"), "Wood");
-                click(ui, super::Entry::new("Snap").checkbox(true).key(Some("Ctrl+4")), "Snap");
+                click(ui, super::Entry::new("Snap").check(true).key(Some("Ctrl+4")), "Snap");
                 click(ui, super::Entry::new("Mode").value("Draw"), "Mode");
                 super::Entry::new("Recolor").enabled(false).submenu(ui, |ui| {
                     super::item(ui, "Red", false);
@@ -349,8 +349,8 @@ fn the_icon_column_fits_beside_the_name_and_shortcut() {
         let width = entry.icon(super::icons::QUANTIZE).width(ui);
         assert!(width >= entry.width(ui) + 16.0);
         assert_eq!(width, entry.icon(super::icons::CHOP).enabled(false).width(ui));
-        assert_eq!(width, entry.checkbox(false).width(ui));
-        assert_eq!(width, entry.checkbox(true).width(ui));
+        assert_eq!(width, entry.check(false).width(ui));
+        assert_eq!(width, entry.check(true).width(ui));
     });
     harness.run();
 }
@@ -462,4 +462,61 @@ fn a_menus_field_starts_from_its_value_each_time_it_opens() {
     *harness.state_mut() = "90".to_owned();
     harness.run();
     assert!(harness.query_by_label("Shown: 90").is_some());
+}
+
+/// Every picture drawn here parses and has a shape in it, and no two names draw the same one.
+#[test]
+fn every_menu_icon_has_a_picture_of_its_own() {
+    let source = include_str!("menu/icons.rs");
+    let mut seen = std::collections::HashMap::new();
+    // Each as it is written: `pub const NAME: &str = path!("…");`, on one line or on several.
+    for (name, rest) in source.split("pub const ").skip(1).filter_map(|item| item.split_once(':')) {
+        let Some((_, drawn)) = rest.split_once("path!(") else { continue };
+        let path = drawn.split('"').nth(1).expect("a path");
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="black" d="{path}"/></svg>"#
+        );
+        let tree = crate::kit::skin::parse_svg(&svg).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(tree.root().has_children(), "{name} draws nothing");
+        let bounds = tree.root().bounding_box().unwrap_or_else(|| panic!("{name} has no size"));
+        assert!(
+            bounds.left() >= 0.0 && bounds.top() >= 0.0 && bounds.right() <= 16.0 && bounds.bottom() <= 16.0,
+            "{name} stays in its square: {bounds:?}"
+        );
+        if let Some(other) = seen.insert(path, name) {
+            panic!("{name} and {other} draw the same picture");
+        }
+    }
+    assert!(seen.len() > 50, "the icons were read: {}", seen.len());
+}
+
+/// A command and a check box draw their picture in the leading column, and their words start at the
+/// same place; a check box is not filled when it is on.
+#[test]
+fn commands_and_check_boxes_share_the_icon_column() {
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(400.0, 300.0)).build_ui(|ui| {
+        crate::kit::theme::install(ui.ctx());
+        ui.button("Open").context_menu(|ui| {
+            super::command(ui, super::icons::DELETE, "Delete", None, true);
+            super::toggle(ui, "Legato", true);
+            super::entry(ui, "Drums", None, true);
+        });
+    });
+    harness.run();
+    harness.get_by_label("Open").click_secondary();
+    harness.run();
+    harness.run();
+    let picture = |label: &str| {
+        let row = harness.get_by_label(label).rect();
+        harness.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.brush.is_some() && row.contains_rect(rect.rect) => {
+                Some(rect.rect.center().x - row.left())
+            }
+            _ => None,
+        })
+    };
+    let (delete, legato) = (picture("Delete").expect("an icon"), picture("Legato").expect("a check box"));
+    assert!((delete - legato).abs() < 0.5, "one column: {delete} and {legato}");
+    assert!(delete < 24.0, "at the start of the row: {delete}");
+    assert!(picture("Drums").is_none(), "a name has no icon");
 }

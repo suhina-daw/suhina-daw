@@ -364,6 +364,14 @@ The strips of [Mixer strip](#mixer-strip-session) in a panel between the timelin
 | Gaps | 8 px before the buses and before Main |
 | Too low a window | The panel is drawn lower, to 46 px, then not at all; the timeline keeps 160 px |
 
+### Menu rows
+
+A row that does something has an icon at its start: every command, and every row that opens a
+submenu of commands or settings. The same action has the same icon in every menu, the menu bar's
+too, and the words and the key stay beside it. A check box shows its state in the same column. A row that is a choice in
+a list (a grid size, a note, a launch mode) or a name (a track, a device, a recent project) has no
+icon; the chosen one is filled.
+
 ### Value field (slider)
 
 In a menu, click the value beside a slider, type and press Enter. The field accepts numbers

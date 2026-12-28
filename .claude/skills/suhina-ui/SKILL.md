@@ -66,8 +66,9 @@ finishing, the checks of [`working-on-suhina`](../working-on-suhina/SKILL.md) ap
 - **Kit widgets, not egui's** (AGENTS.md golden rule 15): a button is `widgets::button`, a field
   `widgets::text_input`, a value `widgets::number_input`/`percent_slider`, a switch
   `widgets::lit_toggle`, words `widgets::text_in`, and a menu's rows `kit::menu` (`item` for a
-  choice, `entry` for an action with its key and grayed state, `toggle` for a check box,
-  `submenu`, `heading`, `hint`, `note`, `separator`, `slider`) inside the menu egui opens; a row
+  choice, `command` for an action with its icon from `menu::icons`, its key and grayed state,
+  `entry` for a row that is a name and has no icon, `toggle` for a check box,
+  `submenu` (`Entry::icon` first when it holds commands), `heading`, `hint`, `note`, `separator`, `slider`) inside the menu egui opens; a row
   that needs more (a grayed choice, a key beside a check box, a value at its right end, a name
   read out apart from its words, a compact row, a submenu a click inside keeps open) is built
   with `menu::Entry`. A `menu::slider` includes a text input labelled `<name> value`.

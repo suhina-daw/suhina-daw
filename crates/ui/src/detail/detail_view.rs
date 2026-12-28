@@ -2465,17 +2465,26 @@ pub(crate) fn show_ara_steps(
         }
         egui::Popup::context_menu(&response).align(egui::RectAlign::TOP_START).align_alternatives(&[]).show(|ui| {
             use crate::kit::menu;
-            if menu::entry(ui, "Open editor", None, true).clicked() {
+            if menu::command(ui, menu::icons::WINDOW, "Open editor", None, true).clicked() {
                 actions.push(Action::new("view.araStage", params(*device)));
                 ui.close();
             }
-            if menu::entry(ui, "Render", None, !rendering && (printed || info.live == Some(*device))).clicked() {
+            if menu::command(
+                ui,
+                menu::icons::AUDIO,
+                "Render",
+                None,
+                !rendering && (printed || info.live == Some(*device)),
+            )
+            .clicked()
+            {
                 actions.push(Action::new("view.araRender", params(*device)));
                 ui.close();
             }
             if printed
-                && menu::entry(
+                && menu::command(
                     ui,
+                    if info.preview == Some(*device) { menu::icons::MUTE } else { menu::icons::UNMUTE },
                     if info.preview == Some(*device) { "End preview" } else { "Listen live" },
                     None,
                     !rendering,
@@ -2487,9 +2496,9 @@ pub(crate) fn show_ara_steps(
                 ui.close();
             }
             menu::separator(ui);
-            menu::submenu(ui, "Delete from track", false, |ui| {
+            menu::Entry::new("Delete from track").icon(menu::icons::DELETE).submenu(ui, |ui| {
                 menu::hint(ui, "Removes this editor for all clips. Printed audio stays.");
-                if menu::entry(ui, "Delete", None, !rendering).clicked() {
+                if menu::command(ui, menu::icons::DELETE, "Delete", None, !rendering).clicked() {
                     actions.push(Action::new("device.remove", json!({"track":track.0,"device":device})));
                     ui.close();
                 }

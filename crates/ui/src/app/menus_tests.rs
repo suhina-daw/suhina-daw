@@ -114,6 +114,26 @@ fn without_a_project_saving_is_grayed_out_and_opening_is_not() {
     assert!(find(&menus[1].entries, "edit.undo").is_some_and(|item| !item.enabled));
 }
 
+/// Every command of the menu bar has an icon; the names of recent projects have none.
+#[test]
+fn every_command_of_the_menu_bar_has_an_icon() {
+    fn check(entries: &[Entry]) {
+        for entry in entries {
+            match entry {
+                Entry::Separator => {}
+                Entry::Item(item) => {
+                    let recent = item.id.starts_with("menu.recent.");
+                    assert_eq!(item.icon.is_none(), recent, "{}", item.id);
+                }
+                Entry::Submenu { entries, .. } => check(entries),
+            }
+        }
+    }
+    for menu in crate::App::new().menus() {
+        check(&menu.entries);
+    }
+}
+
 /// One frame of two titles side by side, with `events` as the frame's input: the menus
 /// open afterwards.
 fn titles_frame(ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<&'static str> {

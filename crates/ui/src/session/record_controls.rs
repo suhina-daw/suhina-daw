@@ -112,30 +112,34 @@ pub fn metronome_menu(
 ) {
     use suhina_engine::ClickRoute;
     let on = metronome.on;
-    menu::submenu(ui, "Sound", false, |ui| {
-        if let Some(id) = sound_choices(ui, metronome, Some(metronome.sound.as_str())) {
-            actions.push(Action::new("transport.setMetronome", json!({ "on": on, "sound": id })));
-            ui.close();
-        }
-    })
-    .on_hover_text("The sound every beat plays");
-    menu::submenu(ui, "Bar sound", false, |ui| {
-        let higher = metronome.accent.is_none();
-        if menu::item(ui, "Beat sound, higher", higher)
-            .on_hover_text("The first beat of a bar plays the beat's sound, higher")
-            .clicked()
-            && !higher
-        {
-            actions.push(Action::new("transport.setMetronome", json!({ "on": on, "accent": "higher" })));
-            ui.close();
-        }
-        menu::separator(ui);
-        if let Some(id) = sound_choices(ui, metronome, metronome.accent.as_deref()) {
-            actions.push(Action::new("transport.setMetronome", json!({ "on": on, "accent": id })));
-            ui.close();
-        }
-    })
-    .on_hover_text("The sound the first beat of a bar plays");
+    menu::Entry::new("Sound")
+        .icon(menu::icons::UNMUTE)
+        .submenu(ui, |ui| {
+            if let Some(id) = sound_choices(ui, metronome, Some(metronome.sound.as_str())) {
+                actions.push(Action::new("transport.setMetronome", json!({ "on": on, "sound": id })));
+                ui.close();
+            }
+        })
+        .on_hover_text("The sound every beat plays");
+    menu::Entry::new("Bar sound")
+        .icon(menu::icons::METRONOME)
+        .submenu(ui, |ui| {
+            let higher = metronome.accent.is_none();
+            if menu::item(ui, "Beat sound, higher", higher)
+                .on_hover_text("The first beat of a bar plays the beat's sound, higher")
+                .clicked()
+                && !higher
+            {
+                actions.push(Action::new("transport.setMetronome", json!({ "on": on, "accent": "higher" })));
+                ui.close();
+            }
+            menu::separator(ui);
+            if let Some(id) = sound_choices(ui, metronome, metronome.accent.as_deref()) {
+                actions.push(Action::new("transport.setMetronome", json!({ "on": on, "accent": id })));
+                ui.close();
+            }
+        })
+        .on_hover_text("The sound the first beat of a bar plays");
     menu::separator(ui);
     menu::heading(ui, "Plays");
     for choice in ClickRoute::ALL {

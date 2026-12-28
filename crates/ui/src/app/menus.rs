@@ -23,7 +23,7 @@ pub struct Menu {
 pub enum Entry {
     Item(Item),
     Separator,
-    Submenu { label: String, enabled: bool, entries: Vec<Entry> },
+    Submenu { label: String, icon: &'static str, enabled: bool, entries: Vec<Entry> },
 }
 
 /// An item: what it runs, what it reads, its keys as text and whether it can be picked now.
@@ -34,13 +34,15 @@ pub struct Item {
     pub label: String,
     pub shortcut: String,
     pub enabled: bool,
+    /// Its artwork in the window's bar (`kit::menu::icons`); the system's bar shows none.
+    pub icon: Option<&'static str>,
     /// Shown when the pointer rests on it.
     pub hint: Option<String>,
 }
 
 impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { id: id.into(), label: label.into(), shortcut: String::new(), enabled: true, hint: None }
+        Self { id: id.into(), label: label.into(), shortcut: String::new(), enabled: true, icon: None, hint: None }
     }
 
     pub fn keys(mut self, shortcut: String) -> Self {
@@ -50,6 +52,11 @@ impl Item {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub fn icon(mut self, svg: &'static str) -> Self {
+        self.icon = Some(svg);
         self
     }
 
@@ -95,8 +102,11 @@ fn entries(ui: &mut Ui, entries: &[Entry], picked: &mut Option<String>) {
         match entry {
             Entry::Separator => menu::separator(ui),
             Entry::Item(item) => {
-                let mut response =
-                    menu::Entry::new(&item.label).key(Some(&item.shortcut)).enabled(item.enabled).show(ui);
+                let mut entry = menu::Entry::new(&item.label).key(Some(&item.shortcut)).enabled(item.enabled);
+                if let Some(icon) = item.icon {
+                    entry = entry.icon(icon);
+                }
+                let mut response = entry.show(ui);
                 if let Some(hint) = &item.hint {
                     response = response.on_hover_text(hint);
                 }
@@ -105,9 +115,10 @@ fn entries(ui: &mut Ui, entries: &[Entry], picked: &mut Option<String>) {
                     ui.close();
                 }
             }
-            Entry::Submenu { label, enabled, entries: inner } => {
+            Entry::Submenu { label, icon, enabled, entries: inner } => {
                 // A submenu of the bar's is the bar's menu too (`menu`), on a layer of its own.
                 menu::Entry::new(label)
+                    .icon(icon)
                     .enabled(*enabled)
                     .submenu(ui, |ui| open_menu(ui, |ui| self::entries(ui, inner, picked)));
             }

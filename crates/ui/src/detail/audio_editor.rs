@@ -556,8 +556,9 @@ fn menu_items(ui: &mut Ui, cx: &MenuCx<'_>, state: &mut AudioEditorState, action
     let markers = &clip.view.markers;
     let warped = markers.len() >= 2;
     let key = |action: &str| cx.keymap.label(action);
-    let pick = |ui: &mut Ui, text: &str, shortcut: Option<String>, enabled: bool| {
-        let clicked = menu::action(ui, text, shortcut.as_deref(), enabled).clicked();
+    let pick = |ui: &mut Ui, icon: &'static str, text: &str, shortcut: Option<String>, enabled: bool| {
+        let entry = menu::Entry::new(text).icon(icon).key(shortcut.as_deref()).enabled(enabled);
+        let clicked = entry.compact().show(ui).clicked();
         if clicked {
             ui.close();
         }
@@ -571,7 +572,7 @@ fn menu_items(ui: &mut Ui, cx: &MenuCx<'_>, state: &mut AudioEditorState, action
             .filter(|_| markers.len() > 2)
             .map(|beat| Action::new("clip.removeWarpMarker", with_address(address, json!({ "beat": beat }))))
     });
-    if pick(ui, "Delete", key("selection.delete"), delete.is_some())
+    if pick(ui, menu::icons::DELETE, "Delete", key("selection.delete"), delete.is_some())
         && let Some(action) = delete
     {
         state.picked.clear();
@@ -579,60 +580,63 @@ fn menu_items(ui: &mut Ui, cx: &MenuCx<'_>, state: &mut AudioEditorState, action
     }
     line(ui);
     let quantize = state.quantize_key(clip);
-    if pick(ui, "Quantize", key("pianoRoll.quantize"), quantize.is_some())
+    if pick(ui, menu::icons::QUANTIZE, "Quantize", key("pianoRoll.quantize"), quantize.is_some())
         && let Some(action) = quantize
     {
         actions.push(action);
     }
     // The quantize grid and amount, beside the menu: no dialog to open first.
     let (grid, amount) = state.quantize();
-    menu::submenu(ui, &format!("Quantize settings: {grid}, {amount:.0} %"), false, |ui| {
-        menu::heading(ui, "Grid");
-        for g in crate::detail::piano_roll::QUANTIZE_GRIDS {
-            if menu::item(ui, g, g == grid).clicked() {
-                state.quantize_grid = g;
-                ui.close();
+    menu::Entry::new(&format!("Quantize settings: {grid}, {amount:.0} %")).icon(menu::icons::SETTINGS).submenu(
+        ui,
+        |ui| {
+            menu::heading(ui, "Grid");
+            for g in crate::detail::piano_roll::QUANTIZE_GRIDS {
+                if menu::item(ui, g, g == grid).clicked() {
+                    state.quantize_grid = g;
+                    ui.close();
+                }
             }
-        }
-        menu::separator(ui);
-        menu::heading(ui, "Amount");
-        for a in [100.0, 75.0, 50.0, 25.0] {
-            if menu::item(ui, &format!("{a:.0} %"), (a - amount).abs() < 1e-9).clicked() {
-                state.quantize_amount = a;
-                ui.close();
+            menu::separator(ui);
+            menu::heading(ui, "Amount");
+            for a in [100.0, 75.0, 50.0, 25.0] {
+                if menu::item(ui, &format!("{a:.0} %"), (a - amount).abs() < 1e-9).clicked() {
+                    state.quantize_amount = a;
+                    ui.close();
+                }
             }
-        }
-    });
+        },
+    );
     line(ui);
-    if pick(ui, "Add warp marker here", None, warped) {
+    if pick(ui, menu::icons::WARP, "Add warp marker here", None, warped) {
         actions.push(Action::new("clip.addWarpMarker", with_address(address, json!({ "beat": at.marker_beat }))));
     }
-    if pick(ui, "Add warp markers at transients", None, warped) {
+    if pick(ui, menu::icons::AUDIO, "Add warp markers at transients", None, warped) {
         actions.push(Action::new("clip.addWarpMarkersAtTransients", with_address(address, json!({}))));
     }
-    if pick(ui, "Reset warp…", None, true) {
+    if pick(ui, menu::icons::RESET, "Reset warp…", None, true) {
         state.reset_open = true;
     }
     line(ui);
     let looped = state.loop_span().is_some();
-    if pick(ui, "Loop selection", key("pianoRoll.loop"), looped) {
+    if pick(ui, menu::icons::LOOP, "Loop selection", key("pianoRoll.loop"), looped) {
         actions.extend(state.loop_key(clip));
     }
-    if pick(ui, "Set clip start here", None, true) {
+    if pick(ui, menu::icons::START, "Set clip start here", None, true) {
         actions.push(Action::new(
             "clip.setStart",
             with_address(address, json!({ "offset": round_beat(at.beat.max(0.0)) })),
         ));
     }
     let new_start = clip.view.loop_range.and_then(|range| loop_start_at(range, at.beat, cx.step));
-    if pick(ui, "Set loop start here", None, new_start.is_some())
+    if pick(ui, menu::icons::LOOP_START, "Set loop start here", None, new_start.is_some())
         && let Some(own) = new_start
     {
         let own = json!({ "start": own.0, "end": own.1 });
         actions.push(Action::new("clip.setLoop", with_address(address, own)));
     }
     let new_end = clip.view.loop_range.and_then(|range| loop_end_at(range, at.beat, cx.step));
-    if pick(ui, "Set loop end here", None, new_end.is_some())
+    if pick(ui, menu::icons::LOOP_END, "Set loop end here", None, new_end.is_some())
         && let Some(own) = new_end
     {
         let own = json!({ "start": own.0, "end": own.1 });
@@ -643,12 +647,12 @@ fn menu_items(ui: &mut Ui, cx: &MenuCx<'_>, state: &mut AudioEditorState, action
     let split = clip.arrangement_beat(at.beat).filter(|s| {
         *s > clip.start + 1e-6 && *s < clip.start + clip.length - 1e-6 && clip.address.get("clip").is_some()
     });
-    if pick(ui, "Split clip here", None, split.is_some())
+    if pick(ui, menu::icons::SPLIT, "Split clip here", None, split.is_some())
         && let Some(song) = split
     {
         actions.push(Action::new("clip.split", with_address(address, json!({ "at": round_beat(song) }))));
     }
-    if pick(ui, "Zoom to fit", None, true) {
+    if pick(ui, menu::icons::FIT, "Zoom to fit", None, true) {
         state.fit(cx.fit.0, cx.fit.1);
     }
     line(ui);

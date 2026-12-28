@@ -1012,10 +1012,10 @@ On) are `button` parts too, the chosen one `[checked]`.
 The status bar mixer symbol uses `icon[kind="mixer"]` for its color and size,
 with `[checked]` when the mixer is visible.
 
-In context menus, `icon[kind="menu"]` sets the leading symbol’s `color` and `font-size`
+In right-click menus and the menu bar's, `icon[kind="menu"]` sets the leading symbol’s `color` and `font-size`
 (13 px by default, up to 16 px within the row). Without a color it follows the row, including
-disabled text. Snap, Triplet and mixer visibility show their state in that column
-(`icon[kind="menu"][checked]` when on). The grid
+disabled text. Every check box in a menu shows its state in that column
+(`icon[kind="menu"][checked]` when on) and leaves the row unfilled. The grid
 sizes still use `button[kind="entry"][checked]` for the chosen value.
 
 A rule that is not scoped reaches egui's own widgets everywhere, wherever a view draws one

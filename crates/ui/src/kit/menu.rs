@@ -70,27 +70,24 @@ pub fn item(ui: &mut Ui, text: &str, checked: bool) -> Response {
     Entry::new(text).chosen(checked).show(ui)
 }
 
-/// An entry of a menu that does something (not a choice): `text` on it, the key that does the
-/// same (`key`, as the keymap shows it) at its right end in the hint ink, grayed and taking no
-/// click while `enabled` is false. The response, which the caller reads (`clicked()`, then
-/// `ui.close()`).
+/// An entry of a menu that does something (not a choice): its `icon` ([`icons`]) in the leading
+/// column, `text` after it, the key that does the same (`key`, as the keymap shows it) at its right
+/// end in the hint ink, grayed and taking no click while `enabled` is false. The response, which
+/// the caller reads (`clicked()`, then `ui.close()`).
+pub fn command(ui: &mut Ui, icon: &'static str, text: &str, key: Option<&str>, enabled: bool) -> Response {
+    Entry::new(text).icon(icon).key(key).enabled(enabled).show(ui)
+}
+
+/// A [`command`] without artwork, for a list whose rows are names (the groups a track can move
+/// into, the devices to go to).
 pub fn entry(ui: &mut Ui, text: &str, key: Option<&str>, enabled: bool) -> Response {
     Entry::new(text).key(key).enabled(enabled).show(ui)
 }
 
-/// An entry that turns something on or off (a check box in a menu), checked while `on`: the
-/// response, which the caller reads (`clicked()` turns it the other way).
+/// An entry that turns something on or off, a check box in the icon column, checked while `on`:
+/// the response, which the caller reads (`clicked()` turns it the other way).
 pub fn toggle(ui: &mut Ui, text: &str, on: bool) -> Response {
     Entry::new(text).check(on).show(ui)
-}
-
-/// A compact entry of a context menu, as the piano roll's are: `text` in the small font, the key
-/// that does the same (`key`, as the keymap labels it) at its right end in the hint ink, grayed
-/// and taking no click while `enabled` is false. The response, which the caller reads
-/// (`clicked()`, then `ui.close()`). The menu sizes to its widest entry, so it goes in a popup
-/// with a justified layout.
-pub fn action(ui: &mut Ui, text: &str, key: Option<&str>, enabled: bool) -> Response {
-    Entry::new(text).key(key).enabled(enabled).compact().show(ui)
 }
 
 /// An entry that opens a submenu of `content` beside it, its arrow at its right end; `marked`
@@ -106,15 +103,13 @@ enum Mark {
     Action,
     /// One of a set of choices, chosen or not.
     Choice(bool),
-    /// A check box, on or off.
+    /// A check box, on or off, drawn in the icon column.
     Check(bool),
-    /// A check box drawn in the icon column instead of filling the row.
-    Boxed(bool),
 }
 
 /// An entry of a menu, set up step by step and drawn with [`Entry::show`] (or
-/// [`Entry::submenu`], for one that opens a submenu): what [`item`], [`entry`], [`toggle`],
-/// [`action`] and [`submenu`] draw, for the rows that need more than one of them says (a grayed
+/// [`Entry::submenu`], for one that opens a submenu): what [`item`], [`command`], [`entry`], [`toggle`]
+/// and [`submenu`] draw, for the rows that need more than one of them says (a grayed
 /// choice, a key beside a check box, a value at the right end, a name read out that differs from
 /// the words shown).
 #[derive(Clone, Copy)]
@@ -171,13 +166,7 @@ impl<'a> Entry<'a> {
         self
     }
 
-    /// Show the state in the leading column, leaving the row background for hover.
-    pub fn checkbox(mut self, on: bool) -> Self {
-        self.mark = Mark::Boxed(on);
-        self
-    }
-
-    /// A check box, filled while `on`.
+    /// A check box in the leading column, ticked while `on`: the row's fill is left for the pointer.
     pub fn check(mut self, on: bool) -> Self {
         self.mark = Mark::Check(on);
         self
@@ -189,7 +178,7 @@ impl<'a> Entry<'a> {
         self
     }
 
-    /// In the small font and as tall as the menu's rows are set, as a compact context menu's.
+    /// In the small font and as tall as the menu's rows are set, as a compact context menu's (the piano roll's).
     pub fn compact(mut self) -> Self {
         self.small = true;
         self
@@ -216,13 +205,13 @@ impl<'a> Entry<'a> {
 
     /// Draws the entry: the response, which the caller reads (`clicked()`, then `ui.close()`).
     pub fn show(self, ui: &mut Ui) -> Response {
-        let checked = matches!(self.mark, Mark::Choice(true) | Mark::Check(true));
+        let checked = self.mark == Mark::Choice(true);
         let response = row(ui, self.text, checked, 0.0, self.face(ui));
         let (name, enabled) = (self.name.unwrap_or(self.text), self.enabled);
         response.widget_info(|| match self.mark {
             Mark::Action => WidgetInfo::labeled(Role::Button, enabled, name),
             Mark::Choice(on) => WidgetInfo::selected(Role::Button, enabled, on, name),
-            Mark::Check(on) | Mark::Boxed(on) => WidgetInfo::selected(Role::CheckBox, enabled, on, name),
+            Mark::Check(on) => WidgetInfo::selected(Role::CheckBox, enabled, on, name),
         });
         // A screen reader says the key after the name, as it does for any menu entry.
         if let Some((key, true)) = self.trailing {
@@ -275,13 +264,13 @@ impl<'a> Entry<'a> {
         // A compact row is as tall as the menu's rows are set (lower than a full row).
         let height = if self.small { ui.spacing().interact_size.y.max(1.0) } else { theme::ROW };
         let icon = match self.mark {
-            Mark::Boxed(true) => Some(icons::CHECKED),
-            Mark::Boxed(false) => Some(icons::UNCHECKED),
+            Mark::Check(true) => Some(icons::CHECKED),
+            Mark::Check(false) => Some(icons::UNCHECKED),
             _ => self.icon,
         };
         Face {
             icon,
-            checked: self.mark == Mark::Boxed(true),
+            checked: self.mark == Mark::Check(true),
             small: self.small,
             height,
             trailing: self.trailing,

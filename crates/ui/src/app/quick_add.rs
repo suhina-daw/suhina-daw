@@ -16,6 +16,7 @@ use suhina_session::{Category, Found, PreparedSearch};
 
 use super::*;
 use crate::kit::floating_list;
+use crate::kit::menu::icons;
 
 /// At most this many results are asked for, per kind, and listed.
 const LIMIT: usize = 200;
@@ -557,7 +558,7 @@ impl App {
                 let key = found.item.key();
                 let confirming = palette.delete_confirm.as_deref() == Some(key.as_str());
                 let label = if confirming { format!("Delete {}?", found.name) } else { "Delete".to_string() };
-                if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+                if crate::kit::menu::command(ui, icons::DELETE, &label, None, true).clicked() {
                     if !confirming {
                         palette.delete_confirm = Some(key);
                     } else {
@@ -566,7 +567,7 @@ impl App {
                         ui.close();
                     }
                 }
-                if confirming && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+                if confirming && crate::kit::menu::command(ui, icons::ACCEPT, "Keep", None, true).clicked() {
                     palette.delete_confirm = None;
                 }
             },

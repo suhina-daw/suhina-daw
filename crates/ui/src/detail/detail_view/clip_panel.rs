@@ -8,6 +8,7 @@
 use super::*;
 use crate::arrangement::Dragged;
 use crate::interaction::color_picker;
+use crate::kit::menu::icons;
 use crate::kit::widgets::Drag;
 use suhina_engine::model::{
     CLIP_TEMPO_RANGE, ENVELOPE_RANGE, GRAIN_RANGE, ROOT_NAMES, SCATTER_RANGE, ScaleMode, SliceAt, SliceTail,
@@ -739,7 +740,7 @@ pub(super) fn title_row(
         let response = widgets::button_area(ui, swatch, Id::unique(("clip-panel-color", panel.clip.0)), "Clip color");
         egui::Popup::menu(&response).show(|ui| {
             color_picker::clip_row(ui, panel.color, &[panel.clip], actions);
-            if crate::kit::menu::entry(ui, "Track color", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::COLOR, "Track color", None, true).clicked() {
                 actions.push(Action::new("clip.setColor", json!({ "clip": panel.clip.0, "color": "none" })));
                 ui.close();
             }

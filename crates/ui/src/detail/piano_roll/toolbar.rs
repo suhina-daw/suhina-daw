@@ -488,6 +488,7 @@ fn row_toggle(
 /// its list Cut, Copy, Paste and Duplicate (grayed out with nothing to act on, Paste aside).
 /// Returns the button picked.
 fn edit_menu(paint: &ButtonPaint<'_>, area: Rect, selected: bool) -> Option<IconButton> {
+    use crate::kit::menu::icons;
     let ui = paint.ui;
     let response = widgets::button_area(ui, area, Id::unique("piano-roll-edit-menu"), "Edit");
     // The item's box is painted, and its icon and chevron lie in the content box, inside its
@@ -502,10 +503,15 @@ fn edit_menu(paint: &ButtonPaint<'_>, area: Rect, selected: bool) -> Option<Icon
     chevron(paint.painter, Pos2::new(content.right() - MENU_PAD, content.center().y), ink);
     let mut picked = None;
     egui::Popup::menu(&response).show(|ui| {
-        for button in [IconButton::Cut, IconButton::Copy, IconButton::Paste, IconButton::Duplicate] {
+        for (button, icon) in [
+            (IconButton::Cut, icons::CUT),
+            (IconButton::Copy, icons::COPY),
+            (IconButton::Paste, icons::PASTE),
+            (IconButton::Duplicate, icons::DUPLICATE),
+        ] {
             let enabled = matches!(button, IconButton::Paste) || selected;
             let text = icon_hint(button, paint.keymap);
-            if crate::kit::menu::Entry::new(&text).enabled(enabled).compact().show(ui).clicked() {
+            if crate::kit::menu::Entry::new(&text).icon(icon).enabled(enabled).compact().show(ui).clicked() {
                 picked = Some(button);
                 ui.close();
             }
@@ -568,7 +574,7 @@ fn workflow_menu(
 /// dim at the right, then Allow stacked notes. A pick is left in `state` for the window, which
 /// keeps it in the keymap.
 pub(super) fn workflow_entries(ui: &mut Ui, keymap: &crate::settings::keymap::Keymap, state: &mut PianoRollState) {
-    use crate::kit::menu::{self, Entry};
+    use crate::kit::menu::{self, Entry, icons};
     use crate::settings::keymap::Preset;
     use crate::settings::workflow::{Pick, Setting};
     let mode = keymap.preset();
@@ -618,7 +624,8 @@ pub(super) fn workflow_entries(ui: &mut Ui, keymap: &crate::settings::keymap::Ke
     let mut covered_pick = None;
     let value = if whole { "Delete" } else { "Keep rest" };
     let label = format!("Covered notes: {}", if whole { "Delete them" } else { "Keep the rest" });
-    let covered = Entry::new("Covered notes").value(value).named(&label).enabled(!stacked).compact();
+    let covered =
+        Entry::new("Covered notes").icon(icons::OVERLAP).value(value).named(&label).enabled(!stacked).compact();
     let response = covered.submenu(ui, |ui| {
         for (on, name) in [(true, "Delete them"), (false, "Keep the rest")] {
             let label = format!("Covered notes: {name}");

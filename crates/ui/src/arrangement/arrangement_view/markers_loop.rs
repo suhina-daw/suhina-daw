@@ -4,6 +4,7 @@
 //! The marker row and the loop brace above the lanes.
 
 use super::*;
+use crate::kit::menu::icons;
 
 /// The markers in the row under the ruler: each a line at its beat with its name beside it. A
 /// click jumps there, a drag moves it (on the clip grid; Alt: free), a right-click renames or
@@ -100,18 +101,18 @@ pub(super) fn marker_flags(
                 egui::TextEdit::singleline(name).hint_text("Marker name").desired_width(140.0),
             );
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if crate::kit::menu::entry(ui, "Rename", None, true).clicked() || entered {
+            if crate::kit::menu::command(ui, icons::RENAME, "Rename", None, true).clicked() || entered {
                 let name = name.trim().to_string();
                 if !name.is_empty() && name != marker.name {
                     actions.push(Action::new("marker.rename", json!({ "index": index, "name": name })));
                 }
                 ui.close();
             }
-            if crate::kit::menu::entry(ui, "Jump to marker", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::RIGHT, "Jump to marker", None, true).clicked() {
                 actions.push(Action::new("marker.jump", json!({ "index": index })));
                 ui.close();
             }
-            if crate::kit::menu::entry(ui, "Delete marker", None, true).clicked() {
+            if crate::kit::menu::command(ui, icons::DELETE, "Delete marker", None, true).clicked() {
                 actions.push(Action::new("marker.delete", json!({ "index": index })));
                 ui.close();
             }
@@ -277,7 +278,9 @@ pub(super) fn loop_brace(
     }
     crate::kit::menu::context(&response, |ui| {
         let on = timeline.loop_brace.is_some_and(|b| b.enabled);
-        if crate::kit::menu::entry(ui, if on { "Turn loop off" } else { "Turn loop on" }, None, true).clicked() {
+        if crate::kit::menu::command(ui, icons::LOOP, if on { "Turn loop off" } else { "Turn loop on" }, None, true)
+            .clicked()
+        {
             actions.push(Action::new("transport.setLoopEnabled", json!({ "enabled": !on })));
             ui.close();
         }

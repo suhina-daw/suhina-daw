@@ -27,19 +27,19 @@ pub(crate) fn empty_space_menu(space: &egui::Response, menu: &EmptyMenu<'_>, act
         crate::interaction::menus::insert_items(ui, None, actions);
         menu::separator(ui);
         let tracks: Vec<u32> = menu.selection.iter().map(|t| t.0).collect();
-        for (label, keys, command) in [
-            ("Cut", "Ctrl+X", "track.cut"),
-            ("Copy", "Ctrl+C", "track.copy"),
-            ("Duplicate", "Ctrl+D", "track.duplicate"),
+        for (icon, label, keys, command) in [
+            (menu::icons::CUT, "Cut", "Ctrl+X", "track.cut"),
+            (menu::icons::COPY, "Copy", "Ctrl+C", "track.copy"),
+            (menu::icons::DUPLICATE, "Duplicate", "Ctrl+D", "track.duplicate"),
         ] {
             let key = crate::settings::keymap::shown(keys);
-            if menu::entry(ui, label, Some(&key), !tracks.is_empty()).clicked() {
+            if menu::command(ui, icon, label, Some(&key), !tracks.is_empty()).clicked() {
                 actions.push(Action::new(command, json!({ "tracks": tracks })));
                 ui.close();
             }
         }
         let key = crate::settings::keymap::shown("Ctrl+V");
-        if menu::entry(ui, "Paste", Some(&key), menu.tracks_copied).clicked() {
+        if menu::command(ui, menu::icons::PASTE, "Paste", Some(&key), menu.tracks_copied).clicked() {
             actions.push(Action::new("track.paste", json!({ "after": null })));
             ui.close();
         }
@@ -64,7 +64,7 @@ fn insert_multiple_menu(response: &egui::Response, kind: &str, actions: &mut Vec
             value.labelled_by(name.id);
         });
         ui.data_mut(|d| d.insert_temp(id, count));
-        if menu::entry(ui, "Insert", None, true).clicked() {
+        if menu::command(ui, menu::icons::ADD, "Insert", None, true).clicked() {
             actions.push(Action::new("track.add", json!({ "kind": kind, "count": count })));
             ui.close();
         }

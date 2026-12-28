@@ -4,6 +4,7 @@
 //! A clip on a lane: its box, its drags (move, edges, fades, gain), and how it is painted.
 
 use super::*;
+use crate::kit::menu::icons;
 
 /// Where a dragged clip goes: where it started until it has moved half a grid step sideways, so a
 /// clip off the grid keeps its place going to another track; on the grid from there on.
@@ -1017,7 +1018,7 @@ pub(super) fn clip_box<'a>(
                 }
                 crate::kit::menu::separator(ui);
                 // Back to no fade, its shape and curve the defaults.
-                if crate::kit::menu::entry(ui, "Reset fade", None, true).clicked() {
+                if crate::kit::menu::command(ui, icons::RESET, "Reset fade", None, true).clicked() {
                     let (length, shape, bend) = if edge == FadeEdge::In {
                         ("in", "inShape", "inCurve")
                     } else {
@@ -3041,14 +3042,14 @@ fn take_menu(
     actions: &mut Vec<Action>,
 ) {
     use crate::kit::menu;
-    menu::submenu(ui, "Recolor lane", false, |ui| {
+    menu::Entry::new("Recolor lane").icon(menu::icons::COLOR).submenu(ui, |ui| {
         if let Some(picked) = crate::interaction::color_picker::swatch_row(ui, Some(take.color)) {
             let hex = crate::interaction::color_picker::hex(picked.color);
             actions.push(Action::new("take.setColor", json!({ "track": track.0, "take": take.number, "color": hex })));
             picked.close_menu(ui);
         }
     });
-    menu::Entry::new("Recolor").enabled(piece.is_some()).submenu(ui, |ui| {
+    menu::Entry::new("Recolor").icon(menu::icons::COLOR).enabled(piece.is_some()).submenu(ui, |ui| {
         let current = piece.and_then(|p| take.clips.get(p)).map(|c| c.color);
         if let (Some(picked), Some(piece)) = (crate::interaction::color_picker::swatch_row(ui, current), piece) {
             let hex = crate::interaction::color_picker::hex(picked.color);
@@ -3058,11 +3059,11 @@ fn take_menu(
         }
     });
     menu::separator(ui);
-    if menu::entry(ui, "Add take", None, true).clicked() {
+    if menu::command(ui, menu::icons::ADD, "Add take", None, true).clicked() {
         actions.push(Action::new("take.add", json!({ "track": track.0 })));
         ui.close();
     }
-    if menu::entry(ui, "Delete take", None, true).clicked() {
+    if menu::command(ui, menu::icons::DELETE, "Delete take", None, true).clicked() {
         actions.push(Action::new("take.delete", json!({ "track": params["track"], "take": params["take"] })));
         ui.close();
     }

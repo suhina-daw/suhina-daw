@@ -568,7 +568,7 @@ fn sample_waveform(
                 let name = crate::interaction::key_name::key_name(key);
                 menu::heading(ui, &format!("Slice {} · {name} (MIDI {key})", selected_index + 1));
             }
-            if menu::entry(ui, "Zoom to selected slice", None, true).clicked() {
+            if menu::command(ui, menu::icons::ZOOM_IN, "Zoom to selected slice", None, true).clicked() {
                 if let Some(source) = &source {
                     let span = (selection_end - selection_start).clamp(1. / source.frames().max(1) as f64, 1.);
                     view = SampleView { start: selection_start.clamp(0., 1. - span), span };
@@ -583,32 +583,32 @@ fn sample_waveform(
                     .filter(|(old, _)| *old == selection_start)
                     .map_or(selection_start, |(_, value)| value);
                 // Its place is typed inside, then applied: a click in it keeps it open.
-                menu::Entry::new("Move boundary").keep_open().submenu(ui, |ui| {
+                menu::Entry::new("Move boundary").icon(menu::icons::FIT).keep_open().submenu(ui, |ui| {
                     ui.horizontal(|ui| {
                         crate::kit::controls::text(ui, "Boundary (source fraction)");
                         let number =
                             egui::DragValue::new(&mut position).speed(0.0001).range(boundary_low..=boundary_high);
                         crate::kit::widgets::number_input(ui, None, number);
                     });
-                    if menu::entry(ui, "Apply boundary", None, true).clicked() {
+                    if menu::command(ui, menu::icons::ACCEPT, "Apply boundary", None, true).clicked() {
                         edit_boundary(actions, "move", Some(selection_start), Some(position));
                         ui.close();
                     }
                 });
                 ui.ctx().data_mut(|d| d.insert_temp(numeric_id, (selection_start, position)));
-                if menu::entry(ui, "Delete boundary", None, true).clicked() {
+                if menu::command(ui, menu::icons::DELETE, "Delete boundary", None, true).clicked() {
                     edit_boundary(actions, "delete", Some(selection_start), None);
                     ui.close();
                 }
             }
         }
-        if correction_mode && menu::entry(ui, "Regenerate slices", None, true).clicked() {
+        if correction_mode && menu::command(ui, menu::icons::REFRESH, "Regenerate slices", None, true).clicked() {
             edit_boundary(actions, "regenerate", None, None);
             ui.close();
         }
         // Shared waveform clients expose only commands their parameter contract supports.
         if parameters.iter().any(|p| p.id == "grid_division") {
-            menu::submenu(ui, "Grid", false, |ui| {
+            menu::Entry::new("Grid").icon(menu::icons::GRID).submenu(ui, |ui| {
                 for (index, label) in
                     ["Off", "1/4", "1/8", "1/16", "1/32", "1/8 triplet", "1/16 triplet"].iter().enumerate()
                 {
@@ -624,7 +624,7 @@ fn sample_waveform(
         }
         if ["source_numerator", "source_denominator"].iter().all(|id| parameters.iter().any(|p| p.id == *id)) {
             // Its count and its note value are set inside, then applied: a click in it keeps it open.
-            menu::Entry::new("Source time signature").keep_open().submenu(ui, |ui| {
+            menu::Entry::new("Source time signature").icon(menu::icons::METER).keep_open().submenu(ui, |ui| {
                 let meter_id = source_id.with("meter-edit");
                 let mut meter = ui
                     .ctx()
@@ -643,7 +643,7 @@ fn sample_waveform(
                 }
                 ui.ctx().data_mut(|d| d.insert_temp(meter_id, meter));
                 menu::separator(ui);
-                if menu::entry(ui, "Apply time signature", None, true).clicked() {
+                if menu::command(ui, menu::icons::ACCEPT, "Apply time signature", None, true).clicked() {
                     // One undo step: both values in one gesture.
                     for (param, value) in
                         [("source_numerator", meter.0.round()), ("source_denominator", meter.1 as f64)]
@@ -666,11 +666,11 @@ fn sample_waveform(
                 ));
             }
         }
-        if menu::entry(ui, "Show whole sample", None, true).clicked() {
+        if menu::command(ui, menu::icons::ZOOM_OUT, "Show whole sample", None, true).clicked() {
             view = SampleView::default();
             ui.close();
         }
-        if menu::entry(ui, "Zoom to source region", None, true).clicked() {
+        if menu::command(ui, menu::icons::ZOOM_IN, "Zoom to source region", None, true).clicked() {
             if let Some(source) = &source {
                 let minimum = 1. / source.frames().max(1) as f64;
                 let span = (active_end - active_start).clamp(minimum, 1.);
