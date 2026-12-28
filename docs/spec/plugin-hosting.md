@@ -992,7 +992,8 @@ other plug-in.
 The engine never sees `plugins`: a plug-in device's slot in a
 track's chain holds a `PluginProcessor` (`crates/engine/src/plugin.rs`), which the session
 implements over `PluginAudio` (`Hosted`, `crates/session/src/rack.rs`). A slot runs once per
-block with the block's notes at their frames (VST3 `inputEvents`, CLAP note events; an
+block with the block's notes at their frames (VST3 `inputEvents`, an empty list in a block without
+notes, as some plug-ins read it unasked (#1916); CLAP note events; an
 all-notes-off becomes the sustain pedal and controller 123), so the chain runs its devices
 one after another over the whole block rather than piece by piece. The block's plug-ins wait
 together until 60 % of the block's playing time has passed (ADR 0006 › 4); a slot that misses

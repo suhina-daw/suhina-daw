@@ -232,6 +232,11 @@ impl IAudioProcessorTrait for Processor {
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         // SAFETY: the host passes its process data for the call.
         let Some(data) = (unsafe { data.as_ref() }) else { return kInvalidArgument };
+        // Some plug-ins read the event list without asking whether there is one, and crash without
+        // it (#1916). This one refuses the block, so every test that plays it needs the list.
+        if data.inputEvents.is_null() {
+            return kInvalidArgument;
+        }
         if data.numInputs == 0 && data.numOutputs > 0 {
             if !data.inputs.is_null() || data.outputs.is_null() {
                 return kInvalidArgument;
