@@ -530,14 +530,13 @@ fn show_lanes(
     // laid out in its content box, inside its border and padding (#1336).
     let inside = arrangement.paint(&ui.painter_at(whole), whole).content;
     // The toolbar along the top, when it is on (#991); the view under it.
-    let area = if state.toolbar && inside.height() > tools::TOOLBAR * 2.0 {
+    let mut area = if state.toolbar && inside.height() > tools::TOOLBAR * 2.0 {
         let bar = Rect::from_min_size(inside.min, Vec2::new(inside.width(), tools::TOOLBAR));
         tools::toolbar(ui, bar, state);
         Rect::from_min_max(Pos2::new(inside.left(), bar.bottom() + 1.0), inside.max)
     } else {
         inside
     };
-    let mut area = area;
     let elapsed_strip = if area.height() > 180.0 && timeline.tempo.is_some() {
         let bottom = area.bottom();
         area.max.y -= elapsed::HEIGHT;
@@ -1430,9 +1429,11 @@ fn show_lanes(
     });
     // A drop drawn last frame on its new track has been moved by now.
     state.landing = None;
-    // A press anywhere but on a take lane's header lets go of the lanes picked there.
+    // The clock is read-only. Pressing it leaves the take headers picked for Delete.
     let (take_press, press_at) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.latest_pos()));
-    if take_press && !press_at.is_some_and(|p| state.take_headers.iter().any(|h| h.contains(p))) {
+    if take_press && !press_at.is_some_and(|p| {
+        elapsed_strip.is_some_and(|strip| strip.contains(p)) || state.take_headers.iter().any(|h| h.contains(p))
+    }) {
         state.take_lanes_picked.clear();
     }
     state.take_headers.clear();

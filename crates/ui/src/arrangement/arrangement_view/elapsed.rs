@@ -42,7 +42,7 @@ pub(super) fn draw(ui: &Ui, strip: Rect, headers: egui::Rangef, time: Rect, axis
     let bright = crate::kit::element::value_ink();
     let accent = crate::kit::element::ARRANGEMENT.look().accent();
     let font = theme::mono_font(10.0);
-    painter.rect_filled(strip, 0.0, crate::detail::detail_fill("window"));
+    painter.rect_filled(strip, 0.0, window_surface());
     painter.hline(strip.x_range(), strip.top() + 0.5, theme::hairline(ink.gamma_multiply(0.35)));
     let first = map.time_at(axis.beat_at(ticks.left()).max(0.0));
     let last = map.time_at(axis.beat_at(ticks.right()).max(0.0));

@@ -3743,7 +3743,6 @@ fn a_clicked_header_s_outline_does_not_flicker() {
     assert_eq!(first, settled, "the frame of the click outlines it as the frames after do");
 }
 
-/// The loop brace's right-click menu, drawn with the kit's rows, turns looping off and on (#1688).
 #[test]
 fn elapsed_time_is_below_the_tracks_and_shows_clock_labels() {
     let h = arrangement_app();
@@ -3756,6 +3755,29 @@ fn elapsed_time_is_below_the_tracks_and_shows_clock_labels() {
     }));
 }
 
+#[test]
+fn clicking_elapsed_time_keeps_the_picked_take_as_the_delete_target() {
+    let mut h = window_with_drums_takes(8.0);
+    h.get_by_label("Drums Take 2").click();
+    h.run();
+    let picked = h.state().arrangement().take_lanes_picked.clone();
+    assert_eq!(picked.len(), 1);
+    let at = h.get_by_label("Elapsed time").rect().center();
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.step();
+    h.drop_at(at);
+    h.run();
+    assert_eq!(h.state().arrangement().take_lanes_picked, picked);
+    h.key_press(Key::Delete);
+    h.run();
+    let takes = &h.state().session().unwrap().project().arrangement.takes;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].name, "Take 1");
+}
+
+/// The loop brace's right-click menu, drawn with the kit's rows, turns looping off and on (#1688).
 #[test]
 fn the_loop_braces_menu_turns_looping_off_and_on() {
     let mut harness = arrangement_with_a_clicked_loop_brace();

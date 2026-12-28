@@ -65,7 +65,7 @@ there were more. ARA's first version refuses such overlaps for the clips it edit
 
 ## Elapsed time
 
-When the arrangement has more than 180 points of height and a tempo map, a clock ruler
+When there is room and the arrangement has a tempo map, a clock ruler
 below the tracks shares the bar ruler's horizontal scroll and zoom. Its ticks follow the tempo
 map, including ramps. The readout follows playback or the start position, and follows the
 pointer over the ticks. Hours appear after an hour, and the detailed readout includes
