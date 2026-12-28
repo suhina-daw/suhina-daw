@@ -240,6 +240,9 @@ pub struct Track {
     /// play into it, on a [`ChannelRole::Submix`] channel as a group's. No track is inside it, it
     /// is inside none, and it holds no clips; unlike a group it stays when nothing feeds it.
     pub bus: bool,
+    /// An FX track put among the other tracks (`docs/spec/fx-tracks.md`): it scrolls with them even
+    /// where only FX tracks follow it, which by themselves stay at the views' edge.
+    pub among_tracks: bool,
     pub extensions: Extensions,
 }
 
@@ -2466,14 +2469,25 @@ impl Project {
     }
 
     /// How many tracks come before the last run of FX tracks and buses in no folder (and Main): the
-    /// ones the views keep at the edge, and before which a new track goes.
+    /// ones the views keep at the edge, and before which a new track goes. FX tracks put right after the
+    /// other tracks are of those.
     pub fn regular_tracks_end(&self) -> usize {
         let last = |t: &Track| {
             t.parent.is_none()
                 && (self.placed_freely(t)
                     || t.channel.and_then(|id| self.channel(id)).is_some_and(|c| c.role == ChannelRole::Master))
         };
-        self.tracks.iter().rposition(|t| !last(t)).map_or(0, |i| i + 1)
+        let end = self.tracks.iter().rposition(|t| !last(t)).map_or(0, |i| i + 1);
+        end + self.tracks.iter().skip(end).take_while(|t| t.among_tracks).count()
+    }
+
+    /// Whether `track` is one of the FX tracks the list ends with that stay at the views' edge.
+    pub fn at_the_edge(&self, track: TrackId) -> bool {
+        let role = |t: &Track| t.channel.and_then(|id| self.channel(id)).map(|c| c.role);
+        let mut last = self.tracks.iter().rev().filter(|t| role(t) != Some(ChannelRole::Master));
+        last.by_ref()
+            .take_while(|t| t.parent.is_none() && !t.among_tracks && role(t) == Some(ChannelRole::Effect))
+            .any(|t| t.id == track)
     }
 
     /// Whether the track `track` is a bus (`docs/spec/buses.md`).

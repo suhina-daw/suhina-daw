@@ -814,33 +814,35 @@ pub fn show(
         }
     }
     // Container centers mean inside; edges mean before/after, even when folded.
-    let target_of = |x: f32| {
+    let spans_of = |spans: &[(&Column, egui::Rangef)]| -> Vec<(TrackId, egui::Rangef)> {
+        spans.iter().map(|(column, span)| (column.track, *span)).collect()
+    };
+    let (fixed, scrolled) = (spans_of(&return_spans), spans_of(&spans));
+    let landing = |dragged: &[TrackId], x: f32| {
         // The fixed columns first: the others scroll under them.
-        return_spans.iter().chain(&spans).find(|(_, span)| span.contains(x)).map(|(c, span)| {
-            let fraction = (x - span.min) / span.span().max(1.0);
-            (*c, nesting::Placement::at(fraction, c.kind == ColumnKind::Group))
-        })
+        let over = if x < returns_x { &scrolled } else { &fixed };
+        if x < scenes_x
+            && let Some((mark, action)) = nesting::column_drop(&bands.tracks.places, dragged, over, x)
+        {
+            return Some((mark, action, x >= returns_x));
+        }
+        // Past the last one is after the tracks, and over Main the views' edge.
+        let last = scrolled.last().map_or(area.left(), |(_, span)| span.max);
+        let edge = x >= scenes_x;
+        let end =
+            nesting::end_drop(&bands.tracks.places, dragged, edge).filter(|_| edge || x > last && x < returns_x)?;
+        let line = if end.edge { scenes_x - 1.5 } else { (last + 0.5).min(returns_x - 1.5) };
+        Some((nesting::Mark::Line(line), end.action, end.edge))
     };
     if let Some(dragged) = &state.track_drag
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
-        && let Some((column, placement)) = target_of(pointer.x)
-        && nesting::drop_action(&bands.tracks.places, &dragged.tracks, column.track, placement).is_some()
-        && let Some((_, span)) = return_spans.iter().chain(&spans).find(|(c, _)| c.track == column.track)
+        && let Some((mark, _, fixed)) = landing(&dragged.tracks, pointer.x)
     {
-        let painter = painter.with_clip_rect(if column.docked { returns_clip.expand(1.0) } else { tracks_clip });
-        if placement == nesting::Placement::Inside {
-            let color = DROP_TARGET.attribute("kind", "area").look().color();
-            let target = Rect::from_x_y_ranges(*span, area.y_range());
-            painter.rect_stroke(target.shrink(1.0), 0.0, egui::Stroke::new(2.0, color), StrokeKind::Inside);
-        } else {
-            let x = if placement == nesting::Placement::After { span.max + 0.5 } else { span.min - 0.5 };
-            let color = DROP_TARGET.attribute("kind", "insert").look().color();
-            painter.vline(x, area.y_range(), egui::Stroke::new(2.0, color));
-        }
+        let painter = painter.with_clip_rect(if fixed { returns_clip.expand(1.0) } else { tracks_clip });
+        nesting::paint_column_drop(&painter, area, mark);
     }
     if let Some((dragged, x)) = state.track_drop.take()
-        && let Some((target, placement)) = target_of(x)
-        && let Some(action) = nesting::drop_action(&bands.tracks.places, &dragged.tracks, target.track, placement)
+        && let Some((_, action, _)) = landing(&dragged.tracks, x)
     {
         actions.push(action);
     }
@@ -1346,8 +1348,26 @@ pub(super) fn track_strip(
             select_header(state, &tracks.order, column.track, command, shift);
         }
     }
-    // The strip's background has the track's menu, as its header does.
+    // The strip's background moves the track and has its menu, as its header does.
+    drag_track(ui, &strip, column, tracks, state);
     track_menu_on(&strip, column, tracks, actions);
+}
+
+/// Moves the track of `column`, and those selected with it, with a drag of `response`: its header, or
+/// its strip where no control is.
+fn drag_track(ui: &Ui, response: &Response, column: &Column, tracks: &TrackContext<'_>, state: &mut SessionViewState) {
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        state.track_drag = Some(nesting::TrackDrag::new(&tracks.places, column.track, &state.header_tracks()));
+    }
+    if response.dragged_by(egui::PointerButton::Primary) && state.track_drag.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    if response.drag_stopped_by(egui::PointerButton::Primary)
+        && let Some(dragged) = state.track_drag.take()
+        && let Some(pointer) = response.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos())
+    {
+        state.track_drop = Some((dragged, pointer.x));
+    }
 }
 
 /// How wide a selected header's band and a selected clip's edge in their own color are, in
@@ -1476,15 +1496,7 @@ pub(super) fn column_header(
     // Right-click opens the track's menu.
     // A click selects the track, a drag moves it, a right-click opens its menu.
     let response = ui.interact(rect, Id::unique(("session-header", column.track.0)), Sense::click_and_drag());
-    if response.drag_started_by(egui::PointerButton::Primary) {
-        state.track_drag = Some(nesting::TrackDrag::new(&tracks.places, column.track, &state.header_tracks()));
-    }
-    if response.drag_stopped_by(egui::PointerButton::Primary)
-        && let Some(dragged) = state.track_drag.take()
-        && let Some(pointer) = response.interact_pointer_pos().or_else(|| ui.ctx().pointer_latest_pos())
-    {
-        state.track_drop = Some((dragged, pointer.x));
-    }
+    drag_track(ui, &response, column, tracks, state);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Track {}", column.name)));
     track_menu_on(&response, column, tracks, actions);
     if response.clicked() {

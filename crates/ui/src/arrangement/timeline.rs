@@ -145,6 +145,8 @@ pub struct Lane {
     /// An FX track at the end of the list, a fixed row along the view's bottom
     /// ([`Timeline::dock`]).
     pub docked: bool,
+    /// An FX track put among the other tracks, where it stays though none follows it.
+    pub among: bool,
     /// Its number, as every view shows it ([`Project::track_number`]); 0 for an FX track, which has
     /// a letter.
     pub number: usize,
@@ -419,7 +421,7 @@ impl Timeline {
     /// Whether the FX tracks at the end are fixed rows along the bottom, or scroll with the others
     /// ([`TrackGrid::dock`](crate::interaction::grid::TrackGrid::dock)).
     pub fn dock(&mut self, dock: bool) {
-        let ends = self.lanes.iter().rposition(|l| l.kind != ColumnKind::Return || l.parent.is_some());
+        let ends = self.lanes.iter().rposition(|l| l.kind != ColumnKind::Return || l.parent.is_some() || l.among);
         for (index, lane) in self.lanes.iter_mut().enumerate() {
             lane.docked = dock && ends.is_none_or(|last| index > last);
         }
@@ -477,6 +479,7 @@ impl Timeline {
             let clips = sub_rows(clips, track.id, rows_before, &mut stack_rows);
             lanes.push(Lane {
                 docked: false,
+                among: track.among_tracks,
                 number: if kind == ColumnKind::Return { 0 } else { number },
                 folder: track.is_folder(),
                 track: track.id,

@@ -29,6 +29,7 @@ fn project_with(lanes: Vec<ContentLane>, clips: Vec<Clip>, tracks: u32) -> Proje
                 crossfade_assign: Default::default(),
                 frozen: false,
                 bus: false,
+                among_tracks: false,
                 id: TrackId(i),
                 name: format!("T{i}"),
                 color: None,

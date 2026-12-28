@@ -597,7 +597,7 @@ pub fn show(
         .enter();
     // Keep the strip neutral so its name and edge carry the track color.
     let tint = style_class.background_or(crate::kit::style_class::surface_or(style_class.background()));
-    let strip = ui.interact(rect.intersect(painter.clip_rect()), id.with("strip"), Sense::click());
+    let strip = ui.interact(rect.intersect(painter.clip_rect()), id.with("strip"), Sense::click_and_drag());
     if !crate::kit::skin::paint_in_view(
         painter,
         rect,

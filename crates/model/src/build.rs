@@ -55,6 +55,7 @@ impl Track {
             crossfade_assign: crate::CrossfadeAssign::default(),
             frozen: false,
             bus: false,
+            among_tracks: false,
             extensions: Extensions::default(),
         }
     }

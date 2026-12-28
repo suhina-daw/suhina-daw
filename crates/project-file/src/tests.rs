@@ -1975,6 +1975,17 @@ fn a_damaged_bus_refuses_the_file() {
     assert!(read(r#", "channel": 1, "bus": 1"#, "", "").is_err(), "bus is true or false");
 }
 
+/// An FX track put among the other tracks is so when the file is read again, and only it says so.
+#[test]
+fn an_fx_track_among_the_tracks_is_read_as_it_was_written() {
+    let mut project = every_feature();
+    project.tracks[0].among_tracks = true;
+    let text = to_json(&project);
+    assert_eq!(text.matches("among_tracks").count(), 1);
+    let read = from_json(&text).unwrap();
+    assert!(read.tracks[0].among_tracks && read.tracks.iter().skip(1).all(|t| !t.among_tracks));
+}
+
 /// All three curves, for a note one beat long.
 fn curves() -> NoteExpression {
     NoteExpression {

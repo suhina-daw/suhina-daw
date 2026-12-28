@@ -128,6 +128,11 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             TRACKS,
             param("target", ParamType::Track, "the destination track, group or folder (id or name)"),
             param("placement", ParamType::Text, "before, inside or after the target"),
+            optional(
+                "atEdge",
+                ParamType::Bool,
+                "for FX tracks put last: stay at the views' edge (true) or scroll with the other tracks (false); as the target does when left out",
+            ),
             REMOVE_GROUP_PROCESSING,
         ],
         kind: CommandKind::EDIT,
@@ -910,6 +915,7 @@ fn set_group_with_routing(
     p.tracks.splice(at..at, block);
     if let Some(t) = p.track_mut(track) {
         t.parent = group;
+        t.among_tracks &= group.is_none();
     }
     if route
         && !presentation_only
@@ -955,6 +961,10 @@ fn move_to(session: &mut Session, params: &Value) -> Result<Value, CommandError>
         .into());
     }
     let parent = if placement == "inside" { Some(target) } else { destination.parent };
+    let at_edge = match Args::new(params).value("atEdge") {
+        None => p.at_the_edge(target),
+        Some(v) => v.as_bool().ok_or("atEdge must be true or false")?,
+    };
     let sources = source_ancestors(p, &roots);
     let along = crate::buses::channels_of(p, &roots);
     // Keep the target as the anchor while each source block is removed. Reversing the roots
@@ -978,6 +988,14 @@ fn move_to(session: &mut Session, params: &Value) -> Result<Value, CommandError>
         };
         let group = parent.map_or_else(|| json!("none"), |id| json!(id.0));
         set_group_with_routing(session, &json!({ "track": track.0, "group": group, "index": index }), route, &along)?;
+    }
+    // An FX track stays where it was put: at the edge, or among the other tracks though none follows.
+    let p = &mut session.project;
+    for &root in &roots {
+        let fx = p.track(root).is_some_and(|t| p.placed_freely(t) && !t.bus);
+        if let Some(t) = p.track_mut(root) {
+            t.among_tracks = fx && parent.is_none() && !at_edge;
+        }
     }
     removal.cleanup(session, &sources)?;
     removal.finish()?;

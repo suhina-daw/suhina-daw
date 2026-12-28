@@ -292,6 +292,7 @@ fn a_fold_inside_a_fold_hides_exactly_what_it_covers() {
     let lane = |track: u32, kind: ColumnKind, depth: usize| Lane {
         number: 1,
         docked: kind == ColumnKind::Return,
+        among: false,
         folder: false,
         track: TrackId(track),
         name: format!("T{track}"),

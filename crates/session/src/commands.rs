@@ -1040,6 +1040,7 @@ pub(crate) fn group_tracks(session: &mut Session, params: &Value) -> Result<Valu
         crossfade_assign: Default::default(),
         frozen: false,
         bus: false,
+        among_tracks: false,
         id,
         name,
         color: None,
@@ -1054,6 +1055,7 @@ pub(crate) fn group_tracks(session: &mut Session, params: &Value) -> Result<Valu
     p.tracks.splice(at..at, std::iter::once(group).chain(moved));
     for track in p.tracks.iter_mut().filter(|t| members.contains(&t.id)) {
         track.parent = Some(id);
+        track.among_tracks = false;
     }
     for (id, output) in outputs {
         if let Some(channel) = p.channel_mut(id) {
@@ -1094,6 +1096,7 @@ pub(crate) fn folder_tracks(session: &mut Session, params: &Value) -> Result<Val
     p.tracks.splice(at..at, std::iter::once(folder).chain(moved));
     for track in p.tracks.iter_mut().filter(|t| members.contains(&t.id)) {
         track.parent = Some(id);
+        track.among_tracks = false;
     }
     Ok(json!({ "track": id.0 }))
 }

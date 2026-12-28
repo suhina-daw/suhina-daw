@@ -464,3 +464,33 @@ fn a_track_pasted_in_another_project_plays_into_main() {
     assert_eq!(plays_into(there, "Sub"), "Main");
     assert!(channel(there, "Pad").sends.is_empty());
 }
+
+/// An FX track put after the last track stays among the tracks, and one put beside an FX track at the
+/// edge, or with `atEdge`, stays there (docs/spec/fx-tracks.md). New tracks go after the first kind and
+/// before the second, and putting it in a group forgets it.
+#[test]
+fn an_fx_track_stays_among_the_tracks_or_at_the_edge() {
+    let mut s = session();
+    ok(&mut s, "return.add", json!({ "name": "B FX" }));
+    let edge = |s: &Session| -> Vec<String> {
+        let p = s.project();
+        p.tracks.iter().filter(|t| p.at_the_edge(t.id)).map(|t| t.name.clone()).collect()
+    };
+    assert_eq!(edge(&s), ["A FX", "B FX"]);
+    ok(&mut s, "track.moveTo", json!({ "tracks": ["A FX"], "target": "Keys", "placement": "after" }));
+    assert_eq!(edge(&s), ["B FX"]);
+    ok(&mut s, "track.add", json!({ "kind": "midi", "name": "New" }));
+    assert_eq!(names(&s), ["Drums", "Kick", "Snare", "Bass", "Keys", "A FX", "New", "B FX"]);
+    ok(&mut s, "track.moveTo", json!({ "tracks": ["A FX"], "target": "B FX", "placement": "before" }));
+    assert_eq!(edge(&s), ["A FX", "B FX"], "beside one at the edge");
+    ok(&mut s, "track.moveTo", json!({ "tracks": ["B FX", "A FX"], "target": "New", "placement": "after" }));
+    assert_eq!(edge(&s), [""; 0], "both among the tracks");
+    ok(&mut s, "track.moveTo", json!({ "tracks": ["B FX"], "target": "A FX", "placement": "after", "atEdge": true }));
+    assert_eq!(edge(&s), ["B FX"]);
+    ok(&mut s, "track.moveTo", json!({ "tracks": ["A FX"], "target": "Drums", "placement": "inside" }));
+    ok(&mut s, "track.setGroup", json!({ "track": "A FX", "group": "none" }));
+    assert_eq!(edge(&s), ["B FX", "A FX"], "out of a group it goes where a new one does");
+    let refused =
+        run(&mut s, "track.moveTo", json!({ "tracks": ["A FX"], "target": "Keys", "placement": "after", "atEdge": 1 }));
+    assert!(refused.is_err());
+}

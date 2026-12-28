@@ -197,6 +197,7 @@ impl Reader {
                 crossfade_assign: Default::default(),
                 frozen: false,
                 bus: false,
+                among_tracks: false,
                 id: entry.track,
                 name: entry.name.clone(),
                 color: None,

@@ -50,9 +50,14 @@ bus:
 ## At the edge
 
 FX tracks that are in no group or folder, with no other track after them, stay in sight: fixed
-columns beside the scenes in the Launcher, and fixed rows along the bottom of the Arrangement. One
-dragged up among the other tracks scrolls with them, and one dragged back to the end is fixed again.
-Only FX tracks go among the fixed ones.
+columns beside the scenes in the Launcher, and fixed rows along the bottom of the Arrangement. Only FX
+tracks go among the fixed ones.
+
+One dragged among the other tracks scrolls with them and stays there, also as the last of them: it is
+dropped on the far side of the last track, or in the empty space after it. The project keeps this
+(`track.moveTo` with `atEdge` false, or a target that is not at the edge). It is fixed again when it
+is dropped beside a fixed one or on Main, or in the mixer's empty space after the last strip. A new
+track goes after the FX tracks put right after the other tracks.
 
 **Settings › Arrangement › FX tracks at end** (`fx_tracks_at_end`, `fixed` or `scroll`) lets all of
 them scroll with the others instead. The mixer scrolls every strip but Main's.
