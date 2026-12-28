@@ -1444,3 +1444,77 @@ fn devices_are_copied_along_their_own_strip() {
     harness.drop_at(switch + egui::vec2(30.0, 40.0));
     harness.run_steps(2);
 }
+
+/// Devices picked in a strip's Inserts, Ctrl one by one and Shift the run, are lit there as their
+/// panels in the detail area are, and the other way round; the list scrolls to one picked below.
+#[test]
+fn picked_devices_show_in_the_strip_and_the_detail_area_alike() {
+    let mut app = demo_app();
+    let mut settings = app.settings().clone();
+    settings.view.mixer_height = 440;
+    app.set_settings(&egui::Context::default(), settings);
+    let ids = ["utility", "eq", "delay", "compressor", "limiter", "reverb"];
+    if let Ok(session) = app.projects_mut().session_mut(None) {
+        let count = session.project().channels.iter().find(|c| c.name == "Bass").unwrap().devices.len();
+        for _ in 0..count {
+            session.execute("device.remove", &json!({ "track": "Bass", "device": 0 })).unwrap();
+        }
+        for (at, id) in ids.iter().enumerate() {
+            session.execute("device.add", &json!({ "track": "Bass", "id": id })).unwrap();
+            session
+                .execute("device.setCollapsed", &json!({ "track": "Bass", "device": at, "collapsed": true }))
+                .unwrap();
+        }
+    }
+    let mut harness = window(app);
+    let names: Vec<String> = {
+        let p = harness.state().session().unwrap().project();
+        let id = p.tracks.iter().find(|t| t.name == "Bass").unwrap().id;
+        p.channel_of_track(id).unwrap().devices.iter().map(|d| d.name.clone()).collect()
+    };
+    let row = |h: &Harness<'static, App>, at: usize| {
+        h.query_by_label(&format!("Show {} on Bass", names[at])).map(|node| node.rect())
+    };
+    // The rows with an edge in the selection's color.
+    let edge = suhina_ui::kit::theme::default_color("selection").unwrap();
+    let lit = |h: &Harness<'static, App>| -> Vec<usize> {
+        let edges: Vec<egui::Rect> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.stroke.color == edge && rect.stroke.width > 0.0 => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        let shown =
+            |at: usize| row(h, at).is_some_and(|r| edges.iter().any(|e| e.contains(r.center()) && e.height() < 24.0));
+        (0..names.len()).filter(|at| shown(*at)).collect()
+    };
+    let click = |h: &mut Harness<'static, App>, at: egui::Pos2, modifiers: Modifiers| {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(at);
+        h.run_steps(1);
+        h.drag_at(at);
+        h.run_steps(1);
+        h.drop_at(at);
+        h.run_steps(1);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(3);
+    };
+    let at = |h: &Harness<'static, App>, i: usize| row(h, i).unwrap().center();
+    let first = at(&harness, 0);
+    click(&mut harness, first, Modifiers::NONE);
+    assert_eq!(lit(&harness), [0]);
+    let third = at(&harness, 2);
+    click(&mut harness, third, Modifiers::COMMAND);
+    assert_eq!(lit(&harness), [0, 2], "Ctrl adds one");
+    click(&mut harness, first, Modifiers::NONE);
+    click(&mut harness, third, Modifiers::SHIFT);
+    assert_eq!(lit(&harness), [0, 1, 2], "Shift takes the run");
+    // Below, the last panel, whose row the strip has no room for until it is picked.
+    assert!(row(&harness, 5).is_none(), "more devices than fit");
+    let panel = harness.get_by_label(&format!("Device {}", names[5])).rect().center();
+    click(&mut harness, panel, Modifiers::NONE);
+    assert_eq!(lit(&harness), [5]);
+}

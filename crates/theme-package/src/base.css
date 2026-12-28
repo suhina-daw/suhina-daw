@@ -224,7 +224,8 @@ mixer { background-color: var(--panel-background); }
 device-list { background-color: var(--window-background); }
 device-list device-row { background-color: transparent; color: var(--text-secondary); }
 device-list device-row:hover { background-color: var(--control-hoverBackground); }
-device-list device-row[selected] { background-color: var(--control-activeBackground); }
+/* A picked device has the edge of its panel in the detail area: the app draws it, over any fill. */
+device-list device-row[selected] { background-color: var(--control-activeBackground); accent-color: var(--selection); }
 device-list device-row[muted] { color: var(--text-hint); }
 fader { color: var(--text-value); }
 fader:hover { color: var(--text-primary); }
