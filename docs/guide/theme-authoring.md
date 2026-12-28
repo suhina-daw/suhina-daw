@@ -3,7 +3,7 @@ description: Guide for people and AI assistants writing or editing a Suhina them
 read_when: write a theme, edit a theme, theme author guide, theme.css, theme package, theme folder files, color tokens, quick controls, variants, AI theme edits
 type: howto
 status: current
-last_verified: 2026-12-26
+last_verified: 2026-12-28
 covers:
   - crates/ui/src/kit/theme.rs
 ---
@@ -645,7 +645,9 @@ who chose Left or Right keeps their side.
 The toolbar exposes `browser`, `tempo`, `signature`, `scale`, `grid`, `count-in`, `transport`,
 `position`, `metronome`, `mapping`, `performance`, `views`, `agents` module ids.
 Device SDK controls are elements such as `device-panel`, `knob`, `button` and
-`device-control`. Stable named track/clip/slot/scene scopes also exist.
+`device-control`; a control that has no effect in its device's current state is
+`device-control[inactive]`, drawn at its `opacity` (0.45 in the base sheet; still editable).
+Stable named track/clip/slot/scene scopes also exist.
 The native centred toolbar exposes the same module ids as CSS layouts. Padding and a border on
 `toolbar` pad it and keep it, and moving it in the window's grid (`grid-area`, margins) keeps it
 too; `display`, flex and grid properties, `gap`, sizes or a module's placement or `order` switch

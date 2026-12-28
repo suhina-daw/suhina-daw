@@ -3,7 +3,7 @@ description: How Suhina hosts plug-ins in detail - host processes and instances,
 read_when: plug-in host process, hosting choice, plugin-hosting.json, joint round trip, deadline, late blocks, real-time priority, rtkit, MMCSS, plug-in state, VST2 replacement, scanning, scan worker, plug-in editor, embedded editor, Device view, generated parameter panel, Configure, hidden parameters, plug-in latency, retained instances, output change, stop fade, 32-bit plug-ins, bridge, Audio Unit, AUv3, preset file, fxp, SerumPreset, drop a preset
 type: spec
 status: current
-last_verified: 2026-12-27
+last_verified: 2026-12-28
 covers:
   - crates/plugins/**
   - crates/plugin-host/**
@@ -992,7 +992,8 @@ other plug-in.
 The engine never sees `plugins`: a plug-in device's slot in a
 track's chain holds a `PluginProcessor` (`crates/engine/src/plugin.rs`), which the session
 implements over `PluginAudio` (`Hosted`, `crates/session/src/rack.rs`). A slot runs once per
-block with the block's notes at their frames (VST3 `inputEvents`, CLAP note events; an
+block with the block's notes at their frames (VST3 `inputEvents`, an empty list in a block without
+notes, as some plug-ins read it unasked (#1916); CLAP note events; an
 all-notes-off becomes the sustain pedal and controller 123), so the chain runs its devices
 one after another over the whole block rather than piece by piece. The block's plug-ins wait
 together until 60 % of the block's playing time has passed (ADR 0006 › 4); a slot that misses

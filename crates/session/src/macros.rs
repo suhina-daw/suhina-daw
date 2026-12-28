@@ -182,7 +182,7 @@ pub(crate) fn apply(
     value: f64,
 ) -> Result<Option<Vec<ParamEdit>>, CommandError> {
     let track = track_or_main_id(&session.project, params)?;
-    let targets: Vec<(Vec<usize>, String, f64)> = {
+    let targets: Vec<(Vec<usize>, String, f64, bool)> = {
         let channel = device_channel_read(session, params)?;
         let holder =
             device_at(&channel.devices, group).and_then(Device::as_group).ok_or("the device is not a device group")?;
@@ -194,7 +194,12 @@ pub(crate) fn apply(
                 let relative = holder.mapped_path(mapping.device)?;
                 let mut path = group.to_vec();
                 path.extend(relative.iter().map(|&i| i as usize));
-                Some((path, mapping.param.clone(), mapping.min + (mapping.max - mapping.min) * value))
+                Some((
+                    path,
+                    mapping.param.clone(),
+                    mapping.min + (mapping.max - mapping.min) * value,
+                    mapping.legacy_controls,
+                ))
             })
             .collect()
     };
@@ -204,11 +209,21 @@ pub(crate) fn apply(
     }
     let mut messages = Vec::new();
     let mut live = true;
-    for (path, param, travel) in targets {
+    for (path, param, travel, legacy_controls) in targets {
         let travel = travel.clamp(0.0, 1.0);
-        let plugin = {
+        let (plugin, legacy_value) = {
             let channel = device_channel_read(session, params)?;
-            device_at(&channel.devices, &path).is_some_and(|d| is_plugin(&d.kind))
+            let device = device_at(&channel.devices, &path);
+            let plugin = device.is_some_and(|d| is_plugin(&d.kind));
+            let legacy_value = if legacy_controls {
+                match device.map(|d| &d.kind) {
+                    Some(DeviceKind::Builtin(id)) => suhina_model::string_legacy_normalized_value(id, &param, travel),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            (plugin, legacy_value)
         };
         call.insert("device".into(), path_value(&path));
         call.insert("param".into(), json!(param));
@@ -222,6 +237,11 @@ pub(crate) fn apply(
             let grid = crate::plugin_key_at_path(&session.project, track, &path)
                 .and_then(|key| session.plugins.param_grid(key, id));
             call.insert("value".into(), json!(plugin_point(min, max, grid, travel)));
+            call.remove("normalized");
+        } else if let Some(legacy_value) = legacy_value {
+            // A saved mapping from before the compact controls travels the old choice scale and
+            // selects the choice it always did, translated onto the compact control.
+            call.insert("value".into(), json!(legacy_value));
             call.remove("normalized");
         } else {
             call.insert("normalized".into(), json!(travel));
@@ -394,7 +414,7 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
         if macro_.mappings.len() >= MAX_MACRO_MAPPINGS {
             return Err(format!("a macro maps at most {MAX_MACRO_MAPPINGS} parameters").into());
         }
-        macro_.mappings.push(MacroMapping { device, param: param.clone(), min, max });
+        macro_.mappings.push(MacroMapping { device, param: param.clone(), min, max, legacy_controls: false });
         Ok(macro_.mappings.len())
     })?;
     // A move sent back under the old mappings says nothing about the new ones.

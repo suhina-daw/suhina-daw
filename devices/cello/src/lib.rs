@@ -26,7 +26,7 @@ use crate::params::{COUNT, PARAMS, p};
 pub use crate::panel::layout;
 
 /// The instrument's static description.
-pub static INFO: DeviceInfo = DeviceInfo::new("cello", "Cello", Role::Instrument, &PARAMS);
+pub static INFO: DeviceInfo = DeviceInfo::new("cello", "Cello (experimental)", Role::Instrument, &PARAMS);
 
 /// The device wrapper: parameters, Spectral engine, host bindings, finish stage and output controls.
 pub struct Cello {

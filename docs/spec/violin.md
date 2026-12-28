@@ -12,7 +12,7 @@ covers:
 
 # Violin
 
-Violin is Suhina's built-in bowed-string violin (`devices/violin`, `suhina-device-violin`). It is a thin device wrapper around `suhina-strings-fft` (`crates/strings-fft`), which adapts the vendored FFT bowed-string synth from [Viola Ex Machina](https://github.com/peastman/ViolaExMachina) by Peter Eastman (`third_party/viola-ex-machina-synth`, LGPL-2.1-or-later). The device always uses this Spectral engine; there is no engine selector. Simple four-voice polyphony is always on. The original physical-model Waveguide core remains available in `crates/strings-core` as a library for future work.
+Violin is Suhina's built-in bowed-string violin (`devices/violin`, `suhina-device-violin`). It is a thin device wrapper around `suhina-strings-fft` (`crates/strings-fft`), which adapts the vendored FFT bowed-string synth from [Viola Ex Machina](https://github.com/peastman/ViolaExMachina) by Peter Eastman (`third_party/viola-ex-machina-synth`, LGPL-2.1-or-later). The device always uses this Spectral engine; there is no engine selector. Simple four-voice polyphony is always on. The instrument is labeled **Violin (experimental)** in Suhina. The original physical-model Waveguide core remains available in `crates/strings-core` as a library for future work.
 
 ## Parameters
 
@@ -36,7 +36,7 @@ The device exposes only the parameters the Spectral engine can use:
 | Finish | 0 to 100% | 55% | dark-to-bright tone tilt |
 | Room / Finish | toggle | on | enables the optional finish stage |
 
-New devices start with these defaults (`NEW_DEVICE` in `devices/violin/src/params.rs`); existing projects keep the values stored with their device. Projects before version 32 and presets before version 3 move the old articulation and harmonic choices onto these controls by what they played: Auto, Detache and Retake become Arco, and any harmonic interval becomes Harmonic on.
+New devices start with these defaults (`NEW_DEVICE` in `devices/violin/src/params.rs`); existing projects keep the values stored with their device. Projects before version 33, device presets before version 3 and drum kit presets before version 2 move the old articulation and harmonic choices onto these controls by what they played: Auto, Detache and Retake become Arco, and any harmonic interval becomes Harmonic on; a device group macro mapping saved with them stays on the old choice scale (`legacy_controls: true`).
 
 ## Behavior
 

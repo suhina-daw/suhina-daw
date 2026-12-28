@@ -28,8 +28,7 @@ use clack_plugin::utils::Cookie;
 use suhina_device_api::{DeviceInfo, NoteEvent, ProcessContext, Role};
 
 use super::{
-    Event as NativeEvent, EventKind, Parameters, Processor, clamp_host_plain, device_from_host_plain, host_bounds,
-    host_default, host_plain_from_device, state,
+    Event as NativeEvent, EventKind, Parameters, Processor, clamp_host_plain, host_bounds, host_default, state,
 };
 
 const MAX_EVENTS: usize = 4096;
@@ -198,18 +197,16 @@ impl PluginMainThreadParams for MainThread<'_> {
     }
     fn get_value(&self, id: ClapId) -> Option<f64> {
         let parameters = &self.shared.parameters;
-        parameters.index(id.get()).and_then(|index| {
-            parameters.info.params.get(index).and_then(|parameter| {
-                parameters.value(index).map(|value| host_plain_from_device(&parameters.info.id, parameter, value))
-            })
-        })
+        parameters.index(id.get()).and_then(|index| parameters.host_value(index))
     }
     fn value_to_text(&self, id: ClapId, value: f64, writer: &mut ParamDisplayWriter) -> std::fmt::Result {
         use std::fmt::Write;
         let parameters = &self.shared.parameters;
         let index = parameters.index(id.get()).ok_or(std::fmt::Error)?;
         let parameter = parameters.info.params.get(index).ok_or(std::fmt::Error)?;
-        let value = device_from_host_plain(&parameters.info.id, parameter, value);
+        if let Some(label) = suhina_model::string_legacy_label(&parameters.info.id, &parameter.id, value) {
+            return writer.write_str(label);
+        }
         match &parameter.kind {
             suhina_device_api::ParamKind::Choice(options) => {
                 let label = options.get(parameter.clamp(value) as usize).unwrap_or("");
@@ -363,11 +360,8 @@ impl AudioProcessor<'_> {
             let kind = match event.as_core_event() {
                 Some(CoreEventSpace::ParamValue(value)) => value.param_id().and_then(|id| {
                     let parameters = &self.shared.parameters;
-                    let parameter = parameters.index(id.get()).and_then(|index| parameters.info.params.get(index))?;
-                    Some(EventKind::Parameter {
-                        id: id.get(),
-                        value: device_from_host_plain(&parameters.info.id, parameter, value.value()),
-                    })
+                    parameters.index(id.get())?;
+                    Some(EventKind::Parameter { id: id.get(), value: value.value() })
                 }),
                 Some(CoreEventSpace::NoteOn(note)) => note
                     .pckn()

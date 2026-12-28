@@ -8,12 +8,15 @@ use super::{ExportError, MAX_PARAMS, Parameters};
 pub const MAX_BYTES: usize = 1_048_576;
 
 pub fn save(parameters: &Parameters) -> Vec<u8> {
-    let mut bytes = b"SHDV\x02\x00".to_vec();
+    let mut bytes = b"SHDV\x01\x00".to_vec();
     write_id(&mut bytes, &parameters.info.id);
     bytes.extend_from_slice(&(parameters.info.params.len() as u32).to_le_bytes());
     for (index, parameter) in parameters.info.params.iter().enumerate() {
         write_id(&mut bytes, &parameter.id);
-        bytes.extend_from_slice(&parameters.value(index).unwrap_or(parameter.default).to_le_bytes());
+        // Host-facing plain values: for the bowed-string controls whose range changed, these are
+        // the old choices, so a state written here is still read correctly by an older binary.
+        let value = parameters.host_value(index).unwrap_or_else(|| super::host_default(&parameters.info.id, parameter));
+        bytes.extend_from_slice(&value.to_le_bytes());
     }
     bytes
 }
@@ -29,13 +32,7 @@ pub fn load(parameters: &Parameters, bytes: &[u8]) -> Result<(), ExportError> {
         return Err(ExportError::InvalidState);
     }
     let mut reader = Reader(bytes);
-    let header = reader.take(6)?;
-    let version = match header {
-        b"SHDV\x01\x00" => 1,
-        b"SHDV\x02\x00" => 2,
-        _ => return Err(ExportError::InvalidState),
-    };
-    if reader.id()? != parameters.info.id {
+    if reader.take(6)? != b"SHDV\x01\x00" || reader.id()? != parameters.info.id {
         return Err(ExportError::InvalidState);
     }
     let count = u32::from_le_bytes(reader.array()?) as usize;
@@ -49,12 +46,6 @@ pub fn load(parameters: &Parameters, bytes: &[u8]) -> Result<(), ExportError> {
         if !value.is_finite() || values.iter().any(|(previous, _)| *previous == id) {
             return Err(ExportError::InvalidState);
         }
-        // Version 1 stored the bowed-string devices' old articulation and harmonic plain values.
-        let value = if version < 2 {
-            suhina_model::string_legacy_value(&parameters.info.id, id, value).unwrap_or(value)
-        } else {
-            value
-        };
         values.push((id, value));
     }
     if !reader.0.is_empty() {

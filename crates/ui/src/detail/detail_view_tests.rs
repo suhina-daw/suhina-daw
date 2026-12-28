@@ -2036,13 +2036,13 @@ fn host_values_reach_devices_inside_groups_with_or_without_live_values() {
     };
 
     // No player: the panel still knows it is open, and nothing is live.
-    assert!(!give_host_values(&mut chain.devices, Some(&inner), &mut |_| None));
+    assert!(!give_host_values(&mut chain.devices, Some(&inner), &|_| 0, &mut |_| None));
     assert_eq!(value(&chain.devices, &inner, suhina_device_sdk::ui::EXPANDED_ID), Some(1.0));
     assert_eq!(value(&chain.devices, &top, suhina_device_sdk::ui::EXPANDED_ID), Some(0.0));
     assert_eq!(value(&chain.devices, &inner, "#r0"), None);
 
     // A player whose monitor holds the device inside the group's values.
-    let live = give_host_values(&mut chain.devices, None, &mut |at| {
+    let live = give_host_values(&mut chain.devices, None, &|_| 0, &mut |at| {
         (*at == inner).then_some([-3.0; suhina_device_api::MAX_READOUTS])
     });
     assert!(live);
@@ -3121,7 +3121,18 @@ fn a_devices_menu_renames_it() {
     let at = crate::detail::detail_view::DeviceAt(vec![2]);
     let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(300.0, 300.0)).build_ui_state(
         |ui, actions: &mut Vec<Action>| {
-            crate::interaction::menus::device_menu(ui, TrackId(3), &at, None, true, false, "Utility", None, actions);
+            crate::interaction::menus::device_menu(
+                ui,
+                TrackId(3),
+                &at,
+                None,
+                true,
+                false,
+                false,
+                "Utility",
+                None,
+                actions,
+            );
         },
         Vec::new(),
     );
@@ -3137,6 +3148,38 @@ fn a_devices_menu_renames_it() {
     let renamed: Vec<_> = harness.state().iter().filter(|a| a.id == "device.rename").collect();
     assert_eq!(renamed.len(), 1, "{:?}", harness.state());
     assert_eq!(renamed[0].params, json!({ "track": 3, "device": 2, "name": "Source level" }));
+}
+
+#[test]
+fn instrument_menu_saves_a_collected_preset_with_the_entered_name() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let at = crate::detail::detail_view::DeviceAt(vec![0]);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(360.0, 450.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            crate::interaction::menus::device_menu(
+                ui,
+                TrackId(1),
+                &at,
+                None,
+                true,
+                true,
+                false,
+                "Instrument",
+                None,
+                actions,
+            );
+        },
+        Vec::new(),
+    );
+    harness.get_by_label("Preset name for Instrument").click();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_label("Preset name for Instrument").type_text("My bell");
+    harness.get_by_label("Save collected preset…").click();
+    harness.run();
+    let saves: Vec<_> = harness.state().iter().filter(|a| a.id == "device.savePreset").collect();
+    assert_eq!(saves.len(), 1, "{:?}", harness.state());
+    assert_eq!(saves[0].params, json!({"track":1,"device":0,"name":"My bell","collect":true}));
 }
 
 /// A track's Sidechain to has a search field over a list that scrolls: typed words keep the
@@ -3539,6 +3582,7 @@ fn a_group_shows_its_macros_once_one_maps_a_parameter() {
                 param: "drive".into(),
                 min: 0.0,
                 max: 1.0,
+                legacy_controls: false,
             });
         }
         channel.devices = vec![Device::group("G", group)];
@@ -3616,6 +3660,7 @@ fn macro_project(drive: bool, nested: bool) -> Project {
             param: "drive".into(),
             min: 0.0,
             max: 1.0,
+            legacy_controls: false,
         });
     }
     let mut device = Device::group("G", group);
@@ -3627,6 +3672,7 @@ fn macro_project(drive: bool, nested: bool) -> Project {
             param: "mix".into(),
             min: 0.0,
             max: 1.0,
+            legacy_controls: false,
         });
         device = Device::group("Outer", outer);
     }
@@ -3719,6 +3765,7 @@ fn a_plugin_mapping_with_a_noncanonical_id_matches_its_parameter() {
         param: "07".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     let mut channel = Channel::new(ChannelId(1), "T");
     channel.devices = vec![Device::group("G", group)];
@@ -4417,7 +4464,7 @@ fn the_lfo_panel_traces_the_live_engine_scope() {
     let draw = |project: &Project, monitor: &std::sync::Arc<suhina_engine::MeterMonitor>| {
         let mut detail = build(project, Some(TrackId(1)), None);
         if let Detail::Devices(chain) = &mut detail {
-            give_host_values(&mut chain.devices, None, &mut |at| monitor.readouts(TrackId(1), &at.0));
+            give_host_values(&mut chain.devices, None, &|_| 0, &mut |at| monitor.readouts(TrackId(1), &at.0));
         }
         let context = egui::Context::default();
         let mut output = context.run_ui(
@@ -4674,7 +4721,7 @@ fn the_expanded_polarity_toggle_names_its_state_and_toggles() {
         .build_ui_state(
             move |ui, actions: &mut Vec<Action>| {
                 let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 600.0));
-                crate::detail::detail_view::show_expanded(ui, area, TrackId(1), &device, actions, false);
+                crate::detail::detail_view::show_expanded(ui, area, area, TrackId(1), &device, actions, false);
             },
             Vec::new(),
         );

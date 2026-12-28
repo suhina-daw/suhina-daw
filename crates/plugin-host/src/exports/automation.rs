@@ -3,7 +3,7 @@
 
 //! Bounded normalized control points, kept separate from discrete CLAP/native events.
 
-use super::{Event, ExportError, Parameters, Processor, device_from_host_normalized, host_normalized_from_device};
+use super::{Event, ExportError, Parameters, Processor, host_normalized_from_device, host_plain_from_normalized};
 use suhina_device_api::ProcessContext;
 
 #[derive(Clone, Copy)]
@@ -111,7 +111,7 @@ impl Automation {
                 processor.apply_parameter(
                     parameters,
                     queue.parameter,
-                    device_from_host_normalized(&parameters.info.id, parameter, value),
+                    host_plain_from_normalized(&parameters.info.id, parameter, value),
                 );
             }
         }

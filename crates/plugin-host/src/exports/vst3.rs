@@ -5,8 +5,8 @@
 
 use super::automation::Automation;
 use super::{
-    Event as NativeEvent, EventKind, MAX_FRAMES, Parameters, Processor, device_from_host_normalized,
-    device_from_host_plain, host_normalized_from_device, host_steps, state,
+    Event as NativeEvent, EventKind, MAX_FRAMES, Parameters, Processor, device_from_host_normalized, host_default,
+    host_normalized_from_plain, host_plain_from_normalized, host_steps, state,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
@@ -309,7 +309,7 @@ impl Runtime {
                             frame: offset as usize,
                             kind: EventKind::Parameter {
                                 id,
-                                value: device_from_host_normalized(&parameters.info.id, parameter, value),
+                                value: host_plain_from_normalized(&parameters.info.id, parameter, value),
                             },
                         };
                         self.ordered.push((self.ordered.len(), event));

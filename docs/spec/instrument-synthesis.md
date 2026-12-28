@@ -3,7 +3,7 @@ description: The planned comprehensive instrument, its shared Rust synthesis bou
 read_when: comprehensive instrument, sample to instrument, shared synthesis, FM operator, fixed point, instrument modelling, MPE instrument
 type: spec
 status: planned
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - crates/dsp/**
   - devices/fm-synth/**
@@ -150,7 +150,7 @@ from deterministic correctness gates.
 ## Not yet
 
 The comprehensive instrument itself, shared voice/modulation engines, additional envelope families,
-new SDK synthesis nodes, sample-to-instrument analysis, MPE event/persistence/editor changes, acoustic
+new SDK synthesis nodes, model-fitting stages beyond the [local root analysis](instrument-analysis.md), MPE event/persistence/editor changes, acoustic
 model families, factory data, portable instrument packages, expanded UI and export adapters remain
 planned. This first DSP boundary does not mark those milestones complete. In particular, a
 block-stepped FM envelope is not substituted for the SDK's per-sample ADSR: their semantics differ.

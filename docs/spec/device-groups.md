@@ -3,7 +3,7 @@ description: Device groups - several devices on a track as one unit, with parall
 read_when: device group, group effects, group devices, parallel processing, parallel chain, branch, macro, macro control, mix, dry/wet, group preset, nested devices, layering instruments
 type: spec
 status: current
-last_verified: 2026-12-24
+last_verified: 2026-12-28
 covers:
   - crates/model/src/lib.rs
   - crates/model/src/groups.rs
@@ -197,6 +197,11 @@ a device inside the group (at any depth) and a range on that parameter's travel:
 - One parameter is mapped by at most one macro. While it is mapped, the parameter follows the
   macro: the device panel shows it as mapped and `device.setParam` on it is refused with a message
   that names the macro. This keeps the value of every parameter defined by one source.
+- A mapping saved before project version 33 that targets a bowed-string device's `articulation`
+  or `harmonic` has `legacy_controls: true` (written only when true). Its `min` and `max` stay on
+  the old choice scale (0 to 5 or 0 to 6) and select the choice that scale gave, translated onto
+  the compact control, so the saved macro keeps the sound it had. New mappings use the compact
+  control's travel without that marker.
 - A macro in a nested group can be mapped by a macro of the outer group, as any other parameter,
   so a preset's controls stay usable after it is put inside another group.
 - Mapping a parameter sets it for the macro's value at once, so it follows the macro from the
@@ -209,7 +214,8 @@ a device inside the group (at any depth) and a range on that parameter's travel:
   the macro's value to a step of its own.
 - Commands that write a device's parameters directly—loading a sample into a Sampler or
   Instrument, starting a recording into a Sampler, editing a Sampler's slices (which switches its
-  playback to Slices), updating a `.sd` device whose migration renames, drops or clamps a
+  playback to Slices), adopting a modal profile, accepting or adding a fit or accepting a
+  continuation on an Instrument, updating a `.sd` device whose migration renames, drops or clamps a
   parameter, or changing a pad's note and moving, copying, layering or swapping a pad whose
   Sampler root follows the note—are refused when a parameter they would overwrite is mapped,
   naming the macro.
@@ -344,6 +350,8 @@ pub struct MacroMapping {
     /// Positions on the parameter's 0..1 travel.
     pub min: f64,
     pub max: f64,
+    /// A pre-compact bowed-string mapping's travel stays on the old choice scale.
+    pub legacy_controls: bool,
 }
 ```
 
@@ -406,10 +414,13 @@ drum kit is saved and loaded this way, as `<name>.drum-kit.preset.suhina`
 ([drum kit](drum-kit.md) › Presets); an ordinary group's preset is still planned.
 
 ```json
-{ "format": "suhina-device-group", "version": 1, "name": "Parallel crush",
+{ "format": "suhina-device-group", "version": 2, "name": "Parallel crush",
   "author": "", "tags": ["drums", "parallel"], "device": { "name": "Parallel crush", "kind": { "type": "group", … } } }
 ```
 
+- A group preset is written as version 2 from the compact bowed-string controls on; a version 1
+  preset moves its nested bowed-string devices and their group macro mappings onto the compact
+  controls when read, as a project file before version 33 does.
 - Plug-ins in it keep their state (base64) as it is heard when the preset is saved, so a preset
   brings a plug-in back as it was set, including changes made in its editor.
   Device presets are at most 64 KiB (ADR 0014); a group preset with plug-in state can be larger, so

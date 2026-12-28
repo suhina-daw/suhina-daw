@@ -2416,6 +2416,12 @@
       }
     ],
     "next_id": 30,
+    "panel_pages": [
+      {
+        "device": 5,
+        "page": 3
+      }
+    ],
     "tracks": [
       {
         "audio": true,

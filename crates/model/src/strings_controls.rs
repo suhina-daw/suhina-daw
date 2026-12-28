@@ -37,6 +37,18 @@ fn legacy_choice(value: f64, max: f64) -> i32 {
     if value.is_finite() { value.clamp(0.0, max).round() as i32 } else { 0 }
 }
 
+/// The old host-facing choice names, for a host that reads or displays the legacy values.
+const LEGACY_ARTICULATION_LABELS: [&str; 6] = ["Auto", "Detache", "Martele", "Spiccato", "Tremolo", "Retake"];
+const LEGACY_HARMONIC_LABELS: [&str; 7] = [
+    "Off",
+    "Natural Octave",
+    "Natural Twelfth",
+    "Natural 15th",
+    "Artificial Octave",
+    "Artificial Twelfth",
+    "Artificial 15th",
+];
+
 /// The compact-control value for an old bowed-string value, by parameter id. `None` for another
 /// parameter or another device.
 pub fn string_legacy_value(device: &str, param: &str, value: f64) -> Option<f64> {
@@ -51,6 +63,30 @@ pub fn string_legacy_value(device: &str, param: &str, value: f64) -> Option<f64>
             _ => 0.0,
         }),
         "harmonic" => Some(if legacy_choice(value, 6.0) == 0 { 0.0 } else { 1.0 }),
+        _ => None,
+    }
+}
+
+/// The compact-control value selected by an old normalized travel (0 to 1) on the old choice
+/// scale. `None` for another parameter or device.
+pub fn string_legacy_normalized_value(device: &str, param: &str, normalized: f64) -> Option<f64> {
+    let (_, max) = string_legacy_range(param)?;
+    if !is_string_device(device) {
+        return None;
+    }
+    let normalized = if normalized.is_finite() { normalized.clamp(0.0, 1.0) } else { 0.0 };
+    string_legacy_value(device, param, normalized * max)
+}
+
+/// The old choice label for an old host-facing plain value. `None` for another parameter or
+/// device.
+pub fn string_legacy_label(device: &str, param: &str, value: f64) -> Option<&'static str> {
+    if !is_string_device(device) {
+        return None;
+    }
+    match param {
+        "articulation" => LEGACY_ARTICULATION_LABELS.get(legacy_choice(value, 5.0) as usize).copied(),
+        "harmonic" => LEGACY_HARMONIC_LABELS.get(legacy_choice(value, 6.0) as usize).copied(),
         _ => None,
     }
 }
@@ -95,6 +131,45 @@ pub fn string_device_legacy_controls(device: &mut Device) {
     }
 }
 
+/// Moves every bowed-string device under `devices` and their device-group macro mappings from the
+/// old articulation and harmonic choices to the compact controls, so each saved value, lane and
+/// macro still sounds as it did.
+pub fn string_devices_legacy_controls(devices: &mut [Device]) {
+    for device in devices {
+        string_device_legacy_controls(device);
+        let DeviceKind::Group(group) = &mut device.kind else { continue };
+        for branch in &mut group.branches {
+            string_devices_legacy_controls(&mut branch.devices);
+        }
+        for ret in &mut group.returns {
+            string_devices_legacy_controls(&mut ret.devices);
+        }
+        let legacy: Vec<Vec<bool>> = group
+            .macros
+            .iter()
+            .map(|macro_| {
+                macro_
+                    .mappings
+                    .iter()
+                    .map(|mapping| {
+                        is_changed_control(&mapping.param)
+                            && group.mapped_path(mapping.device).and_then(|path| group.device_at(&path)).is_some_and(
+                                |target| matches!(&target.kind, DeviceKind::Builtin(id) if is_string_device(id)),
+                            )
+                    })
+                    .collect()
+            })
+            .collect();
+        for (macro_, legacy) in group.macros.iter_mut().zip(legacy) {
+            for (mapping, legacy) in macro_.mappings.iter_mut().zip(legacy) {
+                if legacy {
+                    mapping.legacy_controls = true;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +197,9 @@ mod tests {
         assert_eq!(string_legacy_range("articulation"), Some((0.0, 5.0)));
         assert_eq!(string_legacy_range("harmonic"), Some((0.0, 6.0)));
         assert_eq!(string_legacy_range("volume"), None);
+        assert_eq!(string_legacy_normalized_value("violin", "articulation", 0.8), Some(3.0), "old Tremolo");
+        assert_eq!(string_legacy_normalized_value("violin", "harmonic", 0.2), Some(1.0), "old harmonic on");
+        assert_eq!(string_legacy_label("violin", "articulation", 1.0), Some("Detache"));
+        assert_eq!(string_legacy_label("viola", "harmonic", 6.0), Some("Artificial 15th"));
     }
 }
