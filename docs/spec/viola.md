@@ -12,7 +12,7 @@ covers:
 
 # Viola
 
-Viola is Suhina's built-in bowed-string viola (`devices/viola`, `suhina-device-viola`). It is a thin device wrapper around `suhina-strings-fft` (`crates/strings-fft`), which adapts the vendored FFT bowed-string synth from [Viola Ex Machina](https://github.com/peastman/ViolaExMachina) by Peter Eastman (`third_party/viola-ex-machina-synth`, LGPL-2.1-or-later). The device always uses this Spectral engine; there is no engine selector. Simple four-voice polyphony is always on. The original physical-model Waveguide core remains available in `crates/strings-core` as a library for future work.
+Viola is Suhina's built-in bowed-string viola (`devices/viola`, `suhina-device-viola`). It is a thin device wrapper around `suhina-strings-fft` (`crates/strings-fft`), which adapts the vendored FFT bowed-string synth from [Viola Ex Machina](https://github.com/peastman/ViolaExMachina) by Peter Eastman (`third_party/viola-ex-machina-synth`, LGPL-2.1-or-later). The device always uses this Spectral engine; there is no engine selector. Simple four-voice polyphony is always on. The instrument is labeled **Viola (experimental)** in Suhina. The original physical-model Waveguide core remains available in `crates/strings-core` as a library for future work.
 
 ## Parameters
 

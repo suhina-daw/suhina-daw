@@ -26,7 +26,7 @@ use crate::params::{COUNT, PARAMS, p};
 pub use crate::panel::layout;
 
 /// The instrument's static description.
-pub static INFO: DeviceInfo = DeviceInfo::new("double-bass", "Double Bass", Role::Instrument, &PARAMS);
+pub static INFO: DeviceInfo = DeviceInfo::new("double-bass", "Double Bass (experimental)", Role::Instrument, &PARAMS);
 
 /// Mapped controls sent to the spectral engine only when they change.
 #[derive(Clone, Copy, PartialEq)]
