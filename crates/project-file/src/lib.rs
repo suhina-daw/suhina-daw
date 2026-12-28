@@ -550,11 +550,11 @@ fn track_value(t: &Track) -> Value {
         if t.frozen {
             map.insert("frozen".into(), json!(true));
         }
-        // Version 32: only a bus says so (`docs/spec/buses.md`).
+        // Version 33: only a bus says so (`docs/spec/buses.md`).
         if t.bus {
             map.insert("bus".into(), json!(true));
         }
-        // Version 32: only an FX track put among the others says so (`docs/spec/fx-tracks.md`).
+        // Version 33: only an FX track put among the others says so (`docs/spec/fx-tracks.md`).
         if t.among_tracks {
             map.insert("among_tracks".into(), json!(true));
         }

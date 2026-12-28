@@ -1107,6 +1107,26 @@ fn a_tall_strips_sections_have_menus_and_add_a_return() {
     assert_eq!(devices(&harness), had - 1);
 }
 
+/// The strip's menu of the Instrument saves a collected preset, as its panel's does; another
+/// device's does not.
+#[test]
+fn a_strips_device_menu_saves_a_collected_preset_of_the_instrument_only() {
+    let mut harness = window_at(640.0);
+    let add = serde_json::json!({ "track": "Keys", "id": "instrument" });
+    harness.state_mut().projects_mut().execute("device.add", &add).unwrap();
+    harness.state_mut().note_outside_change();
+    harness.run();
+    harness.get_by_label("Menu of Instrument (experimental) on Keys").click();
+    harness.run();
+    assert!(harness.query_by_label("Save collected preset…").is_some());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.get_by_label("Menu of Utility on Drums").click();
+    harness.run();
+    assert!(harness.query_by_label("Save as preset…").is_some());
+    assert!(harness.query_by_label("Save collected preset…").is_none());
+}
+
 /// A strip whose list has room for one device keeps its Inserts heading, which says how many more
 /// there are and lists every one: each with its switch, and its name, which picks it.
 #[test]
