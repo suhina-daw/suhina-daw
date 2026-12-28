@@ -164,3 +164,25 @@ fn the_picture_stands_right_after_the_tracks_name() {
     }
     assert!(lefts[0] > 15.0 && lefts[1] > lefts[0] + 8.0 && lefts[1] < 70.0, "{lefts:?}");
 }
+
+/// The arrow beside the mixer's button reads on the status bar in a light theme as in a dark one.
+#[test]
+fn the_mixers_arrow_shows_in_light_and_dark_themes() {
+    for id in ["suhina-studio", "suhina-light", "catppuccin-latte"] {
+        let mut harness = window(demo_app());
+        let ctx = harness.ctx.clone();
+        harness.state_mut().use_theme(&ctx, id);
+        harness.run();
+        let at = harness.get_by_label("Mixer options").rect();
+        let arrow = harness.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Path(path) if path.points.len() == 3 && path.points.iter().all(|p| at.contains(*p)) => {
+                Some(path.fill)
+            }
+            _ => None,
+        });
+        let themes = suhina_ui::kit::theme::built_in_themes();
+        let panel = themes.into_iter().find(|(name, _)| *name == id).unwrap().1.color("panel-background");
+        let contrast = suhina_ui::kit::theme::text_contrast(arrow.unwrap(), panel);
+        assert!(contrast >= 4.5, "{id}: {arrow:?} on {panel:?} reads at {contrast}");
+    }
+}

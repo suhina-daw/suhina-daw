@@ -412,7 +412,7 @@ impl App {
         let options = widgets::button_area(ui, arrow, Id::unique("mixer-options"), "Mixer options")
             .on_hover_text("What the mixer shows");
         let el: Entered = BUTTON.id("mixer-options").response(&options).enter();
-        let ink = el.own_color_or(theme::text_on(crate::kit::element::STATUS_BAR.look().background()));
+        let ink = el.own_color_or(crate::kit::element::value_ink());
         el.paint_with(painter, arrow, crate::kit::element::Native { radius: 2.0, fill: egui::Color32::TRANSPARENT });
         crate::interaction::toolbar::menu_arrow(ui, arrow, ink);
         drop(el);
