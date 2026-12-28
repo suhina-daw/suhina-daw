@@ -3,6 +3,8 @@
 
 //! Spectral bowed-string playback regressions.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test helpers
+
 use suhina_device_api::{Device, NoteEvent, ProcessContext};
 use suhina_device_registry::create;
 
