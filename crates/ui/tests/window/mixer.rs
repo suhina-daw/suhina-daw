@@ -1518,3 +1518,104 @@ fn picked_devices_show_in_the_strip_and_the_detail_area_alike() {
     click(&mut harness, panel, Modifiers::NONE);
     assert_eq!(lit(&harness), [5]);
 }
+
+/// Several devices picked and dragged to another track's strip are picked there, moved or copied, so
+/// the next key acts on them; an undo takes the picks back with them, and a refused drag leaves
+/// them where they are.
+#[test]
+fn dragged_devices_stay_picked_on_the_track_they_land_on() {
+    for launcher in [true, false] {
+        let mut app = demo_app();
+        let mut settings = app.settings().clone();
+        settings.view.mixer_height = 560;
+        settings.view.arrangement_mixer_height = 560;
+        app.set_settings(&egui::Context::default(), settings);
+        if let Ok(session) = app.projects_mut().session_mut(None) {
+            for (track, ids) in
+                [("Bass", ["sampler", "eq", "delay", "limiter"].as_slice()), ("Vox", &["utility", "reverb"])]
+            {
+                let count = session.project().channels.iter().find(|c| c.name == track).unwrap().devices.len();
+                for _ in 0..count {
+                    session.execute("device.remove", &json!({ "track": track, "device": 0 })).unwrap();
+                }
+                for id in ids {
+                    session.execute("device.add", &json!({ "track": track, "id": id })).unwrap();
+                }
+            }
+            session.execute("track.add", &json!({ "kind": "audio", "name": "Wave" })).unwrap();
+        }
+        let mut harness = window(app);
+        if !launcher {
+            harness.get_by_label("Arrangement view").click();
+            harness.run_steps(4);
+            harness.key_press_modifiers(Modifiers::SHIFT, Key::M);
+            harness.run_steps(6);
+        }
+        let chain = |h: &Harness<'static, App>, track: &str| -> Vec<String> {
+            let p = h.state().session().unwrap().project();
+            let id = p.tracks.iter().find(|t| t.name == track).unwrap().id;
+            p.channel_of_track(id).unwrap().devices.iter().map(|d| d.name.clone()).collect()
+        };
+        let bass = chain(&harness, "Bass");
+        let vox = chain(&harness, "Vox");
+        let click = |h: &mut Harness<'static, App>, device: &str, track: &str, modifiers: Modifiers| {
+            h.get_by_label(&format!("Show {device} on {track}")).click_modifiers(modifiers);
+            h.run_steps(4);
+        };
+        let drag = |h: &mut Harness<'static, App>, device: &str, to: &str, modifiers: Modifiers| {
+            let from = h.get_by_label(&format!("Show {device} on Bass")).rect().center();
+            let to = h.get_by_label(&format!("{to} channel strip")).rect().center();
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.hover_at(from);
+            h.run_steps(2);
+            h.drag_at(from);
+            h.run_steps(2);
+            for step in 1..=4 {
+                h.hover_at(from + (to - from) * (step as f32 / 4.0));
+                h.run_steps(1);
+            }
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.drop_at(to);
+            h.run_steps(4);
+            h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+            h.run_steps(4);
+        };
+        let delete = |h: &mut Harness<'static, App>| {
+            h.key_press(Key::Delete);
+            h.run_steps(4);
+        };
+        let undo = |h: &mut Harness<'static, App>| {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            h.run_steps(4);
+        };
+        // The equalizer and the limiter, not the delay between them.
+        let picked = [bass[1].clone(), bass[3].clone()];
+        let landed = [vox.clone(), picked.to_vec()].concat();
+        for copy in [false, true] {
+            click(&mut harness, &picked[0], "Bass", Modifiers::NONE);
+            click(&mut harness, &picked[1], "Bass", Modifiers::COMMAND);
+            drag(&mut harness, &picked[0], "Vox", if copy { Modifiers::COMMAND } else { Modifiers::NONE });
+            assert_eq!(chain(&harness, "Vox"), landed, "launcher {launcher}, copy {copy}");
+            delete(&mut harness);
+            assert_eq!(chain(&harness, "Vox"), vox, "both are still picked: launcher {launcher}, copy {copy}");
+            undo(&mut harness);
+            undo(&mut harness);
+            assert_eq!((chain(&harness, "Bass"), chain(&harness, "Vox")), (bass.clone(), vox.clone()));
+        }
+        // Undone, the picks go back with the devices, and Delete takes those.
+        click(&mut harness, &picked[0], "Bass", Modifiers::NONE);
+        click(&mut harness, &picked[1], "Bass", Modifiers::COMMAND);
+        drag(&mut harness, &picked[0], "Vox", Modifiers::NONE);
+        undo(&mut harness);
+        delete(&mut harness);
+        assert_eq!(chain(&harness, "Vox"), vox, "launcher {launcher}");
+        assert_eq!(chain(&harness, "Bass"), [bass[0].clone(), bass[2].clone()], "launcher {launcher}");
+        undo(&mut harness);
+        // Refused: an instrument on an audio track. It stays picked where it is.
+        click(&mut harness, &bass[0], "Bass", Modifiers::NONE);
+        drag(&mut harness, &bass[0], "Wave", Modifiers::NONE);
+        assert_eq!((chain(&harness, "Bass"), chain(&harness, "Wave")), (bass.clone(), vec![]));
+        delete(&mut harness);
+        assert_eq!(chain(&harness, "Bass"), bass[1..], "launcher {launcher}");
+    }
+}

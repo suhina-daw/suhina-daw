@@ -608,6 +608,12 @@ impl App {
     /// list's heading was taken hold of.
     pub(super) fn device_drag(&mut self, ui: &Ui) {
         let Some((from, index)) = self.device_carry else { return };
+        // The press that took hold of a picked device let the edit keys go: they stay its own, so
+        // that after a drag refused or stopped Delete takes the device, never its track.
+        let held = (from, detail_view::DeviceAt::at(index));
+        if index == drop::WHOLE_CHAIN || self.device_picks().contains(&held) {
+            self.device_focus = self.selected_device.as_ref().is_some_and(|(track, _)| *track == from);
+        }
         let (released, escape, copy, pointer) = ui.input(|i| {
             (!i.pointer.primary_down(), i.key_pressed(Key::Escape), i.modifiers.command, i.pointer.latest_pos())
         });
@@ -708,24 +714,10 @@ impl App {
             if copy || together {
                 let picks = if together { picks } else { vec![detail_view::DeviceAt::at(index)] };
                 let listed: Vec<serde_json::Value> = picks.iter().map(detail_view::DeviceAt::value).collect();
-                let count = |app: &Self| {
-                    let project = app.session().map(suhina_session::Session::project);
-                    project.and_then(|p| p.channel_of_track(from)).map_or(0, |c| c.devices.len())
-                };
-                let before = count(self);
+                // They are picked where they went (`App::run`); refused (a second instrument), the
+                // picks stay and the status bar says why.
                 let params = json!({ "track": from.0, "devices": listed, "to": to, "copy": copy });
                 self.run(&Action::new("device.moveMany", params));
-                if copy && count(self) == before {
-                    // Refused (a second instrument): the status bar says why, and the picks stay.
-                    return;
-                }
-                // Together where they went, picked.
-                let left =
-                    if copy { 0 } else { picks.iter().filter(|at| at.index().is_some_and(|at| at < to)).count() };
-                let first = to - left;
-                let landed = (first..first + picks.len()).map(|at| (from, detail_view::DeviceAt::at(at)));
-                self.device_picks = landed.collect();
-                self.selected_device = self.device_picks.last().cloned();
                 return;
             }
             self.run(&Action::new("device.move", json!({ "track": from.0, "device": index, "to": to })));
@@ -736,10 +728,6 @@ impl App {
                 self.status = Status::Hint(nothing);
                 return;
             }
-            if !copy {
-                self.selected_device = None;
-                self.device_picks.clear();
-            }
             self.run(&if many {
                 let params = json!({ "track": from.0, "devices": listed, "toTrack": to.0, "copy": copy });
                 Action::new("device.moveMany", params)
@@ -747,12 +735,13 @@ impl App {
                 let params = json!({ "track": from.0, "device": index, "toTrack": to.0, "copy": copy });
                 Action::new("device.moveToTrack", params)
             });
-            // The track it went to is selected and its chain shown, so the editor opened next is
-            // the moved or copied device's, not the one left on the track it came from.
-            self.selected_device = None;
-            self.device_picks.clear();
-            self.select_tracks(vec![to]);
-            self.detail_showing = detail_view::Showing::Devices;
+            // They are picked where they went (`App::run`), and that track is selected and its chain
+            // shown, so the edit keys and the editor opened next are theirs. Refused, the picks stay on
+            // the track they are still on.
+            if self.selected_device.as_ref().is_some_and(|(track, _)| *track == to) {
+                self.select_tracks(vec![to]);
+                self.detail_showing = detail_view::Showing::Devices;
+            }
         }
     }
 
