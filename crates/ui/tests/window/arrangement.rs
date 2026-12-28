@@ -3745,6 +3745,18 @@ fn a_clicked_header_s_outline_does_not_flicker() {
 
 /// The loop brace's right-click menu, drawn with the kit's rows, turns looping off and on (#1688).
 #[test]
+fn elapsed_time_is_below_the_tracks_and_shows_clock_labels() {
+    let h = arrangement_app();
+    let strip = h.get_by_label("Elapsed time").rect();
+    let ruler = h.get_by_label("Ruler").rect();
+    assert!(strip.top() > ruler.bottom());
+    assert!(h.output().shapes.iter().any(|item| {
+        matches!(&item.shape, egui::Shape::Text(t)
+            if t.galley.text().contains("0:00") && strip.contains(t.visual_bounding_rect().center()))
+    }));
+}
+
+#[test]
 fn the_loop_braces_menu_turns_looping_off_and_on() {
     let mut harness = arrangement_with_a_clicked_loop_brace();
     let enabled = |h: &Harness<'static, App>| h.state().session().is_some_and(|s| s.project().transport.loop_enabled);

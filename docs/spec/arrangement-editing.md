@@ -63,6 +63,15 @@ notes are left out. Each pair has the track, the shared span (`start`, `end`, in
 there were more. ARA's first version refuses such overlaps for the clips it edits
 ([ADR 0033](../decisions/0033-ara-hosting.md)); ordinary stacking is unaffected.
 
+## Elapsed time
+
+When the arrangement has more than 180 points of height and a tempo map, a clock ruler
+below the tracks shares the bar ruler's horizontal scroll and zoom. Its ticks follow the tempo
+map, including ramps. The readout follows playback or the start position, and follows the
+pointer over the ticks. Hours appear after an hour, and the detailed readout includes
+milliseconds. The project length appears alongside the position when there is room.
+Hover for both values. The clock ruler never seeks or changes the selection.
+
 ## One drag at a time
 
 The view runs one drag at a time (#1158): a clip moved, a clip's edge, a fade or its curve, a clip's
