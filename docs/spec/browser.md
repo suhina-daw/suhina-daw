@@ -465,6 +465,10 @@ sounds (#865). The originals stay where they are; nothing is ever moved or overw
   dragging starts the same system drag manually, including for an editor in its own process.
   Tap F4 in the window where the sample drag began. It takes precedence over a custom F4
   shortcut during that drag. MIDI files and devices can cross an editor and continue to a lane.
+  To try it, add a folder containing a local WAV to the browser, put a sampler plug-in that
+  accepts file drops on a MIDI track, and open its editor over an arrangement lane. Drag
+  the WAV from the browser onto the sampler. Check that the sampler loads it and that the
+  lane behind the editor stays empty.
 
 ### Moving and copying samples between folders
 

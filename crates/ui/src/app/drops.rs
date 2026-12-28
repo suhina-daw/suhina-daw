@@ -1982,6 +1982,39 @@ mod editor_drag_tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn f4_held_before_the_drag_does_not_handoff() {
+        let items = [drop::system_file(&std::env::temp_dir().join("loop.wav")).unwrap()];
+        let ctx = egui::Context::default();
+        ctx.run_ui(drag_input(true, Some(Key::F4)), |ui| assert!(!manual_handoff(ui, None))).textures_delta.clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(ui.input(|i| i.key_down(Key::F4)));
+            assert!(!manual_handoff(ui, Some(&items)));
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn instrument_crosses_editor_and_lands_once_on_the_uncovered_lane() {
+        let items = vec![BrowserItem {
+            key: "device:fm-synth".into(),
+            name: "FM Synth".into(),
+            kind: drop::ItemKind::Instrument,
+            plugin: false,
+        }];
+        let mut app = covered_lane(&items);
+        let before = app.session().unwrap().project().tracks.len();
+        app.browser.drag = Some(items);
+        let ctx = egui::Context::default();
+        for (held, over_editor) in [(true, true), (false, false), (false, false)] {
+            ctx.run_ui(drag_input(held, None), |ui| app.browser_drag(ui, over_editor, false)).textures_delta.clear();
+        }
+        assert_eq!(app.session().unwrap().project().tracks.len(), before + 1);
+        assert!(app.browser.drag.is_none() && app.take_drag_out().is_none());
+    }
+
     #[test]
     fn editor_blocks_returned_system_files_and_partial_browser_selections() {
         let sample = drop::system_file(&std::env::temp_dir().join("loop.wav")).unwrap();
