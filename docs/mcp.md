@@ -644,14 +644,21 @@ suhina-cli mcp --attach
   network port. Test builds in different folders do not meet. Starting a build's `suhina` while it
   runs opens the project as a tab in the running window instead (`suhina --new-instance` starts
   another window, which serves no agents).
-- **The person lets agents in.** Nothing listens until **Settings › Agents and updates › Agents › Let agents
-  work on open projects** is on. Each connection then waits: the window asks whether to allow the
+- **The person lets agents in.** Nothing listens until **Settings › Agents and updates › Agents › AI agents
+  edit projects** is on. Each connection then waits: the window asks whether to allow the
   client (by the name it gives at `initialize`), and tool calls wait for the answer; Deny ends the
   connection. Tick **Remember decision** with Allow or Deny to give that answer to later
   connections without asking again, until the last open project closes or is replaced, the person
   clicks **Disconnect**, turns agents off or quits Suhina; it is not saved and is not tied to the
   name. When a remembered Allow ends with the last project, connected agents ask again before their
   next call. The control bar shows each agent let in with a **Disconnect** button.
+  Disconnect ends that connection immediately. Turning agents off also cancels connections
+  still starting up. The window rechecks access before each queued edit or batch and each
+  step of pending preparation. Turning agents back on requires a fresh connection.
+  To check two connections with the same name, open a blank project and start two independent
+  sessions of the same MCP client, each launching its own `suhina-cli mcp --attach`. Allow both
+  without remembering the decision. Click either **Disconnect** button, then run `project.list`
+  in both sessions without approving any new connections. Only one session should list the project.
 - **Tabs.** The agent works on the window's tabs: `project.list`, `project.switch` and the
   `project` argument act on them. `project_open` is refused (the person opens projects), and so is
   `project.close`: closing loses a tab's unsaved changes and its undo history.
