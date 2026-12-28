@@ -1171,6 +1171,29 @@ fn the_audio_clips_panel_narrows_and_folds_its_parts() {
     assert_eq!(harness.get_by_label("Audio editor").rect().left(), wide.left());
 }
 
+#[test]
+fn the_audio_ruler_tracks_the_drag_back_to_fit_through_release() {
+    let mut h = opened_audio_editor();
+    let fitted = h.state().audio_editor().beat_width();
+    let editor = h.get_by_label("Audio editor").rect();
+    let origin = egui::pos2(editor.center().x, editor.top() + 34.0);
+    h.hover_at(origin);
+    h.step();
+    h.drag_at(origin);
+    h.step();
+    h.hover_at(origin - egui::vec2(0.0, 20.0));
+    h.step();
+    h.hover_at(origin);
+    h.step();
+    assert!((h.state().audio_editor().beat_width() - fitted).abs() < 1e-3);
+    h.hover_at(origin + egui::vec2(0.0, 40.0));
+    h.step();
+    assert!(h.state().audio_editor().beat_width() > fitted * 1.5);
+    h.drop_at(origin);
+    h.run();
+    assert!((h.state().audio_editor().beat_width() - fitted).abs() < 1e-3);
+}
+
 /// A double-click on the audio editor's ruler fits the file again; a click on the ruler seeks at
 /// once, in the frame it is made, as on the Arrangement's ruler, with no wait for a second click
 /// (`docs/spec/ui-audio-editor.md` › Zoom and scroll).

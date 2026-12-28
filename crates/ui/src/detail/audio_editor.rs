@@ -368,6 +368,14 @@ fn group_bounds(markers: &[(f64, f64)], moved: &[f64]) -> (f64, f64) {
     (low.min(0.0), high.max(0.0))
 }
 
+/// Measure the whole gesture from the press, including the final move on release.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RulerDrag {
+    origin: Pos2,
+    width: f32,
+    scroll: f32,
+}
+
 /// What the editor keeps between frames: how far it is zoomed in and scrolled, for the clip it
 /// shows (another clip starts fitted), its grid, a marker being dragged, and whether the reset
 /// dialog is up.
@@ -377,8 +385,7 @@ pub struct AudioEditorState {
     beat_width: f32,
     /// Points the file's first beat is left of the area's left edge.
     scroll: f32,
-    /// Beat width and scroll at the start of the ruler drag, before either can hit a limit.
-    ruler_origin: Option<(f32, f32)>,
+    ruler_drag: Option<RulerDrag>,
     /// The clip the zoom belongs to.
     shown: Option<Value>,
     /// The id of the clip shown: a launcher slot keeps its address when its clip is replaced, and
@@ -432,7 +439,7 @@ impl Default for AudioEditorState {
         Self {
             beat_width: 0.0,
             scroll: 0.0,
-            ruler_origin: None,
+            ruler_drag: None,
             shown: None,
             shown_id: None,
             grid: default_grid(),
@@ -823,7 +830,7 @@ impl AudioEditorState {
     /// Lets go of the clip shown: a marker drag ends without a move, the reset dialog closes, the
     /// editor gives up the keyboard, and the next clip shown starts fitted. The grid stays.
     pub fn forget_clip(&mut self) {
-        self.ruler_origin = None;
+        self.ruler_drag = None;
         self.shown = None;
         self.shown_id = None;
         self.drag = None;
@@ -975,17 +982,22 @@ impl AudioEditorState {
 
     /// Zooms and scrolls so that the file fills `width` points.
     fn fit(&mut self, beats: f64, width: f32) {
-        self.ruler_origin = None;
+        self.ruler_drag = None;
         self.beat_width = fitted_width(beats, width);
         self.scroll = -MARGIN;
     }
 
-    fn drag_ruler(&mut self, total: Vec2, anchor: f32, fitted: f32) {
-        let (width, scroll) = *self.ruler_origin.get_or_insert((self.beat_width, self.scroll));
+    fn begin_ruler_drag(&mut self, origin: Pos2) {
+        self.ruler_drag = Some(RulerDrag { origin, width: self.beat_width, scroll: self.scroll });
+    }
+
+    fn drag_ruler(&mut self, pointer: Pos2, left: f32, fitted: f32) {
+        let Some(RulerDrag { origin, width, scroll }) = self.ruler_drag else { return };
+        let total = pointer - origin;
         self.beat_width = width;
         self.scroll = scroll;
         let factor = crate::kit::time_axis::ruler_zoom_factor(total.y);
-        self.zoom(factor.max(fitted / width), anchor);
+        self.zoom(factor.max(fitted / width), origin.x - left);
         self.scroll -= total.x;
     }
 
@@ -1468,14 +1480,19 @@ fn show_one(
         state.scroll -= if scroll.x != 0.0 { scroll.x } else { scroll.y };
     }
     let fitted = fitted_width(last - first, area.width());
-    if ruler_response.dragged_by(egui::PointerButton::Primary) {
-        if let Some(total) = ruler_response.total_drag_delta()
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-        {
-            state.drag_ruler(total, origin.x - area.left(), fitted);
-        }
-    } else {
-        state.ruler_origin = None;
+    if ruler_response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        state.begin_ruler_drag(origin);
+    }
+    let dragging = ruler_response.dragged_by(egui::PointerButton::Primary);
+    if (dragging || ruler_response.drag_stopped_by(egui::PointerButton::Primary))
+        && let Some(pointer) = ruler_response.interact_pointer_pos()
+    {
+        state.drag_ruler(pointer, area.left(), fitted);
+    }
+    if !dragging {
+        state.ruler_drag = None;
     }
     // The middle button held down over the editor drags the view along, as in the piano roll and
     // the other views.
