@@ -259,6 +259,7 @@ impl App {
                     _ => ctx.pointer_latest_pos(),
                 }
             }
+            None if self.browser.drag.is_some() => ctx.input(drops::release_point).or_else(|| ctx.pointer_latest_pos()),
             None => ctx.pointer_latest_pos(),
         }
     }
@@ -334,10 +335,7 @@ impl App {
                     ]),
                     _ => None,
                 },
-                screen: i.viewport().inner_rect.zip(i.pointer.latest_pos()).map(|(r, p)| p + r.min.to_vec2()),
-                released: !i.pointer.primary_down(),
-                escape: i.key_pressed(Key::Escape),
-                ctrl: i.modifiers.command,
+                drag: RemoteDrag::read(i),
                 time: i.time,
                 focused: i.viewport().focused.unwrap_or(false),
             })
@@ -379,12 +377,7 @@ impl App {
         // A drag that starts in the map's own window stays with that window until the button is
         // let go; the main window reads it from there. Embedded, the window shares the input.
         if !frame.embedded && self.browser.drag.is_some() && (self.map_window.drag.is_some() || !had_drag) {
-            self.map_window.drag = Some(RemoteDrag {
-                screen: frame.screen,
-                released: frame.released,
-                escape: frame.escape,
-                ctrl: frame.ctrl,
-            });
+            self.map_window.drag = Some(frame.drag);
         }
         // Where the window is, saved once it has stayed put for a moment.
         if let Some(place) = frame.place.filter(|p| self.settings.map_window_rect != Some(*p)) {
@@ -533,13 +526,29 @@ pub(super) fn follow_main_minimised(main_minimised: bool, minimised_with_main: b
 }
 
 /// A drag that started in the map's own window, read from that window's input.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct RemoteDrag {
+    pub(super) release: Option<(i32, i32)>,
+    pub(super) manual: bool,
     /// The pointer on the desktop, in points.
     pub(super) screen: Option<Pos2>,
     pub(super) released: bool,
     pub(super) escape: bool,
     pub(super) ctrl: bool,
+}
+
+impl RemoteDrag {
+    pub(super) fn read(i: &egui::InputState) -> Self {
+        let pointer = drops::release_point(i).or_else(|| i.pointer.latest_pos());
+        Self {
+            screen: i.viewport().inner_rect.zip(pointer).map(|(r, p)| p + r.min.to_vec2()),
+            release: drops::release_position(i),
+            released: !i.pointer.primary_down(),
+            escape: i.key_pressed(Key::Escape),
+            ctrl: i.modifiers.command,
+            manual: drops::manual_handoff(i),
+        }
+    }
 }
 
 /// What a frame of the map's own window reports back.
@@ -550,10 +559,7 @@ pub(super) struct MapWindowFrame {
     pub(super) embedded: bool,
     pub(super) close: bool,
     pub(super) place: Option<[i32; 4]>,
-    pub(super) screen: Option<Pos2>,
-    pub(super) released: bool,
-    pub(super) escape: bool,
-    pub(super) ctrl: bool,
+    pub(super) drag: RemoteDrag,
     pub(super) time: f64,
     pub(super) focused: bool,
 }

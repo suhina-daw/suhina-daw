@@ -4477,10 +4477,16 @@ impl App {
             // Include a drag begun this frame. Suppress lane probes as well as dispatch.
             over_editor = (self.browser.drag.is_some() || system.is_some())
                 && self.window.is_some()
-                && (suhina_plugins::over_plugin_editor()
-                    || (self.browser.drag.is_some()
-                        && self.map_window.drag.is_none()
-                        && drops::released_over_editor(ui)));
+                && if self.browser.drag.is_some() {
+                    drops::browser_over_editor(
+                        ui,
+                        self.map_window.drag,
+                        suhina_plugins::over_plugin_editor,
+                        suhina_plugins::plugin_editor_at,
+                    )
+                } else {
+                    suhina_plugins::over_plugin_editor()
+                };
             self.detail_drop = None;
             self.sample_drops.clear();
             self.pad_drops.clear();

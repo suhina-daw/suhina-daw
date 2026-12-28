@@ -477,11 +477,10 @@ fn a_drag_from_the_map_window_lands_where_the_pointer_is_on_the_main_window() {
     // A drag in the main window itself: its own pointer.
     assert_eq!(drag_pointer_in(&app, main, Some(Pos2::new(40.0, 50.0)), None), Some(Pos2::new(40.0, 50.0)));
     // From the map's window: the desktop position, moved onto the main window.
-    app.map_window.drag =
-        Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), released: false, escape: false, ctrl: false });
+    app.map_window.drag = Some(RemoteDrag { screen: Some(Pos2::new(2020.0, 400.0)), ..RemoteDrag::default() });
     assert_eq!(drag_pointer_in(&app, main, None, None), Some(Pos2::new(100.0, 300.0)));
     // Where the map's window cannot tell (no pointer over it yet), nothing is under the drag.
-    app.map_window.drag = Some(RemoteDrag { screen: None, released: false, escape: false, ctrl: false });
+    app.map_window.drag = Some(RemoteDrag { screen: None, ..RemoteDrag::default() });
     assert_eq!(drag_pointer_in(&app, main, None, None), None);
     // A windowing layer that stopped reporting the map's pointer uses the desktop pointer.
     assert_eq!(drag_pointer_in(&app, main, None, Some((2020, 400))), Some(Pos2::new(100.0, 300.0)));

@@ -9,22 +9,32 @@ use std::collections::HashMap;
 use super::*;
 use suhina_engine::model::DeviceId;
 
-/// The desktop pointer may already have left the editor when a queued mouse-up
-/// reaches the UI. Hit-test the recorded release too, in physical desktop pixels.
-pub(super) fn released_over_editor(ui: &Ui) -> bool {
-    if !cfg!(windows) {
-        return false;
-    }
-    ui.input(release_position).is_some_and(suhina_plugins::plugin_editor_at)
+pub(super) fn browser_over_editor(
+    ui: &Ui,
+    remote: Option<RemoteDrag>,
+    live: impl FnOnce() -> bool,
+    at: impl FnOnce((i32, i32)) -> bool,
+) -> bool {
+    let release = remote.map_or_else(|| ui.input(release_position), |d| d.release);
+    release.map_or_else(live, at)
 }
 
-fn release_position(i: &egui::InputState) -> Option<(i32, i32)> {
-    let origin = i.viewport().inner_rect?.min;
+pub(super) fn manual_handoff(i: &egui::InputState) -> bool {
+    cfg!(windows) && i.modifiers.is_none() && i.key_down(Key::F4)
+}
+
+/// The recorded release remains authoritative if the cursor moves before the next frame.
+pub(super) fn release_position(i: &egui::InputState) -> Option<(i32, i32)> {
+    let p = (i.viewport().inner_rect?.min + release_point(i)?.to_vec2()) * i.pixels_per_point();
+    Some((p.x.round() as i32, p.y.round() as i32))
+}
+
+pub(super) fn release_point(i: &egui::InputState) -> Option<Pos2> {
+    if i.pointer.primary_down() {
+        return None;
+    }
     i.events.iter().rev().find_map(|event| match event {
-        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
-            let p = (origin + pos.to_vec2()) * i.pixels_per_point();
-            Some((p.x.round() as i32, p.y.round() as i32))
-        }
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
         _ => None,
     })
 }
@@ -358,7 +368,12 @@ impl App {
     pub(super) fn browser_drag(&mut self, ui: &Ui, over_editor: bool) {
         let Some(items) = self.browser.drag.clone() else { return };
         let (mut released, mut escape, mut ctrl, mut pointer) = ui.input(|i| {
-            (!i.pointer.primary_down(), i.key_pressed(Key::Escape), i.modifiers.command, i.pointer.latest_pos())
+            (
+                !i.pointer.primary_down(),
+                i.key_pressed(Key::Escape),
+                i.modifiers.command,
+                release_point(i).or_else(|| i.pointer.latest_pos()),
+            )
         });
         let shift = ui.input(|i| i.modifiers.shift);
         // A drag from the map's own window: that window has the pointer until the button is let go.
@@ -372,7 +387,7 @@ impl App {
         }
         // Transfer ownership before entering the nested Windows drag loop. A rejected
         // or canceled drag must never resume on a folder, tag, pad or lane underneath.
-        let manual = cfg!(windows) && ui.input(|i| i.modifiers.is_none() && i.key_down(Key::F4));
+        let manual = self.map_window.drag.map_or_else(|| ui.input(manual_handoff), |d| d.manual);
         if over_editor || manual {
             let files = drag_out_files(&items);
             self.clear_browser_drag(ui);
@@ -1854,9 +1869,39 @@ mod editor_drag_tests {
         egui::Context::default()
             .run_ui(input, |ui| {
                 assert_eq!(ui.input(release_position), Some((-960, 45)));
+                assert_eq!(ui.input(release_point), Some(Pos2::ZERO));
+                let map = ui.input(RemoteDrag::read);
+                assert_eq!(map.release, Some((-960, 45)));
+                for remote in [None, Some(map)] {
+                    assert!(!browser_over_editor(ui, remote, || true, |_| false));
+                    assert!(browser_over_editor(ui, remote, || false, |p| p == (-960, 45)));
+                }
             })
             .textures_delta
             .clear();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn f4_in_the_detached_map_hands_off_even_when_the_main_window_has_no_key() {
+        let path = std::env::temp_dir().join("map.wav");
+        let items = vec![drop::system_file(&path).unwrap()];
+        let mut app = covered_lane(&items);
+        app.browser.drag = Some(items);
+        egui::Context::default()
+            .run_ui(drag_input(true, Some(Key::F4)), |ui| {
+                app.map_window.drag = Some(ui.input(RemoteDrag::read));
+            })
+            .textures_delta
+            .clear();
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                app.browser_drag(ui, false);
+            })
+            .textures_delta
+            .clear();
+        assert_eq!(app.take_drag_out().unwrap(), [path]);
+        assert!(app.map_window.drag.is_none() && app.arrangement.drop.is_none());
     }
 
     #[test]
