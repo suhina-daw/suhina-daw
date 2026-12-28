@@ -134,7 +134,8 @@ impl AppHost {
         let (send, receive) = tokio::sync::oneshot::channel();
         let mut send = Some(send);
         let job: Job = Box::new(move |projects| {
-            let cancelled = send.as_ref().is_none_or(|s| s.is_closed());
+            // Disconnect can precede the response channel closing by several frames.
+            let cancelled = *consent.borrow() != Consent::Allowed || send.as_ref().is_none_or(|s| s.is_closed());
             if let Some(result) = f(projects, cancelled) {
                 if let Some(send) = send.take() {
                     let _ = send.send(result);
@@ -436,24 +437,27 @@ async fn serve_agents(key: String, mut enabled: watch::Receiver<bool>, jobs: mps
                 continue;
             }
         };
-        loop {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    if let Ok(stream) = accepted {
-                        let id = next_id.fetch_add(1, Ordering::Relaxed);
-                        tokio::spawn(serve_agent(id, stream, jobs.clone(), Arc::clone(&shared), enabled.clone()));
-                    }
-                }
-                changed = enabled.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    if !*enabled.borrow() {
-                        break;
-                    }
-                }
+        while let Some(accepted) = accept_while_enabled(&mut enabled, listener.accept()).await {
+            if let Ok(stream) = accepted {
+                let id = next_id.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(serve_agent(id, stream, jobs.clone(), Arc::clone(&shared), enabled.clone()));
             }
         }
+        if enabled.has_changed().is_err() {
+            return;
+        }
+    }
+}
+
+// A pending accept belongs to this listener only. Even coalesced off/on changes retire it.
+async fn accept_while_enabled<T>(
+    enabled: &mut watch::Receiver<bool>,
+    accept: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = enabled.changed() => None,
+        result = accept => Some(result),
     }
 }
 
@@ -497,7 +501,9 @@ async fn serve_agent(
         // Dropping the running service ends the connection.
         () = end.notified() => {}
     }
-    shared.connections().remove(&id);
+    if let Some(connection) = shared.connections().remove(&id) {
+        connection.disconnect();
+    }
     shared.tell(AppEvent::Gone { connection: id });
 }
 
@@ -529,8 +535,16 @@ mod tests {
         assert!(shared.connections().is_empty());
     }
 
-    #[test]
-    fn stale_approval_cannot_revive_one_of_two_same_name_clients() {
+    #[tokio::test]
+    async fn reenable_discards_an_already_waiting_connection() {
+        let (enabled, mut access) = watch::channel(true);
+        enabled.send(false).unwrap();
+        enabled.send(true).unwrap();
+        assert_eq!(accept_while_enabled(&mut access, std::future::ready(1)).await, None);
+        assert_eq!(accept_while_enabled(&mut access, std::future::ready(2)).await, Some(2));
+    }
+
+    fn test_endpoints() -> (AppEndpoints, watch::Receiver<bool>, Arc<Notify>) {
         let (job_sender, jobs) = mpsc::channel();
         let (events_tx, events) = mpsc::channel();
         let (enabled, access) = watch::channel(true);
@@ -550,6 +564,54 @@ mod tests {
             opens: mpsc::channel().1,
             enabled,
         };
+        (app, access, wake)
+    }
+
+    #[test]
+    fn revocation_blocks_queued_edits_and_cleans_up_pending_work_once() {
+        for disable in [false, true] {
+            let (app, _access, wake) = test_endpoints();
+            let (sender, consent) = watch::channel(Consent::Allowed);
+            app.shared
+                .connections()
+                .insert(1, Connection { client: "test".into(), consent: sender, end: Arc::new(Notify::new()) });
+            let host = AppHost { jobs: app.job_sender.clone(), wake: app.shared.wake.clone(), consent };
+            let mut projects = Projects::new();
+            let (events, observed) = mpsc::channel();
+            let worker = host.clone();
+            let pending = app.runtime.spawn(async move {
+                worker
+                    .poll(move |_, cancelled| {
+                        events.send(cancelled).unwrap();
+                        cancelled.then_some(Err::<(), _>("released".into()))
+                    })
+                    .await
+            });
+            app.runtime.block_on(wake.notified());
+            assert_eq!(app.run_jobs(&mut projects), 1);
+            assert!(!observed.try_recv().unwrap());
+            // Drain the frame wake before waiting for the second job.
+            app.runtime.block_on(wake.notified());
+            let edit = app.runtime.spawn(async move { host.run::<()>(|_| panic!("revoked edit ran")).await });
+            app.runtime.block_on(wake.notified());
+            if disable {
+                app.set_enabled(false);
+                app.set_enabled(true);
+            } else {
+                app.disconnect(1);
+            }
+            // Neither response future has been dropped.
+            assert_eq!(app.run_jobs(&mut projects), 2);
+            assert_eq!(app.run_jobs(&mut projects), 0);
+            assert!(observed.try_recv().unwrap());
+            assert_eq!(app.runtime.block_on(pending).unwrap().unwrap_err(), "released");
+            assert_eq!(app.runtime.block_on(edit).unwrap().unwrap_err(), "the request was cancelled");
+        }
+    }
+
+    #[test]
+    fn stale_approval_cannot_revive_one_of_two_same_name_clients() {
+        let (app, access, wake) = test_endpoints();
         // With the runtime paused between calls, cleanup cannot race the late answer.
         let _clients = [1, 2].map(|id| {
             app.runtime.block_on(async {
