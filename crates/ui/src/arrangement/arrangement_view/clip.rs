@@ -2272,6 +2272,9 @@ pub(super) fn take_lanes(
             None => clip_grab_area(rect).is_none_or(|grab| y >= grab.top()),
         }
     };
+    // Headers and dividers use the full lane. Scrolling pieces, their handles and drag
+    // previews stay inside the timeline, whichever side the headers are on.
+    let time_painter = painter.with_clip_rect(Rect::from_x_y_ranges(at.time, at.visible.y_range()));
     let mut rows: Vec<(usize, Rect)> = Vec::new();
     let mut y = at.top;
     for take in timeline.takes.iter().filter(|t| t.track == lane.track) {
@@ -2462,6 +2465,7 @@ pub(super) fn take_lanes(
             small,
             ink,
         );
+        let painter = &time_painter;
         // A picked lane is tinted as a selected track's lane is, `track-lane[selected]`'s
         // background, under its pieces.
         if picked {
@@ -2649,7 +2653,7 @@ pub(super) fn take_lanes(
                 } else {
                     egui::Rangef::new(rect.left() - 2.0, rect.left() + 6.0)
                 };
-                let corner = Rect::from_x_y_ranges(span, lower).intersect(at.visible);
+                let corner = Rect::from_x_y_ranges(span, lower).intersect(painter.clip_rect());
                 if corner.width() <= 0.0 || corner.height() <= 0.0 || (ctrl && held.is_none()) {
                     continue;
                 }
@@ -2735,6 +2739,7 @@ pub(super) fn take_lanes(
             }
         }
     }
+    let painter = &time_painter;
     let down = ui.input(|i| i.pointer.primary_down());
     let pointer = ui.ctx().pointer_latest_pos();
     // The area being painted: from the take the drag began on to the one under the pointer, and

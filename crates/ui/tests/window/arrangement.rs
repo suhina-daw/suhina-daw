@@ -2794,6 +2794,40 @@ fn moving_the_view_with_the_middle_button_over_a_take_leaves_the_take_and_select
     }
 }
 
+#[test]
+fn panning_keeps_take_pieces_and_their_edge_handles_out_of_the_headers() {
+    use suhina_ui::settings::{Settings, Side};
+
+    for side in [Side::Left, Side::Right] {
+        // The piece extends past both sides of the timeline after panning.
+        let mut harness = window_with_drums_takes(256.0);
+        let ctx = harness.ctx.clone();
+        let settings = Settings { track_headers: Some(side), ..Settings::default() };
+        harness.state_mut().set_settings(&ctx, settings);
+        harness.run();
+        let row = harness.get_by_label("Comp from Drums Take 1").rect();
+        middle_drag(&mut harness, row.center(), egui::vec2(-80.0, 0.0), Modifiers::NONE);
+        assert!(harness.state().arrangement().scroll.x > 0.0);
+
+        let mut found = false;
+        for item in &harness.output().shapes {
+            if let egui::Shape::Rect(r) = &item.shape
+                && r.rect.top() == row.top()
+                && r.rect.bottom() == row.bottom()
+                && r.rect.left() < row.left()
+                && r.rect.right() > row.right()
+            {
+                let painted = r.rect.intersect(item.clip_rect);
+                assert!(row.contains_rect(painted), "piece {painted:?} spills outside {row:?}");
+                found |= painted.contains(row.center());
+            }
+        }
+        assert!(found, "the visible part of the take is still drawn");
+        assert!(harness.query_by_label("Start of Drums Take 1 piece 1").is_none());
+        assert!(harness.query_by_label("End of Drums Take 1 piece 1").is_none());
+    }
+}
+
 /// With Ctrl selecting time a clip moves from anywhere, but a piece of a take moves only from its name
 /// bar, so a drag below it still comps.
 #[test]
