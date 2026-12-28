@@ -73,7 +73,8 @@ finishing, the checks of [`working-on-suhina`](../working-on-suhina/SKILL.md) ap
   read out apart from its words, a compact row, a submenu a click inside keeps open) is built
   with `menu::Entry`. A `menu::slider` includes a text input labelled `<name> value`.
   Keep its popup open on inside clicks. Enter commits a number within range at the drag step.
-  Use `menu::slider_with_parser` for other notation such as Rate's `1/8T`. Every menu is drawn this way, the menu bar's and a drop-down's list
+  Use `menu::slider_with_parser` for other notation such as Rate's `1/8T`, and `menu::named_slider`
+  when one menu holds several sliders with the same caption. Every menu is drawn this way, the menu bar's and a drop-down's list
   (`kit::widgets::combo_box`) included (`interaction/menus.rs` is the example). A menu's button
   is a `widgets::button_area` with a dropdown face, not egui's `menu_button`. A panel laid out in
   egui's flow (a column of rows, as the track color window) takes `kit::controls` (`button`, `check_box`, `options`,

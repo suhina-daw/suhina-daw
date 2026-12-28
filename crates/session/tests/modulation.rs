@@ -88,6 +88,47 @@ fn ranges_default_full_and_can_invert_and_be_changed() {
     assert_eq!(session.project().modulations[0].min, 0.1, "a refused range changes nothing");
 }
 
+/// Moving a slot to another parameter keeps the range and polarity it was given, unless the request
+/// names its own; an empty slot starts from the defaults.
+#[test]
+fn moving_a_slot_to_another_parameter_keeps_its_range() {
+    let mut session = session();
+    map(&mut session, 1, 1, "gain").unwrap();
+    run(
+        &mut session,
+        "lfo.setRange",
+        json!({ "track": 1, "device": 0, "slot": 1, "min": 0.7, "max": 0.3, "bipolar": false }),
+    )
+    .unwrap();
+    let moved = map(&mut session, 1, 1, "balance").unwrap();
+    assert_eq!((moved["min"].as_f64(), moved["max"].as_f64()), (Some(0.7), Some(0.3)));
+    assert_eq!(moved["bipolar"], false);
+    let state = |session: &Session| {
+        let mappings = &session.project().modulations;
+        assert_eq!(mappings.len(), 1);
+        (mappings[0].param.clone(), mappings[0].min, mappings[0].max, mappings[0].bipolar)
+    };
+    assert_eq!(state(&session), ("balance".to_owned(), 0.7, 0.3, false));
+
+    // What the request names wins, and the rest stays.
+    run(
+        &mut session,
+        "lfo.map",
+        json!({ "track": 1, "device": 0, "slot": 1, "target": 1, "param": "width", "max": 0.9 }),
+    )
+    .unwrap();
+    assert_eq!(state(&session), ("width".to_owned(), 0.7, 0.9, false));
+
+    // One undo puts the target and the range back together.
+    run(&mut session, "edit.undo", json!({})).unwrap();
+    assert_eq!(state(&session), ("balance".to_owned(), 0.7, 0.3, false));
+
+    // Another slot takes nothing from this one.
+    let other = map(&mut session, 2, 1, "gain").unwrap();
+    assert_eq!((other["min"].as_f64(), other["max"].as_f64()), (Some(0.0), Some(1.0)));
+    assert_eq!(other["bipolar"], true);
+}
+
 #[test]
 fn one_source_per_parameter_and_one_mapping_per_slot() {
     let mut session = session();

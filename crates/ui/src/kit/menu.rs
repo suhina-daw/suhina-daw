@@ -318,9 +318,25 @@ pub fn slider(
     step: f32,
     shown: impl Fn(f32) -> String,
 ) -> Response {
-    slider_with_parser(ui, name, value, range, step, shown, |text| {
-        text.strip_suffix('%').unwrap_or(text).trim().parse().ok()
-    })
+    slider_row(ui, (name, name), value, range, step, shown, percent)
+}
+
+/// A slider as [`slider`] that draws `caption` and is read out as `name`, for a menu that holds
+/// several with the same caption.
+pub fn named_slider(
+    ui: &mut Ui,
+    (caption, name): (&str, &str),
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    shown: impl Fn(f32) -> String,
+) -> Response {
+    slider_row(ui, (caption, name), value, range, step, shown, percent)
+}
+
+/// A typed number, with or without a percent sign.
+fn percent(text: &str) -> Option<f32> {
+    text.strip_suffix('%').unwrap_or(text).trim().parse().ok()
 }
 
 /// A menu slider with its own notation for typed values, such as a note length.
@@ -333,13 +349,26 @@ pub(crate) fn slider_with_parser(
     shown: impl Fn(f32) -> String,
     parse: fn(&str) -> Option<f32>,
 ) -> Response {
+    slider_row(ui, (name, name), value, range, step, shown, parse)
+}
+
+/// The row of [`slider`], [`named_slider`] and [`slider_with_parser`].
+fn slider_row(
+    ui: &mut Ui,
+    names: (&str, &str),
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    shown: impl Fn(f32) -> String,
+    parse: fn(&str) -> Option<f32>,
+) -> Response {
     // Its name and its value as far from the menu's edges as the entries' words are.
     let width = across(ui, SLIDER) - 2.0 * INSET;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space(INSET);
         let slider = ui.allocate_ui(Vec2::new(width, theme::ROW), |ui| {
-            controls::stepped_slider(ui, name, value, range, step, shown, parse)
+            controls::stepped_slider(ui, names, value, range, step, shown, parse)
         });
         ui.add_space(INSET);
         slider.inner

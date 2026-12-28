@@ -30,16 +30,20 @@ pub(super) static COMMANDS: &[CommandSpec] = &[
             ),
             TARGET,
             param("param", ParamType::Text, "the target parameter's id, from device.list"),
-            optional("min", ParamType::Number, "where on the parameter's 0..1 travel the LFO's 0 sits (default 0)"),
+            optional(
+                "min",
+                ParamType::Number,
+                "where on the parameter's 0..1 travel the LFO's 0 sits (default: what the slot already has, else 0)",
+            ),
             optional(
                 "max",
                 ParamType::Number,
-                "where on the parameter's 0..1 travel the LFO's 1 sits (default 1; min > max inverts)",
+                "where on the parameter's 0..1 travel the LFO's 1 sits (default: what the slot already has, else 1; min > max inverts)",
             ),
             optional(
                 "bipolar",
                 ParamType::Bool,
-                "swing symmetrically around the base value across max - min (default true); false adds the min..max span directly",
+                "swing symmetrically around the base value across max - min (default: what the slot already has, else true); false adds the min..max span directly",
             ),
         ],
         kind: CommandKind::EDIT,

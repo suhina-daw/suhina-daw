@@ -4377,6 +4377,118 @@ fn clicking_a_mapped_parameter_in_a_generated_list_offers_delete() {
     assert_eq!(unmap.params["slot"], 1);
 }
 
+/// The panel of an LFO mapped to a Utility's Gain, with the mapping's menu open: from the mapped
+/// parameter, or from the LFO's own row.
+fn with_the_mapping_menu_open(from_the_lfo: bool) -> egui_kittest::Harness<'static, Vec<Action>> {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(true);
+    let mut harness = panel_harness_tall(build(&project, Some(TrackId(1)), None), 500.0);
+    harness.run();
+    if from_the_lfo {
+        harness.get_by_label("LFO slot 1 drives Gain of Utility").click_secondary();
+    } else {
+        harness.get_by_label("Gain mapped by LFO").click();
+    }
+    harness.run();
+    harness
+}
+
+/// The `lfo.*` actions sent since the last call: a press on a panel may also select its device.
+fn lfo_actions(harness: &mut egui_kittest::Harness<'static, Vec<Action>>) -> Vec<Action> {
+    std::mem::take(harness.state_mut()).into_iter().filter(|a| a.id.starts_with("lfo.")).collect()
+}
+
+/// A mapping's menu, opened from the parameter or from the LFO, types its range and turns its
+/// polarity, each writing only what it changes, and stays open meanwhile.
+#[test]
+fn a_mappings_menu_edits_its_range_and_polarity() {
+    use egui_kittest::kittest::Queryable;
+    for from_the_lfo in [false, true] {
+        let mut harness = with_the_mapping_menu_open(from_the_lfo);
+        for (end, text, expected) in [("Minimum", "35", (0.35, 0.8)), ("Maximum", "10 %", (0.2, 0.1))] {
+            let field = format!("{end} of Gain from LFO slot 1 value");
+            harness.get_by_label(&field).click();
+            harness.run();
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            harness.run();
+            harness.get_by_label(&field).type_text(text);
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+            let edits = lfo_actions(&mut harness);
+            let [edit] = edits.as_slice() else { panic!("one edit for {end}: {edits:?}") };
+            assert_eq!(edit.id, "lfo.setRange");
+            assert_eq!(
+                (edit.params["min"].as_f64(), edit.params["max"].as_f64()),
+                (Some(expected.0), Some(expected.1))
+            );
+            assert_eq!((&edit.params["device"], &edit.params["slot"]), (&json!(0), &json!(1)));
+            assert_eq!(edit.params["bipolar"], true, "the polarity stays");
+        }
+        harness.get_by_label("Bipolar modulation of Gain from LFO slot 1").click();
+        harness.run();
+        let edits = lfo_actions(&mut harness);
+        let [edit] = edits.as_slice() else { panic!("one edit for the polarity: {edits:?}") };
+        assert_eq!((edit.id, &edit.params["bipolar"]), ("lfo.setRange", &json!(false)));
+        assert_eq!((edit.params["min"].as_f64(), edit.params["max"].as_f64()), (Some(0.2), Some(0.8)));
+        assert!(harness.query_by_label("Unmap Gain from LFO slot 1").is_some(), "the menu stays open");
+        harness.get_by_label("Unmap Gain from LFO slot 1").click();
+        harness.run();
+        assert_eq!(lfo_actions(&mut harness).iter().map(|a| a.id).collect::<Vec<_>>(), ["lfo.unmap"]);
+        assert!(harness.query_by_label("Unmap Gain from LFO slot 1").is_none(), "Delete closes it");
+    }
+}
+
+/// Dragging an end of the range in the menu is one gesture, so one undo step.
+#[test]
+fn dragging_a_range_in_a_mappings_menu_is_one_gesture() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = with_the_mapping_menu_open(false);
+    let rail = harness.get_by_label("Minimum of Gain from LFO slot 1").rect();
+    harness.hover_at(rail.center());
+    harness.step();
+    harness.drag_at(rail.center());
+    harness.step();
+    for part in [0.6, 0.7, 0.8] {
+        harness.hover_at(egui::pos2(rail.left() + rail.width() * part, rail.center().y));
+        harness.step();
+    }
+    harness.drop_at(egui::pos2(rail.left() + rail.width() * 0.8, rail.center().y));
+    harness.run();
+    let edits: Vec<&Action> = harness.state().iter().filter(|a| a.id == "lfo.setRange").collect();
+    assert!(edits.len() > 1, "the range follows the pointer: {:?}", harness.state());
+    let gesture = &edits[0].params["gesture"];
+    assert!(gesture.is_string(), "a drag has a gesture: {edits:?}");
+    for edit in &edits {
+        assert_eq!(&edit.params["gesture"], gesture);
+        assert_eq!(edit.params["max"].as_f64(), Some(0.8), "the other end stays");
+    }
+}
+
+/// "Choose another target" starts Map mode for the mapping's slot, and a click on another parameter
+/// moves the slot there, leaving the range to the command, which keeps it.
+#[test]
+fn a_mappings_menu_moves_its_slot_to_another_parameter() {
+    use egui_kittest::kittest::Queryable;
+    for from_the_lfo in [false, true] {
+        let mut harness = with_the_mapping_menu_open(from_the_lfo);
+        harness.get_by_label("Choose another target for LFO slot 1").click();
+        harness.run();
+        assert!(harness.query_by_label("Unmap Gain from LFO slot 1").is_none(), "the menu closes");
+        assert!(harness.query_by_label("Cancel mapping LFO slot 1").is_some(), "the slot waits for its target");
+        let before = lfo_actions(&mut harness);
+        assert!(before.is_empty(), "nothing changes before a target is picked: {before:?}");
+        harness.get_by_label("Map Width to LFO slot 1").click();
+        harness.run();
+        let actions = lfo_actions(&mut harness);
+        let [mapped] = actions.as_slice() else { panic!("one action: {actions:?}") };
+        assert_eq!(mapped.id, "lfo.map");
+        assert_eq!((&mapped.params["slot"], &mapped.params["param"]), (&json!(1), &json!("width")));
+        assert!(mapped.params.get("min").is_none() && mapped.params.get("max").is_none());
+        assert!(harness.query_by_label("Cancel mapping LFO slot 1").is_none(), "Map mode ends");
+    }
+}
+
 /// Clicking a mapped canvas control opens its mapping menu; Delete unmaps it.
 #[test]
 fn clicking_a_mapped_canvas_control_offers_delete() {

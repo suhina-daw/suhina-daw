@@ -377,6 +377,7 @@ icon; the chosen one is filled.
 In a menu, click the value beside a slider, type and press Enter. The field accepts numbers
 within the slider's range, rounds to the same step as dragging and keeps the previous value
 on invalid input. The menu stays open. Scale, Depth, Smooth and Simplify accept percentages.
+Min and Max in an LFO mapping's menu do too.
 Rate accepts a slider position or a note length such as `1/16` or `1/8T`. The field's accessible
 name is the slider name followed by “value”.
 

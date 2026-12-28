@@ -3,7 +3,7 @@ description: The built-in LFO effect - its controls, waveforms, transport behavi
 read_when: LFO, LFO device, modulation, modulation mapping, map parameter, lfo.map, lfo.unmap, lfo.setRange, mapped parameter, accent dot, modulation indicator, live parameter value, LFO scope
 type: spec
 status: current
-last_verified: 2026-12-24
+last_verified: 2026-12-28
 covers:
   - devices/lfo/**
   - crates/dsp/src/lfo.rs
@@ -166,7 +166,7 @@ maximum for all target kinds.
 
 | Id | Kind | Parameters | What it does |
 |---|---|---|---|
-| `lfo.map` | edit | `track`, `device` (the LFO), optional `slot` (1 to 8; default: the existing slot when the parameter is already mapped on this LFO, else the first free), `target` (device path on the track's own chain: built-in, `.sd` or hosted plug-in), `param`, optional `min`, optional `max`, optional `bipolar` (default true) | Maps the slot to the target parameter additively; mapping a mapped parameter moves it |
+| `lfo.map` | edit | `track`, `device` (the LFO), optional `slot` (1 to 8; default: the existing slot when the parameter is already mapped on this LFO, else the first free), `target` (device path on the track's own chain: built-in, `.sd` or hosted plug-in), `param`, optional `min`, optional `max`, optional `bipolar` (each defaults to what the slot already has; an empty slot takes 0, 1 and true) | Maps the slot to the target parameter additively; mapping a mapped parameter moves it |
 | `lfo.unmap` | edit | `track`, `device` (the LFO), `slot` | Removes the mapping in the slot |
 | `lfo.setRange` | edit | `track`, `device`, `slot`, `min`, `max`, optional `bipolar`, optional `gesture` | Changes the mapped range and polarity |
 | `lfo.list` | read | `track`, `device` | Lists the LFO's mappings with target names, parameter names, ranges and polarity |
@@ -326,9 +326,20 @@ device on the track's own chain — built-in, `.sd` or hosted plug-in — whose
 keeping its name, value and control visible; clicking it maps it to that slot. Every control
 already mapped to the active LFO gets a prominent accent ring badge over its dot, while a control
 mapped to another LFO gets a hollow muted ring, so the active LFO's mappings stay distinguishable.
-Mapped controls are not duplicate mapping targets: clicking one in Map mode opens its inspection
-and unmap menu instead of emitting another `lfo.map`, and leaving Map mode clears the Map-mode
-badges (the ordinary accent mapping dot remains). The mapping list shows the same labeled live
+Mapped controls are not duplicate mapping targets: clicking one in Map mode opens its mapping
+menu instead of emitting another `lfo.map`, and leaving Map mode clears the Map-mode
+badges (the ordinary accent mapping dot remains).
+
+**The mapping menu.** A click on a mapped control opens its mapping's menu, and a right-click on
+a mapping in the LFO's panel opens the same one. **Min** and **Max** are sliders over the
+parameter's travel in whole percent, whose values can also be typed, and **Bipolar** is a check
+box; each runs `lfo.setRange` with the rest of the mapping as it is, and one drag is one undo
+step. **Choose another target** starts Map mode for the mapping's slot, so the next click on a
+parameter moves the mapping there with its range and polarity. **Delete** runs `lfo.unmap`. The
+sliders and the check box leave the menu open. A control that moves several mapped parameters
+shows the rows of each, and their accessible names say the parameter and the slot.
+
+The mapping list shows the same labeled live
 effective suffix, clamp mark and delta bar for each slot and its Bi/Uni polarity toggle in the
 expanded panel, and its `min`/`max` range fields stay bound to the same mapping values the base drag
 leaves untouched. The panel requests new frames while a mapped value or the LFO graph moves during

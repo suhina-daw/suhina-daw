@@ -216,24 +216,25 @@ pub fn slider(
     step: f32,
     shown: impl Fn(f32) -> String,
 ) -> Response {
-    let (response, track, share) = slide(ui, name, value, range, step, shown, None, None);
+    let (response, track, share) = slide(ui, (name, name), value, range, step, shown, None, None);
     widgets::slider_face(ui, ui.painter(), track, &response, share, false);
     response
 }
 
 /// A slider as [`slider`] that moves in whole `step`s from the range's start, so the value it
 /// draws and registers is the value it sets (a held drag between two steps changes nothing).
-/// The range's end stays reachable when the span is not a whole number of steps.
+/// The range's end stays reachable when the span is not a whole number of steps. `caption` is
+/// drawn, `name` is what a screen reader (and a test) reads.
 pub(super) fn stepped_slider(
     ui: &mut Ui,
-    name: &str,
+    (caption, name): (&str, &str),
     value: &mut f32,
     range: RangeInclusive<f32>,
     step: f32,
     shown: impl Fn(f32) -> String,
     parse: fn(&str) -> Option<f32>,
 ) -> Response {
-    let (response, track, share) = slide(ui, name, value, range, step, shown, None, Some(parse));
+    let (response, track, share) = slide(ui, (caption, name), value, range, step, shown, None, Some(parse));
     widgets::slider_face(ui, ui.painter(), track, &response, share, false);
     response
 }
@@ -251,7 +252,7 @@ pub fn band(
     stops: &[Color32],
     fill: Color32,
 ) -> Response {
-    let (response, track, share) = slide(ui, name, value, range, step, shown, None, None);
+    let (response, track, share) = slide(ui, (name, name), value, range, step, shown, None, None);
     widgets::band_face(ui, ui.painter(), track, &response, share, stops, fill);
     response
 }
@@ -271,7 +272,7 @@ pub fn stepped_band(
     let count = colors.len().max(1);
     let mut value = (*index).min(count - 1) as f32;
     let (mut response, track, share) =
-        slide(ui, name, &mut value, 0.0..=(count - 1) as f32, 1.0, |v| shown(v as usize), Some(count), None);
+        slide(ui, (name, name), &mut value, 0.0..=(count - 1) as f32, 1.0, |v| shown(v as usize), Some(count), None);
     let next = value as usize;
     if next != *index {
         *index = next;
@@ -282,14 +283,15 @@ pub fn stepped_band(
 }
 
 /// The row, the pointer and the keys of [`slider`], [`band`] and [`stepped_band`], with the
-/// words drawn: the response, the track the face is drawn in and the handle's share of it. With
+/// words drawn (the caption, which the name read out may say more than): the response, the track
+/// the face is drawn in and the handle's share of it. With
 /// `cells`, the track is that many equal blocks for the whole numbers of `range` (from 0): the
 /// pointer takes the block it is over, and the handle's share is the middle of its block. With
 /// `parse`, the value field accepts typed input and a change lands on a whole `step` from the range's start (the end stays reachable).
 #[allow(clippy::too_many_arguments)]
 fn slide(
     ui: &mut Ui,
-    name: &str,
+    (caption, name): (&str, &str),
     value: &mut f32,
     range: RangeInclusive<f32>,
     step: f32,
@@ -372,8 +374,8 @@ fn slide(
         None => 0.0,
     };
     response.widget_info(|| WidgetInfo::slider(ui.is_enabled(), f64::from(*value), name));
-    let caption = LABEL.attribute("kind", "caption").look().color();
-    widgets::text_in(ui.painter(), names, Align2::LEFT_CENTER, name, font(), caption);
+    let ink = LABEL.attribute("kind", "caption").look().color();
+    widgets::text_in(ui.painter(), names, Align2::LEFT_CENTER, caption, font(), ink);
     if parse.is_none() {
         widgets::text_in(ui.painter(), values, Align2::RIGHT_CENTER, &shown(*value), font(), LABEL.look().color());
     }

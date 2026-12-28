@@ -128,8 +128,9 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
     let args = Args::new(params);
     let track = track_or_main_id(&session.project, params)?;
     let requested_param = args.text("param")?.to_owned();
-    let (min, max) = checked_travel(args.opt_f64("min")?.unwrap_or(0.0), args.opt_f64("max")?.unwrap_or(1.0))?;
-    let bipolar = args.opt_bool("bipolar")?.unwrap_or(true);
+    let (requested_min, requested_max) = (args.opt_f64("min")?, args.opt_f64("max")?);
+    checked_travel(requested_min.unwrap_or(0.0), requested_max.unwrap_or(1.0))?;
+    let requested_bipolar = args.opt_bool("bipolar")?;
     let requested_slot = args.opt_index("slot", "from 1 to 8")?;
     let (source_path, source_id, target_path, target_id, plugin_target, channel_id) = {
         let channel = device_channel_read(session, params)?;
@@ -228,6 +229,16 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
             }
         }
     };
+    // A slot that is moved to another parameter keeps the range and polarity it was given; only
+    // what the request names changes.
+    let (kept_min, kept_max, kept_bipolar) = session
+        .project
+        .modulations
+        .iter()
+        .find(|m| m.source == source_id && m.slot == slot)
+        .map_or((0.0, 1.0, true), |m| (m.min, m.max, m.bipolar));
+    let (min, max) = checked_travel(requested_min.unwrap_or(kept_min), requested_max.unwrap_or(kept_max))?;
+    let bipolar = requested_bipolar.unwrap_or(kept_bipolar);
     let already_mapped = session.project.modulations.iter().any(same_param);
     let replaces =
         already_mapped || session.project.modulations.iter().any(|m| m.source == source_id && m.slot == slot);
