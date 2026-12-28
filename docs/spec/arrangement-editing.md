@@ -1249,6 +1249,7 @@ Stepping leaves out the tracks in a folded group and hidden rows, and stays at t
 What was picked last has the arrows: selected automation points move, a clip slot's selection moves
 in the Launcher, notes move while the piano roll has the keyboard, and a device's control that was
 clicked is stepped (#1153). With an arrangement clip or a time selection picked they do nothing.
+While a menu or a list is open they move through its entries, and the track behind it stays as it is.
 With **Auto-arm the selected track** on, a track stepped to is armed as a clicked one is.
 
 ## Over other clips

@@ -24,7 +24,9 @@ change. An action is one of:
 
 Keys go to the actions, not to moving between buttons: Tab and the arrow keys never move the
 keyboard focus from widget to widget (a button holding it would also make every shortcut wait).
-Only a text field keeps the keys while it is being typed in.
+Only a text field keeps the keys while it is being typed in. While a menu or a list is open, the
+arrows move through its entries and Enter runs the one they are on; actions on those keys, or on
+Home, End or a page key, wait until it is closed.
 
 ## Changing keys
 
