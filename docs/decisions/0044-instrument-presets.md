@@ -4,7 +4,7 @@ read_when: Instrument preset, collected preset, modal profile persistence, sourc
 type: decision
 status: proposed
 built: no
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - crates/device-registry/
   - crates/session/src/devices.rs

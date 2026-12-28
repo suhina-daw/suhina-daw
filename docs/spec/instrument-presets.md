@@ -3,7 +3,7 @@ description: Instrument preset version 2 preserves the accepted modal model and 
 read_when: Instrument save preset, collected preset, preset v2, source hash, modal profile state, fitted model set in a preset, model revision
 type: spec
 status: draft
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - crates/device-registry/
   - crates/session/src/devices.rs

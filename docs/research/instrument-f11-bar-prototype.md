@@ -3,7 +3,7 @@ description: Results of the F11 bar prototype (slice 2) - experiments E1-E7 on I
 read_when: F11 bar prototype results, marimba, vibraphone, mallet contact, Hunt-Crossley, half-sine pulse, tube resonator, torsional modes, mallet noise, E1 E2 E3 E4 E5 E6 E7, modal bar benchmark, Instrument bar bodies
 type: plan
 status: draft
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - devices/instrument/tests/bar_experiments.rs
   - devices/instrument/examples/benchmark.rs

@@ -3,7 +3,7 @@ description: Hold style Recording of the Instrument's Continue playback - a held
 read_when: grain hold, hold style, held note from the recording's own material, matched grains, partial level paths, vibrato kept, stereo kept, residual noise, continuing a cello note, sustain beyond the sample
 type: spec
 status: planned
-last_verified: 2026-12-01
+last_verified: 2026-12-28
 covers:
   - crates/dsp/src/grain_hold.rs
   - crates/dsp/src/grain_hold/**

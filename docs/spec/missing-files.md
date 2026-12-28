@@ -3,7 +3,7 @@ description: What happens when a project's audio files cannot be found: the bar 
 read_when: missing files, missing samples, file not found, relink, locate, find files, moved samples, project.missingFiles, project.relinkFiles, library.findFiles
 type: spec
 status: draft
-last_verified: 2026-12-12
+last_verified: 2026-12-28
 covers:
   - crates/library/src/find.rs
   - crates/session/src/relink.rs

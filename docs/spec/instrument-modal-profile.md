@@ -3,7 +3,7 @@ description: Canonical bounded modal profiles, native Instrument rendering and a
 read_when: modal profile, fitted modes, Instrument model state, modal adoption, F11
 type: spec
 status: current
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - crates/dsp/src/modal.rs
   - crates/dsp/src/modal/profile.rs

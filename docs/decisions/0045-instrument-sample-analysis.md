@@ -4,7 +4,7 @@ read_when: instrument analysis crate, sample analysis dependency boundary, backg
 type: decision
 status: proposed
 built: no
-last_verified: 2026-11-20
+last_verified: 2026-12-28
 covers:
   - crates/instrument-analysis/
   - crates/dsp/src/pitch.rs

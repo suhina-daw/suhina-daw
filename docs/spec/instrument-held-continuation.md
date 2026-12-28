@@ -3,7 +3,7 @@ description: A held (bowed, blown, sung, whistled) note continued past the end o
 read_when: a note held longer than its recording, sustain beyond the sample, continuing a cello or flute note, stochastic harmonic model, phase-locked demodulation, diffuse partials, AR process, side signal, stereo width, vibrato depth, vibrato rate, formant-preserving transposition, morph between instruments
 type: spec
 status: planned
-last_verified: 2026-11-27
+last_verified: 2026-12-28
 covers:
   - crates/dsp/src/continuation.rs
   - crates/dsp/src/continuation/**
