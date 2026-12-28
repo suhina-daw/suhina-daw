@@ -70,7 +70,8 @@ below the tracks shares the bar ruler's horizontal scroll and zoom. Its ticks fo
 map, including ramps. The readout follows playback or the start position, and follows the
 pointer over the ticks. Hours appear after an hour, and the detailed readout includes
 milliseconds. The project length appears alongside the position when there is room.
-Hover for both values. The clock ruler never seeks or changes the selection.
+Hover for both values. The clock ruler never seeks or changes the selection. Pulling the
+editor up to show just the edited track hides the clock so the whole lane stays visible.
 
 ## One drag at a time
 
@@ -389,7 +390,8 @@ Right-click the bar ruler and choose **Show all clips** to fit the song horizont
 moving playback or the start marker. While stopped, double-clicking the bar ruler also fits
 the song and restores the marker to its position before the first click. During playback
 the first click sends the seek immediately, subject to launch quantization. The second
-click of a double-click does nothing during playback.
+click of a double-click does nothing during playback. These clicks and the fitting menu
+also work on a time-signature change line.
 
 ## Time selection
 

@@ -537,7 +537,8 @@ fn show_lanes(
     } else {
         inside
     };
-    let elapsed_strip = if area.height() > 180.0 && timeline.tempo.is_some() {
+    // A pulled-up editor reserves exactly the rulers and one full lane (focus_height).
+    let elapsed_strip = if focus.is_none() && area.height() > 180.0 && timeline.tempo.is_some() {
         let bottom = area.bottom();
         area.max.y -= elapsed::HEIGHT;
         Some(Rect::from_x_y_ranges(area.x_range(), egui::Rangef::new(area.bottom(), bottom)))
@@ -956,25 +957,6 @@ fn show_lanes(
         }
     }
     ruler_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ruler"));
-    // The ruler is the deliberate seek: while playing, the jump waits for the next boundary of the
-    // global launch quantisation, and shows where it goes until then (#657).
-    let mut fit_song = false;
-    if ruler_response.double_clicked() {
-        if !timeline.running
-            && let Some(start) = state.ruler_previous_start.take()
-        {
-            fit_song = true;
-            actions.push(Action::new("transport.setStart", json!({ "beats": start })));
-        }
-    } else if ruler_response.clicked()
-        && let Some(pointer) = ruler_response.interact_pointer_pos()
-    {
-        // Waiting for a second click can miss a launch boundary. Only the engine schedules seeks.
-        state.ruler_previous_start = (!timeline.running).then_some(timeline.start_beat);
-        let free = ui.input(|i| i.modifiers.alt);
-        let raw = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
-        actions.push(Action::new("transport.jump", json!({ "beats": ruler_beat(raw, grid, free) })));
-    }
     if let Some(pending) = timeline.pending_jump {
         let x = time.left() + pending as f32 * state.beat_width - state.scroll.x;
         if time.x_range().contains(x) {
@@ -1034,13 +1016,6 @@ fn show_lanes(
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("Time-signature change at bar {shown}"))
         });
-        if response.clicked()
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            let free = ui.input(|i| i.modifiers.alt);
-            let raw = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
-            actions.push(Action::new("transport.jump", json!({ "beats": ruler_beat(raw, grid, free) })));
-        }
         handles.push(response.clone());
         // Only the primary button: a middle-button pan that reaches the ruler moves nothing.
         let primary = egui::PointerButton::Primary;
@@ -1064,7 +1039,25 @@ fn show_lanes(
     // A right-click on the ruler or the marker row offers a marker there.
     let row_response = ui.interact(marker_row, Id::unique("arrangement-marker-row"), Sense::click());
     row_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Markers"));
+    let mut fit_song = false;
     for response in [&ruler_response, &row_response].into_iter().chain(handles.iter()) {
+        // A signature handle is part of the ruler. The marker row only shares its marker menu.
+        let on_ruler = response.id != row_response.id;
+        if on_ruler && response.clicked() {
+            if response.double_clicked() {
+                if !timeline.running
+                    && let Some(start) = state.ruler_previous_start.take()
+                {
+                    fit_song = true;
+                    actions.push(Action::new("transport.setStart", json!({ "beats": start })));
+                }
+            } else if let Some(pointer) = response.interact_pointer_pos() {
+                // Waiting for a second click can miss a launch boundary. Only the engine schedules seeks.
+                state.ruler_previous_start = (!timeline.running).then_some(timeline.start_beat);
+                let beat = beat_at(pointer.x, ui.input(|i| i.modifiers.alt), state);
+                actions.push(Action::new("transport.jump", json!({ "beats": beat })));
+            }
+        }
         if response.secondary_clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
@@ -1073,7 +1066,7 @@ fn show_lanes(
             state.signature_menu_beat = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
         }
         response.context_menu(|ui| {
-            if response.id == ruler_response.id && menu::entry(ui, "Show all clips", None, true).clicked() {
+            if on_ruler && menu::entry(ui, "Show all clips", None, true).clicked() {
                 fit_song = true;
                 ui.close();
             }

@@ -3216,6 +3216,7 @@ fn the_ruler_adds_moves_and_removes_a_time_signature_change() {
         });
     }
     harness.run();
+    assert!(harness.query_by_label("Show all clips").is_some());
     harness.get_by_label(&format!("Remove the time-signature change at bar {}", bar - 1)).click();
     harness.run();
     assert!(changes(&harness).is_empty());
@@ -3979,4 +3980,20 @@ fn double_click_and_ruler_menu_fit_the_same_song() {
     h.get_by_label("Show all clips").click();
     h.run();
     assert_eq!(h.get_by_label(label).rect().x_range(), fitted.x_range());
+}
+
+#[test]
+fn double_clicking_a_time_signature_fits_and_restores_the_start_marker() {
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().run(&Action::new("timeSignature.add", json!({"bar": 5, "numerator": 3, "denominator": 4})));
+    h.state_mut().run(&Action::new("transport.setStart", json!({"beats": 8.0})));
+    render_a_block(&mut renderer);
+    h.run();
+    let clip = "Clip Beat A on Drums at bar 1";
+    let before = h.get_by_label(clip).rect().width();
+    let at = h.get_by_label("Time-signature change at bar 5").rect().center();
+    double_click_at(&mut h, at);
+    render_a_block(&mut renderer);
+    assert_ne!(h.get_by_label(clip).rect().width(), before);
+    assert_eq!(renderer.monitor().start_beat(), 8.0);
 }
