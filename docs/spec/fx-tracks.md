@@ -64,5 +64,5 @@ them scroll with the others instead. The mixer scrolls every strip but Main's.
 
 ## In a file
 
-The tracks are saved in their order. A project file from before version 32 may hold returns among the
+The tracks are saved in their order. A project file from before version 33 may hold returns among the
 other tracks, where no view showed them: they are read after the others.

@@ -4,7 +4,7 @@ read_when: device, built-in effect or instrument, effect, instrument, dsp, filte
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-11-27
+last_verified: 2026-12-28
 covers:
   - crates/dsp/**
   - crates/device-api/**
@@ -50,7 +50,8 @@ decision 9.
    built-in to use the SDK; the sampler is the first that does). None of them depends on the
    model, the engine or each other, so a device can be tested alone and later built as a CLAP
    plug-in or moved to its own repository. *Amended 2026-11-02 (#759): the rule was `dsp` and
-   `device-api` only, which the sampler had already left.*
+   `device-api` only, which the sampler had already left.* *Amended 2026-12-25 (PR #1937), see
+   [Amendment: bowed-string engine crates](#amendment-bowed-string-engine-crates-2026-12-25).*
 2. **A device describes itself statically.** `DeviceInfo` gives a stable id (the id stored in the
    model as `DeviceKind::Builtin`), a display name and the parameters in a fixed order. Each
    `ParamInfo` has a stable id, a name, a kind (continuous with a linear or logarithmic scale,
@@ -64,7 +65,7 @@ decision 9.
    each value it stores and ignores an index past the end, so every device's `set_param` and
    `param` follow that rule by one tested path and the device writes only what it does when a
    value changes.
-4. **The `Device` trait.** Construction, `prepare(sample_rate)` and drop run off the audio thread
+4. **The `Device` trait.** Construction, `prepare(sample_rate)`, `load_model_state` and drop run off the audio thread
    and may allocate. `reset`, `set_param(index, value)`, `param(index)` and
    `process(context, buffer)` run on it and must be real-time safe and panic-free whatever they
    are given. `process` works in place on interleaved stereo, the engine's format, and gets a
@@ -73,6 +74,12 @@ decision 9.
    makes no sense). `latency()` reports added delay for compensation. A device is made for the
    rate it will run at (`with_rate`), and `prepare` moves a made device to another rate (see
    *Amendment: a device is made at its rate*).
+   `load_model_state` is the optional data-only model handoff, before restored parameters are
+   applied. The device validates its own bounded codec; a rejected model layer stays silent
+   instead of selecting a default model. Independent layers can remain available. The engine
+   includes persisted model content in graph identity and uses its normal off-thread retirement
+   path ([modal profile contract](../spec/instrument-modal-profile.md)).
+   *Amended 2026-11-20, see Amendment: native model preparation.*
 5. **Automation: the host splits, the device smooths.** The host addresses parameters by index
    and splits a block where an automation point falls, so a change lands on its frame, and gives
    each part the song position of its own first frame; the device ramps a change that would click (20 ms for the utility). The output must not depend on
@@ -144,6 +151,23 @@ How 8 to 14 behave in detail (orders, room for events, latency, what a swap keep
   boundary, which keeps its output independent of the host's block sizes at the cost of up to one
   internal block of timing.
 
+## Amendment: bowed-string engine crates (2026-12-25)
+
+PR #1937 (part of #1606). Decision 1 limited device crates to `dsp`, `device-api` and `device-sdk`. The Violin, Viola,
+Cello and Double Bass instruments are built on shared real-time-safe helpers in `strings-core`,
+the `strings-fft` adapter around the vendored LGPL-2.1-or-later Spectral engine, and the shared
+`ipc` denormal helper, so:
+
+- Those four device crates may depend on `strings-core`, `strings-fft` and `ipc` as well.
+- `strings-fft` owns the vendored `third_party/viola-ex-machina-synth` dependency; devices do
+  not depend on the vendored crate directly.
+- The devices keep the real-time rules and contract tests of decisions 4 and 6: construction and
+  `prepare` allocate, while `reset`, parameter changes, events and `process` do not allocate,
+  lock, log or do I/O, and every built-in device still runs `conformance::check`.
+
+The alternative, duplicating the finish/output helpers and engine adapter in each device crate,
+was not taken: it would make four copies of the same DSP and make fixes drift apart.
+
 ## Amendment: a device is made at its rate (2026-11-14)
 
 Decision 4 made every device prepared for `DEFAULT_SAMPLE_RATE` (48 kHz) when it was made, and
@@ -170,3 +194,14 @@ set of stretch voices (#1402). Now:
 
 The alternative, a device made unprepared that must be prepared before it runs, was not taken: a
 forgotten `prepare` would fail silently, and every device would need a defined output before it.
+
+## Amendment: native model preparation (2026-11-20)
+
+Decision 4 now includes an optional off-thread `load_model_state` handoff (#1644, #1648).
+Accepted modal data needs preparation and strict validation just as sample assets do; putting
+that work in `set_param` or note events would put parsing on the audio thread. The default
+capability rejects model data, while a supporting native device validates its own bounded codec.
+A rejected model layer remains unavailable rather than playing a different default sound;
+independent layers may continue. Model bytes participate in engine identity, so changing the
+accepted model replaces prepared state through the existing graph retirement path. Ordinary
+parameter changes and the audio callback contract remain unchanged.

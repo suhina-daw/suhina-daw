@@ -1356,7 +1356,8 @@ fn device_row_menu(
     let place = crate::interaction::device_at::DeviceAt::at(device.at);
     egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let builtin = !device.plugin && device.group.is_none();
-        menus::device_menu(ui, track, &place, None, builtin, false, &device.name, None, actions);
+        let collects = device.instrument;
+        menus::device_menu(ui, track, &place, None, builtin, collects, false, &device.name, None, actions);
     });
 }
 

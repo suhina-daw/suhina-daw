@@ -3,7 +3,7 @@ description: How versions are numbered, how release builds, the nightly and test
 read_when: release, version, release candidate, tag, binaries, release workflow, nightly, past nightlies, nightly without macOS, macOS runner, macOS package by hand, build on a Mac, development build, download, test build, pull request build, try a pull request, merge queue, squash merge, ready to merge label, auto-merge, update branch, merging many pull requests, batch build, Discord announcement, Discord bot, testing forum, merged thread, release notes, changelog, pull_request_target, Actions event policy, slow CI tests, nextest, test partitions
 type: howto
 status: current
-last_verified: 2026-12-25
+last_verified: 2026-12-27
 covers:
   - .github/workflows/ci.yml
   - .config/nextest.toml
@@ -777,8 +777,9 @@ entry ([Installers](#installers)); the AppImage carries them inside and installs
 computer; a package unpacked from an archive registers nothing, which the app
 offering to do so is [#607](https://github.com/suhina-daw/suhina-daw/issues/607). The smoke test runs the VST3 test plug-in built into the host through the
 packaged CLI; the desktop app needs a window, so only its libraries are checked. Each archive also holds
-`LICENSE`, `NOTICE`, `README.md`, `ATTRIBUTION.md` and the licences of the ported code,
-`LICENSE-APACHE` (the FM synth) and `LICENSE-signalsmith.txt` (the time stretcher).
+`LICENSE`, `NOTICE`, `README.md`, `ATTRIBUTION.md` and the licences of the code ported from other projects,
+`LICENSE-APACHE` (the FM synth) and `LICENSE-signalsmith.txt` (the time stretcher); `NOTICE`
+also contains the LGPL-2.1-or-later text of the vendored FFT synth.
 
 ### The macOS package by hand
 

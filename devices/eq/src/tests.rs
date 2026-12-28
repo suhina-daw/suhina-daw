@@ -975,3 +975,23 @@ fn a_spectral_bands_delta_holds_the_resonance() {
     assert!(resonance > 0.4, "most of the resonance is what the band takes: {resonance}");
     assert!(neighbour < 0.2, "little of the quiet neighbour: {neighbour}");
 }
+
+/// Opening another tab on Windows builds a regular track's EQ deep in the
+/// window callback. Leave headroom on the default 1 MiB stack for its callers.
+#[test]
+fn eq_construction_fits_a_small_stack() {
+    let bytes = std::mem::size_of::<Eq>();
+    // The overflowing build held 94,616 bytes inline on x64. Guard against putting
+    // all 24 bands back into each temporary, even when the optimizer elides copies.
+    assert!(bytes <= 80 * 1024, "EQ holds {bytes} bytes inline");
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            let mut eq = Eq::with_rate(SR).unwrap();
+            assert_eq!(eq.bands.len(), BANDS);
+            eq.reset();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

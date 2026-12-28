@@ -15,6 +15,20 @@ fn native_panel_only_targets_the_shown_active_asio_device() {
 use super::*;
 
 #[test]
+fn switch_thumb_matches_the_track_throughout_the_animation() {
+    let track = Rect::from_min_size(Pos2::new(20., 40.), Vec2::new(SWITCH_WIDTH, SEGMENT));
+    for lit in [0., 0.5, 1.] {
+        let (thumb, radius) = switch_thumb(track, 9., lit);
+        assert_eq!(thumb.size(), Vec2::splat(SEGMENT - 4.));
+        assert_eq!(radius, thumb.height() / 2.);
+        assert_eq!(thumb.center().y, track.center().y);
+        assert_eq!(thumb.center().x, track.left() + SEGMENT / 2. + lit * (SWITCH_WIDTH - SEGMENT));
+        assert_eq!(switch_thumb(track, 0., lit), (thumb, 0.));
+        assert_eq!(switch_thumb(track, 5., lit), (thumb, 3.));
+    }
+}
+
+#[test]
 fn driver_memory_survives_restart_and_applies_only_an_available_pair() {
     use suhina_session::audio::{DeviceInfo, HostInfo};
     let about = About {

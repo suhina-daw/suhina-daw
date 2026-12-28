@@ -103,6 +103,10 @@ exists in `devices/`, passes its tests and runs in track chains.
 | Subtractive: two band-limited oscillators and a sub oscillator with waveform-specific Shape and noise, switchable low-pass, 24 dB low-pass, high-pass, band-pass and notch filters with a response graph and gain-staged saturation, two envelopes with a cycling Envelope 2, two nine-shape LFOs, local modulation slots and a three-row matrix, Poly/Mono/Stereo/Unison voice modes, Variation and per-note expression ([spec](docs/spec/subtractive.md)) | own | done |
 | sampler | own | single-source Simple/Grain instrument, SDK panel, source loading and recording, tempo-synchronised sample Warp with six selectable modes and automatically initialized, editable source BPM |
 | drum kit: 128 pads in eight banks, each a device chain with its own note, velocity range and choke group, shown as a scrollable pad grid ([spec](docs/spec/drum-kit.md)) | own, on device groups | done |
+| Violin: a bowed-string instrument powered by the vendored Spectral FFT engine, always-on simple four-voice polyphony, with 15 parameters (Sounding Point, Bow Noise, Vibrato Depth, Bow Lift / Decay, Mute, Pizzicato, Articulation, Harmonic, Expression CC, Pan, Volume, Mic Blend, Room, Finish, Room / Finish), optional room/finish stage, expressive MIDI and compact/expanded SDK panels ([spec](docs/spec/violin.md)) | own (spectral engine vendored from Viola Ex Machina, LGPL-2.1-or-later) | done |
+| Cello: the shared 15-parameter Spectral bowed-string instrument for C2/G2/D3/A3 strings, always-on simple four-voice polyphony, cello defaults and compact/expanded SDK panels ([spec](docs/spec/cello.md)) | own (spectral engine vendored from Viola Ex Machina, LGPL-2.1-or-later) | done |
+| Viola: the shared 15-parameter Spectral bowed-string instrument for C3/G3/D4/A4 strings, always-on simple four-voice polyphony, viola defaults and compact/expanded SDK panels ([spec](docs/spec/viola.md)) | own (spectral engine vendored from Viola Ex Machina, LGPL-2.1-or-later) | done |
+| Double Bass: the shared 15-parameter Spectral bowed-string instrument for its C1–G4 range, always-on simple four-voice polyphony, bass defaults and compact/expanded SDK panels ([spec](docs/spec/double-bass.md)) | own (spectral engine vendored from Viola Ex Machina, LGPL-2.1-or-later) | done |
 | physical-modelling synth | Mutable Instruments Rings and Elements (MIT) | planned |
 
 ## Audio to MIDI
@@ -448,6 +452,11 @@ refused or suspended, never by losing its edits.
   `audio.analyze` measures audio locally even when sharing is off.
 - The read-only MCP tool `agent_knowledge` finds the built-in music guides and draft patterns.
 
+- **Cello:** a bowed cello powered by the vendored Spectral FFT engine: C2/G2/D3/A3 strings, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/cello.md)).
+- **Double Bass:** a bowed double bass powered by the vendored Spectral FFT engine for its C1–G4 range, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/double-bass.md)).
+- **Viola:** a bowed viola powered by the vendored Spectral FFT engine: C3/G3/D4/A4 strings, always-on simple four-voice polyphony, the shared 15 Spectral parameters, compact and expanded panels ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/viola.md)).
+- **Violin:** a bowed violin powered by the vendored Spectral FFT engine: always-on simple four-voice polyphony, Sounding Point, Bow Noise, Vibrato Depth, Bow Lift / Decay, Mute, Pizzicato, Articulation, Harmonic, Expression CC, Pan, Volume, Mic Blend, Room, Finish and Room / Finish ([spec](https://github.com/suhina-daw/suhina-daw/blob/next/docs/spec/violin.md)).
+
 ### M0 Foundation
 - Rust workspace, GPL-3.0-or-later, CI (fmt, clippy `-D warnings`, tests) on Linux, Windows and
   macOS for every change; macOS does not block merging yet.
@@ -612,6 +621,22 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   plug-in runs. Loading a sample or changing a pad's note refuses with the macro named when it
   would overwrite a mapped parameter (`docs/spec/device-groups.md` › Macros). Commands: `macro.map`,
   `macro.unmap`, `macro.rename`, `macro.list`, and `device.setParam` on `macro.1` … `macro.8`.
+
+- Instrument's modal source can play experimental **bar and tine bodies**: Marimba, Vibraphone,
+  Xylophone and Glockenspiel bars and a plucked Kalimba tine. Bars have per-note tuned modes with
+  wood or metal decay, a tube resonator under the marimba, xylophone and vibraphone bars, strike
+  position on free-free bar mode shapes, and a mallet whose hardness, weight and velocity set the
+  contact time and the knock of its head, so harder and faster strokes sound brighter. The tine has
+  clamped-free modes, starts from a pluck and rings into a small box resonance. Tuning, Ring and
+  Torsion shape the chosen body on an Advanced page. The Model page shows the sound itself: silk
+  ribbons of very fine dots that flow behind the controls and swell, raise a ribbon per mode and
+  throw sparks as notes play, from the Instrument's live mode energies, around one large Hardness
+  dial. A key is one bar, so a roll strikes the same ringing bar again instead of
+  stacking voices; bars spread across the stereo image by key. The vibraphone motor and damper
+  pedal, and calibration against recordings, are not done yet.
+- The experimental **Instrument** can adopt bounded modal profiles as a single undoable edit.
+  Stored resonances become its playable sound, shaped by the same Model controls, and survive
+  project save/reopen without refitting. The original model revision keeps its existing sound.
 
 ### M3 Commands and agents (in progress)
 - Every edit is a command with an id, typed parameters and one undo step; failed or invalid edits
@@ -1574,4 +1599,44 @@ From Live Sets we authored ourselves in Live 12.4 ([format spec](docs/spec/als-f
   plug-in is a clip host of its own at the front of the chain. A track with clip hosts shows
   **ARA** and **Devices** tabs on the device area's left edge, and `device.setAra` turns a plug-in
   in the chain into a clip host and back, its ARA edits kept.
+
+- Built-in LFO effect with seven waveforms, free or tempo-synced rate, depth, offset, phase, delay, attack, smoothing, jitter, hold, retrigger and a live scrolling scope, plus eight mapping slots driving continuous and whole-number parameters of built-in, `.sd` and hosted plug-in devices on the same track additively over base and automation values, with live effective readouts, map mode and the `lfo.map`, `lfo.unmap`, `lfo.setRange` and `lfo.list` commands (spec: `docs/spec/lfo.md`).
+
+- **Device controls with no effect are dimmed:** a device panel can mark a control inactive while
+  the device's other settings leave it nothing to do (`active_when` in the SDK, `.sd` version 7);
+  it is drawn dimmed, its tooltip says why, and it still takes edits so a value can be prepared.
+- Instrument's Hold style Recording carries a held note on with grains of its own held part
+  instead of the fitted model: the same Fit hold keeps every partial's level and stereo phase, the
+  pitch and the bow or breath noise from the loop region, and Continue plays them back in 250 ms
+  grains chosen where the pitch curve runs on and the vibrato is alive, so the held note keeps
+  the recording's stereo image, vibrato and attack. Width and Vibrato depth apply; notes away from
+  the root keep the body's spectral envelope.
+- Instrument holds a bowed, blown or sung note past the end of its recording: Fit hold measures
+  the loop region's pitch, vibrato, every partial's level and roughness, its noise and its stereo
+  image, and Sample playback Continue plays the recording up to there and carries the note on with
+  new material of the same kind for as long as the key is held, back into the recording's own
+  release on note-off. Width, Vibrato depth, Vibrato rate and Hold morph (toward another
+  Instrument's continuation) shape it; notes away from the root keep the body's spectral envelope.
+- Instrument can fit an experimental model from an isolated decaying or held sample: up to 64
+  resonances with their phases, fast-then-slow decays and beating partners, plus the attack the
+  resonances do not explain, at the sample's own level. Accept it as one undoable edit, then
+  **Add to model** recordings of other notes, velocities or instruments: notes in between fuse
+  the recordings' resonances in parameter space. **Fit folder…** fits a folder of one-note
+  recordings at once, files of one note as velocity layers. **Play original** and **Play
+  fitted** compare the fit with its source at one level, with a spectral distance. The model
+  stays editable with the body
+  controls and reopens without fitting; the source sample is retained. Room and microphone are
+  not separated, and calibrated realism across notes and dynamics is not established.
+- **Instrument sample analysis** — the expanded Sample page can analyze an imported isolated
+  note locally, propose its root key and show the residual tuning, or, for a loop or phrase,
+  propose the tonic of its key (with a close alternative key shown) and the loop's tuning.
+  Keys are shown as note names. Inspect or correct the key before accepting one undoable
+  change; cancellation and stale results leave playback alone.
+- Instrument fits held sounds too: a bowed, blown or sung sample (cello, violin, flute, voice,
+  organ) keeps its vibrato (measured, then removed before fitting so its partials are found), the
+  swell of each partial, partial levels that follow the vibrato, a band noise layer for bow or
+  breath noise while the key is held, a measured release, and a spectral envelope that stays in
+  Hz so notes far from the sample's key do not sound like a smaller instrument. The fit report
+  names the vibrato, noise and release it found. It reproduces measured statistics of one
+  recording, not a physical bowing or breath model.
 

@@ -452,6 +452,7 @@ fn span_boundaries_keep_priority_when_the_block_is_full() {
     for id in 0..128 {
         assert!(block.iter().any(|event| event.id == id && event.frame == 0), "lane {id} start");
         assert!(block.iter().any(|event| event.id == id && event.frame == 49), "lane {id} boundary");
+        assert!(block.iter().any(|event| event.id == id && event.frame == 50), "lane {id} later span start");
     }
 }
 
@@ -740,15 +741,114 @@ fn hostile_lanes_stay_within_bounds() {
         assert!(params.block().iter().all(|e| e.frame < 1024 && e.value.is_finite()));
     }
 }
+/// An automation point is not delayed when every lane's events fit in the block's budget.
+#[test]
+fn automation_points_that_fit_the_block_budget_are_not_delayed() {
+    let points: &[(f64, f64)] = &[(0.0, 0.0), (8.0, 0.25), (16.0, 0.5), (512.0, 0.5)];
+    let mut plug = unit_device(&[], &[]);
+    plug.automation = (0..16)
+        .map(|id| AutomationLane {
+            param: id.to_string(),
+            points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+            enabled: true,
+        })
+        .collect();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 1.0, &[]);
+    params.plan(Some(0), 0, 512);
+    for lane in 0..16 {
+        let frames: Vec<usize> = params.block().iter().filter(|event| event.id == lane).map(|e| e.frame).collect();
+        assert_eq!(frames, [0, 8, 16], "lane {lane} kept its point at frame 16: {frames:?}");
+    }
+}
+
+/// A zero-depth mapping whose lane moves 0 -> 1 -> 0 at frames 0, 8 and 16 keeps all three
+/// events without pacing, because demand counts only actual effective-value changes; the same
+/// passage gives the same events at a smaller block size.
+#[test]
+fn mapped_automation_that_fits_keeps_its_events_at_two_block_sizes() {
+    let events_for = |block: usize| -> Vec<Vec<usize>> {
+        let points: &[(f64, f64)] = &[(0.0, 0.0), (8.0, 1.0), (16.0, 0.0), (1024.0, 0.0)];
+        let mut plug = unit_device(&[], &[]);
+        plug.automation = (1..=32)
+            .map(|id| AutomationLane {
+                param: id.to_string(),
+                points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+                enabled: true,
+            })
+            .collect();
+        let mut params = crate::plugin_params::SlotParams::new(&plug, 1.0, &[]);
+        let shape = suhina_device_api::ParamShape {
+            kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            unit: suhina_device_api::Unit::None,
+        };
+        for id in 1..=32 {
+            params.add_modulated(id, shape, 0.5, DeviceId(1));
+            assert!(params.push_modulation(id, 0, 0.0), "zero-depth mapping has a frame-0 change");
+        }
+        let mut songs = crate::plugin::SongHistory::new(SR);
+        songs.record(
+            crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() },
+            block,
+        );
+        params.plan_delayed(&songs, 0, block);
+        (1..=32).map(|id| params.block().iter().filter(|event| event.id == id).map(|e| e.frame).collect()).collect()
+    };
+    assert_eq!(events_for(1024), vec![vec![0, 8, 16]; 32]);
+    assert_eq!(events_for(128), vec![vec![0, 8, 16]; 32]);
+}
+
+/// A one-sample delay's pre-roll closes at its start frame, so no extra closing event is
+/// reserved: all 32 lanes' 16 events fit in the 512-event budget at their exact offsets.
+#[test]
+fn a_one_sample_delay_keeps_every_event_that_fits_the_block_budget() {
+    let points: Vec<(f64, f64)> =
+        (0..=14).map(|step| (f64::from(step * 8), if step % 2 == 0 { 0.0 } else { 1.0 })).collect();
+    let mut plug = unit_device(&[], &[]);
+    plug.automation = (1..=32)
+        .map(|id| AutomationLane {
+            param: id.to_string(),
+            points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),
+            enabled: true,
+        })
+        .collect();
+    let mut params = crate::plugin_params::SlotParams::new(&plug, 1.0, &[]);
+    let shape = suhina_device_api::ParamShape {
+        kind: suhina_device_api::ShapeKind::Continuous(suhina_device_api::Scale::Linear),
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+        unit: suhina_device_api::Unit::None,
+    };
+    for id in 1..=32 {
+        params.add_modulated(id, shape, 0.5, DeviceId(1));
+        assert!(params.push_modulation(id, 0, 0.0), "zero-depth mapping has a frame-0 change");
+    }
+    let mut songs = crate::plugin::SongHistory::new(SR);
+    songs
+        .record(crate::SongPosition { playing: true, position: 0, tempo: 120.0, beat: 0.0, ..Default::default() }, 256);
+    params.plan_delayed(&songs, 1, 256);
+    let mut expected = vec![0, 1];
+    expected.extend((1..=14).map(|step| 1 + step * 8));
+    for id in 1..=32 {
+        let frames: Vec<usize> =
+            params.block().iter().filter(|event| event.id == id).map(|event| event.frame).collect();
+        assert_eq!(frames, expected, "lane {id} kept every event in the 512-event budget");
+    }
+}
+
 /// A paced-out lane point keeps the previous emitted value, so the same value at the next
-/// eligible grid point is retried instead of being suppressed.
+/// eligible grid point is retried instead of being suppressed when demand exceeds the budget.
 #[test]
 fn a_rejected_lane_point_is_retried_at_the_next_eligible_frame() {
+    let busy: Vec<(f64, f64)> = (0..32).map(|n| (f64::from(n) * 32.0, f64::from(n % 2))).collect();
     let mut plug = unit_device(&[], &[]);
     plug.automation = (0..32)
         .map(|id| {
-            let points: &[(f64, f64)] =
-                if id == 0 { &[(0.0, 0.0), (64.0, 1.0), (65.0, 2.0), (1024.0, 2.0)] } else { &[(0.0, 0.0)] };
+            let points: Vec<(f64, f64)> =
+                if id == 0 { vec![(0.0, 0.0), (64.0, 1.0), (65.0, 2.0), (1024.0, 2.0)] } else { busy.clone() };
             AutomationLane {
                 param: id.to_string(),
                 points: points.iter().map(|&(beat, value)| AutomationPoint::new(beat, value)).collect(),

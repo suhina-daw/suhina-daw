@@ -413,7 +413,7 @@ fn every_command_of_a_track_and_a_device_menu_has_an_icon() {
             ui.button("Keys").context_menu(|ui| track_menu(ui, &menu, actions));
             let at = crate::detail::detail_view::DeviceAt(vec![0]);
             ui.button("Utility").context_menu(|ui| {
-                device_menu(ui, TrackId(1), &at, None, true, false, "Utility", None, actions);
+                device_menu(ui, TrackId(1), &at, None, true, false, false, "Utility", None, actions);
             });
         },
         Vec::new(),

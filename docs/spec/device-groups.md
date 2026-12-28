@@ -3,7 +3,7 @@ description: Device groups - several devices on a track as one unit, with parall
 read_when: device group, group effects, group devices, parallel processing, parallel chain, branch, macro, macro control, mix, dry/wet, group preset, nested devices, layering instruments
 type: spec
 status: current
-last_verified: 2026-12-24
+last_verified: 2026-12-28
 covers:
   - crates/model/src/lib.rs
   - crates/model/src/groups.rs
@@ -209,7 +209,8 @@ a device inside the group (at any depth) and a range on that parameter's travel:
   the macro's value to a step of its own.
 - Commands that write a device's parameters directly—loading a sample into a Sampler or
   Instrument, starting a recording into a Sampler, editing a Sampler's slices (which switches its
-  playback to Slices), updating a `.sd` device whose migration renames, drops or clamps a
+  playback to Slices), adopting a modal profile, accepting or adding a fit or accepting a
+  continuation on an Instrument, updating a `.sd` device whose migration renames, drops or clamps a
   parameter, or changing a pad's note and moving, copying, layering or swapping a pad whose
   Sampler root follows the note—are refused when a parameter they would overwrite is mapped,
   naming the macro.

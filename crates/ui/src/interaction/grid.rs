@@ -157,6 +157,8 @@ pub struct StripDevice {
     pub enabled: bool,
     /// A plug-in, run outside Suhina; otherwise a built-in effect or instrument.
     pub plugin: bool,
+    /// An Instrument, whose menu also saves a preset with its samples collected.
+    pub instrument: bool,
     /// For a device group: how many devices it holds, at every depth.
     pub group: Option<usize>,
 }
@@ -205,6 +207,7 @@ fn strip_devices(devices: &[suhina_engine::model::Device]) -> Vec<StripDevice> {
                     | suhina_engine::model::DeviceKind::Au { .. }
                     | suhina_engine::model::DeviceKind::Au3 { .. }
             ),
+            instrument: matches!(&d.kind, suhina_engine::model::DeviceKind::Builtin(id) if id == "instrument"),
             group: d
                 .as_group()
                 .map(|g| g.branches.iter().map(|b| suhina_engine::model::count_devices(&b.devices)).sum()),
