@@ -135,7 +135,12 @@ impl AppHost {
         let mut send = Some(send);
         let job: Job = Box::new(move |projects| {
             // Disconnect can precede the response channel closing by several frames.
-            let cancelled = *consent.borrow() != Consent::Allowed || send.as_ref().is_none_or(|s| s.is_closed());
+            // A new approval after replacing the last project cannot authorize an old job.
+            let revoked = {
+                let current = consent.borrow();
+                current.has_changed() || *current != Consent::Allowed
+            };
+            let cancelled = revoked || send.as_ref().is_none_or(|s| s.is_closed());
             if let Some(result) = f(projects, cancelled) {
                 if let Some(send) = send.take() {
                     let _ = send.send(result);
@@ -569,14 +574,31 @@ mod tests {
 
     #[test]
     fn revocation_blocks_queued_edits_and_cleans_up_pending_work_once() {
-        for disable in [false, true] {
+        enum Revoke {
+            Disconnect,
+            Disable,
+            Reapprove,
+        }
+        for revoke in [Revoke::Disconnect, Revoke::Disable, Revoke::Reapprove] {
             let (app, _access, wake) = test_endpoints();
-            let (sender, consent) = watch::channel(Consent::Allowed);
-            app.shared
-                .connections()
-                .insert(1, Connection { client: "test".into(), consent: sender, end: Arc::new(Notify::new()) });
-            let host = AppHost { jobs: app.job_sender.clone(), wake: app.shared.wake.clone(), consent };
+            let connect = |id| {
+                let (sender, consent) = watch::channel(Consent::Allowed);
+                app.shared
+                    .connections()
+                    .insert(id, Connection { client: "test".into(), consent: sender, end: Arc::new(Notify::new()) });
+                AppHost { jobs: app.job_sender.clone(), wake: app.shared.wake.clone(), consent }
+            };
+            let host = connect(1);
+            let other = connect(2);
             let mut projects = Projects::new();
+            projects.add(suhina_session::Session::new(suhina_session::blank_project()), None).unwrap();
+            let snapshot = |projects: &mut Projects| {
+                let session = projects.session_mut(None).unwrap();
+                (session.project().clone(), session.undo_steps())
+            };
+            let before = snapshot(&mut projects);
+            let add_track =
+                |projects: &mut Projects| projects.execute("track.add", &json!({"kind":"audio"})).map_err(String::from);
             let (events, observed) = mpsc::channel();
             let worker = host.clone();
             let pending = app.runtime.spawn(async move {
@@ -592,13 +614,18 @@ mod tests {
             assert!(!observed.try_recv().unwrap());
             // Drain the frame wake before waiting for the second job.
             app.runtime.block_on(wake.notified());
-            let edit = app.runtime.spawn(async move { host.run::<()>(|_| panic!("revoked edit ran")).await });
+            let edit = app.runtime.spawn(async move { host.run(add_track).await });
             app.runtime.block_on(wake.notified());
-            if disable {
-                app.set_enabled(false);
-                app.set_enabled(true);
-            } else {
-                app.disconnect(1);
+            match revoke {
+                Revoke::Disable => {
+                    app.set_enabled(false);
+                    app.set_enabled(true);
+                }
+                Revoke::Disconnect => app.disconnect(1),
+                Revoke::Reapprove => {
+                    app.reask_allowed();
+                    app.answer(1, true);
+                }
             }
             // Neither response future has been dropped.
             assert_eq!(app.run_jobs(&mut projects), 2);
@@ -606,6 +633,14 @@ mod tests {
             assert!(observed.try_recv().unwrap());
             assert_eq!(app.runtime.block_on(pending).unwrap().unwrap_err(), "released");
             assert_eq!(app.runtime.block_on(edit).unwrap().unwrap_err(), "the request was cancelled");
+            assert_eq!(snapshot(&mut projects), before);
+            if matches!(revoke, Revoke::Disconnect) {
+                let allowed = app.runtime.spawn(async move { other.run(add_track).await });
+                app.runtime.block_on(wake.notified());
+                assert_eq!(app.run_jobs(&mut projects), 1);
+                app.runtime.block_on(allowed).unwrap().unwrap();
+                assert_eq!(snapshot(&mut projects).0.tracks.len(), before.0.tracks.len() + 1);
+            }
         }
     }
 
