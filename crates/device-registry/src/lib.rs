@@ -1308,8 +1308,9 @@ fn check_preset_file(file: &str, info: &DeviceInfo) -> Result<(), String> {
 }
 
 /// The version every preset file is written as, and the newest one read. Version 2 came with the
-/// EQ's cut slopes: an EQ preset of version 1 holds its types as they were before them.
-pub const PRESET_VERSION: u64 = 2;
+/// EQ's cut slopes, and version 3 with the bowed-string devices' compact articulation and
+/// harmonic controls: an older preset holds the values as they were before them.
+pub const PRESET_VERSION: u64 = 3;
 
 /// A device preset's file (ADR 0014) as a preset and its tags. A parameter it does not name takes
 /// its default, and one the device no longer has is left out.
@@ -1359,7 +1360,22 @@ fn read_preset_file(data: &[u8]) -> Result<(Preset, Vec<String>), String> {
         let value = match values.get(&*param.id) {
             _ if passing => param.default,
             None => param.default,
-            Some(value) => value.as_f64().ok_or_else(|| format!("{} is not a number", param.id))?,
+            Some(value) => {
+                let stored = value.as_f64().ok_or_else(|| format!("{} is not a number", param.id))?;
+                // A bowed-string preset before version 3 holds the old articulation and harmonic
+                // choices: move each onto the compact control, checking old range first.
+                if version < 3
+                    && suhina_model::is_string_device(id)
+                    && let Some((min, max)) = suhina_model::string_legacy_range(&param.id)
+                {
+                    if !(min..=max).contains(&stored) {
+                        return Err(format!("{} is {stored}, outside {min} to {max}", param.id));
+                    }
+                    suhina_model::string_legacy_value(id, &param.id, stored).unwrap_or(param.default)
+                } else {
+                    stored
+                }
+            }
         };
         if !(param.min..=param.max).contains(&value) {
             return Err(format!("{} is {value}, outside {} to {}", param.id, param.min, param.max));

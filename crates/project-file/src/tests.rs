@@ -1602,12 +1602,14 @@ fn with_a_group() -> Project {
         param: "threshold".into(),
         min: 0.8,
         max: 0.2,
+        legacy_controls: false,
     });
     group.macros[1].mappings.push(MacroMapping {
         device: MappedDevice::Nth(1),
         param: "macro.1".into(),
         min: 0.0,
         max: 1.0,
+        legacy_controls: false,
     });
     let mut device = Device::group("Parallel crush", group);
     device.params = vec![DeviceParam::new("mix", 0.75), DeviceParam::new("macro.1", 0.4)];
@@ -1699,7 +1701,7 @@ fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
     let bytes = group_preset_json(&kit, "My Kit").unwrap();
     let root: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(root["format"], GROUP_PRESET_FORMAT);
-    assert_eq!(root["version"], 1);
+    assert_eq!(root["version"], GROUP_PRESET_VERSION);
     assert_eq!(root["name"], "My Kit");
     assert_eq!(read_group_preset(&bytes), Ok(Some(GroupPreset { name: "My Kit".into(), device: kit.copied() })));
     // Another preset format, and a voice bank that is not JSON, are left to their readers.
@@ -1721,6 +1723,65 @@ fn a_drum_kit_preset_round_trips_and_refuses_a_bad_device() {
         .map(|_| serde_json::json!({ "device": [0, 0], "param": "gain" }))
         .collect();
     assert!(read_group_preset(&serde_json::to_vec(&over).unwrap()).is_err());
+}
+
+/// A drum kit preset saved before version 2 keeps its bowed-string devices' old articulation and
+/// harmonic choices on the compact controls; macro mappings saved with it stay on the old scale.
+/// A new preset writes version 2 and reads its compact values back unchanged.
+#[test]
+fn a_drum_kit_preset_before_version_2_takes_the_compact_string_controls() {
+    let pads: Vec<Branch> = (0..suhina_model::MAX_DRUM_PADS)
+        .map(|i| {
+            let mut pad = Branch::pad(format!("Pad {}", i + 1), i as u8);
+            if i == 0 {
+                let mut violin = Device::new("Violin", DeviceKind::Builtin("violin".into()));
+                violin.params = vec![
+                    suhina_model::DeviceParam::new("articulation", 2.0),
+                    suhina_model::DeviceParam::new("harmonic", 4.0),
+                ];
+                pad.devices.push(violin);
+            }
+            pad
+        })
+        .collect();
+    let mut kit = Device::drum_kit("Kit", pads);
+    if let Some(group) = kit.as_group_mut() {
+        group.macros[0].mappings.push(MacroMapping {
+            device: MappedDevice::Nth(0),
+            param: "articulation".into(),
+            min: 0.0,
+            max: 1.0,
+            legacy_controls: false,
+        });
+    }
+    let bytes = group_preset_json(&kit, "Old Kit").unwrap();
+    let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(old["version"], GROUP_PRESET_VERSION);
+    old["version"] = serde_json::json!(1);
+    let read = read_group_preset(&serde_json::to_vec(&old).unwrap()).unwrap().unwrap().device;
+    let violin = &read.as_group().unwrap().branches[0].devices[0];
+    let value = |id: &str| violin.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!((value("articulation"), value("harmonic")), (Some(1.0), Some(1.0)), "Martele and harmonics on");
+    assert!(read.as_group().unwrap().macros[0].mappings[0].legacy_controls);
+    // Saving the migrated kit writes version 2 with the legacy mapping marker, and reloading keeps it.
+    let saved = group_preset_json(&read, "Migrated").unwrap();
+    let root: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(root["version"], GROUP_PRESET_VERSION);
+    assert_eq!(root.pointer("/device/kind/macros/0/mappings/0/legacy_controls"), Some(&serde_json::json!(true)));
+    assert_eq!(read_group_preset(&saved).unwrap().unwrap().device, read);
+    // A new kit with Spiccato and Harmonic on keeps those compact values through save and reload.
+    let mut current = read.clone();
+    if let Some(group) = current.as_group_mut() {
+        let violin = &mut group.branches[0].devices[0];
+        violin.params =
+            vec![suhina_model::DeviceParam::new("articulation", 2.0), suhina_model::DeviceParam::new("harmonic", 1.0)];
+    }
+    let saved = group_preset_json(&current, "Current").unwrap();
+    let reloaded = read_group_preset(&saved).unwrap().unwrap().device;
+    let value = |id: &str| {
+        reloaded.as_group().unwrap().branches[0].devices[0].params.iter().find(|p| p.id == id).map(|p| p.value)
+    };
+    assert_eq!((value("articulation"), value("harmonic")), (Some(2.0), Some(1.0)), "Spiccato and Harmonic on");
 }
 
 #[test]
@@ -1966,7 +2027,7 @@ fn every_feature() -> Project {
     // The channel's second device is its VST3 "Verb", not the device group on channel 1.
     project.channels[1].devices[1].hidden_params = vec![2, 94];
     project.channels[1].devices[1].knob_params = vec![3];
-    // Version 33: the selected VST2 build.
+    // Version 34: the selected VST2 build.
     let DeviceKind::Vst2 { inputs, .. } = &mut project.channels[1].devices[4].kind else { panic!() };
     *inputs = Some(Vst2Inputs::Mono);
     let source = project.channels[1].devices.iter().find(|d| d.name == "LFO").unwrap().id;
@@ -2161,8 +2222,8 @@ fn a_file_of_every_version_reads() {
                 channel.devices.retain(|d| d.name != "LFO");
             }
         }
-        if version < 33 {
-            // The selected VST2 build came with version 33 (docs/spec/plugin-hosting.md).
+        if version < 34 {
+            // The selected VST2 build came with version 34 (docs/spec/plugin-hosting.md).
             for device in expected.channels.iter_mut().flat_map(|c| &mut c.devices) {
                 if let DeviceKind::Vst2 { inputs, .. } = &mut device.kind {
                     *inputs = None;
@@ -2229,6 +2290,64 @@ fn an_eq_before_version_19_takes_the_cut_slopes() {
     let lane: Vec<f64> = eq.automation[0].points.iter().map(|p| p.value).collect();
     assert_eq!(lane, [2.0, 5.0], "a bell, then a high cut");
     assert_eq!(value("a2Slope"), Some(6.0), "48 dB/octave, as the lane's High Cut 48");
+}
+
+/// A bowed-string device saved before version 33 holds the old articulation and harmonic
+/// choices: its values, lanes and group macro mappings move onto the compact controls, so each
+/// saved sound stays the same. A version 33 file is read as it is.
+#[test]
+fn strings_before_version_33_take_the_compact_controls() {
+    let file = |version: u32, articulation: u32, harmonic: u32| {
+        format!(
+            r#"{{ "format": "suhina", "version": {version}, "project": {{ "channels": [ {{ "id": 1, "devices": [ {{
+                "id": 1, "name": "Violin", "kind": {{ "type": "builtin", "id": "violin" }},
+                "params": [ {{ "id": "articulation", "value": {articulation} }}, {{ "id": "harmonic", "value": {harmonic} }} ],
+                "automation": [
+                    {{ "param": "articulation", "points": [ {{ "beat": 0, "value": 0 }}, {{ "beat": 1, "value": 2 }}, {{ "beat": 2, "value": 3 }}, {{ "beat": 3, "value": 4 }}, {{ "beat": 4, "value": 5 }} ] }},
+                    {{ "param": "harmonic", "points": [ {{ "beat": 0, "value": 0 }}, {{ "beat": 1, "value": 6 }} ] }}
+                ]
+            }}, {{
+                "id": 2, "name": "Group", "kind": {{ "type": "group",
+                    "branches": [ {{ "devices": [ {{ "id": 3, "name": "Violin", "kind": {{ "type": "builtin", "id": "violin" }} }} ] }} ],
+                    "macros": [ {{ "mappings": [
+                        {{ "device": 3, "param": "articulation", "min": 0.0, "max": 1.0 }},
+                        {{ "device": 3, "param": "harmonic", "min": 0.0, "max": 1.0 }}
+                    ] }}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}} ] }}
+            }} ] }} ] }} }}"#
+        )
+    };
+    let old = from_json(&file(32, 2, 4)).expect("a version 32 file reads");
+    let violin = &old.channels[0].devices[0];
+    let value = |id: &str| violin.params.iter().find(|p| p.id == id).map(|p| p.value);
+    assert_eq!((value("articulation"), value("harmonic")), (Some(1.0), Some(1.0)), "Martele and harmonics on");
+    let articulation: Vec<f64> = violin.automation[0].points.iter().map(|p| p.value).collect();
+    let harmonic: Vec<f64> = violin.automation[1].points.iter().map(|p| p.value).collect();
+    assert_eq!(articulation, [0.0, 1.0, 2.0, 3.0, 0.0], "Arco, Martele, Spiccato, Tremolo, Retake");
+    assert_eq!(harmonic, [0.0, 1.0]);
+    let group = old.channels[0].devices[1].as_group().expect("the group");
+    assert!(
+        group.macros[0].mappings.iter().all(|mapping| mapping.legacy_controls),
+        "old mappings stay on the old scale"
+    );
+    assert!(group.macros[1].mappings.is_empty());
+    let written = to_json(&old);
+    let json: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(
+        json.pointer("/project/channels/0/devices/1/kind/macros/0/mappings/0/legacy_controls"),
+        Some(&serde_json::json!(true))
+    );
+    let _ = json;
+    let current = from_json(&file(33, 2, 1)).expect("a version 33 file reads");
+    let violin = &current.channels[0].devices[0];
+    assert_eq!(
+        (violin.params[0].value, violin.params[1].value),
+        (2.0, 1.0),
+        "version 33 values are already compact: Spiccato and harmonics on"
+    );
+    let group = &current.channels[0].devices[1];
+    let mappings = &group.as_group().unwrap().macros[0].mappings;
+    assert!(mappings.iter().all(|mapping| !mapping.legacy_controls), "a new mapping stays on the compact scale");
+    assert!(!to_json(&current).contains(r#""legacy_controls""#));
 }
 
 /// A project never holds the EQ's audition: a file that does (written by hand or by another

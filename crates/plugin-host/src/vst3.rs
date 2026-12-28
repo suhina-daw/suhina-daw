@@ -1804,7 +1804,7 @@ impl Vst3Block {
             outputs: self.outputs.as_mut_ptr(),
             inputParameterChanges: self.changes.take(std::iter::empty()),
             outputParameterChanges: std::ptr::null_mut(),
-            inputEvents: std::ptr::null_mut(),
+            inputEvents: self.notes.fill(&[]),
             outputEvents: std::ptr::null_mut(),
             processContext: &mut self.context,
         };

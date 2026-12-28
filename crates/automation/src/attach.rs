@@ -61,6 +61,13 @@ struct Connection {
     end: Arc<Notify>,
 }
 
+impl Connection {
+    fn disconnect(&self) {
+        self.consent.send_replace(Consent::Denied);
+        self.end.notify_one();
+    }
+}
+
 /// What the runtime's tasks and the window share.
 struct Shared {
     connections: Mutex<HashMap<u64, Connection>>,
@@ -127,7 +134,13 @@ impl AppHost {
         let (send, receive) = tokio::sync::oneshot::channel();
         let mut send = Some(send);
         let job: Job = Box::new(move |projects| {
-            let cancelled = send.as_ref().is_none_or(|s| s.is_closed());
+            // Disconnect can precede the response channel closing by several frames.
+            // A new approval after replacing the last project cannot authorize an old job.
+            let revoked = {
+                let current = consent.borrow();
+                current.has_changed() || *current != Consent::Allowed
+            };
+            let cancelled = revoked || send.as_ref().is_none_or(|s| s.is_closed());
             if let Some(result) = f(projects, cancelled) {
                 if let Some(send) = send.take() {
                     let _ = send.send(result);
@@ -259,7 +272,7 @@ impl AppEndpoints {
             let _ = self.enabled.send(on);
             if !on {
                 for connection in self.shared.connections().values() {
-                    connection.end.notify_one();
+                    connection.disconnect();
                 }
             }
         }
@@ -299,9 +312,17 @@ impl AppEndpoints {
     pub fn answer(&self, connection: u64, allow: bool) {
         let connections = self.shared.connections();
         if let Some(c) = connections.get(&connection) {
-            let _ = c.consent.send(if allow { Consent::Allowed } else { Consent::Denied });
-            if !allow {
-                c.end.notify_one();
+            if allow {
+                // A delayed answer must not reopen a connection awaiting cleanup.
+                c.consent.send_if_modified(|state| {
+                    if *state != Consent::Waiting {
+                        return false;
+                    }
+                    *state = Consent::Allowed;
+                    true
+                });
+            } else {
+                c.disconnect();
             }
         }
     }
@@ -309,7 +330,7 @@ impl AppEndpoints {
     /// Ends a connection.
     pub fn disconnect(&self, connection: u64) {
         if let Some(c) = self.shared.connections().get(&connection) {
-            c.end.notify_one();
+            c.disconnect();
         }
     }
 
@@ -421,29 +442,38 @@ async fn serve_agents(key: String, mut enabled: watch::Receiver<bool>, jobs: mps
                 continue;
             }
         };
-        loop {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    if let Ok(stream) = accepted {
-                        let id = next_id.fetch_add(1, Ordering::Relaxed);
-                        tokio::spawn(serve_agent(id, stream, jobs.clone(), Arc::clone(&shared)));
-                    }
-                }
-                changed = enabled.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    if !*enabled.borrow() {
-                        break;
-                    }
-                }
+        while let Some(accepted) = accept_while_enabled(&mut enabled, listener.accept()).await {
+            if let Ok(stream) = accepted {
+                let id = next_id.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(serve_agent(id, stream, jobs.clone(), Arc::clone(&shared), enabled.clone()));
             }
+        }
+        if enabled.has_changed().is_err() {
+            return;
         }
     }
 }
 
+// A pending accept belongs to this listener only. Even coalesced off/on changes retire it.
+async fn accept_while_enabled<T>(
+    enabled: &mut watch::Receiver<bool>,
+    accept: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = enabled.changed() => None,
+        result = accept => Some(result),
+    }
+}
+
 /// One agent's connection: MCP over `stream`, its tool calls waiting for the person's answer.
-async fn serve_agent(id: u64, stream: Box<dyn Stream>, jobs: mpsc::Sender<Job>, shared: Arc<Shared>) {
+async fn serve_agent(
+    id: u64,
+    stream: Box<dyn Stream>,
+    jobs: mpsc::Sender<Job>,
+    shared: Arc<Shared>,
+    mut enabled: watch::Receiver<bool>,
+) {
     let (consent_tx, consent) = watch::channel(Consent::Waiting);
     let end = Arc::new(Notify::new());
     let host = AppHost { jobs, wake: Arc::clone(&shared.wake), consent };
@@ -453,7 +483,7 @@ async fn serve_agent(id: u64, stream: Box<dyn Stream>, jobs: mpsc::Sender<Job>, 
             Ok(running) => running,
             Err(_) => return,
         },
-        () = end.notified() => return,
+        _ = enabled.changed() => return,
     };
     let client = running
         .peer()
@@ -462,13 +492,26 @@ async fn serve_agent(id: u64, stream: Box<dyn Stream>, jobs: mpsc::Sender<Job>, 
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "An unnamed agent".to_string());
     let client: String = client.chars().filter(|c| !c.is_control()).take(80).collect();
-    shared.connections().insert(id, Connection { client: client.clone(), consent: consent_tx, end: Arc::clone(&end) });
+    {
+        // Serialize registration with set_enabled. Even a quick off/on invalidates an old handshake.
+        let mut connections = shared.connections();
+        if enabled.has_changed().unwrap_or(true) || !*enabled.borrow() {
+            return;
+        }
+        connections.insert(id, Connection { client: client.clone(), consent: consent_tx, end: Arc::clone(&end) });
+    }
     shared.tell(AppEvent::Ask { connection: id, client });
     tokio::select! {
         _ = running.waiting() => {}
         // Dropping the running service ends the connection.
         () = end.notified() => {}
     }
-    shared.connections().remove(&id);
+    if let Some(connection) = shared.connections().remove(&id) {
+        connection.disconnect();
+    }
     shared.tell(AppEvent::Gone { connection: id });
 }
+
+#[cfg(test)]
+#[path = "attach_tests.rs"]
+mod tests;

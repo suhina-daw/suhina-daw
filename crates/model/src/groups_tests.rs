@@ -158,7 +158,13 @@ fn a_group_without_eight_macros_is_refused() {
     let mut device = group(vec![branch(vec![builtin("utility")])]);
     if let Some(g) = device.as_group_mut() {
         g.macros[0].mappings = (0..=MAX_MACRO_MAPPINGS)
-            .map(|i| MacroMapping { device: MappedDevice::Nth(0), param: format!("p{i}"), min: 0.0, max: 1.0 })
+            .map(|i| MacroMapping {
+                device: MappedDevice::Nth(0),
+                param: format!("p{i}"),
+                min: 0.0,
+                max: 1.0,
+                legacy_controls: false,
+            })
             .collect();
     }
     assert_eq!(errors(vec![device]), vec![ValidationError::GroupMacros { channel: ChannelId(1), device: vec![0] }]);
@@ -205,7 +211,13 @@ fn mappings_must_resolve_and_stay_on_the_travel() {
     let with = |device: MappedDevice, min: f64, max: f64| {
         let mut g = group(vec![branch(vec![builtin("utility")])]);
         if let Some(group) = g.as_group_mut() {
-            group.macros[0].mappings.push(MacroMapping { device, param: "gain".into(), min, max });
+            group.macros[0].mappings.push(MacroMapping {
+                device,
+                param: "gain".into(),
+                min,
+                max,
+                legacy_controls: false,
+            });
         }
         errors(vec![g])
     };
@@ -228,6 +240,7 @@ fn a_parameter_is_mapped_by_one_macro_only() {
                 param: "gain".into(),
                 min: 0.0,
                 max: 1.0,
+                legacy_controls: false,
             });
         }
         let mut outer = group(vec![branch(vec![inner])]);
@@ -239,12 +252,14 @@ fn a_parameter_is_mapped_by_one_macro_only() {
                 param: param.into(),
                 min: 0.0,
                 max: 1.0,
+                legacy_controls: false,
             });
             g.macros[3].mappings.push(MacroMapping {
                 device: MappedDevice::Nth(0),
                 param: "macro.1".into(),
                 min: 0.0,
                 max: 1.0,
+                legacy_controls: false,
             });
         }
         errors(vec![outer])
@@ -268,6 +283,7 @@ fn a_plugin_parameter_written_two_ways_is_one_parameter() {
                     param: param.into(),
                     min: 0.0,
                     max: 1.0,
+                    legacy_controls: false,
                 });
             }
         }
@@ -304,6 +320,7 @@ fn a_return_device_is_inner_and_its_mapping_follows_a_copy_and_removal() {
             param: "gain".into(),
             min: 0.0,
             max: 1.0,
+            legacy_controls: false,
         });
     }
     let mut project = project(vec![kit]);
@@ -357,6 +374,7 @@ fn mappings_follow_their_devices_through_a_copy_and_new_ids() {
             param: "drive".into(),
             min: 0.0,
             max: 1.0,
+            legacy_controls: false,
         });
     }
     let mut project = project(vec![g]);
