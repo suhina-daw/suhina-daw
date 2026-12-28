@@ -225,11 +225,57 @@ struct HoldSource<'a> {
     shortest: usize,
 }
 
+/// Keep the usual four-sample stride on short spans. Bound the work on a long or
+/// down-pitched segment and vary the phase within each interval so a periodic sound
+/// cannot lock the measurement to its zero crossings. Leave the seam RNG untouched.
+fn hold_level_offsets(length: usize) -> impl ExactSizeIterator<Item = usize> {
+    const LIMIT: usize = 1024;
+    let points = (length / 4).max(1);
+    let stride = length as f64 / LIMIT as f64;
+    let mut seed = 1;
+    (0..points.min(LIMIT)).map(move |n| {
+        if points <= LIMIT {
+            4 * n
+        } else {
+            let offset = (n as f64 + (random(&mut seed) + 1.) * 0.5) * stride;
+            (offset as usize).min(length - 1)
+        }
+    })
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    #[test]
+    fn hold_level_work_is_bounded_and_covers_the_segment() {
+        assert_eq!(hold_level_offsets(0).collect::<Vec<_>>(), [0]);
+        assert!(hold_level_offsets(1920).eq((0..1920).step_by(4)));
+        // A minute at 48 kHz, four octaves down, one third of the loop.
+        let length = 60 * 48_000 * 16 / 3;
+        let offsets = hold_level_offsets(length);
+        assert_eq!(offsets.len(), 1024);
+        assert!(offsets.enumerate().all(|(i, offset)| offset / (length / 1024) == i));
+    }
+
+    #[test]
+    fn a_periodic_source_is_not_measured_at_only_one_phase() {
+        // A uniform 1024-point grid would read only zeros.
+        let length = 1024 * 64;
+        let power =
+            hold_level_offsets(length).map(|n| (std::f64::consts::TAU * n as f64 / 64.).sin().powi(2)).sum::<f64>()
+                / 1024.;
+        assert!((power - 0.5).abs() < 0.05, "{power}");
+        assert!(hold_level_offsets(length).eq(hold_level_offsets(length)));
+    }
+}
+
 impl HoldSource<'_> {
-    /// RMS of `length` output samples from `position` (every fourth sample).
+    /// RMS estimated across `length` output samples from `position`.
     fn level(&self, position: f64, length: usize) -> f64 {
-        let points = (length / 4).max(1);
-        let sum: f64 = (0..points).map(|n| self.mono(position + (4 * n) as f64 * self.step).powi(2)).sum();
+        let offsets = hold_level_offsets(length);
+        let points = offsets.len();
+        let sum: f64 = offsets.map(|offset| self.mono(position + offset as f64 * self.step).powi(2)).sum();
         (sum / points as f64).sqrt().max(1e-9)
     }
 
@@ -425,6 +471,19 @@ impl Default for Voice {
     }
 }
 impl Voice {
+    /// Return the slot and forget it together. Another voice can claim it before
+    /// the next block, even when this voice ended before reaching the join.
+    fn free_generator(&mut self, player: Option<&mut ContinuationPlayer>) {
+        if let (Some(slot), Some(player)) = (self.model.generator.take(), player) {
+            player.free(slot);
+        }
+    }
+
+    fn deactivate(&mut self, player: Option<&mut ContinuationPlayer>) {
+        self.active = false;
+        self.free_generator(player);
+    }
+
     fn release(&mut self) {
         self.deferred_release = false;
         self.envelope.release();
@@ -536,9 +595,7 @@ impl Sampler {
                 v.expression = NoteExpressionState::NEUTRAL;
                 return Some(slot);
             }
-            if let (Some(generator), Some(player)) = (v.model.generator, self.continuation.as_deref_mut()) {
-                player.free(generator);
-            }
+            v.free_generator(self.continuation.as_deref_mut());
             let fade_from = v.last;
             if let Some(warp) = self.warp.get_mut(slot) {
                 warp.restart();
@@ -566,7 +623,7 @@ impl Sampler {
                 self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 v.model = ModelHold {
                     on: true,
-                    generator: player.claim(slot, ratio, &controls, seed),
+                    generator: player.claim(ratio, &controls, seed),
                     join: player.join_frame(self.source_rate),
                     step: target_step,
                     ..ModelHold::default()
@@ -657,24 +714,20 @@ impl Sampler {
         self.continuation_controls = controls;
     }
 
-    /// How many continuation generators a voice holds.
+    /// How many continuation generators are in use.
     #[cfg(test)]
     pub(crate) fn claimed_generators(&self) -> usize {
-        self.continuation.as_deref().map_or(0, |player| player.owners.iter().filter(|owner| owner.is_some()).count())
+        self.continuation.as_deref().map_or(0, |player| player.claimed.iter().filter(|&&used| used).count())
     }
 
-    /// Frees generators whose voice no longer plays them, and passes the vibrato controls on.
+    /// Passes the vibrato controls to the generators still in use.
     fn tend_continuation(&mut self) {
         let Some(player) = self.continuation.as_deref_mut() else { return };
         let controls = self.continuation_controls;
         for slot in 0..crate::sample_continuation::POOL {
-            let owner = player.owners.get(slot).copied().flatten();
-            let playing = owner
-                .and_then(|voice| self.voices.get(voice))
-                .is_some_and(|voice| voice.active && voice.model.generator == Some(slot));
-            if owner.is_some() && !playing {
-                player.free(slot);
-            } else if playing && let Some(generator) = player.hold(slot) {
+            if player.claimed.get(slot) == Some(&true)
+                && let Some(generator) = player.hold(slot)
+            {
                 generator.set_vibrato(controls.depth, controls.rate);
             }
         }
@@ -775,9 +828,8 @@ fn continue_voice(
             // The recording carries on from here; the generator is free for another note.
             v.model.splicing = None;
             v.model.spliced = true;
-            v.model.generator = None;
             v.model.joined = false;
-            player.free(slot);
+            v.free_generator(Some(player));
         } else {
             v.model.splicing = Some(k + 1);
         }
@@ -1078,7 +1130,7 @@ impl NoteInstanceDevice for Sampler {
                 }
             }
             NoteInstanceEvent::Choke { .. } => {
-                voice.active = false;
+                voice.deactivate(self.continuation.as_deref_mut());
                 voice.instance = None;
                 self.lifetimes.finish(id);
             }
@@ -1380,7 +1432,7 @@ impl Sampler {
                     || end <= start + 1.
                     || total < 2.
                 {
-                    v.active = false;
+                    v.deactivate(self.continuation.as_deref_mut());
                     continue;
                 }
                 let slices = p[0] == 2. || p[0] == 0. && p[8] == 3.;
@@ -1390,7 +1442,7 @@ impl Sampler {
                     self.rate,
                 );
                 if v.envelope.is_done() {
-                    v.active = false;
+                    v.deactivate(self.continuation.as_deref_mut());
                     continue;
                 }
                 let pitch_env = if v.age < p[42] {
@@ -1457,7 +1509,7 @@ impl Sampler {
                     }
                 } else if p[0] != 1. {
                     if v.position < start || v.position >= end {
-                        v.active = false;
+                        v.deactivate(self.continuation.as_deref_mut());
                         continue;
                     }
                     let speed = if p[83] > 0. {

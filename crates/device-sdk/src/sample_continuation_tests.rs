@@ -190,6 +190,31 @@ fn a_note_started_right_after_a_playback_change_gets_a_generator() {
 }
 
 #[test]
+fn reusing_a_finished_voice_does_not_take_another_notes_generator() {
+    // Sustain and Continue share sampler playback 4. Voice 0 plays segments, so voice 1
+    // gets generator 0. Both notes end before the join, without a release splice.
+    let mut sampler = setup(false);
+    sampler.event(NoteEvent::On { key: 57, velocity: 1.0 });
+    sampler.set_continuation_controls(ContinuationControls { enabled: true, ..ContinuationControls::default() });
+    sampler.event(NoteEvent::On { key: 58, velocity: 1.0 });
+    render(&mut sampler, 0.05, 256);
+    assert_eq!(sampler.claimed_generators(), 1);
+    sampler.event(NoteEvent::AllNotesOff);
+    render(&mut sampler, 0.2, 256);
+    assert_eq!(sampler.claimed_generators(), 0);
+
+    // This time voice 0 claims generator 0. Restarting voice 1 must leave it alone.
+    sampler.event(NoteEvent::On { key: 57, velocity: 1.0 });
+    sampler.event(NoteEvent::On { key: 60, velocity: 1.0 });
+    assert_eq!(sampler.claimed_generators(), 2);
+    render(&mut sampler, 1.2, 256);
+    sampler.event(NoteEvent::Off { key: 60, velocity: 0.0 });
+    let tail = render(&mut sampler, 0.3, 256);
+    assert_eq!(sampler.claimed_generators(), 1);
+    assert!(rms(&tail[tail.len() / 2..]) > 0.05, "the first note is still playing");
+}
+
+#[test]
 fn hold_style_recording_plays_the_grains_past_the_recording() {
     let mut sampler = setup_grains(true, true);
     sampler.event(NoteEvent::On { key: 57, velocity: 1.0 });

@@ -185,6 +185,8 @@ full by the join (a note that reaches it sooner generates the rest at once).
   generator (all eight playing) holds in segments. Without a release of its own the model goes
   on under the envelope's release. Leaving Continue (or changing Sample playback or Mode) drops
   the playing voices and frees their generators at once, so the next note finds one.
+  A voice that ends or is stolen gives up its generator immediately and forgets the slot,
+  even when the note ends before the join. Reusing the voice cannot stop another note.
 - **Determinism.** Every random process has a seed derived from the note, so a render is the
   same for every block split.
 

@@ -56,8 +56,8 @@ pub struct ContinuationPlayer {
     /// The grains and their generators, one per slot, when the continuation has them.
     pub(crate) grains: Option<Arc<GrainHold>>,
     grain_generators: Vec<GrainGenerator>,
-    /// The voice each slot plays for, and whether it plays grains.
-    pub(crate) owners: [Option<usize>; POOL],
+    /// Each voice keeps its own slot until it stops or hands off to the release.
+    pub(crate) claimed: [bool; POOL],
     plays_grains: [bool; POOL],
     scratch: Box<NoteModel>,
     other_scratch: Box<NoteModel>,
@@ -92,7 +92,7 @@ impl ContinuationPlayer {
             generators,
             grains,
             grain_generators,
-            owners: [None; POOL],
+            claimed: [false; POOL],
             plays_grains: [false; POOL],
             scratch: Box::default(),
             other_scratch: Box::default(),
@@ -115,30 +115,22 @@ impl ContinuationPlayer {
         (self.own.release_start > 0.0).then(|| f64::from(self.own.release_start) * source_rate)
     }
 
-    /// Gives `voice` a generator, when one is free, for a note `ratio` times the recording's
+    /// Gives a voice a generator, when one is free, for a note `ratio` times the recording's
     /// pitch. Allocation-free.
-    pub(crate) fn claim(
-        &mut self,
-        voice: usize,
-        ratio: f64,
-        controls: &ContinuationControls,
-        seed: u64,
-    ) -> Option<usize> {
-        let slot = self.owners.iter().position(Option::is_none)?;
+    pub(crate) fn claim(&mut self, ratio: f64, controls: &ContinuationControls, seed: u64) -> Option<usize> {
+        let slot = self.claimed.iter().position(|used| !used)?;
+        let claimed = self.claimed.get_mut(slot)?;
+        let grains = self.plays_grains.get_mut(slot)?;
         if controls.recording
             && let Some(generator) = self.grain_generators.get_mut(slot)
         {
             generator.start(ratio, seed);
             generator.set_vibrato(controls.depth);
-            if let (Some(owner), Some(grains)) = (self.owners.get_mut(slot), self.plays_grains.get_mut(slot)) {
-                *owner = Some(voice);
-                *grains = true;
-            }
+            *claimed = true;
+            *grains = true;
             return Some(slot);
         }
-        if let Some(grains) = self.plays_grains.get_mut(slot) {
-            *grains = false;
-        }
+        *grains = false;
         self.scratch.transposed(&self.own, ratio, self.rate);
         let mut other_weight = 0.0;
         if let Some(other) = &self.other
@@ -156,15 +148,13 @@ impl ContinuationPlayer {
         let generator = self.generators.get_mut(slot)?;
         generator.start(&self.scratch, other_weight, seed);
         generator.set_vibrato(controls.depth, controls.rate);
-        if let Some(owner) = self.owners.get_mut(slot) {
-            *owner = Some(voice);
-        }
+        *claimed = true;
         Some(slot)
     }
 
     pub(crate) fn free(&mut self, slot: usize) {
-        if let Some(owner) = self.owners.get_mut(slot) {
-            *owner = None;
+        if let Some(claimed) = self.claimed.get_mut(slot) {
+            *claimed = false;
         }
         if let Some(generator) = self.grain_generators.get_mut(slot) {
             generator.stop();
