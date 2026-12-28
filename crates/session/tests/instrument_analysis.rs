@@ -680,6 +680,7 @@ fn continuation_lifecycle() {
     run(&mut session, "device.loadSample", json!({"path":other}));
     let device = &session.project().channels[0].devices[0];
     assert!(device.instrument_continuation().is_none(), "the continuation was fitted to the old source");
+    assert!(device.instrument_hold_grains().is_none(), "its grains are the old source's too");
     assert_eq!(device.instrument_continuation_morph(), Some(bytes.as_slice()));
     session.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(session.project(), &held, "undo brings the old source back with its continuation");

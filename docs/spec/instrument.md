@@ -65,7 +65,8 @@ Sample uses the SDK's existing sample runtime. Root, key range, source trim, loo
 Gate / One shot / Loop / Sustain / Continue playback describe a single-source key map; Continue
 holds a note past its recording with the fitted continuation and its Width, Vibrato depth,
 Vibrato rate and Hold morph controls on the editor's Hold page
-([a held note continued past its recording](instrument-held-continuation.md)). Hybrid mixes this source
+([a held note continued past its recording](instrument-held-continuation.md)), or, with Hold style
+Recording, with grains of its own held part ([grain hold](instrument-grain-hold.md)). Hybrid mixes this source
 with the modal body; it does not infer a physical model from the source. Missing sample files
 produce silence in Sample mode, and leave the modal body audible in Hybrid mode.
 
@@ -304,9 +305,9 @@ block; nothing allocates or locks.
 `device.loadSample` accepts Instrument and loads an ordinary local audio file. The command is
 one undoable project edit and selects Sample, so the next note plays the imported source.
 Like manually selecting Source, import overrides an enabled Source automation lane while keeping
-its points. A held-note continuation was fitted to the previous recording, so the import removes
-it in the same edit ([held continuation](instrument-held-continuation.md)); a morph target, another
-Instrument's, stays. Undo restores the previous source reference, Source value, continuation and
+its points. A held-note continuation and its grains were fitted to the previous recording, so the
+import removes them in the same edit ([held continuation](instrument-held-continuation.md)); a morph
+target, another Instrument's, stays. Undo restores the previous source reference, Source value, continuation and
 lane state together; redo restores the complete import.
 Root defaults to MIDI 60. The explicit [local analysis workflow](instrument-analysis.md) can
 propose a root from the loaded audio; the person checks it and accepts it in one undo step,

@@ -1009,7 +1009,7 @@ impl Device for Instrument {
             let value = if index == param::PLAYBACK && value >= 3.0 { 4.0 } else { value };
             self.set_sample_parameter(&info.id, value);
         }
-        if matches!(index, param::PLAYBACK | param::WIDTH..=param::CONTINUATION_MORPH) {
+        if matches!(index, param::PLAYBACK | param::WIDTH..=param::CONTINUATION_MORPH | param::HOLD_STYLE) {
             self.sampler.set_continuation_controls(self.continuation_controls());
         }
         if index == param::REVISION && !self.model_supported() {
@@ -1227,6 +1227,9 @@ impl Device for Instrument {
         }
     }
 }
+
+#[cfg(test)]
+mod hold_tests;
 
 #[cfg(test)]
 mod tests;

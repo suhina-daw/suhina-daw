@@ -168,7 +168,9 @@ not eligible, and of equal channels keeps one; the generator continues a tone at
 crossings of a lone partial), renders the same for every block split and allocates nothing after
 it is made; a matched grain is chosen where the pitch curve runs on. In the sample runtime Hold
 style Recording plays past the recording's end within 3 dB of it and falls back to the model
-without grains.
+without grains. Through the Instrument, Hold style is heard with a project's parameters set in
+order after its stored state, and when the control is turned; loading another sample removes the
+grains with the continuation, in one undo step.
 
 ## Not yet
 
