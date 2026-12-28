@@ -1752,10 +1752,22 @@ impl Session {
         }
     }
 
-    /// The parameters of the hosted plug-in device `key`, allowing a frozen track's plug-in to
-    /// be queried from its host when no listing survives a project reopen yet.
-    pub(crate) fn plugin_params_for(&mut self, key: u64) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+    /// The parameters of the hosted plug-in device `key` for a read such as `lfo.list`, allowing
+    /// a frozen track's plug-in to be queried from its host when no listing survives a project
+    /// reopen yet.
+    pub(crate) fn plugin_params_for_read(&mut self, key: u64) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
         self.plugins.params_for_project(&self.project, key)
+    }
+
+    /// The parameters of the hosted plug-in device `key` for a mapping edit `mapping`, requiring
+    /// a fresh listing for that request when it will write a base for an undriven parameter.
+    pub(crate) fn plugin_params_for_mapping(
+        &mut self,
+        key: u64,
+        mapping: crate::rack::MappingKey,
+        needs_fresh: bool,
+    ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
+        self.plugins.params_for_mapping(&self.project, key, mapping, needs_fresh)
     }
 
     /// The parameters of the hosted plug-in device `key` for the explicit listing command,

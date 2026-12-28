@@ -538,17 +538,10 @@ impl DeviceLanes {
                 self.resolved.push(DeviceChange { frame: 0, slot: target.slot, param: target.param, value: effective });
             }
         }
-        // The modulation plan emits mapping by mapping; merge its changes in frame order. A
-        // stable insertion sort keeps the block order and never allocates.
-        for i in 1..self.modulation.len() {
-            let mut j = i;
-            while j > 0
-                && self.modulation.get(j - 1).zip(self.modulation.get(j)).is_some_and(|(a, b)| a.frame > b.frame)
-            {
-                self.modulation.swap(j - 1, j);
-                j -= 1;
-            }
-        }
+        // The modulation plan emits mapping by mapping, so its changes arrive as sorted runs.
+        // An in-place unstable sort joins them in O(n log n) without allocating; changes at one
+        // frame target different parameters (one source per target), so their order is immaterial.
+        self.modulation.sort_unstable_by_key(|change| change.frame);
         let (mut a, mut m) = (0usize, 0usize);
         while a < self.block.len() || m < self.modulation.len() {
             let next_a = self.block.get(a).copied();
@@ -612,14 +605,27 @@ impl DeviceLanes {
     ) {
         let lanes = &self.lanes;
         for target in &mut self.modulated {
+            let automated = lanes.iter().any(|lane| lane.slot == target.slot && lane.param == target.param);
+            let previous = old.modulated.iter().find(|m| m.device_id == target.device_id && m.param == target.param);
+            // A target that kept its modulation keeps its last applied delta too, so a graph swap
+            // while stopped does not step it to another value.
+            if let Some(previous) = previous {
+                target.delta = previous.delta;
+                target.feedback_delta = previous.feedback_delta;
+            }
             // A parameter with a lane is left untouched by `Chain::settle`, so its running base is
             // the pre-edit held value rather than the project's stored or arrangement-start value.
-            if !lanes.iter().any(|lane| lane.slot == target.slot && lane.param == target.param) {
+            if !automated {
+                // A changed project base (an undo or another edit) needs an effective event even
+                // though the mapping's applied delta is retained and no modulation change is sent.
+                if let Some(previous) = previous
+                    && previous.base != target.base
+                {
+                    target.pending_base = Some(target.base);
+                }
                 continue;
             }
-            if let Some(previous) =
-                old.modulated.iter().find(|m| m.device_id == target.device_id && m.param == target.param)
-            {
+            if let Some(previous) = previous {
                 target.base = previous.base;
             } else if let Some(device) = device_at(slots.get(target.slot))
                 && let Some(value) = device.param(target.param)

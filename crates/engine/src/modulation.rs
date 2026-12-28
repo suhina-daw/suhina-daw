@@ -191,12 +191,22 @@ enum MappingTarget {
     Plugin { id: u32 },
 }
 
+fn same_mapping_target(a: &MappingTarget, b: &MappingTarget) -> bool {
+    match (a, b) {
+        (MappingTarget::Native { param: a }, MappingTarget::Native { param: b }) => a == b,
+        (MappingTarget::Plugin { id: a }, MappingTarget::Plugin { id: b }) => a == b,
+        _ => false,
+    }
+}
+
 struct Mapping {
     source: usize,
     /// The LFO's mapping slot (1 to 8), for live range updates on the graph.
     lfo_slot: u8,
     /// The target device's slot in the chain.
     slot: usize,
+    /// The target device's stable id, for carrying its applied delta across graph swaps.
+    target_device: DeviceId,
     target: MappingTarget,
     min: f64,
     max: f64,
@@ -260,7 +270,8 @@ impl Modulation {
 
     /// Carries the running LFO modulation state of the same devices from `old` onto this new
     /// plan when a graph is swapped, keeping free phases, fade clocks, hold and retrigger edges
-    /// continuous across edits. Never allocates.
+    /// continuous across edits. Unchanged mappings keep their applied delta so a stopped target
+    /// does not step to a new value. Never allocates.
     pub(crate) fn adopt(&mut self, old: &mut Self) {
         for source in &mut self.sources {
             let Some(old_source) = old.sources.iter_mut().find(|s| s.device_id == source.device_id) else {
@@ -271,6 +282,25 @@ impl Modulation {
             std::mem::swap(&mut source.visual_held, &mut old_source.visual_held);
             std::mem::swap(&mut source.last_retrigger, &mut old_source.last_retrigger);
             std::mem::swap(&mut source.retrigger_pending, &mut old_source.retrigger_pending);
+        }
+        let Self { sources, mappings } = self;
+        let old_sources = &old.sources;
+        let old_mappings = &old.mappings;
+        for mapping in mappings.iter_mut() {
+            let source_device = sources.get(mapping.source).map(|source| source.device_id);
+            let Some(old_mapping) = old_mappings.iter().find(|candidate| {
+                candidate.lfo_slot == mapping.lfo_slot
+                    && candidate.target_device == mapping.target_device
+                    && candidate.min == mapping.min
+                    && candidate.max == mapping.max
+                    && candidate.bipolar == mapping.bipolar
+                    && same_mapping_target(&candidate.target, &mapping.target)
+                    && old_sources.get(candidate.source).map(|source| source.device_id) == source_device
+            }) else {
+                continue;
+            };
+            mapping.last = old_mapping.last;
+            mapping.expected_beat = old_mapping.expected_beat;
         }
     }
 
@@ -450,6 +480,7 @@ impl Modulation {
                         source,
                         lfo_slot: mapping.slot,
                         slot,
+                        target_device: target_stored.id,
                         target: MappingTarget::Native { param },
                         min: mapping.min,
                         max: mapping.max,
@@ -465,6 +496,7 @@ impl Modulation {
                         source,
                         lfo_slot: mapping.slot,
                         slot,
+                        target_device: device_id,
                         target: MappingTarget::Plugin { id },
                         min: mapping.min,
                         max: mapping.max,

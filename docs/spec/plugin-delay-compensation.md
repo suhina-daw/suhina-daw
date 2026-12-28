@@ -80,6 +80,8 @@ contains several historical spans. Lanes retain their existing event limits and 
 rules, and take precedence over a set value at the same frame. Within the hosted slot's
 512-event budget, reserve room for all spans' required first values before adding lane
 intermediate points or closing points. Set and manual values keep their existing priority.
+When the required and optional events all fit, lane intermediate points keep their frames;
+only when demand exceeds the budget are optional points paced or spread across the block.
 If those values and the span starts alone exceed the budget, later events are still dropped;
 if only optional points exceed it, interpolation detail, including boundary holds, can be
 lost, but optional points cannot displace a later span's first value.
