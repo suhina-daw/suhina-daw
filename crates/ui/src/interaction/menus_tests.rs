@@ -398,7 +398,6 @@ fn every_command_of_a_track_and_a_device_menu_has_an_icon() {
                 color: Rgb(200, 100, 50),
                 is_group: false,
                 folder: false,
-                among_tracks: false,
                 sends: None,
                 selection: &[],
                 into: &[],
