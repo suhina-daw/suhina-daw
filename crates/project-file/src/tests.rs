@@ -753,6 +753,27 @@ fn files_are_written_and_read() {
 }
 
 #[test]
+fn an_oversized_save_preserves_the_last_readable_project() {
+    let dir = std::env::temp_dir().join(format!("suhina-save-limit-{}", std::process::id()));
+    let path = dir.join("song.suhina");
+    let old = Project::default();
+    write_file(&path, &old).unwrap();
+    let mut next = everything();
+    next.extensions.0.push(Extension { format: "suhina".into(), key: "payload".into(), data: vec![0xab; 4096] });
+    // Test the encoded size, including base64 and indentation, without a 512 MiB fixture.
+    let text = to_json(&next);
+    let size = text.len() as u64;
+    let error = write_file_with_limit(&path, &next, size - 1).unwrap_err();
+    assert!(error.0.contains("larger than"), "{error}");
+    assert_eq!(read_file(&path).unwrap(), old);
+    assert!(!suhina_fs::beside(&path).exists());
+    write_file_with_limit(&path, &next, size).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(read_file(&path).unwrap(), next);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_file_names_the_suhina_format() {
     let text = to_json(&Project::default());
     let root = serde_json::from_str::<Value>(&text).unwrap_or_default();

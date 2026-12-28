@@ -433,13 +433,8 @@ fn journal_text(entries: &[Entry]) -> String {
 /// crash is not offered back, so it is not an error.
 fn save_journal(path: Option<&Path>, entries: &[Entry]) {
     if let Some(path) = path {
-        let _unwritten = write_atomically(path, journal_text(entries).as_bytes());
+        let _unwritten = suhina_fs::write_atomic(path, journal_text(entries));
     }
-}
-
-/// `text` to a temporary file beside `path`, which is then renamed to it.
-fn write_atomically(path: &Path, text: &[u8]) -> std::io::Result<()> {
-    suhina_fs::write_atomic(path, text)
 }
 
 /// The entry as an offer, when its backup is there and newer than its project file (or the
@@ -468,9 +463,7 @@ fn write_backup(job: &Job) -> Result<Backup, String> {
     if let Ok(mut names) = tests::WRITER_THREADS.lock() {
         names.push(std::thread::current().name().unwrap_or_default().to_string());
     }
-    let text = suhina_project_file::to_json(&job.snapshot);
-    write_atomically(&path, text.as_bytes())
-        .map_err(|e| format!("could not write a backup to {}: {e}", path.display()))?;
+    suhina_project_file::write_file(&path, &job.snapshot).map_err(|e| format!("could not write a backup: {e}"))?;
     if job.clean_up {
         clean_up(&job.folder, &job.name, KEEP);
     }

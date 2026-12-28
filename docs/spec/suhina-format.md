@@ -33,7 +33,7 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
 ## Rules
 
 - `format` is `"suhina"` and `version` a whole number from 1 to the newest the reader knows (the
-  last row of *Versions*, 31 as written here); anything else is refused, and the message names the format the file gave or the newest version
+  last row of *Versions*). Anything else is refused, and the message names the format the file gave or the newest version
   the reader knows. A writer always writes the newest version (*Versions* below). Files saved
   before 2026-10-13 named another format and are not read
   ([ADR 0010](../decisions/0010-project-files.md) decision 12).
@@ -62,7 +62,9 @@ UTF-8 JSON, written pretty-printed. Its parts mirror the project model
   `{ "format", "key", "data" }`: what an importer kept from its format; it is left out when empty.
 - The project must hold together as an imported one must: ids unique, every reference resolves,
   fades fit their clip. A file that does not is refused, naming the first problems.
-- A reader refuses a file over 512 MiB.
+- Projects and backups are limited to 512 MiB of UTF-8 JSON, including base64 data and
+  indentation. Both reading and writing enforce the limit. An oversized save leaves the
+  previous file intact.
 
 ## Versions
 
