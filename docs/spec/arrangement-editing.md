@@ -385,8 +385,11 @@ whole span, its empty part silent.
 
 ## Fitting the timeline
 
-Double-click the ruler or right-click and choose **Show all clips** to fit the song horizontally.
-During playback a single click waits for the double-click interval before seeking.
+Right-click the bar ruler and choose **Show all clips** to fit the song horizontally without
+moving playback or the start marker. While stopped, double-clicking the bar ruler also fits
+the song and restores the marker to its position before the first click. During playback
+the first click sends the seek immediately, subject to launch quantization. The second
+click of a double-click does nothing during playback.
 
 ## Time selection
 

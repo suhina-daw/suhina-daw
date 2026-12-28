@@ -3867,10 +3867,100 @@ fn double_clicking_the_brace_disables_the_loop_and_keeps_the_range() {
     assert_eq!(transport.loop_range.map(|r| (r.start, r.end)), Some((4.0, 12.0)));
 }
 
+/// Short frames expose seeks that accidentally wait for the double-click interval.
+#[allow(clippy::unwrap_used)]
+fn ruler_with_player() -> (Harness<'static, App>, suhina_engine::Renderer) {
+    let project = demo_project();
+    let mut renderer =
+        suhina_engine::Renderer::stopped(&project, &suhina_engine::AudioPool::new(), 48_000, suhina_session::devices())
+            .unwrap();
+    let mut session = Session::new(project);
+    session.attach_player(suhina_session::Player::new(renderer.controller(), None));
+    let mut app = App::new();
+    app.set_browser_open(false);
+    app.set_session(session, &[]);
+    let mut h = window_with_step(app, 1.0 / 60.0);
+    h.get_by_label("Arrangement view").click();
+    h.run();
+    (h, renderer)
+}
+
+fn click_ruler_at_bar_five(h: &mut Harness<'static, App>) {
+    let ruler = h.get_by_label("Ruler").rect();
+    let at = egui::pos2(ruler.left() + 130.0, ruler.center().y);
+    h.hover_at(at);
+    h.step();
+    h.drag_at(at);
+    h.drop_at(at);
+    h.step();
+}
+
+#[test]
+fn ruler_seek_without_quantization_is_immediate_and_does_not_repeat_on_return() {
+    let (mut h, mut renderer) = ruler_with_player();
+    let monitor = renderer.monitor();
+    h.state_mut().projects_mut().execute("launcher.setQuantization", &json!({"value": "none"})).unwrap();
+    h.state_mut().projects_mut().execute("transport.play", &json!({})).unwrap();
+    render_a_block(&mut renderer);
+    click_ruler_at_bar_five(&mut h);
+    render_a_block(&mut renderer);
+    assert!((16.0..16.01).contains(&monitor.beat()), "{}", monitor.beat());
+    h.get_by_label("Launcher view").click();
+    h.run_steps(25);
+    for _ in 0..100 {
+        render_a_block(&mut renderer);
+    }
+    let before = monitor.beat();
+    h.get_by_label("Arrangement view").click();
+    h.run_steps(3);
+    render_a_block(&mut renderer);
+    assert!(monitor.beat() > before);
+    assert_eq!(monitor.pending_jump(), None);
+}
+
+#[test]
+fn ruler_seek_just_before_the_bar_lands_on_that_boundary() {
+    let (mut h, mut renderer) = ruler_with_player();
+    let monitor = renderer.monitor();
+    // At 120 BPM the next bar is 100 ms away, inside the double-click interval.
+    h.state_mut().projects_mut().execute("transport.setStart", &json!({"beats": 3.8})).unwrap();
+    h.state_mut().projects_mut().execute("transport.play", &json!({})).unwrap();
+    render_a_block(&mut renderer);
+    assert!((3.8..3.81).contains(&monitor.beat()));
+    click_ruler_at_bar_five(&mut h);
+    render_a_block(&mut renderer);
+    assert_eq!(monitor.pending_jump(), Some(16.0));
+    for _ in 0..75 {
+        render_a_block(&mut renderer);
+    }
+    assert!((16.0..16.01).contains(&monitor.beat()), "{}", monitor.beat());
+    assert_eq!(monitor.pending_jump(), None);
+}
+
+#[test]
+fn ruler_menu_fits_during_playback_without_scheduling_a_jump() {
+    let (mut h, mut renderer) = ruler_with_player();
+    let monitor = renderer.monitor();
+    h.state_mut().projects_mut().execute("transport.play", &json!({})).unwrap();
+    render_a_block(&mut renderer);
+    h.run_steps(2);
+    let clip = "Clip Beat A on Drums at bar 1";
+    let before = h.get_by_label(clip).rect().width();
+    h.get_by_label("Ruler").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Show all clips").click();
+    h.run_steps(3);
+    render_a_block(&mut renderer);
+    assert_ne!(h.get_by_label(clip).rect().width(), before);
+    assert!(monitor.running() && monitor.beat() < 0.01);
+    assert_eq!(monitor.pending_jump(), None);
+}
+
 #[test]
 fn double_click_and_ruler_menu_fit_the_same_song() {
-    let mut h = window_with_step(demo_app(), 1.0 / 60.0);
-    h.get_by_label("Arrangement view").click();
+    let (mut h, mut renderer) = ruler_with_player();
+    h.state_mut().projects_mut().execute("transport.setStart", &json!({"beats": 8.0})).unwrap();
+    render_a_block(&mut renderer);
     h.run();
     let ruler = h.get_by_label("Ruler").rect();
     let label = "Clip Beat A on Drums at bar 1";
@@ -3878,6 +3968,8 @@ fn double_click_and_ruler_menu_fit_the_same_song() {
     let at = ruler.center();
     double_click_at(&mut h, at);
     h.run();
+    render_a_block(&mut renderer);
+    assert_eq!(renderer.monitor().start_beat(), 8.0);
     let fitted = h.get_by_label(label).rect();
     assert_ne!(initial.width(), fitted.width());
     let mut h = arrangement_app();

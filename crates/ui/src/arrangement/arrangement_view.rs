@@ -958,38 +958,22 @@ fn show_lanes(
     ruler_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ruler"));
     // The ruler is the deliberate seek: while playing, the jump waits for the next boundary of the
     // global launch quantisation, and shows where it goes until then (#657).
-    let mut fit_song = ruler_response.double_clicked();
-    let now = ui.input(|i| i.time);
-    if fit_song {
+    let mut fit_song = false;
+    if ruler_response.double_clicked() {
         if !timeline.running
             && let Some(start) = state.ruler_previous_start.take()
         {
+            fit_song = true;
             actions.push(Action::new("transport.setStart", json!({ "beats": start })));
         }
-        state.ruler_jump = None;
     } else if ruler_response.clicked()
         && let Some(pointer) = ruler_response.interact_pointer_pos()
     {
+        // Waiting for a second click can miss a launch boundary. Only the engine schedules seeks.
+        state.ruler_previous_start = (!timeline.running).then_some(timeline.start_beat);
         let free = ui.input(|i| i.modifiers.alt);
         let raw = f64::from((pointer.x - time.left() + state.scroll.x) / state.beat_width);
-        let beat = ruler_beat(raw, grid, free);
-        state.ruler_previous_start = (!timeline.running).then_some(timeline.start_beat);
-        if timeline.running {
-            let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
-            state.ruler_jump = Some((now + delay, beat));
-        } else {
-            actions.push(Action::new("transport.jump", json!({ "beats": beat })));
-        }
-    }
-    if let Some((deadline, beat)) = state.ruler_jump {
-        if !timeline.running {
-            state.ruler_jump = None;
-        } else if now >= deadline {
-            state.ruler_jump = None;
-            actions.push(Action::new("transport.jump", json!({ "beats": beat })));
-        } else {
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((deadline - now).min(1.0)));
-        }
+        actions.push(Action::new("transport.jump", json!({ "beats": ruler_beat(raw, grid, free) })));
     }
     if let Some(pending) = timeline.pending_jump {
         let x = time.left() + pending as f32 * state.beat_width - state.scroll.x;
@@ -1431,9 +1415,11 @@ fn show_lanes(
     state.landing = None;
     // The clock is read-only. Pressing it leaves the take headers picked for Delete.
     let (take_press, press_at) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.latest_pos()));
-    if take_press && !press_at.is_some_and(|p| {
-        elapsed_strip.is_some_and(|strip| strip.contains(p)) || state.take_headers.iter().any(|h| h.contains(p))
-    }) {
+    if take_press
+        && !press_at.is_some_and(|p| {
+            elapsed_strip.is_some_and(|strip| strip.contains(p)) || state.take_headers.iter().any(|h| h.contains(p))
+        })
+    {
         state.take_lanes_picked.clear();
     }
     state.take_headers.clear();
