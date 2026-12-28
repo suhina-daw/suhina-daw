@@ -1323,6 +1323,7 @@ unsafe extern "C-unwind" fn input_callback(
     // SAFETY: Core Audio gives the callback a valid buffer list for this render; each buffer
     // is checked for room before it is written.
     let list = unsafe { &mut *io_data };
+    let downmix = !aux && list.mNumberBuffers == 1 && link_channels >= 2;
     for channel in 0..usize::try_from(list.mNumberBuffers).unwrap_or(0) {
         // SAFETY: the list has `mNumberBuffers` buffers; `channel` is below that count.
         let buffer = unsafe { list.mBuffers.as_mut_ptr().add(channel) };
@@ -1338,7 +1339,14 @@ unsafe extern "C-unwind" fn input_callback(
                 // SAFETY: the link's block has `frames` frames of `link_channels` samples.
                 let source = unsafe { input.add(frame * link_channels + source_channel) };
                 // SAFETY: the source pointer is inside the link's block.
-                unsafe { *source }
+                let sample = unsafe { *source };
+                if downmix {
+                    // SAFETY: this is channel zero of a frame with at least two channels.
+                    let right = unsafe { *source.wrapping_add(1) };
+                    sample.midpoint(right)
+                } else {
+                    sample
+                }
             } else {
                 0.0
             };

@@ -522,12 +522,16 @@ CLAP first, then VST3, on the same boundary. CLAP goes through `clack-host`:
 the instance stays on the host's main thread (with the plug-in's main-thread callbacks), the
 started audio processor on its audio thread. Every audio port the plug-in declares gets a
 buffer with the channels it declared (a plug-in may read them all, and one given fewer can
-crash, #327); the link goes through the main ports and the rest get silence, by one channel
-rule for both formats (`audio::feed_main` and `audio::collect_main` in
-`crates/plugin-host/src/audio.rs`, #767): a channel of the main input the link has none for
-repeats the link's last channel, so a mono source reaches both sides of a stereo input; a
-channel of the link the main output has none for repeats the output's last, so a mono output
-reaches both sides of a stereo link. Every format keeps a block's buffers in one
+crash, #327). The host maps the link to the main ports by the same rule across formats
+(`audio::feed_main` and `audio::collect_main` in `crates/plugin-host/src/audio.rs`).
+A mono main input receives the average of the stereo pair, `(L + R) / 2`. Equal signals
+keep their level, a signal on one side alone comes through at half amplitude, and opposite
+signals of equal strength cancel. Channels 3 and 4 carry the [sidechain](sidechain.md#plug-in-buses)
+and stay out of this average. Unused inputs receive silence. A wider main input repeats
+the link's last channel, so a mono source reaches both sides of a stereo input. A wider link
+repeats the last output channel, so a mono output reaches both sides of a stereo link.
+
+Every format keeps a block's buffers in one
 `planar::Planar` (buses × channels × the most frames a block has, allocated once, with the
 channel pointer arrays VST3 and VST2 pass). CLAP and VST3 keep the parameter values waiting
 for the next block in one `planar::ParamQueue`, which the audio thread takes from without
@@ -543,7 +547,7 @@ thread (connected through their connection points, the controller given the comp
 state; the host makes the messages and attribute lists they send each other,
 `IHostApplication::createInstance` in `crates/plugin-host/src/vst3/message.rs`, without which
 some plug-ins crash as soon as they are connected and others when given a state), `setProcessing` and `process` on the audio thread, the link on the main buses (by the rule above) and
-silent buffers for any other bus. A plug-in is named `vst3:<bundle or file>[#<class id>]`;
+separate buffers for auxiliary buses. A plug-in is named `vst3:<bundle or file>[#<class id>]`;
 in a bundle, the executable is looked up per system: `Contents/<arch>-win/<name>` on Windows,
 `Contents/<arch>-linux/<stem>.so` on Linux (`aarch64-linux` on 64-bit Arm, `x86_64-linux`
 otherwise; `arch::LINUX_BUNDLE_FOLDER`; a bundle with code only in the other processor's
