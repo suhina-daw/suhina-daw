@@ -1869,3 +1869,20 @@ fn fixed_automation_colors_keep_a_lane_off_and_a_picked_point_apart() {
     harness.run();
     assert_eq!(circles_filled(&harness, point), 1, "the picked point is drawn apart");
 }
+
+#[test]
+fn clock_leaves_room_for_returns_and_main() {
+    for (height, automation) in [(480., false), (485., false), (490., false), (660., true), (900., false), (900., true)]
+    {
+        let mut h = arrangement_sized(suhina_session::blank_project(), (1280., height));
+        if automation {
+            h.key_press(Key::A);
+            h.run();
+        }
+        let last = if automation { "Volume automation on B Return" } else { "Track B Return" };
+        assert!(h.get_by_label(last).rect().bottom() <= h.get_by_label("Select Main").rect().top(), "{height}");
+        if height == 900. {
+            h.get_by_label("Elapsed time");
+        }
+    }
+}

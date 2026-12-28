@@ -160,6 +160,7 @@ pub(super) fn loop_brace(
     actions: &mut Vec<Action>,
     row: Rect,
     x_of: &dyn Fn(f64) -> f32,
+    previous: Option<RowClick>,
 ) {
     let painter = ui.painter_at(row);
     let free = ui.input(|i| i.modifiers.alt);
@@ -267,7 +268,9 @@ pub(super) fn loop_brace(
         && part(pointer.x).is_some()
         && let Some(brace) = timeline.loop_brace
     {
-        if response.double_clicked() && brace.enabled {
+        if !matches!(previous, Some(RowClick::Brace)) {
+            state.row_click = Some((RowClick::Brace, pointer, ui.input(|i| i.time)));
+        } else if brace.enabled {
             actions.push(Action::new("transport.setLoopEnabled", json!({ "enabled": false })));
         }
         let tracks = timeline.lanes.iter().map(|l| l.track).collect();
