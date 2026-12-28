@@ -657,7 +657,8 @@ suhina-cli mcp --attach
   step of pending preparation. Turning agents back on requires a fresh connection.
   To check two connections with the same name, open a blank project and start two independent
   sessions of the same MCP client, each launching its own `suhina-cli mcp --attach`. Allow both
-  without remembering the decision. Disconnect one and call `project.list` from the other.
+  without remembering the decision. Click either **Disconnect** button, then run `project.list`
+  in both sessions without approving any new connections. Only one session should list the project.
 - **Tabs.** The agent works on the window's tabs: `project.list`, `project.switch` and the
   `project` argument act on them. `project_open` is refused (the person opens projects), and so is
   `project.close`: closing loses a tab's unsaved changes and its undo history.
