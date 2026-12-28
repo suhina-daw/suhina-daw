@@ -652,6 +652,8 @@ suhina-cli mcp --attach
   clicks **Disconnect**, turns agents off or quits Suhina; it is not saved and is not tied to the
   name. When a remembered Allow ends with the last project, connected agents ask again before their
   next call. The control bar shows each agent let in with a **Disconnect** button.
+  Disconnect ends that connection immediately. Turning agents off also cancels connections
+  still starting up. Turning agents back on requires a fresh connection.
 - **Tabs.** The agent works on the window's tabs: `project.list`, `project.switch` and the
   `project` argument act on them. `project_open` is refused (the person opens projects), and so is
   `project.close`: closing loses a tab's unsaved changes and its undo history.
