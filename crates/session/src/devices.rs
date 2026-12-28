@@ -2024,6 +2024,21 @@ impl Session {
 /// effects that lead the chain (on a track that plays notes), an effect at the end. A running
 /// plug-in's state goes with it as it is now.
 pub(crate) fn move_to_track(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
+    let Landed { track, at, copied, replaced } = land(session, params)?;
+    Ok(json!({ "track": track.0, "device": at, "copied": copied, "replaced": replaced.map(|(_, name)| name) }))
+}
+
+/// Where a device came to on another track.
+struct Landed {
+    track: suhina_model::TrackId,
+    at: usize,
+    copied: bool,
+    /// The instrument it took the place of: where that was in the chain, and its name.
+    replaced: Option<(usize, String)>,
+}
+
+/// Takes the device of [`move_to_track`]'s `params` to its other track.
+fn land(session: &mut Session, params: &Value) -> Result<Landed, CommandError> {
     let from = track_or_main_id(&session.project, params)?;
     let to = crate::commands::track_or_main_at(&session.project, params, "toTrack")?;
     if from == to {
@@ -2090,7 +2105,7 @@ pub(crate) fn move_to_track(session: &mut Session, params: &Value) -> Result<Val
     if copy {
         fold_copies(&mut session.project, target, &[vec![position]], &[folds])?;
     }
-    Ok(json!({ "track": to.0, "device": position, "copied": copy, "replaced": replaced.map(|(_, name)| name) }))
+    Ok(Landed { track: to, at: position, copied: copy, replaced })
 }
 
 /// `device.moveMany {track, devices, toTrack?, copy?, to?}`: several devices dragged together, in
@@ -2137,6 +2152,7 @@ pub(crate) fn move_many(session: &mut Session, params: &Value) -> Result<Value, 
     let there = session.project.channel_of_track(to).map_or(0, |c| c.devices.len());
     let had_instrument = instrument_in(session, &json!({ "track": to_track }))?.is_some();
     let mut replaced = Value::Null;
+    let mut landed: Vec<usize> = Vec::with_capacity(paths.len());
     for (done, path) in paths.iter().enumerate() {
         // What has left the lists before this one moved it up.
         let mut now = path.clone();
@@ -2150,17 +2166,24 @@ pub(crate) fn move_many(session: &mut Session, params: &Value) -> Result<Value, 
             }
         }
         let one = json!({ "track": track, "device": path_value(&now), "toTrack": to_track, "copy": copies });
-        let out = move_to_track(session, &one)?;
-        if let Some(name) = out.get("replaced").filter(|name| !name.is_null()) {
-            replaced = name.clone();
+        let out = land(session, &one)?;
+        // Those before it moved with the instrument it replaced, and with its own place.
+        if let Some((gone, name)) = out.replaced {
+            landed.iter_mut().filter(|at| **at > gone).for_each(|at| *at -= 1);
+            replaced = Value::from(name);
         }
+        landed.iter_mut().filter(|at| **at >= out.at).for_each(|at| *at += 1);
+        landed.push(out.at);
     }
+    landed.sort_unstable();
     // One instrument may take the place of the track's own; a second would throw away the first.
     let left = there + paths.len() - usize::from(had_instrument && !replaced.is_null());
     if session.project.channel_of_track(to).map_or(0, |c| c.devices.len()) != left {
         return Err("a track holds one instrument; move them to tracks of their own".into());
     }
-    Ok(json!({ "track": to.0, "count": paths.len(), "copied": copies, "replaced": replaced }))
+    Ok(json!({
+        "track": to.0, "count": paths.len(), "devices": landed, "copied": copies, "replaced": replaced,
+    }))
 }
 
 /// `device.paste {track, position?}`: puts the copied devices into a track's chain at

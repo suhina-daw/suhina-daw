@@ -504,6 +504,8 @@ vertical channel strip under its slots, and the strip shows more the taller the 
   copies picked; dragged onto another track it moves there, with Ctrl it is copied (one of several
   picked takes them all along, in their order, `device.moveMany`), and that track
   is selected with its chain shown, so the editor opened next is the moved or copied device's.
+  They stay picked there, so the next key acts on them, and an undo or a redo keeps them picked
+  wherever it puts them; a drag that is refused leaves them picked where they are.
   The **Inserts** heading dragged onto another track, or its strip, takes every device of the list
   there the same way: moved, or with Ctrl copied, in one undo step. Onto a track that plays no notes
   (an audio track, a bus, a group, an FX track or Main) only the effects go; the instrument and the

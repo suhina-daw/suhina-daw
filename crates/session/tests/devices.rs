@@ -1320,7 +1320,9 @@ fn several_devices_move_together_in_their_order_in_one_step() {
     let pick = |list: &[String], at: &[usize]| at.iter().map(|i| list[*i].clone()).collect::<Vec<_>>();
     let both = [to.clone(), pick(&from, &[0, 2, 3])].concat();
 
-    run(&mut session, "device.moveMany", json!({ "track": "From", "devices": [3, 0, 2], "toTrack": "To" })).unwrap();
+    let went = json!({ "track": "From", "devices": [3, 0, 2], "toTrack": "To" });
+    let went = run(&mut session, "device.moveMany", went).unwrap();
+    assert_eq!(went["devices"], json!([1, 2, 3]), "where they are now: {went}");
     assert_eq!((chain(&session, "From"), chain(&session, "To")), (pick(&from, &[1]), both.clone()));
     run(&mut session, "edit.undo", json!({})).unwrap();
     assert_eq!((chain(&session, "From"), chain(&session, "To")), (from.clone(), to.clone()), "one step");

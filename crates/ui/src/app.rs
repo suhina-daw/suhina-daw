@@ -250,6 +250,27 @@ impl Default for PianoRollWindow {
     }
 }
 
+/// Gives `found` the path of every device in `devices`, or in a group's branches, that `ids` names.
+fn find_devices(
+    devices: &[suhina_engine::model::Device],
+    ids: &[suhina_engine::model::DeviceId],
+    path: &mut Vec<usize>,
+    found: &mut dyn FnMut(&[usize]),
+) {
+    for (index, device) in devices.iter().enumerate() {
+        path.push(index);
+        if ids.contains(&device.id) {
+            found(path);
+        }
+        for (branch, inside) in device.as_group().into_iter().flat_map(|group| group.branches.iter().enumerate()) {
+            path.push(branch);
+            find_devices(&inside.devices, ids, path, found);
+            path.pop();
+        }
+        path.pop();
+    }
+}
+
 /// A clip carried from one view to the other with the mouse: where it comes from, and its name
 /// for the label beside the pointer.
 #[derive(Debug, Clone, PartialEq)]
@@ -3480,6 +3501,44 @@ impl App {
         }
     }
 
+    /// The picked devices by their ids, which they keep wherever they go.
+    fn picked_ids(&self) -> Vec<suhina_engine::model::DeviceId> {
+        let Some(project) = self.session().map(suhina_session::Session::project) else { return Vec::new() };
+        let id = |(track, at): (TrackId, detail_view::DeviceAt)| {
+            let channel = project.channel_of_track(track)?;
+            suhina_engine::model::device_at(&channel.devices, &at.0).map(|device| device.id)
+        };
+        self.device_picks().into_iter().filter_map(id).collect()
+    }
+
+    /// After an undo or a redo: the devices picked before it (`ids`) stay picked where they are now,
+    /// the track they are on selected when it is another, and those it took away are let go, so
+    /// the edit keys never act on the devices that stand in their places.
+    fn follow_picked(&mut self, ids: &[suhina_engine::model::DeviceId]) {
+        // A removed device's undo has its own rule ([`Self::pending_device_remove`]).
+        if ids.is_empty() || self.pending_device_remove.is_some() {
+            return;
+        }
+        let Some(project) = self.session().map(suhina_session::Session::project) else { return };
+        let mut found = Vec::new();
+        for track in project.tracks.iter().map(|t| t.id).chain([TrackId::MAIN]) {
+            if let Some(channel) = project.channel_of_track(track) {
+                find_devices(&channel.devices, ids, &mut Vec::new(), &mut |path| {
+                    found.push((track, detail_view::DeviceAt(path.to_vec())));
+                });
+            }
+        }
+        let before = self.selected_device.as_ref().map(|(track, _)| *track);
+        // Picks are on one track.
+        let on = found.iter().map(|(track, _)| *track).find(|t| Some(*t) == before).or(found.first().map(|(t, _)| *t));
+        found.retain(|(track, _)| Some(*track) == on);
+        self.selected_device = found.last().cloned();
+        self.device_picks = found;
+        if let Some(track) = on.filter(|track| Some(*track) != before) {
+            self.select_tracks(vec![track]);
+        }
+    }
+
     /// The picked devices as a device command's `devices` list: indices, or paths through groups.
     fn picked_devices(&self) -> Vec<Value> {
         self.device_picks().iter().map(|(_, at)| at.value()).collect()
@@ -3673,6 +3732,11 @@ impl App {
         } else {
             &action.params
         };
+        // The devices picked before an undo or a redo, which may take them to another place or track.
+        let picked = match action.id {
+            "edit.undo" | "edit.redo" => self.picked_ids(),
+            _ => Vec::new(),
+        };
         // A critical operation is backed up first, when the settings say so.
         self.projects.back_up_before(action.id);
         let active_project = self.projects.active();
@@ -3839,16 +3903,25 @@ impl App {
                 {
                     self.arrangement.select_clip(track, clip);
                 }
-                // Duplicated devices: the copies are picked, so the next Ctrl+D copies them on.
-                if action.id == "device.duplicateMany"
-                    && let Some(track) = action.params["track"].as_u64().and_then(|t| u32::try_from(t).ok())
-                    && let Some(made) = result["devices"].as_array()
+                self.follow_picked(&picked);
+                // Duplicated devices: the copies are picked, so the next Ctrl+D copies them on. So
+                // are devices moved or copied by a drag, on whichever track they landed.
+                let landed = match action.id {
+                    "device.duplicateMany" | "device.moveMany" => result["devices"].as_array().cloned(),
+                    "device.move" | "device.moveToTrack" => Some(vec![result["device"].clone()]),
+                    _ => None,
+                };
+                // On the track itself the command names no track.
+                let track = result["track"].as_u64().or_else(|| action.params["track"].as_u64());
+                if let Some(landed) = landed
+                    && let Some(track) = track.and_then(|t| u32::try_from(t).ok()).map(TrackId)
                 {
-                    let copies: Vec<(TrackId, detail_view::DeviceAt)> =
-                        made.iter().filter_map(|d| Some((TrackId(track), detail_view::DeviceAt::parse(d)?))).collect();
-                    if let Some(last) = copies.last().cloned() {
+                    let picks: Vec<(TrackId, detail_view::DeviceAt)> =
+                        landed.iter().filter_map(|d| Some((track, detail_view::DeviceAt::parse(d)?))).collect();
+                    if let Some(last) = picks.last().cloned() {
                         self.selected_device = Some(last);
-                        self.device_picks = copies;
+                        self.device_picks = picks;
+                        self.device_focus = true;
                     }
                 }
                 // Duplicated clips: the copies are selected, so the next Ctrl+D copies them on.
