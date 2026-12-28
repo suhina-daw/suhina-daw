@@ -270,7 +270,8 @@ pub(crate) fn map(session: &mut Session, params: &Value) -> Result<Value, Comman
             .channel_of_track(track)
             .and_then(|channel| device_at(&channel.devices, &target_path))
             .is_some_and(|device| device.params.iter().any(|p| plugin_param_id(&p.id).ok() == Some(id)));
-        let list = session.plugin_params_for_mapping(key, id, !lane_drives && !stored_base)?;
+        let mapping = crate::rack::MappingKey { source: source_id, slot, param: id };
+        let list = session.plugin_params_for_mapping(key, mapping, !lane_drives && !stored_base)?;
         let spec = list
             .iter()
             .find(|p| p.id == id)

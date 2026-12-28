@@ -567,12 +567,20 @@ enum ParamMapDiff {
     Graph,
 }
 
-/// A pending fresh parameter listing requested to write the base of one plug-in parameter's
+/// Identifies one plug-in mapping request: its source LFO, resolved slot and target parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MappingKey {
+    pub(crate) source: suhina_model::DeviceId,
+    pub(crate) slot: u8,
+    pub(crate) param: u32,
+}
+
+/// A pending fresh parameter listing requested to write the base of one plug-in target's
 /// modulation mapping. Only the host read started for this exact request may answer it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MappingListing {
     token: u64,
-    param: u32,
+    mapping: MappingKey,
     ready: bool,
 }
 
@@ -3233,16 +3241,15 @@ impl Rack {
         self.resting_params_for_project(project, key)
     }
 
-    /// The parameters of `key` for writing the base of a mapping to parameter `param`. When
-    /// `needs_fresh` is true, a running plug-in must answer a host read started for that mapping
-    /// request before its cached values are trusted, so a preset loaded in its editor without
-    /// parameter reports is not recorded as the old value. Never waits for a host on the calling
-    /// thread.
+    /// The parameters of `key` for writing the base of the mapping `mapping`. When `needs_fresh`
+    /// is true, a running plug-in must answer a host read started for that mapping request before
+    /// its cached values are trusted, so a preset loaded in its editor without parameter reports
+    /// is not recorded as the old value. Never waits for a host on the calling thread.
     pub(crate) fn params_for_mapping(
         &mut self,
         project: &Project,
         key: u64,
-        param: u32,
+        mapping: MappingKey,
         needs_fresh: bool,
     ) -> Result<Vec<suhina_plugins::ParamInfo>, CommandError> {
         if !needs_fresh {
@@ -3266,14 +3273,14 @@ impl Rack {
                 return Err("the device's plug-in is not running".into());
             };
             let token = match instance.mapping_listing {
-                Some(request) if request.param == param => request.token,
+                Some(request) if request.mapping == mapping => request.token,
                 _ => {
                     instance.next_mapping_request = instance.next_mapping_request.wrapping_add(1);
                     if instance.next_mapping_request == 0 {
                         instance.next_mapping_request = 1;
                     }
                     let token = instance.next_mapping_request;
-                    instance.mapping_listing = Some(MappingListing { token, param, ready: false });
+                    instance.mapping_listing = Some(MappingListing { token, mapping, ready: false });
                     token
                 }
             };

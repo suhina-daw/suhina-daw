@@ -124,10 +124,10 @@ mapping or listing request starts a background host probe and asks the caller to
 the rack's next sync has taken the listing, without blocking the window or session thread.
 Read-only mapping listings use cached parameter names while a stale live listing refreshes in the
 background. Writing a new base for an undriven parameter with no stored project value requests a
-fresh listing tied to that mapping request and parameter and asks the caller to retry until it
-answers; only the host read started for that request can answer it, while a panel read or a reply
-for another or superseded request is discarded, so what a plug-in loads in its own editor is never
-mapped from the previous preset's cached values. Closing its
+fresh listing tied to that mapping request (its source LFO, resolved slot and target parameter)
+and asks the caller to retry until it answers; only the host read started for that request can
+answer it, while a panel read or a reply for another or superseded request is discarded, so what a
+plug-in loads in its own editor is never mapped from the previous preset's cached values. Closing its
 editor, a manual editor edit or a changed state read marks the listing stale, while modulation
 echoes and ordinary automation-lane echoes do not. An offline render asks a plug-in once more for its listing when the first one is missing or empty
 and a mapping or automation lane needs its metadata, so exported and frozen files match

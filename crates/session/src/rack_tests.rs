@@ -1333,6 +1333,145 @@ fn a_mapping_reply_does_not_answer_another_parameters_mapping() {
     assert!(session.project().modulations.iter().all(|mapping| mapping.param != "7"), "A remains unmapped");
 }
 
+/// A fresh mapping reply belongs to its source LFO, resolved slot and target parameter: changing
+/// only the slot or only the source LFO starts a new read, while a genuine retry consumes its
+/// own reply.
+#[test]
+fn a_mapping_reply_does_not_answer_a_different_slot_or_source() {
+    use serde_json::json;
+    use suhina_model::{Device, DeviceKind};
+    use suhina_plugins::ParamInfo;
+
+    fn cutoff(value: f64) -> ParamInfo {
+        ParamInfo {
+            id: 7,
+            name: "Cutoff".into(),
+            group: String::new(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            value,
+            text: String::new(),
+            steps: 0,
+            list: false,
+            automatable: true,
+            read_only: false,
+            hidden: false,
+        }
+    }
+    fn background(result: Result<serde_json::Value, crate::CommandError>) {
+        let error = result.expect_err("mapping asks for a fresh listing");
+        assert!(error.message().contains("listing its parameters in the background"), "{}", error.message());
+    }
+    let setup = || -> (crate::Session, u64) {
+        let mut project = suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids();
+        project.channels[0].devices.push(Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }));
+        project.channels[0].devices.push(Device::new("LFO A", DeviceKind::Builtin("lfo".into())));
+        project.channels[0].devices.push(Device::new("LFO B", DeviceKind::Builtin("lfo".into())));
+        let project = suhina_test_support::with_ids(project);
+        let mut session = crate::Session::new(project);
+        let key = plugin_devices(session.project())[0].key;
+        let mut instance = Instance::new(PluginStatus::Running, None, 1);
+        instance.list_tried = Some(fresh_listing());
+        instance.listed = Some((Arc::from([cutoff(0.25)]), Instant::now()));
+        instance.param_info =
+            Some(Arc::from([suhina_engine::PluginParamInfo { id: 7, min: 0.0, max: 1.0, default: 0.5, value: 0.25 }]));
+        session.plugins.instances.insert(key, instance);
+        (session, key)
+    };
+    let map = |session: &mut crate::Session, lfo: u32, slot: u8| {
+        session.execute("lfo.map", &json!({ "track": 1, "device": lfo, "slot": slot, "target": 0, "param": "7" }))
+    };
+    let reply = |session: &mut crate::Session, key: u64, value: f64| {
+        let instance = session.plugins.instances.get_mut(&key).expect("instance");
+        start_mapping_read(instance);
+        instance.list_done(Some(vec![cutoff(value)]), Instant::now(), &Default::default());
+    };
+    let stored = |session: &crate::Session| {
+        session.project().channels[0].devices[0].params.iter().find(|p| p.id == "7").map(|p| p.value)
+    };
+
+    // Old reply arrives before the slot changes.
+    let (mut session, key) = setup();
+    background(map(&mut session, 1, 1));
+    reply(&mut session, key, 0.25);
+    background(map(&mut session, 1, 2));
+    assert_eq!(stored(&session), None, "slot 2 does not take slot 1's reply");
+    assert!(session.project().modulations.is_empty(), "neither slot is mapped yet");
+    reply(&mut session, key, 0.75);
+    map(&mut session, 1, 2).expect("map slot 2 after its own reply");
+    assert_eq!(stored(&session), Some(0.75), "slot 2's fresh value becomes the stored base");
+    assert_eq!(session.project().modulations.len(), 1);
+    assert_eq!(session.project().modulations[0].slot, 2);
+
+    // Old reply arrives after the slot changes.
+    let (mut session, key) = setup();
+    background(map(&mut session, 1, 1));
+    {
+        let instance = session.plugins.instances.get_mut(&key).expect("instance");
+        start_mapping_read(instance);
+    }
+    background(map(&mut session, 1, 2));
+    assert_eq!(stored(&session), None);
+    assert!(session.project().modulations.is_empty());
+    {
+        let instance = session.plugins.instances.get_mut(&key).expect("instance");
+        instance.list_done(Some(vec![cutoff(0.25)]), Instant::now(), &Default::default());
+    }
+    assert_eq!(stored(&session), None, "the first read's reply is discarded");
+    assert!(session.project().modulations.is_empty(), "slot 2 still waits for its own read");
+    background(map(&mut session, 1, 2));
+    reply(&mut session, key, 0.75);
+    map(&mut session, 1, 2).expect("map slot 2 after its own reply");
+    assert_eq!(stored(&session), Some(0.75));
+    assert_eq!(session.project().modulations.len(), 1);
+    assert_eq!(session.project().modulations[0].slot, 2);
+
+    // Slot 1 stays fixed and only the source LFO changes, with both reply orders.
+    let (mut session, key) = setup();
+    background(map(&mut session, 1, 1));
+    reply(&mut session, key, 0.25);
+    background(map(&mut session, 2, 1));
+    assert_eq!(stored(&session), None, "the new source does not take the old source's reply");
+    assert!(session.project().modulations.is_empty());
+    reply(&mut session, key, 0.75);
+    map(&mut session, 2, 1).expect("map the new source after its own reply");
+    assert_eq!(stored(&session), Some(0.75));
+    assert_eq!(session.project().modulations.len(), 1);
+    assert_eq!(session.project().modulations[0].source, session.project().channels[0].devices[2].id);
+
+    let (mut session, key) = setup();
+    background(map(&mut session, 1, 1));
+    {
+        let instance = session.plugins.instances.get_mut(&key).expect("instance");
+        start_mapping_read(instance);
+    }
+    background(map(&mut session, 2, 1));
+    assert_eq!(stored(&session), None);
+    assert!(session.project().modulations.is_empty());
+    {
+        let instance = session.plugins.instances.get_mut(&key).expect("instance");
+        instance.list_done(Some(vec![cutoff(0.25)]), Instant::now(), &Default::default());
+    }
+    assert_eq!(stored(&session), None, "the old source's read reply is discarded");
+    assert!(session.project().modulations.is_empty());
+    background(map(&mut session, 2, 1));
+    reply(&mut session, key, 0.75);
+    map(&mut session, 2, 1).expect("map the new source after its own reply");
+    assert_eq!(stored(&session), Some(0.75));
+    assert_eq!(session.project().modulations.len(), 1);
+    assert_eq!(session.project().modulations[0].source, session.project().channels[0].devices[2].id);
+
+    // A genuine retry with source, slot and parameter unchanged consumes its own reply.
+    let (mut session, key) = setup();
+    background(map(&mut session, 1, 1));
+    reply(&mut session, key, 0.25);
+    map(&mut session, 1, 1).expect("the same mapping retry consumes its own reply");
+    assert_eq!(stored(&session), Some(0.25));
+    assert_eq!(session.project().modulations.len(), 1);
+    assert_eq!(session.project().modulations[0].slot, 1);
+}
+
 /// A read-only `lfo.list` answers from cached names even when several live listings are overdue,
 /// instead of cycling background refreshes until replies keep expiring.
 #[test]
