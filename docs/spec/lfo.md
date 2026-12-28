@@ -224,8 +224,10 @@ restarting them per block. Stopped Hold caches the held display value with the s
 retrigger edits do not move live feedback off the held level. While a source and its target are
 both stopped, the plan drives the target with the same live display waveform the scope and feedback
 show, emitting changes on a fixed grid counted from stopped frames so block size does not change the
-sound. Through a stopped source's latency tail while the target still plays, the target keeps the
-delta it last received while playing. Adopting a running chain after an edit
+sound. Through a stopped source's latency tail while the target still plays, the target follows the
+LFO at its own beat on the fixed grid, and the delay/attack clock keeps running from the playing
+clock. While the target is stopped and the source still plays, the target keeps the delta it last
+sent while playing. Adopting a running chain after an edit
 keeps each surviving modulation source's LFO phase, free-running cycle count, delay/attack clock, hold
 state and retrigger edge, so free LFOs and fade-ins continue across graph swaps. An unchanged
 mapping keeps its last applied delta for both native and hosted targets, so adding an unrelated

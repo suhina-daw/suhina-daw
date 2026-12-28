@@ -658,11 +658,11 @@ impl Modulation {
                         if !target_context.playing {
                             if !span_context.playing {
                                 if stopped_hold {
-                                    if mapping.last.is_nan() {
-                                        let delta = mapping.delta(stopped_output);
-                                        if emit_delta(mapping, slots, lanes, global_start, delta) {
-                                            mapping.last = delta;
-                                        }
+                                    let delta = mapping.delta(stopped_output);
+                                    if (mapping.last.is_nan() || delta != mapping.last)
+                                        && emit_delta(mapping, slots, lanes, global_start, delta)
+                                    {
+                                        mapping.last = delta;
                                     }
                                 } else {
                                     if mapping.last.is_nan() {

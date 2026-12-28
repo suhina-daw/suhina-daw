@@ -1677,6 +1677,85 @@ fn stopped_hold_keeps_the_cached_modulation_value_through_phase_and_retrigger_ed
     assert!((monitor.modulation_value(TrackId(1), target, index).unwrap() - held).abs() < 1e-4, "retrigger keeps Hold");
 }
 
+/// Enabling Hold on a stopped square LFO whose display phase crossed an edge applies the cached
+/// level to the target and feedback, matching the scope instead of keeping the old edge's level.
+#[test]
+fn stopped_hold_applies_the_cached_square_edge_to_target_feedback_and_scope() {
+    use crate::{PluginParamInfo, PluginSlotInfo, Plugins};
+    use std::sync::{Arc, Mutex};
+
+    type Seen = Arc<Mutex<Vec<(usize, u32, f64)>>>;
+    let mut project = project(
+        vec![note(0.0, 4.0, 60)],
+        4.0,
+        vec![
+            lfo(&[("wave", 2.0), ("sync", 0.0), ("rate", 20.0), ("depth", 1.0), ("phase", 0.49)]),
+            Device {
+                params: vec![DeviceParam::new("7", 2.0)],
+                ..Device::new("Plug", DeviceKind::Clap { id: "org.suhina.test.probe".into() })
+            },
+        ],
+    );
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "7".into(),
+        min: 0.0,
+        max: 0.1,
+        bipolar: false,
+    });
+    let found = crate::plugin_devices(&project)[0].key;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut plugins = Plugins::new();
+    plugins
+        .set_param_info(found, Arc::from([PluginParamInfo { id: 7, min: 0.0, max: 10.0, default: 4.0, value: 2.0 }]));
+    plugins.insert(
+        found,
+        PluginSlotInfo::default(),
+        Box::new(Probe { seen: Arc::clone(&seen), pending: Vec::new(), frames: 0 }),
+    );
+    let mut renderer = Renderer::build(
+        &project,
+        crate::RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+        SR,
+        RenderOptions::STOPPED,
+    )
+    .unwrap();
+    let mut controller = renderer.controller();
+    let monitor = renderer.meter_monitor().clone();
+    let scope_key = crate::spectrum::device_key(&[0]);
+    monitor.scope().watch(TrackId(1), source, scope_key);
+    let values = |seen: &Seen| -> Vec<f64> {
+        seen.lock().unwrap().iter().filter(|&&(_, id, _)| id == 7).map(|&(_, _, value)| value).collect()
+    };
+    let mut edge = vec![0.0f32; 32 * 2];
+    renderer.process(&mut edge);
+    let before = values(&seen);
+    assert!(
+        before.last().is_some_and(|&value| (value - 3.0).abs() < 1e-3),
+        "the high square level drove the target: {before:?}"
+    );
+    let hold = suhina_device_registry::info("lfo").unwrap().param_index("hold").unwrap();
+    controller.set_device_param(TrackId(1), 0, hold, 1.0).unwrap();
+    let mut block = vec![0.0f32; 480 * 2];
+    renderer.process(&mut block);
+    let held = *values(&seen).last().expect("held target value");
+    assert!((held - 2.0).abs() < 1e-3, "Hold applies the cached low square level: {held}");
+    let feedback = monitor.modulation_value(TrackId(1), target, 7).expect("live feedback");
+    assert!((f64::from(feedback) - held).abs() < 1e-3, "the feedback matches the held target: {feedback} vs {held}");
+    let (samples, count) = monitor.scope().samples(TrackId(1), scope_key).expect("scope samples");
+    let scope = samples[count - 1];
+    assert!((scope - 0.0).abs() < 1e-3, "the scope is at the cached low level: {count} samples, newest {scope}");
+    assert!(
+        (f64::from(scope) + 2.0 - held).abs() < 1e-3,
+        "the target matches the scope through the mapping: scope {scope}, target {held}"
+    );
+}
+
 /// A latency-split transport stop gives a playing target tail the continuous pre-stop LFO value,
 /// independent of block size, without repeating or restarting the LFO each tail block.
 #[test]
