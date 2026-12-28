@@ -51,6 +51,23 @@ pub enum FftArticulation {
 }
 
 impl FftArticulation {
+    /// The four distinct bowed strokes offered by the Spectral device panels.
+    pub const STROKES: &'static [&'static str] = &["Arco", "Martele", "Spiccato", "Tremolo"];
+
+    /// Decode the compact stroke menu. Pizzicato overrides the stroke for new notes.
+    pub fn from_controls(stroke: f64, pizzicato: bool) -> Self {
+        if pizzicato {
+            return Self::Pizzicato;
+        }
+        let stroke = if stroke.is_finite() { stroke.round() as i32 } else { 0 };
+        match stroke {
+            1 => Self::Marcato,
+            2 => Self::Spiccato,
+            3 => Self::Tremolo,
+            _ => Self::Arco,
+        }
+    }
+
     fn upstream(self) -> synth::Articulation {
         match self {
             Self::Arco => synth::Articulation::Arco,
@@ -60,6 +77,54 @@ impl FftArticulation {
             Self::Pizzicato => synth::Articulation::Pizzicato,
             Self::ColLegno => synth::Articulation::ColLegno,
             Self::Tremolo => synth::Articulation::Tremolo,
+        }
+    }
+}
+
+/// A complete snapshot of the controls the Spectral engine consumes.
+#[derive(Clone, Copy, PartialEq)]
+pub struct SpectralControls {
+    pub articulation: FftArticulation,
+    pub dynamics: f32,
+    pub vibrato_cents: f32,
+    pub bow_position: f32,
+    pub bow_noise: f32,
+    pub release_rate: f32,
+    pub harmonics: bool,
+    pub mute: bool,
+    pub pitch_bend: f32,
+}
+
+impl SpectralControls {
+    /// Apply a complete snapshot after reset, then send only changed fields.
+    /// Even a same-value setter can advance a held note's tremolo between ticks.
+    pub fn apply_changes(self, engine: &mut FftStringsEngine, previous: Option<Self>) {
+        if previous.is_none_or(|old| old.articulation != self.articulation) {
+            engine.set_articulation(self.articulation);
+        }
+        if previous.is_none_or(|old| old.dynamics != self.dynamics) {
+            engine.set_dynamics(self.dynamics);
+        }
+        if previous.is_none_or(|old| old.vibrato_cents != self.vibrato_cents) {
+            engine.set_vibrato_cents(self.vibrato_cents);
+        }
+        if previous.is_none_or(|old| old.bow_position != self.bow_position) {
+            engine.set_bow_position(self.bow_position);
+        }
+        if previous.is_none_or(|old| old.bow_noise != self.bow_noise) {
+            engine.set_bow_noise(self.bow_noise);
+        }
+        if previous.is_none_or(|old| old.release_rate != self.release_rate) {
+            engine.set_release_rate(self.release_rate);
+        }
+        if previous.is_none_or(|old| old.harmonics != self.harmonics) {
+            engine.set_harmonics(self.harmonics);
+        }
+        if previous.is_none_or(|old| old.mute != self.mute) {
+            engine.set_mute(self.mute);
+        }
+        if previous.is_none_or(|old| old.pitch_bend != self.pitch_bend) {
+            engine.set_pitch_bend_semitones(self.pitch_bend);
         }
     }
 }

@@ -26,8 +26,8 @@ The device exposes only the parameters the Spectral engine can use:
 | Bow Lift / Decay | 0.02 to 0.23 s | 0.20 s | release time after note-off |
 | Mute | toggle | off | practice mute |
 | Pizzicato | toggle | off | plucks notes started while on instead of bowing them |
-| Articulation | choice | Auto | Auto, Detache, Martele, Spiccato, Tremolo or Retake; Auto/Detache/Retake map to Arco, Martele to Marcato |
-| Harmonic | choice | Off | Off or natural/artificial octave, twelfth or 15th; any on state enables the engine's harmonics |
+| Articulation | choice | Arco | Arco, Martele, Spiccato or Tremolo; Pizzicato overrides the stroke for notes started while it is on |
+| Harmonic | toggle | off | enables the engine's harmonic filter, emphasizing every fourth partial |
 | Expression CC | choice | CC11 | CC11, CC1 Mod Wheel or Aftertouch source for the engine's dynamics |
 | Pan | -1 to 1 | 0 | stereo balance |
 | Volume | -36 to +12 dB | 0 dB | output gain |
@@ -36,7 +36,7 @@ The device exposes only the parameters the Spectral engine can use:
 | Finish | 0 to 100% | 55% | dark-to-bright tone tilt |
 | Room / Finish | toggle | on | enables the optional finish stage |
 
-New devices start with these defaults (`NEW_DEVICE` in `devices/violin/src/params.rs`); existing projects keep the values stored with their device.
+New devices start with these defaults (`NEW_DEVICE` in `devices/violin/src/params.rs`); existing projects keep the values stored with their device. Projects before version 33, device presets before version 3 and drum kit presets before version 2 move the old articulation and harmonic choices onto these controls by what they played: Auto, Detache and Retake become Arco, and any harmonic interval becomes Harmonic on; a device group macro mapping saved with them stays on the old choice scale (`legacy_controls: true`).
 
 ## Behavior
 
@@ -51,7 +51,7 @@ New devices start with these defaults (`NEW_DEVICE` in `devices/violin/src/param
 
 ## Panel
 
-The compact panel is a performance page: Bow dials (Point, Noise, Bow Lift), a Vibrato Depth dial, Output dials (Pan, Volume, Mic, Room, Finish), two compact control rows (Mute, Pizzicato, Articulation, Harmonic; Expression CC and Room / Finish), and a green Expression value graph showing 0 to 100% with a live bar. Toggle buttons (Mute, Pizzicato and Room / Finish) keep their names in both states and light with the accent when on. The expanded editor lays out the same controls with larger dials and the Expression value graph in the control row. All 15 parameters are bound in both canvases and listed in `hidden_parameters`; the panel is built in Rust by `devices/violin/src/panel.rs` (`suhina_device_violin::layout`). Panel dimensions live in [components](../design/components.md).
+The compact panel is a performance page: Bow dials (Point, Noise, Bow Lift), a Vibrato Depth dial, Output dials (Pan, Volume, Mic, Room, Finish), two compact control rows (Mute, Pizzicato, Articulation, Harmonic; Expression CC and Room / Finish), and a green Expression value graph showing 0 to 100% with a live bar. Toggle buttons (Mute, Pizzicato, Harmonic and Room / Finish) keep their names in both states and light with the accent when on. The expanded editor lays out the same controls with larger dials and the Expression value graph in the control row. All 15 parameters are bound in both canvases and listed in `hidden_parameters`; the panel is built in Rust by `devices/violin/src/panel.rs` (`suhina_device_violin::layout`). Panel dimensions live in [components](../design/components.md).
 
 ## Limits
 

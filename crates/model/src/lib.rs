@@ -79,6 +79,7 @@ mod overlap;
 mod roll;
 mod scale;
 mod shared;
+mod strings_controls;
 mod swing;
 pub use launch::{LaunchMode, LaunchQuantization, LaunchSettings};
 pub use mapping::{ControllerMapping, KEY_NAME_MAX, MAX_MAPPINGS, MappingSource, MappingTarget};
@@ -87,6 +88,11 @@ pub use overlap::{AudioOverlap, AudioOverlaps, MAX_AUDIO_OVERLAPS, OverlapClip, 
 pub use roll::{RollFor, RollPlace, note_roll, played_velocity};
 pub use scale::{ROOT_NAMES, Scale, ScaleMode};
 pub use shared::{Bytes, Shared};
+pub use strings_controls::{
+    STRING_DEVICES, is_string_device, string_device_legacy_controls, string_devices_legacy_controls,
+    string_host_legacy_value, string_legacy_label, string_legacy_normalized_value, string_legacy_range,
+    string_legacy_value,
+};
 pub use swing::{ClipSwing, SWING_RANGE, on_eighth, swung};
 
 /// Identifies a [`Track`] within a project.

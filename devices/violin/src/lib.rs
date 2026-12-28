@@ -12,10 +12,10 @@ mod panel_tests;
 mod tests;
 
 use strings_core::articulation::control::{CONTROL_RATE_HZ, OutputControl};
-use strings_core::articulation::performance::{Articulation, ExpressionSource, HarmonicMode};
+use strings_core::articulation::performance::ExpressionSource;
 use strings_core::finish::FinishStage;
 use strings_core::profile::CharacterProfile;
-use strings_fft::{FftArticulation, FftInstrument, FftStringsEngine};
+use strings_fft::{FftArticulation, FftInstrument, FftStringsEngine, SpectralControls};
 use suhina_device_api::{
     DEFAULT_SAMPLE_RATE, Device, DeviceError, DeviceInfo, MAX_READOUTS, NoteEvent, NoteInstanceEvent, ParamBank,
     ProcessContext, Role, check_sample_rate, controller,
@@ -27,20 +27,6 @@ pub use crate::panel::layout;
 
 /// The instrument's static description.
 pub static INFO: DeviceInfo = DeviceInfo::new("violin", "Violin (experimental)", Role::Instrument, &PARAMS);
-
-/// Mapped controls sent to the spectral engine only when they change.
-#[derive(Clone, Copy, PartialEq)]
-struct SpectralControls {
-    articulation: FftArticulation,
-    dynamics: f32,
-    vibrato_cents: f32,
-    bow_position: f32,
-    bow_noise: f32,
-    release_rate: f32,
-    harmonics: bool,
-    mute: bool,
-    pitch_bend: f32,
-}
 
 /// The device wrapper: parameters, Spectral engine, host bindings, finish stage and output controls.
 pub struct Violin {
@@ -102,16 +88,7 @@ impl Violin {
     }
 
     fn spectral_controls_now(&self) -> SpectralControls {
-        let articulation = if self.params.on(p::PIZZICATO) {
-            FftArticulation::Pizzicato
-        } else {
-            match Articulation::from_param(self.param(p::ARTICULATION)) {
-                Articulation::Auto | Articulation::Detache | Articulation::Retake => FftArticulation::Arco,
-                Articulation::Martele => FftArticulation::Marcato,
-                Articulation::Spiccato => FftArticulation::Spiccato,
-                Articulation::Tremolo => FftArticulation::Tremolo,
-            }
-        };
+        let articulation = FftArticulation::from_controls(self.param(p::ARTICULATION), self.params.on(p::PIZZICATO));
         SpectralControls {
             articulation,
             dynamics: self.expression().clamp(0.0, 1.0) as f32,
@@ -119,7 +96,7 @@ impl Violin {
             bow_position: ((self.param(p::BRIDGE_DISTANCE) - 8.0) / 62.0).clamp(0.0, 1.0) as f32,
             bow_noise: self.param(p::BOW_NOISE).clamp(0.0, 1.0) as f32,
             release_rate: (1.0 - ((self.param(p::RELEASE) - 0.02) / 0.21).clamp(0.0, 1.0)) as f32,
-            harmonics: HarmonicMode::from_param(self.param(p::HARMONIC)) != HarmonicMode::Off,
+            harmonics: self.params.on(p::HARMONIC),
             mute: self.params.on(p::MUTE),
             pitch_bend: (self.pitch_bend_target * 2.0) as f32,
         }
@@ -130,15 +107,7 @@ impl Violin {
         if self.spectral_controls == Some(snapshot) {
             return;
         }
-        self.spectral.set_articulation(snapshot.articulation);
-        self.spectral.set_dynamics(snapshot.dynamics);
-        self.spectral.set_vibrato_cents(snapshot.vibrato_cents);
-        self.spectral.set_bow_position(snapshot.bow_position);
-        self.spectral.set_bow_noise(snapshot.bow_noise);
-        self.spectral.set_release_rate(snapshot.release_rate);
-        self.spectral.set_harmonics(snapshot.harmonics);
-        self.spectral.set_mute(snapshot.mute);
-        self.spectral.set_pitch_bend_semitones(snapshot.pitch_bend);
+        snapshot.apply_changes(&mut self.spectral, self.spectral_controls);
         self.spectral_controls = Some(snapshot);
     }
 

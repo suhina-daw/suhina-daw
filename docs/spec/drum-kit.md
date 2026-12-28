@@ -263,8 +263,10 @@ A kit is saved as a **drum kit preset** from its panel (**Save as preset…**) o
 samples, Faust sources and file-backed device files (NAM models and cab IRs), as it covers the
 preset file itself. The file is
 `Presets/drum-kit/<name>.drum-kit.preset.suhina` in the library, in the group preset format
-([device groups](device-groups.md) › Presets): `format` `"suhina-device-group"`, `version` 1, the
+([device groups](device-groups.md) › Presets): `format` `"suhina-device-group"`, `version` 2, the
 name, and the group's device as the project file writes it, with the source's ids forgotten. A
+version 1 preset's bowed-string devices and macro mappings move onto the compact controls when
+read. A
 preset is capped at 16 MiB, checked when it is written and before it is read. The kit is written
 as it is heard now: a running plug-in's editor changes are in the preset's state, while the open
 project keeps the state it had.

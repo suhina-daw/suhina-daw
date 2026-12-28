@@ -12,7 +12,7 @@
 //
 // You should have received a copy of the GNU Lesser General Public License along with Viola Ex Machina.
 // If not, see <https://www.gnu.org/licenses/>.
-// Modified by Suhina contributors on 2026-12-25; see ../VENDORED.md for the change list.
+// Modified by Suhina contributors on 2026-12-25 and 2026-12-28; see ../VENDORED.md for the change list.
 
 use crate::filter::{Filter, LowpassFilter};
 use crate::random::Random;
@@ -205,7 +205,7 @@ impl Instrument {
 
     /// Signal the start of a new note.
     pub fn note_on(&mut self, note: i32, articulation: Articulation) {
-        if note != self.last_note {
+        if note != self.last_note || matches!(articulation, Articulation::Pizzicato | Articulation::ColLegno) {
             self.start_new_note = true;
             self.last_note = note;
         }
@@ -377,31 +377,34 @@ impl Instrument {
     /// generates data at the internal rate, and generate() calls it either once or twice
     /// for each output sample.
     fn generate_internal(&mut self, fft_planner: &mut RealFftPlanner<f32>) -> f32 {
+        // Move the old note's unread samples and spectrum into a tail slot before starting a
+        // new pluck, so the old tail keeps playing while the new pluck starts at once. Bowed
+        // notes keep their existing period-boundary handoff.
+        let pluck = matches!(self.last_articulation, Articulation::Pizzicato | Articulation::ColLegno);
+        if self.start_new_note && (pluck || self.output_position >= self.output_size) {
+            if self.spectrum_size > 0 {
+                let slot = self.next_decay_slot;
+                self.next_decay_slot = (slot + 1) % MAX_DECAYING_NOTES;
+                let tail = &mut self.decaying_notes[slot];
+                std::mem::swap(&mut tail.spectrum_buffer, &mut self.spectrum_buffer);
+                std::mem::swap(&mut tail.output_buffer, &mut self.output_buffer);
+                tail.spectrum_size = self.spectrum_size;
+                tail.output_size = self.output_size;
+                tail.output_position = self.output_position;
+                tail.active = true;
+            }
+            // The spectrum growth loop below clears every bin of the new note.
+            self.spectrum_size = 0;
+            self.output_position = self.output_size;
+            self.start_new_note = false;
+        }
         let mut result = 0.0;
+        for note in &mut self.decaying_notes {
+            if note.active {
+                result += note.generate(fft_planner);
+            }
+        }
         if self.output_position >= self.output_size {
-            if self.start_new_note {
-                // We're at the start of a new note.  Move the tail of the previous note into
-                // a separate object where it will be unaffected by further changes.
-
-                if self.spectrum_size > 0 {
-                    let slot = self.next_decay_slot % MAX_DECAYING_NOTES;
-                    self.next_decay_slot = (slot + 1) % MAX_DECAYING_NOTES;
-                    self.decaying_notes[slot].start(&self.spectrum_buffer[..self.spectrum_size], self.output_size);
-                }
-                for i in 1..self.spectrum_size {
-                    self.spectrum_buffer[i] = Complex::<f32>::new(0.0, 0.0);
-                }
-                self.start_new_note = false;
-            }
-
-            // Add the sound from the tails of previous notes.
-
-            for note in &mut self.decaying_notes {
-                if note.active {
-                    result += note.generate(fft_planner);
-                }
-            }
-
             // Vary the vibrato frequency to give a more natural sound.
 
             let x = (self.last_note - self.instrument_type.lowest_note()) as f32
@@ -468,14 +471,6 @@ impl Instrument {
                 &mut self.scratch[..],
             );
             self.output_position = 0;
-        } else {
-            // Add the sound from the tails of previous notes.
-
-            for note in &mut self.decaying_notes {
-                if note.active {
-                    result += note.generate(fft_planner);
-                }
-            }
         }
 
         // Return output from the buffer.
@@ -518,15 +513,6 @@ impl DecayingNote {
         self.spectrum_size = 0;
         self.output_size = 0;
         self.output_position = 0;
-    }
-
-    fn start(&mut self, initial_spectrum: &[Complex<f32>], output_size: usize) {
-        let spectrum_size = initial_spectrum.len().min(self.spectrum_buffer.len());
-        self.spectrum_buffer[..spectrum_size].copy_from_slice(&initial_spectrum[..spectrum_size]);
-        self.spectrum_size = spectrum_size;
-        self.output_size = output_size.min(self.output_buffer.len()).max(1);
-        self.output_position = self.output_size;
-        self.active = true;
     }
 
     fn apply_filter(&mut self) {
