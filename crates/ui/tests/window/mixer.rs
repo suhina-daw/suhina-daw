@@ -1529,6 +1529,9 @@ fn dragged_devices_stay_picked_on_the_track_they_land_on() {
         let mut settings = app.settings().clone();
         settings.view.mixer_height = 560;
         settings.view.arrangement_mixer_height = 560;
+        // A low fader, and below a higher window: every row of Bass shows, also where Suhina draws the
+        // title bar (Windows) and the views are that much lower.
+        settings.view.strip_fader = 100;
         app.set_settings(&egui::Context::default(), settings);
         if let Ok(session) = app.projects_mut().session_mut(None) {
             for (track, ids) in
@@ -1545,12 +1548,16 @@ fn dragged_devices_stay_picked_on_the_track_they_land_on() {
             session.execute("track.add", &json!({ "kind": "audio", "name": "Wave" })).unwrap();
         }
         let mut harness = window(app);
+        harness.set_size(egui::vec2(SIZE.0, SIZE.1 + 200.0));
+        harness.run_steps(4);
         if !launcher {
             harness.get_by_label("Arrangement view").click();
             harness.run_steps(4);
             harness.key_press_modifiers(Modifiers::SHIFT, Key::M);
             harness.run_steps(6);
         }
+        // Its label counts the devices that do not fit.
+        assert!(harness.query_by_label("Inserts menu of Bass").is_some(), "every row shows: launcher {launcher}");
         let chain = |h: &Harness<'static, App>, track: &str| -> Vec<String> {
             let p = h.state().session().unwrap().project();
             let id = p.tracks.iter().find(|t| t.name == track).unwrap().id;
