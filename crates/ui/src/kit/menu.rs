@@ -412,7 +412,7 @@ pub fn field(ui: &mut Ui, label: Option<&str>, column: f32, edit: egui::TextEdit
             ui.add_space((start + column - ui.cursor().left()).max(0.0));
         }
         let width = if ui.is_sizing_pass() { FIELD } else { (ui.available_width() - INSET).max(1.0) };
-        let response = widgets::text_input(ui, edit.desired_width(width));
+        let response = widgets::text_input(ui, edit.desired_width(width).event_filter(field_keys()));
         ui.add_space(INSET);
         match caption {
             Some(caption) => response.labelled_by(caption),
@@ -448,6 +448,11 @@ pub fn keep_draft(ui: &Ui, id: egui::Id, value: &str, text: String) {
 /// Room between groups of a menu without a line, as tall as a [`separator`]: under a [`field`].
 pub fn gap(ui: &mut Ui) {
     ui.allocate_exact_size(Vec2::new(across(ui, 0.0), LINE), Sense::hover());
+}
+
+/// The keys a one-line field in a menu keeps: the up and down arrows go on to the menu's entries.
+pub fn field_keys() -> egui::EventFilter {
+    egui::EventFilter { horizontal_arrows: true, ..Default::default() }
 }
 
 /// A line between groups of entries.

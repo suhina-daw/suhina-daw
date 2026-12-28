@@ -1626,3 +1626,41 @@ fn dragged_devices_stay_picked_on_the_track_they_land_on() {
         assert_eq!(chain(&harness, "Bass"), bass[1..], "launcher {launcher}");
     }
 }
+
+/// With a track selected and its menu open, the arrows move through the menu's entries and Enter runs
+/// the one they are on; the track's volume behind it stays. Closed, they mix the track again.
+#[test]
+fn the_arrows_move_in_an_open_menu_and_not_the_volume_behind_it() {
+    use egui_kittest::kittest::NodeT;
+    let mut harness = window(demo_app());
+    harness.get_by_label("Arrangement view").click();
+    harness.run_steps(4);
+    harness.get_by_label("Track Drums").click();
+    harness.run_steps(4);
+    let volume = |h: &Harness<'static, App>| h.state().session().unwrap().project().channels[0].volume;
+    let tracks = |h: &Harness<'static, App>| h.state().session().unwrap().project().tracks.len();
+    let (level, count) = (volume(&harness), tracks(&harness));
+    harness.get_by_label("Track Drums").click_secondary();
+    harness.run_steps(4);
+    let on = |h: &Harness<'static, App>| {
+        h.query_by_label("Insert FX track").is_some_and(|entry| entry.accesskit_node().is_focused())
+    };
+    for _ in 0..80 {
+        if on(&harness) {
+            break;
+        }
+        harness.key_press(Key::ArrowDown);
+        harness.run_steps(3);
+    }
+    assert!(on(&harness), "the arrows reach the entry");
+    assert_eq!(volume(&harness), level, "and leave the volume");
+    harness.key_press(Key::Enter);
+    harness.run_steps(6);
+    assert_eq!(tracks(&harness), count + 1, "Enter runs it");
+    assert!(harness.query_by_label("Insert FX track").is_none(), "and the menu closed");
+    harness.get_by_label("Track Drums").click();
+    harness.run_steps(4);
+    harness.key_press(Key::ArrowDown);
+    harness.run_steps(4);
+    assert!(volume(&harness) < level, "closed, the arrows mix the track again");
+}

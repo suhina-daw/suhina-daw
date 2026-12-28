@@ -497,7 +497,10 @@ pub fn track_menu(ui: &mut Ui, menu: &TrackMenu<'_>, actions: &mut Vec<Action>) 
     let mut text = menu::draft(ui, id, menu.name);
     let response = crate::kit::widgets::text_input(
         ui,
-        egui::TextEdit::singleline(&mut text).hint_text("Name").desired_width(200.0),
+        egui::TextEdit::singleline(&mut text)
+            .hint_text("Name")
+            .desired_width(200.0)
+            .event_filter(crate::kit::menu::field_keys()),
     );
     if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
         let name = text.trim();
