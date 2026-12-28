@@ -564,7 +564,8 @@ the launcher's playing and queued clips. A device parameter is not a new graph: 
 audio thread as a message, applied at the next block (ADR 0005, amendment); a plug-in's goes
 to its slot, which sends it to the plug-in as a parameter event. The renderer skips queued mixer
 messages through the sequence captured by the active graph. An undo between audio callbacks
-therefore takes precedence over the earlier pan, volume, send or crossfader edit.
+therefore takes precedence over the earlier pan, volume, send (including a drum pad send),
+branch, nested device or crossfader edit.
 
 **Plug-in parameters and automation** (#109, ADR 0006 › 3): each block, before any of it runs,
 every plug-in slot plans its parameter events (`engine::plugin_params`): the project's values

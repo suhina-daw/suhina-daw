@@ -1590,6 +1590,47 @@ fn pad_sends_and_return_volume_move_without_a_new_graph() {
 }
 
 #[test]
+fn undo_supersedes_a_queued_pad_send_but_not_a_later_edit() {
+    use crate::{MIXER_PAD_SEND, pad_send_param};
+    let pool = noise_pool();
+    let pads = kit_pads(|i, pad| {
+        if i == 0 {
+            pad.devices.push(one_shot());
+            pad.sends = vec![0.0];
+        }
+    });
+    let kit = kit_with_returns(pads, vec![("Fx", vec![device("utility", &[])])]);
+    let dry = project(vec![note(0.0, 1.0, 0)], 1.0, vec![kit]);
+    let play = || {
+        Renderer::build(
+            &dry,
+            RenderInputs::from_audio(&pool, suhina_device_registry::factory()),
+            SR,
+            RenderOptions::PLAYING,
+        )
+        .unwrap()
+    };
+    let mut reference = play();
+    let mut renderer = play();
+    let mut controller = renderer.controller();
+    let param = pad_send_param(0, 0, 0);
+    controller.set_device_param(TrackId(1), MIXER_PAD_SEND, param, 1.0).unwrap();
+    // Undo restores the dry graph before the audio callback drains the parameter queue.
+    controller.update(&dry).unwrap();
+    renderer.receive_swap();
+    renderer.apply_swap();
+    renderer.receive_params();
+    let expected = blocks(&mut reference, 10, 512);
+    assert!(peak(&expected) > 0.01);
+    assert!(max_diff(&blocks(&mut renderer, 10, 512), &expected) < 1e-5);
+
+    controller.set_device_param(TrackId(1), MIXER_PAD_SEND, param, 1.0).unwrap();
+    let wet = blocks(&mut renderer, 10, 512);
+    let dry = blocks(&mut reference, 10, 512);
+    assert!(max_diff(&wet, &dry) > 0.01, "the newer send must reach the return");
+}
+
+#[test]
 fn a_send_change_ramps_instead_of_stepping_under_a_held_tone() {
     use crate::{MIXER_PAD_SEND, pad_send_param};
     let mut pool = noise_pool();

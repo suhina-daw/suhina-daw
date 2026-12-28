@@ -417,6 +417,7 @@ impl Renderer {
                     crate::MIXER_VOLUME
                         | crate::MIXER_PAN
                         | crate::MIXER_SEND
+                        | crate::MIXER_PAD_SEND
                         | crate::MIXER_CROSSFADE
                         | crate::MIXER_BRANCH
                         | crate::MIXER_NESTED
