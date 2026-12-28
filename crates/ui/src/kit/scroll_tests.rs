@@ -29,6 +29,24 @@ fn list(offset: f32) -> Harness<'static, f32> {
     )
 }
 
+#[test]
+fn taller_rows_keep_the_new_offset_beyond_the_old_end() {
+    let mut h = Harness::builder().with_size(Vec2::splat(300.0)).build_ui_state(
+        |ui, (height, offset): &mut (f32, f32)| {
+            ui.spacing_mut().scroll.kinetic.rubber_band = true;
+            vertical_bar(ui, AREA, "resized", *height, offset);
+            assert!(ui.spacing().scroll.kinetic.rubber_band);
+        },
+        (400.0, 150.0),
+    );
+    h.run();
+    *h.state_mut() = (1600.0, 600.0);
+    h.step();
+    assert_eq!(h.state().1, 600.0);
+    h.run();
+    assert_eq!(h.state().1, 600.0);
+}
+
 fn bar(harness: &Harness<'static, f32>) -> Rect {
     harness.get_by_role(Role::ScrollBar).rect()
 }
