@@ -38,24 +38,25 @@ fn moving_the_view_with_the_middle_button_over_a_clip_leaves_the_clip_alone() {
     };
     let before = starts(&harness);
     let from = harness.get_by_label("Clip Beat B on Drums at bar 17").rect().center_top() + egui::vec2(0.0, 6.0);
-    let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Middle,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
+    middle_drag(&mut harness, from, egui::vec2(-80.0, 0.0), Modifiers::NONE);
+    assert_eq!(starts(&harness), before);
+}
+
+fn middle_drag(harness: &mut Harness<'static, App>, from: egui::Pos2, by: egui::Vec2, modifiers: Modifiers) {
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers };
+    harness.event(egui::Event::ModifiersChanged(modifiers));
     harness.hover_at(from);
     harness.run();
-    harness.input_mut().events.push(button(from, true));
+    harness.event(button(from, true));
     harness.run();
     for step in 1..=4 {
-        harness.hover_at(from + egui::vec2(-20.0 * step as f32, 0.0));
+        harness.hover_at(from + by * (step as f32 / 4.0));
         harness.run();
     }
-    let to = from + egui::vec2(-80.0, 0.0);
-    harness.input_mut().events.push(button(to, false));
+    harness.event(button(from + by, false));
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     harness.run();
-    assert_eq!(starts(&harness), before);
 }
 
 /// Clicks the name bar of the clip labelled `label`, which picks it whole.
@@ -2745,6 +2746,52 @@ fn a_take_piece_moves_from_its_name_bar_on_the_grid() {
     drag_between(&mut harness, from, from + egui::vec2(77.0, 0.0));
     harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     assert_eq!(take_pieces(&harness), now, "Ctrl paints and moves nothing");
+}
+
+/// Panning across a take must leave both the recording and the part on the track alone (#1968).
+#[test]
+fn moving_the_view_with_the_middle_button_over_a_take_leaves_the_take_and_selection_alone() {
+    for time_select_ctrl in [true, false] {
+        let mut harness = window_with_drums_takes(8.0);
+        let mut settings = suhina_ui::settings::Settings::default();
+        settings.view.time_select_ctrl = time_select_ctrl;
+        let ctx = harness.ctx.clone();
+        harness.state_mut().set_settings(&ctx, settings);
+        harness.run();
+
+        let pick = harness.get_by_label("Comp from Drums Take 2").rect().left_center() + egui::vec2(20.0, 0.0);
+        drag_between(&mut harness, pick, pick);
+        let selected = harness.state().arrangement().take_selected.clone();
+        assert_eq!(selected.len(), 1);
+        let before = harness.state().session().unwrap().project().arrangement.clone();
+        let row = harness.get_by_label("Comp from Drums Take 1").rect();
+        let body = row.left_top() + egui::vec2(20.0, row.height() * 0.75);
+        let bar = row.left_top() + egui::vec2(20.0, 5.0);
+        let corner = harness.get_by_label("End of Drums Take 1 piece 1").rect().center();
+        let divider = harness.get_by_label("Height of Drums Take 1").rect().center();
+        let four_beats = egui::vec2(4.0 * harness.state().arrangement().beat_width, 0.0);
+        // Pan from the end of the piece, then back past beat zero, where the pointer moves
+        // relative to the piece. At beat zero a rightward drag can expose an accidental edit.
+        for (target, from, by, modifiers) in [
+            ("trim", corner, -four_beats, Modifiers::NONE),
+            ("comp", body, four_beats * 2.0, Modifiers::NONE),
+            ("move", bar, four_beats, Modifiers::NONE),
+            ("area", body, four_beats, Modifiers::COMMAND),
+            ("height", divider, egui::vec2(0.0, 32.0), Modifiers::NONE),
+        ] {
+            middle_drag(&mut harness, from, by, modifiers);
+            let view = harness.state().arrangement();
+            let after = &harness.state().session().unwrap().project().arrangement;
+            assert_eq!(after.takes, before.takes, "{target}, time_select_ctrl={time_select_ctrl}");
+            assert_eq!(after.lanes, before.lanes, "{target}, time_select_ctrl={time_select_ctrl}");
+            assert_eq!(view.take_selected, selected, "{target}");
+            assert!(view.take_area.is_none() && view.time_selection().is_none() && view.selected_clips().is_empty());
+            assert_eq!(harness.get_by_label("Comp from Drums Take 1").rect().height(), row.height());
+            if by.x < 0.0 {
+                assert!(view.scroll.x > 0.0, "the middle button pans the view");
+            }
+        }
+    }
 }
 
 /// With Ctrl selecting time a clip moves from anywhere, but a piece of a take moves only from its name

@@ -141,7 +141,9 @@ greyed. They are where the best parts of each pass are picked and put together o
   **Delete** deletes the picked pieces
   (`take.deletePieces {track, take, pieces}`, one undo step per take); a take left with no piece
   stays as an empty lane, ready for others to be moved onto, and the track's clips stay.
-- **Ctrl and a drag** anywhere on a take lane only paints an **area** across the track's take lanes:
+- Dragging with the **middle mouse button** pans the Arrangement, even with Ctrl held. The takes,
+  track clips, selection and lane heights stay unchanged.
+- **Ctrl and a primary-button drag** anywhere on a take lane only paints an **area** across the track's take lanes:
   the lanes from the one the drag began on to the one under the pointer, between two beats (on the
   grid; Alt for no grid), drawn as one box over the lanes it covers, the lines between them
   included, as a range across automation lanes is, in `time-selection[kind="take"]`'s colors (the

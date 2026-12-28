@@ -2298,7 +2298,7 @@ pub(super) fn take_lanes(
             });
             if resize.double_clicked() {
                 state.take_heights.remove(&(lane.track, take.number));
-            } else if resize.dragged() {
+            } else if resize.dragged_by(egui::PointerButton::Primary) {
                 let height = (take_row + resize.drag_delta().y).clamp(MIN_LANE, MAX_LANE);
                 state.take_heights.insert((lane.track, take.number), height);
             }
@@ -2599,7 +2599,7 @@ pub(super) fn take_lanes(
         if ctrl && state.gesture.take_area().is_none() && body.hover_pos().is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
-        if body.drag_started()
+        if body.drag_started_by(egui::PointerButton::Primary)
             && let Some(pointer) = ui.input(|i| i.pointer.press_origin()).or(body.interact_pointer_pos())
         {
             let beat = raw_beat(pointer.x);
@@ -2661,12 +2661,12 @@ pub(super) fn take_lanes(
                     egui::WidgetInfo::labeled(egui::Role::Slider, true, label)
                 });
                 let grip = grip.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-                if grip.drag_started() {
+                if grip.drag_started_by(egui::PointerButton::Primary) {
                     let at = if end { clip.start + clip.length } else { clip.start };
                     let edge = TakeEdge { track: lane.track, take: take.number, piece: index, end, at };
                     state.gesture.begin(Gesture::TakeEdge(edge));
                 }
-                if grip.dragged()
+                if grip.dragged_by(egui::PointerButton::Primary)
                     && let Some(pointer) = ui.ctx().pointer_latest_pos()
                     && let Some(edge) = state.gesture.take_edge_mut().filter(|e| mine(e))
                 {
@@ -2682,7 +2682,7 @@ pub(super) fn take_lanes(
                     };
                     edge.at = beat_of(pointer.x).clamp(low, high.max(low));
                 }
-                if grip.drag_stopped()
+                if grip.drag_stopped_by(egui::PointerButton::Primary)
                     && let Some(edge) = state.gesture.end_take_edge(|e| mine(e))
                 {
                     let was = if end { clip.start + clip.length } else { clip.start };
@@ -2696,7 +2696,7 @@ pub(super) fn take_lanes(
         }
         // From where the button went down, not where the drag was recognised; a press that moves
         // pieces began its drag above, and this one is refused.
-        if body.drag_started()
+        if body.drag_started_by(egui::PointerButton::Primary)
             && !ctrl
             && let Some(pointer) = ui.input(|i| i.pointer.press_origin()).or(body.interact_pointer_pos())
             && state.gesture.begin(Gesture::Take((lane.track, take.number, beat_of(pointer.x))))
@@ -2711,7 +2711,7 @@ pub(super) fn take_lanes(
             let picked = Rect::from_min_max(Pos2::new(x_of(start), row.top()), Pos2::new(x_of(end), row.bottom()));
             painter.rect_filled(picked, 0.0, take_sel.background_or(take_sel.color().gamma_multiply(0.25)));
             painter.rect_stroke(picked, 0.0, Stroke::new(1.0, take_sel.color()), StrokeKind::Inside);
-            if body.drag_stopped() {
+            if body.drag_stopped_by(egui::PointerButton::Primary) {
                 state.gesture.end_take(|_| true);
                 if end - start > 1e-6 {
                     let mut comp = params.clone();
