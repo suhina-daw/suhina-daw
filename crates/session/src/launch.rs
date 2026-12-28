@@ -56,7 +56,14 @@ pub(crate) fn set_quantization(session: &mut Session, params: &Value) -> Result<
 /// The release of a slot's launch button: `clip.launch` is the press.
 pub(crate) fn release_clip(session: &mut Session, params: &Value) -> Result<Value, CommandError> {
     let column = column_index(session.project(), params)?;
+    let track = session
+        .project()
+        .launcher
+        .columns
+        .get(column)
+        .map(|column| column.track)
+        .ok_or("the track has no clip slots")?;
     let scene = scene_index(session.project(), params)?;
-    session.player_mut()?.send(LaunchCommand::ReleaseClip { column, slot: scene })?;
+    session.player_mut()?.send(LaunchCommand::ReleaseClipOnTrack { track, slot: scene })?;
     Ok(json!({ "scene": scene, "scene_id": scene_id(session.project(), scene), "released": true }))
 }

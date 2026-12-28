@@ -91,6 +91,50 @@ fn the_export_dialog_writes_the_wav_the_demo_names() {
     );
 }
 
+/// The dialog offers FLAC and Ogg Vorbis, following the file name's extension and the format's
+/// own note; their encoding is covered by the session and media export tests.
+#[test]
+fn the_export_dialog_offers_flac_and_ogg_formats() {
+    let mut harness = window(demo_app());
+    let dir = crate::temp_dir::TempDir::new("export-compressed-dialog");
+    let typed = dir.join("Demo mix.wav");
+
+    harness.get_by_label("File").click();
+    harness.run();
+    harness.get_by_label("Export…").click();
+    harness.run();
+    harness.get_by_label("File to export to").click();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.get_by_label("File to export to").type_text(typed.display().to_string().as_str());
+    harness.run();
+    harness.get_by_label("Format From the file name").click();
+    harness.run();
+    harness.get_by_label("FLAC").click();
+    harness.run();
+    harness.get_by_label("Format FLAC");
+    harness.get_by_label("FLAC at 48000 Hz, 24-bit PCM");
+    assert_eq!(
+        harness.get_by_label("File to export to").value().as_deref(),
+        Some(dir.join("Demo mix.flac").display().to_string().as_str()),
+        "FLAC swaps the file name's extension"
+    );
+
+    harness.get_by_label("Format FLAC").click();
+    harness.run();
+    harness.get_by_label("Ogg Vorbis").click();
+    harness.run();
+    harness.get_by_label("Format Ogg Vorbis");
+    harness.get_by_label("OGG at 48000 Hz");
+    assert_eq!(
+        harness.get_by_label("File to export to").value().as_deref(),
+        Some(dir.join("Demo mix.ogg").display().to_string().as_str()),
+        "Ogg Vorbis swaps the file name's extension"
+    );
+    harness.get_by_label("Cancel exporting").click();
+    harness.run();
+    assert!(harness.query_by_label("File to export to").is_none(), "Cancel closes the idle dialog");
+}
+
 #[test]
 fn a_file_named_mp3_shows_the_mp3_rate_and_exports_an_mp3() {
     let mut harness = window(demo_app());

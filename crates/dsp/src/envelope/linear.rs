@@ -42,6 +42,20 @@ fn setting(value: f64, max: f64) -> f64 {
     if value.is_finite() { value.clamp(0.0, max) } else { 0.0 }
 }
 
+/// How much of `amount` one sample covers over `seconds` at `rate`, with at least one sample
+/// per stage. Finite inputs whose product overflows are divided in two steps so they keep a
+/// positive fraction instead of becoming an infinite frame count and a zero step.
+fn stage_step(amount: f64, seconds: f64, rate: f64) -> f64 {
+    let frames = seconds * rate;
+    if frames.is_finite() {
+        amount / frames.max(1.0)
+    } else if seconds > 0.0 && rate > 0.0 {
+        (amount / seconds) / rate
+    } else {
+        0.0
+    }
+}
+
 impl LinearEnvelope {
     /// Starts a new attack at zero, including when retriggering an active envelope.
     pub fn start(&mut self) {
@@ -61,23 +75,32 @@ impl LinearEnvelope {
         let rate = if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 48_000.0 };
         match self.stage {
             Stage::Attack => {
-                self.level = (self.level + 1.0 / (setting(settings.attack, 60.0) * rate).max(1.0)).min(1.0);
+                let step = stage_step(1.0, setting(settings.attack, 60.0), rate);
+                let next = (self.level + step).min(1.0);
+                // An overflowing finite rate can make the step too small to change the level;
+                // finish rather than stay stuck in the stage.
+                self.level = if next > self.level { next } else { 1.0 };
                 if self.level >= 1.0 {
                     self.stage = Stage::Decay;
                 }
             }
             Stage::Decay => {
                 let sustain = setting(settings.sustain, 1.0);
-                self.level =
-                    (self.level - (1.0 - sustain) / (setting(settings.decay, 60.0) * rate).max(1.0)).max(sustain);
                 if self.level <= sustain {
                     self.stage = Stage::Sustain;
+                } else {
+                    let step = stage_step(1.0 - sustain, setting(settings.decay, 60.0), rate);
+                    let next = (self.level - step).max(sustain);
+                    self.level = if next < self.level { next } else { sustain };
+                    if self.level <= sustain {
+                        self.stage = Stage::Sustain;
+                    }
                 }
             }
             Stage::Release => {
-                self.level = (self.level
-                    - self.released.max(1e-12) / (setting(settings.release, 60.0) * rate).max(1.0))
-                .max(0.0);
+                let step = stage_step(self.released, setting(settings.release, 60.0), rate);
+                let next = (self.level - step).max(0.0);
+                self.level = if next < self.level { next } else { 0.0 };
                 if self.level <= 0.0 {
                     self.stage = Stage::Done;
                 }

@@ -22,6 +22,15 @@ fn instrument_presets_confine_nested_sources_without_authorizing_library_access(
     preset["instrument"]["sample"]["scope"] = json!("library");
     std::fs::write(&path, serde_json::to_vec(&preset).unwrap()).unwrap();
     assert!(confine(&workspace, "track.add", json!({"preset":path}), None).unwrap_err().contains("collected preset"));
+    // A fitted model beside the preset is a file it reads too: inside the read root, or refused.
+    let mut fitted = json!({"format":"suhina-preset","version":2,"device":"instrument","role":"instrument",
+        "name":"Own","params":{"model_revision":4},"instrument":{"profile":null,"sample":null,
+        "model":{"path":"pack/kick.wav","sha256":"00".repeat(32),"bytes":1}}});
+    std::fs::write(&path, serde_json::to_vec(&fitted).unwrap()).unwrap();
+    assert!(confine(&workspace, "device.add", json!({"preset":path}), None).is_ok());
+    fitted["instrument"]["model"]["path"] = json!("missing.bin");
+    std::fs::write(&path, serde_json::to_vec(&fitted).unwrap()).unwrap();
+    assert!(confine(&workspace, "device.add", json!({"preset":path}), None).is_err());
     // NAM's existing semantics remain unchanged by the new Instrument-only guard.
     std::fs::write(&path, br#"{"format":"suhina-preset","version":1,"device":"nam-amp-modeler","role":"effect","name":"Own","params":{},"file":"Models/own.nam"}"#).unwrap();
     assert!(confine(&workspace, "device.add", json!({"preset":path}), None).is_ok());
@@ -34,6 +43,19 @@ fn instrument_presets_confine_nested_sources_without_authorizing_library_access(
         assert!(confine(&workspace, "device.add", json!({"preset":path}), None).is_err());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_folder_fit_refuses_a_link_inside_the_folder_that_leads_outside_the_read_root() {
+    let (dir, workspace) = roots("fit-folder");
+    let fit = || confine(&workspace, "instrument.fitFolder", json!({"track":1,"device":0,"path":"pack"}), None);
+    assert!(Path::new(fit().unwrap()["path"].as_str().unwrap()).is_absolute());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("outside/secret.wav"), dir.join("inside/pack/linked.wav")).unwrap();
+        assert!(fit().unwrap_err().contains("outside the read root"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn roots(name: &str) -> (std::path::PathBuf, Workspace) {
@@ -90,6 +112,81 @@ fn paths_agents_give_must_be_inside_the_read_root() {
     assert_eq!(confine(&workspace, "soundmap.layout", tagged.clone(), None).unwrap(), tagged);
     let voice = confine(&workspace, "library.info", json!({ "item": "bank.syx#4" }), None).unwrap();
     assert!(voice["item"].as_str().unwrap().ends_with("bank.syx#4"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A drum kit preset's samples are read by `device.add` and `track.add` from paths inside
+/// the preset, so they get the same read-root check as the preset file itself.
+#[test]
+fn a_kit_presets_embedded_sample_files_are_confined_too() {
+    let (dir, workspace) = roots("kit-preset");
+    let preset = |stored: &str, absolute: &str| {
+        let mut sampler = suhina_model::Device::new("Sampler", suhina_model::DeviceKind::Builtin("sampler".into()));
+        sampler.set_sample_reference(stored, absolute);
+        let pads = (0..suhina_model::MAX_DRUM_PADS)
+            .map(|i| {
+                let mut pad = suhina_model::Branch::pad(format!("Pad {}", i + 1), i as u8);
+                if i == 0 {
+                    pad.devices.push(sampler.clone());
+                }
+                pad
+            })
+            .collect();
+        suhina_project_file::group_preset_json(&suhina_model::Device::drum_kit("Kit", pads), "Kit").unwrap()
+    };
+    let inside_sample = dir.join("inside/pack/kick.wav");
+    std::fs::create_dir_all(inside_sample.parent().unwrap()).unwrap();
+    std::fs::write(&inside_sample, b"audio").unwrap();
+    let outside_sample = dir.join("outside/secret.wav");
+    std::fs::create_dir_all(outside_sample.parent().unwrap()).unwrap();
+    std::fs::write(&outside_sample, b"audio").unwrap();
+    let good = inside_sample.display().to_string();
+    let bad = outside_sample.display().to_string();
+    let inside = dir.join("inside/pack/inside.preset.suhina");
+    std::fs::write(&inside, preset(&good, &good)).unwrap();
+    for id in ["device.add", "track.add"] {
+        assert!(
+            confine(&workspace, id, json!({ "track": 1, "preset": inside.display().to_string() }), None).is_ok(),
+            "{id} with an inside sample"
+        );
+    }
+    let outside = dir.join("inside/pack/outside.preset.suhina");
+    std::fs::write(&outside, preset(&bad, &bad)).unwrap();
+    assert!(
+        confine(&workspace, "device.add", json!({ "track": 1, "preset": outside.display().to_string() }), None)
+            .is_err(),
+        "a sample outside the read root is refused"
+    );
+    // The decoder tries the absolute reference and then the stored one: a fallback outside the
+    // read root is refused when the preferred file is unavailable, for both commands.
+    let fallback_outside = dir.join("inside/pack/fallback-outside.preset.suhina");
+    std::fs::write(&fallback_outside, preset(&bad, "/no/such/preferred.wav")).unwrap();
+    for id in ["device.add", "track.add"] {
+        assert!(
+            confine(&workspace, id, json!({ "track": 1, "preset": fallback_outside.display().to_string() }), None)
+                .is_err(),
+            "{id} may not open a fallback outside the read root"
+        );
+    }
+    // A fallback inside the read root is allowed, with a distinct unavailable preferred path.
+    let fallback_inside = dir.join("inside/pack/fallback-inside.preset.suhina");
+    std::fs::write(&fallback_inside, preset(&good, "/no/such/preferred.wav")).unwrap();
+    for id in ["device.add", "track.add"] {
+        assert!(
+            confine(&workspace, id, json!({ "track": 1, "preset": fallback_inside.display().to_string() }), None)
+                .is_ok(),
+            "{id} may open a fallback inside the read root"
+        );
+    }
+    // A path that exists but is not a regular file is refused too; a FIFO or device would
+    // block or read beyond the audio the preset should name.
+    let non_file = dir.join("inside/pack/non-file.preset.suhina");
+    std::fs::write(&non_file, preset(&dir.join("outside").display().to_string(), "/no/such/file.wav")).unwrap();
+    assert!(
+        confine(&workspace, "device.add", json!({ "track": 1, "preset": non_file.display().to_string() }), None)
+            .is_err(),
+        "a directory outside the read root is refused"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -178,6 +275,28 @@ fn project_autosave_writes_only_below_the_write_root_and_never_unasked() {
         // A .backup that leads outside is refused.
         std::os::unix::fs::symlink(dir.join("inside"), dir.join("out").join(".backup")).unwrap();
         assert!(autosave(&workspace, json!({ "now": true }), Some(&out)).is_err());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn clip_reverse_writes_only_below_the_write_root() {
+    let (dir, read_only) = roots("reverse");
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    let workspace = Workspace::new(Some(&dir.join("inside")), Some(&dir.join("out"))).unwrap();
+    let params = json!({ "track": 1, "index": 0 });
+    let reverse = |w: &Workspace, source: Option<&Path>| confine(w, "clip.reverse", params.clone(), source);
+    let out = dir.join("out").join("song.suhina");
+
+    assert!(reverse(&workspace, None).is_err(), "no file of its own");
+    assert!(reverse(&workspace, Some(&dir.join("inside").join("song.suhina"))).is_err());
+    assert!(reverse(&read_only, Some(&out)).is_err(), "no write root");
+    assert_eq!(reverse(&workspace, Some(&out)).unwrap(), params);
+    #[cfg(unix)]
+    {
+        // A Reversed folder that leads outside is refused.
+        std::os::unix::fs::symlink(dir.join("outside"), dir.join("out").join("Reversed")).unwrap();
+        assert!(reverse(&workspace, Some(&out)).is_err());
     }
     let _ = std::fs::remove_dir_all(dir);
 }

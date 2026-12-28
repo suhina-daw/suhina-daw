@@ -15,6 +15,7 @@ use suhina_device_api::{
 use suhina_device_sdk::sample_continuation::ContinuationControls;
 use suhina_device_sdk::sample_instrument::{self, Sampler};
 use suhina_dsp::continuation::Continuation;
+use suhina_dsp::grain_hold::GrainHold;
 use suhina_dsp::{
     Smoother,
     bar::StruckBar,
@@ -94,7 +95,8 @@ pub mod param {
     pub const RING: usize = 41;
     pub const TORSION: usize = 42;
     pub const MALLET_WEIGHT: usize = 43;
-    pub const COUNT: usize = 44;
+    pub const HOLD_STYLE: usize = 44;
+    pub const COUNT: usize = 45;
 }
 
 const fn control(id: &'static str, name: &'static str, range: (f64, f64), default: f64, unit: Unit) -> ParamInfo {
@@ -151,6 +153,7 @@ pub static PARAMS: [ParamInfo; param::COUNT] = [
     control("ring", "Ring", (0.0, 1.0), 0.5, Unit::Percent),
     control("torsion", "Torsion", (0.0, 1.0), 0.5, Unit::Percent),
     control("mallet_weight", "Mallet weight", (0.0, 1.0), 0.5, Unit::Percent),
+    ParamInfo::choice("hold_style", "Hold style", &["Model", "Recording"], 0),
 ];
 
 pub static INFO: DeviceInfo = DeviceInfo::new("instrument", "Instrument (experimental)", Role::Instrument, &PARAMS);
@@ -381,6 +384,7 @@ impl Instrument {
             depth: self.params.get(param::VIBRATO_DEPTH),
             rate: self.params.get(param::VIBRATO_RATE),
             morph: self.params.get(param::CONTINUATION_MORPH),
+            recording: self.params.get(param::HOLD_STYLE) == 1.0,
         }
     }
 
@@ -853,6 +857,11 @@ impl Voice {
 
     /// The previous output fades for 2 ms while the voice starts another body.
     fn start_steal_fade(&mut self, sample_rate: f64) {
+        if !self.sounding() && self.stolen_fade.current() == 0.0 {
+            // A voice stopped by retuning may not have gone through `process`'s silent path
+            // yet; its last output is silence to keep, not a tail to steal.
+            self.last_output = [0.0; 2];
+        }
         self.stolen_tail = self.last_output;
         self.stolen_fade = Smoother::new(
             if self.last_output == [0.0; 2] { 0.0 } else { 1.0 },
@@ -917,17 +926,24 @@ impl Device for Instrument {
             DeviceError::InvalidModelState(error)
         })
     }
-    fn load_continuation_state(&mut self, state: &[u8], morph: Option<&[u8]>) -> Result<(), DeviceError> {
+    fn load_continuation_state(
+        &mut self,
+        state: &[u8],
+        morph: Option<&[u8]>,
+        grains: Option<&[u8]>,
+    ) -> Result<(), DeviceError> {
         match Continuation::decode(state) {
             Ok(own) => {
-                // A morph target that does not decode is left out; the note plays its own.
+                // A morph target or grains that do not decode are left out; the note plays its
+                // own model.
                 let other = morph.and_then(|bytes| Continuation::decode(bytes).ok()).map(Arc::new);
-                self.sampler.set_continuation(Some(Arc::new(own)), other);
+                let grains = grains.and_then(|bytes| GrainHold::decode(bytes).ok()).map(Arc::new);
+                self.sampler.set_continuation(Some(Arc::new(own)), other, grains);
                 self.sampler.set_continuation_controls(self.continuation_controls());
                 Ok(())
             }
             Err(error) => {
-                self.sampler.set_continuation(None, None);
+                self.sampler.set_continuation(None, None, None);
                 Err(DeviceError::InvalidModelState(error.0))
             }
         }
@@ -993,7 +1009,7 @@ impl Device for Instrument {
             let value = if index == param::PLAYBACK && value >= 3.0 { 4.0 } else { value };
             self.set_sample_parameter(&info.id, value);
         }
-        if matches!(index, param::PLAYBACK | param::WIDTH..=param::CONTINUATION_MORPH) {
+        if matches!(index, param::PLAYBACK | param::WIDTH..=param::CONTINUATION_MORPH | param::HOLD_STYLE) {
             self.sampler.set_continuation_controls(self.continuation_controls());
         }
         if index == param::REVISION && !self.model_supported() {
@@ -1033,6 +1049,7 @@ impl Device for Instrument {
             let (mut left, mut right) = (0.0, 0.0);
             for voice in &mut self.voices {
                 if !voice.sounding() && voice.stolen_fade.current() == 0.0 {
+                    voice.last_output = [0.0; 2];
                     continue;
                 }
                 let gate = voice.gate.next_value();
@@ -1210,6 +1227,9 @@ impl Device for Instrument {
         }
     }
 }
+
+#[cfg(test)]
+mod hold_tests;
 
 #[cfg(test)]
 mod tests;

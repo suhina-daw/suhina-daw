@@ -73,7 +73,7 @@ fn project() -> (Project, AudioPool) {
 #[test]
 fn the_tracks_audio_clips_become_regions_of_one_source() {
     let (project, audio) = project();
-    let (document, sources) = Layout::of(&project, &audio, TrackId(1)).document(&audio).unwrap();
+    let (document, sources) = Layout::of(&project, &audio, TrackId(1), 0).document(&audio).unwrap();
     assert_eq!((document.name.as_str(), document.sequence.as_str()), ("Vocals", "Vocals"));
     // One file, one source; the clip whose file the pool lacks is left out.
     assert_eq!(sources.len(), 1);
@@ -104,7 +104,7 @@ fn a_looped_clip_is_a_region_for_each_pass_of_one_modification() {
     // loop's end, then passes of a beat and a half, the last cut at the clip's end.
     let looped = &mut project.arrangement.lanes[0].clips[0];
     looped.loop_range = Some(suhina_model::LoopRange { start: 1.0, end: 2.5 });
-    let layout = Layout::of(&project, &audio, TrackId(1));
+    let layout = Layout::of(&project, &audio, TrackId(1), 0);
     let (document, _) = layout.document(&audio).unwrap();
     let passes: Vec<_> = document
         .regions
@@ -126,7 +126,7 @@ fn the_document_carries_the_songs_tempo_map_and_time_signatures() {
         bar: 2,
         time_signature: suhina_model::TimeSignature { numerator: 3, denominator: 4 },
     }];
-    let (document, _) = Layout::of(&project, &audio, TrackId(1)).document(&audio).unwrap();
+    let (document, _) = Layout::of(&project, &audio, TrackId(1), 0).document(&audio).unwrap();
     // Half a second a beat up to beat 8 (4 s), a second a beat after it.
     assert_eq!(document.tempo, [(0.0, 0.0), (4.0, 8.0), (5.0, 9.0)]);
     assert_eq!(document.bars, [(4, 4, 0.0), (3, 4, 8.0)]);
@@ -139,33 +139,33 @@ fn the_document_carries_the_songs_tempo_map_and_time_signatures() {
 #[test]
 fn a_track_without_audio_clips_has_no_document_and_moves_are_noticed() {
     let (mut project, audio) = project();
-    assert!(Layout::of(&project, &audio, TrackId(3)).document(&audio).is_none());
-    let before = Layout::of(&project, &audio, TrackId(1));
+    assert!(Layout::of(&project, &audio, TrackId(3), 0).document(&audio).is_none());
+    let before = Layout::of(&project, &audio, TrackId(1), 0);
     // Moving a clip changes the layout; a clip of another track does not.
     project.arrangement.lanes[1].clips[0].start = 16.0;
-    assert_eq!(Layout::of(&project, &audio, TrackId(1)), before);
+    assert_eq!(Layout::of(&project, &audio, TrackId(1), 0), before);
     project.arrangement.lanes[0].clips[0].start = 1.0;
-    assert_ne!(Layout::of(&project, &audio, TrackId(1)), before);
+    assert_ne!(Layout::of(&project, &audio, TrackId(1), 0), before);
     project.arrangement.lanes[0].clips.iter_mut().for_each(|c| c.enabled = false);
-    assert!(Layout::of(&project, &audio, TrackId(1)).is_empty());
+    assert!(Layout::of(&project, &audio, TrackId(1), 0).is_empty());
 }
 
 #[test]
 fn an_update_names_the_files_already_shared_and_shares_only_new_ones() {
     let (mut project, audio) = project();
-    let (first, mut kept) = Layout::of(&project, &audio, TrackId(1)).document(&audio).unwrap();
+    let (first, mut kept) = Layout::of(&project, &audio, TrackId(1), 0).document(&audio).unwrap();
     let shared = kept.len();
     let addresses: Vec<_> = first.sources.iter().map(|s| s.address.clone()).collect();
     // A moved clip: the same files, at the same addresses, nothing shared again.
     project.arrangement.lanes[0].clips[0].start += 4.0;
-    let moved = Layout::of(&project, &audio, TrackId(1)).document_with(&audio, &mut kept).unwrap();
+    let moved = Layout::of(&project, &audio, TrackId(1), 0).document_with(&audio, &mut kept).unwrap();
     assert_eq!(kept.len(), shared);
     assert_eq!(moved.sources.iter().map(|s| s.address.clone()).collect::<Vec<_>>(), addresses);
     assert_ne!(moved.regions[0].start, first.regions[0].start);
     assert_eq!(moved.regions[0].id, first.regions[0].id);
     // Every clip gone: a document with no regions, for the update that takes them out.
     project.arrangement.lanes[0].clips.clear();
-    let empty = Layout::of(&project, &audio, TrackId(1)).document_with(&audio, &mut kept).unwrap();
+    let empty = Layout::of(&project, &audio, TrackId(1), 0).document_with(&audio, &mut kept).unwrap();
     assert!(empty.regions.is_empty());
     assert_eq!(kept.len(), shared, "the files stay shared, for an undo");
 }
@@ -181,7 +181,7 @@ fn clip_notes_know_their_lowest_and_highest_pitch() {
 #[test]
 fn a_clip_with_its_own_content_copies_the_edits_of_the_one_it_came_from() {
     let (mut project, audio) = project();
-    let before = Layout::of(&project, &audio, TrackId(1));
+    let before = Layout::of(&project, &audio, TrackId(1), 0);
     let original = project.arrangement.lanes[0].clips[0].clone();
     let mut content = project.content(original.content).cloned().unwrap();
     let old = format!("content-{}", content.id.0);
@@ -194,7 +194,7 @@ fn a_clip_with_its_own_content_copies_the_edits_of_the_one_it_came_from() {
     pasted.start = original.start + 64.0;
     pasted.content = new;
     project.arrangement.lanes[0].clips.push(pasted);
-    let now = Layout::of(&project, &audio, TrackId(1));
+    let now = Layout::of(&project, &audio, TrackId(1), 0);
     let origins = now.clone_origins(&before);
     let at = now.regions.iter().position(|r| r.id == "clip-999").unwrap();
     assert_eq!(origins[at], Some(old.clone()));
@@ -202,7 +202,7 @@ fn a_clip_with_its_own_content_copies_the_edits_of_the_one_it_came_from() {
     // The same clip playing a content of its own now copies what it played.
     project.arrangement.lanes[0].clips.pop();
     project.arrangement.lanes[0].clips[0].content = new;
-    let now = Layout::of(&project, &audio, TrackId(1));
+    let now = Layout::of(&project, &audio, TrackId(1), 0);
     let at = now.regions.iter().position(|r| r.id == format!("clip-{}", original.id.0)).unwrap();
     assert_eq!(now.clone_origins(&before)[at], Some(old));
     // Nothing changed: nothing to copy.
@@ -222,11 +222,11 @@ fn a_clip_host_has_only_the_clips_that_name_it() {
     project.channels.push(channel);
     project.tracks[0].channel = Some(suhina_model::ChannelId(1));
     // Before: the plug-in has every audio clip of the track.
-    assert!(Layout::of(&project, &audio, TrackId(1)).has_region("clip-2"));
+    assert!(Layout::of(&project, &audio, TrackId(1), 0).has_region("clip-2"));
     assert!(crate::clip_ara::make_host(&mut project, TrackId(1)));
-    assert!(project.arrangement.lanes[0].clips.iter().all(|c| c.ara), "every audio clip names it");
+    assert!(project.arrangement.lanes[0].clips.iter().all(|c| c.ara.is_some()), "every audio clip names it");
     assert!(!crate::clip_ara::make_host(&mut project, TrackId(1)), "once");
-    project.arrangement.lanes[0].clips[1].ara = false;
-    let layout = Layout::of(&project, &audio, TrackId(1));
+    project.arrangement.lanes[0].clips[1].ara = None;
+    let layout = Layout::of(&project, &audio, TrackId(1), 0);
     assert!(layout.has_region("clip-1") && !layout.has_region("clip-2"));
 }

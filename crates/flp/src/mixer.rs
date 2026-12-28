@@ -201,6 +201,8 @@ mod tests {
             enabled: true,
             state: None,
             params: vec![DeviceParam { id: "mute".into(), value: 0. }],
+            hidden_params: Vec::new(),
+            knob_params: Vec::new(),
             automation: vec![],
             clip_host: false,
             extensions: Extensions::default(),

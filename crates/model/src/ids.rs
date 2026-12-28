@@ -44,6 +44,9 @@ fn fill_device_ids(
             for branch in &mut group.branches {
                 fill_device_ids(&mut branch.devices, counter, seen, &mut inner)?;
             }
+            for ret in &mut group.returns {
+                fill_device_ids(&mut ret.devices, counter, seen, &mut inner)?;
+            }
             group.resolve_mappings(&inner);
             renumbered.extend(inner);
         }
@@ -345,6 +348,22 @@ impl Project {
     pub fn channel_of_track_mut(&mut self, track: TrackId) -> Option<&mut Channel> {
         let id = self.channel_of_track(track)?.id;
         self.channel_mut(id)
+    }
+
+    /// The index in `track`'s chain of the clip host `clip` plays through (ADR 0033 › 2,
+    /// amendment: several ARA plug-ins on a track): the clip host with the device id the clip
+    /// names, or, for a clip saved before clips named their plug-in ([`DeviceId::NONE`]), the
+    /// chain's first one. `None` when the clip names none, or no clip host of the chain.
+    pub fn clip_host_of(&self, track: TrackId, clip: &crate::Clip) -> Option<usize> {
+        let wanted = clip.ara?;
+        let devices = &self.channel_of_track(track)?.devices;
+        devices.iter().position(|d| d.clip_host && (d.id == wanted || !wanted.is_some()))
+    }
+
+    /// The indices in `track`'s chain of its clip hosts, first to last (they lead the chain).
+    pub fn clip_hosts(&self, track: TrackId) -> Vec<usize> {
+        let Some(channel) = self.channel_of_track(track) else { return Vec::new() };
+        channel.devices.iter().enumerate().filter(|(_, d)| d.clip_host).map(|(at, _)| at).collect()
     }
 
     /// The channels the sound of channel `from` passes through after it, nearest first: its

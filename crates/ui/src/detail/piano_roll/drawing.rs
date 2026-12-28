@@ -349,12 +349,9 @@ pub(super) fn draw(
         crate::kit::element::PIANO_GRID.attribute("kind", "strong").look().border(),
     );
     let line_color = |strong: bool| {
-        grid_style.border.map_or_else(
-            || if strong { strong_line } else { weak_line },
-            |c| {
-                if strong { c } else { c.gamma_multiply(0.6) }
-            },
-        )
+        grid_style
+            .border
+            .map_or(if strong { strong_line } else { weak_line }, |c| if strong { c } else { c.gamma_multiply(0.6) })
     };
     // Rows: black keys darker, a stronger line under each C.
     painter.rect_filled(

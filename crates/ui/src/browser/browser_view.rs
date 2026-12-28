@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use egui::{Align2, Color32, CursorIcon, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::json;
 use suhina_engine::model::TrackId;
-use suhina_library::{FolderState, Group, Item, SectionKind};
+use suhina_library::{FolderContent, FolderState, Group, Item, SectionKind};
 use suhina_session::{Category, Projects};
 
 use crate::browser::{BrowserState, Place, Row, duration_text};
@@ -626,7 +626,7 @@ fn move_selection(state: &mut BrowserState, step: isize) {
     };
     if let Some(row) = rows.get(next) {
         let item = row.item.clone();
-        state.anchor = Some(next);
+        state.anchor = Some(row.node().to_string());
         state.select(vec![item]);
         state.scroll = state.scroll.min(next as f32 * ROW).max(next as f32 * ROW - ROW * 8.0);
     }
@@ -646,6 +646,16 @@ enum Chip {
 enum Target {
     Place(Place),
     Category(Category),
+}
+
+/// What a folder is kept for, in words: on the button under the field of a folder being added,
+/// and in a folder's menu.
+fn content_words(content: FolderContent) -> (&'static str, &'static str) {
+    match content {
+        FolderContent::All => ("All files", "Keep for all files"),
+        FolderContent::Samples => ("Samples", "Keep for samples"),
+        FolderContent::Presets => ("Presets", "Keep for presets"),
+    }
 }
 
 /// One row of the sidebar's Pinned, Library and Folders sections: selected when its place is
@@ -895,10 +905,13 @@ fn sidebar_view(
             .path
             .file_name()
             .map_or_else(|| folder.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let note = match folder.state {
-            FolderState::Scanning => Some("…"),
-            FolderState::Polling => Some("poll"),
-            FolderState::Missing => Some("gone"),
+        // How it is kept up to date comes first; a folder kept for one thing says which.
+        let note = match (folder.state, folder.content) {
+            (FolderState::Scanning, _) => Some("…"),
+            (FolderState::Missing, _) => Some("gone"),
+            (_, FolderContent::Samples) => Some("samples"),
+            (_, FolderContent::Presets) => Some("presets"),
+            (FolderState::Polling, _) => Some("poll"),
             _ => None,
         };
         let response = entry_row(
@@ -912,11 +925,25 @@ fn sidebar_view(
             &name,
             note,
         );
-        menus.push((response, folder.path));
+        menus.push((response, folder.path, folder.content));
     }
-    for (response, folder) in menus {
+    for (response, folder, kept_for) in menus {
         let path = folder.display().to_string();
         response.context_menu(|ui| {
+            // What the folder is kept for: its other files leave the search and the sample map.
+            for content in FolderContent::EVERY {
+                if crate::kit::menu::item(ui, content_words(content).1, content == kept_for).clicked() {
+                    run(
+                        projects,
+                        "library.setFolderContent",
+                        json!({ "folder": path, "content": content.name() }),
+                        out,
+                    );
+                    state.relist();
+                    ui.close();
+                }
+            }
+            crate::kit::menu::separator(ui);
             if crate::kit::menu::entry(ui, "Refresh", None, true).clicked() {
                 run(projects, "library.refresh", json!({ "folder": path }), out);
                 state.relist();
@@ -955,17 +982,39 @@ fn sidebar_view(
             );
             if response.clicked() {
                 state.new_folder = Some(String::new());
+                state.new_folder_content = FolderContent::All;
             }
         }
         Some(text) => {
             let id = Id::unique("browser-new-folder");
+            // The path takes the whole row, so as much of it shows as the sidebar is wide; the
+            // button has the row under it.
             let field = rect.shrink2(Vec2::new(4.0, 1.0));
+            let under = rect.translate(Vec2::new(0.0, rect.height())).shrink2(Vec2::new(4.0, 1.0));
+            y += rect.height();
             let browse =
-                Rect::from_min_size(Pos2::new(field.right() - 56.0, field.top()), Vec2::new(56.0, field.height()));
+                Rect::from_min_size(Pos2::new(under.right() - 56.0, under.top()), Vec2::new(56.0, under.height()));
             if crate::kit::widgets::button(ui, &painter, browse.intersect(area), "Browse…", "Browse for a folder") {
                 out.pick_folder = true;
                 state.new_folder = None;
                 return;
+            }
+            // What the folder is kept for, at the row's other end: a press takes the next one.
+            let kept_for = state.new_folder_content;
+            let choice = Rect::from_min_max(under.min, Pos2::new(browse.left() - 4.0, under.bottom()));
+            // A press on the choice takes the field's focus, on the frame it lands or the one
+            // after: while the pointer is on the choice, only Enter and Escape close the field.
+            let choosing = ui.rect_contains_pointer(choice.intersect(area));
+            if crate::kit::widgets::button(
+                ui,
+                &painter,
+                choice.intersect(area),
+                content_words(kept_for).0,
+                "What the folder is kept for",
+            ) {
+                let at = FolderContent::EVERY.iter().position(|c| *c == kept_for).unwrap_or(0);
+                state.new_folder_content =
+                    FolderContent::EVERY.get((at + 1) % FolderContent::EVERY.len()).copied().unwrap_or_default();
             }
             // A `text-input`: egui's field takes its colors through its style.
             let input = crate::kit::element::TEXT_INPUT.id("browser-new-folder").enter();
@@ -974,20 +1023,17 @@ fn sidebar_view(
                 .hint_text("A folder's path")
                 .font(item_font.clone())
                 .text_color(input.color_or(tier.primary));
-            let response = crate::kit::widgets::text_input_at(
-                &mut input.ui(ui),
-                Rect::from_min_max(field.min, Pos2::new(browse.left() - 4.0, field.bottom())).intersect(area),
-                edit,
-            );
+            let response = crate::kit::widgets::text_input_at(&mut input.ui(ui), field.intersect(area), edit);
             drop(input);
             if !response.has_focus() && !response.lost_focus() {
                 response.request_focus();
             }
             let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-            if response.lost_focus() || escape {
+            if escape || (response.lost_focus() && (enter || !choosing)) {
                 let path = text.trim().to_string();
                 if enter && !path.is_empty() {
-                    if run(projects, "library.addFolder", json!({ "folder": path }), out) {
+                    let content = state.new_folder_content.name();
+                    if run(projects, "library.addFolder", json!({ "folder": path, "content": content }), out) {
                         out.status = Some(Status::Done(format!("Added {path} to the browser")));
                     }
                     state.relist();
@@ -1059,12 +1105,16 @@ fn results_view(
     }
     let painter = ui.painter_at(area);
     let rows: Vec<Row> = state.rows().to_vec();
+    let previous_menu = state.open_row_menu.take();
     // The drop targets are this frame's own, cleared before an empty list returns: a target
     // an outside change emptied the list under would otherwise still take the drop
     // ([#1254] review).
     state.drop_folder = None;
     state.drop_item = None;
     if rows.is_empty() {
+        if previous_menu.is_some() {
+            state.preset_delete_confirm = None;
+        }
         let folders = projects.file_library_mut().folders().len();
         let tags = matches!(&state.place, Some(Place::Tag(_)));
         // A place's own empty answer needs the search text or a filter out of the way first:
@@ -1108,6 +1158,7 @@ fn results_view(
     let mut double: Option<usize> = None;
     let mut drag: Option<usize> = None;
     let mut play: Option<usize> = None;
+    let mut open_menu: Option<Id> = None;
     // Samples dragged over a folder row go into that folder when dropped (#943).
     let dragging_samples = state.drag.as_ref().is_some_and(|items| items.iter().any(|i| i.kind == ItemKind::Sample));
     let pointer = ui.input(|i| i.pointer.latest_pos());
@@ -1259,11 +1310,23 @@ fn results_view(
         // (Instruments, Effects, Plug-ins) is no item and has no menu: a right-click on it
         // opened an empty one.
         if item.kind != ItemKind::Heading {
-            egui::Popup::context_menu(&response)
+            let menu_id = response.id.with("menu");
+            let popup = egui::Popup::context_menu(&response)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| row_menu(ui, &item, &tags, state, projects, out));
+                .show(|ui| {
+                    row_menu(ui, &item, &tags, state, projects, out, previous_menu == Some(menu_id));
+                });
+            if popup.is_some() {
+                open_menu = Some(menu_id);
+            }
         }
     }
+    // Leaving the menu cancels an armed Delete, even when its row left the visible list and
+    // was not drawn this frame.
+    if previous_menu.is_some() && open_menu.is_none() {
+        state.preset_delete_confirm = None;
+    }
+    state.open_row_menu = open_menu;
     // A row is selected (and previews) when the button goes down, not when it comes up, so a
     // preview starts at once. A row already in a selection of several waits for the release, so
     // pressing it to drag them all keeps the selection.
@@ -1370,7 +1433,7 @@ fn opens_on_click(row: &Row) -> bool {
     row.opens && matches!(row.item.kind, ItemKind::Heading | ItemKind::Folder)
 }
 
-fn click_row(state: &mut BrowserState, rows: &[Row], index: usize, modifiers: Modifiers) {
+pub(super) fn click_row(state: &mut BrowserState, rows: &[Row], index: usize, modifiers: Modifiers) {
     let Some(row) = rows.get(index) else { return };
     // A heading toggles in the click handling below, through the same paths a folder's
     // chevron takes, so that a click toggles it once however the pointer counts it; it never
@@ -1386,10 +1449,11 @@ fn click_row(state: &mut BrowserState, rows: &[Row], index: usize, modifiers: Mo
             }
             None => selected.push(row.item.clone()),
         }
-        state.anchor = Some(index);
+        state.anchor = Some(row.node().to_string());
         state.select(selected);
     } else if modifiers.shift
-        && let Some(anchor) = state.anchor
+        && let Some(anchor_node) = state.anchor.as_deref()
+        && let Some(anchor) = rows.iter().position(|r| r.node() == anchor_node)
     {
         let (a, b) = (anchor.min(index), anchor.max(index));
         let range: Vec<BrowserItem> = rows
@@ -1401,7 +1465,7 @@ fn click_row(state: &mut BrowserState, rows: &[Row], index: usize, modifiers: Mo
             .collect();
         state.select(range);
     } else {
-        state.anchor = Some(index);
+        state.anchor = Some(row.node().to_string());
         if state.selected.len() != 1 || state.selected.first().map(|s| &s.key) != Some(&row.item.key) {
             state.select(vec![row.item.clone()]);
         }
@@ -2558,9 +2622,13 @@ fn row_menu(
     state: &mut BrowserState,
     projects: &mut Projects,
     out: &mut BrowserOut,
+    opened_before: bool,
 ) {
     if item.kind == ItemKind::Heading {
         return;
+    }
+    if !opened_before {
+        state.preset_delete_confirm = None;
     }
     let epoch = state.tag_epoch;
     // The row's own item, or every selected one when the row is among them: Pin, Unpin and Tag
@@ -2655,6 +2723,28 @@ fn row_menu(
     if !files.is_empty() && crate::kit::menu::entry(ui, "Copy to folder…", None, true).clicked() {
         out.copy_to = files;
         ui.close();
+    }
+    // A user preset the library owns goes to the Trash, asking first (`device.deletePreset`,
+    // [#1870]). Stock presets, banks and files in other folders get no Delete.
+    if let Some(preset) = state.user_preset(item) {
+        let confirming = state.preset_delete_confirm.as_deref() == Some(item.key.as_str());
+        let label = if confirming { format!("Delete {}?", preset.name) } else { "Delete".to_string() };
+        if crate::kit::menu::entry(ui, &label, None, true).clicked() {
+            if !confirming {
+                state.preset_delete_confirm = Some(item.key.clone());
+            } else {
+                state.preset_delete_confirm = None;
+                if let Some(reply) = run_reply(projects, "device.deletePreset", json!({ "preset": item.key }), out) {
+                    let name = reply["name"].as_str().unwrap_or(&preset.name);
+                    out.status = Some(Status::Done(format!("Moved preset {name} to the Trash")));
+                    state.relist();
+                    ui.close();
+                }
+            }
+        }
+        if confirming && crate::kit::menu::entry(ui, "Keep", None, true).clicked() {
+            state.preset_delete_confirm = None;
+        }
     }
     if item.kind == ItemKind::Folder && crate::kit::menu::entry(ui, "Refresh", None, true).clicked() {
         state.relist();

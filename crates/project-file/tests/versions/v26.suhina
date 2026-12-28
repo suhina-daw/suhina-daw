@@ -187,6 +187,11 @@
                 "data": "U1NFMQEAAAAzMzMzMzPTPwIBAAAAAAAAAA==",
                 "format": "suhina",
                 "key": "sample_edits"
+              },
+              {
+                "data": "AgIACwBmaWx0ZXJfZnJlcQYAdm9sdW1lAQQATGl2ZQEABABMaXZlAgALAGZpbHRlcl9mcmVxBgB2b2x1bWU=",
+                "format": "suhina",
+                "key": "parameter_map"
               }
             ],
             "id": 9,
@@ -980,12 +985,6 @@
       ]
     },
     "next_id": 27,
-    "panel_pages": [
-      {
-        "device": 5,
-        "page": 3
-      }
-    ],
     "tracks": [
       {
         "audio": true,

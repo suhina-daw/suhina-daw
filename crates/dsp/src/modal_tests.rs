@@ -78,6 +78,12 @@ fn modes_above_the_anti_alias_margin_are_not_folded_down() {
     bank.strike(8000.0, &[Mode { frequency_hz: 3600.0, decay_seconds: 1.0, amplitude: 1.0 }]);
     assert!(!bank.is_active());
     assert_eq!(bank.next_sample(), 0.0);
+    // Transposing a ringing mode past the margin stops it and clears the active flag at once.
+    bank.strike(8000.0, &[Mode { frequency_hz: 440.0, decay_seconds: 1.0, amplitude: 1.0 }]);
+    assert!(bank.is_active());
+    bank.transpose(8000.0, 96.0);
+    assert!(!bank.is_active());
+    assert_eq!(bank.next_sample(), 0.0);
 }
 
 #[test]

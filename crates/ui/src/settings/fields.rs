@@ -387,6 +387,7 @@ pub(super) const LATER: &[Field] = &[
         },
     },
     switch!("agents", agents),
+    switch!("mcp_audio", mcp_audio),
     switch!("mcp_project_folder", mcp_project_folder),
 ];
 
@@ -395,6 +396,8 @@ pub(super) const LAST: &[Field] = &[
     switch!("auto_arm", auto_arm),
     named!("setting_descriptions", setting_descriptions, Descriptions),
     switch!("implicit_tones", implicit_tones),
+    switch!("pad_controller_sync", pad_controller_sync),
+    switch!("pad_follow_midi", pad_follow_midi),
 ];
 
 /// The setting `key` names, among all of them.

@@ -16,7 +16,7 @@ run-name: "Comment on PR #${{ inputs.pr }}"
 # in its summary; re-running a failed run does not comment twice.
 #
 # Only an account with write access can start it; GitHub answers anyone else's dispatch with
-# `HTTP 403: Must have admin rights to Repository`. Without write access an agent posts the comment
+# `HTTP 403: Must have admin rights to Repository`. With explicit permission an agent can post the comment
 # under the person's own account instead: scripts/agent_post.py checks the access and takes the
 # right path (docs/workflow.md › Tasks).
 #
@@ -101,7 +101,7 @@ jobs:
 
       - name: Token of the suhina-bot App
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.SUHINA_BOT_CLIENT_ID }}
           private-key: ${{ secrets.SUHINA_BOT_PRIVATE_KEY }}

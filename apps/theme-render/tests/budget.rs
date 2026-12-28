@@ -133,42 +133,47 @@ use suhina_theme_render::{Subject, scenes};
 /// the view in sight under the expanded FM synth (as with the + Scene row above), the button
 /// raises that scene by 1 node and 1 identity too, and the styles worked out after a theme or
 /// color change by 1 (762 and 741, measured on the Windows CI runner), none on the other systems.
+///
+/// The control bar's **Scale** field (#1867) raised every scene by 2 nodes and 2 identities, and
+/// the styles worked out after a theme or color change by the same: the new module and its field
+/// each read once a frame (489 and 468; 504 and 483 on Windows, where the same was added but was
+/// not measured).
 #[cfg(not(windows))]
 const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 487,
-            identities: 466,
+            nodes: 489,
+            identities: 468,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 466,
+            theme_change_fresh: 468,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 467,
+            color_change_fresh: 469,
         },
     ),
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 747,
-            identities: 726,
+            nodes: 749,
+            identities: 728,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 726,
+            theme_change_fresh: 728,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 727,
+            color_change_fresh: 729,
         },
     ),
 ];
@@ -180,37 +185,37 @@ const RECORDED: [(&str, Counts); 2] = [
     (
         "launcher",
         Counts {
-            nodes: 502,
-            identities: 481,
+            nodes: 504,
+            identities: 483,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 481,
+            theme_change_fresh: 483,
             hover_frames: 3,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 482,
+            color_change_fresh: 484,
         },
     ),
     (
         "expanded-fm-synth",
         Counts {
-            nodes: 762,
-            identities: 741,
+            nodes: 764,
+            identities: 743,
             unstyled: 0,
             fresh: 0,
             paint_callbacks: 0,
             theme_change_frames: 2,
             theme_change_style_frames: 0,
-            theme_change_fresh: 741,
+            theme_change_fresh: 743,
             hover_frames: 4,
             hover_style_frames: 0,
             hover_fresh: 1,
             color_change_frames: 2,
-            color_change_fresh: 742,
+            color_change_fresh: 744,
         },
     ),
 ];

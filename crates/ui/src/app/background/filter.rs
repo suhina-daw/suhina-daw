@@ -83,8 +83,8 @@ mod tests {
         let mut input = image::RgbaImage::from_pixel(7, 1, image::Rgba([255, 0, 0, 0]));
         input.put_pixel(3, 0, image::Rgba([0, 0, 255, 255]));
         let result = apply(&input, 1.0);
-        assert!(result.pixels.iter().all(|pixel| pixel.to_array()[0] == 0));
-        assert!(result.pixels.iter().any(|pixel| pixel.to_array()[2] > 0));
+        assert!(result.pixels().iter().all(|pixel| pixel.to_array()[0] == 0));
+        assert!(result.pixels().iter().any(|pixel| pixel.to_array()[2] > 0));
     }
     #[test]
     fn a_wide_blur_of_a_spot_is_smooth_and_symmetric() {
@@ -93,7 +93,7 @@ mod tests {
             input.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
         }
         let row = 64 * 129;
-        let level = |result: &ColorImage, x: usize| result.pixels[row + x].to_array()[0];
+        let level = |result: &ColorImage, x: usize| result.pixels()[row + x].to_array()[0];
         let result = apply(&input, 12.0);
         assert!(level(&result, 64) > 0 && level(&result, 64) < 255, "{}", level(&result, 64));
         // Falling away from the middle, the same each side, with no bands.

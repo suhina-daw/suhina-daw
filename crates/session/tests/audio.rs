@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use suhina_engine::{AudioPool, LaunchCommand, Renderer};
-use suhina_model::Project;
+use suhina_model::{Project, TrackId};
 use suhina_session::audio::{DeviceInfo, HostInfo, Opened};
 use suhina_session::{AudioSystem, LiveOutput, OutputChoice, OutputInfo, Player, Projects, Session, audio_commands};
 
@@ -435,6 +435,67 @@ fn a_reopen_keeps_the_marker_the_launched_clips_and_the_quantization() {
     }
     let monitor = projects.session_mut(None).unwrap().player().unwrap().monitor();
     assert_eq!(monitor.column(1).unwrap().playing, Some(0));
+}
+
+/// A track moved just before the output opens again still reads and resumes as its own track:
+/// the old renderer still reports the previous column order, and launcher.state and output
+/// restoration keep the status with its track identity.
+#[test]
+fn a_reopen_before_the_move_swap_keeps_feedback_and_resumes_the_moved_tracks_clip() {
+    let (mut projects, stand) = with_stand(None);
+    projects.add(Session::new(launcher_project()), None).unwrap();
+    projects.open_output(None).unwrap();
+    {
+        let session = projects.session_mut(None).unwrap();
+        session.execute("launcher.setQuantization", &json!({ "value": "1/4" })).unwrap();
+        session.execute("transport.play", &json!({})).unwrap();
+        session.execute("clip.launch", &json!({ "track": 1, "scene": 0 })).unwrap();
+    }
+    for _ in 0..30 {
+        stand.run_latest();
+    }
+    {
+        let session = projects.session_mut(None).unwrap();
+        assert_eq!(session.player().unwrap().monitor().column(0).unwrap().playing, Some(0));
+        session.execute("track.move", &json!({ "track": 1, "to": 1 })).unwrap();
+        // The old renderer has not processed the move's swap: its monitor still reports the
+        // old column order, while the session's project is now in the new track order.
+        let state = session.execute("launcher.state", &json!({})).unwrap();
+        let tracks = state["tracks"].as_array().unwrap();
+        assert_eq!(tracks.iter().map(|track| track["track"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 1, 3, 4]);
+        assert_eq!(tracks[0]["playing"], Value::Null, "track 2 is idle");
+        assert_eq!(tracks[1]["playing"]["scene"], 0, "track 1 still shows its playing clip");
+    }
+    run(&mut projects, "audio.setOutput", json!({ "bufferFrames": 256 })).unwrap();
+    stand.run_latest();
+    let monitor = projects.session_mut(None).unwrap().player().unwrap().monitor();
+    assert_eq!(monitor.track_status(TrackId(1)).unwrap().status.playing, Some(0), "the moved track's clip resumes");
+    assert_eq!(monitor.track_status(TrackId(2)).unwrap().status.playing, None, "the other track is not resumed");
+}
+
+/// The output reopened after the session accepted a metronome change restores the accepted
+/// state, not the older reading the previous renderer had not yet published.
+#[test]
+fn a_reopen_restores_the_accepted_metronome_state() {
+    let (mut projects, stand) = with_stand(None);
+    projects.add(Session::new(project()), None).unwrap();
+    projects.open_output(None).unwrap();
+    {
+        let session = projects.session_mut(None).unwrap();
+        session.execute("transport.setMetronome", &json!({ "on": true })).unwrap();
+    }
+    stand.run_latest();
+    assert!(projects.session_mut(None).unwrap().player().unwrap().monitor().metronome());
+    {
+        let session = projects.session_mut(None).unwrap();
+        session.execute("transport.setMetronome", &json!({ "on": false })).unwrap();
+        assert!(session.player().unwrap().monitor().metronome(), "the old output has not taken the off command yet");
+    }
+    run(&mut projects, "audio.setOutput", json!({ "bufferFrames": 256 })).unwrap();
+    stand.run_latest();
+    let session = projects.session_mut(None).unwrap();
+    assert_eq!(session.execute("launcher.state", &json!({})).unwrap()["metronome"], false);
+    assert!(!session.player().unwrap().monitor().metronome(), "the replacement output does not restore stale on");
 }
 
 fn temp_dir(name: &str) -> std::path::PathBuf {

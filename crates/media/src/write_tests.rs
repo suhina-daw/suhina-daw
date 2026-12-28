@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     AudioFileSpec, AudioFormat, BitDepth, Dither, FloatWavWriter, Mp3Rate, WAV_MAX_BYTES, WriteMode, bytes_after,
-    write_audio_file,
+    write_audio_file, write_audio_file_with_progress,
 };
 use crate::decode_file;
 
@@ -801,6 +801,91 @@ fn the_real_writer_grows_linearly_over_correlated_noise() {
         assert!(per_block < 40_000, "{seconds} s runs to {size} bytes, {per_block} per block");
         decode_file(&path).unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[test]
+fn every_format_reports_progress_and_a_cancelled_write_leaves_nothing_behind() {
+    use std::cell::Cell;
+    let once = sine();
+    let samples: Vec<f32> = once.iter().chain(&once).copied().collect();
+    let specs = [
+        AudioFileSpec::float_wav(SR),
+        AudioFileSpec {
+            format: AudioFormat::Flac,
+            depth: BitDepth::Pcm24,
+            sample_rate: SR,
+            dither: true,
+            seed: 9,
+            mp3_rate: Mp3Rate::default(),
+            title: String::new(),
+        },
+        AudioFileSpec {
+            format: AudioFormat::Ogg,
+            depth: BitDepth::Float32,
+            sample_rate: SR,
+            dither: false,
+            seed: 9,
+            mp3_rate: Mp3Rate::default(),
+            title: String::new(),
+        },
+        AudioFileSpec {
+            format: AudioFormat::Mp3,
+            depth: BitDepth::Float32,
+            sample_rate: SR,
+            dither: false,
+            seed: 9,
+            mp3_rate: Mp3Rate::default(),
+            title: String::new(),
+        },
+    ];
+    for (index, spec) in specs.iter().enumerate() {
+        let format = spec.format.name();
+        let path = temp_file(&format!("watched-{index}"));
+        let mut fractions = Vec::new();
+        write_audio_file_with_progress(
+            &path,
+            &samples,
+            spec,
+            WriteMode::Replace,
+            &mut |fraction| fractions.push(fraction),
+            &|| false,
+        )
+        .unwrap();
+        assert!(path.exists(), "{format} wrote its file");
+        assert_eq!(fractions.last(), Some(&1.0), "{format} finished at 100%: {fractions:?}");
+        assert!(fractions.windows(2).all(|pair| pair[0] <= pair[1]), "{format} progress only moves forward");
+        cleanup(&[&path]);
+
+        // Cancelling after the first partial report stops the encode before the next block and
+        // removes the staged file as well as the destination it would have written.
+        let cancel = Cell::new(false);
+        let mut report = |fraction: f32| {
+            if fraction > 0.0 && fraction < 1.0 {
+                cancel.set(true);
+            }
+        };
+        let cancelled = || cancel.get();
+        let path = temp_file(&format!("watched-cancel-{index}"));
+        let error = write_audio_file_with_progress(
+            &path,
+            &samples,
+            spec,
+            WriteMode::Export { overwrite: false },
+            &mut report,
+            &cancelled,
+        )
+        .unwrap_err();
+        assert!(error.contains("cancelled"), "{format}: {error}");
+        assert!(!path.exists(), "{format}: a cancelled write left its destination");
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let staged_prefix = format!(".{name}.suhina-part-");
+        let leftovers = std::fs::read_dir(temp_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&staged_prefix))
+            .count();
+        assert_eq!(leftovers, 0, "{format}: a cancelled write left its staged file");
     }
 }
 

@@ -10,9 +10,9 @@ rust-version.workspace = true
 suhina-ui.workspace = true
 # Its trace points only; suhina-ui already depends on it.
 suhina-plugins.workspace = true
-egui = "0.37"  # MIT OR Apache-2.0
+egui = "0.38"  # MIT OR Apache-2.0
 # egui's wgpu renderer, and wgpu through it, as eframe uses them.
-egui-wgpu = "0.37"  # MIT OR Apache-2.0
+egui-wgpu = "0.38"  # MIT OR Apache-2.0
 
 [dev-dependencies]
 suhina-session.workspace = true

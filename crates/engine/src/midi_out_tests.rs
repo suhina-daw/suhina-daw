@@ -98,7 +98,7 @@ fn project(notes: Vec<Note>, tracks: u32) -> Project {
                     follow_action: Default::default(),
                     launch: Default::default(),
                     color: None,
-                    ara: false,
+                    ara: None,
                     audio: Default::default(),
                     swing: Default::default(),
                     extensions: Extensions::default(),

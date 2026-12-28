@@ -30,13 +30,18 @@ fn small_values_pass_and_large_ones_are_limited() {
         assert!((curve.apply(0.001) - 0.001).abs() < 1e-9);
         assert!(curve.apply(100.0) <= 1.0 && curve.apply(-100.0) >= -1.0);
         assert_eq!(curve.apply(f64::NAN), 0.0);
+        assert_eq!(curve.asymmetric(f64::NAN, 1.0), 0.0);
         assert_eq!(curve.asymmetric(f64::INFINITY, 1.0), 0.0);
+        assert_eq!(curve.asymmetric(f64::NEG_INFINITY, 1.0), 0.0);
         // The asymmetric curve always rises, and its negative half stops at -1 / (1 + bias).
         let values: Vec<f64> = (-400..=400).map(|i| curve.asymmetric(f64::from(i) * 0.05, 0.5)).collect();
         assert!(values.windows(2).all(|w| w[1] >= w[0]), "{curve:?}");
         assert!((curve.asymmetric(-100.0, 0.5) + 1.0 / 1.5).abs() < 1e-9);
         assert!((curve.asymmetric(0.001, 0.5) - 0.001).abs() < 1e-6);
         assert!((curve.asymmetric(-0.001, 0.5) + 0.001).abs() < 1e-6);
+        // A huge negative input reaches the same limit instead of overflowing k * v.
+        assert_eq!(curve.asymmetric(-1e308, 1.0), -0.5);
+        assert_eq!(curve.asymmetric(f64::MIN, 0.5), -1.0 / 1.5);
     }
 }
 
@@ -79,6 +84,10 @@ fn sines_fold_or_hold() {
     assert!((sine_fold(3.0) + 1.0).abs() < 1e-12);
     assert!(sine_fold(2.0).abs() < 1e-12);
     assert_eq!(sine_fold(f64::INFINITY), 0.0);
+    for v in [f64::MAX, f64::MIN, 1e300, -1e300] {
+        let y = sine_fold(v);
+        assert!(y.is_finite() && (-1.0..=1.0).contains(&y), "{v}: {y}");
+    }
 }
 
 #[test]

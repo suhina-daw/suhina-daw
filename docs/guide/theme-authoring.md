@@ -3,7 +3,7 @@ description: Guide for people and AI assistants writing or editing a Suhina them
 read_when: write a theme, edit a theme, theme author guide, theme.css, theme package, theme folder files, color tokens, quick controls, variants, AI theme edits
 type: howto
 status: current
-last_verified: 2026-12-06
+last_verified: 2026-12-26
 covers:
   - crates/ui/src/kit/theme.rs
 ---
@@ -509,8 +509,10 @@ specific selector to win over Suhina's.
   `--track-headerMutedBackground`, `--track-headerMutedSelectedBackground`), the browser's icons by kind
   (`--browser-icon-midi`, `--browser-icon-sample`, `--browser-icon-instrument`,
   `--browser-icon-effect`), the sample map's sounds (`--sample-kick`, `--sample-snare`, …
-  `--sample-other`) and an EQ's band hues (`--eq-band`, where the bands' hues start, and each
-  placement's: `--eq-left`, `--eq-right`, `--eq-mid`, `--eq-side`).
+  `--sample-other`), an EQ's band hues (`--eq-band`, where the bands' hues start, and each
+  placement's: `--eq-left`, `--eq-right`, `--eq-mid`, `--eq-side`) and the control surface
+  outlines' six colors in order (`--control-surface-1` to `--control-surface-6`, red, yellow,
+  blue, green, pink and orange).
 - **Opting out.** `"base": "none"` in `theme.json` leaves the base sheet out: your theme stands on
   the user-agent sheet, whose window has plain light text on an opaque dark background (the
   menus, pop-ups, tooltips and dialogs over it the same background) and no other colors, and
@@ -640,7 +642,7 @@ view and takes the pointer there, for example a browser floating over the left o
 `arrangement { track-headers: left; }` (or `right`) puts the Arrangement view's track
 headers on that side while the user's **Track headers** setting is *Theme*, its default. A user
 who chose Left or Right keeps their side.
-The toolbar exposes `browser`, `tempo`, `signature`, `grid`, `count-in`, `transport`,
+The toolbar exposes `browser`, `tempo`, `signature`, `scale`, `grid`, `count-in`, `transport`,
 `position`, `metronome`, `mapping`, `performance`, `views`, `agents` module ids.
 Device SDK controls are elements such as `device-panel`, `knob`, `button` and
 `device-control`; a control that has no effect in its device's current state is
@@ -681,7 +683,7 @@ control is dragged or shows the arrow of the drag's direction; `auto` keeps the 
 
 | Area (ancestor) | Parts (element or id) |
 |---|---|
-| Toolbar `toolbar` | `toolbar-module`, modules `#browser`, `#tempo`, `#position`, `#signature`, `#grid`, `#count-in`, `#metronome`, `#views`, `#performance`, `#mapping`, `#agents`; `#control-play`, `#control-stop`, `#control-record`, `#control-metronome-toggle`, `#control-browser-toggle` |
+| Toolbar `toolbar` | `toolbar-module`, modules `#browser`, `#tempo`, `#position`, `#signature`, `#scale`, `#grid`, `#count-in`, `#metronome`, `#views`, `#performance`, `#mapping`, `#agents`; `#control-play`, `#control-stop`, `#control-record`, `#control-metronome-toggle`, `#control-browser-toggle` |
 | Arrangement header `arrangement track-header` | `track-name`, `track-number`, `#control-track-on`, `#control-solo`, `#control-cue`, `#control-arm`, `#control-automation`, `#control-monitor`, `fold`, `#arrangement-volume`, `#arrangement-pan`, `send`, `value-fill`, `value-handle` |
 | Timeline `arrangement` | `ruler`, `ruler-number`, `ruler-tick`, `tempo-mark`, `loop-region`, `loop-line`, `marker`, `playhead`, `start-marker`, `grid-line`, `time-selection`, `marquee`, `track-lane`, `clip`, `clip-name`, `clip-waveform`, `clip-notes`, `clip-gain`, `clip-fade`, `clip-fade-handle`, `clip-envelope`, `take-header`, `automation-header`, `automation-lane`, `automation-line`, `automation-point`, `automation-pin`, `arrangement-tool`, `#control-add-midi-track`, `#control-add-audio-track`, `#control-add-return-track` |
 | Launcher and mixer `session`, `mixer` | `track-column`, `slot`, `slot-mark`, `slot-record`, `scene`, `scene-column`, `mapping-overlay`, `frozen`, `#mixer-volume`, `#mixer-pan`, `pan-center`, `#mixer-send-N`, `fader`, `fader-cap`, `fader-rail`, `fader-scale`, `meter`, `meter-level`, `meter-clip`, `device-list`, `device-row`, `scroll-bar`, `#mixer-divider`, `#mixer-splitter` |
@@ -737,6 +739,7 @@ Elements, by name:
 | `#control-device-on` | a device's on switch (`[checked]` while it runs): a rule for every `button` reaches it, as it does any button, so a theme with one states `#control-device-on[checked]` |
 | `button[kind="close"]`, `button[kind="more"]` | an expanded panel's × and the browser's more tags: buttons like any other, so a rule for every `button` reaches them too; the base sheet draws the … with no fill until the pointer is on it |
 | `device[kind="group"]`, `device-row` | a device group's panel, and its branches (`[selected]` while shown, `[muted]` while muted); its `+ Branch` is a push button, `#control-add-branch`; a device's `accent-color` outlines it while selected |
+| `button[kind="pad"]`, `button[kind="pad-play"]` | a drum kit's pad (`[selected]` while its chain shows, `[muted]` while muted), whose border sets it off from the pads around it, and the play button on it |
 | `icon[kind]` in the piano roll | its tool pointer (`pointer`, the ring its `background-color`) and the strip's magnifier (`magnifier`); a clip's color swatch is `icon[kind="swatch"]` |
 | `start-page`, `plugin-manager` | the page with no project open, the Plug-in manager |
 | `dialog-title`, `dialog-actions`, `list-row`, `theme-card` | a dialog's title row (`background-color`; its words `label[kind="title"]`); a dialog's row of buttons (a flex row: `justify-content`, `gap`); a row of a list a click picks, in a dialog, on the start page, in the quick-add and project switcher lists and the Plug-in manager (`[selected]` for the picked one); a theme's card in the picker (`[selected]` for the theme in use: `border-color`, `background-color` for its tint, `accent-color` for the word *Active*) |
@@ -749,6 +752,7 @@ Elements, by name:
 | `separator[kind]` | the views' lines: the Launcher's between its bands (`band`), its columns (`column`) and its slots (`slot`); the Arrangement's under its rows (`row`), between its bands (`band`) and under each lane (`lane`), in their `color` |
 | `frozen` | a frozen track: the mark in its header (`kind="mark"`), the veil over its clips (`kind="clip"`) and over its devices (`kind="devices"`) |
 | `slot-mark`, `slot-record`, `mapping-overlay`, `drop-target` | the mark in an empty slot with a stop button; an armed slot's record button (`[recording]`); the tint over a control while keys are mapped (`[selected]` on the picked one); where a drop lands (`kind="area"`, `kind="insert"`, and `kind="append"`, the slot with a + after a chain's last device) |
+| `control-surface[kind]` | the 2 px outline around the slots a control surface shows in the Launcher, its `color` by the surface's place among the surfaces: `kind="1"` to `"6"` in red, yellow, blue, green, pink and orange (the base sheet's `--control-surface-1` to `--control-surface-6`), repeating after the sixth |
 | `grid-line`, `tempo-mark`, `start-marker`, `marker` | the Arrangement's grid lines (`kind="bar"`, `kind="beat"`), a tempo or time-signature change, the play start marker, a marker's tag |
 | `time-selection`, `marquee` | selected time (`background-color` over the lanes, `color` at its edges; `kind="ruler"`, `"draw"`, `"editor"`, `"take"`, `"automation"`), and the rectangle that picks clips, notes (piano roll) or sample-map points |
 | `clip-fade`, `clip-envelope`, `take-header` | a fade's line (`kind="crossfade"` between takes), a clip's gain envelope while it is edited, a take lane's header |
@@ -770,7 +774,7 @@ Ids:
 
 | Id | What it is |
 |---|---|
-| `#browser`, `#tempo`, `#signature`, `#grid`, `#count-in`, `#metronome`, `#transport`, `#position`, `#views`, `#performance` (RAM and CPU), `#mapping`, `#agents` | the toolbar's areas (`toolbar-module`) |
+| `#browser`, `#tempo`, `#signature`, `#scale`, `#grid`, `#count-in`, `#metronome`, `#transport`, `#position`, `#views`, `#performance` (RAM and CPU), `#mapping`, `#agents` | the toolbar's areas (`toolbar-module`) |
 | `#control-play`, `#control-stop`, `#control-record`, `#control-browser-toggle`, `#control-metronome-toggle` | the toolbar's main buttons |
 | `#control-solo`, `#control-cue`, `#control-arm`, `#control-track-on` | a track's solo, cue, arm and on (the track number in the mixer) buttons |
 | `#arrangement-volume`, `#arrangement-pan` | a track header's volume and pan fields |
@@ -1036,9 +1040,9 @@ text-input { background-color: #15171A; }
 Every dialog is one element, `dialog`, told apart by its `name` attribute: `about`, `agent`,
 `ara-edits`, `backup`, `closing`, `color-picker` (the track color window), `export`,
 `folder-drop`, `group-removal`, `loading`, `missing-files`, `move-folder`, `name-clash`,
-`project` (New or open), `reset-warp` (the audio editor's Reset warp), `save`, `splash`,
-`theme-exists`, `unfreeze`, `unsaved` and `updates`. One rule
-styles them all, and one more styles one:
+`plugin-configure` (a plug-in's parameters), `project` (New or open), `reset-warp` (the audio
+editor's Reset warp), `save`, `splash`, `theme-exists`, `unfreeze`, `unsaved` and `updates`. One
+rule styles them all, and one more styles one:
 
 ```css
 dialog { background-color: var(--panel-background); border-color: var(--border-strong); border-radius: 8px; padding: 12px; }

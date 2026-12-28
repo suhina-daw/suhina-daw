@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 pub use suhina_media::info::FileKind;
 
-pub use crate::index::FolderIndex;
+pub use crate::index::{FolderContent, FolderIndex};
 use crate::store::Store;
 pub use crate::store::{
     Group, MAX_FOLDERS, MAX_RECENT, MAX_TAG_DEPTH, MAX_TAG_LIMIT, Section, SectionKind, Tag, TagEntry, TagFolder,
@@ -96,6 +96,8 @@ impl Item {
 pub struct FolderStatus {
     pub path: PathBuf,
     pub state: FolderState,
+    /// Which of its files the index lists.
+    pub content: FolderContent,
     pub files: usize,
     /// Why its index is not complete, when a limit was reached.
     pub note: Option<String>,
@@ -326,7 +328,13 @@ impl Library {
             self.warnings.extend(warnings);
         }
         for root in self.store.folders.clone() {
-            let index = self.index_file(&root).and_then(|f| FolderIndex::load(&root, &f)).unwrap_or_default();
+            // An index saved for another content is not this folder's: it is read again.
+            let content = self.store.content_of(&root);
+            let index = self
+                .index_file(&root)
+                .and_then(|f| FolderIndex::load(&root, &f))
+                .filter(|index| index.content == content)
+                .unwrap_or_else(|| FolderIndex { content, ..FolderIndex::default() });
             let state = if index::dir_time(&root).is_some() { FolderState::Idle } else { FolderState::Missing };
             self.folders.push(Folder { path: root, index: Arc::new(index), state });
         }
@@ -358,7 +366,8 @@ impl Library {
         for folder in &mut self.folders {
             let saved = (!folder.index.dirs.is_empty()).then(|| (*folder.index).clone());
             let file = self.settings.as_ref().map(|s| s.join(INDEX_FOLDER).join(index_name(&folder.path)));
-            if running.to.send(ToWorker::Add { root: folder.path.clone(), saved, file }).is_ok() {
+            let content = folder.index.content;
+            if running.to.send(ToWorker::Add { root: folder.path.clone(), saved, file, content }).is_ok() {
                 running.outstanding += 1;
             }
             folder.state = FolderState::Scanning;
@@ -434,15 +443,21 @@ impl Library {
             .map(|f| FolderStatus {
                 path: f.path.clone(),
                 state: f.state,
+                content: f.index.content,
                 files: f.index.files.len(),
                 note: f.index.note.clone(),
             })
             .collect()
     }
 
-    /// Adds a folder. It is read at once (on the background thread when the library is
-    /// started).
+    /// Adds a folder that lists every file. It is read at once (on the background thread when
+    /// the library is started).
     pub fn add_folder(&mut self, path: &Path) -> Result<PathBuf, String> {
+        self.add_folder_as(path, FolderContent::All)
+    }
+
+    /// Adds a folder kept for `content`: its index lists only the files that content lists.
+    pub fn add_folder_as(&mut self, path: &Path, content: FolderContent) -> Result<PathBuf, String> {
         self.load();
         let path = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if index::dir_time(&path).is_none() {
@@ -455,25 +470,60 @@ impl Library {
             return Err(format!("the library holds at most {MAX_FOLDERS} folders"));
         }
         self.store.folders.push(path.clone());
+        self.store.set_content(&path, content);
         self.save()?;
-        let file = self.index_file(&path);
+        self.folders.push(Folder { path: path.clone(), index: Arc::default(), state: FolderState::Idle });
+        self.read_folder(&path, content);
+        Ok(path)
+    }
+
+    /// Reads the folder `path` from nothing as one kept for `content`: on the background thread
+    /// when the library is started, at once when it is not.
+    fn read_folder(&mut self, path: &Path, content: FolderContent) {
+        let file = self.index_file(path);
+        let Some(folder) = self.folders.iter_mut().find(|f| f.path == path) else { return };
         match self.running.as_mut() {
             Some(running) => {
-                if running.to.send(ToWorker::Add { root: path.clone(), saved: None, file }).is_ok() {
+                // A folder the thread keeps already is dropped there first, with its watch.
+                if running.to.send(ToWorker::Remove(folder.path.clone())).is_ok() {
                     running.outstanding += 1;
                 }
-                self.folders.push(Folder { path: path.clone(), index: Arc::default(), state: FolderState::Scanning });
+                let add = ToWorker::Add { root: folder.path.clone(), saved: None, file, content };
+                if running.to.send(add).is_ok() {
+                    running.outstanding += 1;
+                }
+                folder.index = Arc::new(FolderIndex { content, ..FolderIndex::default() });
+                folder.state = FolderState::Scanning;
             }
             None => {
-                let index = FolderIndex::scan(&path);
+                let index = FolderIndex::scan_as(&folder.path, content);
                 if let Some(file) = file {
-                    let _ = index.save(&path, &file);
+                    let _ = index.save(&folder.path, &file);
                 }
-                self.folders.push(Folder { path: path.clone(), index: Arc::new(index), state: FolderState::Idle });
+                folder.index = Arc::new(index);
+                folder.state =
+                    if index::dir_time(&folder.path).is_some() { FolderState::Idle } else { FolderState::Missing };
             }
         }
         self.revision = self.revision.wrapping_add(1);
-        Ok(path)
+    }
+
+    /// Keeps the folder `path` for `content` from now on, and reads it again: the files that
+    /// content does not list leave the index, the ones it lists come in.
+    pub fn set_folder_content(&mut self, path: &Path, content: FolderContent) -> Result<PathBuf, String> {
+        self.load();
+        let root = self
+            .folders
+            .iter()
+            .find(|f| f.path == path || std::path::absolute(path).is_ok_and(|a| a == f.path))
+            .map(|f| f.path.clone())
+            .ok_or_else(|| format!("{} is not in the library", path.display()))?;
+        if self.store.content_of(&root) != content {
+            self.store.set_content(&root, content);
+            self.save()?;
+            self.read_folder(&root, content);
+        }
+        Ok(root)
     }
 
     pub fn remove_folder(&mut self, path: &Path) -> Result<(), String> {
@@ -485,6 +535,7 @@ impl Library {
             .ok_or_else(|| format!("{} is not in the library", path.display()))?;
         let folder = self.folders.remove(found);
         self.store.folders.retain(|f| *f != folder.path);
+        self.store.set_content(&folder.path, FolderContent::All);
         if let Some(file) = self.index_file(&folder.path) {
             let _ = std::fs::remove_file(file);
         }
@@ -522,7 +573,7 @@ impl Library {
                     if root.as_ref().is_some_and(|r| *r != folder.path) {
                         continue;
                     }
-                    let index = FolderIndex::scan(&folder.path);
+                    let index = FolderIndex::scan_as(&folder.path, folder.index.content);
                     if let Some(file) = file {
                         let _ = index.save(&folder.path, &file);
                     }
@@ -732,6 +783,28 @@ impl Library {
             .collect();
         for root in roots {
             self.refresh(Some(&root))?;
+        }
+        Ok(())
+    }
+
+    /// Forgets an item that is gone: its pin, its recent places and its color tags are removed
+    /// from `browser.json`. A file moved keeps them with [`Library::relocate`]. A failed save
+    /// leaves the store and its revision as they were, so a later call tries again.
+    pub fn forget(&mut self, item: &Path) -> Result<(), String> {
+        self.load();
+        let mut store = self.store.clone();
+        if !store.forget(&Item::File(item.to_path_buf()).key()) {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.store, store);
+        let revision = self.tag_revision;
+        // The tag records went with it: the rows' caches read the same revision the tag
+        // commands do ([#1196]).
+        self.tag_revision = self.tag_revision.wrapping_add(1);
+        if let Err(error) = self.save() {
+            self.store = previous;
+            self.tag_revision = revision;
+            return Err(error);
         }
         Ok(())
     }

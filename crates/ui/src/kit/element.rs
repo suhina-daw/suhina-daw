@@ -1084,6 +1084,7 @@ names! {
     SCENE_COLUMN = "scene-column";
     SCENE = "scene";
     SLOT = "slot";
+    CONTROL_SURFACE = "control-surface";
     MAPPING_OVERLAY = "mapping-overlay";
     FROZEN = "frozen";
     SLOT_RECORD = "slot-record";

@@ -60,6 +60,11 @@ pub(crate) trait HostedPlugin {
 
     fn close_editor(&mut self) {}
 
+    /// The window its open editor is in.
+    fn editor_window(&self) -> Option<window::WindowId> {
+        None
+    }
+
     /// Keeps an open editor in step with its window; whether the user closed it.
     fn editor_tick(&mut self) -> bool {
         false
@@ -109,6 +114,7 @@ pub(crate) trait AraHost {
     /// Whether the plug-in supports ARA.
     fn edits_clips(&self) -> bool;
     /// How far its analysis has come since the last call, if it moved.
+    fn take_ara_changed(&self) -> bool;
     fn take_ara_analysis(&self) -> Option<Option<f32>>;
     /// The notes it found in its regions since the last call (#720).
     fn take_ara_notes(&self) -> Vec<(String, Vec<AraNote>, bool)>;
@@ -126,6 +132,10 @@ pub(crate) trait AraHost {
 impl dyn HostedPlugin {
     pub(crate) fn edits_clips(&self) -> bool {
         self.ara().is_some_and(AraHost::edits_clips)
+    }
+
+    pub(crate) fn take_ara_changed(&self) -> bool {
+        self.ara().is_some_and(|ara| ara.take_ara_changed())
     }
 
     pub(crate) fn take_ara_analysis(&self) -> Option<Option<f32>> {
@@ -185,6 +195,9 @@ impl HostedPlugin for clap::ClapPlugin {
     }
     fn close_editor(&mut self) {
         clap::ClapPlugin::close_editor(self);
+    }
+    fn editor_window(&self) -> Option<window::WindowId> {
+        clap::ClapPlugin::editor_window(self)
     }
     fn editor_tick(&mut self) -> bool {
         clap::ClapPlugin::editor_tick(self)
@@ -252,6 +265,9 @@ impl HostedPlugin for vst2::host::Vst2Plugin {
     fn close_editor(&mut self) {
         vst2::host::Vst2Plugin::close_editor(self);
     }
+    fn editor_window(&self) -> Option<window::WindowId> {
+        vst2::host::Vst2Plugin::editor_window(self)
+    }
     fn editor_tick(&mut self) -> bool {
         vst2::host::Vst2Plugin::editor_tick(self)
     }
@@ -317,6 +333,9 @@ impl HostedPlugin for vst3::Vst3Plugin {
     fn close_editor(&mut self) {
         vst3::Vst3Plugin::close_editor(self);
     }
+    fn editor_window(&self) -> Option<window::WindowId> {
+        vst3::Vst3Plugin::editor_window(self)
+    }
     fn editor_tick(&mut self) -> bool {
         vst3::Vst3Plugin::editor_tick(self)
     }
@@ -367,6 +386,10 @@ impl AraHost for vst3::Vst3Plugin {
     fn edits_clips(&self) -> bool {
         vst3::Vst3Plugin::edits_clips(self)
     }
+    fn take_ara_changed(&self) -> bool {
+        vst3::Vst3Plugin::take_ara_changed(self)
+    }
+
     fn take_ara_analysis(&self) -> Option<Option<f32>> {
         vst3::Vst3Plugin::take_ara_analysis(self)
     }

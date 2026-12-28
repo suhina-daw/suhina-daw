@@ -10,7 +10,7 @@ mod track_notes;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use cmd::audio::audio_devices;
+use cmd::audio::audio;
 use cmd::mcp::mcp;
 use cmd::plugin::{plugin, plugins};
 use cmd::theme::theme;
@@ -30,16 +30,19 @@ usage: suhina-cli render (<project.als> | --demo) -o <out.wav> [--cue <cue.wav>]
        suhina-cli mcp [--read-root <dir>] [--write-root <dir>] [--audio]
        suhina-cli mcp --attach
        suhina-cli audio devices
+       suhina-cli audio analyze (<project> | --demo | --sample <file> | --reference <file>)
+                         [--track <id or name> | --clip <id or name>] [--start <seconds>] [--seconds <duration>]
        suhina-cli plugins (scan [--all] | scan-file <file> | list [--ignored] | folders
                              | add-folder <dir> [--format (any | vst3 | clap | vst2 | au)] | remove-folder <dir>
                              | (folder-on | folder-off) <dir> | (enable | disable) <plug-in>
                              | (own | disown) <plug-in>
-                             | check <project.als> | set-hosting <plug-in> (binary | vendor | instance))
+                             | check <project.als> | set-hosting <plug-in> (binary | vendor | instance)
+                             | preset-plugin <type> [<plug-in>])
        suhina-cli plugin run <plug-in> (<in-audio> | -) <out.wav> [--tail <seconds>] [--state <file>]
        suhina-cli plugin run-device <project.als> <device> (<in-audio> | -) <out.wav> [--tail <seconds>]
                                      [--from <bar>] [--seconds <seconds>]
        suhina-cli plugin (params <plug-in> | params-device <project.als> <device>)
-       suhina-cli plugin (edit <plug-in> | edit-device <project.als> <device>) [--save <file>]
+       suhina-cli plugin (edit <plug-in> [--drop <file>] | edit-device <project.als> <device>) [--save <file>]
 
 commands:
   render    render a project offline to a 32-bit float stereo WAV file; --source renders one
@@ -58,7 +61,7 @@ commands:
             projects open in the running suhina app of this build instead, once the app
             lets agents in (Settings › Agents and updates) and the person allows the connection
   audio     audio devices: list the audio hosts (WASAPI, ASIO, ALSA...) and each one's output
-            devices with their sample rates and buffer sizes
+            devices with their sample rates and buffer sizes. audio analyze prints local measurements as JSON
   plugins   find installed plug-ins: scan looks in the standard folders and the added ones
             (new and changed files and failed ones again, or every file with --all; scan-file
             reads one file again), list shows what was found, what failed and what is built for
@@ -68,7 +71,9 @@ commands:
             disown mark a plug-in as the user's own or take the mark away; check
             lists a project's plug-ins and the installed plug-in found for each, or none;
             set-hosting chooses whether a plug-in's instances share a process per file (the
-            default), per vendor, or each run in one of their own
+            default), per vendor, or each run in one of their own; preset-plugin chooses the
+            plug-in a type of preset opens in (list gives the types and the choices), or without
+            one the default again
   fm-synth  fm-synth voices: list the voices in a DX7 voice or bank file (.syx)
   theme     theme pack: pack a theme's folder (its theme.css and files) into a theme package
             with a manifest of each file's SHA-256 sum, after checking it as an import does;
@@ -220,7 +225,7 @@ fn subcommand(name: &str) -> Option<Subcommand> {
         "fm-synth" => fm_synth,
         "theme" => theme,
         "plugin" => plugin,
-        "audio" => audio_devices,
+        "audio" => audio,
         "plugins" => plugins,
         "commands" => list_commands,
         "mcp" => mcp,
@@ -523,6 +528,8 @@ fn put_fm_synth_on_note_tracks(project: &mut Project, patch: &suhina_device_fm_s
         enabled: true,
         state: None,
         params,
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         clip_host: false,
         extensions: Extensions::default(),

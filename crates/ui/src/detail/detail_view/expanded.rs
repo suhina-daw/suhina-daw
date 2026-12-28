@@ -5,6 +5,27 @@
 
 use super::*;
 
+/// The expanded panel's device the detail area is showing this frame, if one is. Both the
+/// expanded panel and the compact panel of its device read this snapshot: a click on the header's
+/// expand button closes the panel while the detail area draws, and the compact EQ panel must not
+/// start drawing its display in the background in the same frame the snapshotted strip draws it
+/// in the foreground (one widget id in two layers, #1745).
+const SHOWN_THIS_FRAME: &str = "device-expanded-shown-this-frame";
+
+/// The expanded panel being drawn this frame, as recorded by [`note_expanded_shown`].
+pub fn expanded_shown(ctx: &egui::Context) -> Option<(TrackId, DeviceAt)> {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<(u64, Option<(TrackId, DeviceAt)>)>(Id::unique(SHOWN_THIS_FRAME)))
+        .filter(|(at, _)| *at == frame)
+        .and_then(|(_, open)| open)
+}
+
+/// Records the expanded panel being drawn this frame, as [`expanded_device`] returned it.
+pub(crate) fn note_expanded_shown(ctx: &egui::Context, open: Option<(TrackId, DeviceAt)>) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::unique(SHOWN_THIS_FRAME), (frame, open)));
+}
+
 /// Where the open expanded panel's device is, kept in the window's memory while the app runs.
 pub(super) fn expanded_id() -> Id {
     Id::unique("device-expanded")
@@ -17,6 +38,11 @@ pub fn expanded(ctx: &egui::Context) -> Option<(TrackId, DeviceAt)> {
 
 /// Opens the expanded panel of the device at `at` on `track`, closing any other.
 pub(crate) fn open_expanded(ctx: &egui::Context, track: TrackId, at: DeviceAt) {
+    if let Some((old_track, old_at)) = expanded(ctx)
+        && (old_track != track || old_at != at)
+    {
+        crate::detail::device_mapping::exit(ctx, old_track, &old_at);
+    }
     ctx.data_mut(|d| d.insert_temp(expanded_id(), (track, at)));
 }
 
@@ -28,15 +54,6 @@ pub fn close_expanded(ctx: &egui::Context) {
 /// The open expanded panel's device in what the detail area shows, with its track. A panel
 /// whose device is no longer shown (another track selected, the device removed) closes.
 pub fn expanded_device(ctx: &egui::Context, detail: &Detail) -> Option<(TrackId, DeviceBox)> {
-    /// The device at `at` among `devices` or inside their groups' branches.
-    fn find<'a>(devices: &'a [DeviceBox], at: &DeviceAt) -> Option<&'a DeviceBox> {
-        devices.iter().find_map(|device| {
-            if &device.at == at {
-                return Some(device);
-            }
-            device.group.as_ref()?.branches.iter().find_map(|branch| find(&branch.devices, at))
-        })
-    }
     let (track, at) = expanded(ctx)?;
     let chain = match detail {
         Detail::Devices(chain) | Detail::Clip(_, chain) => Some(chain),
@@ -44,9 +61,10 @@ pub fn expanded_device(ctx: &egui::Context, detail: &Detail) -> Option<(TrackId,
     };
     let found = chain
         .filter(|chain| chain.track == track)
-        .and_then(|chain| find(&chain.devices, &at))
+        .and_then(|chain| find_device(&chain.devices, &at))
         .filter(|device| device.graph.as_ref().is_some_and(|g| g.expanded.is_some()));
     if found.is_none() {
+        crate::detail::device_mapping::exit(ctx, track, &at);
         close_expanded(ctx);
     }
     found.map(|device| (track, device.clone()))
@@ -101,6 +119,20 @@ const MAX_SCALE: f32 = 3.0;
 /// The side of the corner a floating window is resized by.
 const GRIP: f32 = 14.0;
 
+/// The least the strip of `canvas` is tall while the main area has the room. A display that lays
+/// out from its room (the EQ's) keeps [`STRIP_LEAST`]. A drawing that is dragged on (Multiband's
+/// crossovers) is stretched with its canvas, so it keeps the height the canvas was drawn at, up to
+/// the same least: taller would only distort it. Any other canvas goes down to [`STRIP_LOWEST`].
+pub(crate) fn strip_least(canvas: &suhina_device_sdk::ui::DeviceUi) -> f32 {
+    if crate::detail::device_canvas::has_display(canvas) {
+        STRIP_LEAST
+    } else if crate::detail::device_canvas::has_handles(canvas) {
+        (ROW + PAD + canvas.size[1] + PAD * 2.0).clamp(STRIP_LOWEST, STRIP_LEAST)
+    } else {
+        STRIP_LOWEST
+    }
+}
+
 /// Draws `device`'s expanded panel on top of the views: a window over `room` (the workspace, the
 /// browser and the detail area included), first centered on `area` (the main area), with a title
 /// row (its name and a close button) that moves it and a corner at its bottom right that resizes
@@ -134,28 +166,40 @@ pub fn show_expanded(
     track: TrackId,
     device: &DeviceBox,
     actions: &mut Vec<Action>,
+    escape_blocked: bool,
 ) -> bool {
+    crate::detail::macro_map::publish(ui.ctx(), track, &device.at, &device.macros);
     let Some((graph, canvas)) = device.graph.as_ref().and_then(|g| Some((g, g.expanded.as_ref()?))) else {
         return false;
     };
     // The device's own state its body widgets read: no folders' lists here, so a file row
     // would stay empty — no device's expanded canvas places one for now.
+    let mapping_active =
+        !device.map_candidates.is_empty() && crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at);
     let state = crate::detail::device_widgets::PanelState {
         name: device.name.clone(),
+        device: device.id,
         enabled: device.enabled,
         file: device.file.as_deref().unwrap_or(""),
         lists: None,
+        mapping: mapping_active.then_some(crate::detail::device_widgets::DeviceMapping {
+            candidates: &device.map_candidates,
+            mapped: &device.mapped_dials,
+            compact: false,
+        }),
+        modulated: &device.modulated_params,
+        lfo_slots: &device.lfo_slots,
+        builtin: device.is_builtin.then_some(device.theme_id.as_str()),
+        expanded: true,
     };
     let size = Vec2::new(canvas.size[0], canvas.size[1]);
     // A strip across the bottom of the main area: the canvas scaled to its width (half to two and
     // a half times its own size), the strip as tall as the scaled canvas; the views stay above.
     // The strip's height: its canvas's at the strip's width unless the header was dragged; kept
-    // per device while the app runs. Never lower than `STRIP_LEAST` while the area has the room.
+    // per device while the app runs. Never lower than `strip_least` while the area has the room.
     let height_id = Id::unique(("device-expanded-height", track.0, &device.at));
     let fitted = ROW + PAD + size.y * ((area.width() - PAD * 2.0) / size.x).clamp(0.5, 2.5) + PAD * 2.0;
-    // Only a display that lays out from its room needs the readable height; any other canvas is
-    // stretched on both axes, and a strip taller than it fits would only distort it.
-    let lowest = if crate::detail::device_canvas::has_display(canvas) { STRIP_LEAST } else { STRIP_LOWEST };
+    let lowest = strip_least(canvas);
     let least = lowest.min(area.height());
     let wanted = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(fitted.max(lowest));
     // Any other canvas floats over the workspace as a window: the canvas at a scale (its own size
@@ -255,7 +299,24 @@ pub fn show_expanded(
                         ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
                     }
                 }
-                let name = header.shrink2(Vec2::new(PAD * 2.0, 0.0)).with_max_x(header.right() - 32.0);
+                let mut name_right = header.right() - 32.0;
+                if !device.map_candidates.is_empty() {
+                    let button = crate::detail::device_mapping::map_button(
+                        ui,
+                        &painter,
+                        name_right,
+                        header.center().y,
+                        track,
+                        device,
+                    );
+                    name_right = button.left() - PAD;
+                    if crate::detail::device_mapping::is_active(ui.ctx(), track, &device.at) {
+                        name_right = crate::detail::device_mapping::header_editor(
+                            ui, &painter, header, name_right, "expanded", track, device, actions,
+                        );
+                    }
+                }
+                let name = header.shrink2(Vec2::new(PAD * 2.0, 0.0)).with_max_x(name_right.max(header.left() + PAD));
                 if !crate::app::renaming_device(ui.ctx(), track, &device.at) {
                     let font = theme::ui_font(theme::TEXT);
                     widgets::text_in(&painter, name, Align2::LEFT_CENTER, &device.name, font, ink);
@@ -285,14 +346,17 @@ pub fn show_expanded(
                 }
                 // Escape closes a menu open in the strip or anywhere else (a band's menu in another
                 // EQ of the chain, closed by this Escape before the strip is drawn), or cancels
-                // what is typed into one of its values, before it closes the strip.
-                let escape = (!ui.ctx().egui_wants_keyboard_input()
-                    || crate::detail::device_canvas::owns_keyboard(ui.ctx()))
-                    && !ui.ctx().text_edit_focused()
+                // what is typed into one of its values, before it closes the strip. A focused
+                // button or canvas control does not keep Escape from closing the panel; a modal
+                // dialog over the panel keeps it instead.
+                let escape = !escape_blocked
+                    && crate::detail::detail_view::configured(ui.ctx()).is_none()
+                    && !widgets::text_edit_owns_keyboard(ui.ctx())
                     && !popup_open(ui.ctx())
                     && !widgets::value_active(ui.ctx())
                     && ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if response.clicked() || escape {
+                    crate::detail::device_mapping::exit(ui.ctx(), track, &device.at);
                     close_expanded(ui.ctx());
                 }
                 let body = Rect::from_min_max(
@@ -315,6 +379,7 @@ pub fn show_expanded(
                         true,
                     );
                     crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
+                    widgets::note_text_edit_focus(ui.ctx());
                     return;
                 }
                 // The canvas stretched to the strip on each axis.
@@ -329,6 +394,7 @@ pub fn show_expanded(
                     actions,
                 );
                 crate::detail::device_canvas::collect_editor_keyboard(ui.ctx(), false);
+                widgets::note_text_edit_focus(ui.ctx());
             });
     // A press on the panel, where nothing drawn over it (a menu) took it.
     let layer = shown.response.layer_id;
@@ -405,7 +471,12 @@ pub(super) fn graph_controls(
             for (parameter, cell) in
                 graph.parameters.iter().filter(|p| !hidden.contains(&p.id) && !p.is_readout()).zip(&cells)
             {
-                parameter_cell(ui, painter, cell.translate(origin), parameter, track, at, actions);
+                let rect = cell.translate(origin);
+                let mappable = crate::detail::lfo_modulation::generated_control_mappable(parameter.control);
+                let armed =
+                    crate::detail::lfo_modulation::target_mode(ui.ctx(), track, at, state.builtin, parameter, mappable);
+                let modulated = state.modulated.iter().find(|m| m.param == parameter.id);
+                parameter_cell(ui, painter, rect, parameter, track, at, actions, modulated, armed.as_ref());
             }
         });
     });

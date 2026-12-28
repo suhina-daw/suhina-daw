@@ -114,6 +114,7 @@ impl<const N: usize> ModalBank<N> {
             mode.cosine = cosine * mode.radius;
             mode.sine = sine * mode.radius;
         }
+        self.active = self.modes.iter().any(|m| m.real.abs() + m.imaginary.abs() >= 1e-12);
     }
 
     /// Advance one sample. Silent banks return immediately; tiny tails are cleared before

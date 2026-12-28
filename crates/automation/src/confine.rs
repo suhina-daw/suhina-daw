@@ -21,7 +21,8 @@ use crate::workspace::{Workspace, display_path};
 /// (`docs/spec/browser.md` › Commands), found by the type of each parameter
 /// ([`ParamType::Path`]): files, folders, library items and places. The files and folders a
 /// command writes are checked against the write root by that command's own rule
-/// ([`confine_save`], [`confine_export`], [`confine_autosave`], [`confine_collect`]); `source` is
+/// ([`confine_save`], [`confine_export`], [`confine_autosave`], [`confine_collect`],
+/// [`confine_reverse`]); `source` is
 /// the file the project was opened from or last saved to.
 pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Option<&Path>) -> Result<Value, String> {
     match id {
@@ -29,6 +30,7 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
         "project.export" => confine_export(workspace, &mut params)?,
         "project.autosave" => confine_autosave(workspace, &params, source)?,
         "project.collect" => confine_collect(workspace, &mut params, source)?,
+        "clip.reverse" => confine_reverse(workspace, source)?,
         // Copies are written only into a folder below the write root (#865); the files they read
         // are its `items`, checked below like any other.
         "library.copyTo" => {
@@ -75,14 +77,34 @@ pub fn confine(workspace: &Workspace, id: &str, mut params: Value, source: Optio
     if matches!(id, "device.add" | "track.add")
         && let Some(preset) = params.get("preset").and_then(Value::as_str)
     {
-        match suhina_session::instrument_preset_reference(Path::new(preset))? {
-            Some(suhina_session::InstrumentPresetReference::Library) => {
-                return Err("an agent cannot load a library-referenced Instrument source through a preset; use a collected preset inside the read root".into());
+        for reference in suhina_session::instrument_preset_references(Path::new(preset))? {
+            match reference {
+                suhina_session::InstrumentPresetReference::Library => {
+                    return Err("an agent cannot load a library-referenced Instrument source through a preset; use a collected preset inside the read root".into());
+                }
+                // A collected source or a fitted model beside the preset.
+                suhina_session::InstrumentPresetReference::Collected(file) => {
+                    workspace.readable(file.to_str().ok_or("a file the preset reads has no Unicode path")?)?;
+                }
             }
-            Some(suhina_session::InstrumentPresetReference::Collected(source)) => {
-                workspace.readable(source.to_str().ok_or("the collected source path is not Unicode")?)?;
+        }
+        // A drum kit preset carries the files its pads read; they are not command parameters,
+        // so the path loop above cannot see them. Check every one that exists against the same root.
+        for file in suhina_session::group_preset_audio_files(Path::new(preset)).map_err(|e| e.to_string())? {
+            if file.exists() {
+                workspace.readable(&file.display().to_string())?;
             }
-            None => {}
+        }
+    }
+    if id == "instrument.fitFolder"
+        && let Some(folder) = params.get("path").and_then(Value::as_str)
+    {
+        // The folder is below the read root, but a link inside it can lead out of it, and the fit
+        // reads every audio file the folder lists. Each must be below the read root too.
+        for file in suhina_session::folder_audio_files(Path::new(folder))? {
+            workspace
+                .readable(&file.display().to_string())
+                .map_err(|_| format!("{} leads outside the read root", file.display()))?;
         }
     }
     Ok(params)
@@ -192,6 +214,20 @@ fn confine_autosave(workspace: &Workspace, params: &Value, source: Option<&Path>
         if std::fs::symlink_metadata(&backups).is_ok() {
             workspace.writable_folder(&backups)?;
         }
+    }
+    Ok(())
+}
+
+/// `clip.reverse` writes the reversed audio into `Reversed` beside the project's file, a path the
+/// command takes from the project rather than from a parameter: that folder is below the write
+/// root, and so is a `Reversed` that is there already, so a symlink there cannot lead out.
+fn confine_reverse(workspace: &Workspace, source: Option<&Path>) -> Result<(), String> {
+    let source = source.ok_or("over MCP only a project with a file below the write root can have audio reversed")?;
+    let folder = source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    workspace.writable_folder(folder)?;
+    let reversed = folder.join(suhina_session::REVERSED_FOLDER);
+    if std::fs::symlink_metadata(&reversed).is_ok() {
+        workspace.writable_folder(&reversed)?;
     }
     Ok(())
 }

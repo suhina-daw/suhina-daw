@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use suhina_device_registry::{InstrumentPreset, PresetSample, PresetSourceScope};
+use suhina_device_registry::{InstrumentPreset, PresetModel, PresetSample, PresetSourceScope};
+use suhina_dsp::modal::model::{MODEL_MAGIC, ModelSet};
 use suhina_media::verified_source::{decode_source_bytes, read_source, source_identity};
 use suhina_model::{Device, InstrumentSourceIdentity};
 
@@ -17,25 +18,34 @@ fn identity(sample: &PresetSample) -> InstrumentSourceIdentity {
     InstrumentSourceIdentity { sha256: sample.sha256, bytes: sample.bytes }
 }
 
-/// Nested source of a successfully parsed native preset, for caller path confinement.
+/// A file a successfully parsed native preset reads beside itself, for caller path confinement.
 pub enum InstrumentPresetReference {
+    /// A source relative to the library.
     Library,
+    /// A collected source or a fitted model, below the preset's folder.
     Collected(PathBuf),
 }
 
-pub fn instrument_preset_reference(path: &Path) -> Result<Option<InstrumentPresetReference>, String> {
+/// The files a native Instrument preset reads: its source and its fitted model.
+pub fn instrument_preset_references(path: &Path) -> Result<Vec<InstrumentPresetReference>, String> {
     let bytes = suhina_fs::read_plain(path, suhina_device_registry::MAX_PRESET_BYTES)
         .map_err(|e| e.message(path, suhina_device_registry::MAX_PRESET_BYTES))?;
     // The command reports malformed/foreign preset data. This check never interprets it as
-    // another permission; only a successfully parsed native source needs extra confinement.
-    let Ok(preset) = suhina_device_registry::preset(&bytes, 1) else { return Ok(None) };
-    let Some(sample) = preset.instrument.and_then(|state| state.sample) else { return Ok(None) };
-    Ok(Some(match sample.scope {
-        PresetSourceScope::Library => InstrumentPresetReference::Library,
-        PresetSourceScope::Preset => InstrumentPresetReference::Collected(
-            crate::files::absolute(path).parent().ok_or("the preset has no folder")?.join(sample.path),
-        ),
-    }))
+    // another permission; only a successfully parsed native preset needs extra confinement.
+    let Ok(preset) = suhina_device_registry::preset(&bytes, 1) else { return Ok(Vec::new()) };
+    let Some(state) = preset.instrument else { return Ok(Vec::new()) };
+    let folder = || crate::files::absolute(path).parent().map(Path::to_path_buf).ok_or("the preset has no folder");
+    let mut references = Vec::new();
+    if let Some(sample) = state.sample {
+        references.push(match sample.scope {
+            PresetSourceScope::Library => InstrumentPresetReference::Library,
+            PresetSourceScope::Preset => InstrumentPresetReference::Collected(folder()?.join(sample.path)),
+        });
+    }
+    if let Some(model) = state.model {
+        references.push(InstrumentPresetReference::Collected(folder()?.join(model.path)));
+    }
+    Ok(references)
 }
 
 /// Installs only verified audio; a path already decoded as different bytes is not replaced
@@ -86,6 +96,10 @@ pub(crate) fn prepare(
     if let Some(profile) = &preset.profile {
         device.set_instrument_modal_profile(&profile.encode()).map_err(|e| CommandError::new(e.into()))?;
     }
+    if let Some(model) = &preset.model {
+        let bytes = fitted_model(model, path)?;
+        device.set_instrument_modal_profile(&bytes).map_err(|e| CommandError::new(e.into()))?;
+    }
     let Some(sample) = &preset.sample else { return Ok(None) };
     let root = match sample.scope {
         PresetSourceScope::Library => session.library_base().ok_or("the library folder is not set")?.to_path_buf(),
@@ -107,6 +121,26 @@ pub(crate) fn prepare(
     install_audio(session, &found, data)?;
     device.set_sample_file(&found.display().to_string());
     Ok(None)
+}
+
+/// A preset's fitted model set, read below the preset's folder without following a link out of
+/// it, checked by length and digest, and decoded before anything changes. A model is the
+/// preset's sound: missing or changed, the preset is refused rather than played as another.
+fn fitted_model(model: &PresetModel, preset: Option<&Path>) -> Result<Vec<u8>, CommandError> {
+    let folder = crate::files::absolute(preset.ok_or("a fitted model needs its preset file")?)
+        .parent()
+        .ok_or("the preset has no folder")?
+        .to_path_buf();
+    let found = suhina_media::locate(&model.path, None, &folder, &suhina_media::Trusted::default())
+        .ok_or_else(|| format!("the preset's fitted model {} is missing or outside its folder", model.path))?;
+    let max = suhina_device_registry::MAX_PRESET_MODEL_BYTES as usize;
+    let bytes = suhina_fs::read_plain(&found, max).map_err(|e| e.message(&found, max))?;
+    let got = source_identity(&bytes);
+    if got.sha256 != model.sha256 || got.bytes != model.bytes {
+        return Err(format!("the preset's fitted model {} changed after the preset was saved", model.path).into());
+    }
+    ModelSet::decode(&bytes).map_err(|e| format!("the preset's fitted model: {e}"))?;
+    Ok(bytes)
 }
 
 /// Checks every affected hashed Instrument before a relink decodes or changes a source.
@@ -202,31 +236,68 @@ pub(crate) fn save(
     suhina_device_registry::write_preset_file("instrument", name, None, values).map_err(CommandError::new)?;
     let base = session.library_base().ok_or("the library folder is not set")?;
     let folder = base.join("Presets").join("instrument");
-    let profile = device.instrument_modal_profile().map(decode_profile).transpose()?;
+    let ModelState { profile, model } = model_state(device, name)?;
+    let reference = model.as_ref().map(|(reference, _)| reference.clone());
     let revision = device.params.iter().rev().find(|p| p.id == "model_revision").map_or(1.0, |p| p.value);
-    InstrumentPreset { profile, sample: None }.validate(revision).map_err(CommandError::new)?;
+    InstrumentPreset { profile, sample: None, model: reference.clone() }
+        .validate(revision)
+        .map_err(CommandError::new)?;
     let SavedSource { sample, copy } = save_source(session, device, &folder, name, collect)?;
-    let payload = InstrumentPreset { profile, sample };
+    let payload = InstrumentPreset { profile, sample, model: reference };
     let encoded = suhina_device_registry::write_instrument_preset(name, values, &payload).map_err(CommandError::new)?;
     if let Some((target, bytes)) = copy {
-        checked_destination(base, &target)?;
-        checked_destination(base, &suhina_fs::beside(&target))?;
         // A collected source keeps its owner's name. Hash directories make reuse explicit.
-        if target.exists() {
-            let found = read_source(&target).map_err(|e| e.to_string())?;
-            if found != bytes {
-                return Err("the collected source destination holds different bytes".into());
-            }
-        } else {
-            // Refuse a pre-existing link anywhere below the library before writing.
-            suhina_fs::write_atomic(&target, &bytes).map_err(|e| e.to_string())?;
-        }
+        publish_asset(base, &target, &bytes, "the collected source")?;
+    }
+    if let Some((reference, bytes)) = &model {
+        publish_asset(base, &folder.join(&reference.path), bytes, "the fitted model")?;
     }
     let target = folder.join(format!("{name}.instrument.preset.suhina"));
     checked_destination(base, &target)?;
     checked_destination(base, &suhina_fs::beside(&target))?;
     suhina_fs::write_atomic(&target, encoded).map_err(|e| e.to_string())?;
     Ok(json!({"preset":target.display().to_string(),"name":name,"collected":collect}))
+}
+
+/// The device's model state for a preset: a modal profile in the document, or a fitted model set
+/// (too large for the document) as an asset `<name>.assets/<sha256>/fitted-model.bin` beside it,
+/// whether or not the source is collected.
+fn model_state(device: &Device, name: &str) -> Result<ModelState, CommandError> {
+    let Some(bytes) = device.instrument_modal_profile() else { return Ok(ModelState::default()) };
+    if !bytes.starts_with(MODEL_MAGIC) {
+        return Ok(ModelState { profile: Some(decode_profile(bytes)?), model: None });
+    }
+    ModelSet::decode(bytes).map_err(|e| format!("the Instrument's fitted model: {e}"))?;
+    let identity = source_identity(bytes);
+    let digest = identity.sha256.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let relative = PathBuf::from(format!("{name}.assets")).join(digest).join(suhina_device_registry::PRESET_MODEL_FILE);
+    let reference = PresetModel { path: portable_path(&relative)?, sha256: identity.sha256, bytes: identity.bytes };
+    Ok(ModelState { profile: None, model: Some((reference, bytes.to_vec())) })
+}
+
+/// What a preset keeps of an Instrument's model: a profile, or a fitted model set's reference
+/// with the bytes its asset holds.
+#[derive(Default)]
+struct ModelState {
+    profile: Option<suhina_device_registry::ModalProfile>,
+    model: Option<(PresetModel, Vec<u8>)>,
+}
+
+/// Publishes one asset below the library before the preset that names it. An asset already
+/// there with the same bytes is reused; one with other bytes is never replaced.
+fn publish_asset(base: &Path, target: &Path, bytes: &[u8], what: &str) -> Result<(), CommandError> {
+    checked_destination(base, target)?;
+    checked_destination(base, &suhina_fs::beside(target))?;
+    if target.exists() {
+        let found = read_source(target).map_err(|e| e.to_string())?;
+        if found != bytes {
+            return Err(format!("{what}'s destination holds different bytes").into());
+        }
+    } else {
+        // Refuse a pre-existing link anywhere below the library before writing.
+        suhina_fs::write_atomic(target, bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn decode_profile(bytes: &[u8]) -> Result<suhina_device_registry::ModalProfile, CommandError> {

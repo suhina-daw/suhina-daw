@@ -121,6 +121,8 @@ fn parking_returns_while_a_plugin_is_still_resetting() {
         enabled: true,
         state: None,
         params: vec![],
+        hidden_params: vec![],
+        knob_params: Vec::new(),
         automation: vec![],
         clip_host: false,
         inputs: vec![],

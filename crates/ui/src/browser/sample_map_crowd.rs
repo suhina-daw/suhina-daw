@@ -374,16 +374,16 @@ mod tests {
             _ => None,
         };
         let image = density(&screen, color, rect, 1, crate::kit::theme::studio("text-hint"));
-        assert_eq!(image.size, [20, 1]);
-        let mixed = image.pixels[0].to_srgba_unmultiplied();
+        assert_eq!(image.resolution(), [20, 1]);
+        let mixed = image.pixels()[0].to_srgba_unmultiplied();
         assert!(mixed[0].abs_diff(100) <= 1 && mixed[2].abs_diff(100) <= 1, "{mixed:?}");
         assert_eq!(mixed[3], 255, "the densest texel is opaque");
         // The points spread to their neighbours, fading.
-        let next = image.pixels[1].a();
+        let next = image.pixels()[1].a();
         assert!(next > 0 && next < 255, "{next}");
-        assert_eq!(image.pixels[3], Color32::TRANSPARENT);
-        assert!(image.pixels[10].a() > 0 && image.pixels[10].a() < 64, "a dimmed point is faint");
-        assert_eq!(image.pixels[19], Color32::TRANSPARENT);
+        assert_eq!(image.pixels()[3], Color32::TRANSPARENT);
+        assert!(image.pixels()[10].a() > 0 && image.pixels()[10].a() < 64, "a dimmed point is faint");
+        assert_eq!(image.pixels()[19], Color32::TRANSPARENT);
     }
 
     /// A translucent kind color stays translucent in the raster, keeps its own RGB (not the
@@ -397,10 +397,10 @@ mod tests {
         let screen = [Pos2::new(1.0, 1.0), Pos2::new(31.0, 1.0), Pos2::new(32.0, 1.0)];
         let color = |i: usize| Some(if i == 2 { blue } else { faint_red });
         let image = density(&screen, color, rect, 0, crate::kit::theme::studio("text-hint"));
-        let alone = image.pixels[0].to_srgba_unmultiplied();
+        let alone = image.pixels()[0].to_srgba_unmultiplied();
         assert!(alone[0].abs_diff(200) <= 2 && alone[2] == 0, "{alone:?}");
         assert!(alone[3] < 140, "a translucent color is not drawn opaque: {alone:?}");
-        let mixed = image.pixels[10].to_srgba_unmultiplied();
+        let mixed = image.pixels()[10].to_srgba_unmultiplied();
         assert!(mixed[2] > mixed[0], "the opaque blue outweighs the faint red: {mixed:?}");
         assert!(mixed[3] > alone[3] && mixed[3] < 255, "{mixed:?}");
     }
@@ -413,7 +413,7 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(30.0, 30.0));
         let screen = [Pos2::new(1.0, 16.0), Pos2::new(7.0, 16.0)];
         let color = |_| Some(Color32::from_rgb(200, 0, 0));
-        let at = |image: &ColorImage, column: usize| image.pixels[5 * 10 + column];
+        let at = |image: &ColorImage, column: usize| image.pixels()[5 * 10 + column];
         let sharp = density(&screen, color, rect, 0, crate::kit::theme::studio("text-hint"));
         assert!(at(&sharp, 0).a() > 0 && at(&sharp, 2).a() > 0);
         assert_eq!(at(&sharp, 1), Color32::TRANSPARENT);

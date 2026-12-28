@@ -27,37 +27,49 @@ const RELEASE: &str = r#"{
     ]
 }"#;
 
+/// The nightly's build from `file` in [`RELEASE`].
+fn nightly_build(file: &str) -> Build {
+    match nightly(RELEASE.as_bytes(), file) {
+        Ok(Nightly::Build(build)) => build,
+        other => panic!("{file}: {other:?}"),
+    }
+}
+
 #[test]
 fn the_nightly_release_names_its_version_and_this_platforms_package() {
-    let build =
-        nightly(RELEASE.as_bytes(), &nightly_file("windows-x86_64", Source::Package)).unwrap_or_else(|e| panic!("{e}"));
+    let build = nightly_build(&nightly_file("windows-x86_64", Source::Package));
     assert_eq!(build.version, "0.0.1-nightly.20261018+c176a33");
     assert_eq!(build.url, "https://example.invalid/w.zip");
     assert_eq!(build.size, 17_954_272);
     assert_eq!(build.sha256.as_deref(), Some("4d6d371fb9a69598531690942f8f0ef495e518fdab4d3cc6e4abcb84f00f056b"));
     assert!(!build.needs_sign_in);
-    // A package without a digest has no checksum to compare, and one for another platform
-    // is an error.
-    let linux =
-        nightly(RELEASE.as_bytes(), &nightly_file("linux-x86_64", Source::Package)).unwrap_or_else(|e| panic!("{e}"));
+    // A package without a digest has no checksum to compare.
+    let linux = nightly_build(&nightly_file("linux-x86_64", Source::Package));
     assert_eq!(linux.url, "https://example.invalid/l.tar.gz");
     assert_eq!(linux.sha256, None);
-    assert!(nightly(RELEASE.as_bytes(), &nightly_file("macos-universal", Source::Package)).is_err());
-    assert!(nightly(b"<html>", &nightly_file("linux-x86_64", Source::Package)).is_err());
+    for unreadable in ["<html>", "{}"] {
+        assert!(nightly(unreadable.as_bytes(), &nightly_file("linux-x86_64", Source::Package)).is_err());
+    }
+}
+
+/// A nightly does not wait for macOS: without its package the release is still read, and says which
+/// nightly it is. The disk image beside it is never taken for the package.
+#[test]
+fn a_nightly_without_this_platforms_package_is_not_an_error() {
+    let found = nightly(RELEASE.as_bytes(), &nightly_file("macos-universal", Source::Package));
+    assert_eq!(found, Ok(Nightly::NoPackage { version: "0.0.1-nightly.20261018+c176a33".into() }));
 }
 
 #[test]
 fn a_suhina_running_from_an_appimage_updates_from_the_appimage() {
-    let build =
-        nightly(RELEASE.as_bytes(), &nightly_file("linux-x86_64", Source::AppImage)).unwrap_or_else(|e| panic!("{e}"));
+    let build = nightly_build(&nightly_file("linux-x86_64", Source::AppImage));
     assert_eq!(build.url, "https://example.invalid/l.AppImage");
     assert_eq!(build.sha256.as_deref(), Some("aa6d371fb9a69598531690942f8f0ef495e518fdab4d3cc6e4abcb84f00f056b"));
 }
 
 #[test]
 fn a_suhina_installed_where_it_cannot_write_updates_from_the_setup() {
-    let build =
-        nightly(RELEASE.as_bytes(), &nightly_file("windows-x86_64", Source::Setup)).unwrap_or_else(|e| panic!("{e}"));
+    let build = nightly_build(&nightly_file("windows-x86_64", Source::Setup));
     assert_eq!(build.url, "https://example.invalid/w-setup.exe");
 }
 

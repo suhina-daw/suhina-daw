@@ -4,7 +4,7 @@
 //! First-order (6 dB/octave) filters: low-pass, high-pass and shelves, from the analog
 //! prototypes by the bilinear transform with the corner prewarped, so it lands where it is set.
 
-use crate::{flush, usable_frequency, usable_sample_rate};
+use crate::{filter_sample_rate, flush, usable_frequency};
 
 /// `y[n] = b0 x[n] + b1 x[n-1] - a1 y[n-1]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,7 +27,7 @@ impl Default for FirstOrderCoefficients {
 /// The prewarped analog frequency of `frequency`, in units where the bilinear transform is
 /// `s = (1 - z^-1) / (1 + z^-1)`.
 fn warp(sample_rate: f64, frequency: f64) -> f64 {
-    let sample_rate = usable_sample_rate(sample_rate);
+    let sample_rate = filter_sample_rate(sample_rate);
     (std::f64::consts::PI * usable_frequency(frequency, sample_rate) / sample_rate).tan()
 }
 
@@ -77,7 +77,7 @@ impl FirstOrderCoefficients {
 
     /// Gain at `frequency` (linear), for tests and response curves.
     pub fn magnitude(&self, sample_rate: f64, frequency: f64) -> f64 {
-        let w = std::f64::consts::TAU * frequency / usable_sample_rate(sample_rate);
+        let w = std::f64::consts::TAU * frequency / filter_sample_rate(sample_rate);
         let num = (self.b0 + self.b1 * w.cos(), -self.b1 * w.sin());
         let den = (1.0 + self.a1 * w.cos(), -self.a1 * w.sin());
         num.0.hypot(num.1) / den.0.hypot(den.1)
@@ -177,5 +177,10 @@ mod tests {
         let mut filter = FirstOrder::new(FirstOrderCoefficients::lowpass(SR, 100.0));
         filter.process(f64::NAN);
         assert_eq!(filter.process(0.0), 0.0);
+        // An extreme finite rate falls back to 48 kHz rather than collapsing the high-pass to
+        // the identity filter.
+        let huge = FirstOrderCoefficients::highpass(1e20, 1_000.0);
+        assert!(huge.magnitude(1e20, 0.0) < 1e-6);
+        assert!(huge.magnitude(1e20, 1_000.0) > 0.5);
     }
 }

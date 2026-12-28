@@ -156,3 +156,18 @@ fn nested_device_adoption_and_distinct_profiles_reach_native_rendering() {
     assert!(second.iter().any(|value| value.abs() > 0.001));
     assert_ne!(first, second);
 }
+
+#[test]
+fn adoption_refuses_to_overwrite_a_parameter_a_macro_maps() {
+    let mut session = session();
+    session.execute("device.group", &json!({"track":1,"device":0})).unwrap();
+    let mapping = json!({"track":1,"device":0,"macro":1,"target":"0/0","param":"brightness"});
+    session.execute("macro.map", &mapping).unwrap();
+    let before = session.project().clone();
+    let adoption = json!({"track":1,"device":"0/0/0","profile":profile()});
+    let error = session.execute("instrument.adoptModalProfile", &adoption).unwrap_err().to_string();
+    assert!(error.contains("brightness") && error.contains("macro 1"), "{error}");
+    assert_eq!(session.project(), &before);
+    session.execute("macro.unmap", &mapping).unwrap();
+    session.execute("instrument.adoptModalProfile", &adoption).unwrap();
+}

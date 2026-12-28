@@ -188,14 +188,7 @@ pub(crate) fn sample_file(ui: &mut Ui, bounds: Rect, look: Look, source: Id) {
 /// Draw the reserved SDK sample-analysis region: at its right the root the analysis suggests,
 /// with Accept and Again, and fitting a model from the sample; a fitted model's result, while it
 /// waits for acceptance, over the whole region. Parameters remain in their usual SDK controls.
-pub(crate) fn show(
-    ui: &mut Ui,
-    bounds: Rect,
-    look: Look,
-    (track, device): (TrackId, usize),
-    at: &DeviceAt,
-    actions: &mut Vec<Action>,
-) {
+pub(crate) fn show(ui: &mut Ui, bounds: Rect, look: Look, track: TrackId, at: &DeviceAt, actions: &mut Vec<Action>) {
     let snapshot = ui.ctx().data(|data| data.get_temp::<Snapshot>(snapshot_id())).unwrap_or_default();
     let view =
         snapshot.view.as_ref().filter(|_| snapshot.target.as_ref().is_some_and(|(t, path)| *t == track && path == at));
@@ -203,7 +196,7 @@ pub(crate) fn show(
     let device_value = view.map_or_else(|| at.value(), |v| json!({"id":v.device.0}));
     let has_sample = ui
         .ctx()
-        .data(|data| data.get_temp::<String>(super::device_canvas::sample_source_id(track, device).with("name")))
+        .data(|data| data.get_temp::<String>(super::device_canvas::sample_source_id_at(track, &at.0).with("name")))
         .is_none_or(|name| !name.is_empty());
     let s = look.scale;
     let place =
@@ -242,15 +235,24 @@ pub(crate) fn show(
         });
         let fit_buttons = |ui: &mut Ui, actions: &mut Vec<Action>| {
             row(ui, &look, block(74.0, 16.0), false, |ui| {
-                if button(ui, &look, "Fit resonances", "Fit model", false, has_sample && !running).clicked() {
+                // Three actions share this column. The header's spaced capitals would
+                // push Fit hold past the right edge, including part of its click target.
+                ui.spacing_mut().item_spacing.x = 8.0 * s;
+                let font = look.bold(ui.ctx(), 8.5);
+                let mut fit = |label: &str, text: &str, enabled: bool| {
+                    let response = caps_button(ui, label, text, font.clone(), 0.0, look.ink, None, enabled && !running);
+                    remember_keyboard_owner(&response);
+                    response.clicked()
+                };
+                if fit("Fit resonances", "Fit model", has_sample) {
                     actions.push(Action::new("instrument.fitSample",json!({"track":track_value,"device":device_value})));
                 }
                 // The app asks for the folder, then runs instrument.fitFolder on this Instrument.
-                if button(ui, &look, "Fit folder…", "Fit folder…", false, !running).clicked() {
+                if fit("Fit folder…", "Fit folder…", true) {
                     actions.push(Action::new("ui.instrumentFitFolder",json!({"track":track_value,"device":device_value})));
                 }
                 // A held note carried on past its recording, fitted on the loop region.
-                if button(ui, &look, "Fit hold", "Fit hold", false, has_sample && !running).clicked() {
+                if fit("Fit hold", "Fit hold", has_sample) {
                     actions.push(Action::new("instrument.fitContinuation",json!({"track":track_value,"device":device_value})));
                 }
             });

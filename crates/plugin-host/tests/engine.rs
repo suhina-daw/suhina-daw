@@ -72,6 +72,8 @@ fn plugin_device(id: &str) -> Device {
         enabled: true,
         state: None,
         params: Vec::new(),
+        hidden_params: Vec::new(),
+        knob_params: Vec::new(),
         automation: Vec::new(),
         clip_host: false,
         extensions: Extensions::default(),
@@ -153,7 +155,7 @@ fn project(length: f64, two: bool, devices: Vec<Device>) -> Project {
                     follow_action: Default::default(),
                     launch: Default::default(),
                     color: None,
-                    ara: false,
+                    ara: None,
                     audio: Default::default(),
                     swing: Default::default(),
                     extensions: Extensions::default(),
@@ -894,7 +896,8 @@ fn an_editor_embeds_in_the_engines_window_when_the_setting_says_so() {
         assert_eq!(report.editor_embedded, Some((300, 200)));
         assert!(soon(PATIENT, || parent.editor_children() == 1), "no editor child in the engine's window");
         // The window says where the panel shows it, every frame; a placement is sent once.
-        let shown = Placement { x: 8, y: 40, clip_x: 0, clip_y: 40, clip_width: 400, clip_height: 260 };
+        let shown =
+            Placement { x: 8, y: 40, clip_x: 0, clip_y: 40, clip_width: 400, clip_height: 260, menus: [[0; 4]; 4] };
         session.place_editors(&[(TrackId(1), 0, shown)]);
         session.sync_plugins();
     } else {
@@ -1036,7 +1039,7 @@ fn plug_ins_sharing_a_process_render_the_same_as_each_in_its_own() {
     let devices = vec![plugin_device("gain"), plugin_device("clap"), plugin_device("gain"), plugin_device("clap")];
     let p = project(2.0, true, devices);
     let render = |group: suhina_session::ProcessGroup| {
-        let env = PluginEnv { catalog: catalog(), host: host(), group };
+        let env = PluginEnv { group, ..PluginEnv::new(catalog(), host()) };
         let started = suhina_session::start_offline(&p, &AudioPool::new(), &env, SR);
         assert_eq!(started.running(), 4, "{:?}", started.notices);
         let processes = started.process_ids();

@@ -40,5 +40,5 @@ fn end_gesture(session: &mut Session, params: &Value) -> Result<Value, CommandEr
 }
 
 fn redo(session: &mut Session, _: &Value) -> Result<Value, CommandError> {
-    if session.redo() { Ok(json!({ "redone": true })) } else { Err("nothing to redo".into()) }
+    if session.redo()? { Ok(json!({ "redone": true })) } else { Err("nothing to redo".into()) }
 }

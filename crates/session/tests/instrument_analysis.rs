@@ -242,6 +242,7 @@ fn sample_proposals_are_explicit_atomic_cancellable_and_tied_to_the_current_sour
     phrase_notes_lifecycle();
     recording_engine_lifecycle();
     continuation_lifecycle();
+    mapped_parameters_lifecycle();
 }
 
 fn strike(scale: f64) -> Vec<f32> {
@@ -614,16 +615,7 @@ fn phrase_notes_lifecycle() {
 fn continuation_lifecycle() {
     let folder = super::temp_dir::TempDir::new("instrument-continuation");
     let path = folder.join("authored-held-vibrato-tone.wav");
-    let rate = 16_000.0;
-    let mut phase = 0.0_f64;
-    let tone: Vec<f32> = (0..32_000)
-        .map(|i| {
-            let t = i as f64 / rate;
-            phase += std::f64::consts::TAU * 220.0 * 2f64.powf(20.0 * (std::f64::consts::TAU * 5.5 * t).sin() / 1200.0)
-                / rate;
-            ((1..=8).map(|k| (phase * k as f64).sin() / k as f64).sum::<f64>() * 0.2) as f32
-        })
-        .collect();
+    let tone = vibrato_tone();
     suhina_test_support::write_wav(&path, 16_000, 1, suhina_test_support::WavFormat::Float32, &tone);
     let mut session = Session::new(two_tracks());
     run(&mut session, "device.add", json!({"id":"instrument"}));
@@ -639,15 +631,21 @@ fn continuation_lifecycle() {
     assert_eq!(status["status"], "ready", "{status}");
     let f0 = status["continuation"]["f0"].as_f64().unwrap();
     assert!((f0 - 220.0).abs() < 3.0, "{status}");
+    assert_eq!(status["continuation"]["grains"], true, "{status}");
     assert_eq!(session.project(), &before, "a continuation fit changes nothing until accepted");
     let depth = session.undo_steps();
     let accepted = run(&mut session, "instrument.acceptContinuation", json!({"job":job["job"]}));
     assert_eq!(accepted["playback"], "continue", "{accepted}");
+    assert_eq!(accepted["grains"], true, "{accepted}");
     assert_eq!(session.undo_steps().0, depth.0 + 1);
     let device = &session.project().channels[0].devices[0];
     let bytes = device.instrument_continuation().unwrap().to_vec();
     let continuation = suhina_dsp::continuation::Continuation::decode(&bytes).unwrap();
     assert!((1.0..=1.8).contains(&continuation.join), "{}", continuation.join);
+    // The same held part's grains are stored beside it, with the same join.
+    let grains = suhina_dsp::grain_hold::GrainHold::decode(device.instrument_hold_grains().unwrap()).unwrap();
+    assert_eq!(grains.join, continuation.join);
+    assert_eq!(grains.channels, 1);
     assert_eq!(device.params.iter().find(|p| p.id == "playback").map(|p| p.value), Some(4.0));
     // An Instrument on a second track morphs toward the first one's continuation.
     session.execute("device.add", &json!({"track":2,"id":"instrument"})).unwrap();
@@ -667,6 +665,97 @@ fn continuation_lifecycle() {
         session.execute("edit.undo", &json!({})).unwrap();
     }
     assert!(session.project().channels[0].devices[0].instrument_continuation().is_none());
+    assert!(session.project().channels[0].devices[0].instrument_hold_grains().is_none());
+
+    // A new source drops the continuation fitted to the old one, in the same undo step; the
+    // morph target, another Instrument's continuation, stays.
+    session.execute("edit.redo", &json!({})).unwrap();
+    session
+        .execute("instrument.setContinuationMorph", &json!({"track":1,"device":0,"fromTrack":1,"fromDevice":0}))
+        .unwrap();
+    let held = session.project().clone();
+    let other = folder.join("authored-other-tone.wav");
+    let short: Vec<f32> = tone.iter().take(8_000).copied().collect();
+    suhina_test_support::write_wav(&other, 16_000, 1, suhina_test_support::WavFormat::Float32, &short);
+    run(&mut session, "device.loadSample", json!({"path":other}));
+    let device = &session.project().channels[0].devices[0];
+    assert!(device.instrument_continuation().is_none(), "the continuation was fitted to the old source");
+    assert!(device.instrument_hold_grains().is_none(), "its grains are the old source's too");
+    assert_eq!(device.instrument_continuation_morph(), Some(bytes.as_slice()));
+    session.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(session.project(), &held, "undo brings the old source back with its continuation");
+}
+
+/// Two seconds of a held A3 with vibrato at 16 kHz.
+fn vibrato_tone() -> Vec<f32> {
+    let rate = 16_000.0;
+    let mut phase = 0.0_f64;
+    (0..32_000)
+        .map(|i| {
+            let t = i as f64 / rate;
+            phase += std::f64::consts::TAU * 220.0 * 2f64.powf(20.0 * (std::f64::consts::TAU * 5.5 * t).sin() / 1200.0)
+                / rate;
+            ((1..=8).map(|k| (phase * k as f64).sin() / k as f64).sum::<f64>() * 0.2) as f32
+        })
+        .collect()
+}
+
+/// A parameter a device group's macro maps follows its macro: accepting or adding a fit that
+/// would write it is refused, names it and changes nothing, and works once it is unmapped.
+fn mapped_parameters_lifecycle() {
+    fn at(session: &mut Session, id: &str, mut params: Value) -> Value {
+        params["device"] = json!("0/0/0");
+        run(session, id, params)
+    }
+    fn map(session: &mut Session, command: &str, param: &str) {
+        run(session, command, json!({"device":0,"macro":1,"target":"0/0","param":param}));
+    }
+    fn refused(session: &mut Session, id: &str, job: &Value, param: &str) {
+        let before = session.project().clone();
+        let error = session.execute(id, &json!({"track":1,"device":"0/0/0","job":job["job"]})).unwrap_err().to_string();
+        assert!(error.contains(param) && error.contains("macro 1"), "{id}: {error}");
+        assert_eq!(session.project(), &before, "{id} changed something");
+    }
+    fn grouped(path: &std::path::Path) -> Session {
+        let mut session = Session::new(project());
+        run(&mut session, "device.add", json!({"id":"instrument"}));
+        run(&mut session, "device.group", json!({}));
+        at(&mut session, "device.loadSample", json!({"path":path}));
+        session
+    }
+    let folder = super::temp_dir::TempDir::new("instrument-mapped");
+    let path = folder.join("authored-c4.wav");
+    suhina_test_support::write_wav(&path, 48000, 1, suhina_test_support::WavFormat::Float32, &note(60, 0.8));
+    let mut session = grouped(&path);
+
+    map(&mut session, "macro.map", "brightness");
+    let job = at(&mut session, "instrument.fitFolder", json!({"path":&*folder}));
+    session.sync_instrument_analysis();
+    refused(&mut session, "instrument.acceptFit", &job, "brightness");
+    let job = at(&mut session, "instrument.fitSample", json!({}));
+    session.sync_instrument_analysis();
+    refused(&mut session, "instrument.acceptFit", &job, "brightness");
+    map(&mut session, "macro.unmap", "brightness");
+    at(&mut session, "instrument.acceptFit", json!({"job":job["job"]}));
+
+    // Adding to the set keeps its controls, so only the parameters it does write refuse it.
+    map(&mut session, "macro.map", "source");
+    let job = at(&mut session, "instrument.fitSample", json!({}));
+    session.sync_instrument_analysis();
+    refused(&mut session, "instrument.addFit", &job, "source");
+
+    let path = folder.join("authored-held-vibrato-tone.wav");
+    suhina_test_support::write_wav(&path, 16_000, 1, suhina_test_support::WavFormat::Float32, &vibrato_tone());
+    let mut session = grouped(&path);
+    for (param, value) in [("root", 57.0), ("loop_start", 0.25), ("loop_end", 0.9)] {
+        at(&mut session, "device.setParam", json!({"param":param,"value":value}));
+    }
+    map(&mut session, "macro.map", "playback");
+    let job = at(&mut session, "instrument.fitContinuation", json!({}));
+    session.sync_instrument_analysis();
+    refused(&mut session, "instrument.acceptContinuation", &job, "playback");
+    map(&mut session, "macro.unmap", "playback");
+    at(&mut session, "instrument.acceptContinuation", json!({"job":job["job"]}));
 }
 
 /// The test project with a second instrument track.

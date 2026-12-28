@@ -293,10 +293,14 @@ recording](instrument-held-continuation.md)), not of a hold.
   power for the two segments' correlation `r` there (`1 / sqrt(out² + in² + 2 r out in)`): two
   waveforms that match sum like one, two that do not like an equal-power crossfade, so a seam
   neither dips nor bulges. The incoming segment's gain matches its level at the seam to the
-  playing one's (the RMS over the seam, every fourth sample), by at most 12 dB either way.
+  playing one's (the RMS over the seam), by at most 12 dB either way.
 - A slow level follower (0.5 s) keeps the level where the hold took over, by at most 12 dB
   either way: a held part that swells (a crescendo) would otherwise rise again at every seam,
   while a tremolo or a bow's movement, faster than the follower, stays.
+- The initial level uses the first third of the loop region. Both this measurement and each
+  seam level read every fourth output sample up to 1024 points. For a longer span, the sampler
+  reads one point in each of 1024 equal parts. A fixed local seed varies the positions within
+  the parts to avoid measuring the same phase of a periodic sound, without changing the seams.
 - Note-off releases the envelope as for Gate; the segments go on through the release.
 - A loop region too short for a third of itself, a seam and a period plays as Gate. Reverse
   turns Sustain off.

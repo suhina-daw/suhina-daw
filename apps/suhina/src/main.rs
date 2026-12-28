@@ -618,7 +618,6 @@ impl Window {
             menu.sync(&self.app.menus());
             menu.follow_theme(suhina_ui::kit::theme::is_light());
         }
-        self.answer_agents();
         if let Some((path, how)) = self.app.take_open_request() {
             self.open(&path, how);
         }
@@ -633,6 +632,7 @@ impl Window {
                 Err(e) => self.app.set_status(Status::Error(e.message().to_owned())),
             }
         }
+        self.answer_agents();
         if let Some(backup) = self.app.take_reveal_request()
             && let Err(e) = theme_files::reveal(&backup, true)
         {
@@ -722,6 +722,8 @@ impl Window {
     fn serve_agents(&mut self, ctx: &eframe::egui::Context) {
         let Some(agents) = self.agents.as_ref() else { return };
         agents.set_enabled(self.app.settings().agents);
+        let share = self.app.settings().agents && self.app.settings().mcp_audio;
+        self.app.projects_mut().set_mcp_audio(share);
         let include_project = self.app.settings().mcp_project_folder;
         let folders: Vec<PathBuf> = self.app.settings().mcp_write_folders.iter().map(PathBuf::from).collect();
         self.app.projects_mut().set_mcp_write_folders(include_project, &folders);
@@ -773,7 +775,8 @@ impl Window {
         }
     }
 
-    /// After drawing: the person's answers to agents and the agents they disconnected.
+    /// After drawing: the person's answers to agents, the agents they disconnected, and agents
+    /// asked again when the last project ended a remembered decision.
     fn answer_agents(&mut self) {
         let Some(agents) = self.agents.as_ref() else { return };
         for (connection, allow) in self.app.take_agent_answers() {
@@ -781,6 +784,9 @@ impl Window {
         }
         for connection in self.app.take_agent_disconnects() {
             agents.disconnect(connection);
+        }
+        if self.app.take_agent_reask() {
+            agents.reask_allowed();
         }
     }
 

@@ -3,7 +3,7 @@ description: How recording works: MIDI and audio takes into a clip slot or the a
 read_when: recording, record, take, record button, clip.record, transport.record, count-in, transport.setCountIn, record.state, MIDI recording, audio recording, Recorded folder, latency compensation of a take, overdub, loopback
 type: spec
 status: current
-last_verified: 2026-12-07
+last_verified: 2026-12-20
 covers:
   - crates/engine/src/record.rs
   - crates/engine/src/record_tests.rs
@@ -108,7 +108,9 @@ MIDI/audio creation color without recoloring earlier clips.
    track (*Take lanes* below), so nothing played is thrown away. A MIDI pass holds the notes
    played in it (a key held across the jump is cut at the pass's end); the passes of an audio
    take are clips of its one file, each from where its pass began. When the playhead ended before
-   where the last pass began, that pass reaches its last note, at least a bar.
+   where the last pass began, that pass reaches its last note, at least a bar. A scene's tempo
+   taking the launcher off the project's tempo map, and a tempo ramp, are not jumps: the
+   arrangement playhead keeps its beat, so they do not split a pass.
 
 While a take records into the arrangement, it is drawn on its track as a clip from where its
 pass began to the playhead, edged in the record color and named **Recording**, with its notes
@@ -259,7 +261,10 @@ The Record and Stop controls on a Sampler's waveform run `device.recordSample`: 
 armed with an audio input chosen, and the project saved. The take goes through the same writer
 into the instrument's source, with no clip. It starts and stops at the current arrangement beat,
 not on the launch quantisation. Loading the finished take is one undo step, and undo keeps the
-WAV file.
+WAV file. Inside a device group, such as a Sampler on a drum kit pad, `device` is the full device
+path (`"0/37/0"` is the Sampler on pad 38); the take remembers that Sampler's device identity, so
+`record.state` names it in `into.device`, a pad moved while the take runs carries the recording
+with it, and a removed or unrelated Sampler never receives the take.
 
 ## The count-in
 

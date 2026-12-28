@@ -37,7 +37,9 @@ model and get none.
 It belongs to the Instrument's Sample layer: **Continue**, the fifth Sample playback, plays the
 recording like Sustain and lets the continuation take over where Sustain would hold in segments.
 `instrument.fitContinuation` fits it on the loop region, `instrument.acceptContinuation` stores it
-on the Instrument (below).
+on the Instrument (below). Hold style Recording plays the same note on from grains of the
+recording's own held part instead ([A held note from its own grains](instrument-grain-hold.md)),
+fitted in the same job and stored beside it.
 
 ## What is fitted
 
@@ -178,8 +180,13 @@ full by the join (a note that reaches it sooner generates the rest at once).
   release's first 40 ms, read from `Ts` at the note's read step, are lined up with the model's
   next 0.25 s (normalized correlation, every eighth lag, then sample by sample around the best),
   and at that lag the recording takes over through a 40 ms `sin^2` crossfade at a gain matching
-  their RMS (0.7..1.4); it plays on from there, the generator free for another note. Without a
-  release of its own the model goes on under the envelope's release.
+  their RMS (0.7..1.4); it plays on from there to its end, never held in the loop region's
+  segments, the generator free for another note. Only a Continue note that never had a
+  generator (all eight playing) holds in segments. Without a release of its own the model goes
+  on under the envelope's release. Leaving Continue (or changing Sample playback or Mode) drops
+  the playing voices and frees their generators at once, so the next note finds one.
+  A voice that ends or is stolen gives up its generator immediately and forgets the slot,
+  even when the note ends before the join. Reusing the voice cannot stop another note.
 - **Determinism.** Every random process has a seed derived from the note, so a render is the
   same for every block split.
 
@@ -249,8 +256,12 @@ zeros. A continuation that does not decode leaves held notes holding in segments
   `instrument.analysis` reports the fitted `continuation` (`f0`, `vibratoHz`, `vibratoCents`,
   `joinSeconds`, `releaseSeconds`, `partials`, `stereo`). A change of the sample, its trim, root or
   loop region makes the job stale.
-- `instrument.acceptContinuation` stores the current fit, sets Source to Sample and Sample
-  playback to Continue, overriding their automation lanes, in one undo step.
+- `instrument.acceptContinuation` stores the current fit (and the same held part's grains, or
+  removes an older fit's: [grain hold](instrument-grain-hold.md)), sets Source to Sample and Sample
+  playback to Continue, overriding their automation lanes, in one undo step; it is refused while a
+  device group's macro maps either ([device groups](device-groups.md) › Macros). Loading another
+  sample with `device.loadSample` removes the continuation and its grains, which were the old
+  recording's, in the same undo step; held notes then hold in segments until a new one is accepted.
 - `instrument.setContinuationMorph` copies another Instrument's continuation (`fromTrack`,
   `fromDevice`) as this one's morph target, or removes it with `clear`, in one undo step.
 
@@ -303,8 +314,10 @@ tone with a 25-cent vibrato finds its pitch, vibrato, carriers falling 4 dB per 
 participation, no side for equal channels, a release after the held part, and a model that plays
 within 2 dB of the recording and within 3 dB of its side-to-mid ratio; bad input and
 cancellation are refused. In the sample runtime a held note sounds past its recording's end
-within 4 dB of it, renders the same for every block split, and fades on release; the session
-fits, accepts and undoes in one step and sets a morph target.
+within 4 dB of it, renders the same for every block split, and fades on release; after a release
+splice the recording plays out to its end under a long Release; a note started right after a
+playback change gets a generator; the session fits, accepts and undoes in one step, sets a morph
+target, and a new source removes the continuation in the import's undo step.
 
 ## Not yet
 

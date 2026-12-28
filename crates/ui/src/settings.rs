@@ -587,6 +587,12 @@ pub struct Settings {
     /// A MIDI track with no instrument plays its notes as a plain sine tone (Settings › Devices,
     /// #1384); off until the person turns it on, so a track sounds only through an instrument.
     pub implicit_tones: bool,
+    /// A supported 4 by 4 drum pad controller's notes 36 to 51 play the visible drum kit bank
+    /// (Settings › MIDI, #1901); off until the person turns it on.
+    pub pad_controller_sync: bool,
+    /// Incoming live MIDI notes select and reveal the drum pad they play (Settings › MIDI,
+    /// #1902); off until the person turns it on.
+    pub pad_follow_midi: bool,
     /// How many threads render each block, the render thread included (Settings › Audio ›
     /// Advanced, `audio.setRenderThreads`, ADR 0038): 1, the render thread alone, until
     /// rendering on several threads is measured on every platform; 0 lets Suhina choose.
@@ -604,6 +610,8 @@ pub struct Settings {
     /// Agents may connect over MCP and work on the open projects (ADR 0028); off until the person
     /// turns it on.
     pub agents: bool,
+    /// Allow approved MCP clients to request audio excerpts.
+    pub mcp_audio: bool,
     /// Attached agents may write within the project folder, including subfolders.
     pub mcp_project_folder: bool,
     /// Additional write folders granted by the person, including subfolders.
@@ -689,10 +697,13 @@ impl Default for Settings {
             freeze_space: FreezeSpace::default(),
             freeze_space_custom: 20,
             agents: false,
+            mcp_audio: false,
             mcp_project_folder: true,
             mcp_write_folders: Vec::new(),
             auto_arm: false,
             implicit_tones: false,
+            pad_controller_sync: false,
+            pad_follow_midi: false,
             render_threads: 1,
         }
     }

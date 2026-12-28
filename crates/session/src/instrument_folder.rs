@@ -94,6 +94,12 @@ pub(crate) fn listed(paths: &[std::path::PathBuf]) -> Result<Vec<PathBuf>, Comma
 
 /// The folder's audio files (not its subfolders), sorted by name.
 pub(crate) fn list(folder: &Path) -> Result<Vec<PathBuf>, CommandError> {
+    folder_audio_files(folder).map_err(CommandError::from)
+}
+
+/// The audio files `instrument.fitFolder` reads from `folder`, sorted by name. The automation
+/// boundary checks each against an agent's read root: a link inside the folder can lead out of it.
+pub fn folder_audio_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = std::fs::read_dir(folder).map_err(|error| format!("could not read the folder: {error}"))?;
     let mut files = Vec::new();
     for entry in entries.flatten() {
@@ -103,7 +109,7 @@ pub(crate) fn list(folder: &Path) -> Result<Vec<PathBuf>, CommandError> {
         }
         files.push(path);
         if files.len() > MAX_FILES {
-            return Err(format!("the folder has more than {MAX_FILES} audio files; fit a smaller folder").into());
+            return Err(format!("the folder has more than {MAX_FILES} audio files; fit a smaller folder"));
         }
     }
     if files.is_empty() {

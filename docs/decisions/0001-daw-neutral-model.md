@@ -4,7 +4,7 @@ read_when: changing the model, track, channel, clip content, lane, pattern, impo
 type: decision
 status: accepted
 built: yes
-last_verified: 2026-11-23
+last_verified: 2026-12-20
 covers:
   - crates/model/src/lib.rs
   - crates/model/src/scale.rs
@@ -211,9 +211,9 @@ combinations that mean nothing. The group's own values (`mix`, `gain`, `macro.1`
 ordinary `Device::params`, so setting, saving and automating them needs nothing new.
 
 A device inside groups is found by a *device path*: its index on the channel, then branch and index
-for each group on the way (`device_at`, `walk_devices`). The limits count every depth: at most 64
+for each group on the way (`device_at`, `walk_devices`). The limits count every depth: at most 512
 devices on a channel (`MAX_DEVICES`, the groups themselves included) and groups at most four deep.
-`Project::validate` reports a group without one to 16 branches or without eight macros, one too
+`Project::validate` reports a group without one to 16 branches (128 pads for a drum kit) or without eight macros, one too
 deep, a channel over the device limit, a branch volume that is negative or not finite or a pan
 outside -1 to 1, a mapping that does not resolve or has a range outside 0 to 1, and a parameter
 mapped twice, each as its own `ValidationError`. Whether a group is an instrument group depends on

@@ -206,6 +206,13 @@ session clip[queued] { border-color: var(--accent); }
 frozen[kind="clip"] { background-color: color-mix(in srgb, var(--window-background) 45%, transparent); }
 frozen[kind="devices"] { background-color: color-mix(in srgb, var(--window-background) 70%, transparent); color: var(--text-primary); }
 mapping-overlay { accent-color: var(--accent); border-color: var(--accent); color: var(--text-primary); }
+/* A control surface's Launcher window outline, colored by its place among the surfaces. */
+control-surface[kind="1"] { color: var(--control-surface-1); }
+control-surface[kind="2"] { color: var(--control-surface-2); }
+control-surface[kind="3"] { color: var(--control-surface-3); }
+control-surface[kind="4"] { color: var(--control-surface-4); }
+control-surface[kind="5"] { color: var(--control-surface-5); }
+control-surface[kind="6"] { color: var(--control-surface-6); }
 session track-header[kind="main"] { background-color: var(--control-background); color: var(--text-primary); border-color: var(--accent); }
 label[kind="scene-number"] { color: var(--text-hint); }
 
@@ -361,6 +368,14 @@ device-row[kind="branch"] { color: var(--text-secondary); }
 device-row[kind="branch"]:hover { background-color: var(--control-hoverBackground); }
 device-row[kind="branch"][selected] { background-color: var(--control-activeBackground); }
 
+/* A drum kit's pads: buttons with an edge that sets each off from the ones around it, a step
+   stronger while its chain shows, and the play button on each. */
+button[kind="pad"] { border-width: 1px; }
+button[kind="pad"]:hover { border-color: var(--text-hint); }
+button[kind="pad"][selected] { background-color: var(--control-activeBackground); border-color: var(--accent); }
+button[kind="pad-play"] { background-color: transparent; color: var(--text-secondary); }
+button[kind="pad-play"]:hover { background-color: var(--control-activeBackground); color: var(--accent); }
+
 /* The clip and MIDI panels' fields (a value's text, tinted under the pointer, stronger while it is
    dragged, its share lit in the playing color), the line under the place of a number a drag
    steps, the words of a check box, the head of the MIDI tools' figures and a clip's color swatch. */
@@ -511,6 +526,7 @@ label[kind="accent"] { color: var(--accent); }
 /* The plug-in manager's states: a plug-in ready, a file that needs attention, words on a lit fill. */
 label[kind="ok"] { color: var(--meter-normal); }
 label[kind="warning"] { color: var(--meter-hot); }
+
 label[kind="inverse"] { color: var(--text-inverse); }
 label[kind="on-light"] { color: var(--text-onColorLight); }
 label[kind="on-dark"] { color: var(--text-onColorDark); }

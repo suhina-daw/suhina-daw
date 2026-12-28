@@ -3,7 +3,7 @@ description: The built-in three-band Multiband dynamics - crossovers, level foll
 read_when: multiband, multiband dynamics, multiband compressor, upward compression, downward expansion, above threshold, below threshold, level follower, crossover, importing the multiband dynamics device, MultibandDynamics elements
 type: spec
 status: current
-last_verified: 2026-11-23
+last_verified: 2026-12-17
 covers:
   - devices/multiband/**
   - scripts/multiband_panel.py
@@ -89,7 +89,9 @@ Per frame, with the left and right sides through the same filters:
    default crossovers, as measured. Nothing is added for lookahead, so the device has no latency
    of its own.
 2. **Band input.** A band that is off passes unchanged: no input gain, no dynamics, no gain.
-   Otherwise its input gain applies, and the band's detector sees the band after it (measured:
+   Its level follower keeps following the band's signal while it is off, so switching it on
+   starts from the level the signal has then, not from the level before the bypass. Otherwise
+   its input gain applies, and the band's detector sees the band after it (measured:
    Input +12 dB moves both thresholds 12 dB lower).
 3. **Level.** One follower per band, shared by both sides, follows the mean of the two sides:
    `|x|` with Peak on, `x²` with Peak off (RMS). It is a branching one-pole: it moves toward a

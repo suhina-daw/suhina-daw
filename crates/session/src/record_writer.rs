@@ -294,9 +294,13 @@ fn write(take: &mut Take, chunk: &RecordedAudio, sample_rate: u32) {
     let first = match take.first {
         Some(first) => first,
         None => {
-            // The take starts at the first frame whose beat reaches its start.
-            let beat = if take.by_clock { chunk.clock } else { chunk.beat };
-            let step = chunk.beats_per_frame;
+            // The take starts at the first frame whose beat reaches its start: the launcher
+            // clock's for a slot, the arrangement's for a track take.
+            let (beat, step) = if take.by_clock {
+                (chunk.clock, chunk.clock_beats_per_frame)
+            } else {
+                (chunk.beat, chunk.beats_per_frame)
+            };
             if !(step > 0.0 && step.is_finite() && beat.is_finite()) {
                 return;
             }

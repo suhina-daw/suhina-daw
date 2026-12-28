@@ -93,6 +93,20 @@ fn a_muted_cued_track_is_silent_on_the_cue_too() {
     assert_eq!((peak(&main), peak(&cue)), (0.0, 0.0));
 }
 
+#[test]
+fn a_mixer_mute_lane_is_silent_on_the_cue_too() {
+    let mut muted = cued(project(vec![note(0.0, 1.0, 69)], 1.0, vec![]));
+    if let Some(channel) = muted.channels.first_mut() {
+        channel.automation.push(AutomationLane {
+            param: "mute".into(),
+            points: vec![AutomationPoint::new(0.0, 1.0)].into(),
+            enabled: true,
+        });
+    }
+    let (main, cue) = render_both(&muted, 1.0, true);
+    assert_eq!((peak(&main), peak(&cue)), (0.0, 0.0));
+}
+
 /// A tenth of a second of a steady 0.5 at the engine's rate.
 fn steady() -> Arc<AudioData> {
     Arc::new(AudioData { sample_rate: SR, channels: 2, samples: vec![0.5; SR as usize / 10 * 2] })

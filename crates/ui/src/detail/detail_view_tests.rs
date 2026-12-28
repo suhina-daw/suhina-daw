@@ -44,6 +44,9 @@ fn top_label_places_value_below_control_and_reserves_height() {
         max: 2.0,
         value: 1.0,
         ui: suhina_device_sdk::ParameterUi::default(),
+        modulation: None,
+        modulatable: true,
+        travel: Default::default(),
     };
     parameter.ui.label_position = suhina_device_sdk::LabelPosition::Top;
     let with_value = parameter_height(&parameter);
@@ -185,6 +188,170 @@ fn an_audio_clips_column_shows_its_markers_and_gain() {
     assert_eq!(gain.accesskit_node().role(), egui::accesskit::Role::Slider);
 }
 
+fn lfo_project(mapped: bool) -> (Project, suhina_engine::model::DeviceId, suhina_engine::model::DeviceId) {
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device {
+        params: vec![DeviceParam::new("sync", 1.0)],
+        ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+    });
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    if mapped {
+        project.modulations.push(suhina_engine::model::ModulationMapping {
+            source,
+            target,
+            slot: 1,
+            param: "gain".into(),
+            min: 0.2,
+            max: 0.8,
+            bipolar: true,
+        });
+    }
+    (project, source, target)
+}
+
+/// The LFO panel's Map button arms a slot; clicking a target parameter on another device of the
+/// track emits `lfo.map` for that slot, target and parameter.
+#[test]
+fn the_lfo_panel_maps_a_slot_to_a_clicked_parameter() {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(false);
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = panel_harness_tall(detail, 300.0);
+    harness.run();
+    harness.get_by_label("Map LFO slot 1").click();
+    harness.run();
+    // The target keeps its parameter name and control, and takes the mapping click.
+    assert!(harness.query_by_label("Gain").is_some(), "the mapped control's name stays visible");
+    // The Utility panel is a generated list whose Gain control is now a mapping target.
+    harness.get_by_label("Map Gain to LFO slot 1").click();
+    harness.run();
+    let actions = harness.state();
+    let mapped =
+        actions.iter().find(|a| a.id == "lfo.map").unwrap_or_else(|| panic!("no lfo.map action in {actions:?}"));
+    assert_eq!(mapped.params["track"], 1);
+    assert_eq!(mapped.params["device"], 0);
+    assert_eq!(mapped.params["slot"], 1);
+    assert_eq!(mapped.params["target"], 1);
+    assert_eq!(mapped.params["param"], "gain");
+}
+
+/// On a custom canvas only knobs, dials, sliders and number controls take a mapping click;
+/// clicking the Subtractive Shape dial emits `lfo.map` for its parameter.
+#[test]
+fn the_lfo_panel_maps_a_subtractive_shape_dial() {
+    use egui_kittest::kittest::Queryable;
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(Device::new("Subtractive", DeviceKind::Builtin("subtractive".into())));
+    project.assign_ids().unwrap();
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = panel_harness_tall(detail, 520.0);
+    harness.run();
+    harness.get_by_label("Map LFO slot 1").click();
+    harness.run();
+    assert_eq!(harness.query_all_by_label("Map Oscillator 1 waveform to LFO slot 1").count(), 0);
+    let target = harness
+        .query_all_by_label("Map Shape to LFO slot 1")
+        .next()
+        .unwrap_or_else(|| panic!("no Shape mapping target"));
+    target.click();
+    harness.run();
+    let actions = harness.state();
+    let mapped =
+        actions.iter().find(|a| a.id == "lfo.map").unwrap_or_else(|| panic!("no lfo.map action in {actions:?}"));
+    assert_eq!(mapped.params["target"], 1);
+    assert_eq!(mapped.params["param"], "osc1_shape");
+}
+
+/// A mapped parameter shows its slot's target and range in the LFO panel, is marked on its own
+/// device, keeps its base value, and gets live effective feedback from the engine monitor.
+#[test]
+fn a_mapped_parameter_shows_its_slot_and_follows_the_live_value() {
+    let (project, _, target) = lfo_project(true);
+    let detail = build(&project, Some(TrackId(1)), None);
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let lfo = &chain.devices[0];
+    let slot = lfo.lfo_slots.iter().find(|s| s.slot == 1).and_then(|s| s.mapping.as_ref()).expect("slot 1");
+    assert_eq!((slot.target_name.as_str(), slot.param_name.as_str()), ("Utility", "Gain"));
+    assert_eq!((slot.min, slot.max), (0.2, 0.8));
+    assert!(slot.bipolar);
+    assert_eq!(chain.devices[1].modulated_params.len(), 1);
+    assert_eq!(chain.devices[1].modulated_params[0].param, "gain");
+    assert_eq!(chain.devices[1].modulated_params[0].slot, 1);
+    assert_eq!(chain.devices[1].modulated_params[0].source, DeviceAt::at(0));
+
+    let mut renderer = suhina_engine::Renderer::new(&project, 48_000, suhina_device_registry::factory()).unwrap();
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let monitor = renderer.meter_monitor();
+    let index = suhina_device_registry::info("utility").unwrap().param_index("gain").unwrap();
+    let (shown, clamped) = monitor.modulation_state(TrackId(1), target, index).expect("live value");
+    let mut detail = detail;
+    detail.follow_modulation(&project, Some(&monitor));
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let gain = chain.devices[1].graph.as_ref().unwrap().parameters.iter().find(|p| p.id == "gain").unwrap();
+    assert_eq!(gain.value, 0.0, "the base value is not overwritten by modulation");
+    let modulation = gain.modulation.expect("secondary modulation readout");
+    assert!((modulation.effective - f64::from(shown)).abs() < 1e-6, "{modulation:?} against {shown}");
+    assert_eq!(modulation.clamped, clamped);
+    let slot =
+        chain.devices[0].lfo_slots.iter().find(|s| s.slot == 1).and_then(|s| s.mapping.as_ref()).expect("slot 1");
+    assert_eq!(slot.effective, Some(f64::from(shown)));
+}
+
+/// A mapped instrument dial shows the target on the LFO, keeps its base value and gets the
+/// engine's live effective value beside it.
+#[test]
+fn a_mapped_subtractive_shape_follows_the_live_value() {
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(Device::new("Subtractive", DeviceKind::Builtin("subtractive".into())));
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "osc1_shape".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let detail = build(&project, Some(TrackId(1)), None);
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    assert_eq!(chain.devices[1].modulated_params.len(), 1);
+    assert_eq!(chain.devices[1].modulated_params[0].param, "osc1_shape");
+    let mut renderer = suhina_engine::Renderer::new(&project, 48_000, suhina_device_registry::factory()).unwrap();
+    let mut block = vec![0.0f32; 512 * 2];
+    renderer.process(&mut block);
+    let monitor = renderer.meter_monitor();
+    let index = suhina_device_registry::info("subtractive").unwrap().param_index("osc1_shape").unwrap();
+    let shown = monitor.modulation_value(TrackId(1), target, index).expect("live value");
+    let mut detail = detail;
+    let base_before = match &detail {
+        Detail::Devices(chain) => {
+            chain.devices[1].graph.as_ref().unwrap().parameters.iter().find(|p| p.id == "osc1_shape").unwrap().value
+        }
+        _ => panic!("expected the chain"),
+    };
+    detail.follow_modulation(&project, Some(&monitor));
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let shape = chain.devices[1].graph.as_ref().unwrap().parameters.iter().find(|p| p.id == "osc1_shape").unwrap();
+    assert_eq!(shape.value, base_before, "the base Shape value stays");
+    let modulation = shape.modulation.expect("live modulation readout");
+    assert!((modulation.effective - f64::from(shown)).abs() < 1e-6, "{modulation:?} against {shown}");
+}
+
 /// While the transport runs, a panel shows what its automation plays: a toggle holds each
 /// point's value, a continuous parameter moves between them (#706).
 #[test]
@@ -303,8 +470,60 @@ fn a_clip_host_is_the_chains_host_not_one_of_its_devices() {
     project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
     assert_eq!(chain.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Utility"]);
-    let host = chain.host.as_ref().expect("the clip host");
+    let host = chain.hosts.first().expect("the clip host");
     assert_eq!((host.name.as_str(), host.index), ("Melodyne", 0));
+}
+
+/// A track with clip hosts shows the ARA / Devices tabs on its device area's left edge (ADR 0033 ›
+/// Amendment: several ARA plug-ins on a track): Devices at first, its chain as before; ARA, its
+/// clip hosts' panels. A track without one shows no tabs.
+#[test]
+fn a_track_with_clip_hosts_shows_them_under_an_ara_tab() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    for name in ["Pitch", "Melodyne"] {
+        project.channels[0]
+            .devices
+            .insert(0, Device { clip_host: true, ..Device::new(name, DeviceKind::Builtin("utility".into())) });
+    }
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("Device Utility").is_some(), "the chain at first");
+    assert!(harness.query_by_label("Device Melodyne").is_none());
+    harness.get_by_label("ARA tab").click();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Device Melodyne").is_some() && harness.query_by_label("Device Pitch").is_some());
+    assert!(harness.query_by_label("Device Utility").is_none(), "the clip hosts only");
+    assert!(harness.query_by_label("Pitch: No clips").is_some());
+    // A clip host's ARA button makes it an insert again.
+    harness.get_by_label("Melodyne edits clips (ARA): click to make it an insert").click();
+    harness.run();
+    let off = harness.state().iter().find(|a| a.id == "device.setAra").cloned().expect("the switch");
+    assert_eq!((off.params["device"].clone(), off.params["on"].clone()), (json!(0), json!(false)));
+    harness.get_by_label("Devices tab").click();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Device Utility").is_some());
+    drop(harness);
+    // No clip host, no tabs.
+    let detail = build(&demo_project(), Some(TrackId(1)), None);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("ARA tab").is_none());
 }
 
 #[test]
@@ -460,6 +679,9 @@ fn authored_control_positions_and_auto_flow_have_the_expected_extent() {
         max: 2.0,
         value: 1.0,
         ui: ParameterUi::default(),
+        modulation: None,
+        modulatable: true,
+        travel: Default::default(),
     };
     p.ui.size = Some([240.0, 120.0]);
     p.ui.position = Some([300.0, 10.0]);
@@ -602,6 +824,7 @@ fn report(status: PluginStatus, editor_open: bool) -> PluginReport {
         average_process_us: 0,
         state_refused: None,
         ara: false,
+        can_edit_clips: false,
         params: None,
     }
 }
@@ -630,6 +853,135 @@ fn listing(status: PluginStatus) -> PluginReport {
     let meter = suhina_plugins::ParamInfo { read_only: true, ..param(4, "Meter", 0, 0.0) };
     let list = vec![param(1, "Mix", 0, 0.5), param(2, "Bypass", 1, 0.0), hidden, meter];
     PluginReport { params: Some(list.into()), ..report(status, false) }
+}
+
+/// A pass-through stand-in hosted plug-in for the UI's live feedback test.
+struct UiPluginProbe;
+
+impl suhina_engine::PluginProcessor for UiPluginProbe {
+    fn process(
+        &mut self,
+        _buffer: &mut [f32],
+        _events: &[(usize, suhina_device_api::NoteEvent)],
+        _timeout: std::time::Duration,
+    ) -> bool {
+        true
+    }
+}
+
+fn lfo_plugin_project() -> (Project, suhina_engine::model::DeviceId, suhina_engine::model::DeviceId) {
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device {
+        params: vec![DeviceParam::new("sync", 1.0)],
+        ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+    });
+    project.channels[0].devices.push(Device {
+        params: vec![DeviceParam::new("1", 0.25)],
+        ..Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() })
+    });
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "1".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    (project, source, target)
+}
+
+/// A hosted plug-in parameter can be mapped by the LFO, keeps its base value, and receives the
+/// same secondary live effective/clamp feedback as a built-in parameter.
+#[test]
+fn a_plugin_parameter_is_mapped_and_gets_live_feedback() {
+    use std::sync::Arc;
+    let (project, _source, target) = lfo_plugin_project();
+    let mut detail = build_with_configured(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![1]))),
+    );
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let plugin = &chain.devices[1];
+    assert_eq!(plugin.modulated_params.len(), 1);
+    assert_eq!(plugin.modulated_params[0].param, "1");
+    assert_eq!(plugin.modulated_params[0].source_name, "LFO");
+    assert_eq!(plugin.modulated_params[0].slot, 1);
+    assert_eq!((plugin.modulated_params[0].min_bound, plugin.modulated_params[0].max_bound), (0.0, 1.0));
+    let graph = plugin.graph.as_ref().unwrap();
+    let mix = graph.parameters.iter().find(|p| p.id == "1").unwrap();
+    let bypass = graph.parameters.iter().find(|p| p.id == "2").unwrap();
+    assert_eq!(mix.value, 0.25, "the base value is the project's stored value");
+    assert!(mix.modulatable && !bypass.modulatable, "only the continuous parameter can be mapped");
+
+    let found = suhina_engine::plugin_devices(&project)[0].key;
+    let mut plugins = suhina_engine::Plugins::new();
+    plugins.set_param_info(
+        found,
+        Arc::from([suhina_engine::PluginParamInfo { id: 1, min: 0.0, max: 1.0, default: 0.0, value: 0.25 }]),
+    );
+    plugins.insert(found, suhina_engine::PluginSlotInfo::default(), Box::new(UiPluginProbe));
+    let mut renderer = suhina_engine::Renderer::build(
+        &project,
+        suhina_engine::RenderInputs::new(suhina_device_registry::factory()).with_plugins(plugins),
+        48_000,
+        suhina_engine::RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let monitor = renderer.meter_monitor().clone();
+    let mut block = vec![0.0f32; 512 * 2];
+    for _ in 0..30 {
+        renderer.process(&mut block);
+    }
+    detail.follow_modulation(&project, Some(&monitor));
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let plugin = &chain.devices[1];
+    let mix = plugin.graph.as_ref().unwrap().parameters.iter().find(|p| p.id == "1").unwrap();
+    assert_eq!(mix.value, 0.25, "live modulation feedback never overwrites the base value");
+    let live = mix.modulation.expect("plugin live modulation feedback");
+    let (effective, clamped) = monitor.modulation_state(TrackId(1), target, 1).expect("plugin monitor value");
+    assert!((live.effective - f64::from(effective)).abs() < 1e-6);
+    assert_eq!(live.clamped, clamped);
+    let catalog = plugin.plugin.as_ref().unwrap().parameters.iter().find(|p| p.id == "1").unwrap();
+    assert!(catalog.modulation.is_some(), "Configure's catalog gets the same feedback");
+    let mapped = plugin.modulated_params.iter().find(|m| m.param == "1").unwrap();
+    assert!(mapped.effective.is_some());
+}
+
+/// The LFO's armed slot maps a generated plug-in parameter and skips the plug-in's toggle.
+#[test]
+fn the_lfo_panel_maps_a_plugin_parameter() {
+    use egui_kittest::kittest::Queryable;
+    let (mut project, _, _) = lfo_plugin_project();
+    project.modulations.clear();
+    let detail = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    );
+    let mut harness = panel_harness_tall(detail, 520.0);
+    harness.run();
+    harness.get_by_label("Map LFO slot 1").click();
+    harness.run();
+    assert_eq!(harness.query_all_by_label("Map Bypass to LFO slot 1").count(), 0);
+    harness.get_by_label("Map Mix to LFO slot 1").click();
+    harness.run();
+    let actions = harness.state();
+    let mapped =
+        actions.iter().find(|a| a.id == "lfo.map").unwrap_or_else(|| panic!("no lfo.map action in {actions:?}"));
+    assert_eq!(mapped.params["target"], 1);
+    assert_eq!(mapped.params["param"], "1");
 }
 
 #[test]
@@ -666,6 +1018,77 @@ fn a_running_plug_in_shows_the_parameters_it_lists_as_a_generated_list() {
     assert_eq!(graph(PluginStatus::Crashed("gone".into())), None);
 }
 
+/// A plug-in parameter the project draws as a knob uses the generated panel's native knob.
+#[test]
+fn a_plugin_parameter_drawn_as_a_knob_uses_the_native_knob() {
+    let mut project = with_plugin();
+    project.channels[0].devices[0].knob_params = vec![1];
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let graph = chain.devices[0].graph.as_ref().unwrap();
+    let controls: Vec<_> = graph.parameters.iter().map(|p| (p.id.as_str(), p.control)).collect();
+    assert_eq!(
+        controls,
+        [("1", suhina_device_sdk::ParameterControl::Knob), ("2", suhina_device_sdk::ParameterControl::Toggle)],
+        "Mix is a knob, the bypass switch stays a switch"
+    );
+}
+
+/// A parameter the project leaves out of a plug-in's panel is not in its generated list, while
+/// Configure still lists it to show again.
+#[test]
+fn a_projects_hidden_plug_in_parameter_leaves_the_generated_list() {
+    let mut project = with_plugin();
+    project.channels[0].devices[0].hidden_params = vec![1];
+    let Detail::Devices(chain) = build_with_configured(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
+    ) else {
+        panic!()
+    };
+    let device = &chain.devices[0];
+    let shown: Vec<_> = device.graph.as_ref().unwrap().parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(shown, ["2"], "Mix is left out, Bypass stays");
+    let plugin = device.plugin.as_ref().unwrap();
+    assert_eq!(plugin.hidden, [1]);
+    let all: Vec<_> = plugin.parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(all, ["1", "2"], "Configure still offers the hidden one");
+    assert!(plugin.can_configure());
+}
+
+/// A plug-in's full catalog is built only for the device whose Configure dialog is open; another
+/// plug-in's panel still has the parameters it draws, and its Configure button.
+#[test]
+fn a_full_catalog_is_built_only_for_the_open_configure_dialog() {
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let device = &chain.devices[0];
+    let plugin = device.plugin.as_ref().unwrap();
+    assert!(plugin.parameters.is_empty(), "no Configure dialog, no catalog");
+    assert!(plugin.can_configure(), "its button still shows");
+    let graph: Vec<_> = device.graph.as_ref().unwrap().parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(graph, ["1", "2"], "the panel is still built");
+}
+
 /// While automation plays, a plug-in's list shows the automated value, kept in range, and
 /// drops the text the plug-in gave for the value it listed.
 #[test]
@@ -677,19 +1100,74 @@ fn automation_replaces_a_plug_ins_listed_text_with_the_value_it_plays() {
         AutomationLane { param: "1".into(), points: vec![point(0.0, 0.75), point(8.0, 0.75)].into(), enabled: true },
         AutomationLane { param: "2".into(), points: vec![point(0.0, 3.0), point(8.0, 3.0)].into(), enabled: true },
     ];
-    let mut detail = build_with(
+    let mut detail = build_with_configured(
         &project,
         Some(TrackId(1)),
         None,
         &mut |_, _| Some(listing(PluginStatus::Running)),
         crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
     );
     detail.follow_automation(&project, 4.0);
     let Detail::Devices(chain) = detail else { panic!() };
     let graph = chain.devices[0].graph.as_ref().unwrap();
     let shown: Vec<_> = graph.parameters.iter().map(|p| (p.value, p.text.as_str())).collect();
     assert_eq!(shown, [(0.75, ""), (1.0, "")]);
+    let plugin = chain.devices[0].plugin.as_ref().unwrap();
+    let catalog: Vec<_> = plugin.parameters.iter().map(|p| (p.value, p.text.as_str())).collect();
+    assert_eq!(catalog, [(0.75, ""), (1.0, "")], "the Configure copy follows automation too");
     assert_eq!(value_text(&graph.parameters[0], 0.75), "0.75");
+}
+
+/// The Configure catalog follows an automated parameter the generated panel leaves out too.
+#[test]
+fn automation_updates_a_hidden_parameters_configure_copy() {
+    use suhina_engine::model::{AutomationLane, AutomationPoint};
+    let mut project = with_plugin();
+    project.channels[0].devices[0].hidden_params = vec![1];
+    project.channels[0].devices[0].automation = vec![AutomationLane {
+        param: "1".into(),
+        points: vec![AutomationPoint { beat: 0.0, value: 0.8, curve: Default::default() }].into(),
+        enabled: true,
+    }];
+    let mut detail = build_with_configured(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
+    );
+    detail.follow_automation(&project, 4.0);
+    let Detail::Devices(chain) = detail else { panic!() };
+    assert!(chain.devices[0].graph.as_ref().unwrap().parameters.iter().all(|p| p.id != "1"));
+    let hidden = chain.devices[0].plugin.as_ref().unwrap().parameters.iter().find(|p| p.id == "1").unwrap();
+    assert_eq!(hidden.value, 0.8, "the hidden parameter's Configure row shows the played value");
+}
+
+/// Hiding the first 4096 parameters does not hide the 4097th: the catalog is as large as the
+/// plug-in protocol allows, and the panel's own cap applies after the hidden ids are removed.
+#[test]
+fn the_parameter_catalog_covers_the_protocol_limit_before_the_panel_cap() {
+    let mut project = with_plugin();
+    project.channels[0].devices[0].hidden_params = (1..=4096).collect();
+    let list: Vec<suhina_plugins::ParamInfo> =
+        (1..=4097).map(|id| param(id, &format!("Parameter {id}"), 0, 0.0)).collect();
+    let report = PluginReport { params: Some(list.into()), ..report(PluginStatus::Running, false) };
+    let Detail::Devices(chain) = build_with_configured(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report.clone()),
+        crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![0]))),
+    ) else {
+        panic!()
+    };
+    let device = &chain.devices[0];
+    assert_eq!(device.plugin.as_ref().unwrap().parameters.len(), 4097);
+    let shown: Vec<_> = device.graph.as_ref().unwrap().parameters.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(shown, ["4097"]);
 }
 
 /// A plug-in parameter whose played value is the one the panel already shows, without a text
@@ -868,6 +1346,116 @@ fn a_plug_ins_generated_list_sets_its_parameters_by_id() {
         assert_eq!((&set[0].params["param"], &set[0].params["value"]), (&json!("2"), &json!(1.0)));
         assert!(harness.query_by_label("Open editor Verb").is_some(), "the editor button stays");
     }
+}
+
+/// A running plug-in's Configure button opens its parameter dialog for that device.
+#[test]
+fn a_plug_ins_configure_button_opens_its_dialog() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let (at, id) = chain.devices.iter().find(|d| d.name == "Verb").map(|d| (d.at.clone(), d.id)).expect("the plug-in");
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 260.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let mut places = Vec::new();
+            show_row(ui, &detail, &[], actions, &mut places);
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("Configure Verb parameters").click();
+    harness.run();
+    assert_eq!(configured(&harness.ctx), Some((TrackId(1), at.clone(), id)));
+    harness.get_by_label("Configure Verb parameters").click();
+    harness.run();
+    assert_eq!(configured(&harness.ctx), None, "a second click closes the dialog");
+}
+
+/// A clip host on the ARA tab opens its Configure dialog too, and switching back to the track's
+/// Devices closes it because the host is no longer shown.
+#[test]
+fn a_clip_hosts_configure_button_opens_its_dialog() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = with_plugin();
+    project.channels[0].devices[0].clip_host = true;
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let host = chain.hosts.iter().find(|d| d.name == "Verb").cloned().expect("the clip host");
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 300.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let mut places = Vec::new();
+            show_row(ui, &detail, &[], actions, &mut places);
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("ARA tab").click();
+    harness.run();
+    harness.run();
+    harness.get_by_label("Configure Verb parameters").click();
+    harness.run();
+    assert_eq!(configured(&harness.ctx), Some((TrackId(1), host.at.clone(), host.id)));
+    assert!(configure_device(&harness.ctx, &detail).is_some(), "the ARA tab shows the clip host");
+    harness.get_by_label("Devices tab").click();
+    harness.run();
+    harness.run();
+    assert!(configure_device(&harness.ctx, &detail).is_none(), "the host is hidden on the Devices tab");
+    assert_eq!(configured(&harness.ctx), None, "the dialog closes");
+}
+
+/// A device that moves into the configured device's place is not taken for it: the dialog closes
+/// rather than changing the next plug-in's parameters.
+#[test]
+fn a_configured_device_is_not_a_different_one_moved_into_its_place() {
+    let mut project = with_plugin();
+    for name in ["Delay", "Chorus"] {
+        project.channels[0].devices.push(Device::new(name, DeviceKind::Vst3 { id: name.into() }));
+    }
+    project.assign_ids().unwrap();
+    let build = |project: &Project| {
+        let Detail::Devices(chain) = build_with(
+            project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| Some(listing(PluginStatus::Running)),
+            crate::detail::device_widgets::Lists::default(),
+        ) else {
+            panic!()
+        };
+        chain
+    };
+    let chain = build(&project);
+    let target = chain.devices[1].clone();
+    let ctx = egui::Context::default();
+    open_configure(&ctx, TrackId(1), target.at.clone(), target.id);
+    // Removing the device above moves the target up; another plug-in takes its old place.
+    project.channels[0].devices.remove(0);
+    let chain = build(&project);
+    assert_eq!(chain.devices[1].name, "Chorus", "the next plug-in took the old place");
+    assert!(
+        configure_device(&ctx, &Detail::Devices(chain)).is_none(),
+        "the dialog closes instead of configuring the plug-in that moved into the place"
+    );
+    assert_eq!(configured(&ctx), None, "and its target is cleared");
 }
 
 /// A plug-in's button is painted in its panel's scope, in a row and stacked: a panel that hides
@@ -1322,6 +1910,9 @@ fn stock_value_text_drops_the_minus_of_a_negative_that_rounds_to_zero() {
         max: 1.0,
         value: 0.0,
         ui: suhina_device_sdk::ParameterUi::default(),
+        modulation: None,
+        modulatable: true,
+        travel: Default::default(),
     };
     parameter.ui.decimals = 2;
     assert_eq!(super::parameters::value_text(&parameter, -0.004), "0.00 dB");
@@ -2428,6 +3019,7 @@ fn the_slot_after_a_chains_last_device_never_covers_it() {
         project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
     }
     let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let label = append_label(&chain.name);
     let css = "device { background-color: #0000FF; } drop-target[kind=\"append\"] { background-color: #00FF00; }";
     let draw = |width: f32| {
         crate::kit::skin::configure(&crate::kit::skin::Skin { css: Some(css.into()), ..Default::default() });
@@ -2453,7 +3045,7 @@ fn the_slot_after_a_chains_last_device_never_covers_it() {
                 })
                 .collect()
         };
-        let texts = shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == APPEND_HINT));
+        let texts = shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label));
         (fills(egui::Color32::BLUE), fills(egui::Color32::from_rgb(0, 0xFF, 0)), texts)
     };
     let (panels, slots, hint_text) = draw(1400.0);
@@ -2663,6 +3255,9 @@ fn a_semitone_knob_steps_an_octave_with_shift() {
         max: 128.0,
         value: 0.0,
         ui: suhina_device_sdk::ParameterUi::default(),
+        modulation: None,
+        modulatable: true,
+        travel: Default::default(),
     };
     for (unit, wanted) in [("st", [1.0, 13.0]), ("", [2.56, 5.12])] {
         let parameter = knob_of(unit);
@@ -2706,6 +3301,9 @@ fn a_toggle_parameter_s_tick_box_is_in_the_middle_of_its_cell() {
         max: 1.0,
         value: 1.0,
         ui: ParameterUi::default(),
+        modulation: None,
+        modulatable: false,
+        travel: Default::default(),
     };
     let cell = egui::Rect::from_min_size(Pos2::new(40.0, 20.0), egui::Vec2::new(120.0, 30.0));
     let ctx = egui::Context::default();
@@ -2713,7 +3311,7 @@ fn a_toggle_parameter_s_tick_box_is_in_the_middle_of_its_cell() {
     let mut value = 1.0;
     let mut hit = None;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        hit = Some(parameter_widget(ui, &parameter, cell, None, None, &mut value).rect);
+        hit = Some(parameter_widget(ui, &parameter, cell, None, None, false, &mut value).rect);
     });
     output.textures_delta.clear();
     // The mark: the 11-point square drawn for it.
@@ -2958,4 +3556,1594 @@ fn a_folded_strips_name_is_centered_under_its_switch() {
     assert_eq!(at.y, 230.0);
     let at = strip_name_origin(room, Vec2::new(260.0, 12.0));
     assert_eq!(at.y, 290.0, "the clip cuts what would not fit");
+}
+
+/// A device group's macros in its panel (docs/spec/device-groups.md › The device panel): the row
+/// of knobs shows once a macro maps a parameter, a knob's drag sets `macro.N`, and the devices
+/// inside know which of their parameters follow a macro and which group's macros to offer.
+#[test]
+fn a_group_shows_its_macros_once_one_maps_a_parameter() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use suhina_engine::model::{Branch, Channel, ChannelId, DeviceGroup, MacroMapping, MappedDevice, Track};
+    let project_with = |mapped: bool| {
+        let mut project = Project::default();
+        project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+        let mut channel = Channel::new(ChannelId(1), "T");
+        let branch = Branch {
+            devices: vec![Device::new("Overdrive", DeviceKind::Builtin("overdrive".into()))],
+            ..Branch::new("B")
+        };
+        let mut group = DeviceGroup::with_branches(vec![branch]);
+        group.macros[1].name = "Crunch".into();
+        if mapped {
+            group.macros[1].mappings.push(MacroMapping {
+                device: MappedDevice::Nth(0),
+                param: "drive".into(),
+                min: 0.0,
+                max: 1.0,
+            });
+        }
+        channel.devices = vec![Device::group("G", group)];
+        project.channels.push(channel);
+        assert!(project.assign_ids().is_ok());
+        project
+    };
+    let detail_of = |mapped: bool| {
+        let Detail::Devices(chain) = build(&project_with(mapped), Some(TrackId(1)), None) else {
+            panic!("the track's devices")
+        };
+        chain
+    };
+    let chain = detail_of(true);
+    let group = chain.devices[0].group.as_ref().unwrap();
+    assert!(group.shows_macros());
+    assert_eq!((group.macros[1].name.as_str(), group.macros[1].mappings), ("Crunch", 1));
+    let inner = &group.branches[0].devices[0];
+    let (at, target, names) = inner.macros.group.clone().unwrap();
+    assert_eq!((at, target.as_str(), names.len()), (serde_json::json!(0), "0/0", 8));
+    let mapped = inner.macros.mapping("drive").unwrap();
+    assert_eq!((mapped.number, mapped.name.as_str(), mapped.target.as_str()), (2, "Crunch", "0/0"));
+    assert!(inner.macros.mapping("tone").is_none());
+    assert!(!detail_of(false).devices[0].group.as_ref().unwrap().shows_macros());
+
+    let harness_of = |mapped: bool| {
+        let detail = Detail::Devices(detail_of(mapped));
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 300.0)).build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let mut places = Vec::new();
+                show_row(ui, &detail, &[], actions, &mut places);
+            },
+            Vec::new(),
+        );
+        harness.run_steps(3);
+        harness
+    };
+    // Without a mapping the row is folded away.
+    assert!(harness_of(false).query_by_label("Crunch 0%").is_none());
+    let mut harness = harness_of(true);
+    let at = harness.get_by_label("Crunch 0%").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    for dy in [10.0, 30.0, 60.0] {
+        harness.hover_at(at - Vec2::new(0.0, dy));
+        harness.run();
+    }
+    harness.drop_at(at - Vec2::new(0.0, 60.0));
+    harness.run();
+    let set: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setParam").collect();
+    assert!(!set.is_empty(), "the drag sets the macro");
+    assert!(set.iter().all(|a| a.params["param"] == "macro.2" && a.params["device"] == 0));
+    assert!(set.last().unwrap().params["value"].as_f64().unwrap() > 0.0);
+}
+
+/// A track whose chain is the group "G" holding an Overdrive, with macro 2 named Crunch; `drive`
+/// maps the Overdrive's Drive to it. `nested` puts the group inside an outer group "Outer" whose
+/// macro 1 maps the inner group's Mix.
+fn macro_project(drive: bool, nested: bool) -> Project {
+    use suhina_engine::model::{Branch, Channel, ChannelId, DeviceGroup, MacroMapping, MappedDevice, Track};
+    let mut project = Project::default();
+    project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+    let mut channel = Channel::new(ChannelId(1), "T");
+    let branch =
+        Branch { devices: vec![Device::new("Overdrive", DeviceKind::Builtin("overdrive".into()))], ..Branch::new("B") };
+    let mut group = DeviceGroup::with_branches(vec![branch]);
+    group.macros[1].name = "Crunch".into();
+    if drive {
+        group.macros[1].mappings.push(MacroMapping {
+            device: MappedDevice::Nth(0),
+            param: "drive".into(),
+            min: 0.0,
+            max: 1.0,
+        });
+    }
+    let mut device = Device::group("G", group);
+    if nested {
+        let mut outer = DeviceGroup::with_branches(vec![Branch { devices: vec![device], ..Branch::new("O") }]);
+        outer.macros[0].name = "Wet".into();
+        outer.macros[0].mappings.push(MacroMapping {
+            device: MappedDevice::Nth(0),
+            param: "mix".into(),
+            min: 0.0,
+            max: 1.0,
+        });
+        device = Device::group("Outer", outer);
+    }
+    channel.devices = vec![device];
+    project.channels.push(channel);
+    assert!(project.assign_ids().is_ok());
+    project
+}
+
+/// The chain of [`macro_project`] in a harness that keeps the actions it sends.
+fn macro_harness(project: Project) -> egui_kittest::Harness<'static, Vec<Action>> {
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!("the track's devices") };
+    let detail = Detail::Devices(chain);
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1400.0, 400.0)).build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let mut places = Vec::new();
+                show_row(ui, &detail, &[], actions, &mut places);
+            },
+            Vec::new(),
+        );
+    harness.run_steps(3);
+    harness
+}
+
+/// Drags the control labeled `label` up by 40 points.
+fn drag_up(harness: &mut egui_kittest::Harness<'static, Vec<Action>>, label: &str) {
+    use egui_kittest::kittest::Queryable;
+    let at = harness.get_by_label(label).rect().center();
+    harness.drag_at(at);
+    harness.run();
+    for dy in [10.0, 25.0, 40.0] {
+        harness.hover_at(at - Vec2::new(0.0, dy));
+        harness.run();
+    }
+    harness.drop_at(at - Vec2::new(0.0, 40.0));
+    harness.run();
+}
+
+/// The right-click menu of a parameter of a device inside a group (docs/spec/device-groups.md ›
+/// The device panel): Map to macro sends `macro.map` for the group's macro; mapped, the
+/// parameter's drag sends nothing and its menu sends `macro.unmap`.
+#[test]
+fn a_parameter_s_menu_maps_it_to_a_macro_and_unmaps_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = macro_harness(macro_project(false, false));
+    harness.get_by_label("Drive").click_secondary();
+    harness.run();
+    harness.get_by_label("Map to macro").hover();
+    harness.run();
+    harness.get_by_label("Crunch").click();
+    harness.run();
+    let map: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.map").collect();
+    assert_eq!(map.len(), 1, "{:?}", harness.state());
+    assert_eq!(
+        map[0].params,
+        serde_json::json!({ "track": 1, "device": 0, "macro": 2, "target": "0/0", "param": "drive" })
+    );
+
+    let mut harness = macro_harness(macro_project(true, false));
+    drag_up(&mut harness, "Drive");
+    assert!(
+        !harness.state().iter().any(|a| a.id.starts_with("device.setParam")),
+        "a mapped parameter's drag sends nothing: {:?}",
+        harness.state()
+    );
+    harness.get_by_label("Drive").click_secondary();
+    harness.run();
+    harness.get_by_label("Unmap from Crunch").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1, "{:?}", harness.state());
+    assert_eq!(unmap[0].params["param"], "drive");
+}
+
+/// A plug-in parameter's id is a number: a project mapping stored as "07" matches the control
+/// whose id is "7", as the model and session already treat them as one parameter.
+#[test]
+fn a_plugin_mapping_with_a_noncanonical_id_matches_its_parameter() {
+    use suhina_engine::model::{Branch, Channel, ChannelId, DeviceGroup, MacroMapping, MappedDevice, Track};
+    let mut project = Project::default();
+    project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+    let branch =
+        Branch { devices: vec![Device::new("Plug", DeviceKind::Clap { id: "test:plug".into() })], ..Branch::new("B") };
+    let mut group = DeviceGroup::with_branches(vec![branch]);
+    group.macros[0].mappings.push(MacroMapping {
+        device: MappedDevice::Nth(0),
+        param: "07".into(),
+        min: 0.0,
+        max: 1.0,
+    });
+    let mut channel = Channel::new(ChannelId(1), "T");
+    channel.devices = vec![Device::group("G", group)];
+    project.channels.push(channel);
+    assert!(project.assign_ids().is_ok());
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!("the track's devices") };
+    let inner = &chain.devices[0].group.as_ref().unwrap().branches[0].devices[0];
+    let mapped = inner.macros.mapping("7").expect("the plug-in control's parameter id finds its mapping");
+    assert_eq!(mapped.param, "7");
+}
+
+/// A nested group's Mix that an outer macro maps follows that macro: its drag sends nothing and
+/// its right-click unmaps it.
+#[test]
+fn a_nested_group_s_mapped_mix_follows_the_outer_macro() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = macro_harness(macro_project(false, true));
+    let mix = harness.get_all_by_label_contains("Mix").last().map(|n| n.rect().center()).unwrap();
+    harness.drag_at(mix);
+    harness.run();
+    for dx in [10.0, 25.0, 40.0] {
+        harness.hover_at(mix + Vec2::new(dx, 0.0));
+        harness.run();
+    }
+    harness.drop_at(mix + Vec2::new(40.0, 0.0));
+    harness.run();
+    assert!(
+        !harness
+            .state()
+            .iter()
+            .any(|a| a.id == "device.setParam" && a.params["param"] == "mix" && a.params["device"] == "0/0/0"),
+        "{:?}",
+        harness.state()
+    );
+    harness.get_all_by_label_contains("Mix").last().unwrap().click_secondary();
+    harness.run();
+    harness.get_by_label("Unmap from Wet").click();
+    harness.run();
+    let unmap: Vec<_> = harness.state().iter().filter(|a| a.id == "macro.unmap").collect();
+    assert_eq!(unmap.len(), 1, "{:?}", harness.state());
+    assert_eq!((unmap[0].params["param"].as_str(), unmap[0].params["target"].as_str()), (Some("mix"), Some("0/0")));
+}
+
+/// A mapped parameter in the parameter list is drawn disabled and keeps the macro's value: a drag
+/// neither moves it nor sends anything, and its right-click still unmaps it.
+#[test]
+fn a_mapped_parameter_in_the_list_is_disabled_and_follows_its_macro() {
+    use crate::detail::macro_map::{MacroTargets, Mapped, publish};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let parameter = GraphParameter {
+        text: String::new(),
+        default: 0.0,
+        control: suhina_device_sdk::ParameterControl::Slider,
+        unit: String::new(),
+        id: "gain".into(),
+        name: "Gain".into(),
+        min: 0.0,
+        max: 1.0,
+        value: 0.25,
+        ui: suhina_device_sdk::ParameterUi::default(),
+        modulation: None,
+        modulatable: true,
+        travel: Default::default(),
+    };
+    let at = DeviceAt(vec![0, 0, 0]);
+    let targets = MacroTargets {
+        group: Some((serde_json::json!(0), "0/0".into(), (1..=8).map(|n| format!("Macro {n}")).collect())),
+        mapped: vec![Mapped {
+            param: "gain".into(),
+            group: serde_json::json!(0),
+            target: "0/0".into(),
+            number: 1,
+            name: "Macro 1".into(),
+        }],
+    };
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(300.0, 80.0)).build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                publish(ui.ctx(), TrackId(1), &at, &targets);
+                let painter = ui.painter().clone();
+                let row = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(260.0, 24.0));
+                super::parameters::parameter_cell(ui, &painter, row, &parameter, TrackId(1), &at, actions, None, None);
+            },
+            Vec::new(),
+        );
+    harness.run_steps(2);
+    assert!(harness.get_by_label("Gain").accesskit_node().is_disabled());
+    let at = harness.get_by_label("Gain").rect().center();
+    harness.drag_at(at);
+    harness.run();
+    harness.hover_at(at + Vec2::new(60.0, 0.0));
+    harness.run();
+    harness.drop_at(at + Vec2::new(60.0, 0.0));
+    harness.run();
+    assert!(harness.state().is_empty(), "{:?}", harness.state());
+    // A pointer's right-click: the disabled slider passes it to the control's menu.
+    harness.hover_at(at);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        harness.run();
+    }
+    harness.run();
+    harness.get_by_label("Unmap from Macro 1").click();
+    harness.run();
+    assert_eq!(harness.state().iter().filter(|a| a.id == "macro.unmap").count(), 1);
+}
+
+#[test]
+fn the_ara_panels_list_their_clips_after_reassignment() {
+    use suhina_engine::model::*;
+    let mut p = suhina_test_support::ProjectBuilder::new()
+        .audio_track(1, "Vox")
+        .audio(1, "Take", 8.0, AudioRegion::new("take.wav"))
+        .clip(1, Clip::new(ContentId(1), 0.0, 4.0))
+        .clip(1, Clip::new(ContentId(1), 4.0, 4.0))
+        .build();
+    for name in ["Tune", "Pitch"] {
+        let mut host = Device::new(name, DeviceKind::Vst3 { id: name.into() });
+        host.clip_host = true;
+        p.channels[0].devices.push(host);
+    }
+    p.assign_ids().unwrap();
+    let lists = |p: &Project| {
+        let Detail::Devices(chain) = build(p, Some(TrackId(1)), None) else { panic!() };
+        chain.hosts.into_iter().map(|d| d.ara.unwrap().clips).collect::<Vec<_>>()
+    };
+    p.arrangement.lanes[0].clips[0].ara = Some(DeviceId::NONE);
+    p.arrangement.lanes[0].clips[1].ara = Some(p.channels[0].devices[1].id);
+    assert_eq!(lists(&p), [vec!["Take (beat 0)"], vec!["Take (beat 4)"]]);
+    p.arrangement.lanes[0].clips[0].ara = Some(p.channels[0].devices[1].id);
+    assert_eq!(lists(&p), [vec![], vec!["Take (beat 0)", "Take (beat 4)"]]);
+}
+
+#[test]
+fn the_ara_tab_can_float_and_dock_the_editor_of_its_own_host() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = with_plugin();
+    project.channels[0].devices[0].clip_host = true;
+    for (embedded, label, float) in [(Some((300, 180)), "Float Verb", true), (None, "Dock Verb", false)] {
+        let detail = build_with(
+            &project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| {
+                Some(PluginReport { ara: true, editor_embedded: embedded, ..report(PluginStatus::Running, true) })
+            },
+            crate::detail::device_widgets::Lists::default(),
+        );
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+        harness.run();
+        harness.get_by_label("ARA tab").click();
+        harness.run();
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.run();
+        assert!(
+            harness
+                .state()
+                .iter()
+                .any(|a| a.id == "view.araFloat" && a.params == json!({"track":1,"device":0,"float":float}))
+        );
+    }
+}
+
+#[test]
+fn ara_stage_buttons_address_the_selected_editor() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(650.0, 300.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                let area = ui.available_rect_before_wrap();
+                show_ara_steps(
+                    ui,
+                    area,
+                    (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
+                    &[(3, "Tune".into(), false), (1, "Pitch".into(), true)],
+                    &StageInfo { live: Some(1), printed: vec![3], ..StageInfo::default() },
+                    false,
+                    actions,
+                );
+            },
+            Vec::new(),
+        );
+    harness.run();
+    harness.get_by_label("Render this state").click();
+    harness.run();
+    assert_eq!(harness.state()[0].id, "view.araRender");
+    assert_eq!(harness.state()[0].params, json!({"track":2,"clip":7,"device":3}));
+    harness.get_by_label_contains("Pitch").click();
+    harness.run();
+    assert_eq!(harness.state()[1].id, "view.araStage");
+    assert_eq!(harness.state()[1].params["device"], 1);
+    harness.get_by_label("Listen live").click();
+    harness.run();
+    assert_eq!(harness.state()[2].id, "view.araListen");
+    harness.get_by_label_contains("Pitch").click_secondary();
+    harness.run();
+    harness.get_by_label("Render").click();
+    harness.run();
+    assert_eq!(harness.state()[3].id, "view.araRender");
+    assert_eq!(harness.state()[3].params["device"], 1);
+}
+
+#[test]
+fn ara_tab_without_regions_can_navigate_but_cannot_render() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let steps = [(3, "Tune".to_owned(), false), (1, "Pitch".to_owned(), false)];
+            show_ara_steps(
+                ui,
+                ui.available_rect_before_wrap(),
+                (TrackId(2), suhina_engine::model::ClipId::NONE, 3, false),
+                &steps,
+                &StageInfo::default(),
+                false,
+                actions,
+            );
+        },
+        Vec::new(),
+    );
+    harness.run();
+    assert!(harness.query_by_label("Render this state").is_none());
+    harness.get_by_label("No clips").click();
+    harness.run();
+    assert!(harness.state().is_empty());
+    harness.get_by_label_contains("Pitch").click();
+    harness.run();
+    assert_eq!(harness.state()[0].id, "view.araStage");
+    assert_eq!(harness.state()[0].params["device"], 1);
+}
+
+#[test]
+fn ara_editor_limits_pending_fits_and_always_sends_the_final_size() {
+    let size = egui::vec2(960.0, 600.0);
+    let changed = egui::vec2(640.0, 400.0);
+    let mut resize = AraResize::default();
+    assert!(resize.allow_fit(true, size, 0.0));
+    assert!(!resize.allow_fit(true, changed, 0.01));
+    assert!(!resize.allow_fit(true, size, 0.05));
+    assert!(resize.allow_fit(true, changed, 0.06));
+    assert!(resize.allow_fit(true, changed, 0.17));
+    assert!(resize.allow_fit(false, changed, 0.18));
+    assert!(resize.allow_fit(true, changed, 0.19));
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn ara_right_menu_keeps_the_left_of_the_editor_visible() {
+    let mut p =
+        Placement { x: 80, y: 200, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600, menus: [[0; 4]; 4] };
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(760.5, 120.0), egui::pos2(1100.0, 900.0)));
+    assert_eq!((p.x, p.y, p.clip_x, p.clip_y, p.clip_width, p.clip_height), (80, 200, 80, 200, 680, 600));
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn ara_editor_stays_visible_under_a_tab_menu() {
+    let mut p =
+        Placement { x: 80, y: 200, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600, menus: [[0; 4]; 4] };
+    let original = p;
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(100.0, 12.0), egui::pos2(250.0, 180.0)));
+    assert_eq!(p, original);
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(110.0, 100.0), egui::pos2(270.0, 240.0)));
+    assert_eq!((p.x, p.y, p.clip_y, p.clip_height), (80, 200, 240, 560));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn ara_menu_and_submenu_only_cover_their_own_pixels() {
+    let mut p =
+        Placement { x: 70, y: 180, clip_x: 80, clip_y: 200, clip_width: 900, clip_height: 600, menus: [[0; 4]; 4] };
+    let original = p;
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(90.0, 1.0), egui::pos2(100.0, 190.0)));
+    assert_eq!(p, original);
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(110.5, 100.0), egui::pos2(270.0, 240.2)));
+    clip_for_menu(&mut p, Rect::from_min_max(egui::pos2(270.0, 215.0), egui::pos2(410.0, 900.0)));
+    assert_eq!(p, Placement { menus: [[30, 0, 190, 41], [190, 15, 330, 600], [0; 4], [0; 4]], ..original });
+}
+
+/// egui lists its open menus in either order from frame to frame: the placement is the same
+/// either way, so the host is not sent it again every frame while a menu and its submenu are open.
+#[test]
+fn open_menus_give_one_placement_whatever_order_they_are_listed_in() {
+    use super::settle_menus;
+    let (menu, submenu) = ([697, 0, 926, 399], [927, 172, 1073, 398]);
+    let base =
+        Placement { x: 25, y: 456, clip_x: 25, clip_y: 456, clip_width: 1889, clip_height: 549, menus: [[0; 4]; 4] };
+    let mut one = Placement { menus: [menu, submenu, [0; 4], [0; 4]], ..base };
+    let mut other = Placement { menus: [submenu, menu, [0; 4], [0; 4]], ..base };
+    settle_menus(&mut one);
+    settle_menus(&mut other);
+    assert_eq!(one, other);
+    assert_eq!(one.menus[2..], [[0; 4], [0; 4]], "the empty slots stay last");
+    let mut none = base;
+    settle_menus(&mut none);
+    assert_eq!(none, base, "no menu open: nothing changes");
+}
+
+#[test]
+fn ara_stage_announces_the_destination_before_its_tab_exists() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(650.0, 300.0)).build_ui_state(
+            |ui, progress: &mut u8| {
+                let area = ui.available_rect_before_wrap();
+                show_ara_steps(
+                    ui,
+                    area,
+                    (TrackId(2), suhina_engine::model::ClipId(7), 3, true),
+                    &[(3, "Auto-Tune".into(), false)],
+                    &StageInfo {
+                        opening: Some(("Auto-Tune".into(), "Melodyne".into())),
+                        progress: Some(*progress),
+                        ..StageInfo::default()
+                    },
+                    true,
+                    &mut Vec::new(),
+                );
+            },
+            u8::MAX,
+        );
+    for (progress, phase) in [(u8::MAX, "Preparing Auto-Tune…"), (42, "Rendering Auto-Tune 42%"), (100, "Saving WAV…")]
+    {
+        *harness.state_mut() = progress;
+        harness.run();
+        harness.get_by_label(&format!("Opening Melodyne · {phase}"));
+    }
+}
+
+#[test]
+fn the_subtractive_shape_mapping_action_maps_the_session_project() {
+    use egui_kittest::kittest::Queryable;
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device::new("Subtractive", DeviceKind::Builtin("subtractive".into())));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.assign_ids().unwrap();
+    let mut session = suhina_session::Session::new(project);
+    let detail = build(session.project(), Some(TrackId(1)), None);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(2400.0, 220.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+    harness.run();
+    harness.get_by_label("Map LFO slot 1").click();
+    harness.run();
+    let target = harness
+        .query_all_by_label("Map Shape to LFO slot 1")
+        .next()
+        .unwrap_or_else(|| panic!("no Shape mapping target"));
+    target.click();
+    harness.run();
+    let action =
+        harness.state().iter().find(|a| a.id == "lfo.map").cloned().unwrap_or_else(|| panic!("no lfo.map action"));
+    session
+        .execute(action.id, &action.params)
+        .unwrap_or_else(|e| panic!("lfo.map failed with {:?}: {}", action.params, e.message()));
+    assert_eq!(session.project().modulations.len(), 1);
+    assert_eq!(session.project().modulations[0].param, "osc1_shape");
+}
+
+#[test]
+fn the_subtractive_panel_draws_live_modulation_beside_the_base_value() {
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new()
+            .midi_track(1, "Keys")
+            .notes(1, "Riff", 4.0, vec![suhina_engine::model::Note::new(0.0, 4.0, 60, 1.0)])
+            .clip(1, suhina_engine::model::Clip::new(suhina_engine::model::ContentId(1), 0.0, 4.0))
+            .build_without_ids(),
+    );
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(Device::new("Subtractive", DeviceKind::Builtin("subtractive".into())));
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "osc1_shape".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let mut detail = build(&project, Some(TrackId(1)), None);
+    let mut renderer = suhina_engine::Renderer::build(
+        &project,
+        suhina_engine::RenderInputs::new(suhina_device_registry::factory()),
+        48_000,
+        suhina_engine::RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let monitor = renderer.meter_monitor().clone();
+    let mut block = vec![0.0f32; 512 * 2];
+    let drawn = |detail: &Detail| {
+        let context = egui::Context::default();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(2200.0, 220.0))),
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show_row(ui, detail, &[], &mut Vec::new(), &mut Vec::new());
+            },
+        );
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        let mut marks = Vec::new();
+        fn collect(shape: &egui::Shape, texts: &mut Vec<String>, marks: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push(text.galley.job.text.clone()),
+                egui::Shape::LineSegment { points, .. } => marks.push(format!("{points:?}")),
+                egui::Shape::Path(path) => marks.push(format!("{:?}", path.points)),
+                egui::Shape::Circle(circle) => marks.push(format!("{:?}", circle.center)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts, marks)),
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut texts, &mut marks);
+        }
+        (texts, marks)
+    };
+    renderer.process(&mut block);
+    detail.follow_modulation(&project, Some(&monitor));
+    let (first_texts, first_marks) = drawn(&detail);
+    for _ in 0..20 {
+        renderer.process(&mut block);
+    }
+    detail.follow_modulation(&project, Some(&monitor));
+    let (second_texts, second_marks) = drawn(&detail);
+    // The base readout stays anchored while the live readouts (pill and mapping row) move.
+    let base = |texts: &[String]| -> Vec<String> {
+        texts
+            .iter()
+            .filter(|text| !text.starts_with("Subtractive · Shape") && !text.starts_with("live "))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(base(&first_texts), base(&second_texts), "the base readout stays anchored");
+    let live = |texts: &[String]| -> Vec<String> {
+        texts
+            .iter()
+            .filter(|text| text.starts_with("live ") || text.starts_with("Subtractive · Shape"))
+            .cloned()
+            .collect()
+    };
+    let first_live = live(&first_texts);
+    let second_live = live(&second_texts);
+    assert!(
+        first_live.iter().any(|text| text.starts_with("live ")),
+        "the mapped knob shows a labeled live readout: {first_live:?}"
+    );
+    assert_ne!(first_live, second_live, "the live readouts move with the engine");
+    let slot = |texts: &[String]| texts.iter().find(|text| text.starts_with("Subtractive · Shape")).cloned();
+    assert!(
+        slot(&first_texts).is_some_and(|text| text.contains(" · live ")),
+        "the mapping row shows a labeled live value"
+    );
+    assert_ne!(slot(&first_texts), slot(&second_texts), "the mapping row's live value moves");
+    assert_ne!(first_marks, second_marks, "the secondary modulation indicator moves with the LFO");
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let shape = chain.devices[1].graph.as_ref().unwrap().parameters.iter().find(|p| p.id == "osc1_shape").unwrap();
+    assert_eq!(shape.value, shape.default, "base Shape value stays at its default");
+}
+
+/// A mapped parameter in a generated list keeps its base readout and shows a labeled live
+/// effective value beside it.
+#[test]
+fn a_mapped_generated_parameter_shows_a_live_readout_beside_its_base() {
+    let (project, _, _) = lfo_project(true);
+    let mut detail = build(&project, Some(TrackId(1)), None);
+    let Detail::Devices(chain) = &mut detail else { panic!("expected the chain") };
+    let gain = chain.devices[1].graph.as_mut().unwrap().parameters.iter_mut().find(|p| p.id == "gain").unwrap();
+    gain.value = -6.0;
+    gain.modulation = Some(crate::detail::detail_view::ParamModulation {
+        effective: -3.0,
+        delta: 3.0,
+        normalized_delta: 0.0,
+        clamped: 0,
+    });
+    let mut render = |effective: f64| {
+        let Detail::Devices(chain) = &mut detail else { panic!("expected the chain") };
+        let gain = chain.devices[1].graph.as_mut().unwrap().parameters.iter_mut().find(|p| p.id == "gain").unwrap();
+        gain.value = -6.0;
+        gain.modulation = Some(crate::detail::detail_view::ParamModulation {
+            effective,
+            delta: effective + 6.0,
+            normalized_delta: 0.0,
+            clamped: 0,
+        });
+        let context = egui::Context::default();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 240.0))),
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+            },
+        );
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        let mut rects = Vec::new();
+        fn collect(shape: &egui::Shape, texts: &mut Vec<String>, rects: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    texts.push(text.galley.job.text.clone());
+                    rects.push((text.galley.job.text.clone(), egui::Rect::from_min_size(text.pos, text.galley.size())));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts, rects)),
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut texts, &mut rects);
+        }
+        (texts, rects)
+    };
+    let (first, _) = render(-3.0);
+    let (second, rects) = render(-1.5);
+    assert!(first.iter().any(|t| t.contains("-6")), "base value stays: {first:?}");
+    assert!(first.iter().any(|t| t.contains("live -3")), "live readout appears: {first:?}");
+    assert!(second.iter().any(|t| t.contains("live -1.5")), "live readout moves: {second:?}");
+    let base =
+        |texts: &[String]| -> Vec<String> { texts.iter().filter(|t| !t.starts_with("live ")).cloned().collect() };
+    assert_eq!(base(&first), base(&second), "the live readout does not rewrite base text");
+    let live = rects.iter().find(|(text, _)| text.starts_with("live ")).map(|(_, rect)| *rect).expect("live text rect");
+    let base_value =
+        rects.iter().find(|(text, _)| text.contains("-6")).map(|(_, rect)| *rect).expect("base value rect");
+    assert!(
+        !live.intersects(base_value),
+        "the live readout gets its own line instead of covering the base value: live {live:?}, base {base_value:?}"
+    );
+}
+
+/// Clicking a mapped parameter in a generated list opens its mapping menu; Delete unmaps it.
+#[test]
+fn clicking_a_mapped_parameter_in_a_generated_list_offers_delete() {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(true);
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = panel_harness_tall(detail, 300.0);
+    harness.run();
+    harness.get_by_label("Gain mapped by LFO").click();
+    harness.run();
+    harness.get_by_label("Unmap Gain from LFO slot 1").click();
+    harness.run();
+    let actions = harness.state();
+    let unmap =
+        actions.iter().find(|a| a.id == "lfo.unmap").unwrap_or_else(|| panic!("no lfo.unmap action in {actions:?}"));
+    assert_eq!(unmap.params["track"], 1);
+    assert_eq!(unmap.params["device"], 0);
+    assert_eq!(unmap.params["slot"], 1);
+}
+
+/// Clicking a mapped canvas control opens its mapping menu; Delete unmaps it.
+#[test]
+fn clicking_a_mapped_canvas_control_offers_delete() {
+    use egui_kittest::kittest::Queryable;
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(Device::new("Subtractive", DeviceKind::Builtin("subtractive".into())));
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "osc1_shape".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(2400.0, 220.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+    harness.run();
+    harness.get_by_label("Shape mapped by LFO").click();
+    harness.run();
+    harness.get_by_label("Unmap Shape from LFO slot 1").click();
+    harness.run();
+    let actions = harness.state();
+    let unmap =
+        actions.iter().find(|a| a.id == "lfo.unmap").unwrap_or_else(|| panic!("no lfo.unmap action in {actions:?}"));
+    assert_eq!(unmap.params["track"], 1);
+    assert_eq!(unmap.params["device"], 0);
+    assert_eq!(unmap.params["slot"], 1);
+}
+
+/// Clicking a mapped canvas control while Map mode is active opens its inspection menu instead of
+/// remapping it; Delete unmaps it and no duplicate `lfo.map` is emitted.
+#[test]
+fn clicking_a_mapped_canvas_control_in_map_mode_unmaps_without_remapping() {
+    use egui_kittest::kittest::Queryable;
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(Device::new("Subtractive", DeviceKind::Builtin("subtractive".into())));
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "osc1_shape".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(2400.0, 220.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+    harness.run();
+    harness.get_by_label("Map LFO slot 1").click();
+    harness.run();
+    assert_eq!(
+        harness.query_all_by_label("Map Shape to LFO slot 1").count(),
+        0,
+        "the already-mapped Shape is not offered as a duplicate target"
+    );
+    harness.get_by_label("Shape mapped by LFO").click();
+    harness.run();
+    assert!(harness.query_by_label("Unmap Shape from LFO slot 1").is_some());
+    assert!(!harness.state().iter().any(|action| action.id == "lfo.map"));
+    harness.get_by_label("Unmap Shape from LFO slot 1").click();
+    harness.run();
+    assert!(harness.state().iter().any(|action| action.id == "lfo.unmap"));
+}
+
+#[test]
+fn the_lfo_panel_traces_the_live_engine_scope() {
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device::new("Subtractive", DeviceKind::Builtin("subtractive".into())));
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.assign_ids().unwrap();
+    let mut renderer = suhina_engine::Renderer::build(
+        &project,
+        suhina_engine::RenderInputs::new(suhina_device_registry::factory()),
+        48_000,
+        suhina_engine::RenderOptions::PLAYING,
+    )
+    .unwrap();
+    let monitor = renderer.meter_monitor();
+    let mut block = vec![0.0f32; 4800 * 2];
+    let draw = |project: &Project, monitor: &std::sync::Arc<suhina_engine::MeterMonitor>| {
+        let mut detail = build(project, Some(TrackId(1)), None);
+        if let Detail::Devices(chain) = &mut detail {
+            give_host_values(&mut chain.devices, None, &|_| 0, &mut |at| monitor.readouts(TrackId(1), &at.0));
+        }
+        let context = egui::Context::default();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(2200.0, 220.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::unique("lfo-scope-monitor"), std::sync::Arc::clone(monitor));
+                });
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+            },
+        );
+        output.textures_delta.clear();
+        let mut traces = Vec::new();
+        fn collect(shape: &egui::Shape, traces: &mut Vec<Vec<Pos2>>) {
+            match shape {
+                egui::Shape::Path(path) if path.points.len() > 8 => traces.push(path.points.clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, traces)),
+                _ => {}
+            }
+        }
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut traces);
+        }
+        // The widest path is the LFO scope's scrolling history (knob arcs are much narrower).
+        let width = |p: &Vec<Pos2>| p.last().unwrap().x - p.first().unwrap().x;
+        traces
+            .into_iter()
+            .filter(|points| points.len() <= 153 && width(points) > 0.0 && width(points) <= 152.5)
+            .max_by(|a, b| width(a).total_cmp(&width(b)))
+            .unwrap_or_default()
+    };
+    // The panel claims the scope watch on its first frame; then the engine appends history.
+    let _ = draw(&project, &monitor);
+    for _ in 0..12 {
+        renderer.process(&mut block);
+    }
+    let first = draw(&project, &monitor);
+    let readouts = monitor.readouts(TrackId(1), &[1]).expect("the engine published the LFO's readouts");
+    assert_eq!(readouts[6], 1.0, "the LFO reports playing");
+    assert!(first.len() > 8, "the LFO panel draws the scope history: {}", first.len());
+    for _ in 0..6 {
+        renderer.process(&mut block);
+    }
+    let second = draw(&project, &monitor);
+    assert!(second.len() > 8);
+    assert_ne!(first, second, "the scrolling history moves as the engine appends samples");
+}
+
+/// Map mode marks every mapped parameter in a generated list with the active LFO's badge, and
+/// exiting Map mode clears the badges again.
+#[test]
+fn map_mode_marks_mapped_generated_parameters_until_exited() {
+    let (project, source, _) = lfo_project(true);
+    let detail = build(&project, Some(TrackId(1)), None);
+    let context = egui::Context::default();
+    let rings = |context: &egui::Context| -> usize {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 360.0))),
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+            },
+        );
+        output.textures_delta.clear();
+        fn collect(shape: &egui::Shape, rings: &mut usize) {
+            match shape {
+                egui::Shape::Circle(circle) if (circle.radius - 4.5).abs() < 0.01 && circle.stroke.width > 1.5 => {
+                    *rings += 1;
+                }
+                egui::Shape::Vec(many) => many.iter().for_each(|shape| collect(shape, rings)),
+                _ => {}
+            }
+        }
+        let mut rings = 0;
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut rings);
+        }
+        rings
+    };
+    crate::detail::lfo_modulation::arm(&context, TrackId(1), &DeviceAt::at(0), source, 1);
+    assert_eq!(rings(&context), 1, "the mapped Gain shows the active Map-mode badge");
+    crate::detail::lfo_modulation::disarm(&context);
+    assert_eq!(rings(&context), 0, "exiting Map mode clears the badge");
+}
+
+/// While Map mode is active, clicking an already-mapped parameter opens its inspection menu
+/// instead of remapping it; the menu's Delete unmaps it without emitting a duplicate `lfo.map`.
+#[test]
+fn clicking_a_mapped_parameter_in_map_mode_unmaps_without_remapping() {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(true);
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = panel_harness_tall(detail, 300.0);
+    harness.run();
+    harness.get_by_label("Map LFO slot 1").click();
+    harness.run();
+    assert_eq!(
+        harness.query_all_by_label("Map Gain to LFO slot 1").count(),
+        0,
+        "an already-mapped parameter is not offered as a duplicate mapping target"
+    );
+    harness.get_by_label("Gain mapped by LFO").click();
+    harness.run();
+    assert!(
+        harness.query_by_label("Unmap Gain from LFO slot 1").is_some(),
+        "clicking a mapped parameter in Map mode inspects it with an unmap action"
+    );
+    assert!(
+        !harness.state().iter().any(|action| action.id == "lfo.map"),
+        "clicking a mapped parameter never emits a duplicate mapping: {:?}",
+        harness.state()
+    );
+    harness.get_by_label("Unmap Gain from LFO slot 1").click();
+    harness.run();
+    let unmap = harness.state().iter().find(|a| a.id == "lfo.unmap").unwrap_or_else(|| panic!("no lfo.unmap action"));
+    assert_eq!(unmap.params["slot"], 1);
+}
+
+/// Dragging a mapped generated-list knob edits the base anchor through `device.setParam` and
+/// never remaps or turns the drag into an unmap menu action.
+#[test]
+fn dragging_a_mapped_generated_knob_edits_its_base() {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(true);
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1000.0, 300.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+    harness.run();
+    let at = harness.get_by_label("Gain mapped by LFO").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    harness.hover_at(at + egui::vec2(40.0, 0.0));
+    harness.run();
+    harness.hover_at(at + egui::vec2(80.0, 0.0));
+    harness.run();
+    harness.drop_at(at + egui::vec2(80.0, 0.0));
+    harness.run();
+    let actions = harness.state();
+    let edits: Vec<&Action> =
+        actions.iter().filter(|a| a.id == "device.setParam" && a.params["param"] == "gain").collect();
+    assert!(!edits.is_empty(), "dragging the mapped Gain edits its base: {actions:?}");
+    assert!(
+        edits.iter().any(|a| a.params["value"].as_f64().is_some_and(|v| v > 0.0)),
+        "the dragged base follows the pointer: {edits:?}"
+    );
+    assert!(edits.iter().all(|a| a.params["gesture"].as_str().is_some_and(|g| g.contains("gain"))));
+    assert!(!actions.iter().any(|a| a.id == "lfo.map" || a.id == "lfo.unmap"), "drag never remaps: {actions:?}");
+}
+
+/// Hosted clip-host devices clear their live modulation fields when the monitor is gone.
+#[test]
+fn follow_modulation_clears_stale_clip_host_feedback() {
+    let (mut project, _source, _target) = lfo_plugin_project();
+    project.channels[0].devices[1].clip_host = true;
+    let mut detail = build_with_configured(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+        Some((TrackId(1), DeviceAt(vec![1]))),
+    );
+    let Detail::Devices(chain) = &mut detail else { panic!("expected the chain") };
+    let host = chain.hosts.first_mut().expect("clip host shown separately");
+    assert_eq!(host.modulated_params.len(), 1);
+    host.modulated_params[0].effective = Some(7.0);
+    host.modulated_params[0].clamped = 2;
+    if let Some(parameter) = host.graph.as_mut().and_then(|g| g.parameters.iter_mut().find(|p| p.id == "1")) {
+        parameter.modulation =
+            Some(ParamModulation { effective: 7.0, delta: 7.0 - parameter.value, normalized_delta: 0.0, clamped: 2 });
+    }
+    detail.follow_modulation(&project, None);
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let host = &chain.hosts[0];
+    assert!(host.modulated_params[0].effective.is_none());
+    assert_eq!(host.modulated_params[0].clamped, 0);
+    let parameter = host.graph.as_ref().and_then(|g| g.parameters.iter().find(|p| p.id == "1")).expect("parameter");
+    assert!(parameter.modulation.is_none());
+}
+
+/// A mapped plug-in parameter without a running report (a resting frozen track, or no player)
+/// gets its name, bounds and monitor key from the session's cached listing, not numeric ID/0..1.
+#[test]
+fn a_mapped_plugin_parameter_without_a_report_uses_the_cached_listing_metadata() {
+    let (project, _, _) = lfo_plugin_project();
+    let listed = suhina_plugins::ParamInfo {
+        id: 1,
+        name: "Cutoff".into(),
+        group: String::new(),
+        min: 20.0,
+        max: 20_000.0,
+        default: 1_000.0,
+        value: 1_000.0,
+        text: "1000 Hz".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    };
+    let detail = build_with_plugin_params(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| None,
+        &mut |track, path| (track == TrackId(1) && path == [1]).then(|| vec![listed.clone()]),
+        crate::detail::device_widgets::Lists::default(),
+        None,
+    );
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let plugin = &chain.devices[1];
+    assert_eq!(plugin.modulated_params.len(), 1);
+    let mapped = &plugin.modulated_params[0];
+    assert_eq!((mapped.min_bound, mapped.max_bound), (20.0, 20_000.0));
+    assert_eq!(mapped.monitor_index, Some(1));
+    let slot = chain.devices[0].lfo_slots.iter().find(|s| s.slot == 1).and_then(|s| s.mapping.as_ref()).unwrap();
+    assert_eq!(slot.param_name, "Cutoff");
+    assert_eq!((slot.min_bound, slot.max_bound), (20.0, 20_000.0));
+    assert_eq!(slot.monitor_index, Some(1));
+}
+
+/// The expanded panel's polarity toggle names its state for assistive readers and flips it.
+#[test]
+fn the_expanded_polarity_toggle_names_its_state_and_toggles() {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(true);
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!("expected the chain") };
+    let device = chain.devices[0].clone();
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1200.0, 600.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 600.0));
+                crate::detail::detail_view::show_expanded(ui, area, area, TrackId(1), &device, actions, false);
+            },
+            Vec::new(),
+        );
+    harness.run();
+    assert!(harness.query_by_label("LFO slot 1 polarity: bipolar").is_some());
+    harness.get_by_label("LFO slot 1 polarity: bipolar").click();
+    harness.run();
+    let action = harness
+        .state()
+        .iter()
+        .find(|action| action.id == "lfo.setRange" && action.params["bipolar"] == json!(false))
+        .unwrap_or_else(|| panic!("the polarity toggle emits lfo.setRange: {:?}", harness.state()));
+    assert_eq!((action.params["slot"].clone(), action.params["bipolar"].clone()), (json!(1), json!(false)));
+}
+
+/// The compact LFO panel carries the live scope, primary shape/timing/range controls, Hold and
+/// Retrigger and the mapping summary; the advanced fade-in and shaping dials belong to the
+/// expanded panel, where Smooth and Jitter stay available while Sync is on.
+#[test]
+fn lfo_panel_splits_primary_and_advanced_controls_between_views() {
+    let panel = suhina_device_registry::panel("lfo").expect("lfo panel");
+    let compact = panel.ui.clone().expect("compact");
+    let expanded = panel.expanded.clone().expect("expanded");
+    assert_eq!(compact.size, [560.0, 168.0], "the compact LFO panel takes less horizontal space");
+    let mappings = compact.controls.iter().find(|c| c.id == "lfo_mappings").expect("compact mappings");
+    assert_eq!(mappings.bounds, [4.0, 94.0, 552.0, 68.0], "the compact mapping rows are narrower");
+    for control in &compact.controls {
+        assert!(
+            control.bounds[0] + control.bounds[2] <= compact.size[0],
+            "{} fits inside the compact LFO canvas",
+            control.id
+        );
+    }
+    for id in
+        ["lfo_scope", "wave", "sync", "time", "rate", "depth", "offset", "phase", "hold", "retrigger", "lfo_mappings"]
+    {
+        assert!(compact.controls.iter().any(|c| c.id == id), "compact LFO panel has {id}");
+    }
+    for id in ["delay", "attack", "smooth", "jitter"] {
+        assert!(!compact.controls.iter().any(|c| c.id == id), "compact LFO panel leaves {id} to the expanded panel");
+        let control =
+            expanded.controls.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("expanded LFO panel missing {id}"));
+        assert!(control.visible_when.is_none(), "expanded {id} must stay visible with Sync on");
+    }
+    for id in [
+        "lfo_scope",
+        "wave",
+        "sync",
+        "time",
+        "rate",
+        "depth",
+        "offset",
+        "phase",
+        "delay",
+        "attack",
+        "smooth",
+        "jitter",
+        "hold",
+        "retrigger",
+        "lfo_mappings",
+    ] {
+        assert!(expanded.controls.iter().any(|c| c.id == id), "expanded LFO panel has {id}");
+    }
+}
+
+/// A mapping targeting an `.sd` graph caches the engine parameter index at model build so
+/// per-frame live feedback never re-parses the graph.
+#[test]
+fn an_sd_target_mapping_caches_its_monitor_parameter_index() {
+    use suhina_device_sdk::{Connection, DeviceGraph, DeviceRole, Node};
+
+    let mut graph = DeviceGraph::new("org.example.two", "Two Gain", DeviceRole::Effect);
+    graph.parameters.push(suhina_device_sdk::Parameter::new("gain", "Gain", (0.0, 2.0), 1.0));
+    graph.parameters.push(suhina_device_sdk::Parameter::new("mix", "Mix", (0.0, 1.0), 0.5));
+    graph.nodes =
+        vec![Node::audio_input("in"), Node::gain("g1", "gain"), Node::gain("g2", "mix"), Node::audio_output("out")];
+    graph.connections = vec![Connection::new("in", "g1"), Connection::new("g1", "g2"), Connection::new("g2", "out")];
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device {
+        state: graph.to_sd().ok().map(String::into_bytes).map(Into::into),
+        ..Device::new("Two Gain", DeviceKind::Sd)
+    });
+    project.channels[0].devices.push(Device::new("LFO", DeviceKind::Builtin("lfo".into())));
+    project.assign_ids().unwrap();
+    let target = project.channels[0].devices[0].id;
+    let source = project.channels[0].devices[1].id;
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "mix".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!("expected devices") };
+    assert_eq!(chain.devices[0].modulated_params[0].monitor_index, Some(1));
+    let slot = chain.devices[1].lfo_slots.iter().find(|s| s.slot == 1).and_then(|s| s.mapping.as_ref()).unwrap();
+    assert_eq!(slot.monitor_index, Some(1));
+}
+
+/// A mapped plug-in parameter hidden in Configure's dialog (or from the generated panel) gets its
+/// name, range and monitor key from the full plug-in listing.
+#[test]
+fn a_hidden_mapped_plugin_parameter_uses_the_listed_metadata() {
+    let (mut project, source, target) = lfo_plugin_project();
+    project.modulations.clear();
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "3".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let hidden = suhina_plugins::ParamInfo {
+        id: 3,
+        name: "Secret Cutoff".into(),
+        group: String::new(),
+        min: 20.0,
+        max: 20_000.0,
+        default: 1_000.0,
+        value: 1_000.0,
+        text: "1000 Hz".into(),
+        steps: 0,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: true,
+    };
+    let report = PluginReport { params: Some(vec![hidden].into()), ..listing(PluginStatus::Running) };
+    let detail = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report.clone()),
+        crate::detail::device_widgets::Lists::default(),
+    );
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let plugin = &chain.devices[1];
+    assert!(plugin.graph.as_ref().unwrap().parameters.is_empty(), "the hidden parameter is not in the panel");
+    let mapped = plugin.modulated_params.iter().find(|m| m.param == "3").expect("mapped box");
+    assert_eq!((mapped.min_bound, mapped.max_bound), (20.0, 20_000.0));
+    assert_eq!(mapped.monitor_index, Some(3));
+    let slot = chain.devices[0].lfo_slots.iter().find(|s| s.slot == 1).and_then(|s| s.mapping.as_ref()).unwrap();
+    assert_eq!(slot.param_name, "Secret Cutoff");
+    assert_eq!((slot.min_bound, slot.max_bound), (20.0, 20_000.0));
+    assert_eq!(slot.monitor_index, Some(3));
+    assert_eq!((slot.shape.min, slot.shape.max), (20.0, 20_000.0));
+}
+
+/// A plain click on a mapped vertical slider opens the mapping menu instead of writing its base;
+/// dragging it still edits the base.
+#[test]
+fn a_plain_click_on_a_mapped_vertical_slider_opens_the_menu_without_writing_the_base() {
+    use egui_kittest::kittest::Queryable;
+    use suhina_device_sdk::{Connection, DeviceGraph, DeviceRole, Node, Parameter, ParameterControl};
+    let mut graph = DeviceGraph::new("org.test.vertical", "Vertical", DeviceRole::Effect);
+    let mut parameter = Parameter::new("gain", "Gain", (0.0, 1.0), 0.5);
+    parameter.control = ParameterControl::VerticalSlider;
+    parameter.ui.size = Some([80.0, 160.0]);
+    parameter.ui.label_position = suhina_device_sdk::LabelPosition::Top;
+    graph.parameters.push(parameter);
+    graph.nodes = vec![Node::audio_input("in"), Node::gain("gain", "gain"), Node::audio_output("out")];
+    graph.connections = vec![Connection::new("in", "gain"), Connection::new("gain", "out")];
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device {
+        params: vec![DeviceParam::new("sync", 1.0)],
+        ..Device::new("LFO", DeviceKind::Builtin("lfo".into()))
+    });
+    project.channels[0].devices.push(Device {
+        state: graph.to_sd().ok().map(String::into_bytes).map(Into::into),
+        ..Device::new("Vertical", DeviceKind::Sd)
+    });
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let target = project.channels[0].devices[1].id;
+    project.modulations.push(suhina_engine::model::ModulationMapping {
+        source,
+        target,
+        slot: 1,
+        param: "gain".into(),
+        min: 0.0,
+        max: 1.0,
+        bipolar: true,
+    });
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = panel_harness_tall(detail.clone(), 400.0);
+    harness.run();
+    let at = harness.get_by_label("Gain mapped by LFO").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    // A real click is separate press and release frames; the press frame must not commit a
+    // device.setParam action before the release opens the mapping menu.
+    harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    harness.step();
+    assert!(
+        !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "gain"),
+        "the press frame alone writes nothing: {:?}",
+        harness.state()
+    );
+    harness.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    harness.step();
+    harness.run();
+    assert!(harness.query_by_label("Unmap Gain from LFO slot 1").is_some(), "the click opens the mapping menu");
+    assert!(
+        !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "gain"),
+        "a plain click never writes the slider's base value: {:?}",
+        harness.state()
+    );
+
+    let mut harness = panel_harness_tall(detail, 400.0);
+    harness.run();
+    let at = harness.get_by_label("Gain mapped by LFO").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    harness.hover_at(at + egui::vec2(0.0, -30.0));
+    harness.run();
+    harness.hover_at(at + egui::vec2(0.0, -60.0));
+    harness.run();
+    harness.drop_at(at + egui::vec2(0.0, -60.0));
+    harness.run();
+    let edits: Vec<&Action> =
+        harness.state().iter().filter(|a| a.id == "device.setParam" && a.params["param"] == "gain").collect();
+    assert!(!edits.is_empty(), "dragging the vertical slider edits its base: {:?}", harness.state());
+}
+
+/// Removing the armed LFO cancels Map mode even when another LFO shifts into its address.
+#[test]
+fn removing_the_armed_lfo_cancels_map_mode_even_when_another_takes_its_address() {
+    use crate::detail::lfo_modulation::{arm, armed, validate_armed};
+    let mut project = suhina_test_support::with_ids(
+        suhina_test_support::ProjectBuilder::new().midi_track(1, "Keys").build_without_ids(),
+    );
+    project.channels[0].devices.push(Device::new("LFO A", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(Device::new("LFO B", DeviceKind::Builtin("lfo".into())));
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    project.assign_ids().unwrap();
+    let source = project.channels[0].devices[0].id;
+    let replacement = project.channels[0].devices[1].id;
+    let context = egui::Context::default();
+    arm(&context, TrackId(1), &DeviceAt::at(0), source, 1);
+    assert_eq!(armed(&context).unwrap().source_id, source);
+    // Remove A: B shifts to address 0 and is still an LFO, but has another stable id.
+    project.channels[0].devices.remove(0);
+    validate_armed(&context, Some(&project));
+    assert!(armed(&context).is_none(), "removing A cancels Map mode instead of arming B");
+    // Arming B at the same address is a distinct, valid identity.
+    arm(&context, TrackId(1), &DeviceAt::at(0), replacement, 2);
+    validate_armed(&context, Some(&project));
+    assert_eq!(armed(&context).map(|a| a.source_id), Some(replacement));
+}
+
+/// Clicking a mapped generated-list value control opens its mapping menu and releases kit
+/// value-key ownership, so ArrowUp does not edit the base behind the menu.
+#[test]
+fn clicking_a_mapped_generated_parameter_releases_value_keys_so_arrows_do_not_edit() {
+    use egui_kittest::kittest::Queryable;
+    let (project, _, _) = lfo_project(true);
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = panel_harness_tall(detail, 300.0);
+    harness.run();
+    harness.get_by_label("Gain mapped by LFO").click();
+    harness.run();
+    assert!(harness.query_by_label("Unmap Gain from LFO slot 1").is_some(), "the menu is open");
+    assert!(!crate::kit::widgets::value_active(&harness.ctx), "the mapped click released value keys");
+    harness.state_mut().clear();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    assert!(
+        !harness.state().iter().any(|a| a.id == "device.setParam" && a.params["param"] == "gain"),
+        "ArrowUp must not edit behind the menu: {:?}",
+        harness.state()
+    );
+}
+
+/// Escape cancels an armed Map mode even when a non-text control holds egui focus.
+#[test]
+fn escape_cancels_map_mode_even_when_a_non_text_control_has_focus() {
+    let ctx = egui::Context::default();
+    let source = suhina_engine::model::DeviceId(1);
+    crate::detail::lfo_modulation::arm(&ctx, TrackId(1), &DeviceAt::at(0), source, 1);
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        },
+        |ui| {
+            let response = ui.interact(
+                Rect::from_min_size(Pos2::ZERO, Vec2::splat(40.0)),
+                egui::Id::unique("non-text-focused"),
+                egui::Sense::click(),
+            );
+            response.request_focus();
+            assert!(ui.ctx().egui_wants_keyboard_input());
+            crate::detail::lfo_modulation::handle_escape(ui.ctx());
+        },
+    );
+    output.textures_delta.clear();
+    assert!(crate::detail::lfo_modulation::armed(&ctx).is_none(), "a focused button does not own Escape");
+}
+
+/// Escape belongs to a focused text field on the frame egui has already dropped that focus, so
+/// Map mode stays armed and the press is left for the field.
+#[test]
+fn escape_is_left_to_a_text_edit_on_the_frame_it_loses_focus() {
+    let ctx = egui::Context::default();
+    let source = suhina_engine::model::DeviceId(1);
+    crate::detail::lfo_modulation::arm(&ctx, TrackId(1), &DeviceAt::at(0), source, 1);
+    let mut text = String::from("name");
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let field = ui.add(egui::TextEdit::singleline(&mut text));
+        field.request_focus();
+        crate::kit::widgets::note_text_edit_focus(ui.ctx());
+    });
+    output.textures_delta.clear();
+    assert!(ctx.text_edit_focused());
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        },
+        |ui| {
+            assert!(!ui.ctx().text_edit_focused(), "egui dropped the focus before widgets see Escape");
+            crate::detail::lfo_modulation::handle_escape(ui.ctx());
+            assert!(ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)), "Escape is left to the field");
+        },
+    );
+    output.textures_delta.clear();
+    assert!(
+        crate::detail::lfo_modulation::armed(&ctx).is_some(),
+        "Map mode stays armed while a text field owns Escape"
+    );
+}
+
+/// A drum kit on a track with pads 1 (an FM Synth) and 2 (a Sampler with no sample) filled and
+/// the others empty, and one return.
+fn kit_project() -> Project {
+    use suhina_engine::model::{Branch, Channel, ChannelId, Track};
+    let mut project = Project::default();
+    project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+    let mut channel = Channel::new(ChannelId(1), "T");
+    let mut pads: Vec<Branch> = (0..128).map(|i| Branch::pad(format!("Pad {}", i + 1), i as u8)).collect();
+    pads[0].velocity_high = 90;
+    pads[0].devices.push(Device::new("FM Synth", DeviceKind::Builtin("fm-synth".into())));
+    pads[1].devices.push(Device::new("Sampler", DeviceKind::Builtin("sampler".into())));
+    channel.devices = vec![Device::drum_kit("Kit", pads)];
+    project.channels.push(channel);
+    assert!(project.assign_ids().is_ok());
+    project
+}
+
+/// A pad's play button sounds the pad and leaves the selection where it was; a pad with nothing
+/// to sound has none to press, and a click in its place picks the pad.
+#[test]
+fn a_pads_play_button_sounds_it_without_picking_it() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let Detail::Devices(chain) = build(&kit_project(), Some(TrackId(1)), None) else { panic!("the track's devices") };
+    let at = chain.devices[0].at.clone();
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 300.0)).build_ui_state(
+        move |ui, actions: &mut Vec<Action>| {
+            let _frame = crate::kit::native_css::frame(ui);
+            let _window = crate::kit::element::WINDOW.enter();
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run_steps(3);
+    let picked = |harness: &Harness<'_, Vec<Action>>| {
+        harness.ctx.data(|d| d.get_temp::<usize>(Id::unique(("group-branch", 1u64, &at))))
+    };
+    let pad = |harness: &Harness<'_, Vec<Action>>, name: &str| harness.get_by_label_contains(name).rect();
+    // Pick pad 3, so that a play button that picked its own pad would show.
+    harness.get_by_label_contains("Pad 3 ").click();
+    harness.run();
+    let selected = picked(&harness);
+    assert_eq!(selected, Some(2));
+    harness.state_mut().clear();
+    let play = harness.get_by_label("Play pad 1").rect();
+    assert!(pad(&harness, "Pad 1 ").contains_rect(play), "the button is on its pad");
+    harness.get_by_label("Play pad 1").click();
+    harness.run();
+    let played: Vec<_> = harness.state().iter().map(|a| (a.id, a.params["key"].as_u64())).collect();
+    assert_eq!(played, [("preview.noteOn", Some(0))]);
+    assert_eq!(harness.state()[0].params["velocity"], 90, "inside the pad's own velocity range");
+    assert_eq!(picked(&harness), selected, "the selection stays");
+    // Pad 2's Sampler has no sample and pad 3 is empty.
+    assert!(harness.query_by_label("Play pad 2").is_none());
+    assert!(harness.query_by_label("Play pad 3").is_none());
+    let there = pad(&harness, "Pad 2 ").min + (play.center() - pad(&harness, "Pad 1 ").min);
+    harness.hover_at(there);
+    harness.run();
+    harness.drag_at(there);
+    harness.run();
+    harness.drop_at(there);
+    harness.run();
+    assert_eq!(picked(&harness), Some(1), "a click there picks the pad");
 }

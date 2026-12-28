@@ -5,12 +5,38 @@
 
 use super::*;
 use crate::kit::element::{Look, caption_ink, error_ink, hint_ink, value_ink};
-use suhina_engine::model::TimeSignature;
+use suhina_engine::model::{Scale, ScaleMode, TimeSignature};
 
 /// Seconds between the tempo sent while the tempo field is dragged.
 const TEMPO_SEND: f64 = 0.1;
 
 pub(crate) use crate::kit::widgets::{snap_tempo, tempo_place, tempo_place_span};
+
+const VIEW_WIDTH: f32 = 30.0;
+const VIEW_GAP: f32 = 8.0;
+
+/// A grid of slots and three lanes of clips. Both take the toolbar's ink.
+fn view_icon(painter: &egui::Painter, center: Pos2, view: View, color: egui::Color32) {
+    let corner = center - Vec2::splat(8.0);
+    let block = |x, y, width| {
+        painter.rect_filled(Rect::from_min_size(corner + Vec2::new(x, y), Vec2::new(width, 4.0)), 0.75, color);
+    };
+    match view {
+        View::Session => {
+            for y in [0.0, 6.0, 12.0] {
+                for x in [0.0, 6.0, 12.0] {
+                    block(x, y, 4.0);
+                }
+            }
+        }
+        View::Arrangement => {
+            block(0.0, 0.0, 10.0);
+            block(5.0, 6.0, 11.0);
+            block(0.0, 12.0, 6.0);
+            block(8.0, 12.0, 8.0);
+        }
+    }
+}
 
 impl App {
     /// The toolbar in `ui`'s rect, its whole box, which the window painted; `inside` is its content
@@ -46,17 +72,34 @@ impl App {
             return;
         };
         let candidates = self.toolbar_candidates(ui, &theme_skin, inside.height(), cpu.is_some(), ram.is_some());
-        // A step fits when the end and the middle have room; the start's, until it has left out
-        // all it can (the count-in and the metronome), after which it may run under the middle.
+        // A step fits when the end and the middle have room. The start may spill into the gap
+        // before the middle while it stays clear of it, and run under the middle once it has left
+        // out all it can (the count-in and the metronome).
         let start_done = candidates.len().min(3).saturating_sub(1);
         let row = crate::kit::native_css::row::fitting_with(
             &crate::kit::native_css::row::Bar::of(bar, rect.size()),
             &candidates,
             |index, items, row| {
-                items
+                let start_right = items
                     .iter()
                     .enumerate()
-                    .all(|(at, item)| row.inside(at) || (index >= start_done && item.parent == Some(0)))
+                    .filter(|(_, item)| item.parent == Some(0))
+                    .filter_map(|(at, _)| row.at(at, rect.min))
+                    .map(|at| at.right())
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let middle_left = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.parent.is_none() && item.name == "toolbar-module")
+                    .filter_map(|(at, _)| row.at(at, rect.min))
+                    .map(|at| at.left())
+                    .fold(f32::INFINITY, f32::min);
+                let start_clear = start_right <= middle_left;
+                items.iter().enumerate().all(|(at, item)| {
+                    row.inside(at)
+                        || (index >= start_done && item.parent == Some(0))
+                        || (item.parent == Some(0) && start_clear)
+                })
             },
         );
         let Some((chosen, row)) = row else { return };
@@ -128,10 +171,15 @@ impl App {
         use crate::kit::native_css::row::Item;
         let control = (theme::CONTROL_BAR - 2.0 * PAD).min(height.max(1.0));
         let font = theme::ui_font(theme::TEXT);
-        let views = widgets::text_width(ui, "Launcher", font.clone())
-            + 12.0
-            + widgets::text_width(ui, "Arrangement", font.clone());
+        let views = if self.settings.view.view_icons {
+            2.0 * VIEW_WIDTH + VIEW_GAP
+        } else {
+            widgets::text_width(ui, "Launcher", font.clone())
+                + 12.0
+                + widgets::text_width(ui, "Arrangement", font.clone())
+        };
         let mapping = widgets::text_width(ui, "Map", font.clone());
+        let scale = scale_width(ui);
         let agents: Vec<f32> = self
             .agents
             .iter()
@@ -149,6 +197,7 @@ impl App {
                 // reflows the bar.
                 "tempo" => tempo_width(ui),
                 "signature" => signature_width(ui).max(40.0),
+                "scale" => scale,
                 "keys" => keys_width(ui),
                 "grid" => GRID_MENU + if captions { caption_width(ui, GRID_CAPTION) } else { 0.0 },
                 "count-in" => COUNT_IN_MENU + if captions { caption_width(ui, COUNT_IN_CAPTION) } else { 0.0 },
@@ -196,7 +245,7 @@ impl App {
         let mut candidates: Vec<Vec<Item>> = Vec::new();
         for Step { captions, count_in, agent, map, performance } in steps {
             let mut items = vec![Item::named("group", "toolbar-start")];
-            let start = ["browser", "tempo", "signature", "keys", "grid"]
+            let start = ["browser", "tempo", "signature", "scale", "keys", "grid"]
                 .into_iter()
                 .chain(count_in.then_some(["count-in", "metronome"]).into_iter().flatten());
             items.extend(start.filter_map(|id| item(id, captions, performance)).map(|i| i.in_group(0)));
@@ -275,6 +324,10 @@ impl App {
                 if self.session().is_some() {
                     signature_field(ui, painter, outer, grid, Some(scope), actions);
                 }
+            }
+            "scale" => {
+                scope.paint_with(painter, outer, surface(box_fill));
+                self.scale_field(ui, painter, rect, scope, actions);
             }
             "keys" => {
                 // The computer keyboard: lit while its keys play notes, with the octave of A (#944).
@@ -433,7 +486,7 @@ impl App {
             "views" => {
                 scope.paint_with(painter, outer, surface(egui::Color32::TRANSPARENT));
                 // The view switch, the current view underlined. A clip dragged in the Arrangement
-                // view, or carried, switches the view when it hovers over the other view's name for
+                // view, or carried, switches the view when it hovers over the other view's button for
                 // a moment.
                 let carrying = self.carrying_clip(ui.ctx());
                 let pointer = ui.ctx().pointer_latest_pos();
@@ -442,15 +495,16 @@ impl App {
                 let target = crate::kit::element::DROP_TARGET.attribute("kind", "area").look().color();
                 for (view, name) in [(View::Session, "Launcher"), (View::Arrangement, "Arrangement")] {
                     let color = if self.shown == view { shown_ink } else { other_ink };
-                    let galley = widgets::fitted(painter, name, theme::ui_font(theme::TEXT), color, 120.0);
-                    let size = galley.size();
-                    let at = Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(left + size.x, rect.bottom()));
-                    left = at.right() + 12.0;
+                    let label = (!self.settings.view.view_icons)
+                        .then(|| widgets::fitted(painter, name, theme::ui_font(theme::TEXT), color, 120.0));
+                    let width = label.as_ref().map_or(VIEW_WIDTH, |g| g.size().x);
+                    let at = Rect::from_min_size(Pos2::new(left, rect.top()), Vec2::new(width, rect.height()));
+                    left = at.right() + if label.is_some() { 12.0 } else { VIEW_GAP };
                     let response = widgets::button_area(ui, at, Id::unique(("view", name)), format!("{name} view"));
                     if response.clicked() {
                         self.shown = view;
                     }
-                    // Only where the name shows: a name cut by its group or the bar is not a target.
+                    // Only where the button shows: a button cut by its group or the bar is not a target.
                     let shown_at = ui.clip_rect();
                     if carrying
                         && self.shown != view
@@ -460,10 +514,18 @@ impl App {
                         painter.rect_stroke(at.expand(3.0), 0.0, theme::hairline(target), egui::StrokeKind::Inside);
                     }
                     let color = motion::mix(color, shown_ink, widgets::hover(ui, &response));
-                    let pos = Pos2::new(at.left(), at.center().y - size.y / 2.0);
-                    widgets::paint_text(painter, pos, galley, color);
+                    let line = if let Some(galley) = label {
+                        let size = galley.size();
+                        let pos = Pos2::new(at.left(), at.center().y - size.y / 2.0);
+                        widgets::paint_text(painter, pos, galley, color);
+                        (pos.x, pos.y + size.y + 1.0, size.x, shown_ink)
+                    } else {
+                        response.on_hover_text(format!("{name} view"));
+                        view_icon(painter, at.center(), view, color);
+                        (at.center().x - 9.0, at.center().y + 10.0, 18.0, shown_ink)
+                    };
                     if self.shown == view {
-                        *underline = Some((pos.x, pos.y + size.y + 1.0, size.x, shown_ink));
+                        *underline = Some(line);
                     }
                 }
             }
@@ -491,6 +553,79 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The project's default scale field: the scale new MIDI clips take, or *No scale*. A click
+    /// lists the root and the mode, each a choice in a submenu, and **No scale**; each runs
+    /// `project.setDefaultScale`, one undo step. The field reads the active project every frame, so
+    /// every tab shows and sets its own.
+    fn scale_field(
+        &self,
+        ui: &mut Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        scope: &crate::kit::element::Entered,
+        actions: &mut Vec<Action>,
+    ) {
+        let current = self.session().and_then(|s| s.project().default_scale);
+        let shown = current.map_or_else(
+            || "No scale".into(),
+            |scale| {
+                format!(
+                    "{} {}",
+                    crate::interaction::key_name::pitch_class_name(scale.root()),
+                    scale.mode.label().to_lowercase()
+                )
+            },
+        );
+        let response = widgets::button_area(ui, rect, Id::unique("project-scale"), format!("Project scale: {shown}"));
+        let ink = scope.color();
+        let text =
+            Rect::from_min_max(rect.min + Vec2::new(PAD, 0.0), rect.max - Vec2::new(PAD + SIGNATURE_CHEVRON, 0.0));
+        widgets::text_in(painter, text, Align2::LEFT_CENTER, &shown, theme::ui_font(theme::TEXT), ink);
+        widgets::chevron(painter, Pos2::new(rect.right() - PAD - 6.0, rect.center().y), false, ink);
+        let (root, mode) = current.map_or((0, ScaleMode::Major), |scale| (scale.root(), scale.mode));
+        let root_name = crate::interaction::key_name::pitch_class_name(root);
+        let mut chosen = None;
+        egui::Popup::menu(&response)
+            .id(response.id.with("menu"))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(SCALE_MENU)
+            .show(|ui| {
+                crate::kit::menu::heading(ui, "Project scale");
+                crate::kit::menu::submenu(ui, &format!("Root: {root_name}"), current.is_some(), |ui| {
+                    for class in 0..12u8 {
+                        let name = crate::interaction::key_name::pitch_class_name(class);
+                        if crate::kit::menu::item(ui, name, current == Scale::new(class, mode)).clicked() {
+                            chosen = Scale::new(class, mode).map(Some);
+                            ui.close();
+                        }
+                    }
+                });
+                crate::kit::menu::submenu(ui, &format!("Mode: {}", mode.label()), current.is_some(), |ui| {
+                    for choice in ScaleMode::ALL {
+                        if crate::kit::menu::item(ui, choice.label(), current.is_some_and(|s| s.mode == choice))
+                            .clicked()
+                        {
+                            chosen = Scale::new(root, choice).map(Some);
+                            ui.close();
+                        }
+                    }
+                });
+                crate::kit::menu::separator(ui);
+                if crate::kit::menu::item(ui, "No scale", current.is_none()).clicked() {
+                    chosen = Some(None);
+                    ui.close();
+                }
+            });
+        response.on_hover_text("Project scale: the key and mode new MIDI clips take, and control surfaces sync to");
+        if let Some(scale) = chosen {
+            let params = match scale {
+                Some(scale) => json!({ "root": scale.root_name(), "mode": scale.mode.name() }),
+                None => json!({ "off": true }),
+            };
+            actions.push(Action::new("project.setDefaultScale", params));
         }
     }
 
@@ -960,6 +1095,22 @@ const SIGNATURE_CHEVRON: f32 = 14.0;
 /// The width the time-signature field needs for its widest value, its padding and its chevron.
 pub(super) fn signature_width(ui: &Ui) -> f32 {
     widgets::text_width(ui, "99 / 16", theme::mono_font(theme::TEXT)) + 2.0 * PAD + SIGNATURE_CHEVRON
+}
+
+/// The width of the project scale's menu, its rows' words.
+const SCALE_MENU: f32 = 180.0;
+
+/// The width the project scale's field needs for its widest scale, its padding and its chevron.
+fn scale_width(ui: &Ui) -> f32 {
+    let font = theme::ui_font(theme::TEXT);
+    let mut widest = widgets::text_width(ui, "No scale", font.clone());
+    for root in crate::interaction::key_name::all_root_names() {
+        for mode in ScaleMode::ALL {
+            let label = format!("{root} {}", mode.label().to_lowercase());
+            widest = widest.max(widgets::text_width(ui, &label, font.clone()));
+        }
+    }
+    widest + 2.0 * PAD + SIGNATURE_CHEVRON
 }
 
 /// What is being typed into the time signature: the numerator's and the denominator's digits,

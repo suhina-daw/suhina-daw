@@ -35,6 +35,8 @@ fn project() -> suhina_engine::model::Project {
             enabled,
             state: None,
             params: Vec::new(),
+            hidden_params: Vec::new(),
+            knob_params: Vec::new(),
             automation: Vec::new(),
             clip_host: false,
             extensions: Extensions::default(),

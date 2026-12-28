@@ -4,6 +4,73 @@
 use super::*;
 
 #[test]
+fn a_rebuilt_row_list_forgets_the_shift_anchor() {
+    let mut state = BrowserState { anchor: Some("old row".into()), ..BrowserState::default() };
+    state.set_rows(Vec::new());
+    assert_eq!(state.anchor, None, "an anchor into an older list must not stretch into the new one");
+}
+
+/// A search or category change is a rebuilt list, so Shift starts a new range even when the old
+/// anchor's row is still listed; opening a folder keeps its anchor.
+#[test]
+fn a_query_rebuild_forgets_the_anchor_but_opening_a_folder_keeps_it() {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let root = std::env::temp_dir().join(format!("suhina-browser-anchor-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("kick.wav"), b"x").unwrap();
+    let mut projects = Projects::new();
+    projects.file_library_mut().add_folder(&root).unwrap();
+    let mut state = BrowserState { search: "kick".into(), ..BrowserState::default() };
+    state.refresh_rows(&mut projects).unwrap();
+    let sample = state.rows.iter().find(|r| r.item.name == "kick.wav").expect("the sample row").node().to_string();
+    state.anchor = Some(sample.clone());
+    state.search = "ki".into();
+    state.refresh_rows(&mut projects).unwrap();
+    assert!(state.rows.iter().any(|r| r.node() == sample), "the sample is still listed");
+    assert_eq!(state.anchor, None, "a search rebuild forgets the anchor even when its row remains");
+
+    state.search.clear();
+    state.refresh_rows(&mut projects).unwrap();
+    let folder =
+        state.rows.iter().find(|r| r.item.kind == ItemKind::Folder).expect("the folder row").node().to_string();
+    state.anchor = Some(folder.clone());
+    state.category = Category::Samples;
+    state.refresh_rows(&mut projects).unwrap();
+    assert!(state.rows.iter().any(|r| r.node() == folder), "the folder is still listed");
+    assert_eq!(state.anchor, None, "a category rebuild forgets the anchor");
+
+    state.category = Category::All;
+    state.refresh_rows(&mut projects).unwrap();
+    state.anchor = Some(folder.clone());
+    state.toggle(&folder);
+    state.refresh_rows(&mut projects).unwrap();
+    assert_eq!(state.anchor.as_deref(), Some(folder.as_str()), "opening a folder keeps its anchor");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The two copies of a nested library folder have the same item key and different nodes; the
+/// anchor follows the copy clicked, not the first row with that key.
+#[test]
+fn shift_click_ranges_from_the_clicked_copy_of_a_duplicated_row() {
+    let row = |key: &str, node: Option<&str>| Row {
+        item: BrowserItem { key: key.into(), name: key.into(), kind: ItemKind::Folder, plugin: false },
+        depth: 0,
+        opens: true,
+        open: false,
+        context: None,
+        columns: None,
+        node: node.map(str::to_owned),
+    };
+    let rows = vec![row("folder", None), row("other", Some("other")), row("folder", Some("parent\u{1}folder"))];
+    let mut state = BrowserState::default();
+    crate::browser::browser_view::click_row(&mut state, &rows, 2, egui::Modifiers::NONE);
+    assert_eq!(state.anchor.as_deref(), Some("parent\u{1}folder"), "the clicked copy is the anchor");
+    crate::browser::browser_view::click_row(&mut state, &rows, 1, egui::Modifiers::SHIFT);
+    let keys: Vec<&str> = state.selected().iter().map(|item| item.key.as_str()).collect();
+    assert_eq!(keys, ["other", "folder"], "the range begins at the clicked nested copy");
+}
+
+#[test]
 fn a_large_search_answers_from_its_own_thread_and_the_next_key_replaces_it() {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let folder = std::env::temp_dir().join(format!("suhina-browser-search-{}-{nanos}", std::process::id()));

@@ -461,6 +461,34 @@ fn the_instrument_editor_covers_sound_controls_without_exposing_metadata_or_navi
 }
 
 #[test]
+fn the_subtractive_panel_covers_every_parameter_and_has_a_live_meter() {
+    use suhina_device_sdk::ui::UiExpression;
+    let panel = panel("subtractive").unwrap();
+    let compact = panel.ui.as_ref().unwrap();
+    let expanded = panel.expanded.as_ref().unwrap();
+    assert_eq!(panel.parameters.len(), suhina_device_subtractive::INFO.params.len());
+    assert_eq!(compact.hidden_parameters.len(), panel.parameters.len());
+    let bound: std::collections::HashSet<&str> = expanded
+        .controls
+        .iter()
+        .flat_map(|c| [c.x.as_ref(), c.y.as_ref()].into_iter().flatten())
+        .map(|b| b.parameter.as_str())
+        .collect();
+    for parameter in suhina_device_subtractive::INFO.params.iter() {
+        assert!(bound.contains(&*parameter.id), "{} is not on the editor", parameter.id);
+    }
+    for canvas in [compact, expanded] {
+        for c in &canvas.controls {
+            let [x, y, w, h] = c.bounds;
+            assert!(x >= 0.0 && y >= 0.0 && x + w <= canvas.size[0] && y + h <= canvas.size[1], "{} is outside", c.id);
+        }
+    }
+    let meter = compact.controls.iter().find(|c| c.name == "Output peak").expect("the compact meter");
+    assert!(matches!(meter.widget, Some(suhina_device_sdk::ui::Widget::Graphic { .. })));
+    let _ = UiExpression::Readout { index: 3 };
+}
+
+#[test]
 fn every_device_has_a_panel_with_its_parameters() {
     for info in DEVICES {
         let panel = panel(&info.id).unwrap_or_else(|| panic!("{} has no panel", info.id));
@@ -721,6 +749,113 @@ fn the_panel_dials_follow_their_control_positions() {
     assert!(!band.iter().any(|id| id == "peak"), "a toggle is not a dial: {band:?}");
 }
 
+/// Subtractive puts its compact panel dials first, then its remaining continuous and integer
+/// controls quadrant by quadrant in the expanded panel, row-major inside each quadrant (including
+/// numeric fields).
+#[test]
+fn the_subtractives_dials_follow_compact_order_then_expanded_quadrants() {
+    let dials = dials("subtractive");
+    assert_eq!(
+        &dials[..20],
+        [
+            "osc1_oct",
+            "osc1_shape",
+            "osc2_oct",
+            "osc2_detune",
+            "osc1_gain",
+            "osc2_gain",
+            "noise_gain",
+            "filter_freq",
+            "filter_res",
+            "filter_key",
+            "filter_hp",
+            "env1_attack",
+            "env1_decay",
+            "env1_sustain",
+            "env1_release",
+            "lfo_rate",
+            "lfo_amount",
+            "variation",
+            "glide",
+            "volume",
+        ],
+        "{dials:?}"
+    );
+    assert_eq!(
+        &dials[20..],
+        [
+            "osc1_shape_mod_amount",
+            "filter_mod1_amount",
+            "filter_mod2_amount",
+            "pitch_mod1_amount",
+            "pitch_mod2_amount",
+            "sub_oct",
+            "sub_gain",
+            "env2_attack",
+            "env2_decay",
+            "env2_sustain",
+            "env2_release",
+            "env2_tilt",
+            "env2_hold",
+            "env2_rate",
+            "env2_ratio",
+            "env2_time",
+            "lfo_ratio",
+            "lfo_time",
+            "lfo_amount_mod_amount",
+            "mod1_amount",
+            "mod2_amount",
+            "mod3_amount",
+            "mono_thickness",
+            "stereo_spread",
+            "unison_strength",
+            "vel_to_vol",
+            "transpose",
+            "pitch_bend_range",
+            "variation_seed",
+            "lfo2_amount",
+            "lfo2_rate",
+            "lfo2_ratio",
+            "lfo2_time",
+            "lfo2_amount_mod_amount",
+        ],
+        "{dials:?}"
+    );
+    assert_eq!(dials.len(), 54, "every continuous and integer parameter is reachable once: {dials:?}");
+    assert_eq!(
+        dials_with("subtractive", &[("env2_rate_mode".to_string(), 3.0), ("lfo_rate_mode".to_string(), 3.0)]),
+        dials,
+        "the fixed order does not change with the rate modes"
+    );
+}
+
+/// A device's persisted parameter map keeps only its enabled dials in its own order, ignoring
+/// unknown or repeated entries and leaving other devices' dial plans unchanged.
+#[test]
+fn a_parameter_map_orders_and_disables_a_builtin_devices_dials() {
+    assert!(parameter_map_supported("subtractive"));
+    assert!(!parameter_map_supported("fm-synth"));
+    let candidates = dial_candidates("subtractive");
+    assert_eq!(candidates, dials("subtractive"));
+    assert!(dial_candidates("fm-synth").is_empty());
+    let map = vec![
+        "volume".to_string(),
+        "filter_freq".to_string(),
+        "not-an-id".to_string(),
+        "volume".to_string(),
+        "osc1_shape".to_string(),
+    ];
+    assert_eq!(
+        dials_with_map("subtractive", &[], Some(&map)),
+        ["volume", "filter_freq", "osc1_shape"],
+        "mapped order wins; unknown and repeated ids are ignored"
+    );
+    assert!(dials_with_map("subtractive", &[], Some(&[])).is_empty(), "an empty map disables all dials");
+    assert_eq!(dials_with_map("subtractive", &[], None), candidates);
+    let fm = dials("fm-synth");
+    assert_eq!(dials_with_map("fm-synth", &[], Some(&map)), fm, "other devices keep their plan for now");
+}
+
 /// The FM Synth opens on Env; the device's Env model chooses the page's dials. The ADSR/time
 /// model gives the eight envelope dials first, then the always-visible dials; the Rates model
 /// gives its four rates and four levels first. The operator table's fields are not dials.
@@ -796,4 +931,39 @@ fn the_fm_synths_random_amount_is_a_dial_once() {
     let page = dials_with("fm-synth", &[("panel.page".to_string(), 8.0)]);
     assert_eq!(&page[..2], ["random.amount", "random.seed"], "{page:?}");
     assert_eq!(page.iter().filter(|id| *id == "random.amount").count(), 1, "{page:?}");
+}
+
+#[test]
+fn the_bowed_string_devices_start_with_smart_spectral_defaults() {
+    let expected: [(&str, [f64; 15]); 4] = [
+        ("violin", [27.0, 0.10, 10.0, 0.20, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.25, 0.55, 1.0]),
+        ("viola", [34.0, 0.11, 10.0, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.26, 0.54, 1.0]),
+        ("cello", [45.0, 0.10, 10.0, 0.22, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.27, 0.52, 1.0]),
+        ("double-bass", [55.0, 0.09, 10.0, 0.23, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.28, 0.51, 1.0]),
+    ];
+    for (id, expected_values) in expected {
+        let values = new_device_params(id);
+        let info = info(id).unwrap();
+        assert_eq!(values.len(), info.params.len(), "{id} must seed every parameter");
+        for (param, value) in values {
+            let parameter =
+                info.params.iter().find(|p| p.id == *param).unwrap_or_else(|| panic!("unknown {id} parameter {param}"));
+            assert!(
+                value.is_finite() && *value >= parameter.min && *value <= parameter.max,
+                "{id} {param}: {value} outside {}..{}",
+                parameter.min,
+                parameter.max
+            );
+        }
+        let mut ids: Vec<&str> = values.iter().map(|(param, _)| *param).collect();
+        ids.sort_unstable();
+        let mut expected_ids: Vec<&str> = info.params.iter().map(|p| p.id.as_ref()).collect();
+        expected_ids.sort_unstable();
+        assert_eq!(ids, expected_ids, "{id} must seed every parameter once");
+        for (index, (param, value)) in values.iter().enumerate() {
+            assert_eq!(param, &info.params[index].id, "{id} parameter order");
+            assert!((*value - expected_values[index]).abs() < 1e-12, "{id} {param}: {value}");
+        }
+        assert!(values.iter().find(|(param, _)| *param == "engine").is_none());
+    }
 }

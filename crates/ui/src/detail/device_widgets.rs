@@ -54,10 +54,22 @@ pub struct Lists {
 /// for a file-backing device, the folders' lists. What drew the panel hands it each frame;
 /// a canvas whose device places no device widgets hands the default state instead (no file,
 /// nothing listed).
+/// The active controller-dial mapping of the device whose canvas is being drawn: every dial
+/// candidate in its default order and the enabled candidates in their current mapped order.
+#[derive(Clone, Copy)]
+pub struct DeviceMapping<'a> {
+    pub candidates: &'a [String],
+    pub mapped: &'a [String],
+    /// Whether this is the closed device's compact panel (whose overlay is a darker accent).
+    pub compact: bool,
+}
+
 #[derive(Clone)]
 pub struct PanelState<'a> {
     /// The device's shown name, for the controls' accessible names ([`PanelState::label`]).
     pub name: String,
+    /// The device's stable project id, for scope ownership and armed mapping identity.
+    pub device: suhina_engine::model::DeviceId,
     /// Whether the device runs: the body's switch says it with the header's power symbol, and a
     /// click asks for `device.setEnabled`.
     pub enabled: bool,
@@ -66,6 +78,16 @@ pub struct PanelState<'a> {
     /// The folders' packs, a file's shown names and its failure notes (nam spec › Folders),
     /// or none when the device takes no file and its file rows and note stay empty.
     pub lists: Option<&'a Lists>,
+    /// The controller-dial mapping overlay, while parameter mapping is on for this device.
+    pub mapping: Option<DeviceMapping<'a>>,
+    /// Built-in parameters on this device that an LFO drives, for the accent dot and unmap menu.
+    pub modulated: &'a [crate::detail::detail_view::ModulatedParamBox],
+    /// For an LFO device on the track's chain: its eight mapping slots.
+    pub lfo_slots: &'a [crate::detail::detail_view::LfoSlotBox],
+    /// The built-in device id for a built-in device, else `None`.
+    pub builtin: Option<&'a str>,
+    /// Whether this canvas is the device's expanded panel.
+    pub expanded: bool,
 }
 
 impl<'a> PanelState<'a> {
@@ -73,7 +95,18 @@ impl<'a> PanelState<'a> {
     /// no lists — the file controls draw nothing.
     #[cfg(test)]
     pub fn none() -> Self {
-        Self { name: String::new(), enabled: true, file: "", lists: None }
+        Self {
+            name: String::new(),
+            device: suhina_engine::model::DeviceId::NONE,
+            enabled: true,
+            file: "",
+            lists: None,
+            mapping: None,
+            modulated: &[],
+            lfo_slots: &[],
+            builtin: None,
+            expanded: false,
+        }
     }
 
     /// The device's shown name without the maker prefix: "NAM Amp Modeler" gives
@@ -162,7 +195,7 @@ fn listed_of_disk_row(listed: String, in_pack: Option<&Set>) -> String {
     pack.files
         .iter()
         .find(|(path, _)| Path::new(path).file_name().is_some_and(|n| n.to_string_lossy() == file_name))
-        .map_or_else(|| listed, |(path, _)| path.clone())
+        .map_or(listed, |(path, _)| path.clone())
 }
 
 /// Where `current` sits in `files`. The rows carry the canonical form already

@@ -158,7 +158,8 @@ The pages (`#page`) are:
     pedal holds keys.
 
 - **Held note** (page 5, from the sample layer's **Hold**; **Done** goes back to it): on a ground
-  of the surface, the title and **Done**, then Width, Vibrato depth, Vibrato rate and Hold morph
+  of the surface, the title, Hold style as **Model** and **Recording**
+  ([grain hold](instrument-grain-hold.md)) and **Done**, then Width, Vibrato depth, Vibrato rate and Hold morph
   as small knobs with their name and value beside them, the controls of the fitted continuation
   that Continue playback carries a held note on with
   ([held-note continuation](instrument-held-continuation.md) › Controls), and two lines: what

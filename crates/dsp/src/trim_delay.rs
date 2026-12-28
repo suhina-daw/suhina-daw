@@ -7,8 +7,8 @@
 
 use crate::{flush, usable_sample_rate};
 
-/// Delay of one part of the input can write backwards in the ring, it reads nothing behind what
-/// was written; lengths beyond that are short of whole-number of frames.
+/// A ring buffer of frames can read back at most one fewer frame than its length without
+/// overwriting the oldest one; the buffer is one frame longer than the advertised capacity.
 /// One channel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrimDelay {
@@ -29,12 +29,14 @@ impl TrimDelay {
         } else {
             1
         };
-        Self { buffer: vec![0.0; frames].into_boxed_slice(), write: 0, delay: 0.0 }
+        // A ring of `frames` readable delays needs one more slot so the oldest frame is not
+        // overwritten by the pump's write before it is read.
+        Self { buffer: vec![0.0; frames.saturating_add(1)].into_boxed_slice(), write: 0, delay: 0.0 }
     }
 
     /// The delay's longest length, in frames.
     pub fn capacity(&self) -> usize {
-        self.buffer.len()
+        self.buffer.len().saturating_sub(1)
     }
 
     /// How many frames the output trails the input.
@@ -48,7 +50,7 @@ impl TrimDelay {
         if !frames.is_finite() {
             return;
         }
-        self.delay = frames.clamp(0.0, (self.buffer.len() - 1) as f64);
+        self.delay = frames.clamp(0.0, self.capacity() as f64);
     }
 
     /// Feeds one sample in and gets the delayed one out. The length set by [`Self::set_frames`]
@@ -67,7 +69,7 @@ impl TrimDelay {
         flush(first + (second - first) * fraction)
     }
 
-    /// Empties the line, as if it had just been built.
+    /// Empties the line, keeping its length.
     pub fn reset(&mut self) {
         self.buffer.fill(0.0);
         self.write = 0;
@@ -142,24 +144,39 @@ mod tests {
     #[test]
     fn lengths_beyond_the_capacity_are_kept_and_reset_empties() {
         let mut line = TrimDelay::new(48_000.0, 0.001); // 48 frames
+        assert_eq!(line.capacity(), 48);
         line.set_frames(1_000_000.0);
-        assert_eq!(line.frames(), 47.0);
+        assert_eq!(line.frames(), 48.0);
         let input: Vec<f64> = (1..=60).map(|i| i as f64).collect();
         let out = run(&mut line, &input);
-        // Input must wait the first 47 frames, then come through.
+        // Input must wait the first 48 frames, then come through.
         for (i, &y) in out.iter().enumerate() {
-            let want = if i >= 47 { Some(input[i - 47]) } else { Some(0.0) };
+            let want = if i >= 48 { Some(input[i - 48]) } else { Some(0.0) };
             assert_eq!(Some(y), want, "frame {i}");
         }
         line.reset();
-        assert_eq!(line.frames(), 47.0);
+        assert_eq!(line.frames(), 48.0);
         let after = run(&mut line, &input);
         // Cleared memory: the first frames are silence again.
-        for &y in &after[..47] {
+        for &y in &after[..48] {
             assert_eq!(y, 0.0);
         }
-        for (i, &y) in after.iter().enumerate().skip(47) {
-            assert_eq!(y, input[i - 47]);
+        for (i, &y) in after.iter().enumerate().skip(48) {
+            assert_eq!(y, input[i - 48]);
+        }
+    }
+
+    #[test]
+    fn the_advertised_capacity_is_the_longest_delay_reached() {
+        let mut line = TrimDelay::new(48_000.0, 0.02);
+        assert_eq!(line.capacity(), 960);
+        line.set_frames(line.capacity() as f64);
+        assert_eq!(line.frames(), 960.0);
+        let input: Vec<f64> = (0..1_000).map(|i| i as f64 + 1.0).collect();
+        let out = run(&mut line, &input);
+        for (i, &y) in out.iter().enumerate() {
+            let want = if i >= 960 { input[i - 960] } else { 0.0 };
+            assert_eq!(y, want, "frame {i}");
         }
     }
 
@@ -173,5 +190,6 @@ mod tests {
         assert_eq!(line.process(1.0), 1.0);
         let tiny = TrimDelay::new(48_000.0, -1.0);
         assert_eq!(tiny.capacity(), 1);
+        assert_eq!(tiny.buffer.len(), 2);
     }
 }

@@ -297,6 +297,8 @@ pub struct ViewSettings {
     /// The window shows its own menu bar. The macOS app turns it off when the settings file does not
     /// say (`main.rs`), since the bar at the top of the screen has the same menus there.
     pub menu_bar: bool,
+    /// Draw the Launcher and Arrangement switch as icons instead of text.
+    pub view_icons: bool,
     /// Center the always-visible application name in the application bar.
     pub app_name_centered: bool,
     /// Show the active project's name in the application bar.
@@ -419,6 +421,7 @@ impl Default for ViewSettings {
             take_crossfade: 10,
             take_crossfade_custom: 10,
             menu_bar: true,
+            view_icons: false,
             app_name_centered: false,
             bar_project_name: true,
             bar_project_timing: false,
@@ -538,6 +541,7 @@ selection_custom_color = {}
                 if self.take_crossfade == 0 { "custom".to_string() } else { self.take_crossfade.to_string() },
                 self.take_crossfade_custom
             )
+            + &format!("view_switch = {}\n", if self.view_icons { "icons" } else { "text" })
             + &format!("menu_bar = {}\n", if self.menu_bar { "on" } else { "off" })
             + &format!(
                 "app_name_centered = {}\nbar_project_name = {}\nbar_project_timing = {}\nbar_project_centered = {}\n",
@@ -592,6 +596,7 @@ selection_custom_color = {}
             ("take_crossfade_custom", ms) if ms.parse::<u32>().is_ok_and(|ms| (1..=500).contains(&ms)) => {
                 self.take_crossfade_custom = ms.parse().unwrap_or(10);
             }
+            ("view_switch", "text" | "icons") => self.view_icons = value == "icons",
             ("menu_bar", "on" | "off") => self.menu_bar = value == "on",
             ("liquid_panel_strength" | "liquid_track_strength" | "liquid_clip_strength", strength) => {
                 let Ok(strength) = strength.parse::<u32>() else { return false };

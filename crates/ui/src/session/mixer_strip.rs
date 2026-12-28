@@ -864,7 +864,7 @@ fn device_list(
     let pass = ui.ctx().cumulative_pass_nr();
     crate::interaction::drop::note_device_slots(
         ui.ctx(),
-        crate::interaction::drop::DeviceSlots { track, area: clip, slots, vertical: true, pass },
+        crate::interaction::drop::DeviceSlots { track, area: clip, slots, vertical: true, pass, host_floor: None },
     );
 }
 

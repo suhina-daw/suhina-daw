@@ -18,6 +18,7 @@ use suhina_dsp::{
 use crate::nodes::stretch as warp;
 use crate::sample_continuation::{ContinuationControls, ContinuationPlayer, ModelHold, fade_in, widen};
 use suhina_dsp::continuation::Continuation;
+use suhina_dsp::grain_hold::GrainHold;
 
 #[cfg(test)]
 #[path = "sample_envelope_tests.rs"]
@@ -224,11 +225,57 @@ struct HoldSource<'a> {
     shortest: usize,
 }
 
+/// Keep the usual four-sample stride on short spans. Bound the work on a long or
+/// down-pitched segment and vary the phase within each interval so a periodic sound
+/// cannot lock the measurement to its zero crossings. Leave the seam RNG untouched.
+fn hold_level_offsets(length: usize) -> impl ExactSizeIterator<Item = usize> {
+    const LIMIT: usize = 1024;
+    let points = (length / 4).max(1);
+    let stride = length as f64 / LIMIT as f64;
+    let mut seed = 1;
+    (0..points.min(LIMIT)).map(move |n| {
+        if points <= LIMIT {
+            4 * n
+        } else {
+            let offset = (n as f64 + (random(&mut seed) + 1.) * 0.5) * stride;
+            (offset as usize).min(length - 1)
+        }
+    })
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    #[test]
+    fn hold_level_work_is_bounded_and_covers_the_segment() {
+        assert_eq!(hold_level_offsets(0).collect::<Vec<_>>(), [0]);
+        assert!(hold_level_offsets(1920).eq((0..1920).step_by(4)));
+        // A minute at 48 kHz, four octaves down, one third of the loop.
+        let length = 60 * 48_000 * 16 / 3;
+        let offsets = hold_level_offsets(length);
+        assert_eq!(offsets.len(), 1024);
+        assert!(offsets.enumerate().all(|(i, offset)| offset / (length / 1024) == i));
+    }
+
+    #[test]
+    fn a_periodic_source_is_not_measured_at_only_one_phase() {
+        // A uniform 1024-point grid would read only zeros.
+        let length = 1024 * 64;
+        let power =
+            hold_level_offsets(length).map(|n| (std::f64::consts::TAU * n as f64 / 64.).sin().powi(2)).sum::<f64>()
+                / 1024.;
+        assert!((power - 0.5).abs() < 0.05, "{power}");
+        assert!(hold_level_offsets(length).eq(hold_level_offsets(length)));
+    }
+}
+
 impl HoldSource<'_> {
-    /// RMS of `length` output samples from `position` (every fourth sample).
+    /// RMS estimated across `length` output samples from `position`.
     fn level(&self, position: f64, length: usize) -> f64 {
-        let points = (length / 4).max(1);
-        let sum: f64 = (0..points).map(|n| self.mono(position + (4 * n) as f64 * self.step).powi(2)).sum();
+        let offsets = hold_level_offsets(length);
+        let points = offsets.len();
+        let sum: f64 = offsets.map(|offset| self.mono(position + offset as f64 * self.step).powi(2)).sum();
         (sum / points as f64).sqrt().max(1e-9)
     }
 
@@ -424,6 +471,19 @@ impl Default for Voice {
     }
 }
 impl Voice {
+    /// Return the slot and forget it together. Another voice can claim it before
+    /// the next block, even when this voice ended before reaching the join.
+    fn free_generator(&mut self, player: Option<&mut ContinuationPlayer>) {
+        if let (Some(slot), Some(player)) = (self.model.generator.take(), player) {
+            player.free(slot);
+        }
+    }
+
+    fn deactivate(&mut self, player: Option<&mut ContinuationPlayer>) {
+        self.active = false;
+        self.free_generator(player);
+    }
+
     fn release(&mut self) {
         self.deferred_release = false;
         self.envelope.release();
@@ -535,9 +595,7 @@ impl Sampler {
                 v.expression = NoteExpressionState::NEUTRAL;
                 return Some(slot);
             }
-            if let (Some(generator), Some(player)) = (v.model.generator, self.continuation.as_deref_mut()) {
-                player.free(generator);
-            }
+            v.free_generator(self.continuation.as_deref_mut());
             let fade_from = v.last;
             if let Some(warp) = self.warp.get_mut(slot) {
                 warp.restart();
@@ -565,7 +623,7 @@ impl Sampler {
                 self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 v.model = ModelHold {
                     on: true,
-                    generator: player.claim(slot, ratio, &controls, seed),
+                    generator: player.claim(ratio, &controls, seed),
                     join: player.join_frame(self.source_rate),
                     step: target_step,
                     ..ModelHold::default()
@@ -630,13 +688,19 @@ impl Sampler {
         self.warp = vec![warp::Voice::new(self.rate); VOICES];
     }
 
-    /// Sets the held-note continuation and the one it morphs toward (Continue playback), or
-    /// none; builds its generators for the current rate. Off the audio thread: allocates.
-    pub fn set_continuation(&mut self, own: Option<Arc<Continuation>>, other: Option<Arc<Continuation>>) {
+    /// Sets the held-note continuation, the one it morphs toward and the same held part's grains
+    /// (Continue playback), or none; builds their generators for the current rate. Off the audio
+    /// thread: allocates.
+    pub fn set_continuation(
+        &mut self,
+        own: Option<Arc<Continuation>>,
+        other: Option<Arc<Continuation>>,
+        grains: Option<Arc<GrainHold>>,
+    ) {
         for voice in &mut self.voices {
             voice.model.generator = None;
         }
-        self.continuation = own.map(|own| Box::new(ContinuationPlayer::new(own, other, self.rate)));
+        self.continuation = own.map(|own| Box::new(ContinuationPlayer::new(own, other, grains, self.rate)));
     }
 
     /// Whether a continuation is set.
@@ -650,18 +714,20 @@ impl Sampler {
         self.continuation_controls = controls;
     }
 
-    /// Frees generators whose voice no longer plays them, and passes the vibrato controls on.
+    /// How many continuation generators are in use.
+    #[cfg(test)]
+    pub(crate) fn claimed_generators(&self) -> usize {
+        self.continuation.as_deref().map_or(0, |player| player.claimed.iter().filter(|&&used| used).count())
+    }
+
+    /// Passes the vibrato controls to the generators still in use.
     fn tend_continuation(&mut self) {
         let Some(player) = self.continuation.as_deref_mut() else { return };
         let controls = self.continuation_controls;
         for slot in 0..crate::sample_continuation::POOL {
-            let owner = player.owners.get(slot).copied().flatten();
-            let playing = owner
-                .and_then(|voice| self.voices.get(voice))
-                .is_some_and(|voice| voice.active && voice.model.generator == Some(slot));
-            if owner.is_some() && !playing {
-                player.free(slot);
-            } else if playing && let Some(generator) = player.generators.get_mut(slot) {
+            if player.claimed.get(slot) == Some(&true)
+                && let Some(generator) = player.hold(slot)
+            {
                 generator.set_vibrato(controls.depth, controls.rate);
             }
         }
@@ -676,6 +742,15 @@ impl Sampler {
         let source = self.source.as_ref().as_ref();
         if let Some(splice) = player.splice(slot, source, self.channels, self.source_rate, v.step) {
             v.model.splice = Some(splice);
+        }
+    }
+}
+/// Frees every continuation generator, for when the voices that played them are dropped: a note
+/// started before the next block must find them free.
+fn free_generators(player: Option<&mut ContinuationPlayer>) {
+    if let Some(player) = player {
+        for slot in 0..crate::sample_continuation::POOL {
+            player.free(slot);
         }
     }
 }
@@ -713,17 +788,14 @@ fn continue_voice(
     let slot = v.model.generator?;
     let player = player?;
     let crossfade = player.crossfade();
-    let generator = player.generators.get_mut(slot)?;
+    let generator = player.hold(slot)?;
     generator.set_pitch_ratio(v.step / v.model.step.max(1e-12));
     if !v.model.joined && v.position >= v.model.join {
         v.model.joined = true;
         v.model.fade = 0;
     }
     if !v.model.joined {
-        // Two control frames per control frame's time: the lookahead fills before the join.
-        if v.model.tick.is_multiple_of((generator.control_samples() / 2).max(1)) {
-            generator.produce(1);
-        }
+        generator.before_join(v.model.tick);
         v.model.tick = v.model.tick.wrapping_add(1);
         return None;
     }
@@ -755,9 +827,9 @@ fn continue_voice(
         if k + 1 >= crossfade {
             // The recording carries on from here; the generator is free for another note.
             v.model.splicing = None;
-            v.model.generator = None;
+            v.model.spliced = true;
             v.model.joined = false;
-            player.free(slot);
+            v.free_generator(Some(player));
         } else {
             v.model.splicing = Some(k + 1);
         }
@@ -865,7 +937,7 @@ impl Device for Sampler {
             self.continuation = Some(if player.rate == rate {
                 player
             } else {
-                Box::new(ContinuationPlayer::new(player.own.clone(), player.other.clone(), rate))
+                Box::new(ContinuationPlayer::new(player.own.clone(), player.other.clone(), player.grains.clone(), rate))
             });
         }
         self.reset();
@@ -877,11 +949,7 @@ impl Device for Sampler {
         for voice in &mut self.warp {
             voice.restart();
         }
-        if let Some(player) = self.continuation.as_deref_mut() {
-            for slot in 0..crate::sample_continuation::POOL {
-                player.free(slot);
-            }
-        }
+        free_generators(self.continuation.as_deref_mut());
         self.next_voice = 0;
         self.seed = 1;
         self.phase = 0.;
@@ -918,6 +986,7 @@ impl Device for Sampler {
             if matches!(p.id.as_ref(), "playback" | "mode") && next != *v {
                 self.lifetimes.finish_all();
                 self.voices.fill(Voice::default());
+                free_generators(self.continuation.as_deref_mut());
                 for voice in &mut self.warp {
                     voice.restart();
                 }
@@ -1061,7 +1130,7 @@ impl NoteInstanceDevice for Sampler {
                 }
             }
             NoteInstanceEvent::Choke { .. } => {
-                voice.active = false;
+                voice.deactivate(self.continuation.as_deref_mut());
                 voice.instance = None;
                 self.lifetimes.finish(id);
             }
@@ -1363,7 +1432,7 @@ impl Sampler {
                     || end <= start + 1.
                     || total < 2.
                 {
-                    v.active = false;
+                    v.deactivate(self.continuation.as_deref_mut());
                     continue;
                 }
                 let slices = p[0] == 2. || p[0] == 0. && p[8] == 3.;
@@ -1373,7 +1442,7 @@ impl Sampler {
                     self.rate,
                 );
                 if v.envelope.is_done() {
-                    v.active = false;
+                    v.deactivate(self.continuation.as_deref_mut());
                     continue;
                 }
                 let pitch_env = if v.age < p[42] {
@@ -1420,7 +1489,15 @@ impl Sampler {
                     self.channels,
                     width,
                 );
-                if sustaining && !v.hold.active && v.model.generator.is_none() && hold_high > lo && v.position >= lo {
+                // Without a generator a note holds in segments, but not one whose model has handed
+                // over to the recording's release: that release plays on as recorded.
+                if sustaining
+                    && !v.hold.active
+                    && v.model.generator.is_none()
+                    && !v.model.spliced
+                    && hold_high > lo
+                    && v.position >= lo
+                {
                     v.hold.enter(&from, v.position, self.rate, &mut self.seed);
                 }
                 if let Some(model) = continued {
@@ -1432,7 +1509,7 @@ impl Sampler {
                     }
                 } else if p[0] != 1. {
                     if v.position < start || v.position >= end {
-                        v.active = false;
+                        v.deactivate(self.continuation.as_deref_mut());
                         continue;
                     }
                     let speed = if p[83] > 0. {
