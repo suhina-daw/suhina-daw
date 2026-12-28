@@ -6,7 +6,7 @@ arrangement suhina-glass f4f1f58da705b3c6
 arrangement-scrolled suhina-glass fac35d2661928d8c
 browser suhina-glass 8462376b3d5c36ba
 browser-plug-ins suhina-glass 306697d77b4209e1
-browser-search suhina-glass 3d2a2a099c445104
+browser-search suhina-glass ee16276501865988
 clip-audio suhina-glass 2c87d1b4c1a62871
 clip-midi suhina-glass f3eec582381e2baf
 color-menu-saved suhina-glass 0a010b2c66dde3fb
@@ -20,9 +20,9 @@ detail-beside suhina-glass cd5a6a256f59eda2
 device-group suhina-glass 937c0e14f16368c3
 devices suhina-glass 3dc16abcc61b2fa5
 empty-space-menu suhina-glass be38193d01fdfd0d
-expanded-cello suhina-glass 4fc2dc07e169d730
+expanded-cello suhina-glass d54cd555d8d998ac
 expanded-delay suhina-glass 189fb6bfc448258e
-expanded-double-bass suhina-glass 3b0c25303eeb1d69
+expanded-double-bass suhina-glass d525d56e908af861
 expanded-eq suhina-glass 0ce0ff7461701419
 expanded-fm-synth suhina-glass d9b54472b590018c
 expanded-instrument suhina-glass 89289d76db895af8
@@ -33,8 +33,8 @@ expanded-multiband suhina-glass 878b576af1967990
 expanded-reverb suhina-glass 4715d8ae51a29f0a
 expanded-subtractive suhina-glass 818213dd4f53c9eb
 expanded-vinyl-distortion suhina-glass 2ddb1c4de6fc5d75
-expanded-viola suhina-glass 3db36b2bcfddedf5
-expanded-violin suhina-glass cb7579b80ae61506
+expanded-viola suhina-glass f33b39d665086e91
+expanded-violin suhina-glass 96c5dfefc9ed76cc
 export-dialog suhina-glass cbdc8258d7fba590
 grid-menu suhina-glass 3783eacf9e17a708
 instrument-instrument suhina-glass 4126d1573054b766
@@ -50,7 +50,7 @@ new-theme-dialog suhina-glass 41b836344d648ec8
 piano-roll suhina-glass 201346fddbc1fe26
 project-dialog suhina-glass 42e590ec49232663
 quantize-menu suhina-glass f257821ef72710e9
-quick-add suhina-glass d052109d65463121
+quick-add suhina-glass 67e4f7f601d31d0d
 sample-map suhina-glass 82d28a04ba4c66ee
 save-dialog suhina-glass c4ae7aadf5c75e8a
 settings suhina-glass 5afa9344b7bd566f
