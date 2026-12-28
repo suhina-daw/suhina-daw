@@ -235,15 +235,24 @@ pub(crate) fn show(ui: &mut Ui, bounds: Rect, look: Look, track: TrackId, at: &D
         });
         let fit_buttons = |ui: &mut Ui, actions: &mut Vec<Action>| {
             row(ui, &look, block(74.0, 16.0), false, |ui| {
-                if button(ui, &look, "Fit resonances", "Fit model", false, has_sample && !running).clicked() {
+                // Three actions share this column. The header's spaced capitals would
+                // push Fit hold past the right edge, including part of its click target.
+                ui.spacing_mut().item_spacing.x = 8.0 * s;
+                let font = look.bold(ui.ctx(), 8.5);
+                let mut fit = |label: &str, text: &str, enabled: bool| {
+                    let response = caps_button(ui, label, text, font.clone(), 0.0, look.ink, None, enabled && !running);
+                    remember_keyboard_owner(&response);
+                    response.clicked()
+                };
+                if fit("Fit resonances", "Fit model", has_sample) {
                     actions.push(Action::new("instrument.fitSample",json!({"track":track_value,"device":device_value})));
                 }
                 // The app asks for the folder, then runs instrument.fitFolder on this Instrument.
-                if button(ui, &look, "Fit folder…", "Fit folder…", false, !running).clicked() {
+                if fit("Fit folder…", "Fit folder…", true) {
                     actions.push(Action::new("ui.instrumentFitFolder",json!({"track":track_value,"device":device_value})));
                 }
                 // A held note carried on past its recording, fitted on the loop region.
-                if button(ui, &look, "Fit hold", "Fit hold", false, has_sample && !running).clicked() {
+                if fit("Fit hold", "Fit hold", has_sample) {
                     actions.push(Action::new("instrument.fitContinuation",json!({"track":track_value,"device":device_value})));
                 }
             });

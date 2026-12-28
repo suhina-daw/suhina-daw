@@ -49,6 +49,13 @@ fn instrument_analysis_controls_require_explicit_acceptance_and_reject_stale_pro
     h.run_steps(4);
     h.get_by_label("Show the sample layer").click();
     h.run_steps(4);
+    // Analyze is right-aligned with the usable edge of the sample analysis column.
+    let edge = h.get_by_label("Analyze sample").rect().right();
+    let model = h.get_by_label("Fit resonances").rect();
+    let folder = h.get_by_label("Fit folder…").rect();
+    let hold = h.get_by_label("Fit hold").rect();
+    assert!(model.right() < folder.left() && folder.right() < hold.left());
+    assert!(hold.right() <= edge + 1.0, "Fit hold ends at {}, beyond {edge}", hold.right());
     h.get_by_label("Analyze sample").focus();
     h.step();
     h.key_press(egui::Key::Enter);
